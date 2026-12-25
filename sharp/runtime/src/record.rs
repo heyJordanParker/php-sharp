@@ -78,7 +78,7 @@ pub(crate) unsafe fn read<T>(at: *const u8) -> T {
 /// Writes what `var_export` writes for the value of the shape, `indent` deep in arrays, and gives its PHP type.
 ///
 /// A shape is `i`, `f`, `b` or `s`, `n` for a `null`, `o` for an object, `a` for a value of any type, `L` then the elements' shape, `S` then the elements' shape, `M`
-/// then the keys' shape and the values', or `?` then the shape of the `T`.
+/// then the keys' shape and the values', `T` then the number of a tuple's elements and each one's shape, or `?` then the shape of the `T`.
 ///
 /// # Safety
 ///
@@ -172,7 +172,7 @@ unsafe fn export(value: *const u8, shape: &[u8], indent: usize, out: &mut Vec<u8
             for index in 0..count {
                 out.resize(out.len() + indent + 2, b' ');
                 out.extend_from_slice(format!("{index} => ").as_bytes());
-                if element.first() == Some(&b'L') {
+                if matches!(element.first(), Some(b'L' | b'T')) {
                     out.push(b'\n');
                     out.resize(out.len() + indent + 2, b' ');
                 }
@@ -214,7 +214,7 @@ unsafe fn export(value: *const u8, shape: &[u8], indent: usize, out: &mut Vec<u8
                     name = text.to_vec();
                 }
                 entry(&name, indent, out);
-                if matches!(held.first(), Some(b'L' | b'S' | b'M')) {
+                if matches!(held.first(), Some(b'L' | b'S' | b'M' | b'T')) {
                     out.push(b'\n');
                     out.resize(out.len() + indent + 2, b' ');
                 }
@@ -224,7 +224,52 @@ unsafe fn export(value: *const u8, shape: &[u8], indent: usize, out: &mut Vec<u8
             }
             closed(indent, out)
         }
+        [b'T', count, shapes @ ..] => {
+            out.extend_from_slice(b"array (\n");
+            // SAFETY: a tuple is the pointer to its object.
+            let object = unsafe { read::<*const u8>(value) };
+            // The elements follow the object's header of two words, each at its own alignment.
+            let mut offset = 16_usize;
+            let mut shapes = shapes;
+            for index in 0..*count {
+                let (element, rest) = shapes.split_at(shape_length(shapes));
+                shapes = rest;
+                let (size, alignment) = match element {
+                    [b'b', ..] => (1, 1),
+                    [b'?', b'b', ..] => (2, 1),
+                    [b'?', b'i' | b'f', ..] | [b'a', ..] => (16, 8),
+                    _ => (8, 8),
+                };
+                offset = offset.next_multiple_of(alignment);
+                entry(&index.to_string().into_bytes(), indent, out);
+                if matches!(element.first(), Some(b'L' | b'S' | b'M' | b'T')) {
+                    out.push(b'\n');
+                    out.resize(out.len() + indent + 2, b' ');
+                }
+                // SAFETY: the object holds its elements in order.
+                let at = unsafe { object.add(offset) };
+                // SAFETY: the element has the shape.
+                unsafe { export(at, element, indent + 2, out) };
+                out.extend_from_slice(b",\n");
+                offset += size;
+            }
+            closed(indent, out)
+        }
         _ => null(out),
+    }
+}
+
+/// How many bytes the shape at the start of `shapes` takes.
+fn shape_length(shapes: &[u8]) -> usize {
+    match shapes {
+        [b'?' | b'L' | b'S', held @ ..] => 1 + shape_length(held),
+        [b'M', held @ ..] => {
+            let key = shape_length(held);
+
+            1 + key + shape_length(&held[key..])
+        }
+        [b'T', count, held @ ..] => (0..*count).fold(2, |length, _| length + shape_length(&held[length - 2..])),
+        _ => 1,
     }
 }
 
