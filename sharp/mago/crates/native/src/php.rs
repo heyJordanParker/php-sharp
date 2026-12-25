@@ -2080,6 +2080,10 @@ impl<'program> Front<'program> {
         let turn = self.statements(body, each.body.statements())?;
         body.set = before;
         written.push(mir::Statement::ForEach { array: held, key, value, body: turn });
+        if self.script {
+            // A generator the loop walked goes with the loop, which runs its `finally`.
+            written.push(mir::Statement::Set(held, mir::Expression::Null(Type::Mixed)));
+        }
 
         Ok(())
     }

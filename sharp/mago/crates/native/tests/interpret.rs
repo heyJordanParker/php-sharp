@@ -2453,6 +2453,41 @@ $run = $guarded();
 echo " ", $run->current(), " ", $run->throw(new Exception("thrown in"));
 $run->next();
 try { $run->rewind(); } catch (Exception $caught) { echo $caught->getMessage(); }
+echo PHP_EOL;
+
+function inner() {
+    try { yield 1; } catch (Exception $e) { yield 'inner ' . $e->getMessage(); }
+}
+function delegates() {
+    try { yield from inner(); } catch (Exception $e) { yield 'outer ' . $e->getMessage(); }
+}
+$g = delegates(); $g->current();
+echo $g->throw(new Exception('x')), PHP_EOL;
+
+function fails() { yield 1; throw new Exception('stop'); }
+$g = fails(); $g->current();
+try { $g->next(); } catch (Exception) {}
+try { $g->getReturn(); } catch (Exception $e) { echo $e->getMessage(), PHP_EOL; }
+
+function cleans() { try { yield 1; yield 2; } finally { echo "finally "; } }
+foreach (cleans() as $v) { echo $v, " "; break; }
+echo "after", PHP_EOL;
+$g = cleans(); $g->current(); $g = null; echo "after ";
+function nested() { try { try { yield 1; } finally { echo "in "; } } finally { echo "out "; } }
+function holds() { $held = nested(); foreach ($held as $v) { return $v; } }
+echo holds(), PHP_EOL;
+
+class Counted {
+    private $at = 0;
+    private $all = ['a' => 1, 'b' => 2];
+    public function rewind() { $this->at = 0; }
+    public function valid() { return $this->at < 2; }
+    public function current() { return $this->all[$this->key()]; }
+    public function key() { return $this->at == 0 ? 'a' : 'b'; }
+    public function next() { $this->at++; }
+}
+function many() { yield from new Counted(); }
+foreach (many() as $k => $v) { echo "$k=$v "; }
 "#;
     let call = Expression::Call(FunctionId(1), vec![Expression::Text(text.as_bytes().to_vec())]);
     let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"start", 1)?;
@@ -2461,7 +2496,9 @@ try { $run->rewind(); } catch (Exception $caught) { echo $caught->getMessage(); 
     let program = Program { classes, functions, main: FunctionId(0) };
     assert_eq!(
         compiled(&program)?,
-        "0:5 1:6 2:7 123 done 60\n0=7 1=8 2=9 k=3 a=1 b=2 \n24 1 thrown in finally Cannot rewind a generator that was already run0\n"
+        "0:5 1:6 2:7 123 done 60\n0=7 1=8 2=9 k=3 a=1 b=2 \n24 1 thrown in finally Cannot rewind a generator that was already run\n\
+         inner x\nCannot get return value of a generator that hasn't returned\n\
+         1 finally after\nfinally after in out 1\na=1 b=2 0\n"
     );
 
     Ok(())
