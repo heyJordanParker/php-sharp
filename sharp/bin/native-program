@@ -4626,6 +4626,11 @@ public class Commands
         this.console.writeLine(typeof(Counted).name());
         this.console.writeLine(typeof(List<Counted>).name());
         this.console.writeLine(typeof(int).name());
+        // Plain PHP takes the text the value holds, as `is string` reads it here.
+        Any? held = typeof(Counted);
+        if (held is string text) {
+            this.console.writeLine(text);
+        }
         this.console.writeLine(`${this.named<Counted>() == typeof(Counted)}`);
     }
 
@@ -4638,6 +4643,7 @@ diff - names.out <<'OUTPUT'
 App.Orders.Counted
 List<App.Orders.Counted>
 int
+App\Orders\Counted
 true
 OUTPUT
 echo "The native program's class names ran as expected."

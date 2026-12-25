@@ -1,5 +1,5 @@
 //! `typeof`: the class value, held as the text that names the type, so two of one type are equal. A class is named by
-//! its whole name as PHP# writes it, which `name()` gives, spec section 25.
+//! its whole name as PHP writes it, `App\Orders\Counted`, by which plain PHP finds the class.
 
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::Hint;
@@ -43,12 +43,13 @@ impl<'program> Front<'_, 'program> {
     }
 }
 
-/// The name PHP# writes for the class or interface `class`, from any spelling of it.
+/// The name PHP writes for the class or interface `class`, in its declared case, from any spelling of it.
 fn spelled(tables: &Tables, class: &[u8]) -> Vec<u8> {
     let key = class.to_ascii_lowercase();
     match tables.templates.get(&key).or_else(|| tables.interfaces.get(&key)) {
-        Some(declared) => declared.name.clone(),
-        None => class.iter().map(|byte| if *byte == b'\\' { b'.' } else { *byte }).collect(),
+        // A declaration keeps its name as PHP# writes it, with `.` between its parts.
+        Some(declared) => declared.name.iter().map(|byte| if *byte == b'.' { b'\\' } else { *byte }).collect(),
+        None => class.to_vec(),
     }
 }
 
