@@ -1429,7 +1429,7 @@ unuploaded_artifacts() {
     FNR == 1 { block = "" }
     /^[[:space:]]*#/ { next }
     /^[[:space:]]*-[[:space:]]/ { block = "" }
-    /uses:[[:space:]]+actions\/upload-artifact@/ { block = "upload"; next }
+    /uses:[[:space:]]+(actions\/upload-artifact@|[.]\/[.]github\/actions\/upload-artifact$)/ { block = "upload"; next }
     /uses:[[:space:]]+actions\/download-artifact@/ { block = "download"; next }
     block != "" && /^[[:space:]]+(name|pattern):[[:space:]]/ {
       value = $0
@@ -1503,6 +1503,47 @@ artifact_names() {
   printed="$(cd "$root" && unuploaded_artifacts "${files[@]}")"
   if [[ -n $printed ]]; then
     echo "A job downloads an artifact that no job uploads, named here by its file, line and name: $printed" >&2
+    return 1
+  fi
+}
+# Every upload of an artifact in sharp.yml goes through .github/actions/upload-artifact, which runs actions/upload-artifact
+# through sharp/bin/network, so a failed name lookup is tried again: run 51793451266, whose tests all passed, failed on
+# "Failed to CreateArtifact: Unable to make request: ENOTFOUND". The upload action here is a fake in a runner's folder
+# of downloaded actions, which counts its tries, fails the first as told and passes after.
+artifact_uploads_retry() {
+  local workspace="$TMPDIR/upload-runner" tries="$TMPDIR/upload-tries" printed status=0 sha folder
+  sha="$(sed -n 's|.*uses: actions/upload-artifact@\([0-9a-f]\{40\}\).*|\1|p' "$root/.github/actions/upload-artifact/action.yml")"
+  folder="$workspace/_actions/actions/upload-artifact/$sha/dist/upload"
+  mkdir -p "$folder" "$workspace/repository"
+  printf '%s\n' \
+    "const fs = require('node:fs');" \
+    "const tries = Number(fs.readFileSync(process.env.TRIES, 'utf8')) + 1;" \
+    "fs.writeFileSync(process.env.TRIES, String(tries));" \
+    "if (tries <= Number(process.env.FAILS)) {" \
+    "  console.log('::error::' + process.env.FAILURE);" \
+    "  process.exit(1);" \
+    "}" \
+    "console.log('uploaded ' + process.env['INPUT_IF-NO-FILES-FOUND'] + ' on try ' + tries);" \
+    > "$folder/index.js"
+  upload() {
+    echo 0 > "$tries"
+    status=0
+    printed="$(env TRIES="$tries" FAILS=1 FAILURE="$1" RUNNER_WORKSPACE="$workspace/repository" INPUT_IF-NO-FILES-FOUND=error \
+      __SHARP_TEST_FIXED_RETRY_SLEEP_MS=0 node "$root/.github/actions/upload-artifact/retry/retry.js" 2> /dev/null)" || status=$?
+  }
+  upload 'Failed to CreateArtifact: Unable to make request: ENOTFOUND'
+  if [[ $status != 0 || $printed != 'uploaded error on try 2' ]]; then
+    echo "An upload whose name lookup failed once exited $status and printed '$printed', not 0 and 'uploaded error on try 2'." >&2
+    return 1
+  fi
+  upload 'No files were found with the provided path'
+  if [[ $status != 1 || $(< "$tries") != 1 ]]; then
+    echo "An upload that found no files exited $status after $(< "$tries") tries, not 1 after 1." >&2
+    return 1
+  fi
+  if git -C "$root" grep -nE 'uses:[[:space:]]+actions/(upload|download)-artifact@' -- .github/workflows/sharp.yml .github/actions \
+    ':!.github/actions/upload-artifact'; then
+    echo "Upload each artifact above with ./.github/actions/upload-artifact, and download it with sharp/bin/download-artifact, which try a failed name lookup again." >&2
     return 1
   fi
 }
@@ -1919,6 +1960,7 @@ gate_workflows() {
   step image_leaves_sharp_as_given
   step next_version
   step network_retries
+  step artifact_uploads_retry
   step publish_package_makes_no_draft
   step network_reads
   step docker_run_pulls_first
