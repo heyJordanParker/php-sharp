@@ -120,6 +120,7 @@ $commands = [
         __DIR__ . '/natives.php'],
 ];
 $times = ['ours' => [], 'theirs' => [], 'php' => []];
+$parts = max(1, min(8, (int) shell_exec('nproc')));
 $answers = [];
 $read = [];
 
