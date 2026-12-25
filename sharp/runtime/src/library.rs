@@ -1,6 +1,7 @@
 //! PHP's functions as a text calls them: by name, with values of any type.
 
 mod multibyte;
+mod program;
 mod writers;
 
 use std::borrow::Cow;
@@ -1409,8 +1410,11 @@ const WRITING: &str = "&";
 /// Declares every function by its name. One that writes an argument is also declared by `&` and its name, which answers
 /// a list of what it gave and then each argument as it left it.
 pub fn declare() {
-    let reading =
-        FUNCTIONS.iter().chain(multibyte::MULTIBYTE).map(|(signature, function)| (*signature, Run::Reads(*function)));
+    let reading = FUNCTIONS
+        .iter()
+        .chain(multibyte::MULTIBYTE)
+        .chain(program::PROGRAM)
+        .map(|(signature, function)| (*signature, Run::Reads(*function)));
     let writing = writers::WRITERS.iter().map(|(signature, function)| (*signature, Run::Writes(*function)));
     for (signature, function) in reading.chain(writing) {
         let row: &'static Row = Box::leak(Box::new(Row::read(signature, function)));
