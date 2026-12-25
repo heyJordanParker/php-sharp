@@ -71,6 +71,9 @@ impl<'program> Front<'_, 'program> {
             if name == b"method" {
                 return self.method_list(body, object, Some(argument)).map(Some);
             }
+            if name == b"property" || name == b"field" {
+                return self.member_list(body, name, object, Some(argument)).map(Some);
+            }
             if name != b"withTag" {
                 return Ok(None);
             }
@@ -84,7 +87,7 @@ impl<'program> Front<'_, 'program> {
             return self.enum_cases(body, object).map(Some);
         }
         if name == b"properties" || name == b"fields" {
-            return self.member_list(body, name, object).map(Some);
+            return self.member_list(body, name, object, None).map(Some);
         }
         if name == b"methods" {
             return self.method_list(body, object, None).map(Some);

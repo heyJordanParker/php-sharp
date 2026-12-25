@@ -216,9 +216,11 @@ impl Named {
             let classes: [&[u8]; 3] = [b"sharp\\constructor", b"sharp\\parameter", b"sharp\\visibility"];
             self.made.extend(classes.map(<[u8]>::to_vec));
         }
-        let reflecting: [(&str, &[u8]); 6] = [
+        let reflecting: [(&str, &[u8]); 8] = [
             ("properties", b"sharp\\property"),
             ("fields", b"sharp\\field"),
+            ("property", b"sharp\\property"),
+            ("field", b"sharp\\field"),
             ("methods", b"sharp\\method"),
             ("method", b"sharp\\method"),
             ("parameters", b"sharp\\parameter"),
