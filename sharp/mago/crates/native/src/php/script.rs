@@ -219,6 +219,7 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
         closures: HashMap::default(),
         named: HashSet::default(),
         runs_text: false,
+        reflects: false,
         raises: false,
         writes: compiled.writes,
         foreign,
