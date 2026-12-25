@@ -12,6 +12,8 @@ use super::value_error;
 use super::written;
 use crate::ValueError;
 use crate::array;
+use std::os::fd::RawFd;
+
 use crate::child;
 use crate::child::Descriptor;
 use crate::child::Program;
@@ -59,6 +61,7 @@ pub(super) const WRITERS: &[(&str, Writer)] = &[
     ("array_splice(array &$array, int $offset, ?int $length=, mixed $replacement=)", array_splice),
     ("settype(mixed &$var, string $type)", settype),
     ("exec(path $command, mixed &$output=, &$result_code=)", exec),
+    ("stream_select(mixed &$read, mixed &$write, mixed &$except, ?int $seconds, ?int $microseconds=)", stream_select),
     (
         "proc_open(array|string $command, array $descriptor_spec, &$pipes=, ?string $cwd=, ?array $env_vars=, \
          ?array $options=)",
@@ -232,6 +235,92 @@ fn proc_open(arguments: &mut [Mixed]) -> Given {
     }
 
     Ok(Mixed::Resource(Resource::process(opened.process, held)))
+}
+
+/// The streams of one of `stream_select`'s arrays, each under its key with the descriptor to watch.
+fn watched(array: &Mixed) -> Vec<(Key, Mixed, RawFd, bool)> {
+    let Mixed::Array(array) = array else {
+        return Vec::new();
+    };
+    let streams = array.iter().filter_map(|(key, value)| {
+        let Mixed::Resource(resource) = &value else {
+            return None;
+        };
+        let (descriptor, buffered) = resource.with(|stream| (stream.descriptor(), stream.buffered()))?;
+
+        Some((key, value.clone(), descriptor, buffered))
+    });
+
+    streams.collect()
+}
+
+/// Leaves in the array the streams `kept` says, under their keys.
+fn keep(place: &mut Mixed, streams: Vec<(Key, Mixed, RawFd, bool)>, kept: impl Fn(RawFd, bool) -> bool) {
+    if matches!(place, Mixed::Null) {
+        return;
+    }
+    let mut left = Array::new();
+    for (key, value, descriptor, buffered) in streams {
+        if kept(descriptor, buffered) {
+            left.insert(key, value);
+        }
+    }
+    *place = Mixed::Array(left);
+}
+
+fn stream_select(arguments: &mut [Mixed]) -> Given {
+    let [read, write, except, rest @ ..] = arguments else {
+        let why = format!("stream_select() expects at least 4 arguments, {} given", arguments.len());
+
+        return Err((b"ArgumentCountError", why));
+    };
+    let streams = [watched(read), watched(write), watched(except)];
+    if streams.iter().all(Vec::is_empty) {
+        return Err((b"ValueError", "No stream arrays were passed".to_owned()));
+    }
+    let set = |place: usize| rest.get(place).filter(|value| !matches!(value, Mixed::Null)).map(int);
+    let (seconds, microseconds) = (set(0), set(1));
+    let refused = |why: &str| Err((b"ValueError".as_slice(), format!("stream_select(): Argument #{why}")));
+    let wait = match seconds {
+        None if microseconds.is_some_and(|microseconds| microseconds != 0) => {
+            return refused("5 ($microseconds) must be null when argument #4 ($seconds) is null");
+        }
+        None => None,
+        Some(seconds) if seconds < 0 => return refused("4 ($seconds) must be greater than or equal to 0"),
+        Some(_) if microseconds.is_some_and(|microseconds| microseconds < 0) => {
+            return refused("5 ($microseconds) must be greater than or equal to 0");
+        }
+        Some(seconds) => Some((seconds, microseconds.unwrap_or(0))),
+    };
+    let [readable, writable, excepted] = streams;
+    // As PHP does, bytes already read make their streams ready with no wait.
+    let waiting = readable.iter().filter(|(.., buffered)| *buffered).count();
+    if waiting > 0 {
+        keep(read, readable, |_, buffered| buffered);
+        keep(write, Vec::new(), |_, _| false);
+        keep(except, Vec::new(), |_, _| false);
+
+        return Ok(Mixed::Int(waiting as i64));
+    }
+    let listed = |streams: &[(Key, Mixed, RawFd, bool)]| streams.iter().map(|stream| stream.2).collect();
+    let mut sets = [listed(&readable), listed(&writable), listed(&excepted)];
+    match stream::select(&mut sets, wait) {
+        Ok(count) => {
+            let [can_read, can_write, raised] = sets;
+            keep(read, readable, |descriptor, _| can_read.contains(&descriptor));
+            keep(write, writable, |descriptor, _| can_write.contains(&descriptor));
+            keep(except, excepted, |descriptor, _| raised.contains(&descriptor));
+
+            Ok(Mixed::Int(count))
+        }
+        Err(error) => {
+            let number = error.raw_os_error().unwrap_or(0);
+            let why = crate::file::reason(&error);
+            names::warn(&format!("stream_select(): Unable to select [{number}]: {why}"));
+
+            Ok(Mixed::Bool(false))
+        }
+    }
 }
 
 /// The command of `function`, run, with its exit code written where the program asked for it.
