@@ -1822,7 +1822,9 @@ impl<'program> Front<'program> {
             let Some(default) = property.default else {
                 // The constructor that runs checks the ones its own class declares.
                 let held = constructor.map(|(held, _)| self.use_class(held)).transpose()?;
-                if held.is_none_or(|held| index >= self.used[held.0].properties.len()) {
+                if !self.starts_null(&property)
+                    && held.is_none_or(|held| index >= self.used[held.0].properties.len())
+                {
                     return Err(self.unsupported("A property the constructor may leave unset"));
                 }
                 continue;
@@ -1887,7 +1889,7 @@ impl<'program> Front<'program> {
                     let set = mir::Expression::SetField(object, id, index, value);
                     statements.push(mir::Statement::Evaluate(set));
                 }
-                None if property.default.is_none() => {
+                None if property.default.is_none() && !self.starts_null(&property) => {
                     body.unset.insert(index);
                 }
                 None => {}
