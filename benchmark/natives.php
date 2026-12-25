@@ -17,14 +17,24 @@ function cpu(): int
 }
 
 // Each case is compiled into its own loop, so the loop calls the function itself, with no closure around each call.
-function run(string $name, string $size, string $code, array $given = [], ?Closure $shown = null): void
+// `SHARP_PART`, as `part/parts`, names the part of the rows this process times, as benches/measure.rs reads it.
+[$part, $parts] = array_map(intval(...), explode('/', getenv('SHARP_PART') ?: '0/1'));
+define('PART', $part);
+define('PARTS', $parts);
+
+// `$answer` is what `$code` leaves to show, where `$code` is statements and not the call alone.
+function run(string $name, string $size, string $code, array $given = [], ?Closure $shown = null, string $answer = ''): void
 {
     $rows = getenv('SPEED_ROWS');
     if ($rows !== false && !in_array("$name/$size", explode(' ', $rows), true)) {
         return;
     }
     $rounds = eval("return static function (int \$calls, array \$given) { extract(\$given); while (\$calls--) { $code; } };");
-    $value = eval("extract(\$given); return $code;");
+    $value = eval('extract($given); ' . ($answer === '' ? "return $code;" : "$code; return $answer;"));
+    // A row of another part has run once, so what it leaves behind is there for a later row.
+    if (crc32($name) % PARTS !== PART) {
+        return;
+    }
     $calls = 1;
     $best = INF;
     for ($round = 0; $round < 6;) {
@@ -185,7 +195,7 @@ foreach (['short' => 'D, d M Y H:i:s \\G\\M\\T', 'long' => str_repeat('D, d M Y 
 }
 
 foreach (['short' => $short, 'long' => $long] as $size => $data) {
-    $path = "/tmp/sharp-runtime-bench-$size";
+    $path = "/tmp/sharp-runtime-bench-$size-" . PART;
     $given = ['path' => $path, 'data' => $data];
     run('file_put_contents', $size, 'file_put_contents($path, $data)', $given, $same);
     run('file_get_contents', $size, 'file_get_contents($path)', $given, $same);
@@ -261,4 +271,153 @@ foreach (['short' => 255, 'long' => PHP_INT_MAX] as $size => $value) {
 foreach (['short' => 'ff', 'long' => '7fffffffffffff'] as $size => $value) {
     run('hexdec', $size, 'hexdec($value)', ['value' => $value], $same);
     run('base_convert', $size, 'base_convert($value, 16, 36)', ['value' => $value], $same);
+}
+
+$count = static fn (array $array): string => (string) count($array);
+foreach (['short' => 3, 'long' => 1000] as $size => $entries) {
+    $array = range(0, $entries - 1);
+    $given = ['array' => $array, 'other' => range(0, $entries - 1), 'last' => $entries - 1, 'entries' => $entries];
+    run('in_array', $size, 'in_array($last, $array, true)', $given, $flag);
+    run('array_search', $size, 'array_search($last, $array, true)', $given, static fn (mixed $key): string => $flag($key !== false));
+    foreach ([
+        'array_keys' => 'array_keys($array)',
+        'array_values' => 'array_values($array)',
+        'array_merge' => 'array_merge($array, $other)',
+        'array_reverse' => 'array_reverse($array)',
+        'array_slice' => 'array_slice($array, 1)',
+        'array_flip' => 'array_flip($array)',
+        'array_fill_keys' => 'array_fill_keys($array, $last)',
+        'array_combine' => 'array_combine($array, $other)',
+        'array_diff' => 'array_diff($array, $other)',
+        'array_diff_key' => 'array_diff_key($array, $other)',
+        'array_unique' => 'array_unique($array)',
+        'array_pad' => 'array_pad($array, $entries + 2, $last)',
+        'array_replace' => 'array_replace($array, $other)',
+        'array_replace_recursive' => 'array_replace_recursive($array, $other)',
+        'array_merge_recursive' => 'array_merge_recursive($other)',
+        'array_count_values' => 'array_count_values($array)',
+        'array_fill' => 'array_fill(0, $entries, $last)',
+        'array_chunk' => 'array_chunk($array, 10)',
+        'array_map' => 'array_map(static fn ($value) => $value, $array)',
+        'array_filter' => 'array_filter($array)',
+    ] as $name => $code) {
+        run($name, $size, $code, $given, $count);
+    }
+    run('array_implode', $size, "implode(',', \$array)", $given, $same);
+    run('array_is_list', $size, 'array_is_list($array)', $given, $flag);
+    run('array_reduce', $size, 'array_reduce($array, static fn ($carried, $value) => $value)', $given, static fn (mixed $value): string => $flag($value));
+    run('array_find', $size, 'array_find($array, static fn ($value) => $value === $last)', $given, static fn (mixed $found): string => $flag($found !== null));
+    foreach ([
+        'array_pop' => 'array_pop($copy)',
+        'array_shift' => 'array_shift($copy)',
+        'array_unshift' => 'array_unshift($copy, $last)',
+        'array_splice' => 'array_splice($copy, 1, 1, $other)',
+    ] as $name => $change) {
+        run($name, $size, "\$copy = \$array; $change", $given, $same, 'count($copy)');
+    }
+    $unsorted = array_map(static fn (int $n): int => ($n * 7919) % 10_007, $array);
+    $given = ['unsorted' => $unsorted];
+    run('ksort', $size, '$copy = $unsorted; ksort($copy)', $given);
+    run('usort', $size, '$copy = $unsorted; usort($copy, static fn ($one, $two) => $one <=> $two)', $given);
+    run('sort_ints', $size, '$copy = $unsorted; sort($copy)', $given);
+    run('sort_strings', $size, '$copy = $strings; sort($copy)', ['strings' => array_map(static fn (int $n): string => "key$n", $unsorted)]);
+}
+
+foreach (['int', 'string'] as $size) {
+    $keys = array_map(static fn (int $n): int|string => $size === 'int' ? $n * 7 : "key$n", range(0, 999));
+    $build = static function (array $keys): array {
+        $array = [];
+        foreach ($keys as $n => $key) {
+            $array[$key] = $n;
+        }
+
+        return $array;
+    };
+    $read = static function (array $array, array $keys): int {
+        $ints = 0;
+        foreach ($keys as $key) {
+            $ints += is_int($array[$key]) ? 1 : 0;
+        }
+
+        return $ints;
+    };
+    $isset = static function (array $array, array $keys): int {
+        $set = 0;
+        foreach ($keys as $key) {
+            $set += isset($array[$key]) ? 1 : 0;
+        }
+
+        return $set;
+    };
+    $walk = static function (array $array): void {
+        foreach ($array as $key => $value) {
+        }
+    };
+    $given = ['keys' => $keys, 'array' => $build($keys), 'build' => $build, 'read' => $read, 'isset' => $isset, 'walk' => $walk];
+    run('table_build', $size, '$build($keys)', $given);
+    run('table_read', $size, '$read($array, $keys)', $given);
+    run('table_isset', $size, '$isset($array, $keys)', $given);
+    run('table_foreach', $size, '$walk($array)', $given);
+}
+
+foreach (['short' => $short, 'long' => $long] as $size => $data) {
+    $given = ['data' => $data];
+    run('ltrim', $size, 'ltrim($data)', $given, $same);
+    run('str_repeat', $size, 'str_repeat($data, 4)', $given, $same);
+    run('strcasecmp', $size, 'strcasecmp($data, $data)', $given, $same);
+    run('strncmp', $size, 'strncmp($data, $data, 1 << 20)', $given, $same);
+    run('strspn', $size, "strspn(\$data, 'Hello, PHP# wrd!')", $given, $same);
+    run('strcspn', $size, 'strcspn($data, "\n\r")', $given, $same);
+    run('stripos', $size, "stripos(\$data, 'WORLD')", $given, $same);
+    run('strstr', $size, "strstr(\$data, 'world')", $given, $same);
+    run('strtoupper', $size, 'strtoupper($data)', $given, $same);
+    run('substr_count', $size, "substr_count(\$data, 'lo')", $given, $same);
+    run('substr_replace', $size, "substr_replace(\$data, 'J', 0, 1)", $given, $same);
+    run('ucfirst', $size, 'ucfirst($data)', $given, $same);
+    run('ucwords', $size, 'ucwords($data)', $given, $same);
+    run('preg_quote', $size, 'preg_quote($data)', $given, $same);
+}
+foreach (['short' => '/etc/hosts', 'long' => '/tmp/' . str_repeat('a', 200)] as $size => $path) {
+    run('basename', $size, 'basename($path)', ['path' => $path], $same);
+    run('dirname', $size, 'dirname($path)', ['path' => $path], $same);
+}
+foreach (['short' => ['8.5.1', '8.4.0'], 'long' => ['10.20.30.40-alpha1', '10.20.30.40-beta2']] as $size => [$one, $two]) {
+    run('version_compare', $size, 'version_compare($one, $two)', ['one' => $one, 'two' => $two], $same);
+}
+foreach (['short' => 8, 'long' => 1000] as $size => $entries) {
+    $given = [
+        'numbers' => range(0, $entries - 1),
+        'words' => array_map(static fn (int $at): string => "it's $at", range(0, $entries - 1)),
+        'text' => str_repeat('abcdefgh', $entries),
+    ];
+    run('array_sum', $size, 'array_sum($numbers)', $given);
+    run('md5', $size, 'md5($text)', $given);
+    run('serialize', $size, 'serialize($words)', $given);
+    run('var_export', $size, 'var_export($words, true)', $given);
+}
+
+foreach (['short' => 1, 'long' => 200] as $size => $repeats) {
+    $text = str_repeat('Héllo, PHP# wörld! 世界 ', $repeats);
+    $given = ['text' => $text, 'spaced' => "  \t$text \n ", 'width' => 24 * $repeats];
+    foreach ([
+        'mb_strlen' => 'mb_strlen($text)',
+        'mb_substr' => 'mb_substr($text, 7, 8)',
+        'mb_strpos' => "mb_strpos(\$text, '世界')",
+        'mb_stripos' => "mb_stripos(\$text, 'WÖRLD')",
+        'mb_strrpos' => "mb_strrpos(\$text, 'PHP')",
+        'mb_strstr' => "mb_strstr(\$text, '世')",
+        'mb_substr_count' => "mb_substr_count(\$text, 'l')",
+        'mb_str_split' => 'mb_str_split($text)',
+        'mb_strtoupper' => 'mb_strtoupper($text)',
+        'mb_strtolower' => 'mb_strtolower($text)',
+        'mb_trim' => 'mb_trim($spaced)',
+        'mb_str_pad' => "mb_str_pad(\$text, \$width, '·')",
+        'mb_check_encoding' => 'mb_check_encoding($text)',
+        'mb_scrub' => 'mb_scrub($text)',
+        'mb_ord' => "mb_ord('世')",
+        'mb_chr' => 'mb_chr(0x4E16)',
+        'mb_convert_encoding' => "mb_convert_encoding(\$text, 'UTF-16LE', 'UTF-8')",
+    ] as $name => $code) {
+        run($name, $size, $code, $given);
+    }
 }

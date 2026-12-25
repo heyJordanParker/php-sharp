@@ -33,7 +33,7 @@ fn owned_key_value(key: Key) -> Mixed {
 #[must_use]
 pub fn array_keys(array: &Array, filter: Option<&Mixed>, strict: bool) -> Array {
     if filter.is_none() && array.as_list().is_some() {
-        return Array::list((0..array.len() as i64).map(Mixed::Int));
+        return Array::of_plain((0..array.len() as i64).map(Mixed::Int).collect());
     }
     let wanted = array.iter().filter(|(_, value)| filter.is_none_or(|filter| matches(filter, value, strict)));
 
@@ -70,12 +70,7 @@ pub fn in_array(needle: &Mixed, haystack: &Array, strict: bool) -> bool {
 #[must_use]
 pub fn array_merge(arrays: &[Array]) -> Array {
     if let Some(lists) = arrays.iter().map(Array::as_list).collect::<Option<Vec<_>>>() {
-        let mut values = Vec::with_capacity(lists.iter().map(|list| list.len()).sum());
-        for list in lists {
-            values.extend_from_slice(list);
-        }
-
-        return Array::from(values);
+        return Array::joined(&lists);
     }
     let mut merged = Array::new();
     for array in arrays {
@@ -161,7 +156,7 @@ fn key_from(value: &Mixed, warn: &mut Warn<'_>) -> Key {
 /// PHP's `array_flip`, which takes ints and strings and warns of any other value.
 #[must_use]
 pub fn array_flip(array: &Array, warn: &mut Warn<'_>) -> Array {
-    let mut flipped = Array::new();
+    let mut flipped = Array::with_room(array.len());
     for (key, value) in array.iter() {
         if matches!(value, Mixed::Int(_) | Mixed::String(_)) {
             flipped.insert(key_from(&value, warn), key_value(&key));
@@ -176,7 +171,7 @@ pub fn array_flip(array: &Array, warn: &mut Warn<'_>) -> Array {
 /// PHP's `array_fill_keys`.
 #[must_use]
 pub fn array_fill_keys(keys: &Array, value: &Mixed, warn: &mut Warn<'_>) -> Array {
-    let mut filled = Array::new();
+    let mut filled = Array::with_room(keys.len());
     for (_, key) in keys.iter() {
         filled.insert(key_from(&key, warn), value.clone());
     }
@@ -195,7 +190,7 @@ pub fn array_combine(keys: &Array, values: &Array, warn: &mut Warn<'_>) -> Resul
             "array_combine(): Argument #1 ($keys) and argument #2 ($values) must have the same number of elements",
         ));
     }
-    let mut combined = Array::new();
+    let mut combined = Array::with_room(keys.len());
     for ((_, key), (_, value)) in keys.iter().zip(values.iter()) {
         combined.insert(key_from(&key, warn), value);
     }
@@ -339,7 +334,7 @@ fn only(array: &Array, mut wanted: impl FnMut(&Key, &Mixed) -> bool) -> Array {
     } else {
         for (key, value) in array.entries() {
             if wanted(&key, &value) {
-                kept.push((key.into_owned(), Mixed::clone(&value)));
+                kept.push((Key::clone(&key), Mixed::clone(&value)));
             }
         }
     }
