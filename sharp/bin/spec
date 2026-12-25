@@ -24,8 +24,9 @@
 //
 // With --native <runtime> <system> [<sharp>], it compiles each example that runs with the native compiler, which
 // <sharp>, or else the sharp of the engine's build folder, holds when it is built with it, and runs the program. It counts the examples whose program
-// gives every value their lines claim, and fails when an example sharp/baseline/native-spec lists no longer does. It
-// also counts the examples the compiler refuses, those it leaves out and those that give a different result.
+// gives every value their lines claim, and fails when an example sharp/baseline/native-spec lists no longer does, or
+// the compiler crashes or is stopped on one. It also counts and names the examples the compiler refuses, and counts
+// those it leaves out and those that give a different result.
 
 declare(strict_types=1);
 
@@ -1624,11 +1625,15 @@ function native(string $root, string $runtime, string $system, string $sharp): i
 
     $runs = [];
     $refused = [];
+    $failed = [];
     foreach (run_all($compiles, $work) as $folder => [$stdout, $stderr, $status]) {
+        // The compiler exits 1 when it refuses a program. Any other status is a compiler that crashed or was stopped.
         if ($status === 0) {
             $runs[$folder] = [["$folder/program"], []];
-        } else {
+        } elseif ($status === 1) {
             $refused[$examples[$folder][0]] = trim($stderr . $stdout);
+        } else {
+            $failed[$examples[$folder][0]] = "exit status $status: " . trim($stderr . $stdout);
         }
     }
     $same = [];
@@ -1645,8 +1650,14 @@ function native(string $root, string $runtime, string $system, string $sharp): i
     sort($same);
 
     echo implode('', array_map(static fn (string $id): string => "same: $id\n", $same));
+    foreach ($refused as $id => $why) {
+        echo "refused: $id: " . str_replace("\n", ' ', $why) . "\n";
+    }
     foreach ($differ as $id => $problems) {
         echo "differs: $id: " . implode('; ', $problems) . "\n";
+    }
+    foreach ($failed as $id => $why) {
+        fwrite(STDERR, "The compiler didn't finish on $id, with $why\n");
     }
     echo count($same) . " of $total examples that run give the same on the native build.\n";
     echo count($refused) . ' are refused by the compiler, ' . ($total - count($examples)) . ' are left out by the runner, and '
@@ -1657,7 +1668,7 @@ function native(string $root, string $runtime, string $system, string $sharp): i
         fwrite(STDERR, NATIVE_BASELINE . " lists $id, which no longer gives the same on the native build.\n");
     }
 
-    return $lost === [] ? 0 : 1;
+    return $lost === [] && $failed === [] ? 0 : 1;
 }
 
 /**
