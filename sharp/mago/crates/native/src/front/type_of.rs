@@ -85,32 +85,6 @@ impl<'program> Front<'_, 'program> {
     /// The text of the class value of the type the declaration's type `hint` writes, or none for one that names a type
     /// parameter.
     pub(super) fn hint_text(&self, hint: &Hint<'program>) -> Option<Vec<u8>> {
-        // The checker's text leaves out the names of a tuple's elements, which the class value keeps.
-        match hint {
-            Hint::Tuple(tuple) if tuple.elements.iter().any(|element| element.name.is_some()) => {
-                let elements = tuple.elements.iter().map(|element| {
-                    // The checker keeps the text of a whole declared type only.
-                    let read = || self.written(&element.hint, &[]).ok()?.with(&[]);
-                    let spelled = || match read()? {
-                        Concrete::Value(kind) => {
-                            type_text(&HashMap::default(), &HashMap::default(), &Concrete::Value(kind))
-                        }
-                        _ => None,
-                    };
-                    let text = self.hint_text(&element.hint).or_else(spelled)?;
-                    let named = element.name.as_ref().map(|name| [b" ".as_slice(), name.value].concat());
-
-                    Some([text, named.unwrap_or_default()].concat())
-                });
-                let elements = elements.collect::<Option<Vec<_>>>()?;
-
-                return Some([b"[".as_slice(), &elements.join(&b", "[..]), b"]"].concat());
-            }
-            Hint::Nullable(nullable) if matches!(nullable.hint, Hint::Tuple(_)) => {
-                return Some([self.hint_text(nullable.hint)?, b"?".to_vec()].concat());
-            }
-            _ => {}
-        }
         self.checked.types().declared_text(hint).and_then(class_value)
     }
 
