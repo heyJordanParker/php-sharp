@@ -75,7 +75,7 @@ fn key_value(key: &Key) -> Mixed {
 }
 
 /// What a comparison function says of two values. A `false` asks it again with the two swapped, as PHP does.
-fn answered(callback: &mut Callback<'_>, one: &Mixed, two: &Mixed) -> Ordering {
+pub(crate) fn answered(callback: &mut Callback<'_>, one: &Mixed, two: &Mixed) -> Ordering {
     let answer = callback(&[one.clone(), two.clone()]);
     if matches!(answer, Mixed::Bool(false)) {
         return long(&callback(&[two.clone(), one.clone()])).cmp(&0).reverse();
@@ -85,7 +85,7 @@ fn answered(callback: &mut Callback<'_>, one: &Mixed, two: &Mixed) -> Ordering {
 }
 
 /// PHP's `(int)` of what a comparison function returns.
-fn long(value: &Mixed) -> i64 {
+pub(crate) fn long(value: &Mixed) -> i64 {
     match value {
         Mixed::Null => 0,
         Mixed::Bool(value) => i64::from(*value),
@@ -382,7 +382,7 @@ fn insertion_sort<T>(order: &mut [T], after: &mut impl FnMut(&T, &T) -> bool) {
 }
 
 /// `zend_sort`: a quicksort that leaves 16 entries or fewer to [`insertion_sort`].
-fn zend_sort<T>(mut order: &mut [T], after: &mut impl FnMut(&T, &T) -> bool) {
+pub(crate) fn zend_sort<T>(mut order: &mut [T], after: &mut impl FnMut(&T, &T) -> bool) {
     loop {
         let length = order.len();
         if length <= 16 {

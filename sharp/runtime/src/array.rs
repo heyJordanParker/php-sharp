@@ -1,5 +1,6 @@
 //! ext/standard/array.c, and `implode` of string.c.
 
+use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::ops::Range;
 
@@ -13,6 +14,7 @@ use crate::mixed::text_of;
 use crate::names;
 use crate::number::is_numeric;
 use crate::number::numeric_prefix;
+use crate::sort;
 use crate::value::Key;
 use crate::value::Text;
 
@@ -1117,4 +1119,214 @@ pub fn range(start: &Mixed, end: &Mixed, step: Option<&Mixed>, warn: &mut Warn<'
     let elements = (0..=size).map(|at| Mixed::Int(from.wrapping_add(step.wrapping_mul(at.cast_signed()))));
 
     Ok(Array::of_plain(elements.collect()))
+}
+
+/// What the sort-and-walk of PHP's `array_udiff` and `array_uintersect` families finds an entry by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Matched {
+    /// Its value, under any key.
+    Value,
+    /// Its key, with any value.
+    Key,
+    /// Its key and its value.
+    Entry,
+}
+
+/// The comparisons a call takes from the caller. PHP compares a value and a key it has no function for by their text.
+pub struct Compared<'call, 'values, 'keys> {
+    pub values: Option<&'call mut Callback<'values>>,
+    pub keys: Option<&'call mut Callback<'keys>>,
+    pub warn: &'call mut dyn FnMut(&str),
+}
+
+impl Compared<'_, '_, '_> {
+    fn values(&mut self, one: &Mixed, two: &Mixed) -> Ordering {
+        match &mut self.values {
+            Some(callback) => sort::answered(*callback, one, two),
+            None => text_of(one, &mut *self.warn).cmp(&text_of(two, &mut *self.warn)),
+        }
+    }
+
+    fn keys(&mut self, one: &Key, two: &Key) -> Ordering {
+        match &mut self.keys {
+            Some(callback) => sort::answered(*callback, &key_value(one), &key_value(two)),
+            None => text_of(&key_value(one), &mut *self.warn).cmp(&text_of(&key_value(two), &mut *self.warn)),
+        }
+    }
+
+    /// The entries of each array, in the order the walk reads them.
+    fn sorted(&mut self, matched: Matched, arrays: &[Array]) -> Vec<Vec<(Key, Mixed)>> {
+        arrays
+            .iter()
+            .map(|array| {
+                let mut entries: Vec<(Key, Mixed)> = array.iter().collect();
+                sort::zend_sort(&mut entries, &mut |one: &(Key, Mixed), two: &(Key, Mixed)| {
+                    let order = match matched {
+                        Matched::Value => self.values(&one.1, &two.1),
+                        Matched::Key | Matched::Entry => self.keys(&one.0, &two.0),
+                    };
+                    order == Ordering::Greater
+                });
+
+                entries
+            })
+            .collect()
+    }
+}
+
+/// PHP's `array_udiff`: the entries of the first array that are in no other.
+///
+/// `array_diff_ukey`, `array_diff_uassoc` and `array_udiff_uassoc` too. It walks the sorted arrays as PHP does, so
+/// the callbacks are asked what PHP asks them.
+///
+/// # Panics
+///
+/// Panics for no array.
+#[must_use]
+pub fn array_udiff(matched: Matched, arrays: &[Array], mut compared: Compared<'_, '_, '_>) -> Array {
+    let lists = compared.sorted(matched, arrays);
+    let mut kept = arrays[0].clone();
+    let (first, others) = (&lists[0], &lists[1..]);
+    let mut places = vec![0; others.len()];
+    let mut at = 0;
+    while let Some(entry) = first.get(at) {
+        let mut order = Ordering::Greater;
+        for (list, place) in others.iter().zip(&mut places) {
+            if matched == Matched::Value {
+                while let Some(other) = list.get(*place) {
+                    order = compared.values(&entry.1, &other.1);
+                    if order != Ordering::Greater {
+                        break;
+                    }
+                    *place += 1;
+                }
+                if order == Ordering::Equal {
+                    *place += usize::from(*place < list.len());
+                    break;
+                }
+                continue;
+            }
+            let mut found = *place;
+            while let Some(other) = list.get(found) {
+                order = compared.keys(&entry.0, &other.0);
+                if order == Ordering::Equal {
+                    break;
+                }
+                found += 1;
+            }
+            if order != Ordering::Equal {
+                continue;
+            }
+            if matched == Matched::Key {
+                break;
+            }
+            if let Some(other) = list.get(found) {
+                if compared.values(&entry.1, &other.1) == Ordering::Equal {
+                    break;
+                }
+                order = Ordering::Less;
+            }
+        }
+        // Those the same as this one go or stay with it. Keys are all different, so only values repeat.
+        loop {
+            let gone = &first[at];
+            if order == Ordering::Equal {
+                kept.remove(&gone.0);
+            }
+            at += 1;
+            let Some(next) = first.get(at) else {
+                return kept;
+            };
+            if matched != Matched::Value || compared.values(&first[at - 1].1, &next.1) != Ordering::Equal {
+                break;
+            }
+        }
+    }
+
+    kept
+}
+
+/// PHP's `array_uintersect`: the entries of the first array that are in every other.
+///
+/// `array_intersect_ukey`, `array_intersect_uassoc` and `array_uintersect_uassoc` too, by PHP's walk.
+///
+/// # Panics
+///
+/// Panics for no array.
+#[must_use]
+pub fn array_uintersect(matched: Matched, arrays: &[Array], mut compared: Compared<'_, '_, '_>) -> Array {
+    let lists = compared.sorted(matched, arrays);
+    let mut kept = arrays[0].clone();
+    let (first, others) = (&lists[0], &lists[1..]);
+    let mut places = vec![0; others.len()];
+    let mut at = 0;
+    while let Some(entry) = first.get(at) {
+        let mut order = Ordering::Equal;
+        let mut differs = 0;
+        for (number, (list, place)) in others.iter().zip(&mut places).enumerate() {
+            while let Some(other) = list.get(*place) {
+                order = match matched {
+                    Matched::Value => compared.values(&entry.1, &other.1),
+                    Matched::Key | Matched::Entry => compared.keys(&entry.0, &other.0),
+                };
+                if order != Ordering::Greater {
+                    break;
+                }
+                *place += 1;
+            }
+            if matched == Matched::Entry
+                && order == Ordering::Equal
+                && let Some(other) = list.get(*place)
+                && compared.values(&entry.1, &other.1) != Ordering::Equal
+            {
+                order = Ordering::Greater;
+            }
+            if *place == list.len() {
+                for (key, _) in &first[at..] {
+                    kept.remove(key);
+                }
+                return kept;
+            }
+            if order != Ordering::Equal {
+                differs = number;
+                break;
+            }
+            *place += 1;
+        }
+        loop {
+            if order != Ordering::Equal {
+                kept.remove(&first[at].0);
+            }
+            at += 1;
+            let Some(next) = first.get(at) else {
+                return kept;
+            };
+            if matched != Matched::Value {
+                break;
+            }
+            let ended = if order == Ordering::Equal {
+                compared.values(&first[at - 1].1, &next.1) != Ordering::Equal
+            } else {
+                compared.values(&next.1, &others[differs][places[differs]].1) != Ordering::Less
+            };
+            if ended {
+                break;
+            }
+        }
+    }
+
+    kept
+}
+
+/// PHP's `array_udiff_assoc`, and `array_uintersect_assoc` when `everywhere`.
+///
+/// The entries of the first array whose key holds a value the callback calls the same in none of the others, or in
+/// every one of them.
+#[must_use]
+pub fn array_udiff_assoc(array: &Array, others: &[Array], callback: &mut Callback<'_>, everywhere: bool) -> Array {
+    only(array, |key, value| {
+        let mut same =
+            |other: &Array| other.get(key).is_some_and(|held| sort::long(&callback(&[value.clone(), held])) == 0);
+        if everywhere { others.iter().all(same) } else { !others.iter().any(&mut same) }
+    })
 }

@@ -587,6 +587,7 @@ fn sorts() {
             sort::ksort(&mut copy, sort::SORT_REGULAR, &mut |_| {});
             copy
         });
+        compared_cases(size, &ints);
         case("usort", size, None, || {
             let mut copy = ints.clone();
             sort::usort(&mut copy, &mut |args| match args {
@@ -597,6 +598,47 @@ fn sorts() {
         });
     }
 }
+
+/// The functions that compare two arrays by the caller's functions, each with one array against itself.
+fn compared_cases(size: &str, ints: &Array) {
+    let both = |given: &[Mixed]| match given {
+        [one, two] => Mixed::Int(one.compare(two) as i64),
+        _ => Mixed::Null,
+    };
+    let arrays = [ints.clone(), ints.clone()];
+    let by = |matched, values: bool, keys: bool, walk: Walk| {
+        let (mut of_values, mut of_keys, mut warn) = (both, both, |_: &str| {});
+        let compared = array::Compared {
+            values: values.then_some(&mut of_values as &mut array::Callback<'_>),
+            keys: keys.then_some(&mut of_keys as &mut array::Callback<'_>),
+            warn: &mut warn,
+        };
+        walk(matched, black_box(&arrays), compared)
+    };
+    for (name, matched, values, keys) in [
+        ("array_udiff", array::Matched::Value, true, false),
+        ("array_diff_ukey", array::Matched::Key, false, true),
+        ("array_diff_uassoc", array::Matched::Entry, false, true),
+        ("array_udiff_uassoc", array::Matched::Entry, true, true),
+    ] {
+        case(name, size, None, || by(matched, values, keys, array::array_udiff));
+    }
+    for (name, matched, values, keys) in [
+        ("array_uintersect", array::Matched::Value, true, false),
+        ("array_intersect_ukey", array::Matched::Key, false, true),
+        ("array_intersect_uassoc", array::Matched::Entry, false, true),
+        ("array_uintersect_uassoc", array::Matched::Entry, true, true),
+    ] {
+        case(name, size, None, || by(matched, values, keys, array::array_uintersect));
+    }
+    for (name, everywhere) in [("array_udiff_assoc", false), ("array_uintersect_assoc", true)] {
+        case(name, size, None, || {
+            array::array_udiff_assoc(black_box(&arrays[0]), &arrays[1..], &mut { both }, everywhere)
+        });
+    }
+}
+
+type Walk = fn(array::Matched, &[Array], array::Compared<'_, '_, '_>) -> Array;
 
 /// Escaping, stripping and query text, of a short and a long input.
 fn web() {
