@@ -5050,7 +5050,7 @@ impl<'program> Front<'program, '_> {
                 Concrete::Object(_) => Some(b"o".to_vec()),
                 Concrete::Value(Type::Mixed) => Some(b"a".to_vec()),
                 Concrete::Nullable(held) if matches!(**held, Concrete::Object(_)) => Some(b"?o".to_vec()),
-                found => shape_of(found),
+                found => claim_shape(found),
             })
         };
         let Some(shape) = shape else {
@@ -9189,6 +9189,24 @@ fn shape_of(kind: &Concrete) -> Option<Vec<u8>> {
     shape.insert(0, prefix);
 
     Some(shape)
+}
+
+/// The shape a claimed value is read by: as [`shape_of`] gives it, and `T`, the number of elements and each one's shape
+/// for a tuple, alone or in a `List`.
+fn claim_shape(kind: &Concrete) -> Option<Vec<u8>> {
+    match kind {
+        Concrete::Tuple(elements) => {
+            let mut shape = vec![b'T', u8::try_from(elements.len()).ok()?];
+            for element in elements {
+                shape.append(&mut claim_shape(element)?);
+            }
+
+            Some(shape)
+        }
+        Concrete::List(element) => claim_shape(element).map(|held| [b"L".as_slice(), &held].concat()),
+        Concrete::Nullable(element) => claim_shape(element).map(|held| [b"?".as_slice(), &held].concat()),
+        _ => shape_of(kind),
+    }
 }
 
 /// `first` and `second`, where `second`, a `kind`, was written before `first` and so runs before it.
