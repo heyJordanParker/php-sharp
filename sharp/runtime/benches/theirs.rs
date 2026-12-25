@@ -894,18 +894,20 @@ fn main() {
             copy
         });
         case("ksort", size, None, || black_box(&ints).iter().copied().enumerate().collect::<IndexMap<_, _>>());
-        // Each sorts both arrays by the caller's comparison and walks them side by side, keeping what is in both or not.
+        // Each sorts both arrays by the caller's comparison. Those by value then walk them side by side.
+        for (name, shared) in [("array_udiff", false), ("array_uintersect", true)] {
+            case(name, size, None, || walked(black_box(&ints), black_box(&ints), shared));
+        }
+        // Those by key look for each key from the start of the other array, as PHP's walk does.
         for (name, shared) in [
-            ("array_udiff", false),
             ("array_diff_ukey", false),
             ("array_diff_uassoc", false),
             ("array_udiff_uassoc", false),
-            ("array_uintersect", true),
             ("array_intersect_ukey", true),
             ("array_intersect_uassoc", true),
             ("array_uintersect_uassoc", true),
         ] {
-            case(name, size, None, || walked(black_box(&ints), black_box(&ints), shared));
+            case(name, size, None, || searched(black_box(&ints), black_box(&ints), shared));
         }
         for (name, shared) in [("array_udiff_assoc", false), ("array_uintersect_assoc", true)] {
             case(name, size, None, || {
@@ -945,6 +947,15 @@ where
             second.get(at).is_some_and(|other| black_box(other.cmp(value)).is_eq()) == shared
         })
         .collect()
+}
+
+fn searched<T>(one: &[T], two: &[T], shared: bool) -> Vec<T>
+where
+    T: Copy,
+{
+    let found = |key: usize| (0..two.len()).any(|other| black_box(other.cmp(&key)).is_eq());
+
+    one.iter().copied().zip(0..).filter(|&(_, key)| found(key) == shared).map(|(value, _)| value).collect()
 }
 
 fn stored() {
