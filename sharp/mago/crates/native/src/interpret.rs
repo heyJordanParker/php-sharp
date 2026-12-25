@@ -787,40 +787,44 @@ fn execute(
     returned
 }
 
-/// The native stack that runs inside runs may take, half of the smallest stack a thread here has.
-const NATIVE_STACK: usize = 1 << 20;
+/// How many runs may be inside one another, past which the recursion is taken to be endless.
+const DEEPEST: u32 = 8192;
+
+/// The runs that stay on the thread's own stack, which the smallest thread here holds.
+const ON_THE_THREAD: u32 = 32;
 
 thread_local! {
-    /// Where the native stack stood at this thread's outermost run, or 0 with no run going on.
-    static OUTERMOST: Cell<usize> = const { Cell::new(0) };
+    static NESTED: Cell<u32> = const { Cell::new(0) };
 }
 
-/// One run of a function's frames. A call keeps its frame on the heap, but a run inside a run, as a callback, a magic
-/// method, a generator and an included file start, takes native stack.
-struct Nesting {
-    outermost: bool,
-}
+/// One run inside the ones that go on. A call keeps its frame on the heap, but a run inside a run, as a callback, a
+/// magic method, a generator and an included file start, takes native stack.
+struct Nesting;
 
 impl Nesting {
     fn enter() -> Result<Self, Fault> {
-        let marker = 0u8;
-        let here = std::ptr::from_ref(std::hint::black_box(&marker)) as usize;
-        let first = OUTERMOST.get();
-        if first == 0 {
-            OUTERMOST.set(here);
-        } else if first.saturating_sub(here) > NATIVE_STACK {
+        let depth = NESTED.get();
+        if depth == DEEPEST {
             return Err(Fault::Deep);
         }
+        NESTED.set(depth + 1);
 
-        Ok(Self { outermost: first == 0 })
+        Ok(Self)
+    }
+
+    /// Runs on more stack from the heap once the thread's own runs short.
+    fn on_enough_stack<T>(&self, run: impl FnOnce() -> T) -> T {
+        if NESTED.get() <= ON_THE_THREAD {
+            return run();
+        }
+
+        stacker::maybe_grow(512 << 10, 8 << 20, run)
     }
 }
 
 impl Drop for Nesting {
     fn drop(&mut self) {
-        if self.outermost {
-            OUTERMOST.set(0);
-        }
+        NESTED.set(NESTED.get() - 1);
     }
 }
 
@@ -847,13 +851,27 @@ fn run_frames(
     arguments: Vec<Mixed>,
     values: &mut Vec<Mixed>,
     words: &mut Vec<i64>,
+    suspension: Option<&mut generator::Suspension>,
+    runs: (&[u8], &Mixed),
+    output: &mut impl Write,
+) -> Result<Mixed, Fault> {
+    let nesting = Nesting::enter()?;
+
+    nesting.on_enough_stack(|| turns(written, main, arguments, values, words, suspension, runs, output))
+}
+
+fn turns(
+    written: &Rc<Written>,
+    main: usize,
+    arguments: Vec<Mixed>,
+    values: &mut Vec<Mixed>,
+    words: &mut Vec<i64>,
     // What a generator's function takes and leaves, which only the first function's `yield` uses.
     mut suspension: Option<&mut generator::Suspension>,
     // The class the first function's code is in, when it is a text a method runs, and that method's object.
     (class, this): (&[u8], &Mixed),
     output: &mut impl Write,
 ) -> Result<Mixed, Fault> {
-    let _nesting = Nesting::enter()?;
     let mut function = main;
     let mut code = written.functions.get(function).ok_or(Fault::Form)?;
     let mut at = 0;

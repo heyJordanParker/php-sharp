@@ -19,7 +19,7 @@ workspace = true
 llvm = ["dep:inkwell", "dep:cc"]
 # The interpreter, which holds PHP's values as sharp/runtime does. No `mago` takes it: the runtime is the native
 # program's own, with an allocator of its own.
-interpret = ["dep:sharp-runtime"]
+interpret = ["dep:sharp-runtime", "dep:stacker"]
 
 [[test]]
 name = "native"
@@ -55,6 +55,7 @@ mago-syntax = { workspace = true }
 mago-word = { workspace = true }
 # `cargo hakari manage-deps` stops on a member outside sharp/mago, so this line is written by hand.
 sharp-runtime = { path = "../../../runtime", optional = true }
+stacker = { workspace = true, optional = true }
 workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
 [build-dependencies]
