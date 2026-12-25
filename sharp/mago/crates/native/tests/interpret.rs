@@ -2012,6 +2012,59 @@ Other::ask();
     Ok(())
 }
 
+/// PHP 8.5 prints these.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_text_greps_converts_and_formats_as_php_does() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Made
+{
+    public static function run(string $view): int
+    {
+        require $view;
+        return 0;
+    }
+}
+";
+    let text = "<?php
+var_export(preg_grep(\"/a/\", [\"x\"=>\"ab\", 3=>\"c\", 4=>\"ba\"])); echo \"\\n\";
+var_export(preg_grep(\"/(/\", [\"a\"])); echo \"\\n\";
+echo sleep(0), \";\", usleep(1), base_convert(\"ff\", 16, 2), \";\", strlen(random_bytes(4)), \";\", random_int(5, 5), \";\";
+echo is_int(hrtime(true)) ? \"i\" : \"n\", count(hrtime()), \";\", number_format(1234567.891, 2), \";\", number_format(0.5), \";\", number_format(1234.5, 1, \",\", \" \"), \"\\n\";
+echo wordwrap(\"The quick brown fox\", 9, \"\\n\", false), \";\", levenshtein(\"kitten\", \"sitting\"), \";\", preg_quote(\"a.b*c#\", \"#\"), \";\", gethostname() !== \"\" ? \"h\" : \"n\", \"\\n\";
+var_export(array_column([[\"id\"=>2,\"n\"=>\"a\"],[\"id\"=>5,\"n\"=>\"b\"]], \"n\", \"id\")); echo \"\\n\";
+echo var_export(realpath(\"/nonexistent\"), true), \";\", realpath(\"/tmp/../tmp\") !== false ? \"r\" : \"f\", \"\\n\";
+try { base_convert(\"1\", 1, 2); } catch (ValueError $e) { echo $e->getMessage(), \"\\n\"; }
+try { sleep(-1); } catch (ValueError $e) { echo $e->getMessage(), \"\\n\"; }
+try { random_int(2, 1); } catch (ValueError $e) { echo $e->getMessage(), \"\\n\"; }
+try { random_bytes(0); } catch (ValueError $e) { echo $e->getMessage(), \"\\n\"; }
+";
+    let folder = tempfile::tempdir()?;
+    let view = folder.path().join("view.php");
+    std::fs::write(&view, text)?;
+    let path = view.as_os_str().as_encoded_bytes().to_vec();
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(path)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"run", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    let view = view.canonicalize()?.display().to_string();
+    let said = concat!(
+        "array (\n  'x' => 'ab',\n  4 => 'ba',\n)\n",
+        "\nWarning: preg_grep(): Compilation failed: missing closing parenthesis at offset 1 in {view} on line 3\n",
+        "false\n0;11111111;4;5;i2;1,234,567.89;1;1 234,5\nThe quick\nbrown fox;3;a\\.b\\*c\\#;h\n",
+        "array (\n  2 => 'a',\n  5 => 'b',\n)\nfalse;r\n",
+        "base_convert(): Argument #2 ($from_base) must be between 2 and 36 (inclusive)\n",
+        "sleep(): Argument #1 ($seconds) must be greater than or equal to 0\n",
+        "random_int(): Argument #1 ($min) must be less than or equal to argument #2 ($max)\n",
+        "random_bytes(): Argument #1 ($length) must be greater than 0\n0\n",
+    );
+    assert_eq!(compiled(&program)?, said.replace("{view}", &view));
+
+    Ok(())
+}
+
 /// PHP 8.5 prints this line.
 #[cfg(feature = "llvm")]
 #[test]
