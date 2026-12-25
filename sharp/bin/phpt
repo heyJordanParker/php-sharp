@@ -1,0 +1,163 @@
+#!/usr/bin/env php
+<?php
+// Runs each PHP test of a folder, a `.phpt` file, through a native program that runs the test's file as text, and counts
+// what passes. A large folder takes several minutes, so a run starts no test after its time is up, and the next run goes
+// on. Each test's outcome is one line of sharp/build/phpt/<folder>.tsv. It runs on macOS, after sharp/llvm/build.
+
+const WORKERS = 6;
+const RUN_SECONDS = 230;
+const TEST_SECONDS = 20;
+
+$root = dirname(__DIR__, 2);
+$folder = realpath($argv[1] ?? '') ?: exit("usage: sharp/bin/phpt <folder of tests>\n");
+PHP_OS_FAMILY === 'Darwin' || exit("sharp/bin/phpt runs on macOS\n");
+$build = "$root/sharp/build/phpt";
+$name = trim(str_replace('/', '-', str_replace($root, '', $folder)), '-');
+$report = "$build/$name.tsv";
+$host = "$build/host";
+
+$tests = [];
+foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($folder, FilesystemIterator::SKIP_DOTS)) as $file) {
+    if ($file->getExtension() === 'phpt') {
+        $tests[] = substr($file->getPathname(), strlen($folder) + 1);
+    }
+}
+sort($tests);
+$done = [];
+foreach (is_file($report) ? file($report) : [] as $line) {
+    $done[explode("\t", $line)[1]] = true;
+}
+
+// A new round builds the program and copies the tests, which may write beside themselves.
+if ($done === [] || count($done) >= count($tests)) {
+    $done = [];
+    is_dir($build) || mkdir($build, 0777, true);
+    $platform = 'darwin-' . php_uname('m');
+    $mago = "$root/sharp/build/$platform/mago";
+    putenv("CARGO_TARGET_DIR=$mago");
+    putenv("LLVM_SYS_231_PREFIX=$root/sharp/build/$platform-llvm/install");
+    putenv('SHARP_SYSTEM_LIBRARIES=' . trim(shell_exec('xcrun --show-sdk-path')));
+    putenv("SHARP_EVAL_ARCHIVE=$mago/release/libmago_native.a");
+    foreach ([
+        'cargo rustc -q --release -p mago-native --features interpret --lib --crate-type staticlib',
+        'cargo build -q --release -p mago-native --features llvm,interpret --example phpt_host',
+        escapeshellarg("$mago/release/examples/phpt_host") . ' ' . escapeshellarg($host),
+    ] as $command) {
+        passthru('cd ' . escapeshellarg("$root/sharp/mago") . " && $command", $failed);
+        $failed === 0 || exit($failed);
+    }
+    for ($worker = 0; $worker < WORKERS; $worker++) {
+        is_dir("$build/$worker/$name") || mkdir("$build/$worker/$name", 0777, true);
+        passthru('cp -R ' . escapeshellarg("$folder/.") . ' ' . escapeshellarg("$build/$worker/$name"));
+    }
+    file_put_contents($report, '');
+}
+
+function section(string $text, string $name): ?string
+{
+    return preg_match("/^--{$name}--\n(.*?)(?=^--[A-Z_]+--\n|\z)/ms", $text, $match) ? $match[1] : null;
+}
+
+/** The pattern PHP's run-tests.php makes of an EXPECTF section. */
+function pattern(string $expected): string
+{
+    $holds = [
+        '%e' => '\/', '%s' => '[^\r\n]+', '%S' => '[^\r\n]*', '%a' => '.+?', '%A' => '.*?', '%w' => '\s*',
+        '%i' => '[+-]?\d+', '%d' => '\d+', '%x' => '[0-9a-fA-F]+', '%c' => '.', '%0' => '\x00', '%%' => '%',
+        '%f' => '[+-]?(?:\d+|(?=\.\d))(?:\.\d+)?(?:[Ee][+-]?\d+)?',
+    ];
+    $written = '';
+    // What stands between two `%r` is a pattern already.
+    foreach (preg_split('/%r(.*?)%r/s', $expected, -1, PREG_SPLIT_DELIM_CAPTURE) as $at => $part) {
+        $written .= $at % 2 ? "($part)" : strtr(preg_quote($part, '/'), $holds);
+    }
+
+    return "/^$written\$/s";
+}
+
+/** What the program printed against what the test expects: its kind, and why where it did not pass. */
+function judged(string $text, string $printed, string $said, int $status): array
+{
+    // The host prints what its `run` gave after the text's own output.
+    $printed = str_ends_with($printed, "0\n") ? substr($printed, 0, -2) : $printed;
+    $printed = trim(str_replace("\r\n", "\n", $printed));
+    if (($expected = section($text, 'EXPECT')) !== null) {
+        $passed = $printed === trim($expected);
+    } elseif (($expected = section($text, 'EXPECTF')) !== null) {
+        $passed = preg_match(pattern(trim($expected)), $printed) === 1;
+    } else {
+        $expected = str_replace('/', '\/', trim(section($text, 'EXPECTREGEX') ?? ''));
+        $passed = preg_match("/^$expected\$/s", $printed) === 1;
+    }
+    if ($status === 0 && $passed) {
+        return ['pass', ''];
+    }
+    if (preg_match('/[^\n]*not (?:compiled|interpreted) yet[^\n]*/', $said . $printed, $refused)) {
+        return ['refused', $refused[0]];
+    }
+    if ($status < 0 || $status > 128 || (str_contains($said, 'panicked') && !str_contains($said . $printed, 'error: '))) {
+        return ['crash', "status $status " . strtok(trim($said), "\n")];
+    }
+
+    return ['differs', (string) strtok(trim($said), "\n")];
+}
+
+$left = array_values(array_filter($tests, fn (string $test) => !isset($done[$test])));
+$record = fopen($report, 'a');
+$note = function (string $kind, string $test, string $why = '') use ($record): void {
+    fwrite($record, "$kind\t$test\t" . substr(strtr($why, "\t\n", '  '), 0, 300) . "\n");
+};
+$running = [];
+$start = hrtime(true);
+$in_time = fn (): bool => hrtime(true) - $start < RUN_SECONDS * 1e9;
+while ($running !== [] || ($left !== [] && $in_time())) {
+    for ($worker = 0; $worker < WORKERS && $left !== [] && $in_time(); $worker++) {
+        if (isset($running[$worker])) {
+            continue;
+        }
+        $test = array_shift($left);
+        $text = str_replace("\r\n", "\n", file_get_contents("$folder/$test"));
+        $file = section($text, 'FILE');
+        if ($file === null) {
+            $note('other', $test);
+            continue;
+        }
+        $cwd = dirname("$build/$worker/$name/$test");
+        file_put_contents("$cwd/zc.php", $file);
+        $streams = [1 => ['file', "$build/$worker/printed", 'w'], 2 => ['file', "$build/$worker/said", 'w']];
+        $process = proc_open([$host], $streams, $pipes, $cwd);
+        $running[$worker] = [$process, $test, $text, hrtime(true)];
+    }
+    foreach ($running as $worker => [$process, $test, $text, $began]) {
+        $state = proc_get_status($process);
+        if ($state['running'] && hrtime(true) - $began <= TEST_SECONDS * 1e9) {
+            continue;
+        }
+        if ($state['running']) {
+            proc_terminate($process, 9);
+            $note('crash', $test, 'hangs');
+        } else {
+            $printed = file_get_contents("$build/$worker/printed");
+            $said = file_get_contents("$build/$worker/said");
+            $status = $state['signaled'] ? -$state['termsig'] : $state['exitcode'];
+            [$kind, $why] = judged($text, $printed, $said, $status);
+            $note($kind, $test, $why);
+        }
+        proc_close($process);
+        unset($running[$worker]);
+    }
+    usleep(1000);
+}
+
+$counts = [];
+foreach (file($report) as $line) {
+    $kind = explode("\t", $line)[0];
+    $counts[$kind] = ($counts[$kind] ?? 0) + 1;
+}
+ksort($counts);
+$ran = array_sum($counts);
+echo "$ran of ", count($tests), ':';
+foreach ($counts as $kind => $count) {
+    echo " $count $kind";
+}
+echo $ran < count($tests) ? ". Run it again to go on.\n" : ". Every outcome is in $report\n";
