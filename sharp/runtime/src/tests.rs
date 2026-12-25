@@ -1,7 +1,8 @@
-//! What a test program says to `sharp test`, one JSON line each.
+//! What a test program says to `sharp test`, one report each: a record separator, a line of JSON and a line break. The
+//! separator ends whatever a test printed before it.
 //!
-//! It names the tests of its share, then gives each one's start and what it threw. `sharp test` lists the tests in the
-//! file `SHARP_TEST_LIST` names, and starts the program as `run <share> <of>`.
+//! It names the tests of its share, then what each one threw, in that order. `sharp test` lists the tests in the file
+//! `SHARP_TEST_LIST` names, and starts the program as `run <share> <of>`.
 
 use std::fmt::Write as _;
 use std::io::Write as _;
@@ -47,10 +48,10 @@ fn quoted(text: &str) -> String {
     quoted
 }
 
-fn say(line: &str) {
+fn say(report: &str) {
     let mut output = std::io::stdout().lock();
     // A `sharp test` that stopped reading has no use for the rest.
-    let _ = writeln!(output, "{line}").and_then(|()| output.flush());
+    let _ = writeln!(output, "\u{1e}{report}").and_then(|()| output.flush());
 }
 
 /// The test's place among the listed ones.
@@ -102,28 +103,21 @@ pub extern "C" fn sharp_test_list() -> bool {
             format!("{{\"at\":{at},\"label\":{},\"test\":{}}}", quoted(&case.label), quoted(&case.test))
         })
         .collect();
-    say(&format!("\n{{\"cases\":[{}]}}", mine.join(",")));
+    say(&format!("{{\"cases\":[{}]}}", mine.join(",")));
 
     true
 }
 
-/// Whether this process runs the test, which it then says it starts.
+/// Whether this process runs the test.
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_test_starts(test: ManuallyDrop<Text>) -> bool {
-    let Some(at) = place(&String::from_utf8_lossy(&test)).filter(|&at| is_mine(at)) else {
-        return false;
-    };
-    let label = CASES.lock().unwrap_or_else(PoisonError::into_inner)[at].label.clone();
-    say(&format!("{{\"at\":{at},\"starts\":{}}}", quoted(&label)));
-
-    true
+pub extern "C" fn sharp_test_runs(test: ManuallyDrop<Text>) -> bool {
+    place(&String::from_utf8_lossy(&test)).is_some_and(is_mine)
 }
 
-/// The line break ends whatever the test printed.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_test_passed(test: ManuallyDrop<Text>) -> bool {
     let at = place(&String::from_utf8_lossy(&test)).unwrap_or_default();
-    say(&format!("\n{{\"at\":{at},\"failure\":null}}"));
+    say(&format!("{{\"at\":{at},\"failure\":null}}"));
 
     true
 }
@@ -139,7 +133,7 @@ pub unsafe extern "C" fn sharp_test_failed(test: ManuallyDrop<Text>, exception: 
     let (file, line) = CHECK.lock().unwrap_or_else(PoisonError::into_inner).clone();
     // SAFETY: the caller's contract above.
     let failure = exception.map(|exception| unsafe { exception.failure(&file, line) }).unwrap_or_default();
-    say(&format!("\n{{\"at\":{at},\"failure\":{}}}", quoted(&failure)));
+    say(&format!("{{\"at\":{at},\"failure\":{}}}", quoted(&failure)));
 
     true
 }
