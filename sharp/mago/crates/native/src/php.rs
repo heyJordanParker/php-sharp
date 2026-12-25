@@ -2598,13 +2598,13 @@ impl<'program> Front<'program> {
         // A parent constructor that keeps `$this` to itself reaches only the parent's properties, which it sets.
         let kept = constructs && {
             let id = self.use_class(held)?;
-            !hands_out_this(Node::Method(method))
+            !(hands_out_this(Node::Method(method)) || scope::runs_text(Node::Method(method)))
                 || body.unset.iter().all(|index| *index < self.used[id.0].properties.len())
         };
         if matches!(receiver, Some(mir::Expression::Local(mir::Local(0))))
             && !body.unset.is_empty()
             && !kept
-            && (by_object || reads_this(Node::Method(method)))
+            && (by_object || reads_this(Node::Method(method)) || scope::runs_text(Node::Method(method)))
         {
             return self.refuse(expression, "A call before every property is set");
         }
