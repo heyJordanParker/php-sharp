@@ -4277,5 +4277,35 @@ true true
 OUTPUT
 echo "The native program's List and nullable struct equality ran as expected."
 
+# The number methods of `int` and `float` come from the standard library's extensions, spec section 25.
+cd "$project"
+"$sharp" new console numbers-app
+cd numbers-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        const int owed = -7;
+        const float price = -2.5;
+        this.console.writeLine(`${owed.floorDiv(2)} ${owed.mod(2)}`);
+        this.console.writeLine(`${price.floor() == -3.0} ${price.ceil() == -2.0}`);
+    }
+}
+SHARP
+"$sharp" debug native "$project/numbers" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/numbers" > numbers.out
+diff - numbers.out <<'OUTPUT'
+-4 1
+true true
+OUTPUT
+echo "The native program's number methods ran as expected."
+
 cd "$root"
 "$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" sharp/bin/spec --native "$SHARP_RUNTIME_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES" "$sharp"
