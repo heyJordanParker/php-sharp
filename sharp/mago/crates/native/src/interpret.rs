@@ -587,6 +587,8 @@ enum By {
     ToArray,
     /// What a `foreach` over the first value runs over.
     Iterated,
+    /// A new `stdClass`.
+    StdClass,
     Function,
     Static,
     /// A method of the object, the first value.
@@ -1039,6 +1041,7 @@ fn run_frames(
                                 _ => return Err(Fault::Form),
                             }
                         }
+                        (By::StdClass, _) => std_class::new(),
                         (By::Value, _) => {
                             let mut given = given.into_iter();
                             let callee = given.next().unwrap_or(Mixed::Null);
