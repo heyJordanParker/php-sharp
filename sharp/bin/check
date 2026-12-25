@@ -258,24 +258,31 @@ release() {
 # commit that adds a library member its compiler knows would otherwise give master's sharp a library it can't compile
 # (#2403).
 speed_baseline() {
-  local base found commit run
-  base="$(cd "$root" && gh api "repos/{owner}/{repo}/compare/master...$2" --jq '.merge_base_commit.sha')"
-  found="$(cd "$root" && gh api "repos/{owner}/{repo}/commits?sha=$base&per_page=100" --jq '.[].sha' \
-    | awk 'FILENAME == ARGV[1] { green[$1] = 1; next }
-           FILENAME == ARGV[2] { if (($2 in green) && !($1 in speed)) speed[$1] = $2; next }
-           $1 in speed { print $1, speed[$1]; exit }' \
-      <(gh run list --event push --status success --limit 200 --json databaseId --jq '.[].databaseId') \
-      <(gh api --paginate 'repos/{owner}/{repo}/actions/artifacts?name=speed&per_page=100' \
-        --jq '.artifacts[] | select(.expired | not) | "\(.workflow_run.head_sha) \(.workflow_run.id)"') -)"
+  local base commits commit runs run found=""
+  base="$(cd "$root" && "$root/sharp/bin/network" gh api "repos/{owner}/{repo}/compare/master...$2" \
+    --jq '.merge_base_commit.sha')"
+  commits="$(cd "$root" && "$root/sharp/bin/network" gh api "repos/{owner}/{repo}/commits?sha=$base&per_page=100" \
+    --jq '.[].sha')"
+  for commit in $commits; do
+    runs="$(cd "$root" && "$root/sharp/bin/network" gh api "repos/{owner}/{repo}/actions/runs?head_sha=$commit&event=push" \
+      --jq '.workflow_runs[] | select(.path == ".github/workflows/sharp.yml" and .conclusion == "success") | .id')"
+    for run in $runs; do
+      found="$(cd "$root" && "$root/sharp/bin/network" gh api "repos/{owner}/{repo}/actions/runs/$run/artifacts?name=speed" \
+        --jq '.artifacts[] | select(.expired | not) | .id')"
+      if [[ -n $found ]]; then
+        break 2
+      fi
+    done
+  done
   if [[ -z $found ]]; then
     echo "No green push run of $2's merge base $base with master, or of its 99 ancestors, kept a speed artifact, so there is no speed baseline." >&2
     exit 1
   fi
-  read -r commit run <<< "$found"
-  (cd "$root" && gh run download "$run" --name speed --dir "$1")
+  (cd "$root" && "$root/sharp/bin/network" gh run download "$run" --name speed --dir "$1")
   echo "The speed baseline is run $run's, of commit $commit: $2's merge base $base with master, or its newest ancestor with one."
-  (cd "$root" && gh run download "$run" --name sharp-Linux --dir "$1")
-  (cd "$root" && git fetch --quiet --no-tags --depth=1 origin "$commit" && git worktree add --quiet --detach "$1/tree" "$commit")
+  (cd "$root" && "$root/sharp/bin/network" gh run download "$run" --name sharp-Linux --dir "$1")
+  (cd "$root" && "$root/sharp/bin/network" git fetch --quiet --no-tags --depth=1 origin "$commit" \
+    && git worktree add --quiet --detach "$1/tree" "$commit")
 }
 
 case "${1:-}" in
@@ -1593,18 +1600,18 @@ relocation() {
 }
 # A pull request gets the baseline run's sharp and a checkout of the baseline commit beside its speed.json (#2329, #2386,
 # #2403). The folder under
-# sharp/bin/fixtures/speed-baseline holds what speed_baseline asks gh for: the merge base with master (`merge-base`), the
-# commits before it (`commits`), the push runs that succeeded (`runs`), and the speed artifacts as `<commit> <run>`
-# (`artifacts`), and its `tree` folder is the checkout of the baseline commit. A gh on the PATH answers each call from
-# them and writes a downloaded artifact as a file of its name, and a git there fetches nothing and adds `tree` as the
-# worktree.
+# sharp/bin/fixtures/speed-baseline holds what speed_baseline asks gh for: the merge base with master (`merge-base`), that
+# commit and the ones before it (`commits`), the green sharp.yml push run of a commit (`runs-<commit>`), and the speed
+# artifact of a run (`artifacts-<run>`), and its `tree` folder is the checkout of the baseline commit. The merge base has
+# a run that kept no artifact, so the baseline is its parent's. A gh on the PATH answers each call from them, fails a
+# call it has no answer to, and writes a downloaded artifact as a file of its name, and a git there fetches nothing and
+# adds `tree` as the worktree.
 speed_baseline_downloads_the_baseline_sharp() {
   local folder printed
   mkdir -p "$TMPDIR/speed-baseline-bin"
   cat > "$TMPDIR/speed-baseline-bin/gh" <<'GH'
 #!/usr/bin/env bash
 case "$1 $2" in
-  "run list") cat "$SPEED_BASELINE_FIXTURE/runs" ;;
   "run download")
     shift 3
     while [[ $# -gt 0 ]]; do
@@ -1617,15 +1624,19 @@ case "$1 $2" in
     mkdir -p "$dir"
     echo "$name" > "$dir/$name"
     ;;
-  "api --paginate")
-    case "$3" in
-      *actions/artifacts*) cat "$SPEED_BASELINE_FIXTURE/artifacts" ;;
-    esac
-    ;;
   api\ repos*)
-    case "$2" in
-      *compare/master...*) cat "$SPEED_BASELINE_FIXTURE/merge-base" ;;
-      *commits?sha=*) cat "$SPEED_BASELINE_FIXTURE/commits" ;;
+    query=${2#*/\{repo\}/}
+    case "$query" in
+      compare/master...*) cat "$SPEED_BASELINE_FIXTURE/merge-base" ;;
+      commits\?sha=*) cat "$SPEED_BASELINE_FIXTURE/commits" ;;
+      actions/runs\?head_sha=*)
+        commit=${query#*head_sha=}
+        cat "$SPEED_BASELINE_FIXTURE/runs-${commit%%&*}"
+        ;;
+      actions/runs/*/artifacts*)
+        run=${query#actions/runs/}
+        cat "$SPEED_BASELINE_FIXTURE/artifacts-${run%%/*}"
+        ;;
     esac
     ;;
 esac
