@@ -22,6 +22,10 @@ impl Builtin {
     }
 }
 
+/// PHP's `abs` of an `int`, which gives an `int`. `Int.abs` throws before it reaches the smallest one.
+pub(crate) const INT_ABS: Builtin =
+    Builtin { symbol: "sharp_abs_int", parameters: &[Type::Int], returns: Type::Int, missing: false };
+
 /// The function `name`, for a call with `arguments` arguments.
 pub(crate) fn function(name: &[u8], arguments: usize) -> Option<Builtin> {
     if let Some(builtin) = text(name, arguments) {
@@ -47,6 +51,7 @@ pub(crate) fn function(name: &[u8], arguments: usize) -> Option<Builtin> {
         b"log10" => ("sharp_log10", FLOAT, Type::Float),
         b"round" => ("sharp_round", &[Type::Float, Type::Int], Type::Float),
         b"sin" => ("sharp_sin", FLOAT, Type::Float),
+        b"spl_object_id" => ("sharp_object_id", &[Type::Object], Type::Int),
         b"sqrt" => ("sharp_sqrt", FLOAT, Type::Float),
         b"tan" => ("sharp_tan", FLOAT, Type::Float),
         b"base64_encode" => ("sharp_base64_encode", TEXT, Type::Text),
@@ -54,8 +59,8 @@ pub(crate) fn function(name: &[u8], arguments: usize) -> Option<Builtin> {
         b"crc32" => ("sharp_crc32", TEXT, Type::Int),
         b"intval" => ("sharp_intval", TEXT, Type::Int),
         // Only the standard library names them, with lists that hold a value.
-        b"max" => ("sharp_max", INTS, Type::Int),
-        b"min" => ("sharp_min", INTS, Type::Int),
+        b"max" if arguments == 1 => ("sharp_max", INTS, Type::Int),
+        b"min" if arguments == 1 => ("sharp_min", INTS, Type::Int),
         b"is_numeric" => ("sharp_is_numeric", TEXT, Type::Bool),
         b"ord" => ("sharp_ord", TEXT, Type::Int),
         b"rawurldecode" => ("sharp_rawurldecode", TEXT, Type::Text),
@@ -103,6 +108,8 @@ fn text(name: &[u8], arguments: usize) -> Option<Builtin> {
         b"strpbrk" => ("sharp_strpbrk", &[TEXT, TEXT], TEXT, false),
         b"preg_match" if arguments == 2 => ("sharp_preg_match", &[TEXT, TEXT], INT, true),
         b"preg_split" if arguments == 2 => ("sharp_preg_split", &[TEXT, TEXT], TEXTS, false),
+        b"json_encode" if arguments == 2 => ("sharp_json_encode_flags", &[Type::Mixed, INT], TEXT, false),
+        b"mb_convert_encoding" if arguments == 3 => ("sharp_mb_convert_encoding", &[TEXT, TEXT, TEXT], TEXT, false),
         b"str_getcsv" => ("sharp_str_getcsv", &[TEXT, TEXT, TEXT, TEXT], TEXTS, false),
         _ => return None,
     };
@@ -122,9 +129,40 @@ pub(crate) fn internal(name: &[u8]) -> Option<Builtin> {
             returns: Type::Text,
             missing: false,
         }),
+        b"jsonProblem" => Some(Builtin {
+            symbol: "sharp_json_problem",
+            parameters: &[Type::Mixed],
+            returns: Type::List(Element::Counted),
+            missing: false,
+        }),
+        b"compare" => Some(Builtin {
+            symbol: "sharp_compare",
+            parameters: &[Type::Mixed, Type::Mixed],
+            returns: Type::Int,
+            missing: false,
+        }),
         b"jsonEncode" => Some(Builtin {
             symbol: "sharp_json_encode",
             parameters: &[Type::Mixed, Type::Int, Type::Int],
+            returns: Type::Text,
+            missing: false,
+        }),
+        // The value a `Hashed` hashes and checks is given as its stored text, which the call writes first.
+        b"hashValue" => Some(Builtin {
+            symbol: "sharp_hash_value",
+            parameters: &[Type::Mixed],
+            returns: Type::Text,
+            missing: false,
+        }),
+        b"verifyHash" => Some(Builtin {
+            symbol: "sharp_verify_hash",
+            parameters: &[Type::Text, Type::Mixed],
+            returns: Type::Bool,
+            missing: false,
+        }),
+        b"header" => Some(Builtin {
+            symbol: "sharp_header",
+            parameters: &[Type::Mixed, Type::Text],
             returns: Type::Text,
             missing: false,
         }),
@@ -148,6 +186,7 @@ pub(crate) fn constant(name: &[u8]) -> Option<Expression> {
         b"JSON_HEX_QUOT" => Expression::Int(8),
         b"JSON_UNESCAPED_SLASHES" => Expression::Int(64),
         b"JSON_UNESCAPED_UNICODE" => Expression::Int(256),
+        b"JSON_UNESCAPED_LINE_TERMINATORS" => Expression::Int(2048),
         b"JSON_PRESERVE_ZERO_FRACTION" => Expression::Int(1024),
         _ => return None,
     })

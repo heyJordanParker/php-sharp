@@ -1,15 +1,20 @@
 //! ext/json's `json_encode` and `json_decode`, with objects decoded as arrays.
 
 use std::borrow::Borrow;
+use std::cell::Cell;
 use std::mem::ManuallyDrop;
 
+use crate::any::boxed;
 use crate::classes::std_class;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
 use crate::mixed::key_of;
 use crate::number;
 use crate::value::Key;
+use crate::value::Reference;
+use crate::value::Slot;
 use crate::value::Text;
+use crate::value::give_up;
 
 pub const HEX_TAG: u32 = 1;
 pub const HEX_AMP: u32 = 2;
@@ -57,11 +62,7 @@ impl JsonError {
 ///
 /// # Errors
 ///
-/// Returns the error where PHP returns false.
-///
-/// # Panics
-///
-/// Panics for an object, which needs its class's properties.
+/// Returns the error where PHP returns false, and for an object of a class compiled code describes none of.
 pub fn json_encode(value: &Mixed, flags: u32, depth: usize) -> Result<Vec<u8>, JsonError> {
     let indent = if flags & PRETTY_PRINT == 0 { 0 } else { 4 };
     let mut encoder = Encoder { out: Vec::with_capacity(128), flags, indent, depth, level: 0, nonfinite_null: false };
@@ -73,9 +74,6 @@ pub fn json_encode(value: &Mixed, flags: u32, depth: usize) -> Result<Vec<u8>, J
 /// What `Sharp.Encoding.Json.encode` writes: `json_encode` with `flags`, a NaN or infinite float as null, and each
 /// nested value on its own line, `indent` spaces deeper than its parent, when `indent` is above 0.
 pub(crate) fn json_written(value: &Mixed, flags: u32, indent: usize) -> Result<Vec<u8>, JsonError> {
-    if holds_object(value) {
-        return Err(JsonError::UnsupportedType);
-    }
     let out = Vec::with_capacity(128);
     let mut encoder = Encoder { out, flags, indent, depth: DEPTH, level: 0, nonfinite_null: true };
     encoder.value(value)?;
@@ -88,11 +86,131 @@ pub(crate) fn holds_object(value: &Mixed) -> bool {
     match value {
         Mixed::Object(object) => match std_class::properties(object) {
             Some(properties) => properties.iter().any(|(_, held)| holds_object(&held)),
-            None => true,
+            None => object.described().is_none(),
         },
         Mixed::Array(array) => array.iter().any(|(_, held)| holds_object(&held)),
         Mixed::Map(table) | Mixed::Set(table) => table.iter().any(|(_, slot)| holds_object(&Mixed::of_slot(slot))),
         _ => false,
+    }
+}
+
+/// The first part of `value` JSON can't hold: null, a bool, an int, a finite float, a string, and a `List` or `Map`
+/// of them are what it holds. The part is given by its path from `value`, `[1]` in a list and `["key"]` in a map, and
+/// by `NAN`, `INF`, `-INF` or its type's name in dots.
+pub(crate) fn json_problem(value: &Mixed) -> Option<(Vec<u8>, Vec<u8>)> {
+    let held = match value {
+        Mixed::Null | Mixed::Bool(_) | Mixed::Int(_) | Mixed::String(_) => return None,
+        Mixed::Float(float) if float.is_finite() => return None,
+        Mixed::Float(float) if float.is_nan() => b"NAN".to_vec(),
+        Mixed::Float(float) if *float > 0.0 => b"INF".to_vec(),
+        Mixed::Float(_) => b"-INF".to_vec(),
+        Mixed::Array(array) => return part_problem(|| array.iter()),
+        Mixed::Map(table) => {
+            return part_problem(|| table.iter().map(|(key, slot)| (key.clone(), Mixed::of_slot(slot))));
+        }
+        Mixed::Set(_) => b"Sharp.Set".to_vec(),
+        Mixed::Object(object) => {
+            let mut name = object.class_value().map_or_else(Vec::new, |name| name.to_vec());
+            for byte in &mut name {
+                if *byte == b'\\' {
+                    *byte = b'.';
+                }
+            }
+            name
+        }
+        Mixed::Resource(_) => b"resource (stream)".to_vec(),
+    };
+
+    Some((Vec::new(), held))
+}
+
+/// The first of the entries JSON can't hold, under its key.
+fn part_problem<Entries>(entries: impl Fn() -> Entries) -> Option<(Vec<u8>, Vec<u8>)>
+where
+    Entries: Iterator<Item = (Key, Mixed)>,
+{
+    entries().find_map(|(key, value)| {
+        let (path, held) = json_problem(&value)?;
+        let key = match key {
+            Key::Word(word) => word.to_string().into_bytes(),
+            Key::Text(text) => text.to_vec(),
+        };
+        // Read only once a part is found, so a value JSON holds costs one walk.
+        let list = entries().enumerate().all(|(position, (key, _))| key == Key::Word(position as i64));
+        let (open, close): (&[u8], &[u8]) = if list { (b"[", b"]") } else { (b"[\"", b"\"]") };
+
+        Some(([open, &key, close, &path].concat(), held))
+    })
+}
+
+/// What `Json.encode` writes for the objects of a class, as compiled code lays it out.
+#[repr(C)]
+pub(crate) struct Described {
+    /// 1 when the object writes as its one field's value, and 0 when it writes as a JSON object.
+    value: u64,
+    /// The family's key and the variant's name, both empty for a class that is no variant.
+    tag_key: Words,
+    tag: Words,
+    count: usize,
+    fields: *const DescribedField,
+    /// The `jsonSerialize` of a class that implements `JsonSerializable`, or none.
+    writes: Option<Read>,
+}
+
+/// A field of [`Described`]: its key, its shape, as [`crate::any::boxed`] reads it, and where the object holds it.
+#[repr(C)]
+struct DescribedField {
+    key: Words,
+    shape: Words,
+    offset: usize,
+    omits_null: u64,
+    /// The function that gives the field's value, or none for one the object holds at `offset`.
+    read: Option<Read>,
+}
+
+/// A function of the program that takes a holder of an object, writes a value of any type, and gives what it threw.
+type Read = unsafe extern "C" fn(Reference, *mut Slot) -> Option<Reference>;
+
+thread_local! {
+    /// What a function of the program threw while the thread's last `Json.encode` called it.
+    static THROWN: Cell<Option<Reference>> = const { Cell::new(None) };
+}
+
+/// What a method that writes an object threw, or null.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_json_thrown() -> Option<Reference> {
+    THROWN.take()
+}
+
+/// What `read` gives for the object.
+fn run(read: Read, object: &Reference) -> Result<Mixed, JsonError> {
+    let mut slot = Slot::default();
+    // SAFETY: compiled code writes each such function for the objects of the class its description is of.
+    if let Some(thrown) = unsafe { read(object.clone(), &raw mut slot) } {
+        THROWN.set(Some(thrown));
+
+        return Err(JsonError::UnsupportedType);
+    }
+    let value = Mixed::of_slot(&slot);
+    give_up(slot);
+
+    Ok(value)
+}
+
+// SAFETY: each is a constant of the program, which every thread only reads.
+unsafe impl Sync for Described {}
+
+/// Bytes compiled code holds for as long as the program.
+#[repr(C)]
+struct Words {
+    at: *const u8,
+    length: usize,
+}
+
+impl Words {
+    fn get(&self) -> &'static [u8] {
+        // SAFETY: compiled code writes each with the count of the bytes it points at, which are constants.
+        unsafe { std::slice::from_raw_parts(self.at, self.length) }
     }
 }
 
@@ -147,9 +265,79 @@ impl Encoder {
             }
             Mixed::Object(held) => match std_class::properties(held) {
                 Some(properties) => self.entries(false, properties.len(), properties.iter())?,
-                None => object(),
+                None => self.object_of(held)?,
             },
             Mixed::Resource(_) => return Err(JsonError::UnsupportedType),
+        }
+
+        Ok(())
+    }
+
+    fn object_of(&mut self, object: &Reference) -> Result<(), JsonError> {
+        let Some(class) = object.described() else { return Err(JsonError::UnsupportedType) };
+        // SAFETY: compiled code writes `count` fields at `fields`, which are constants.
+        let fields = unsafe { std::slice::from_raw_parts(class.fields, class.count) };
+        let base = object.object().cast::<u8>();
+        if let Some(writes) = class.writes {
+            let given = run(writes, object)?;
+            // An object that gives itself writes its own fields.
+            if !matches!(&given, Mixed::Object(same) if same.object() == object.object()) {
+                return self.value(&given);
+            }
+        }
+        let held = |field: &DescribedField| {
+            if let Some(read) = field.read {
+                return run(read, object);
+            }
+            // SAFETY: the offset is of a slot the object has.
+            let at = unsafe { base.add(field.offset) };
+            // SAFETY: the slot holds a value of the field's shape.
+            Ok(unsafe { boxed(at, field.shape.get()) })
+        };
+        if class.value != 0 {
+            return match fields.first() {
+                Some(field) => self.value(&held(field)?),
+                None => Err(JsonError::UnsupportedType),
+            };
+        }
+        if self.level >= self.depth {
+            return Err(JsonError::Depth);
+        }
+        self.out.push(b'{');
+        self.level += 1;
+        let mut written = false;
+        if !class.tag_key.get().is_empty() {
+            self.key(&mut written, class.tag_key.get())?;
+            self.string(class.tag.get())?;
+        }
+        for field in fields {
+            let value = held(field)?;
+            if field.omits_null != 0 && matches!(value, Mixed::Null) {
+                continue;
+            }
+            self.key(&mut written, field.key.get())?;
+            self.value(&value)?;
+        }
+        self.level -= 1;
+        if written {
+            self.line();
+        }
+        self.out.push(b'}');
+
+        Ok(())
+    }
+
+    /// Starts the member of a JSON object under `key`.
+    fn key(&mut self, written: &mut bool, key: &[u8]) -> Result<(), JsonError> {
+        if *written {
+            self.out.push(b',');
+        }
+        *written = true;
+        self.line();
+        self.string(key)?;
+        self.out.push(b':');
+        if self.indent > 0 {
+            self.out.push(b' ');
         }
 
         Ok(())
@@ -331,10 +519,6 @@ impl Encoder {
             self.out.push(digits[usize::from((unit >> shift) & 0xF)]);
         }
     }
-}
-
-fn object() -> ! {
-    panic!("encoding an object needs its class's properties")
 }
 
 /// The bytes a JSON string holds as they are under every flag.

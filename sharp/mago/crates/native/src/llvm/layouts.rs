@@ -31,6 +31,7 @@ pub fn measured() -> Result<Vec<Measured>, String> {
         ("List", list(&context).into()),
         ("Map and Set", keyed(&context).into()),
         ("Map value's slot", slot(&context)),
+        ("Any", any(&context).into()),
         ("exception's text", text(&context).into()),
         ("exception", exception.into()),
     ];
@@ -53,11 +54,15 @@ pub(super) fn header(context: &Context) -> StructType<'_> {
     context.struct_type(&[context.i64_type().into(), context.ptr_type(AddressSpace::default()).into()], false)
 }
 
-/// The first entries of an object's table: what frees it, what visits what it holds, and whether it is numbered.
+/// The first entries of an object's table: what frees it, what visits what it holds, whether it is numbered,
+/// what `Json.encode` writes, and its class value.
 pub(super) fn table(context: &Context) -> StructType<'_> {
     let pointer = context.ptr_type(AddressSpace::default());
 
-    context.struct_type(&[pointer.into(), pointer.into(), context.i64_type().into()], false)
+    context.struct_type(
+        &[pointer.into(), pointer.into(), context.i64_type().into(), pointer.into(), pointer.into()],
+        false,
+    )
 }
 
 /// The thread's numbers of its objects: the last one, how many were given back and have room, and those.
@@ -69,6 +74,9 @@ pub(super) fn handles(context: &Context) -> StructType<'_> {
         false,
     )
 }
+
+/// Where [`table`] holds the class value.
+pub(super) const CLASS_VALUE: u32 = 3;
 
 /// A `string`: its bytes, their length, the `string` whose buffer it views, and its hash as a key.
 pub(super) fn string(context: &Context) -> StructType<'_> {
@@ -99,6 +107,11 @@ pub(super) fn keyed(context: &Context) -> StructType<'_> {
 /// The bytes compiled code writes a value of a `Map` in.
 pub(super) fn slot(context: &Context) -> BasicTypeEnum<'_> {
     context.i64_type().array_type(2).into()
+}
+
+/// A value of any type: its two words.
+pub(super) fn any(context: &Context) -> StructType<'_> {
+    context.struct_type(&[context.i64_type().into(), context.i64_type().into()], false)
 }
 
 /// A `string` an exception holds without counting: its bytes and their length.

@@ -972,7 +972,7 @@ class Basket
 fn main_of(body: Vec<Statement>, locals: Vec<Type>) -> Function {
     let name = b"App\\Commands::main".to_vec();
 
-    Function { name, parameters: 0, locals, returns: Some(Type::Int), asynchronous: false, body }
+    Function { name, parameters: 0, locals, returns: Some(Type::Int), asynchronous: false, yields: None, body }
 }
 
 #[test]
@@ -985,6 +985,7 @@ fn a_recursive_function_writes_its_value_and_main_gives_the_exit_code() -> Resul
         locals: vec![Type::Int],
         returns: Some(Type::Int),
         asynchronous: false,
+        yields: None,
         body: vec![
             Statement::If {
                 condition: binary(Binary::Less, n(), int(2)),
@@ -997,7 +998,8 @@ fn a_recursive_function_writes_its_value_and_main_gives_the_exit_code() -> Resul
     let line = vec![Part::Text(b"fib(20) is ".to_vec()), Part::Int(Expression::Call(FunctionId(1), vec![int(20)]))];
     let main = main_of(vec![Statement::WriteLine(line), Statement::Return(Some(int(3)))], Vec::new());
 
-    let output = run(&Program { classes: Vec::new(), functions: vec![main, fib], main: FunctionId(0) })?;
+    let output =
+        run(&Program { classes: Vec::new(), functions: vec![main, fib], main: FunctionId(0), facts: Vec::new() })?;
 
     assert_eq!(String::from_utf8(output.stdout)?, "fib(20) is 6765\n");
     assert_eq!(output.status.code(), Some(3));
@@ -1016,7 +1018,7 @@ fn an_int_past_its_range_throws_and_ends_the_program() -> Result<(), Box<dyn std
         vec![Type::Int],
     );
 
-    let output = run(&Program { classes: Vec::new(), functions: vec![main], main: FunctionId(0) })?;
+    let output = run(&Program { classes: Vec::new(), functions: vec![main], main: FunctionId(0), facts: Vec::new() })?;
 
     assert_eq!(String::from_utf8(output.stderr)?, "error: OverflowException: Integer overflow\n  at :0\n");
     assert_eq!(output.status.code(), Some(101));
@@ -1029,7 +1031,7 @@ fn a_call_of_a_runtime_function_gives_its_value() -> Result<(), Box<dyn std::err
     let root = Expression::Runtime("sharp_sqrt", Type::Float, vec![Expression::Float(1764.0)]);
     let main = main_of(vec![Statement::Return(Some(Expression::FloatToInt(Box::new(root))))], Vec::new());
 
-    let output = run(&Program { classes: Vec::new(), functions: vec![main], main: FunctionId(0) })?;
+    let output = run(&Program { classes: Vec::new(), functions: vec![main], main: FunctionId(0), facts: Vec::new() })?;
 
     assert_eq!(output.status.code(), Some(42));
 
@@ -1044,7 +1046,7 @@ fn a_runtime_function_reads_a_string_and_gives_a_new_one() -> Result<(), Box<dyn
     let main =
         main_of(vec![Statement::WriteLine(vec![Part::Value(raised)]), Statement::Return(Some(length))], Vec::new());
 
-    let output = run(&Program { classes: Vec::new(), functions: vec![main], main: FunctionId(0) })?;
+    let output = run(&Program { classes: Vec::new(), functions: vec![main], main: FunctionId(0), facts: Vec::new() })?;
 
     assert_eq!(String::from_utf8(output.stdout)?, "PHP\n");
     assert_eq!(output.status.code(), Some(3));
@@ -1062,6 +1064,7 @@ fn compiled_code_lays_out_each_object_as_the_runtime_does() -> Result<(), String
         layout::LIST,
         layout::KEYED,
         layout::SLOT,
+        layout::ANY,
         layout::EXCEPTION_TEXT,
         layout::EXCEPTION,
     ];
