@@ -157,6 +157,12 @@ fn shown(name: &Text) -> std::borrow::Cow<'_, str> {
     String::from_utf8_lossy(name)
 }
 
+/// Whether the value is an object of this class.
+#[must_use]
+pub fn is_one(value: &Mixed) -> bool {
+    matches!(value, Mixed::Object(object) if properties(object).is_some())
+}
+
 /// The properties of an object of this class, none for any other object.
 pub(crate) fn properties(object: &Reference) -> Option<Array> {
     object.properties()
