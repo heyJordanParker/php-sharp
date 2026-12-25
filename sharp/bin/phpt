@@ -9,6 +9,7 @@
 const WORKERS = 6;
 const RUN_SECONDS = 230;
 const TEST_SECONDS = 20;
+const TEST_KIBIBYTES = 8_000_000;
 
 $root = dirname(__DIR__, 2);
 $folder = realpath($argv[1] ?? '') ?: exit("usage: sharp/bin/phpt <folder of tests>\n");
@@ -174,7 +175,9 @@ $begin = function (int $worker, string $test, string $text, string $section) use
     file_put_contents("$cwd/zc.ini.php", settings($text, $cwd));
     file_put_contents("$cwd/zc.php", section($text, $section));
     $streams = [1 => ['file', "$build/$worker/printed", 'w'], 2 => ['file', "$build/$worker/said", 'w']];
-    $command = [$host, ...($section === 'FILE' ? arguments($text) : [])];
+    // Some tests take all the memory they can, so each gets 8 GB of address space, where the system caps it.
+    $capped = ['sh', '-c', 'ulimit -v ' . TEST_KIBIBYTES . ' 2>/dev/null; exec "$@"', 'sh', $host];
+    $command = [...$capped, ...($section === 'FILE' ? arguments($text) : [])];
     $process = proc_open($command, $streams, $pipes, $cwd, environment($text));
 
     return [$process, $test, $text, hrtime(true), $section];
