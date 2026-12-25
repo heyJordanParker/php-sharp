@@ -622,9 +622,30 @@ impl Array {
         Self::of_list(joined, cyclic)
     }
 
-    /// An empty array with room for `entries` of a list, or of the table it becomes.
-    pub(crate) fn with_room(entries: usize) -> Self {
-        Self::of_list(Vec::with_capacity(entries), false)
+    /// The array of `entries`, written in their order as [`Array::insert`] writes each, at most `room` of them. While
+    /// each key is the next one of a list, the entry goes straight into the list, so no write asks what the array is.
+    pub(crate) fn filled(room: usize, mut entries: impl Iterator<Item = (Key, Mixed)>) -> Self {
+        let mut list = Vec::with_capacity(room);
+        let mut cyclic = false;
+        while let Some((key, value)) = entries.next() {
+            match key {
+                Key::Word(word) if word.cast_unsigned() == list.len() as u64 => {
+                    cyclic |= can_cycle(&value);
+                    list.push(value);
+                }
+                key => {
+                    let mut array = Self::of_list(list, cyclic);
+                    array.insert(key, value);
+                    for (key, value) in entries {
+                        array.insert(key, value);
+                    }
+
+                    return array;
+                }
+            }
+        }
+
+        Self::of_list(list, cyclic)
     }
 
     /// The list of `values`, none of which is an array or an object, so no value is read to see.
