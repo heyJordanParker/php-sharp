@@ -1873,6 +1873,11 @@ public class Commands
     {
         const first = typeof(Item);
         this.console.writeLine(`${this.same(first, typeof(Item))} ${this.same(first, typeof(Holder))}`);
+        const box = new Box<Item>();
+        this.console.writeLine(`${this.same(box.listed(), typeof(List<Item>))} ${this.same(box.itself(), first)}`);
+        this.console.writeLine(`${this.same(box.listed(), typeof(List<Holder>))} ${this.same(box.itself(), typeof(Holder))}`);
+        this.console.writeLine(`${this.same(box.mapped(), typeof(Map<string, Item>))} ${this.same(box.set(), typeof(Set<Item>))}`);
+        this.console.writeLine(`${this.same(typeof(Set<int>), typeof(List<int>))} ${this.same(typeof(int), typeof(int))}`);
     }
 
     private bool same(Class<Any?> left, Class<Any?> right) => left == right;
@@ -1883,6 +1888,20 @@ namespace App;
 
 internal class Holder {}
 SHARP
+cat > app/Box.sharp <<'SHARP'
+namespace App;
+
+internal class Box<TItem>
+{
+    public Class<Any?> itself() => typeof(TItem);
+
+    public Class<Any?> listed() => typeof(List<TItem>);
+
+    public Class<Any?> mapped() => typeof(Map<string, TItem>);
+
+    public Class<Any?> set() => typeof(Set<TItem>);
+}
+SHARP
 cat > app/Item.sharp <<'SHARP'
 namespace App;
 
@@ -1890,7 +1909,7 @@ internal class Item {}
 SHARP
 "$sharp" debug native "$project/values" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
 output="$("$project/values")"
-if [[ $output != "true false" ]]; then
+if [[ $output != $'true false\ntrue true\nfalse false\ntrue true\nfalse true' ]]; then
   echo "The native program's class values printed: $output" >&2
   exit 1
 fi
@@ -2469,11 +2488,3210 @@ OUTPUT
 echo "The native program's JSON ran as expected."
 }
 
-# Each function above builds and runs a project of its own, so they run side by side.
-sections=(commands tasks cycles web timeouts budgets inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers members json)
+# A `Map` and a `List` of `Any?`: mixed literals with null, reads, writes, loops, an `Any`, and cycles through one.
+collections() {
+cd "$project"
+"$sharp" new console mixed-app
+cd mixed-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        const holder = new Holder();
+        Map<string, Any?> local = ["id": 7, "name": "a", "none": null, "nested": ["n": 1]];
+        holder.keep(local);
+        holder.set("price", 2.5);
+        string id = "id";
+        string none = "none";
+        string gone = "gone";
+        local[id] = 8;
+        this.console.writeLine(`${holder.describe(holder.row())} ${holder.describe(local)}`);
+        List<Any?> list = [1, "b", null, true];
+        list.add(holder);
+        list[0] = "first";
+        this.console.writeLine(`${list.count()} ${holder.each(list)} ${holder.describe(holder.fresh())}`);
+        Any boxed = holder.row();
+        Any listed = list;
+        this.console.writeLine(`${boxed is string} ${listed is string} ${local.get(none) == null} ${local.get(gone) == null}`);
+        for (int i = 0; i < 1000000; i++) {
+            const linked = new Holder();
+            linked.link();
+        }
+        this.console.writeLine(`${holder.linked()}`);
+    }
+}
+SHARP
+cat > app/Holder.sharp <<'SHARP'
+namespace App;
+
+internal class Holder
+{
+    private Map<string, Any?> held = [:];
+
+    public void keep(Map<string, Any?> given)
+    {
+        this.held = given;
+    }
+
+    public void set(string key, Any? value)
+    {
+        this.held[key] = value;
+    }
+
+    public Map<string, Any?> row() => this.held;
+
+    public Map<string, Any?> fresh() => ["a": "x", "b": null];
+
+    public string describe(Map<string, Any?> row)
+    {
+        string text = "";
+        for (const [key, value] of row) {
+            text = `${text}${key}=${this.named(value)};`;
+        }
+
+        return text;
+    }
+
+    public string each(List<Any?> list)
+    {
+        string text = "";
+        for (const value of list) {
+            text = `${text}${this.named(value)};`;
+        }
+
+        return text;
+    }
+
+    public string named(Any? value)
+    {
+        if (value is string) {
+            return "string";
+        }
+        if (value is int) {
+            return "int";
+        }
+
+        return value == null ? "null" : "other";
+    }
+
+    // Holds itself through the `Map`.
+    public void link()
+    {
+        string own = "own";
+        this.held[own] = this;
+    }
+
+    public int linked() => this.held.count();
+}
+SHARP
+"$sharp" debug native "$project/mixed" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+memory="$("$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" -r '
+$run = proc_open([$argv[1]], [1 => ["file", "mixed.out", "w"]], $pipes);
+if (proc_close($run) !== 0) {
+    exit(1);
+}
+echo intdiv(getrusage(1)["ru_maxrss"], PHP_OS_FAMILY === "Darwin" ? 1048576 : 1024);
+' "$project/mixed")"
+diff - mixed.out <<'OUTPUT'
+id=int;name=string;none=null;nested=other;price=other; id=int;name=string;none=null;nested=other;
+5 string;string;null;other;other; a=string;b=null;
+false false true true
+5
+OUTPUT
+if ((memory > 32)); then
+  echo "The native program's 1,000,000 cycles through a \`Map<string, Any?>\` held $memory MB." >&2
+  exit 1
+fi
+echo "The native program's collections of any values held $memory MB."
+}
+
+# `parse` of a `List`, a `Map` and a `Set`: what fits, each part that doesn't under its path, and a `match` with two arms
+# before the locals that follow it.
+parse() {
+cd "$project"
+"$sharp" new console parse-app
+cd parse-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console { get; }) {}
+
+    public void main()
+    {
+        List<Any?> mixed = [1, "two", null];
+        Result<List<int>, ParseError> read = List<int>.parse(mixed);
+        this.console.writeLine(`${read.ok()?.count() ?? -1}`);
+        match (read) {
+            Result.Ok(List<int> numbers) => this.console.writeLine("fits"),
+            Result.Err(ParseError error) => this.console.writeLine(error.message),
+        }
+        Map<string, Any?> rows = ["a": [1.5, 2.5], "b": [true]];
+        Result<Map<string, List<float>>, ParseError> maps = Map<string, List<float>>.parse(rows);
+        match (maps) {
+            Result.Ok(Map<string, List<float>> found) => this.console.writeLine("fits"),
+            Result.Err(ParseError error) => this.console.writeLine(error.message),
+        }
+        List<Any?> names = ["x", "y", "x"];
+        this.console.writeLine(`${Set<string>.parse(names).unwrap().count()}`);
+        this.console.writeLine(List<string>.parse(5).ok() == null ? "none" : "some");
+        Map<string, Any?> counts = ["n": 7];
+        for (const [name, count] of Map<string, int>.parse(counts).unwrap()) {
+            this.console.writeLine(`${name} ${count}`);
+        }
+        let total = 0;
+        for (let i = 0; i < 100000; i += 1) {
+            total += List<string>.parse(names).unwrap().count();
+            total += List<int>.parse(names).ok()?.count() ?? 0;
+        }
+        this.console.writeLine(`${total}`);
+    }
+}
+SHARP
+"$sharp" debug native "$project/parse" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/parse" > parse.out
+diff - parse.out <<'OUTPUT'
+-1
+[1]: expected int, got string 'two'; [2]: expected int, got null
+["b"][0]: expected float, got bool true
+2
+none
+n 7
+300000
+OUTPUT
+echo "The native program's parsed collections ran as expected."
+}
+
+# A property that runs code on each read: `=>` and a `get`, one a class below overrides, one an interface states, and
+# `ParseError.message`, read through `Error`.
+getters() {
+cd "$project"
+"$sharp" new console getters-app
+cd getters-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public void main()
+    {
+        const shape = new Shape();
+        Shape square = new Square();
+        this.console.writeLine(`${shape.kind} ${shape.sides} ${square.kind} ${square.sides}`);
+        Named named = square;
+        this.console.writeLine(`${named.kind} ${square.listed}`);
+        const failure = new ParseError(["id": "expected int", "": "bad"]);
+        Error error = failure;
+        this.console.writeLine(`${failure.message} | ${error.message}`);
+        Result<int, ParseError> read = Result.Err(failure);
+        read.unwrap();
+    }
+}
+SHARP
+cat > app/Named.sharp <<'SHARP'
+namespace App;
+
+internal interface Named
+{
+    string kind { get; }
+}
+SHARP
+cat > app/Shape.sharp <<'SHARP'
+namespace App;
+
+internal class Shape : Named
+{
+    private List<string> names = ["a", "b"];
+
+    public virtual string kind {
+        get {
+            return "shape";
+        }
+    }
+
+    public virtual int sides { get => 0; }
+
+    public string listed {
+        get {
+            let listed = "";
+            for (const name of this.names) {
+                listed = `${listed}${name};`;
+            }
+            return listed;
+        }
+    }
+}
+SHARP
+cat > app/Square.sharp <<'SHARP'
+namespace App;
+
+internal class Square : Shape
+{
+    public override string kind => "square";
+
+    public override int sides {
+        get {
+            return 4;
+        }
+    }
+}
+SHARP
+"$sharp" debug native "$project/getters" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/getters" > getters.out 2>&1 && ended=0 || ended=$?
+if ((ended == 0)) || [[ "$(head -3 getters.out)" != $'shape 0 square 4\nsquare a;b;\nid: expected int; bad | id: expected int; bad' ]] ||
+  ! grep -q 'InvalidOperationException.*id: expected int; bad' getters.out; then
+  echo "The native program's properties that run code ended $ended and printed:" >&2
+  cat getters.out >&2
+  exit 1
+fi
+echo "The native program's properties that run code ran as expected."
+}
+
+# A property's `set` body and `field`, spec section 6.1: every write runs `set`, a constructor's and an initializer's
+# included, and the initial value fills the storage without it. Its observers, spec section 6.2, run only once the
+# object is built.
+accessors() {
+cd "$project"
+"$sharp" new console accessors-app
+cd accessors-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public void main()
+    {
+        const label = new Label(" ann ");
+        this.console.writeLine(`[${label.code}] [${label.name}] ${label.total} ${label.shown} ${label.memo ?? ""}`);
+        label.code = " b ";
+        label.total = 1;
+        label.total += 5;
+        label.shown = "t";
+        label.memo = "m";
+        this.console.writeLine(`[${label.code}] ${label.total} ${label.shown} ${label.memo ?? ""}`);
+        label.total++;
+        const made = new Label("x") { code: " c ", total: 1 };
+        this.console.writeLine(`${label.total} [${made.code}] ${made.total}`);
+        Label loud = new Loud();
+        loud.code = " e ";
+        const box = new Box<string>();
+        box.held = "kept";
+        let written = 0;
+        while (written < 100000) {
+            label.code = ` ${written} `;
+            written += 1;
+        }
+        this.console.writeLine(`[${loud.code}] [${loud.name}] ${box.held ?? "none"} [${label.code}]`);
+        const gauge = new Gauge() { level: 3 };
+        gauge.level = 3;
+        gauge.level = 5;
+        gauge.level += 1;
+        const copy = gauge with { level: 9 };
+        this.console.writeLine(`${gauge.log()} ${copy.level}`);
+        this.console.writeLine(copy.log());
+        const deep = new Deep();
+        deep.level = 4;
+        deep.depth = 7;
+        this.console.writeLine(`${deep.log()} ${deep.dives}`);
+    }
+}
+SHARP
+cat > app/Label.sharp <<'SHARP'
+namespace App;
+
+internal class Label
+{
+    public string code { get; set => field = value.trim(); } = "  a  ";
+
+    public string name { get; set => field = value.trim(); } = "";
+
+    public int total {
+        get;
+        set {
+            field = value + 1;
+        }
+    } = 10;
+
+    public string shown { get => `<${field}>`; set; } = "s";
+
+    public string? memo { get => field ?? "none"; set => field = value; } = null;
+
+    public Label(string name)
+    {
+        this.name = name;
+    }
+}
+SHARP
+cat > app/Loud.sharp <<'SHARP'
+namespace App;
+
+internal class Loud : Label
+{
+    public Loud() : super(" loud ") {}
+}
+SHARP
+cat > app/Box.sharp <<'SHARP'
+namespace App;
+
+internal class Box<T>
+{
+    private int writes = 0;
+
+    public T? held {
+        get;
+        set {
+            this.writes += 1;
+            field = value;
+        }
+    } = null;
+}
+SHARP
+cat > app/Gauge.sharp <<'SHARP'
+namespace App;
+
+internal class Gauge
+{
+    private List<string> seen = [];
+
+    public int level {
+        get;
+        set;
+        willSet {
+            if (field == value) {
+                return;
+            }
+            this.note(`will ${field} ${value}`);
+        }
+        didSet => this.note(`did ${field} ${value}`);
+    } = 1;
+
+    public Gauge()
+    {
+        this.level = 2;
+    }
+
+    public string log()
+    {
+        let log = "";
+        for (const line of this.seen) {
+            log = `${log}${line};`;
+        }
+        return log;
+    }
+
+    private void note(string line)
+    {
+        this.seen.add(line);
+    }
+}
+SHARP
+cat > app/Deep.sharp <<'SHARP'
+namespace App;
+
+internal class Deep : Gauge
+{
+    public int dives { get; private set; } = 0;
+
+    public int depth { get; set; didSet => this.dive(); } = 0;
+
+    public Deep() : super()
+    {
+        this.depth = 1;
+    }
+
+    private void dive()
+    {
+        this.dives += 1;
+    }
+}
+SHARP
+"$sharp" debug native "$project/accessors" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/accessors" > accessors.out
+diff - accessors.out <<'OUTPUT'
+[  a  ] [ann] 10 <s> none
+[b] 8 <t> m
+10 [c] 2
+[e] [loud] kept [99999]
+did 3 3;will 3 5;did 5 5;will 5 6;did 6 6; 9
+did 3 3;will 3 5;did 5 5;will 5 6;did 6 6;
+will 2 4;did 4 4; 1
+OUTPUT
+echo "The native program's set accessors ran as expected."
+}
+
+# `Json.encode` of the objects of a program's own classes and structs, alone and in a collection.
+objects() {
+mkdir -p "$project/objects/app"
+cd "$project/objects"
+printf '[workspace]\nname = "app/objects"\nversion = "0.1.0"\nnamespace = "App"\n' > sharp.toml
+cat > app/Kept.sharp <<'SHARP'
+namespace App;
+
+import Attribute;
+import Sharp.DynamicallyAccessed;
+
+[DynamicallyAccessed]
+[Attribute(Attribute.TARGET_CLASS)]
+internal final class Kept {}
+SHARP
+cat > app/Email.sharp <<'SHARP'
+namespace App;
+
+[Kept]
+public struct Email : string
+{
+    public Email(string value) {}
+}
+SHARP
+cat > app/Level.sharp <<'SHARP'
+namespace App;
+
+[Kept]
+public enum Level : int
+{
+    case Low = 1;
+    case High = 2;
+}
+SHARP
+cat > app/PaymentMethod.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Tag;
+
+[Kept]
+[Tag("type")]
+public sealed interface PaymentMethod { }
+SHARP
+cat > app/Card.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Key;
+
+[Kept]
+[Key("card")]
+public struct Card : PaymentMethod
+{
+    public Card(public string last4 { get; }) { }
+}
+SHARP
+cat > app/Line.sharp <<'SHARP'
+namespace App;
+
+[Kept]
+public class Line
+{
+    public Line(public string name { get; }, public float price { get; }) { }
+}
+SHARP
+cat > app/Order.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Key;
+
+[Kept]
+public class Order
+{
+    public Order(
+        [Key("order_id")] public int id { get; },
+        public Email email { get; },
+        public Level level { get; },
+        public List<Line> lines { get; },
+        public Map<string, Line> named { get; },
+        public PaymentMethod method { get; },
+        public int? quantity { get; },
+        public bool? paid { get; },
+        public Line? extra { get; },
+        [Key(omitNull: true)] public string? coupon { get; },
+        [Key(omitNull: true)] public string? note { get; },
+    ) { }
+
+    public string state { get; private set; } = "new";
+
+    public int size => this.lines.count();
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Encoding.Json;
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        const line = new Line("é/<a>", 2.0);
+        const order = new Order(
+            7,
+            new Email("a@b.c"),
+            Level.High,
+            [line, new Line("b", 0.5)],
+            ["first": line],
+            new Card("4242"),
+            null,
+            true,
+            null,
+            "x",
+            null,
+        );
+        this.console.writeLine(Json.encode(order));
+        this.console.writeLine(Json.encode(order, false, false, true, 2));
+        this.console.writeLine(Json.encode([line]));
+        this.console.writeLine(Json.encode(["a": new Card("1")]));
+        this.console.writeLine(Json.encode(new Email("d@e.f")));
+        this.console.writeLine(Json.encode(Level.Low));
+        string? none = null;
+        this.console.writeLine(Json.encode(none));
+    }
+}
+SHARP
+"$sharp" --colors never debug native objects --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+./objects > objects.out
+diff - objects.out <<'OUTPUT'
+{"order_id":7,"email":"a@b.c","level":2,"lines":[{"name":"é/\u003Ca\u003E","price":2.0},{"name":"b","price":0.5}],"named":{"first":{"name":"é/\u003Ca\u003E","price":2.0}},"method":{"type":"card","last4":"4242"},"quantity":null,"paid":true,"extra":null,"coupon":"x","state":"new"}
+{
+  "order_id": 7,
+  "email": "a@b.c",
+  "level": 2,
+  "lines": [
+    {
+      "name": "é/\u003Ca\u003E",
+      "price": 2.0
+    },
+    {
+      "name": "b",
+      "price": 0.5
+    }
+  ],
+  "named": {
+    "first": {
+      "name": "é/\u003Ca\u003E",
+      "price": 2.0
+    }
+  },
+  "method": {
+    "type": "card",
+    "last4": "4242"
+  },
+  "quantity": null,
+  "paid": true,
+  "extra": null,
+  "coupon": "x",
+  "state": "new"
+}
+[{"name":"é/\u003Ca\u003E","price":2.0}]
+{"a":{"type":"card","last4":"1"}}
+"d@e.f"
+1
+null
+OUTPUT
+echo "The native program's JSON of objects ran as expected."
+}
+
+# A `Hashed` keeps the Argon2id hash of its value's stored text, and `Json.encode` writes it.
+hashed() {
+mkdir -p "$project/hashed/app"
+cd "$project/hashed"
+printf '[workspace]\nname = "app/hashed"\nversion = "0.1.0"\nnamespace = "App"\n' > sharp.toml
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Encoding.Json;
+import Sharp.IO.Console;
+import Sharp.Security.Hashed;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        const password = new Hashed<string>("hunter2/é");
+        const code = new Hashed<int>(4821);
+        this.console.writeLine(`${password.verify("hunter2/é")} ${password.verify("hunter3")}`);
+        this.console.writeLine(`${code.verify(4821)} ${code.verify(4822)} ${password}`);
+        this.console.writeLine(Json.encode(new User("ada@example.com", password)));
+    }
+}
+SHARP
+cat > app/User.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Security.Hashed;
+
+internal class User
+{
+    public User(internal string email { get; }, internal Hashed<string> password { get; }) {}
+}
+SHARP
+"$sharp" --colors never debug native hashed --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+# Each salt is random, so the salt and the hash read as their lengths.
+./hashed | sed -E 's#\$[A-Za-z0-9+/]{22}\$[A-Za-z0-9+/]{43}"#$salt$hash"#' > hashed.out
+diff - hashed.out <<'OUTPUT'
+true false
+true false **********
+{"email":"ada@example.com","password":{"hashed":"$argon2id$v=19$m=65536,t=4,p=1$salt$hash"}}
+OUTPUT
+echo "The native program's hashes ran as expected."
+}
+
+# `Json.encode` of a case of an enum with data.
+cases() {
+mkdir -p "$project/cases/app"
+cd "$project/cases"
+printf '[workspace]\nname = "app/cases"\nversion = "0.1.0"\nnamespace = "App"\n' > sharp.toml
+cat > app/Kept.sharp <<'SHARP'
+namespace App;
+
+import Attribute;
+import Sharp.DynamicallyAccessed;
+
+[DynamicallyAccessed]
+[Attribute(Attribute.TARGET_CLASS)]
+internal final class Kept {}
+SHARP
+cat > app/Shape.sharp <<'SHARP'
+namespace App;
+
+[Kept]
+public enum Shape
+{
+    case Circle(float radius, string? name);
+    case Dot;
+}
+SHARP
+cat > app/Event.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Key;
+import Sharp.Tag;
+
+[Kept]
+[Tag("type")]
+public enum Event
+{
+    [Key("paid")]
+    case Paid(string id, int cents);
+    [Key("pending")]
+    case Pending;
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Encoding.Json;
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        this.console.writeLine(Json.encode(Shape.Circle(1.5, null)));
+        this.console.writeLine(Json.encode(Shape.Dot));
+        this.console.writeLine(Json.encode(Event.Paid("a1", 250)));
+        this.console.writeLine(Json.encode(Event.Pending));
+        List<Event> events = [];
+        events.add(Event.Paid("b2", 1));
+        events.add(Event.Pending);
+        this.console.writeLine(Json.encode(events));
+        this.console.writeLine(Json.encode([Shape.Circle(2.0, "o")], false, false, true, 2));
+    }
+}
+SHARP
+"$sharp" --colors never debug native cases --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+./cases > cases.out
+diff - cases.out <<'OUTPUT'
+{"radius":1.5,"name":null}
+{}
+{"type":"paid","id":"a1","cents":250}
+{"type":"pending"}
+[{"type":"paid","id":"b2","cents":1},{"type":"pending"}]
+[
+  {
+    "radius": 2.0,
+    "name": "o"
+  }
+]
+OUTPUT
+echo "The native program's JSON of enum cases ran as expected."
+}
+
+# Each set of type arguments of a generic class has statics of its own.
+gstat() {
+cd "$project"
+"$sharp" new console gstat-app
+cd gstat-app
+cat > app/Counter.sharp <<'SHARP'
+namespace App;
+
+internal class Counter<T>
+{
+    public static int count { get; set; } = 0;
+    public static List<T> seen { get; set; } = [];
+
+    public static void see(T value)
+    {
+        Counter<T>.count += 1;
+        Counter<T>.seen.add(value);
+    }
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public void main()
+    {
+        Counter<int>.count += 1;
+        Counter<int>.see(4);
+        Counter<string>.see("a");
+        this.console.writeLine(`${Counter<int>.count} ${Counter<string>.count} ${Counter<int>.seen.count()}`);
+    }
+}
+SHARP
+"$sharp" debug native "$project/gstat" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/gstat" > gstat.out
+diff - gstat.out <<'OUTPUT'
+2 1 1
+OUTPUT
+echo "The native program's generic statics ran as expected."
+}
+
+# A named argument fills its parameter, and the arguments run in the order written.
+named() {
+cd "$project"
+"$sharp" new console named-app
+cd named-app
+cat > app/Ticket.sharp <<'SHARP'
+namespace App;
+
+internal class Ticket
+{
+    private int drawn = 0;
+
+    public int next(string label)
+    {
+        this.drawn += 1;
+        return this.drawn * 10 + label.length();
+    }
+}
+SHARP
+cat > app/Price.sharp <<'SHARP'
+namespace App;
+
+internal class Price
+{
+    public int cents { get; set; }
+    public string currency { get; set; }
+
+    public Price(int cents, string currency = "USD")
+    {
+        this.cents = cents;
+        this.currency = currency;
+    }
+
+    public string text(string prefix = "", int scale = 1, string suffix = ".")
+    {
+        return `${prefix}${this.cents * scale} ${this.currency}${suffix}`;
+    }
+
+    public static string join(string first, string second) => `${first}|${second}`;
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public void main()
+    {
+        const ticket = new Ticket();
+        const price = new Price(currency: "EUR", cents: ticket.next("a"));
+        this.console.writeLine(price.text(suffix: "!", scale: 2));
+        this.console.writeLine(Price.join(second: `${ticket.next("bb")}`, first: `${ticket.next("c")}`));
+        this.console.writeLine(new Price(5).text(prefix: "~"));
+        const fruit = price.currency;
+        const other = Price.join(fruit, fruit);
+        this.console.writeLine(`${other.equals(fruit, ignoreCase: true)} ${fruit.equals(price.currency, ignoreCase: true)}`);
+    }
+}
+SHARP
+"$sharp" debug native "$project/named" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/named" > named.out
+diff - named.out <<'OUTPUT'
+22 EUR!
+31|22
+~5 USD.
+false true
+OUTPUT
+echo "The native program's named arguments ran as expected."
+}
+
+# A list literal of cases of one enum with data is a `List` of the enum, and the names after a `match` stay.
+variants() {
+cd "$project"
+"$sharp" new console variants-app
+cd variants-app
+cat > app/Signal.sharp <<'SHARP'
+namespace App;
+
+internal enum Signal
+{
+    case Paid(string id, int cents);
+    case Pending;
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public void main()
+    {
+        const signals = [Signal.Paid("b2", 1), Signal.Pending, Signal.Paid("c3", 2)];
+        for (const signal of signals) {
+            this.console.writeLine(match (signal) {
+                Signal.Paid(string id, int cents) => `${id} ${cents}`,
+                Signal.Pending => "pending",
+            });
+        }
+        List<Signal> more = [Signal.Pending];
+        more.add(Signal.Paid("d4", 3));
+        this.console.writeLine(`${more.count()}`);
+    }
+}
+SHARP
+"$sharp" debug native "$project/variants" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/variants" > variants.out
+diff - variants.out <<'OUTPUT'
+b2 1
+pending
+c3 2
+2
+OUTPUT
+echo "The native program's list of cases ran as expected."
+}
+
+# A library class a program only makes with `new`.
+library() {
+cd "$project"
+"$sharp" new console library-app
+cd library-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.Jobs.JobId;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public void main()
+    {
+        const job = new JobId(7);
+        this.console.writeLine(`job ${job.value}`);
+    }
+}
+SHARP
+"$sharp" debug native "$project/library" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/library" > library.out
+diff - library.out <<'OUTPUT'
+job 7
+OUTPUT
+echo "The native program's library classes ran as expected."
+}
+
+# A class's indexer, read, written and changed in place, and one a class below overrides.
+indexer() {
+cd "$project"
+"$sharp" new console indexer-app
+cd indexer-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public void main()
+    {
+        const cart = new Cart();
+        const first = cart[0];
+        cart[1] = "honey";
+        cart[0] += "!";
+        this.console.writeLine(`${first} ${cart[0]} ${cart[1]}`);
+        const real = new Shelf();
+        Cart shelf = real;
+        this.console.writeLine(`${shelf[0]} ${shelf[1]}`);
+        shelf[1] = "x";
+        shelf[0] += "!";
+        this.console.writeLine(real.written());
+        cart[this.next()] += "?";
+        this.console.writeLine(cart[0]);
+        const rows = new Rows();
+        this.console.writeLine(rows[1] ?? "none");
+        this.console.writeLine(rows[5] ?? "none");
+        Slots slots = cart;
+        slots[1] = "mint";
+        slots[1] += "!";
+        this.console.writeLine(`${slots[1]} ${cart[1]}`);
+    }
+
+    private int next()
+    {
+        this.console.writeLine("next");
+
+        return 0;
+    }
+}
+SHARP
+cat > app/Cart.sharp <<'SHARP'
+namespace App;
+
+internal class Cart : Slots
+{
+    private List<string> lines = ["tea", "jam"];
+
+    public virtual string this[int index]
+    {
+        get => this.lines[index];
+        set => this.lines[index] = value;
+    }
+}
+SHARP
+cat > app/Shelf.sharp <<'SHARP'
+namespace App;
+
+internal class Shelf : Cart
+{
+    private string writes = "";
+
+    public string written() => this.writes;
+
+    public override string this[int index]
+    {
+        get => `row ${index}`;
+        set => this.writes += `${index}=${value};`;
+    }
+}
+SHARP
+cat > app/Slots.sharp <<'SHARP'
+namespace App;
+
+internal interface Slots
+{
+    string this[int index] { get; set; }
+}
+SHARP
+cat > app/Rows.sharp <<'SHARP'
+namespace App;
+
+internal class Rows
+{
+    public string? this[int index]
+    {
+        get => index < 2 ? `row ${index}` : null;
+    }
+}
+SHARP
+"$sharp" debug native "$project/indexed" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/indexed" > indexed.out
+diff - indexed.out <<'OUTPUT'
+tea tea! honey
+row 0 row 1
+1=x;0=row 0!;
+next
+tea!?
+row 1
+none
+mint! mint!
+OUTPUT
+echo "The native program's indexers ran as expected."
+}
+
+# Methods with `yield`: a loop resumes them, a release runs their `finally` blocks, and a class is an `Iterable`.
+yield() {
+cd "$project"
+"$sharp" new console yield-app
+cd yield-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public void main()
+    {
+        this.partly(1);
+        this.console.writeLine("returned");
+        this.partly(2);
+        this.console.writeLine("returned");
+        this.unread();
+        this.console.writeLine("unread");
+        for (const number of this.numbers()) {
+            break;
+        }
+        this.console.writeLine("left");
+        try {
+            for (const number of this.numbers()) {
+                throw new InvalidOperationException(`stop at ${number}`);
+            }
+        } catch (InvalidOperationException failure) {
+            this.console.writeLine(failure.getMessage());
+        }
+        const failing = this.failing();
+        this.console.writeLine("called");
+        try {
+            for (const word of failing) {
+                this.console.writeLine(word);
+            }
+        } catch (InvalidOperationException failure) {
+            this.console.writeLine(failure.getMessage());
+        }
+        for (const word of this.depths(2)) {
+            this.console.writeLine(word);
+        }
+        const bag = new Bag();
+        for (const word of bag) {
+            this.console.writeLine(word);
+        }
+        for (const square of new Squares()) {
+            this.console.writeLine(`${square}`);
+        }
+        this.join(bag);
+        this.join(["x", "y"]);
+    }
+
+    private Iterable<int> numbers()
+    {
+        try {
+            try {
+                yield 1;
+                yield 2;
+                yield 3;
+            } finally {
+                this.console.writeLine("inner");
+            }
+        } finally {
+            this.console.writeLine("outer");
+        }
+    }
+
+    private void partly(int stop)
+    {
+        const held = this.numbers();
+        this.loop(held, "a", stop);
+        this.loop(held, "b", 0);
+        this.loop(held, "c", 0);
+    }
+
+    private void loop(Iterable<int> held, string name, int stop)
+    {
+        try {
+            for (const number of held) {
+                this.console.writeLine(`${name} ${number}`);
+                if (number == stop) {
+                    break;
+                }
+            }
+            this.console.writeLine(`after ${name}`);
+        } catch (Throwable failure) {
+            this.console.writeLine(`${name} refused`);
+        }
+    }
+
+    private void unread()
+    {
+        const held = this.numbers();
+    }
+
+    private Iterable<string> failing()
+    {
+        yield "one";
+        throw new InvalidOperationException("the body failed");
+    }
+
+    private Iterable<string> depths(int depth)
+    {
+        if (depth > 0) {
+            yield ...this.depths(depth - 1);
+        }
+        yield `depth ${depth}`;
+    }
+
+    private void join(Iterable<string> words)
+    {
+        string joined = "";
+        for (const word of words) {
+            joined += word;
+        }
+        this.console.writeLine(joined);
+    }
+}
+SHARP
+cat > app/Bag.sharp <<'SHARP'
+namespace App;
+
+internal class Bag : Iterable<string>
+{
+    private List<string> words = ["tea", "jam"];
+
+    public Iterable<string> elements() => this.words;
+}
+SHARP
+cat > app/Squares.sharp <<'SHARP'
+namespace App;
+
+internal class Squares : Iterable<int>
+{
+    public Iterable<int> elements()
+    {
+        for (int i = 1; i <= 3; i++) {
+            yield i * i;
+        }
+    }
+}
+SHARP
+"$sharp" debug native "$project/yielding" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/yielding" > yielding.out
+diff - yielding.out <<'OUTPUT'
+a 1
+after a
+b 1
+b 2
+b 3
+inner
+outer
+after b
+c refused
+returned
+a 1
+a 2
+after a
+b refused
+c refused
+inner
+outer
+returned
+unread
+inner
+outer
+left
+inner
+outer
+stop at 1
+called
+one
+the body failed
+depth 0
+depth 1
+depth 2
+tea
+jam
+1
+4
+9
+teajam
+xy
+OUTPUT
+echo "The native program's yields ran as expected."
+}
+
+# A paused method in a cycle: the object that holds it is what it was called on. The memory stays as it is.
+paused() {
+local run
+cd "$project"
+for run in 200000:plain 600000:plain 200000:finally 600000:finally; do
+  count="${run%:*}"
+  lines='yield kept;
+        yield kept;'
+  if [[ $run == *:finally ]]; then
+    lines="try {
+            $lines
+        } finally {
+            this.size();
+        }"
+  fi
+  "$sharp" new console "paused-${run/:/-}"
+  cd "paused-${run/:/-}"
+  cat > app/Commands.sharp <<SHARP
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public void main()
+    {
+        int held = 0;
+        for (int i = 0; i < $count; i++) {
+            const holder = new Holder(i);
+            held += holder.size();
+        }
+        this.console.writeLine(\`\${held} held\`);
+    }
+}
+SHARP
+  cat > app/Holder.sharp <<SHARP
+namespace App;
+
+internal class Holder
+{
+    private Iterable<string> rest;
+
+    public Holder(int number)
+    {
+        this.rest = this.lines(number);
+        for (const line of this.rest) {
+            break;
+        }
+    }
+
+    public int size() => 1;
+
+    private Iterable<string> lines(int number)
+    {
+        const kept = \`a line that the paused method keeps, \${number}\`;
+        $lines
+    }
+}
+SHARP
+  "$sharp" debug native "$project/paused" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+  memory="$("$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" -r '
+$run = proc_open([$argv[1]], [1 => ["file", "paused.out", "w"]], $pipes);
+if (proc_close($run) !== 0) {
+    exit(1);
+}
+echo intdiv(getrusage(1)["ru_maxrss"], PHP_OS_FAMILY === "Darwin" ? 1048576 : 1024);
+' "$project/paused")"
+  diff - paused.out <<<"$count held"
+  if ((memory > 32)); then
+    echo "The native program's $run paused methods in cycles held $memory MB." >&2
+    exit 1
+  fi
+  echo "The native program's $run paused methods in cycles held $memory MB."
+  cd "$project"
+done
+echo "The native program's paused methods ran as expected."
+}
+
+# A paused method's `finally`, run as PHP's generator runs it: before its cycle is freed, once, keeping what it stores,
+# with its error thrown where the object was let go, and at the end of the program for what is still paused.
+closing() {
+cd "$project"
+"$sharp" new console closing-app
+cd closing-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public void main()
+    {
+        const log = new Log();
+        this.hold(log, 1);
+        for (int i = 0; i < 20000; i++) {
+            this.hold(log, i + 2);
+        }
+        this.console.writeLine(`${log.ran() > 0} ${log.saved()}`);
+        try {
+            for (const line of this.failing()) {
+                break;
+            }
+        } catch (InvalidOperationException failure) {
+            this.console.writeLine(failure.getMessage());
+        }
+        try {
+            for (int i = 0; i < 20000; i++) {
+                this.fail(i);
+            }
+        } catch (InvalidOperationException failure) {
+            this.console.writeLine(failure.getMessage());
+        }
+        const held = this.waiting();
+        for (const line of held) {
+            break;
+        }
+        this.hold(log, -1);
+        this.console.writeLine("end of main");
+    }
+
+    private void hold(Log log, int number)
+    {
+        const holder = new Holder(log, number);
+        holder.start();
+    }
+
+    private void fail(int number)
+    {
+        const failing = new Failing(number);
+    }
+
+    private Iterable<string> failing()
+    {
+        try {
+            yield "one";
+            yield "two";
+        } finally {
+            throw new InvalidOperationException("the release failed");
+        }
+    }
+
+    private Iterable<string> waiting()
+    {
+        try {
+            yield "one";
+        } finally {
+            this.console.writeLine("closed as main ends");
+        }
+    }
+}
+SHARP
+cat > app/Log.sharp <<'SHARP'
+namespace App;
+
+internal class Log
+{
+    private int closes = 0;
+    private Holder? kept = null;
+
+    public void closed(Holder holder, int number)
+    {
+        this.closes += 1;
+        if (number == 1) {
+            this.kept = holder;
+        }
+        if (number == -1) {
+            throw new InvalidOperationException(`${this.closes} closed`);
+        }
+    }
+
+    public int ran() => this.closes;
+
+    public string saved()
+    {
+        const kept = this.kept;
+        if (kept != null) {
+            return kept.name();
+        }
+
+        return "none";
+    }
+}
+SHARP
+cat > app/Holder.sharp <<'SHARP'
+namespace App;
+
+internal class Holder
+{
+    private Iterable<string> rest;
+
+    public Holder(
+        private Log log,
+        private int number,
+    ) {
+        this.rest = ["none"];
+    }
+
+    public void start()
+    {
+        this.rest = this.lines();
+        for (const line of this.rest) {
+            break;
+        }
+    }
+
+    public string name() => `holder ${this.number}`;
+
+    private Iterable<string> lines()
+    {
+        try {
+            yield "one";
+            yield "two";
+        } finally {
+            this.log.closed(this, this.number);
+        }
+    }
+}
+SHARP
+cat > app/Failing.sharp <<'SHARP'
+namespace App;
+
+internal class Failing
+{
+    private Iterable<string> rest;
+
+    public Failing(private int number)
+    {
+        this.rest = this.lines();
+        for (const line of this.rest) {
+            break;
+        }
+    }
+
+    private Iterable<string> lines()
+    {
+        try {
+            yield "one";
+            yield "two";
+        } finally {
+            if (this.number == 0) {
+                throw new InvalidOperationException("the cycle's release failed");
+            }
+        }
+    }
+}
+SHARP
+"$sharp" debug native "$project/closing" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+status=0
+"$project/closing" > closing.out 2> closing.log || status=$?
+if ((status == 0)) || ! grep -q '20002 closed' closing.log; then
+  echo "The native program's last paused method ended it with $status: $(cat closing.log)" >&2
+  exit 1
+fi
+diff - closing.out <<'OUTPUT'
+true holder 1
+the release failed
+the cycle's release failed
+end of main
+closed as main ends
+OUTPUT
+echo "The native program's paused methods closed as expected."
+}
+
+# A request the server answers is an end too: what it left paused in a cycle runs its `finally` then.
+closed() {
+local _
+mkdir -p "$project/closed/app"
+cd "$project/closed"
+printf '[workspace]\nname = "app/closed"\nversion = "0.1.0"\nnamespace = "App"\n' > sharp.toml
+cat > app/Web.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Net.HttpContext;
+
+public class Web
+{
+    public void main(HttpContext context)
+    {
+        const waiting = new Waiting();
+        waiting.start();
+        context.response.write("paused");
+    }
+}
+SHARP
+cat > app/Waiting.sharp <<'SHARP'
+namespace App;
+
+internal class Waiting
+{
+    private Iterable<string> rest;
+
+    public Waiting()
+    {
+        this.rest = ["none"];
+    }
+
+    public void start()
+    {
+        this.rest = this.lines();
+        for (const line of this.rest) {
+            break;
+        }
+    }
+
+    private Iterable<string> lines()
+    {
+        try {
+            yield "one";
+            yield "two";
+        } finally {
+            throw new InvalidOperationException("closed as the request ended");
+        }
+    }
+}
+SHARP
+"$sharp" debug native "$project/ending" --runtime "$web_runtime" --system "$SHARP_SYSTEM_LIBRARIES"
+rm -f "$project/closed/listening"
+mkfifo "$project/closed/listening"
+"$project/ending" --listen 127.0.0.1:0 > "$project/closed/listening" 2> "$project/ending.log" &
+server=$!
+exec 3< "$project/closed/listening"
+read -r -t 30 _ _ _ address <&3
+for _ in first second; do
+  output="$("$root/sharp/bin/network" curl --silent --show-error --max-time 10 --output /dev/null --write-out '%{http_code}' "$address")"
+  if [[ $output != 500 ]]; then
+    kill "$server"
+    echo "The native web program whose paused method threw as the request ended answered $output" >&2
+    exit 1
+  fi
+done
+kill "$server"
+wait "$server"
+exec 3<&-
+if (($(grep -c 'closed as the request ended' "$project/ending.log") != 2)); then
+  echo "The native web program's two requests wrote: $(cat "$project/ending.log")" >&2
+  exit 1
+fi
+echo "The native web program closed what each request left paused."
+}
+
+# An `HttpHeaders` reads a header by its name written in any case, loops over each as a pair, and refuses a line break
+# and two names that differ only in case.
+headers() {
+cd "$project"
+"$sharp" new console headers-app
+cd headers-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.Net.HttpHeaders;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public void main()
+    {
+        const headers = new HttpHeaders(["Accept-Language": "en", "X-Trace": "abc"]);
+        this.console.writeLine(headers["accept-language"] ?? "none");
+        this.console.writeLine(headers["X-TRACE"] ?? "none");
+        this.console.writeLine(headers["cookie"] ?? "none");
+        for (const [name, value] of headers) {
+            this.console.writeLine(`${name}=${value}`);
+        }
+        for (const header of headers) {
+            const [name, value] = header;
+            this.console.writeLine(`${value} ${name}`);
+        }
+        this.refused(["a\n": "b"]);
+        this.refused(["a": "b\r"]);
+        this.refused(["Host": "one", "host": "two"]);
+    }
+
+    private void refused(Map<string, string> values)
+    {
+        try {
+            const headers = new HttpHeaders(values);
+        } catch (ArgumentException failure) {
+            this.console.writeLine(failure.getMessage());
+        }
+    }
+}
+SHARP
+"$sharp" debug native "$project/headers" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/headers" > headers.out
+diff - headers.out <<'OUTPUT'
+en
+abc
+none
+accept-language=en
+x-trace=abc
+en accept-language
+abc x-trace
+HttpRequest: a header name holds a line break
+HttpRequest: the value of the header "a" holds a line break
+HttpRequest: the headers `Host` and `host` differ only in case
+OUTPUT
+echo "The native program's headers ran as expected."
+}
+
+# A `break` or a `continue` that names an outer loop leaves it, running the `finally` blocks on its way.
+labels() {
+cd "$project"
+"$sharp" new console labels-app
+cd labels-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public void main()
+    {
+        int seen = 0;
+        rows: for (int row = 0; row < 4; row += 1) {
+            cells: for (const cell of [1, 2, 3]) {
+                if (row == 1) {
+                    continue rows;
+                }
+                if (row == 3) {
+                    break rows;
+                }
+                if (cell == 2) {
+                    continue cells;
+                }
+                try {
+                    if (cell == 3) {
+                        continue rows;
+                    }
+                    seen += cell * 10;
+                } finally {
+                    seen += 1;
+                }
+            }
+        }
+        this.console.writeLine(`${seen} ${nameof(Commands)}`);
+    }
+}
+SHARP
+"$sharp" debug native "$project/labels" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/labels" > labels.out
+diff - labels.out <<'OUTPUT'
+24 Commands
+OUTPUT
+echo "The native program's labelled loops ran as expected."
+}
+
+# `Database.transaction` commits what its body did, runs a transaction inside it as part of it, and rolls back what
+# throws.
+database() {
+local attempt
+cd "$project"
+"$sharp" new console database-app
+cd database-app
+cat > app/Ledger.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Data.Database;
+
+internal class Ledger : Database
+{
+    internal List<string> lines { get; private set; } = [];
+
+    public override async List<Map<string, Any?>> query(string sql, List<Any?> parameters = []) => [];
+
+    public override async Map<string, Any?>? queryFirst(string sql, List<Any?> parameters = []) => null;
+
+    public override async Any? scalar(string sql, List<Any?> parameters = []) => null;
+
+    public override async int execute(string sql, List<Any?> parameters = [])
+    {
+        this.lines.add(sql);
+
+        return 1;
+    }
+
+    internal void note(string line)
+    {
+        this.lines.add(line);
+    }
+
+    protected override async void begin()
+    {
+        this.lines.add("begin");
+    }
+
+    protected override async void commit()
+    {
+        this.lines.add("commit");
+    }
+
+    protected override async void rollback()
+    {
+        this.lines.add("rollback");
+    }
+
+    protected override bool conflicted(Throwable failure) => failure.getMessage().startsWith("conf");
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public async void main()
+    {
+        const ledger = new Ledger();
+        const rows = await ledger.transaction(async () => {
+            const outer = await ledger.execute("outer", []);
+            const inner = await ledger.transaction(() => ledger.execute("inner", []));
+
+            return outer + inner;
+        });
+        ledger.note(`${rows} rows`);
+        await this.refused(ledger, "refused", false);
+        await this.refused(ledger, "conflict", true);
+        await ledger.transaction(() => ledger.execute("after", []));
+
+        for (const line of ledger.lines) {
+            this.console.writeLine(line);
+        }
+    }
+
+    private async void refused(Ledger ledger, string message, bool conflicts)
+    {
+        try {
+            await ledger.transaction(async () => {
+                const rows = await ledger.execute(message, []);
+
+                if (rows > 0) {
+                    if (conflicts) {
+                        throw new ArgumentException(message);
+                    }
+                    throw new IOException(message);
+                }
+
+                return rows;
+            });
+        } catch (Throwable failure) {
+            ledger.note(failure.getMessage());
+        }
+    }
+}
+SHARP
+"$sharp" debug native "$project/database" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/database" > database.out
+{
+    printf '%s\n' begin outer inner commit '2 rows' begin refused rollback refused
+    for attempt in 1 2 3 4 5; do printf '%s\n' begin conflict rollback; done
+    echo 'Database.transaction: the transaction conflicted with another 5 times, so it was not run again'
+    printf '%s\n' begin after commit
+} | diff - database.out
+echo "The native program's Database transactions ran as expected."
+}
+
+# A union of built-in types holds a value of any type, and an interface property states `get; init;`.
+unions() {
+cd "$project"
+"$sharp" new console unions-app
+cd unions-app
+cat > app/Tagged.sharp <<'SHARP'
+namespace App;
+
+internal interface Tagged
+{
+    string kind { get; init; }
+}
+SHARP
+cat > app/Badge.sharp <<'SHARP'
+namespace App;
+
+internal class Badge : Tagged
+{
+    public string kind { get; init; } = "plain";
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private string show(int|string id)
+    {
+        if (id is int number) {
+            return `int ${number}`;
+        }
+        return "text";
+    }
+
+    public void main()
+    {
+        Tagged tagged = new Badge { kind: "sale" };
+        this.console.writeLine(tagged.kind);
+        int|string id = 1;
+        this.console.writeLine(this.show(id));
+        id = "a";
+        this.console.writeLine(this.show(id));
+        List<int|string> ids = [1, "b"];
+        this.console.writeLine(`${ids.count()} ${this.show(ids[1])}`);
+    }
+}
+SHARP
+"$sharp" debug native "$project/unions" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/unions" > unions.out
+diff - unions.out <<'OUTPUT'
+sale
+int 1
+text
+2 text
+OUTPUT
+echo "The native program's unions of built-in types ran as expected."
+}
+
+# `==` compares two `List`s element by element, and two structs that may be null by their fields.
+equality() {
+cd "$project"
+"$sharp" new console equality-app
+cd equality-app
+cat > app/Money.sharp <<'SHARP'
+namespace App;
+
+internal struct Money
+{
+    public Money(public int cents { get; }) {}
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    private Money? find(bool there)
+    {
+        if (there) {
+            return new Money(5);
+        }
+        return null;
+    }
+
+    public void main()
+    {
+        List<int> a = [1, 2];
+        List<int> b = [1, 2];
+        List<List<string>> c = [["a"]];
+        this.console.writeLine(`${a == b} ${a == [2, 1]} ${a != [1]} ${c == [["a"]]} ${c == [["b"]]}`);
+        const five = new Money(5);
+        this.console.writeLine(`${this.find(true) == five} ${this.find(false) == five}`);
+        this.console.writeLine(`${five != this.find(false)} ${this.find(false) == this.find(false)}`);
+    }
+}
+SHARP
+"$sharp" debug native "$project/equality" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/equality" > equality.out
+diff - equality.out <<'OUTPUT'
+true false true true false
+true false
+true true
+OUTPUT
+echo "The native program's List and nullable struct equality ran as expected."
+}
+
+# The number methods of `int` and `float` come from the standard library's extensions, spec section 25.
+numbers() {
+cd "$project"
+"$sharp" new console numbers-app
+cd numbers-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        const int owed = -7;
+        const float price = -2.5;
+        this.console.writeLine(`${owed.floorDiv(2)} ${owed.mod(2)}`);
+        this.console.writeLine(`${price.floor() == -3.0} ${price.ceil() == -2.0}`);
+        this.console.writeLine(`${owed.abs()} ${price.abs() == 2.5}`);
+        try {
+            this.console.writeLine(`${Int.MIN.abs()}`);
+        } catch (OverflowException failure) {
+            this.console.writeLine(failure.getMessage());
+        }
+    }
+}
+SHARP
+"$sharp" debug native "$project/number-methods" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/number-methods" > numbers.out
+diff - numbers.out <<'OUTPUT'
+-4 1
+true true
+7 true
+`abs` of the smallest int is larger than the largest int.
+OUTPUT
+echo "The native program's number methods ran as expected."
+}
+
+# A literal whose values are of different types is held as a value of any type.
+literals() {
+cd "$project"
+"$sharp" new console literals-app
+cd literals-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Encoding.Json;
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    private string show(Any? value) => Json.encode(value);
+
+    public void main()
+    {
+        Any? pair = [1, "a"];
+        this.console.writeLine(Json.encode(pair));
+        this.console.writeLine(this.show(["tags": ["a"], "none": [:], "list": []]));
+        this.console.writeLine(this.show([1.5, true, null, [2: "b", 3: 4]]));
+        this.console.writeLine(this.show([]));
+    }
+}
+SHARP
+"$sharp" debug native "$project/literals" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/literals" > literals.out
+diff - literals.out <<'OUTPUT'
+[1,"a"]
+{"tags":["a"],"none":{},"list":[]}
+[1.5,true,null,{"2":"b","3":4}]
+[]
+OUTPUT
+echo "The native program's mixed literals ran as expected."
+}
+
+# A sorted collection compares its values, or takes the comparison the program gives.
+priority() {
+cd "$project"
+"$sharp" new console priority-app
+cd priority-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Collections.PriorityQueue;
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        this.first(null);
+        this.first((int a, int b) => b - a);
+
+        const tasks = new PriorityQueue<string, int>();
+        tasks.enqueue("later", 5);
+        tasks.enqueue("now", 1);
+        this.console.writeLine(`${tasks.dequeue()} ${tasks.count()}`);
+    }
+
+    private void first(Function<int(int, int) uses none>? given)
+    {
+        const order = given ?? ((int a, int b) => a - b);
+        this.console.writeLine(`${order(2, 5)}`);
+    }
+}
+SHARP
+"$sharp" debug native "$project/priority" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/priority" > priority.out
+diff - priority.out <<'OUTPUT'
+-3
+3
+now 1
+OUTPUT
+echo "The native program's priority queue ran as expected."
+}
+
+# A template shows an object by what its `toString()` gives.
+shown() {
+cd "$project"
+"$sharp" new console shown-app
+cd shown-app
+cat > app/Sku.sharp <<'SHARP'
+namespace App;
+
+internal class Sku
+{
+    public Sku(private string code) { }
+    public string toString() => this.code;
+}
+SHARP
+cat > app/Label.sharp <<'SHARP'
+namespace App;
+
+internal abstract class Label
+{
+    internal abstract string toString();
+}
+SHARP
+cat > app/Price.sharp <<'SHARP'
+namespace App;
+
+internal class Price : Label
+{
+    internal override string toString() => "price";
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        const sku = new Sku("A-12");
+        Label label = new Price();
+        this.console.writeLine(`Sku: ${sku}, ${label}`);
+    }
+}
+SHARP
+"$sharp" debug native "$project/shown" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/shown" > shown.out
+diff - shown.out <<'OUTPUT'
+Sku: A-12, price
+OUTPUT
+echo "The native program's objects in templates ran as expected."
+}
+
+# Two cases read as an interface they implement are equal when they are the same case.
+plain() {
+cd "$project"
+"$sharp" new console plain-app
+cd plain-app
+cat > app/Failure.sharp <<'SHARP'
+namespace App;
+
+internal interface Failure : Equatable { }
+SHARP
+cat > app/Declined.sharp <<'SHARP'
+namespace App;
+
+internal enum Declined : Failure { case Card; case Fraud; }
+SHARP
+cat > app/Lost.sharp <<'SHARP'
+namespace App;
+
+internal enum Lost : Failure { case Gone; }
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        Failure card = Declined.Card;
+        Failure fraud = Declined.Fraud;
+        Failure gone = Lost.Gone;
+        this.console.writeLine(`${card == Declined.Card} ${card == fraud} ${card == gone} ${card != gone}`);
+    }
+}
+SHARP
+"$sharp" debug native "$project/plain" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/plain" > plain.out
+diff - plain.out <<'OUTPUT'
+true false false true
+OUTPUT
+echo "The native program's cases read as their interface ran as expected."
+}
+
+# Two values of an enum with data are equal when they hold the same case and equal values, a `Set` in any order.
+enumeq() {
+cd "$project"
+"$sharp" new console enumeq-app
+cd enumeq-app
+cat > app/Badge.sharp <<'SHARP'
+namespace App;
+
+internal enum Badge
+{
+    case Marked(Set<string> tags);
+    case Ranked(int rank, Set<int> seen);
+    case Blank;
+}
+SHARP
+cat > app/Chain.sharp <<'SHARP'
+namespace App;
+
+internal enum Chain
+{
+    case Link(int value, Chain next);
+    case Held(List<Chain> all);
+    case End;
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        Badge badge = Badge.Marked(["vip", "new"]);
+        bool same = badge == Badge.Marked(["new", "vip"]);
+        this.console.writeLine(`${same} ${badge == Badge.Marked(["new"])} ${badge != Badge.Blank} ${Badge.Blank == Badge.Blank}`);
+        Badge ranked = Badge.Ranked(2, [1, 3]);
+        this.console.writeLine(`${ranked == Badge.Ranked(2, [3, 1])} ${ranked == Badge.Ranked(1, [3, 1])} ${ranked == Badge.Ranked(2, [3, 4])}`);
+        Chain first = Chain.Link(1, Chain.Held([Chain.Link(2, Chain.End)]));
+        Chain second = Chain.Link(1, Chain.Held([Chain.Link(2, Chain.End)]));
+        Chain third = Chain.Link(1, Chain.Held([Chain.Link(3, Chain.End)]));
+        this.console.writeLine(`${first == second} ${first == third} ${first != third}`);
+    }
+}
+SHARP
+"$sharp" debug native "$project/enumeq" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/enumeq" > enumeq.out
+diff - enumeq.out <<'OUTPUT'
+true false true true
+true false false
+true false true
+OUTPUT
+echo "The native program's enum equality ran as expected."
+}
+
+# An event is a class whose parameters are its properties, read through an interface it names.
+events() {
+cd "$project"
+"$sharp" new console events-app
+cd events-app
+cat > app/OrderEvent.sharp <<'SHARP'
+namespace App;
+
+internal interface OrderEvent { int orderId { get; } }
+SHARP
+cat > app/OrderTagged.sharp <<'SHARP'
+namespace App;
+
+internal event OrderTagged(int orderId, Set<string> tags) : OrderEvent;
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    private int numberOf(OrderEvent e) => e.orderId;
+
+    public void main()
+    {
+        const tagged = new OrderTagged(7, ["vip", "new", "vip"]);
+        this.console.writeLine(`${tagged.tags.count()} ${this.numberOf(tagged)} ${tagged.orderId}`);
+    }
+}
+SHARP
+"$sharp" debug native "$project/events" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/events" > events.out
+diff - events.out <<'OUTPUT'
+2 7 7
+OUTPUT
+echo "The native program's events ran as expected."
+}
+
+# A machine is a family: each case is a class with the moves of its block and of the body.
+machine() {
+cd "$project"
+"$sharp" new console machine-app
+cd machine-app
+cat > app/OrderStatus.sharp <<'SHARP'
+namespace App;
+
+internal machine OrderStatus : string
+{
+    case Draft = "draft"
+    {
+        internal OrderStatus.Paid pay(int cents)
+        {
+            if (cents <= 0) {
+                throw new ArgumentException("A payment is positive.");
+            }
+            return OrderStatus.Paid(cents);
+        }
+
+        internal OrderStatus.Cancelled cancel() => OrderStatus.Cancelled;
+    }
+
+    case Paid(int cents) = "paid"
+    {
+        internal OrderStatus.Shipped ship() => OrderStatus.Shipped;
+    }
+
+    final case Shipped = "shipped";
+    final case Cancelled = "cancelled";
+
+    public static OrderStatus.Draft open() => OrderStatus.Draft;
+
+    internal string note(string prefix) => `${prefix} open`;
+
+    internal string shout() => "shouted";
+}
+SHARP
+cat > app/DoorState.sharp <<'SHARP'
+namespace App;
+
+internal machine DoorState
+{
+    case Closed
+    {
+        internal DoorState.Open open() => DoorState.Open;
+    }
+
+    case Open
+    {
+        internal DoorState.Closed close() => DoorState.Closed;
+    }
+
+    public static DoorState.Closed enter() => DoorState.Closed;
+}
+SHARP
+cat > app/Door.sharp <<'SHARP'
+namespace App;
+
+internal class Door
+{
+    internal DoorState state { get; private set; } = DoorState.enter();
+}
+SHARP
+cat > app/Order.sharp <<'SHARP'
+namespace App;
+
+internal class Order
+{
+    internal OrderStatus status { get; private set; } = OrderStatus.open();
+
+    internal bool pay(int cents)
+    {
+        if (this.status is OrderStatus.Draft draft) {
+            this.status = draft.pay(cents);
+            return true;
+        }
+
+        return false;
+    }
+
+    internal void ship()
+    {
+        if (this.status is OrderStatus.Paid paid) {
+            this.status = paid.ship();
+        }
+    }
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.Encoding.Json;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    private string describe(OrderStatus status) =>
+        match (status) {
+            OrderStatus.Draft => "draft",
+            OrderStatus.Paid(int cents) => `paid ${cents}`,
+            OrderStatus.Shipped => "shipped",
+            OrderStatus.Cancelled => "cancelled",
+        };
+
+    public void main()
+    {
+        const order = new Order();
+        this.console.writeLine(`${this.describe(order.status)} ${order.status.shout()}`);
+        this.console.writeLine(`${order.pay(5)} ${order.pay(5)} ${this.describe(order.status)}`);
+        this.console.writeLine(`${order.status == OrderStatus.open()} ${order.status is OrderStatus.Paid}`);
+        order.ship();
+        this.console.writeLine(`${this.describe(order.status)} ${order.status == OrderStatus.open().cancel()}`);
+        const paid = OrderStatus.open().pay(7);
+        this.console.writeLine(`${paid.cents} ${paid == OrderStatus.open().pay(7)} ${paid == OrderStatus.open().pay(8)}`);
+        this.console.writeLine(`${OrderStatus.open().note("still")} ${paid.note("yet")}`);
+        this.console.writeLine(Json.encode(OrderStatus.open()));
+        this.console.writeLine(Json.encode(paid));
+        this.console.writeLine(Json.encode(DoorState.enter().open().close() == DoorState.enter()));
+        const door = new Door();
+        this.console.writeLine(`${door.state is DoorState.Closed} ${door.state == DoorState.enter()}`);
+        try {
+            OrderStatus.open().pay(0);
+        } catch (ArgumentException failure) {
+            this.console.writeLine(failure.getMessage());
+        }
+    }
+}
+SHARP
+"$sharp" debug native "$project/machine" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/machine" > machine.out
+diff - machine.out <<'OUTPUT'
+draft shouted
+true false paid 5
+false true
+shipped false
+7 true false
+still open yet open
+{}
+{"cents":7}
+true
+true true
+A payment is positive.
+OUTPUT
+echo "The native program's machines ran as expected."
+}
+
+# A class writes its own JSON: its jsonSerialize, a get body that reads field, and a value it computes.
+serialize() {
+cd "$project"
+"$sharp" new console serialize-app
+cd serialize-app
+cat > app/Money.sharp <<'SHARP'
+namespace App;
+
+internal class Money : JsonSerializable
+{
+    public Money(private int cents) {}
+
+    public Any? jsonSerialize() => `${this.cents} cents`;
+}
+SHARP
+cat > app/Itself.sharp <<'SHARP'
+namespace App;
+
+internal class Itself : JsonSerializable
+{
+    public int count { get; } = 3;
+    public string name { get; } = "me";
+
+    public Any? jsonSerialize() => this;
+}
+SHARP
+cat > app/Wraps.sharp <<'SHARP'
+namespace App;
+
+internal class Wraps : JsonSerializable
+{
+    public Any? jsonSerialize() => new Money(7);
+}
+SHARP
+cat > app/Breaks.sharp <<'SHARP'
+namespace App;
+
+internal class Breaks : JsonSerializable
+{
+    public Any? jsonSerialize()
+    {
+        throw new ArgumentException("no JSON here");
+    }
+}
+SHARP
+cat > app/Person.sharp <<'SHARP'
+namespace App;
+
+internal class Person
+{
+    public string name { get => field.uppercase(); set; } = "ann";
+    public Money balance { get; } = new Money(5);
+}
+SHARP
+cat > app/Email.sharp <<'SHARP'
+namespace App;
+
+internal struct Email : string
+{
+    public string value => `${this.user}@x.test`;
+    public string user { get; init; } = "ann";
+
+    public static Result<Email, ParseError> parse(Any? value) => Result.Ok(new Email());
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Encoding.Json;
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        this.console.writeLine(Json.encode(new Money(12)));
+        this.console.writeLine(Json.encode(new Itself()));
+        this.console.writeLine(Json.encode(new Wraps()));
+        this.console.writeLine(Json.encode(new Person()));
+        this.console.writeLine(Json.encode([new Money(1), new Money(2)]));
+        this.console.writeLine(Json.encode(new Email()));
+        try {
+            this.console.writeLine(Json.encode([new Money(1), new Breaks()]));
+        } catch (ArgumentException failure) {
+            this.console.writeLine(failure.getMessage());
+        }
+    }
+}
+SHARP
+"$sharp" debug native "$project/serialize" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/serialize" > serialize.out
+diff - serialize.out <<'OUTPUT'
+"12 cents"
+{"count":3,"name":"me"}
+"7 cents"
+{"name":"ANN","balance":"5 cents"}
+["1 cents","2 cents"]
+"ann@x.test"
+no JSON here
+OUTPUT
+echo "The native program's self-written JSON ran as expected."
+}
+
+# A struct that holds a machine or an enum with data, itself or in a struct, compares what each holds.
+unioneq() {
+cd "$project"
+"$sharp" new console unioneq-app
+cd unioneq-app
+cat > app/Stage.sharp <<'SHARP'
+namespace App;
+
+internal machine Stage : int
+{
+    case Draft = 1
+    {
+        internal Stage.Paid pay(int cents)
+        {
+            if (cents <= 0) {
+                throw new ArgumentException("A payment is positive.");
+            }
+            return Stage.Paid(cents);
+        }
+    }
+
+    case Paid(int cents) = 2
+    {
+        internal int doubled => this.cents * 2;
+        internal Stage.Shipped ship() => Stage.Shipped;
+    }
+
+    final case Shipped = 3;
+
+    public static Stage.Draft open() => Stage.Draft;
+
+    law paidIsPositive(Stage.Paid paid) => paid.cents > 0;
+}
+SHARP
+cat > app/Shape.sharp <<'SHARP'
+namespace App;
+
+internal enum Shape
+{
+    case Empty;
+    case Box(Point corner, List<int> sides);
+    case Pair(Shape first, Shape second);
+}
+SHARP
+cat > app/Point.sharp <<'SHARP'
+namespace App;
+
+internal struct Point
+{
+    public int x { get; init; } = 0;
+}
+SHARP
+cat > app/Line.sharp <<'SHARP'
+namespace App;
+
+internal struct Line
+{
+    public Stage stage { get; init; } = Stage.open();
+    public Shape shape { get; init; } = Shape.Empty;
+}
+SHARP
+cat > app/Page.sharp <<'SHARP'
+namespace App;
+
+internal struct Page
+{
+    public Line line { get; init; } = new Line();
+    public int number { get; init; } = 1;
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    private Shape box(int x, int side) => Shape.Box(new Point() with { x: x }, [side, 2]);
+
+    public void main()
+    {
+        const plain = new Line();
+        const boxed = plain with { shape: this.box(1, 1) };
+        const same = plain with { shape: this.box(1, 1) };
+        const moved = plain with { shape: this.box(2, 1) };
+        const long = plain with { shape: this.box(1, 3) };
+        const pair = plain with { shape: Shape.Pair(this.box(1, 1), Shape.Empty) };
+        const paired = plain with { shape: Shape.Pair(this.box(1, 1), Shape.Empty) };
+        this.console.writeLine(`${boxed == same} ${boxed == moved} ${boxed == long} ${pair == paired} ${plain != boxed}`);
+
+        if (plain.stage is Stage.Draft draft) {
+            const paid = plain with { stage: draft.pay(5) };
+            const again = plain with { stage: draft.pay(5) };
+            const more = plain with { stage: draft.pay(6) };
+            this.console.writeLine(`${paid == again} ${paid == more} ${paid == plain}`);
+        }
+        const page = new Page();
+        this.console.writeLine(`${page == new Page()} ${page == page with { line: boxed }} ${page with { line: boxed } == page with { line: same }}`);
+    }
+}
+SHARP
+"$sharp" debug native "$project/unioneq" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/unioneq" > unioneq.out
+diff - unioneq.out <<'OUTPUT'
+true false false true true
+true false false
+true false true
+OUTPUT
+echo "The native program's struct equality ran as expected."
+}
+
+# An emit runs each listener of the event, or of an interface it has, on a new object, by the class's name.
+emit() {
+cd "$project"
+"$sharp" new console emit-app
+cd emit-app
+cat > app/OrderEvent.sharp <<'SHARP'
+namespace App;
+
+internal interface OrderEvent { int orderId { get; } }
+SHARP
+cat > app/OrderPaid.sharp <<'SHARP'
+namespace App;
+
+internal event OrderPaid(int orderId, string by) : OrderEvent;
+SHARP
+cat > app/OrderShipped.sharp <<'SHARP'
+namespace App;
+
+internal event OrderShipped(int orderId) : OrderEvent;
+SHARP
+cat > app/Unheard.sharp <<'SHARP'
+namespace App;
+
+internal event Unheard();
+SHARP
+cat > app/Zed.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+internal class Zed
+{
+    public Zed(private Console console) {}
+
+    internal void paid(OrderPaid e) on OrderPaid { this.console.writeLine(`zed paid ${e.by}`); }
+}
+SHARP
+cat > app/Alpha.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+internal class Alpha
+{
+    private int heard = 0;
+
+    public Alpha(private Console console) {}
+
+    internal void all(OrderEvent e) on OrderEvent {
+        this.heard = this.heard + 1;
+        this.console.writeLine(`alpha heard ${e.orderId} ${this.heard}`);
+    }
+
+    internal async void both() on OrderPaid, OrderShipped { this.console.writeLine("alpha either"); }
+}
+SHARP
+cat > app/Fails.sharp <<'SHARP'
+namespace App;
+
+internal class Fails
+{
+    internal void paid(OrderPaid e) on OrderPaid {
+        if (e.orderId > 1) {
+            throw new ArgumentException(`no ${e.orderId}`);
+        }
+    }
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public async void main()
+    {
+        this.console.writeLine("start");
+        await emit new OrderPaid(1, "ann");
+        this.console.writeLine("after one");
+        await emit new OrderShipped(1);
+        await emit new Unheard();
+        try {
+            await emit new OrderPaid(2, "bo");
+        } catch (ArgumentException failure) {
+            this.console.writeLine(failure.getMessage());
+        }
+    }
+}
+SHARP
+"$sharp" debug native "$project/emit" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/emit" > emit.out
+diff - emit.out <<'OUTPUT'
+start
+alpha heard 1 1
+alpha either
+zed paid ann
+after one
+alpha heard 1 1
+alpha either
+alpha heard 2 1
+alpha either
+no 2
+OUTPUT
+echo "The native program's listeners ran as expected."
+}
+
+# A class writes the JSON that an interface gives the body of.
+defaultjson() {
+cd "$project"
+"$sharp" new console defaultjson-app
+cd defaultjson-app
+cat > app/Written.sharp <<'SHARP'
+namespace App;
+
+internal interface Written : JsonSerializable
+{
+    Any? jsonSerialize() => `written`;
+}
+SHARP
+cat > app/Note.sharp <<'SHARP'
+namespace App;
+
+internal class Note : Written
+{
+    public int count { get; } = 1;
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Encoding.Json;
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        this.console.writeLine(Json.encode(new Note()));
+    }
+}
+SHARP
+"$sharp" debug native "$project/defaultjson" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/defaultjson" > defaultjson.out
+diff - defaultjson.out <<'OUTPUT'
+"written"
+OUTPUT
+echo "The native program's interface JSON body ran as expected."
+}
+
+# A `jsonSerialize` whose value `Json.encode` can't write is refused, so its class never writes its fields instead.
+refusedjson() {
+cd "$project"
+"$sharp" new console refusedjson-app
+cd refusedjson-app
+cat > app/Note.sharp <<'SHARP'
+namespace App;
+
+internal class Note : JsonSerializable
+{
+    public Function<int()> jsonSerialize() => () => 1;
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Encoding.Json;
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        this.console.writeLine(Json.encode(new Note()));
+    }
+}
+SHARP
+if "$sharp" debug native "$project/refusedjson" --runtime "$SHARP_RUNTIME_ARCHIVE" \
+  --system "$SHARP_SYSTEM_LIBRARIES" > refused.out 2>&1; then
+  echo "The build made a program whose jsonSerialize returns a function."
+  return 1
+fi
+grep -F 'returns `Function<int()>`, which `Json.encode` does not write yet.' refused.out
+echo "The native build's refusal of a jsonSerialize ran as expected."
+}
+
+# A struct that holds a null, a collection or itself compares what each holds.
+bagequal() {
+cd "$project"
+"$sharp" new console bagequal-app
+cd bagequal-app
+cat > app/Point.sharp <<'SHARP'
+namespace App;
+
+internal struct Point
+{
+    public int x { get; init; } = 0;
+}
+SHARP
+cat > app/Node.sharp <<'SHARP'
+namespace App;
+
+internal struct Node
+{
+    public int value { get; init; } = 0;
+    public Node? next { get; init; } = null;
+}
+SHARP
+cat > app/Bag.sharp <<'SHARP'
+namespace App;
+
+internal struct Bag
+{
+    public Point? point { get; init; } = null;
+    public List<Point> points { get; init; } = [];
+    public Map<string, int> counts { get; init; } = [:];
+    public Set<string> tags { get; init; } = [];
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    private Point at(int x) => new Point() with { x: x };
+
+    public void main()
+    {
+        const empty = new Bag();
+        const one = empty with { point: this.at(1) };
+        this.console.writeLine(`${one == empty with { point: this.at(1) }} ${one == empty} ${empty == new Bag()} ${one == empty with { point: this.at(2) }}`);
+        const listed = empty with { points: [this.at(1), this.at(2)] };
+        this.console.writeLine(`${listed == empty with { points: [this.at(1), this.at(2)] }} ${listed == empty with { points: [this.at(2), this.at(1)] }} ${listed == empty}`);
+        const counted = empty with { counts: ["a": 1, "b": 2] };
+        this.console.writeLine(`${counted == empty with { counts: ["b": 2, "a": 1] }} ${counted == empty with { counts: ["a": 1, "b": 3] }} ${counted == empty with { counts: ["a": 1] }}`);
+        const tagged = empty with { tags: ["x", "y"] };
+        this.console.writeLine(`${tagged == empty with { tags: ["y", "x"] }} ${tagged == empty with { tags: ["x"] }}`);
+        const chain = new Node() with { next: new Node() with { value: 2 } };
+        this.console.writeLine(`${chain == new Node() with { next: new Node() with { value: 2 } }} ${chain == new Node() with { next: new Node() with { value: 3 } }} ${chain == new Node()}`);
+    }
+}
+SHARP
+"$sharp" debug native "$project/bagequal" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/bagequal" > bagequal.out
+diff - bagequal.out <<'OUTPUT'
+true false true false
+true false false
+true false false
+true false
+true false false
+OUTPUT
+echo "The native program's struct equality over collections ran as expected."
+}
+
+# A class value's `name()` is the type's full name as PHP# writes it, spec section 25.
+names() {
+cd "$project"
+"$sharp" new console names-app
+cd names-app
+mkdir app/Orders
+cat > app/Orders/Counted.sharp <<'SHARP'
+namespace App.Orders;
+
+public class Counted {}
+SHARP
+cat > app/Shape.sharp <<'SHARP'
+namespace App;
+
+internal interface Shape
+{
+    int sides();
+}
+SHARP
+cat > app/Square.sharp <<'SHARP'
+namespace App;
+
+internal class Square<TItem> : Shape
+{
+    public int sides() => 4;
+}
+SHARP
+cat > app/Named.sharp <<'SHARP'
+namespace App;
+
+internal interface Named
+{
+}
+SHARP
+cat > app/Polygon.sharp <<'SHARP'
+namespace App;
+
+internal interface Polygon : Shape, Named
+{
+}
+SHARP
+cat > app/Held.sharp <<'SHARP'
+namespace App;
+
+internal interface Held<TItem>
+{
+}
+SHARP
+cat > app/Figure.sharp <<'SHARP'
+namespace App;
+
+internal abstract class Figure : Named
+{
+}
+SHARP
+cat > app/Point.sharp <<'SHARP'
+namespace App;
+
+internal struct Point : Polygon
+{
+    public int sides() => 0;
+}
+SHARP
+cat > app/Tone.sharp <<'SHARP'
+namespace App;
+
+internal enum Tone
+{
+    case Low;
+}
+SHARP
+cat > app/Level.sharp <<'SHARP'
+namespace App;
+
+internal enum Level : string, Polygon
+{
+    case Low = "l";
+
+    public int sides() => 1;
+}
+SHARP
+cat > app/Payment.sharp <<'SHARP'
+namespace App;
+
+internal enum Payment
+{
+    case Card(string last);
+    case Cash;
+}
+SHARP
+cat > app/Crate.sharp <<'SHARP'
+namespace App;
+
+internal class Crate<TItem : Shape> : Held<List<TItem>>
+{
+}
+SHARP
+cat > app/Box.sharp <<'SHARP'
+namespace App;
+
+internal class Box<TItem> : Figure, Polygon, Held<TItem>
+{
+    public TItem? item { get; set; } = null;
+
+    public int sides() => 4;
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import App.Orders.Counted;
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        this.console.writeLine(typeof(Counted).name());
+        this.console.writeLine(typeof(List<Counted>).name());
+        this.console.writeLine(typeof(int).name());
+        // Plain PHP takes the text the value holds, as `is string` reads it here.
+        Any? held = typeof(Counted);
+        if (held is string text) {
+            this.console.writeLine(text);
+        }
+        this.console.writeLine(`${this.named<Counted>() == typeof(Counted)}`);
+        this.console.writeLine(Class.of(new Counted()).name());
+        Shape shape = new Square<int>();
+        this.console.writeLine(Class.of(shape).name());
+        this.console.writeLine(`${Class.of(shape) == typeof(Square<int>)} ${shape.sides()}`);
+        this.console.writeLine(`${Class.of(shape) == typeof(Square<string>)}`);
+        // A type argument of every kind has a text, so every object has a class value.
+        this.show(new Square<Function<int()>>());
+        this.show(new Square<[string method, int count]>());
+        this.console.writeLine(typeof(List<Function<void(int, string?)>>).name());
+        this.console.writeLine(typeof(List<[int, string]>).name());
+        this.console.writeLine(typeof(List<Square<int>>).name());
+        this.console.writeLine(typeof(Square<int>?).name());
+        this.console.writeLine(typeof(int|string).name());
+        this.console.writeLine(`${typeof(string|int) == typeof(int|string)}`);
+        this.facts(typeof(Box<int>));
+        this.facts(typeof(Figure));
+        this.facts(typeof(Polygon));
+        this.facts(typeof(Point));
+        this.facts(typeof(Tone));
+        this.facts(typeof(Payment));
+        this.facts(typeof(Level));
+        this.facts(typeof(int));
+        this.facts(typeof(Held<int>));
+        this.facts(typeof(List<int>));
+        this.facts(Class.of(Payment.Cash));
+        this.facts(Class.of(new Box<int>()));
+        // A generic class only a `typeof` names, its definition, and a generic interface with a type argument.
+        this.facts(typeof(Box<string>));
+        this.facts(typeof(Box));
+        this.facts(typeof(Held<string>));
+        this.console.writeLine(`${typeof(Box).interfaces()[2] == typeof(Held)}`);
+        // What a type says of itself.
+        this.parts(typeof(Map<string, Square<int>?>));
+        this.parts(typeof(List<int>?));
+        this.parts(typeof(List));
+        this.parts(typeof(int?));
+        this.parts(typeof(Function<void(int, string)>));
+        this.parts(typeof(Box<[int, List<int>]>));
+        this.parts(typeof(Counted));
+        this.console.writeLine(`${typeof(Box<int>).genericDefinition() == typeof(Box)}`);
+        this.console.writeLine(`${typeof(List<int>).genericDefinition() == typeof(List)}`);
+        // A generic class's definition gives its interfaces its own type parameters.
+        this.parts(typeof(Box).interfaces()[2]);
+        this.parts(typeof(Box).interfaces()[2].typeArguments()[0]);
+        this.parts(typeof(Crate).interfaces()[0]);
+    }
+
+    private void parts(Class<Any?> type)
+    {
+        const given = type.typeArguments().map(found => found.name()).join("; ");
+        const definition = type.genericDefinition()?.name() ?? "-";
+        this.console.writeLine(`${type.name()} [${given}] ${definition}`);
+        this.console.writeLine(`  ${type.isNullable()} ${type.nonNullable().name()}`);
+    }
+
+    // What each class's declaration states, read of its class value.
+    private void facts(Class<Any?> type)
+    {
+        const interfaces = type.interfaces().map(found => found.name()).join(",");
+        const base = type.baseType()?.name() ?? "-";
+        const backing = type.enumBackingType()?.name() ?? "-";
+        this.console.writeLine(type.name() + ` base=${base} backing=${backing} [${interfaces}]`);
+        this.console.writeLine(`  ${type.isAbstract()} ${type.isInterface()} ${type.isStruct()} ${type.isEnum()}`);
+    }
+
+    private void show(Shape shape)
+    {
+        this.console.writeLine(Class.of(shape).name());
+    }
+
+    private Class<TItem> named<TItem>() => typeof(TItem);
+}
+SHARP
+"$sharp" debug native "$project/names" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/names" > names.out
+diff - names.out <<'OUTPUT'
+App.Orders.Counted
+List<App.Orders.Counted>
+int
+App\Orders\Counted
+true
+App.Orders.Counted
+App.Square
+true 4
+false
+App.Square
+App.Square
+List<Function<void(int, string?)>>
+List<[int, string]>
+List<App.Square<int>>
+App.Square<int>?
+int|string
+true
+App.Box base=App.Figure backing=- [App.Named,App.Polygon,App.Held,App.Shape]
+  false false false false
+App.Figure base=- backing=- [App.Named]
+  true false false false
+App.Polygon base=- backing=- [App.Shape,App.Named]
+  true true false false
+App.Point base=- backing=- [App.Polygon,Sharp.Struct,App.Named,App.Shape]
+  false false true false
+App.Tone base=- backing=- [UnitEnum]
+  false false false true
+App.Payment base=- backing=- []
+  true false false false
+App.Level base=- backing=string [App.Polygon,UnitEnum,BackedEnum,App.Named,App.Shape]
+  false false false true
+int base=- backing=- []
+  false false false false
+App.Held base=- backing=- []
+  true true false false
+List<int> base=- backing=- []
+  false false false false
+App.Payment.Cash base=App.Payment backing=- [Sharp.Struct]
+  false false true false
+App.Box base=App.Figure backing=- [App.Named,App.Polygon,App.Held,App.Shape]
+  false false false false
+App.Box base=App.Figure backing=- [App.Named,App.Polygon,App.Held,App.Shape]
+  false false false false
+App.Box base=App.Figure backing=- [App.Named,App.Polygon,App.Held,App.Shape]
+  false false false false
+App.Held base=- backing=- []
+  true true false false
+false
+Map<string, App.Square<int>?> [string; App.Square<int>?] Map
+  false Map<string, App.Square<int>?>
+List<int>? [int] List
+  true List<int>
+List [] List
+  false List
+int? [] -
+  true int
+Function<void(int, string)> [] -
+  false Function<void(int, string)>
+App.Box [[int, List<int>]] App.Box
+  false App.Box
+App.Orders.Counted [] -
+  false App.Orders.Counted
+true
+true
+App.Held [TItem] App.Held
+  false App.Held
+TItem [] -
+  false TItem
+App.Held [List<TItem : App.Shape>] App.Held
+  false App.Held
+OUTPUT
+echo "The native program's class names ran as expected."
+}
+
+# Each function above builds and runs a project of its own, so they run at once, as many as sharp/bin/jobs prints. What
+# each said prints in the order below.
+jobs="$("$root/sharp/bin/jobs")"
+mkfifo "$project/slots"
+exec 9<> "$project/slots"
+for ((slot = 0; slot < jobs; slot++)); do echo >&9; done
+sections=(commands tasks cycles web timeouts budgets inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers members json collections parse getters accessors objects hashed cases gstat named variants library indexer yield paused closing closed headers labels database unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names)
 pids=()
 for section in "${sections[@]}"; do
-  "$section" > "$project/$section.output" 2>&1 &
+  read -r -u 9
+  (
+    trap 'echo >&9' EXIT
+    "$section"
+  ) > "$project/$section.output" 2>&1 &
   pids+=($!)
 done
 failed=()

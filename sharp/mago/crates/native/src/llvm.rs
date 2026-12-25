@@ -61,7 +61,9 @@ mod any;
 mod coroutine;
 mod cycles;
 mod declared;
+mod facts;
 mod layouts;
+mod parse;
 mod web;
 
 pub use layouts::Measured;
@@ -153,7 +155,7 @@ fn value_type(context: &Context, kind: Type) -> BasicTypeEnum<'_> {
         | Type::Tuple(_)
         | Type::Async
         | Type::Array => context.ptr_type(AddressSpace::default()).into(),
-        Type::Mixed => context.struct_type(&[context.i64_type().into(), context.i64_type().into()], false).into(),
+        Type::Mixed => layouts::any(context).into(),
         Type::MaybeInt | Type::MaybeFloat | Type::MaybeBool => {
             let held = match kind {
                 Type::MaybeInt => context.i64_type().into(),
@@ -198,6 +200,11 @@ struct Runtime<'context> {
     cycle_forget: FunctionValue<'context>,
     uncaught: FunctionValue<'context>,
     shutdown: FunctionValue<'context>,
+    paused: FunctionValue<'context>,
+    resumed: FunctionValue<'context>,
+    pending_throw: FunctionValue<'context>,
+    pending_take: FunctionValue<'context>,
+    paused_end: FunctionValue<'context>,
     out_of_memory: FunctionValue<'context>,
     allocate: FunctionValue<'context>,
     free: FunctionValue<'context>,
@@ -207,10 +214,10 @@ struct Runtime<'context> {
     text_compare: FunctionValue<'context>,
     exception_class: FunctionValue<'context>,
     /// By [`Element`]: what builds a list, and what adds to one.
-    lists: [FunctionValue<'context>; 3],
-    adds: [FunctionValue<'context>; 3],
-    joins: [FunctionValue<'context>; 3],
-    sets: [FunctionValue<'context>; 3],
+    lists: [FunctionValue<'context>; 4],
+    adds: [FunctionValue<'context>; 4],
+    joins: [FunctionValue<'context>; 4],
+    sets: [FunctionValue<'context>; 4],
     undefined_key: FunctionValue<'context>,
     record: FunctionValue<'context>,
     tables: Tables<'context>,
@@ -227,14 +234,16 @@ fn emit<'context>(
     let pointer = context.ptr_type(AddressSpace::default());
     let nothing = context.void_type();
     let text = [pointer.into(), integer.into()];
-    let lists = ["sharp_list_words", "sharp_list_bytes", "sharp_list_references"]
+    let lists = ["sharp_list_words", "sharp_list_bytes", "sharp_list_references", "sharp_list_mixed"]
         .map(|name| module.add_function(name, pointer.fn_type(&text, false), None));
-    let joins = ["sharp_list_join_words", "sharp_list_join_bytes", "sharp_list_join_references"]
-        .map(|name| module.add_function(name, pointer.fn_type(&[pointer.into(), pointer.into()], false), None));
+    let joins =
+        ["sharp_list_join_words", "sharp_list_join_bytes", "sharp_list_join_references", "sharp_list_join_mixed"]
+            .map(|name| module.add_function(name, pointer.fn_type(&[pointer.into(), pointer.into()], false), None));
     let adds = [
         ("sharp_list_add_word", integer.into()),
         ("sharp_list_add_byte", context.bool_type().into()),
         ("sharp_list_add_reference", pointer.into()),
+        ("sharp_list_add_mixed", pointer.into()),
     ]
     .map(|(name, value): (&str, BasicMetadataTypeEnum<'context>)| {
         module.add_function(name, nothing.fn_type(&[pointer.into(), value], false), None)
@@ -243,6 +252,7 @@ fn emit<'context>(
         ("sharp_list_set_word", integer.into()),
         ("sharp_list_set_byte", context.bool_type().into()),
         ("sharp_list_set_reference", pointer.into()),
+        ("sharp_list_set_mixed", pointer.into()),
     ]
     .map(|(name, value): (&str, BasicMetadataTypeEnum<'context>)| {
         module.add_function(name, nothing.fn_type(&[pointer.into(), integer.into(), value], false), None)
@@ -270,6 +280,11 @@ fn emit<'context>(
         cycle_forget: module.add_function("sharp_cycle_forget", nothing.fn_type(&[pointer.into()], false), None),
         uncaught: module.add_function("sharp_uncaught", nothing.fn_type(&[pointer.into()], false), None),
         shutdown: module.add_function("sharp_shutdown", nothing.fn_type(&[], false), None),
+        paused: module.add_function("sharp_paused", nothing.fn_type(&[pointer.into(), pointer.into()], false), None),
+        resumed: module.add_function("sharp_resumed", nothing.fn_type(&[pointer.into()], false), None),
+        pending_throw: module.add_function("sharp_pending_throw", nothing.fn_type(&[pointer.into()], false), None),
+        pending_take: module.add_function("sharp_pending_take", pointer.fn_type(&[], false), None),
+        paused_end: module.add_function("sharp_paused_end", nothing.fn_type(&[], false), None),
         out_of_memory: module.add_function("sharp_out_of_memory", nothing.fn_type(&[], false), None),
         allocate: module.add_function(calloc, pointer.fn_type(&[integer.into(), integer.into()], false), None),
         free: module.add_function(free, nothing.fn_type(&[pointer.into()], false), None),
@@ -306,10 +321,11 @@ fn emit<'context>(
             let name = String::from_utf8_lossy(&function.name);
             let parameters: Vec<BasicMetadataTypeEnum<'context>> =
                 function.locals[..function.parameters].iter().map(|kind| value_type(context, *kind).into()).collect();
-            let returns = if function.asynchronous { Some(Type::Async) } else { function.returns };
+            let stops = function.asynchronous || function.yields.is_some();
+            let returns = if stops { Some(Type::Async) } else { function.returns };
             let signature = signature(context, returns, &parameters);
             let declared = module.add_function(&name, signature, Some(Linkage::Internal));
-            if function.asynchronous {
+            if stops {
                 coroutine::mark(context, declared);
             }
 
@@ -317,11 +333,23 @@ fn emit<'context>(
         })
         .collect();
     // A class's table holds the function that frees an object, the one that visits what it holds, or null when it takes
-    // part in no cycle, then the method of each interface slot.
+    // part in no cycle, what `Json.encode` writes for it, or null, its class value, or null, then the method of each
+    // interface slot.
     let literal = literal_table(context, module)?;
+    let facts = facts::write(context, module, literal, &program.facts);
     for (class, layout) in program.classes.iter().zip(&mut classes) {
+        let json = match (&class.json, class.writes) {
+            (None, None) => pointer.const_null(),
+            (json, writes) => any::described(context, module, layout, json.as_ref(), writes, &functions)?,
+        };
+        let value = class
+            .value
+            .as_ref()
+            .map_or_else(|| pointer.const_null(), |text| literal_object(context, module, literal, text));
         let numbered = context.i64_type().const_int(class.numbered.into(), false).const_to_pointer(pointer);
-        let mut entries = vec![layout.drop.as_global_value().as_pointer_value(), layout.visit, numbered];
+        let drop_entry = layout.drop.as_global_value().as_pointer_value();
+        let mut entries = vec![drop_entry, layout.visit, numbered, json, value];
+
         for method in &class.methods {
             entries.push(method.map_or_else(
                 || pointer.const_null(),
@@ -353,6 +381,8 @@ fn emit<'context>(
     }
     let numbered = program.classes.iter().any(|class| class.numbered);
     let exception = ExceptionLayout::new(context, module, &counting, numbered)?;
+    // Only a paused body's `finally` runs as an object is released, so only such a program looks for what one threw.
+    let closes = program.functions.iter().any(|function| function.yields.is_some() && has_finally(&function.body));
     let writer = |value| Writer {
         context,
         module,
@@ -365,13 +395,17 @@ fn emit<'context>(
         declared: &program.classes,
         objects: Vec::new(),
         locals: Vec::new(),
+        kinds: Vec::new(),
         scopes: Vec::new(),
         kept: Vec::new(),
         site: None,
         exception: &exception,
         literal,
+        facts,
         coroutine: None,
         served: settings.is_some(),
+        closes,
+        closing: false,
     };
     for (function, value) in program.functions.iter().zip(&functions) {
         writer(*value).write(function)?;
@@ -508,7 +542,9 @@ fn emit<'context>(
     }
 
     if let Some(settings) = settings {
-        return web::main(context, module, names_declared, functions[program.main.0], settings);
+        let ends = closes.then_some((runtime.paused_end, runtime.pending_take));
+
+        return web::main(context, module, names_declared, functions[program.main.0], settings, ends);
     }
 
     let status = context.i32_type();
@@ -537,6 +573,19 @@ fn emit<'context>(
     builder.build_call(runtime.uncaught, &[thrown.into()], "")?;
     builder.build_unreachable()?;
     builder.position_at_end(returns);
+    if closes {
+        // What is still paused runs its `finally` as the program ends.
+        builder.build_call(runtime.paused_end, &[], "")?;
+        let thrown = builder.build_call(runtime.pending_take, &[], "")?.try_as_basic_value().basic();
+        let thrown = thrown.ok_or(Failure::new("nothing says what is pending"))?.into_pointer_value();
+        let (ends, fine) = (context.append_basic_block(main, "throws"), context.append_basic_block(main, "ends"));
+        let none = builder.build_is_null(thrown, "")?;
+        builder.build_conditional_branch(none, fine, ends)?;
+        builder.position_at_end(ends);
+        builder.build_call(runtime.uncaught, &[thrown.into()], "")?;
+        builder.build_unreachable()?;
+        builder.position_at_end(fine);
+    }
     builder.build_call(runtime.shutdown, &[], "")?;
     let code = match code {
         Some(code) => builder.build_int_truncate(code, status, "status")?,
@@ -545,6 +594,18 @@ fn emit<'context>(
     builder.build_return(Some(&code))?;
 
     Ok(())
+}
+
+/// Whether a `try` among the statements has a `finally`.
+fn has_finally(statements: &[Statement]) -> bool {
+    statements.iter().any(|statement| match statement {
+        Statement::Try { body, catches, finally } => {
+            !finally.is_empty() || has_finally(body) || catches.iter().any(|catch| has_finally(&catch.body))
+        }
+        Statement::If { then, otherwise, .. } => has_finally(then) || has_finally(otherwise),
+        Statement::Loop { body, .. } => has_finally(body),
+        _ => false,
+    })
 }
 
 /// A function gives its value and the exception it threw, which is null when it returned. A `void` one gives the
@@ -599,7 +660,7 @@ impl<'context> ExceptionLayout<'context> {
         builder.build_return(None)?;
         let word = context.i64_type().const_int(numbered.into(), false).const_to_pointer(pointer);
         let drop_entry = drop.as_global_value().as_pointer_value();
-        let entries = pointer.const_array(&[drop_entry, pointer.const_null(), word]);
+        let entries = pointer.const_array(&[drop_entry, pointer.const_null(), word, pointer.const_null(), pointer.const_null()]);
         let table = module.add_global(entries.get_type(), None, "table");
         table.set_initializer(&entries);
         table.set_constant(true);
@@ -668,7 +729,8 @@ fn literal_table<'context>(
     let builder = context.create_builder();
     builder.position_at_end(context.append_basic_block(drop, "entry"));
     builder.build_return(None)?;
-    let entries = pointer.const_array(&[drop.as_global_value().as_pointer_value(), pointer.const_null()]);
+    let entries =
+        pointer.const_array(&[drop.as_global_value().as_pointer_value(), pointer.const_null(), pointer.const_null()]);
     let table = module.add_global(entries.get_type(), None, "table");
     table.set_initializer(&entries);
     table.set_constant(true);
@@ -709,7 +771,10 @@ impl<'context> Tables<'context> {
         let declare = |name: &str, signature| module.add_function(name, signature, None);
 
         Self {
-            new: declare("sharp_table_new", object.fn_type(&[pointer, pointer, integer, flag, flag], false)),
+            new: declare(
+                "sharp_table_new",
+                object.fn_type(&[pointer, pointer, integer, flag, context.i8_type().into()], false),
+            ),
             find: declare("sharp_table_find", object.fn_type(&[pointer, integer, flag], false)),
             put: declare("sharp_table_put", truth.fn_type(&[pointer, integer, flag, pointer], false)),
             remove: declare("sharp_table_remove", truth.fn_type(&[pointer, integer, flag], false)),
@@ -901,6 +966,28 @@ impl<'context, 'module> Counting<'context, 'module> {
         Ok(())
     }
 
+    /// Releases the object the value of any type in the field holds, if it holds one.
+    fn release_any(
+        &self,
+        builder: &Builder<'context>,
+        object: StructType<'context>,
+        held: PointerValue<'context>,
+        index: u32,
+    ) -> Result<(), Failure> {
+        let pointer = self.context.ptr_type(AddressSpace::default());
+        let slot = builder.build_struct_gep(object, held, index, "")?;
+        let value = builder.build_load(value_type(self.context, Type::Mixed), slot, "")?.into_struct_value();
+        let word = builder.build_extract_value(value, 0, "")?.into_int_value();
+        let tag = builder.build_extract_value(value, 1, "")?.into_int_value();
+        let first = self.context.i64_type().const_int(COUNTED_TAG, false);
+        let counted = builder.build_int_compare(IntPredicate::UGE, tag, first, "")?;
+        let word = builder.build_int_to_ptr(word, pointer, "")?;
+        let field = builder.build_select(counted, word, pointer.const_null(), "")?;
+        builder.build_call(self.release, &[field.into()], "")?;
+
+        Ok(())
+    }
+
     /// The layout of a class's objects, and the function that releases its object fields and frees one.
     fn class(
         &self,
@@ -936,16 +1023,7 @@ impl<'context, 'module> Counting<'context, 'module> {
         };
         for (index, kind) in message.into_iter().chain((before..).zip(fields.iter().copied())) {
             if kind == Type::Mixed {
-                let integer = self.context.i64_type();
-                let slot = builder.build_struct_gep(object, held, index, "")?;
-                let value = builder.build_load(value_type(self.context, kind), slot, "")?.into_struct_value();
-                let word = builder.build_extract_value(value, 0, "")?.into_int_value();
-                let tag = builder.build_extract_value(value, 1, "")?.into_int_value();
-                let first = integer.const_int(COUNTED_TAG, false);
-                let counted = builder.build_int_compare(IntPredicate::UGE, tag, first, "")?;
-                let word = builder.build_int_to_ptr(word, pointer, "")?;
-                let field = builder.build_select(counted, word, pointer.const_null(), "")?;
-                builder.build_call(self.release, &[field.into()], "")?;
+                self.release_any(&builder, object, held, index)?;
             } else if kind.is_counted() {
                 let slot = builder.build_struct_gep(object, held, index, "")?;
                 let field = builder.build_load(pointer, slot, "")?;
@@ -1056,9 +1134,11 @@ struct Writer<'context, 'program, 'body> {
     counting: &'program Counting<'context, 'program>,
     classes: &'program [Layout<'context>],
     declared: &'program [Class],
-    /// The locals that hold an object, which each return releases.
-    objects: Vec<PointerValue<'context>>,
+    /// The locals that hold an object, with the type of each, which each return releases.
+    objects: Vec<(PointerValue<'context>, BasicTypeEnum<'context>)>,
     locals: Vec<PointerValue<'context>>,
+    /// The type of the value each local holds.
+    kinds: Vec<BasicTypeEnum<'context>>,
     /// Each loop and `try` around the statement being written, the innermost last.
     scopes: Vec<Scope<'context, 'body>>,
     /// The objects the expression being written holds, which a throw releases.
@@ -1068,19 +1148,34 @@ struct Writer<'context, 'program, 'body> {
     exception: &'program ExceptionLayout<'context>,
     /// The table of a literal `string`'s object.
     literal: PointerValue<'context>,
+    /// The table of each class value's record.
+    facts: PointerValue<'context>,
     /// The coroutine of an `async` method.
     coroutine: Option<coroutine::Frame<'context>>,
     /// Whether a web program's request runs the function, which `request-timeout` ends.
     served: bool,
+    /// Whether a release can run a `finally`, whose throw the next statement takes on.
+    closes: bool,
+    /// Whether the statements being written run as their paused body is closed.
+    closing: bool,
 }
 
 impl<'context, 'body> Writer<'context, '_, 'body> {
     fn write(mut self, function: &'body Function) -> Result<(), Failure> {
         let entry = self.block("entry");
         self.builder.position_at_end(entry);
+        // A method with `yield` keeps its locals in its `Async`, where the cycle collector reads them while it is
+        // paused.
+        let generator = match function.yields {
+            Some(gives) => Some(self.generator(gives, &function.locals)?),
+            None => None,
+        };
         let mut given = Vec::new();
         for (index, kind) in function.locals.iter().enumerate() {
-            let local = self.builder.build_alloca(value_type(self.context, *kind), "local")?;
+            let local = match generator {
+                Some(frame) => self.kept_local(frame, index)?,
+                None => self.builder.build_alloca(value_type(self.context, *kind), "local")?,
+            };
             let parameter = self.function.get_nth_param(u32::try_from(index).unwrap_or(u32::MAX));
             if let Some(parameter) = parameter {
                 given.push((local, parameter));
@@ -1090,17 +1185,18 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                     let nothing = value_type(self.context, *kind).const_zero();
                     self.builder.build_store(local, nothing)?;
                 }
-                self.objects.push(local);
+                self.objects.push((local, value_type(self.context, *kind)));
             }
             self.locals.push(local);
+            self.kinds.push(value_type(self.context, *kind));
         }
         for (local, parameter) in given {
             self.builder.build_store(local, parameter)?;
         }
         if function.asynchronous {
-            // An `Async` holds each value in one word.
-            if function.returns == Some(Type::Mixed) || function.locals[..function.parameters].contains(&Type::Mixed) {
-                return Err(Failure::new("an `async` method that takes or gives an `Any`"));
+            // An `Async` takes each value in one word.
+            if function.locals[..function.parameters].contains(&Type::Mixed) {
+                return Err(Failure::new("an `async` method that takes an `Any`"));
             }
             let given: Vec<(PointerValue<'context>, Type)> = self.locals[..function.parameters]
                 .iter()
@@ -1112,6 +1208,10 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             let frame = self.coroutine(function.returns, &kinds)?;
             self.coroutine = Some(frame);
             self.wait_to_run(frame, &given)?;
+        }
+        if let Some(frame) = generator {
+            self.coroutine = Some(frame);
+            self.wait_to_be_read(frame)?;
         }
         self.end_if_timed_out()?;
         let goes_on = self.statements(&function.body)?;
@@ -1189,6 +1289,10 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             if !self.statement(statement)? {
                 return Ok(false);
             }
+            if self.closes && !self.closing {
+                let thrown = self.called(self.runtime.pending_take, &[])?.into_pointer_value();
+                self.rethrow(thrown)?;
+            }
         }
 
         Ok(true)
@@ -1196,6 +1300,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
 
     fn statement(&mut self, statement: &'body Statement) -> Result<bool, Failure> {
         match statement {
+            Statement::Yield(value) => self.yielded(value)?,
+            Statement::Start(local) => self.start_reading(*local)?,
+            Statement::Resume(local) => self.resume(*local)?,
             Statement::Set(local, value) => {
                 let value = self.value(value)?;
                 self.store(self.locals[local.0], value)?;
@@ -1285,18 +1392,23 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 }
                 self.builder.position_at_end(after);
             }
-            Statement::Break | Statement::Continue => {
+            Statement::Break(out) | Statement::Continue(out) => {
                 // The front end refuses either outside a loop, as the checker does.
-                let Some((depth, next, after)) =
-                    self.scopes.iter().enumerate().rev().find_map(|(depth, scope)| match scope {
+                let Some((depth, next, after)) = self
+                    .scopes
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .filter_map(|(depth, scope)| match scope {
                         Scope::Loop { next, after } => Some((depth, *next, *after)),
                         Scope::Try { .. } => None,
                     })
+                    .nth(*out)
                 else {
                     return Ok(true);
                 };
                 if self.leave(depth + 1)? {
-                    let target = if matches!(statement, Statement::Break) { after } else { next };
+                    let target = if matches!(statement, Statement::Break(_)) { after } else { next };
                     self.builder.build_unconditional_branch(target)?;
                 }
                 return Ok(false);
@@ -1647,6 +1759,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Element::Word => self.context.i64_type().into(),
             Element::Byte => self.context.bool_type().into(),
             Element::Counted => BasicTypeEnum::from(self.context.ptr_type(AddressSpace::default())),
+            Element::Mixed => value_type(self.context, Type::Mixed),
         };
         let array = self.array(slot, &values)?;
         let count = self.context.i64_type().const_int(values.len() as u64, false);
@@ -1908,7 +2021,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     fn table(
         &mut self,
         key: Type,
-        counted: bool,
+        held: Element,
         entries: &'body [(Expression, Option<Expression>)],
     ) -> Result<BasicValueEnum<'context>, Failure> {
         let pointer = self.context.ptr_type(AddressSpace::default());
@@ -1940,8 +2053,14 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             }
             slots
         };
-        let counted = self.context.bool_type().const_int(u64::from(counted), false);
-        let arguments = [keys.into(), values.into(), count.into(), self.is_text(key).into(), counted.into()];
+        // As `sharp_table_new` reads it.
+        let kind = match held {
+            Element::Word | Element::Byte => 0,
+            Element::Counted => 1,
+            Element::Mixed => 2,
+        };
+        let kind = self.context.i8_type().const_int(kind, false);
+        let arguments = [keys.into(), values.into(), count.into(), self.is_text(key).into(), kind.into()];
 
         // The table becomes the holder of each key and value.
         self.called(self.runtime.tables.new, &arguments)
@@ -1992,7 +2111,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         self.builder.position_at_end(found);
         let mut read = self.builder.build_load(held, slot, "")?;
         self.retain(read)?;
-        if !read.is_pointer_value() && !value.is_maybe() {
+        if !read.is_pointer_value() && !value.is_maybe() && value != Type::Mixed {
             read = self.some(read)?;
         }
         let found_end = self.current()?;
@@ -2094,6 +2213,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     /// The runtime's form of a value a list takes: how the list holds it, and a `float` as its bits.
     fn element(&self, value: BasicValueEnum<'context>) -> Result<(Element, BasicValueEnum<'context>), Failure> {
         Ok(match value {
+            // The runtime reads the two words where they stand.
+            _ if is_mixed(value) => (Element::Mixed, self.array(value.get_type(), &[value])?.into()),
             BasicValueEnum::PointerValue(_) => (Element::Counted, value),
             BasicValueEnum::IntValue(number) if number.get_type().get_bit_width() == 1 => (Element::Byte, value),
             BasicValueEnum::FloatValue(number) => {
@@ -2326,13 +2447,14 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Expression::Checked(mask, value, told, named) => self.type_checked(*mask, value, told, named)?,
             Expression::InstanceOf(value, class) => self.instance_of(value, class)?.into(),
             Expression::Instance(value, classes, name, told) => self.instance(value, classes, name, told)?,
+            Expression::Facts => self.facts.into(),
             Expression::Join(parts) => self.join(parts)?,
             Expression::List(element, values) => self.list(*element, values)?,
             Expression::ListJoin(element, left, right) => self.list_join(*element, left, right)?,
             Expression::Index(list, index, kind) => self.index(list, index, *kind)?,
             Expression::SetElement(place, index, value) => self.set_element(place, index, value)?,
             Expression::Find(list, index, kind) => self.find(list, index, *kind)?,
-            Expression::Table { key, counted, entries } => self.table(*key, *counted, entries)?,
+            Expression::Table { key, values, entries } => self.table(*key, *values, entries)?,
             Expression::Lookup(table, key, kind, value) => self.lookup(table, key, *kind, *value)?,
             Expression::Has(table, key, kind) => self.has(table, key, *kind)?,
             Expression::Put(place, key, value, kind) => self.put(place, key, value.as_deref(), *kind)?,
@@ -2367,6 +2489,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 self.builder.build_extract_value(value, 0, "")?
             }
             Expression::Collected(shape, value) => self.collected(shape, value)?,
+            Expression::Parsed(shape, value, read, problems) => self.parsed(shape, value, *read, *problems)?.into(),
             Expression::IsKind(kind, value) => self.is_kind(*kind, value)?.into(),
             Expression::IsOf(classes, value) => self.is_of(classes, value)?.into(),
             Expression::Unboxed(kind, value) => self.unboxed(*kind, value)?,
@@ -2411,6 +2534,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 held
             }
             Expression::Await(operand, gives) => return self.awaited(operand, *gives),
+            Expression::Valid(local) => self.valid(*local)?,
+            Expression::Current(local, kind) => self.current_value(*local, *kind)?,
             Expression::Exception(kind, message) => {
                 let message = self.value(message)?.into_pointer_value();
                 self.thrown(*kind, message)?.into()
@@ -2468,6 +2593,19 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Expression::Field(object, class, index) => {
                 let (object, slot, kind) = self.field(object, *class, *index)?;
                 let value = self.builder.build_load(kind, slot, "")?;
+                self.retain(value)?;
+                self.release(object)?;
+                value
+            }
+            Expression::ClassOf(object) => {
+                let pointer = self.context.ptr_type(AddressSpace::default());
+                let object = self.value(object)?;
+                let header = layouts::header(self.context);
+                let held = self.builder.build_struct_gep(header, object.into_pointer_value(), 1, "")?;
+                let table = self.builder.build_load(pointer, held, "")?.into_pointer_value();
+                let entries = layouts::table(self.context);
+                let entry = self.builder.build_struct_gep(entries, table, layouts::CLASS_VALUE, "")?;
+                let value = self.builder.build_load(pointer, entry, "")?;
                 self.retain(value)?;
                 self.release(object)?;
                 value
@@ -2718,12 +2856,17 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     }
 
     fn release_locals(&self) -> Result<(), Failure> {
-        for local in &self.objects {
-            let kind: BasicTypeEnum<'context> = local
-                .as_instruction()
-                .and_then(|alloca| alloca.get_allocated_type().ok())
-                .ok_or(Failure::new("a local is no alloca"))?;
-            let held = self.builder.build_load(kind, *local, "")?;
+        let paused = self.coroutine.is_some_and(|frame| frame.generates());
+        for (local, kind) in &self.objects {
+            let held = self.builder.build_load(*kind, *local, "")?;
+            // The collector reads and writes a paused body's locals, so each is read from its slot again, and emptied
+            // before its object is let go.
+            if paused {
+                if let Some(load) = held.as_instruction_value() {
+                    load.set_volatile(true).map_err(|_| Failure::new("a local is read by other than a load"))?;
+                }
+                self.builder.build_store(*local, kind.const_zero())?;
+            }
             self.release(held)?;
         }
 
@@ -2971,9 +3114,15 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Type::Mixed => return Ok(value),
             _ => return Err(Failure::new("a value of this type is no PHP value")),
         };
+        let mut tag = integer.const_int(tag, false);
+        // A counted `T?` is the pointer a `T` is, null for none.
+        if value.is_pointer_value() {
+            let none = self.builder.build_is_null(value.into_pointer_value(), "")?;
+            tag = self.builder.build_select(none, integer.const_zero(), tag, "")?.into_int_value();
+        }
         let empty = value_type(self.context, Type::Mixed).into_struct_type().const_zero();
         let held = self.builder.build_insert_value(empty, word, 0, "")?;
-        let held = self.builder.build_insert_value(held, integer.const_int(tag, false), 1, "")?;
+        let held = self.builder.build_insert_value(held, tag, 1, "")?;
 
         Ok(held.into_struct_value().into())
     }
@@ -3321,8 +3470,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let header = layouts::header(self.context);
         let held = self.builder.build_struct_gep(header, object.into_pointer_value(), 1, "")?;
         let table = self.builder.build_load(pointer, held, "")?.into_pointer_value();
-        // The table's first three entries are `layouts::table`'s, so the slots start after them.
-        let position = self.context.i64_type().const_int(slot as u64 + 3, false);
+        // An object's table starts with `layouts::table`'s entries, so the slots start after them.
+        let entries = layouts::table(self.context).count_fields();
+        let position = self.context.i64_type().const_int(slot as u64 + u64::from(entries), false);
         // SAFETY: every class's table holds an entry for each slot, and the front end numbers no other.
         let entry = unsafe { self.builder.build_gep(pointer, table, &[position], "")? };
         let method = self.builder.build_load(pointer, entry, "")?.into_pointer_value();
@@ -3350,13 +3500,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     }
 
     fn load(&self, local: usize) -> Result<BasicValueEnum<'context>, Failure> {
-        let pointer = self.locals[local];
-        let kind: BasicTypeEnum<'context> = pointer
-            .as_instruction()
-            .and_then(|alloca| alloca.get_allocated_type().ok())
-            .ok_or(Failure::new("a local is no alloca"))?;
-
-        Ok(self.builder.build_load(kind, pointer, "")?)
+        Ok(self.builder.build_load(self.kinds[local], self.locals[local], "")?)
     }
 
     /// `&&` when `and` holds, or else `||`: the right side runs only when the left one doesn't decide.

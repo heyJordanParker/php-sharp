@@ -12,6 +12,7 @@ use mago_syntax::cst::Expression;
 use mago_syntax::cst::Modifier;
 use mago_syntax::cst::Sequence;
 
+use super::BUILT;
 use super::Body;
 use super::CONSTRUCTOR;
 use super::Concrete;
@@ -94,12 +95,14 @@ pub(super) fn flatten(templates: &mut HashMap<Vec<u8>, Declared>) -> Result<(), 
         let declares = |name: &[u8]| {
             lineage(templates, &above.key).iter().any(|above| above.methods.iter().any(|method| method.name == name))
         };
-        if class.fields.iter().any(|(name, _)| stored(name) || declares(name))
+        // Every class of a family with a `didSet` marks an object as built in the one field.
+        let own: Vec<_> = class.fields.iter().filter(|(name, _)| !(name == BUILT && stored(name))).cloned().collect();
+        if own.iter().any(|(name, _)| stored(name) || declares(name))
             || class.methods.iter().any(|method| stored(&method.name))
         {
             return refused(class, "a class whose stored property it declares again");
         }
-        let fields = [above.fields.as_slice(), &class.fields].concat();
+        let fields = [above.fields.as_slice(), &own].concat();
         let mut implements = class.implements.clone();
         let named = |held: &[u8]| class.implements.iter().any(|(own, _)| own == held);
         implements.extend(above.implements.iter().filter(|(held, _)| !named(held)).cloned());
@@ -210,6 +213,19 @@ pub(super) fn declaration<'templates>(
 impl<'program> Front<'program, '_> {
     /// The class `expression` names: a class by its name, or a type parameter by the one it is compiled for.
     pub(super) fn named_class(&self, body: &Body<'_>, expression: &Expression<'_>) -> Option<Instance> {
+        // `Counter<Order>`, which names a generic class with its type arguments.
+        if let Expression::GenericClass(generic) = expression {
+            let named = self.named_class(body, generic.class)?;
+            let scope: Vec<Vec<u8>> = body.arguments.iter().map(|(parameter, _)| parameter.clone()).collect();
+            let arguments = generic
+                .type_arguments
+                .arguments
+                .iter()
+                .map(|hint| self.written(hint, &scope).ok()?.with(body.arguments))
+                .collect::<Option<_>>()?;
+
+            return Some(Instance { class: named.class, arguments });
+        }
         let Expression::ConstantAccess(name) = expression else {
             return None;
         };

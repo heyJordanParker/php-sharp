@@ -1,6 +1,8 @@
 //! `Any`, a value of any type: what holds one as it is, and what goes in as one.
 
 use mago_names::binding::Binding;
+use mago_syntax::cst::Array;
+use mago_syntax::cst::ArrayElement;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::Hint;
 use mago_syntax::cst::Literal;
@@ -18,12 +20,69 @@ use crate::mir;
 use crate::mir::Type;
 
 impl<'program> Front<'program, '_> {
+    /// The literal where `kind` holds values of any type, or none when `kind` holds another.
+    pub(super) fn any_literal(
+        &self,
+        body: &mut Body<'_>,
+        expression: &Expression<'program>,
+        array: &Array<'program>,
+        kind: Type,
+    ) -> Result<Option<mir::Expression>, Unsupported> {
+        let any = Some(Type::Mixed);
+        match kind {
+            Type::List(mir::Element::Mixed) => {
+                let mut values = Vec::new();
+                for element in array.elements.iter() {
+                    let ArrayElement::Value(element) = element else {
+                        return self.refuse(expression, "A literal that spreads");
+                    };
+                    values.push(self.expression_as(body, element.value, any)?);
+                }
+
+                Ok(Some(mir::Expression::List(mir::Element::Mixed, values)))
+            }
+            Type::Table { text, values: mir::Element::Mixed } => {
+                let key = if text { Type::Text } else { Type::Int };
+                let mut entries = Vec::new();
+                for element in array.elements.iter() {
+                    let ArrayElement::KeyValue(element) = element else {
+                        return self.refuse(expression, "A literal that spreads");
+                    };
+                    let held = self.expression_as(body, element.key, Some(key))?;
+                    entries.push((held, Some(self.expression_as(body, element.value, any)?)));
+                }
+
+                Ok(Some(mir::Expression::Table { key, values: mir::Element::Mixed, entries }))
+            }
+            // A literal whose values are of different types is a `List` or a `Map` of values of any type.
+            Type::Mixed => {
+                let keyed =
+                    array.colon.is_some() || array.elements.iter().any(|it| matches!(it, ArrayElement::KeyValue(_)));
+                let (inner, shape): (_, &[u8]) = match array.elements.iter().next() {
+                    _ if !keyed => (Type::List(mir::Element::Mixed), b"La"),
+                    Some(ArrayElement::KeyValue(first)) if self.type_of(body, first.key)? == Type::Int => {
+                        (Type::Table { text: false, values: mir::Element::Mixed }, b"Mia")
+                    }
+                    _ => (Type::Table { text: true, values: mir::Element::Mixed }, b"Msa"),
+                };
+                let literal = self.any_literal(body, expression, array, inner)?;
+
+                Ok(literal.map(|literal| mir::Expression::Collected(shape.to_vec(), Box::new(literal))))
+            }
+            _ => Ok(None),
+        }
+    }
+
     /// `expression` as a value of any type.
     pub(super) fn boxed(
         &self,
         body: &mut Body<'_>,
         expression: &Expression<'program>,
     ) -> Result<mir::Expression, Unsupported> {
+        // The table of `HttpHeaders` is the runtime's own value of any type, which the engine declares an array.
+        if self.calls_native(expression, b"headers") {
+            return self.expression(body, expression);
+        }
         let kind = self.type_of(body, expression)?;
         let written = self.expression(body, expression)?;
         match kind {
@@ -33,7 +92,7 @@ impl<'program> Front<'program, '_> {
             }
             // A collection goes in as the array PHP reads it as.
             Type::List(_) | Type::Table { .. } => {
-                let found = Self::concrete(self.checked.types().expression_type(expression), body.arguments);
+                let found = self.concrete(self.checked.types().expression_type(expression), body.arguments);
                 let Some(shape) = found.as_ref().and_then(any_shape) else {
                     return self.refuse(expression, "A collection of functions or tuples as an `Any`");
                 };
@@ -160,9 +219,10 @@ impl<'program> Front<'program, '_> {
 }
 
 /// The shape `sharp_box` reads a collection by: a record's, and `o` for the objects a `List` or a `Map` holds.
-fn any_shape(kind: &Concrete) -> Option<Vec<u8>> {
+pub(super) fn any_shape(kind: &Concrete) -> Option<Vec<u8>> {
     let (mut shape, held) = match kind {
         Concrete::Object(_) => return Some(b"o".to_vec()),
+        Concrete::Value(Type::Mixed) => return Some(b"a".to_vec()),
         Concrete::List(element) => (b"L".to_vec(), element),
         Concrete::Map(key, value) => {
             let mut shape = b"M".to_vec();

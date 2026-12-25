@@ -276,6 +276,14 @@ impl<'analysis> Types<'analysis> {
         self.artifacts.inferred_type_arguments.get(&(span.start.offset, span.end.offset)).map(Vec::as_slice)
     }
 
+    /// The parameter the named argument at `argument` fills, counted among those its call's `(…)` can fill.
+    #[must_use]
+    pub fn named_parameter(&self, argument: &impl HasSpan) -> Option<usize> {
+        let span = argument.span();
+
+        self.artifacts.named_arguments.get(&(span.start.offset, span.end.offset)).copied()
+    }
+
     /// The type the analysis gave `expression`.
     #[must_use]
     pub fn expression_type(&self, expression: &Expression) -> &'analysis TUnion {
@@ -1832,7 +1840,14 @@ impl<'analysis> Types<'analysis> {
     /// raises what PHP raises when it runs, as the hosts' compile lowers it, spec section 27.
     #[must_use]
     pub fn call_target(&self, call: &Expression) -> Option<Declaration> {
-        let targets: Vec<&CallTarget> = self.artifacts.get_callees(call).collect();
+        // A native of `Internal` is one of PHP's functions, which no declaration of the program answers.
+        let targets: Vec<&CallTarget> = self
+            .artifacts
+            .get_callees(call)
+            .filter(|target| {
+                !matches!(target, CallTarget::FunctionLike { callee: FunctionLikeIdentifier::Function(_), .. })
+            })
+            .collect();
         let calls_property = targets.iter().any(|target| matches!(target, CallTarget::Property { .. }));
         let declarations: Vec<Declaration> = targets
             .into_iter()
