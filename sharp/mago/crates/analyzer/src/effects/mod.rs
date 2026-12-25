@@ -876,7 +876,7 @@ pub fn overridden_bodies(codebase: &CodebaseMetadata, body: Body) -> Vec<Body> {
 /// What a solve takes its groups' answers from, and where it keeps those it makes.
 struct Kept<'kept> {
     names: &'kept [groups::SummaryName],
-    previous: &'kept groups::SolvedGroups,
+    previous: &'kept mut groups::Previous,
     next: &'kept mut groups::SolvedGroups,
     solved: &'kept mut usize,
 }
@@ -911,11 +911,11 @@ impl Effects {
         summaries: &[&'summary EffectSummary],
         names: &[groups::SummaryName],
         library: Option<&'summary dyn LibrarySummaries>,
-        previous: &groups::SolvedGroups,
+        previous: groups::SolvedGroups,
     ) -> (Effects, groups::SolvedGroups, usize) {
-        let mut next = groups::SolvedGroups::default();
+        let (mut next, mut previous) = previous.into_solve();
         let mut solved = 0;
-        let kept = Kept { names, previous, next: &mut next, solved: &mut solved };
+        let kept = Kept { names, previous: &mut previous, next: &mut next, solved: &mut solved };
         let effects = Self::solve_keeping(codebase, summaries, library.unwrap_or(&NoLibrary), Some(kept));
 
         (effects, next, solved)
