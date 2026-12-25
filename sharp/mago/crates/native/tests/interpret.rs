@@ -2326,10 +2326,21 @@ class Made
         return $out . "$last$total $c$d\n";
     }
 
+    private static function loose(mixed $rows): string
+    {
+        $out = '';
+        $seen = [];
+        foreach ($rows as $seen['k'] => [$a]) {
+            $out .= "{$seen['k']}$a ";
+        }
+
+        return $out;
+    }
+
     public static function start(string $text): int
     {
         $made = new Made();
-        $all = $made->walk();
+        $all = $made->walk() . self::loose(['u' => [9]]) . "\n";
         eval($text);
         return 0;
     }
@@ -2350,7 +2361,7 @@ echo "$a{$o['c']}", PHP_EOL;
     functions.insert(0, printing(call));
 
     let program = Program { classes, functions, main: FunctionId(0) };
-    assert_eq!(compiled(&program)?, "p12 q34 13 mn t6 31\n12 34 kv 1234 78\n0\n");
+    assert_eq!(compiled(&program)?, "p12 q34 13 mn t6 31\nu9 \n12 34 kv 1234 78\n0\n");
 
     Ok(())
 }
