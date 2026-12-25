@@ -57,6 +57,7 @@ use mago_word::word;
 use crate::artifacts::AnalysisArtifacts;
 use crate::artifacts::ClosureBindScope;
 use crate::artifacts::get_expression_range;
+use crate::async_call::async_value;
 use crate::code::IssueCode;
 use crate::context::Context;
 use crate::context::block::BlockContext;
@@ -81,6 +82,7 @@ use crate::invocation::arguments::refuses_async_for_any_value;
 use crate::invocation::arguments::report_non_list_spread;
 use crate::invocation::arguments::verify_argument_type;
 use crate::invocation::resolver::resolve_invocation_type;
+use crate::invocation::return_type_fetcher::is_method;
 use crate::invocation::return_type_fetcher::keys_a_map_by_its_function;
 use crate::invocation::template_inference::infer_parameter_templates_from_argument;
 use crate::invocation::template_inference::infer_parameter_templates_unreported;
@@ -130,6 +132,26 @@ fn collects_named_arguments(target: &InvocationTarget<'_>) -> bool {
 /// list.
 fn takes_on_effects(parameter: InvocationTargetParameter<'_>) -> bool {
     matches!(parameter, InvocationTargetParameter::FunctionLike(metadata) if metadata.flags.takes_on_effects())
+}
+
+/// Spec section 34: each call `Async.parallel` or `Async.parallelAtMost` is given keeps its own type, so an `Async`
+/// given for one of its calls is checked against it, and not against the one type the declaration names for every
+/// call. A type argument the developer writes names that type for each call.
+fn own_call_type<'argument>(
+    context: &Context<'_, '_>,
+    invocation: &Invocation<'_, '_, '_>,
+    argument_type: &'argument TUnion,
+    parameter_type: &TUnion,
+    written_type_arguments: Option<&TemplateResult>,
+) -> Option<Cow<'argument, TUnion>> {
+    let is_parallel = written_type_arguments.is_some_and(|written| written.lower_bounds.is_empty())
+        && [b"parallel".as_slice(), b"parallelAtMost"]
+            .iter()
+            .any(|method| is_method(&invocation.target, b"Sharp\\Async", method));
+
+    let is_call = |given: &TUnion| async_value(context.codebase, given).is_some();
+
+    (is_parallel && is_call(parameter_type) && is_call(argument_type)).then_some(Cow::Borrowed(argument_type))
 }
 
 /// The type an argument for `parameter`, of the type `parameter_type`, meets: a parameter that takes on effects takes
@@ -1189,7 +1211,14 @@ pub fn analyze_invocation<'ctx, 'arena>(
                         context,
                         artifacts,
                         &argument_value_type,
-                        &effect_free_parameter_type(parameter_ref, &final_parameter_type),
+                        &own_call_type(
+                            context,
+                            invocation,
+                            &argument_value_type,
+                            &final_parameter_type,
+                            written_type_arguments.as_ref(),
+                        )
+                        .unwrap_or_else(|| effect_free_parameter_type(parameter_ref, &final_parameter_type)),
                         *argument_offset,
                         argument_expression,
                         &invocation.target,
