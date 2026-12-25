@@ -4724,3 +4724,39 @@ function filled(): string { $slot = &$made["a"]; $slot = 3; return json_encode($
 
     Ok(())
 }
+
+/// PHP 8.5 prints this line.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_property_with_no_type_is_null_until_it_is_set() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br#"<?php
+
+class Waits
+{
+    public $later;
+    public $first, $second;
+
+    public function __construct()
+    {
+        $this->first = 1;
+    }
+
+    public static function start(string $text): int
+    {
+        eval($text);
+
+        return 0;
+    }
+}
+"#;
+    let text = r#"$waits = new Waits(); echo json_encode($waits), " "; var_dump($waits->later);
+class Lazy { public $none; public function set() { $this->none = 2; } } $lazy = new Lazy(); echo json_encode($lazy), "\n";"#;
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(text.as_bytes().to_vec())]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Waits.php", source)], b"Waits", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    assert_eq!(compiled(&program)?, "{\"later\":null,\"first\":1,\"second\":null} NULL\n{\"none\":null}\n0\n");
+
+    Ok(())
+}
