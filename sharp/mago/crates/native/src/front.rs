@@ -3676,9 +3676,11 @@ impl<'program> Front<'program, '_> {
                     Ok(mut declared) => {
                         let key = self.key(class);
                         // A library class declares more than any one program uses. A method only a call reaches, which
-                        // no interface or base class dispatches, is compiled where it is called.
+                        // no interface or base class dispatches, is compiled where it is called, as a static method and a
+                        // constructor always are.
                         declared.when_used = key.starts_with(b"sharp\\")
-                            && (class.inheritance.is_none() && !declared.is_virtual
+                            && (!declared.is_virtual
+                                && (class.inheritance.is_none() || declared.is_static || declared.name == CONSTRUCTOR)
                                 || [
                                     b"sharp\\listmembers".as_slice(),
                                     b"sharp\\text\\stringmembers",
