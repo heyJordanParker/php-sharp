@@ -306,6 +306,24 @@ fn main() {
         case("readfile", size, None, || std::fs::read(black_box(&file)));
         let named = file.as_os_str().as_encoded_bytes();
         case("glob", size, None, || sharp_runtime::file::glob(black_box(named), 0, &mut |_| {}));
+        answered!("metaphone", size, |v| v, string::metaphone(black_box(data), 0));
+        answered!("strtok", size, |v| v.unwrap_or_default(), {
+            string::strtok(Some(black_box(data)), b" ", &mut |_| {})
+        });
+        answered!(
+            "str_ireplace",
+            size,
+            |v| v,
+            string::str_ireplace_counting(&[b"PHP"], &[b"Rust"], black_box(data), &mut 0)
+        );
+        answered!("escapeshellcmd", size, |v| v, sharp_runtime::process::escapeshellcmd(black_box(data)));
+        case("filegroup", size, None, || sharp_runtime::file::filegroup(black_box(named), &mut |_| {}));
+        case("stat", size, None, || sharp_runtime::file::stat_entries(black_box(named), false, &mut |_| {}));
+        case("lstat", size, None, || sharp_runtime::file::stat_entries(black_box(named), true, &mut |_| {}));
+        case("linkinfo", size, None, || sharp_runtime::file::linkinfo(black_box(named), &mut |_| {}));
+        for (name, free) in [("disk_total_space", false), ("disk_free_space", true), ("diskfreespace", true)] {
+            case(name, size, None, || sharp_runtime::file::disk_space(black_box(b"/tmp"), free, &mut |_| {}));
+        }
         answered!("strnatcmp", size, |v| text(v), string::natural_order(black_box(data), black_box(data), false));
         answered!("strnatcasecmp", size, |v| text(v), string::natural_order(black_box(data), black_box(data), true));
         answered!("quoted_printable_encode", size, |v| v, string::quoted_printable_encode(black_box(data)));

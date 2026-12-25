@@ -518,6 +518,22 @@ fn main() {
         });
         case("readfile", size, None, || std::fs::read(black_box(&file)));
         case("glob", size, None, || std::fs::exists(black_box(&file)));
+        case("metaphone", size, None, || {
+            black_box(string).chars().filter(|letter| !"aeiou".contains(*letter)).collect::<String>()
+        });
+        case("strtok", size, None, || black_box(string).split(' ').find(|token| !token.is_empty()));
+        case("str_ireplace", size, None, || black_box(string).to_ascii_lowercase().replace("php", "Rust"));
+        case("escapeshellcmd", size, None, || black_box(string).replace('\'', "\\'"));
+        for name in ["filegroup", "stat"] {
+            case(name, size, None, || std::fs::metadata(black_box(&file)));
+        }
+        for name in ["lstat", "linkinfo"] {
+            case(name, size, None, || std::fs::symlink_metadata(black_box(&file)));
+        }
+        // The standard library asks no filesystem for its size.
+        for name in ["disk_total_space", "disk_free_space", "diskfreespace"] {
+            case(name, size, None, || std::fs::metadata(black_box("/tmp")));
+        }
         answered!("strnatcmp", size, |v| text(v), i64::from(black_box(data).cmp(black_box(data)) as i8));
         answered!("strnatcasecmp", size, |v| text(v), {
             let lowered = |held: &[u8]| held.to_ascii_lowercase();

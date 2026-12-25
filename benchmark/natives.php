@@ -389,6 +389,17 @@ foreach (['short' => $short, 'long' => $long] as $size => $data) {
     run('pathinfo', $size, 'pathinfo($data)', $given);
     run('readfile', $size, 'ob_start() && readfile($file) !== false && ob_end_clean()', ['file' => $file]);
     run('glob', $size, 'glob($file)', ['file' => $file]);
+    run('metaphone', $size, 'metaphone($data)', $given, $same);
+    run('strtok', $size, 'strtok($data, " ")', $given, $same);
+    run('str_ireplace', $size, 'str_ireplace("PHP", "Rust", $data)', $given, $same);
+    run('escapeshellcmd', $size, 'escapeshellcmd($data)', $given, $same);
+    run('filegroup', $size, 'clearstatcache() ?? filegroup($file)', ['file' => $file]);
+    run('stat', $size, 'clearstatcache() ?? stat($file)', ['file' => $file]);
+    run('lstat', $size, 'clearstatcache() ?? lstat($file)', ['file' => $file]);
+    run('linkinfo', $size, 'linkinfo($file)', ['file' => $file]);
+    run('disk_total_space', $size, 'disk_total_space("/tmp")');
+    run('disk_free_space', $size, 'disk_free_space("/tmp")');
+    run('diskfreespace', $size, 'diskfreespace("/tmp")');
     run('substr_compare', $size, "substr_compare(\$data, 'Hello', 0, 5)", $given, $same);
     run('hex2bin', $size, 'hex2bin($hex)', ['hex' => bin2hex($given['data'])]);
     run('stristr', $size, "stristr(\$data, 'WORLD')", $given, $same);
