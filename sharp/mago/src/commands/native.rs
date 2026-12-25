@@ -145,7 +145,7 @@ impl Named {
         );
         let classes = Node::Program(program).filter_map(|node| {
             let (made, object) = match node {
-                Node::MethodCall(call) if members => (false, call.object),
+                Node::MethodCall(call) => (false, call.object),
                 Node::PropertyAccess(access) if members => (false, access.object),
                 Node::Instantiation(instantiation) => (true, instantiation.class),
                 _ => return None,
@@ -296,10 +296,15 @@ fn compile_library(database: &mut Database<'_>) {
     for file in database.files().filter(|file| file.name.starts_with(b"app/")) {
         named.read(&file, true, &app);
     }
-    // A library class the program compiles brings the classes it makes and names after `:`.
+    // A library class the program compiles brings the classes it makes, calls and names after `:`.
     let mut read = BTreeSet::new();
     loop {
-        let followed = Named { made: named.made.clone(), extended: named.extended.clone(), ..Named::default() };
+        let followed = Named {
+            called: named.called.clone(),
+            made: named.made.clone(),
+            extended: named.extended.clone(),
+            ..Named::default()
+        };
         let found: Vec<File> =
             followed.files(database).into_iter().filter(|file| read.insert(file.name.clone())).collect();
         if found.is_empty() {
