@@ -104,6 +104,7 @@ mod awaits;
 mod cycles;
 mod facts;
 mod inheritance;
+mod members;
 mod parse;
 mod reflect;
 mod type_of;
@@ -567,6 +568,8 @@ pub struct Declared {
     constructs: bool,
     /// What `constructor()` gives of the constructor the class declares or inherits.
     reflected: Option<reflect::Reflected>,
+    /// The properties and fields it declares, as reflection reads them.
+    members: Vec<members::Member>,
     /// Whether a backed struct computes its value, which its `==` then compares.
     computes_value: bool,
     /// The exception type of `Sharp` the class extends.
@@ -2835,6 +2838,7 @@ impl<'program> Front<'program, '_> {
             base: None,
             constructs: false,
             reflected: None,
+            members: Vec::new(),
             computes_value: false,
             value: None,
             exception: None,
@@ -3689,6 +3693,12 @@ impl<'program> Front<'program, '_> {
                 computes_value = true;
             }
         }
+        // Much of what a `Property` or a `Field` reads is not compiled yet, so each member compiles only where it is read.
+        if [b"sharp\\property".as_slice(), b"sharp\\field"].contains(&self.key(class).as_slice()) {
+            for method in &mut methods {
+                method.when_used = true;
+            }
+        }
         methods.push(constructor);
         // PHP# writes a base class and interfaces in one list, after `:`.
         let mut implements = self.heritage(class.inheritance, &type_parameters)?;
@@ -3700,6 +3710,7 @@ impl<'program> Front<'program, '_> {
 
         let bounds = self.bounds_of(class.type_parameters, &type_parameters);
         let reflected = self.reflected(class, &type_parameters)?;
+        let members = self.declared_members(class, &type_parameters);
 
         Ok(Declared {
             file: self.checked.file().name.to_vec(),
@@ -3718,6 +3729,7 @@ impl<'program> Front<'program, '_> {
             base: None,
             constructs,
             reflected,
+            members,
             exception,
             is_interface: false,
             is_abstract: class.is_abstract,
@@ -3960,6 +3972,7 @@ impl<'program> Front<'program, '_> {
                 base: None,
                 constructs: false,
                 reflected: None,
+                members: Vec::new(),
                 computes_value: false,
                 value: value.clone(),
                 variant: {
@@ -7411,6 +7424,12 @@ impl<'program> Front<'program, '_> {
                     arguments.arguments.as_slice()
             {
                 return self.default_value(body, declaring.value, position.value);
+            }
+            if self.names_internal(object)
+                && name.value == b"propertyType"
+                && let [Argument::Positional(read_on), Argument::Positional(property)] = arguments.arguments.as_slice()
+            {
+                return self.property_type(body, read_on.value, property.value);
             }
             if self.names_internal(object) && name.value == b"parseAs" {
                 return self.parsed_as(body, expression, arguments);
