@@ -373,7 +373,12 @@ pub fn json_decode(json: &[u8], depth: usize) -> Result<Mixed, JsonError> {
 /// PHP's `json_validate` of `json`, nested no deeper than `depth`.
 #[must_use]
 pub fn json_validate(json: &[u8], depth: usize) -> bool {
-    Decoder::<false> { json, at: 0, depth, level: 0 }.document().is_ok()
+    checked(json, depth).is_ok()
+}
+
+/// The error `json_decode` of `json` would give, found with no value built.
+pub(crate) fn checked(json: &[u8], depth: usize) -> Result<(), JsonError> {
+    Decoder::<false> { json, at: 0, depth, level: 0 }.document().map(drop)
 }
 
 /// A decoder that keeps no value only checks the document, and answers null.
