@@ -3,6 +3,7 @@
 use crate::console;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
+use crate::mixed::text_of;
 use crate::number::float_text;
 use crate::value::Key;
 
@@ -123,10 +124,6 @@ fn dump(value: &Mixed, indent: usize, written: &mut Vec<u8>) {
     written.push(b'\n');
 }
 
-fn spaces(written: &mut Vec<u8>, count: usize) {
-    written.resize(written.len() + count, b' ');
-}
-
 fn number(written: &mut Vec<u8>, value: i64) {
     written.extend_from_slice(itoa::Buffer::new().format(value).as_bytes());
 }
@@ -151,6 +148,66 @@ fn dump_array(array: &Array, indent: usize, written: &mut Vec<u8>) {
     }
     spaces(written, indent);
     written.push(b'}');
+}
+
+/// PHP's `print_r`: the text when `returned`, and otherwise `None` with the text written to the output.
+///
+/// # Panics
+///
+/// Panics for an object, whose form its class gives.
+#[must_use]
+pub fn print_r(value: &Mixed, returned: bool) -> Option<Vec<u8>> {
+    let mut written = Vec::new();
+    print(value, 0, &mut written);
+    if returned {
+        return Some(written);
+    }
+    console::write(|output| output.write_all(&written));
+
+    None
+}
+
+/// `zend_print_zval_r_to_buf`: an array's entries stand between brackets, `indent` spaces in.
+fn print(value: &Mixed, indent: usize, written: &mut Vec<u8>) {
+    let array = match value {
+        Mixed::Array(array) => array,
+        // The two commonest are written where they are, with no text made of them first.
+        Mixed::String(text) => return written.extend_from_slice(text),
+        Mixed::Int(int) => return written.extend_from_slice(itoa::Buffer::new().format(*int).as_bytes()),
+        // No value but an array warns as it is cast.
+        value => return written.extend_from_slice(&text_of(value, &mut |_| {})),
+    };
+    // Room for a short key and value an entry, asked before the first write, so a short array's text is allocated once.
+    written.reserve(16 + array.len() * (indent + 24));
+    written.extend_from_slice(b"Array\n");
+    spaces(written, indent);
+    written.extend_from_slice(b"(\n");
+    for (key, value) in array.entries() {
+        spaces(written, indent + 4);
+        written.push(b'[');
+        match &*key {
+            Key::Word(key) => written.extend_from_slice(itoa::Buffer::new().format(*key).as_bytes()),
+            Key::Text(key) => written.extend_from_slice(key),
+        }
+        written.extend_from_slice(b"] => ");
+        print(&value, indent + 8, written);
+        written.push(b'\n');
+    }
+    spaces(written, indent);
+    written.extend_from_slice(b")\n");
+}
+
+/// Adds `count` spaces, the few an entry starts with in one copy of 16 bytes.
+#[inline]
+fn spaces(written: &mut Vec<u8>, count: usize) {
+    const SOME: [u8; 16] = [b' '; 16];
+    if count <= SOME.len() {
+        let end = written.len() + count;
+        written.extend_from_slice(&SOME);
+        written.truncate(end);
+    } else {
+        written.resize(written.len() + count, b' ');
+    }
 }
 
 /// PHP's `var_export`: the text when `returned`, and otherwise `None` with the text written to the output.
