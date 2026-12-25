@@ -498,6 +498,7 @@ impl<'context> ExceptionLayout<'context> {
     const MESSAGE: u32 = 4;
     const FILE: u32 = 5;
     const LINE: u32 = 6;
+    const CAUSE: u32 = 7;
 
     fn new(
         context: &'context Context,
@@ -511,9 +512,11 @@ impl<'context> ExceptionLayout<'context> {
         let builder = context.create_builder();
         builder.position_at_end(context.append_basic_block(drop, "entry"));
         let held = drop.get_nth_param(0).ok_or(Failure::new("a drop takes no object"))?.into_pointer_value();
-        let slot = builder.build_struct_gep(object, held, Self::MESSAGE, "")?;
-        let message = builder.build_load(pointer, slot, "")?;
-        builder.build_call(counting.release, &[message.into()], "")?;
+        for part in [Self::MESSAGE, Self::CAUSE] {
+            let slot = builder.build_struct_gep(object, held, part, "")?;
+            let held = builder.build_load(pointer, slot, "")?;
+            builder.build_call(counting.release, &[held.into()], "")?;
+        }
         builder.build_call(counting.free, &[held.into()], "")?;
         builder.build_return(None)?;
         let entries = pointer.const_array(&[
@@ -645,7 +648,7 @@ const HEADER: u32 = 2;
 
 /// An exception object goes on with its type's tag, the type's name, its message, its file and its line, before the
 /// fields of a class that extends it.
-const EXCEPTION_HEADER: u32 = 7;
+const EXCEPTION_HEADER: u32 = 8;
 
 /// A class's objects.
 struct Layout<'context> {
@@ -764,14 +767,15 @@ impl<'context, 'module> Counting<'context, 'module> {
         let builder = self.context.create_builder();
         builder.position_at_end(self.context.append_basic_block(drop, "entry"));
         let held = drop.get_nth_param(0).ok_or(Failure::new("a drop takes no object"))?.into_pointer_value();
-        let message = (before == EXCEPTION_HEADER).then_some((ExceptionLayout::MESSAGE, Type::Text));
+        let exception = [(ExceptionLayout::MESSAGE, Type::Text), (ExceptionLayout::CAUSE, Type::Object)];
+        let exception = exception.into_iter().filter(|_| before == EXCEPTION_HEADER);
         let visit = if cyclic {
             builder.build_call(self.forget, &[held.into()], "")?;
             self.visit(name, object, before, fields)?
         } else {
             pointer.const_null()
         };
-        for (index, kind) in message.into_iter().chain((before..).zip(fields.iter().copied())) {
+        for (index, kind) in exception.chain((before..).zip(fields.iter().copied())) {
             if kind == Type::Mixed {
                 self.release_any(&builder, object, held, index)?;
             } else if kind.is_counted() {
@@ -2000,6 +2004,11 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         Ok(object)
     }
 
+    /// The slot of an exception object that holds what caused it.
+    fn cause_slot(&self, object: PointerValue<'context>) -> Result<PointerValue<'context>, Failure> {
+        Ok(self.builder.build_struct_gep(self.exception.object, object, ExceptionLayout::CAUSE, "")?)
+    }
+
     /// The slot of an exception object that holds its message.
     fn message_slot(&self, object: PointerValue<'context>) -> Result<PointerValue<'context>, Failure> {
         Ok(self.builder.build_struct_gep(self.exception.object, object, ExceptionLayout::MESSAGE, "")?)
@@ -2194,6 +2203,25 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                     .ok_or(Failure::new("an exception's class has no name"))?;
                 self.release(exception)?;
                 name
+            }
+            Expression::Caused(exception, cause) => {
+                let exception = self.value(exception)?;
+                let mark = self.kept.len();
+                self.keep(exception);
+                let cause = self.value(cause)?;
+                self.kept.truncate(mark);
+                let slot = self.cause_slot(exception.into_pointer_value())?;
+                self.store(slot, cause)?;
+                exception
+            }
+            Expression::ExceptionCause(exception) => {
+                let exception = self.value(exception)?;
+                let slot = self.cause_slot(exception.into_pointer_value())?;
+                let pointer = self.context.ptr_type(AddressSpace::default());
+                let cause = self.builder.build_load(pointer, slot, "")?;
+                self.retain(cause)?;
+                self.release(exception)?;
+                cause
             }
             Expression::ExceptionMessage(exception) => {
                 let exception = self.value(exception)?;

@@ -111,5 +111,8 @@ pub(super) fn exception(context: &Context) -> Vec<BasicTypeEnum<'_>> {
     let pointer = context.ptr_type(AddressSpace::default());
     let text = text(context);
 
-    vec![integer.into(), pointer.into(), integer.into(), text.into(), pointer.into(), text.into(), integer.into()]
+    let head =
+        [integer.into(), pointer.into(), integer.into(), text.into(), pointer.into(), text.into(), integer.into()];
+
+    head.into_iter().chain([pointer.into()]).collect()
 }

@@ -423,6 +423,10 @@ pub enum Expression {
     Current(Local, Type),
     /// A new exception of the type, with its message.
     Exception(Exception, Box<Expression>),
+    /// The new exception, once it holds the second exception as what caused it.
+    Caused(Box<Expression>, Box<Expression>),
+    /// The exception that caused the exception, or null.
+    ExceptionCause(Box<Expression>),
     /// The message of the exception, a `string`.
     ExceptionMessage(Box<Expression>),
     /// The name of the exception's class, as PHP# writes it, a `string`.
