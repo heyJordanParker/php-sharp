@@ -24,12 +24,12 @@ set -euo pipefail
 # benchmark/speed.php's edit peak uses, its exit status, and the CI run and job when one runs it. A container
 # sharp/docker/run starts under it adds the CPU-seconds and the peak memory its cgroup counted, page cache included.
 #
-# The command runs under /usr/bin/time, which reads the kernel's account of the command and every process it waited
-# for, `wait4`'s rusage, as the command ends: BSD time's -l on macOS, in bytes, and GNU time's %M on Linux, in KiB. So
-# no process samples the machine while the command runs, and the record waits for nothing once it ends. A record under
-# another starts no process of its own but /usr/bin/time and the command, since a step's own overhead adds to every
-# run: it takes the tree its top-level record read from git, and the machine its first record on that host read, and
-# writes its numbers with the shell's own arithmetic.
+# The command runs under the time program on PATH, which reads the kernel's account of the command and every process it
+# waited for, `wait4`'s rusage, as the command ends: BSD time's -l on macOS, in bytes, and GNU time's %M on Linux, in
+# KiB. So no process samples the machine while the command runs, and the record waits for nothing once it ends. A record
+# under another starts no process of its own but time and the command, since a step's own overhead adds to every run: it
+# takes the tree its top-level record read from git, and the machine its first record on that host read, and writes its
+# numbers with the shell's own arithmetic.
 
 usage() {
   echo "usage: sharp/bin/record <name> -- <command...>" >&2
@@ -182,9 +182,9 @@ else
   peak_file="$state/peak.$id"
   usage_file="$state/usage.$id"
   if [[ $OSTYPE == darwin* ]]; then
-    timed=(/usr/bin/time -l -o "$peak_file")
+    timed=(command time -l -o "$peak_file")
   else
-    timed=(/usr/bin/time -f %M -o "$peak_file")
+    timed=(command time -f %M -o "$peak_file")
   fi
   start=$EPOCHREALTIME
   children_cpu
@@ -192,7 +192,7 @@ else
   interrupted=''
   trap 'interrupted=130' INT
   trap 'interrupted=143' TERM
-  # A container's processes are no children of this shell, so `times` and /usr/bin/time miss them. sharp/docker/run
+  # A container's processes are no children of this shell, so `times` and time miss them. sharp/docker/run
   # appends each container's CPU microseconds and peak bytes, read from its cgroup as it ends, to the file
   # SHARP_RECORD_USAGE names, in the record's folder it mounts, and this record adds them to its own and passes them on to
   # the record that runs it.
