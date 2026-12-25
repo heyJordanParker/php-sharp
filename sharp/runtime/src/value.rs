@@ -1197,6 +1197,12 @@ impl Keyed {
     }
 }
 
+/// The key a property's name is, without taking a holder of it.
+pub(crate) fn name_key(name: &Text) -> ManuallyDrop<Key> {
+    // SAFETY: the copy is never dropped, so the text keeps the holders it has.
+    ManuallyDrop::new(Key::Text(unsafe { std::ptr::read(name) }))
+}
+
 /// The key compiled code passes as one word, which `text` says is a `string`'s pointer. The caller stays its holder.
 fn borrowed(text: bool, word: i64) -> ManuallyDrop<Key> {
     ManuallyDrop::new(owned(text, word))

@@ -3,6 +3,7 @@
 
 use std::mem::ManuallyDrop;
 
+use crate::compiled::key_value;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
 use crate::mixed::borrowed;
@@ -12,6 +13,7 @@ use crate::value::Key;
 use crate::value::Reference;
 use crate::value::Slot;
 use crate::value::Text;
+use crate::value::name_key;
 
 pub const NAME: &[u8] = b"stdClass";
 
@@ -38,10 +40,9 @@ pub fn property(object: &Mixed, name: &Text, file: &[u8], line: i64) -> Mixed {
 }
 
 fn find(object: &Reference, name: &Text) -> Option<Mixed> {
-    match object.with_properties(|properties| properties.get(&Key::Text(name.clone()))) {
-        Some(found) => found,
-        None => names::field(object, name),
-    }
+    let held = object.with_properties(|properties| properties.get(&name_key(name)));
+
+    held.unwrap_or_else(|| names::field(object, name))
 }
 
 /// Runs `$object->name = value`.
@@ -66,7 +67,9 @@ pub fn isset(object: &Mixed, name: &Text) -> bool {
         return false;
     };
 
-    find(held, name).is_some_and(|value| !matches!(value, Mixed::Null))
+    let set = held.with_properties(|properties| properties.is_set(&name_key(name)));
+
+    set.unwrap_or_else(|| names::field(held, name).is_some_and(|value| !matches!(value, Mixed::Null)))
 }
 
 /// Runs PHP's `unset` of `$object->name`.
@@ -111,48 +114,35 @@ pub fn to_array(value: &Mixed) -> Array {
     }
 }
 
-/// Where the entry a `foreach` over the value stands on next is, at the place `from` or after it, or -1 past the last.
+/// The first entry of a `foreach` over the value at the place `from` or after it: the place past it, its key where the
+/// loop names one, and its value. A value that holds no list warns at the line of the file.
 ///
 /// An object's properties are read as they are now, so the loop sees what it adds to them.
+///
+/// # Panics
+///
+/// Panics for an object whose class declares its properties.
 #[must_use]
-pub fn next(subject: &Mixed, from: i64, file: &[u8], line: i64) -> i64 {
-    let found = entry(subject, from).map(|(at, _, _)| at);
-    if found.is_none() && from == 0 && !matches!(subject, Mixed::Array(_) | Mixed::Object(_)) {
-        let given = names::type_name(subject);
-        let message = format!("foreach() argument must be of type array|object, {given} given");
-        names::calling_at(file, line, || names::warn(&message));
-    }
-
-    found.map_or(-1, |at| i64::try_from(at).unwrap_or(-1))
-}
-
-/// The key of the entry at the place `next` gave.
-#[must_use]
-pub fn key(subject: &Mixed, at: i64) -> Mixed {
-    entry(subject, at).map_or(Mixed::Null, |(_, key, _)| match key {
-        Key::Word(word) => Mixed::Int(word),
-        Key::Text(name) => Mixed::String(name),
-    })
-}
-
-/// The value of the entry at the place `next` gave.
-#[must_use]
-pub fn value(subject: &Mixed, at: i64) -> Mixed {
-    entry(subject, at).map_or(Mixed::Null, |(_, _, value)| value)
-}
-
-fn entry(subject: &Mixed, from: i64) -> Option<(usize, Key, Mixed)> {
-    let from = usize::try_from(from).ok()?;
-    let found = match subject {
-        Mixed::Array(array) => array.entry_from(from),
-        Mixed::Object(object) => object
-            .with_properties(|properties| properties.entry_from(from))
-            .unwrap_or_else(|| panic!("a `foreach` over a declared class")),
-        _ => None,
+pub fn walk(subject: &Mixed, from: usize, keyed: bool, file: &[u8], line: i64) -> Option<(usize, Option<Key>, Mixed)> {
+    let entry = |array: &Array| {
+        if keyed {
+            array.entry_from(from).map(|(next, key, value)| (next, Some(key), value))
+        } else {
+            array.value_from(from).map(|(next, value)| (next, None, value))
+        }
     };
-
-    // `entry_from` gives the place after the entry.
-    found.map(|(after, key, value)| (after - 1, key, value))
+    match subject {
+        Mixed::Array(array) => entry(array),
+        Mixed::Object(object) => {
+            object.with_properties(entry).unwrap_or_else(|| panic!("a `foreach` over a declared class"))
+        }
+        _ => {
+            let given = names::type_name(subject);
+            let message = format!("foreach() argument must be of type array|object, {given} given");
+            names::calling_at(file, line, || names::warn(&message));
+            None
+        }
+    }
 }
 
 fn shown(name: &Text) -> std::borrow::Cow<'_, str> {
@@ -234,53 +224,33 @@ pub unsafe extern "C" fn sharp_to_array(value: *const Slot) -> names::Words {
     names::Words::new(Mixed::Array(to_array(&value)))
 }
 
+/// Writes the key and the value of the next entry of a `foreach` over the value, as `walk` reads it, and moves
+/// `position` past it. Says whether there was one. A loop that names no key gives no place for it.
+///
 /// # Safety
 ///
-/// `subject`, `at` and `line` each point at one value.
+/// `subject` points at one value.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sharp_iteration_next(
     subject: *const Slot,
-    at: *const Slot,
+    position: &mut usize,
+    key_out: Option<&mut Slot>,
+    value_out: &mut Slot,
     file: ManuallyDrop<Text>,
-    line: *const Slot,
-) -> names::Words {
+    line: i64,
+) -> bool {
     // SAFETY: the caller's contract above.
     let subject = borrowed(unsafe { &*subject });
-    // SAFETY: as above.
-    let at = borrowed(unsafe { &*at });
-    // SAFETY: as above.
-    let line = borrowed(unsafe { &*line });
-    let found = next(&subject, crate::compiled::int(&at), &file, crate::compiled::int(&line));
+    let Some((next, key, value)) = walk(&subject, *position, key_out.is_some(), &file, line) else {
+        return false;
+    };
+    if let (Some(out), Some(key)) = (key_out, key) {
+        *out = key_value(&key).into_slot();
+    }
+    *value_out = value.into_slot();
+    *position = next;
 
-    names::Words::new(Mixed::Int(found))
-}
-
-/// # Safety
-///
-/// `subject` and `at` each point at one value.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn sharp_iteration_key(subject: *const Slot, at: *const Slot) -> names::Words {
-    // SAFETY: the caller's contract above.
-    let subject = borrowed(unsafe { &*subject });
-    // SAFETY: as above.
-    let at = borrowed(unsafe { &*at });
-    let at = crate::compiled::int(&at);
-
-    names::Words::new(key(&subject, at))
-}
-
-/// # Safety
-///
-/// `subject` and `at` each point at one value.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn sharp_iteration_value(subject: *const Slot, at: *const Slot) -> names::Words {
-    // SAFETY: the caller's contract above.
-    let subject = borrowed(unsafe { &*subject });
-    // SAFETY: as above.
-    let at = borrowed(unsafe { &*at });
-    let at = crate::compiled::int(&at);
-
-    names::Words::new(value(&subject, at))
+    true
 }
 
 /// PHP's `...` before an argument no parameter takes, which throws for a value that holds no list.

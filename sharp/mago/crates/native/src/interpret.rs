@@ -541,6 +541,8 @@ enum Instruction {
         position: Register,
         key: Register,
         value: Register,
+        /// Where a walk of a value of any type warns: its file and then its line in the texts, or none for an array.
+        site: u32,
         to: u32,
     },
 }
@@ -562,12 +564,6 @@ enum By {
     Remove,
     /// The first value as PHP's `(array)` casts it.
     ToArray,
-    /// Where a `foreach` over the first value stands next, from the place the second gives.
-    Next,
-    /// The key of the entry at that place.
-    Key,
-    /// Its value.
-    EntryValue,
     /// A new `stdClass`.
     StdClass,
     /// The `...` before an argument no parameter takes.
@@ -942,10 +938,7 @@ fn run_frames(
                             | By::Set
                             | By::Isset
                             | By::Remove
-                            | By::ToArray
-                            | By::Next
-                            | By::Key
-                            | By::EntryValue,
+                            | By::ToArray,
                             _,
                         ) => match (by, given.as_slice()) {
                             (By::Property, [held, Mixed::String(name), Mixed::String(file), Mixed::Int(line)]) => {
@@ -961,11 +954,6 @@ fn run_frames(
                                 Mixed::Null
                             }
                             (By::ToArray, [value]) => Mixed::Array(std_class::to_array(value)),
-                            (By::Next, [held, Mixed::Int(from), Mixed::String(file), Mixed::Int(line)]) => {
-                                Mixed::Int(std_class::next(held, *from, file, *line))
-                            }
-                            (By::Key, [held, Mixed::Int(at)]) => std_class::key(held, *at),
-                            (By::EntryValue, [held, Mixed::Int(at)]) => std_class::value(held, *at),
                             _ => return Err(Fault::Form),
                         },
                         (By::StdClass, _) => std_class::new(),
@@ -1163,9 +1151,21 @@ fn run_frames(
                     }
                 }
                 Instruction::Count { to, array } => word!(to) = array_of(&value!(array))?.len() as i64,
-                Instruction::Next { array, position, key, value, to } => {
+                Instruction::Next { array, position, key, value, site, to } => {
                     let from = word!(position) as usize;
-                    let found = if key == NONE {
+                    let found = if site != u32::MAX {
+                        let [file, line, ..] = &written.texts[site as usize..] else {
+                            return Err(Fault::Form);
+                        };
+                        let line = str::from_utf8(line).ok().and_then(|line| line.parse().ok()).ok_or(Fault::Form)?;
+                        let subject = value!(array).clone();
+                        std_class::walk(&subject, from, key != NONE, file, line).map(|(next, found, held)| {
+                            if let Some(found) = found {
+                                value!(key) = compiled::key_value(&found);
+                            }
+                            (next, held)
+                        })
+                    } else if key == NONE {
                         array_of(&value!(array))?.value_from(from)
                     } else {
                         array_of(&value!(array))?.entry_from(from).map(|(next, found, held)| {

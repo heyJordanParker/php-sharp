@@ -248,6 +248,9 @@ pub enum Statement {
     ForEach {
         /// A local that holds the array while the loop runs.
         array: Local,
+        /// Where the local holds a value of any type, whose entries are read as the loop reaches them: the file and
+        /// line a warning names.
+        site: Option<(Vec<u8>, u32)>,
         key: Option<Local>,
         value: Local,
         body: Vec<Statement>,
