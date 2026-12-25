@@ -65,6 +65,7 @@ mod classes;
 mod closures;
 mod computed;
 mod constant;
+mod extended;
 mod free;
 mod generator;
 mod included;
@@ -104,7 +105,9 @@ pub fn lower(
     let mut names = Vec::new();
     let mut newlines = Vec::new();
     let mut free = Vec::new();
-    for (place, (file, source)) in sources.iter().copied().chain([(BUILT_IN, THROWABLE)]).enumerate() {
+    let mut read: Vec<(&str, &[u8])> = sources.iter().copied().chain([(BUILT_IN, THROWABLE)]).collect();
+    let mut place = 0;
+    while let Some((file, source)) = read.get(place).copied() {
         let program = parse_file_content(&arena, FileId::new(file.as_bytes()), source);
         if program.has_errors() {
             return Err(Unsupported { file: file.to_owned(), offset: 0, construct: "A file that does not parse" });
@@ -118,8 +121,13 @@ pub fn lower(
         names.push(resolved);
         let ends = source.iter().enumerate().filter(|(_, byte)| **byte == b'\n');
         newlines.push(ends.map(|(at, _)| at).collect::<Vec<_>>());
+        place += 1;
+        if place == sources.len() + 1 {
+            read.extend(extended::sources(&classes).into_iter().map(|source| (BUILT_IN, source)));
+        }
     }
 
+    extended::adopt(&mut classes);
     let mut front = Front {
         file: "",
         class: 0,
@@ -1056,6 +1064,7 @@ impl<'program> Front<'program> {
                 found.push(held.full.to_vec());
             }
             found.extend(held.implements.iter().map(|name| name.strip_prefix(b"\\").unwrap_or(name).to_vec()));
+            found.extend(extended::built_in_of(held.full).map(<[u8]>::to_vec));
             if held.name == b"Closure" {
                 found.push(b"Closure".to_vec());
             }
@@ -2253,13 +2262,15 @@ impl<'program> Front<'program> {
     ) -> Result<(), Unsupported> {
         // A value of any type of compiled PHP is walked where it is, so the loop sees what an object gains. A text's
         // subject may be a generator or an object, which the interpreter walks itself.
-        let loose = !self.script && self.loose(body, each.expression);
+        let iterated = self.iterated(body, each.expression);
+        let loose = iterated || !self.script && self.loose(body, each.expression);
         let kind = if self.script || loose { Type::Mixed } else { Type::Array };
         let array = if self.script {
             self.iterable(body, each.expression)?
         } else {
             self.value_of(body, each.expression, kind)?
         };
+        let array = if loose && self.asks_entries() { self.iterator_of(array) } else { array };
         let held = body.temporary((kind, None));
         written.push(mir::Statement::Set(held, array));
         let site = loose.then(|| (self.file.as_bytes().to_vec(), self.line_of(each.expression)));
@@ -2461,9 +2472,11 @@ impl<'program> Front<'program> {
             return Ok(None);
         }
         let (value, kind) = self.value(body, held)?;
-        if kind != Type::Mixed {
-            return Ok(None);
-        }
+        let value = match kind {
+            Type::Mixed => value,
+            Type::Object => boxed(kind, value),
+            _ => return Ok(None),
+        };
         self.offsets(&[b"offsetget", b"offsetexists"]);
 
         Ok(Some(value))
@@ -2668,6 +2681,9 @@ impl<'program> Front<'program> {
                         return self.refuse(expression, "This assignment to an array's entry");
                     }
                     let value = self.value_of(body, assignment.rhs, Type::Mixed)?;
+                    if let Some(written) = self.object_written(body, assignment.lhs, &value)? {
+                        return Ok(written);
+                    }
                     let (place, key) = self.write_entry(body, assignment.lhs)?;
                     return Ok(self.entry_written(body, place, key, value));
                 }
