@@ -116,6 +116,7 @@ pub fn lower(
         file: "",
         class: 0,
         text: 0,
+        reading: Vec::new(),
         classes,
         names,
         newlines,
@@ -362,6 +363,8 @@ struct Front<'program> {
     class: usize,
     /// The declaration whose text is being read, which is a trait where the class takes the member from one.
     text: usize,
+    /// The constants whose values are being written, each by its class and its name.
+    reading: Vec<(usize, Vec<u8>)>,
     classes: Vec<Declared<'program>>,
     /// The names each file's identifiers are.
     names: Vec<ResolvedNames<'program>>,
@@ -1495,9 +1498,15 @@ impl<'program> Front<'program> {
         let Some((held, text, value)) = found else {
             return self.refuse(expression, "A constant the class does not declare");
         };
+        let constant = (held, name.value.to_vec());
+        if self.reading.contains(&constant) {
+            return self.refuse(expression, "A constant whose value refers back to itself");
+        }
+        self.reading.push(constant);
         let outer = self.enter((held, text));
         let value = self.value(&mut Body::default(), value);
         self.enter(outer);
+        self.reading.pop();
 
         value
     }
