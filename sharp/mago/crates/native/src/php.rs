@@ -2757,9 +2757,9 @@ impl<'program> Front<'program> {
                 UnaryPrefixOperator::PreIncrement(_) => (unary.operand, Some(Some(mir::Binary::Add)), None),
                 UnaryPrefixOperator::PreDecrement(_) => (unary.operand, Some(Some(mir::Binary::Subtract)), None),
                 UnaryPrefixOperator::ErrorControl(_) if self.script => return self.effect(body, unary.operand),
-                _ => return self.refuse(expression, "A statement of this expression"),
+                _ => return self.dropped(body, expression),
             },
-            _ => return self.refuse(expression, "A statement of this expression"),
+            _ => return self.dropped(body, expression),
         };
         if let Some(written) = self.loose_write(body, target, operator, value)? {
             return Ok(written);
