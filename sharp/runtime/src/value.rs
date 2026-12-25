@@ -17,6 +17,7 @@ use std::sync::LazyLock;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 
+use crate::any::boxed;
 use crate::cycles::Each;
 use crate::cycles::Visit;
 use crate::cycles::sharp_cycle_forget;
@@ -24,6 +25,7 @@ use crate::cycles::sharp_cycle_root;
 use crate::json::Described;
 use crate::layout::Layout;
 use crate::mixed::ARRAYS;
+use crate::mixed::Mixed;
 
 /// The start of every object, as compiled code lays it out.
 #[repr(C)]
@@ -1339,6 +1341,31 @@ pub extern "C" fn sharp_table_keys(table: ManuallyDrop<Keyed>, text: bool) -> Re
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_set_equals(one: ManuallyDrop<Keyed>, two: ManuallyDrop<Keyed>) -> bool {
     one.len() == two.len() && one.iter().all(|(key, _)| two.find(key).is_some())
+}
+
+/// Whether two `Map`s hold the same keys, in any order, each with an equal value, where `kind` is 0 for `int` values,
+/// 1 for `float`, 2 for `bool` and 3 for `string`.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_map_equals(one: ManuallyDrop<Keyed>, two: ManuallyDrop<Keyed>, kind: i64) -> bool {
+    let shape: &[u8] = match kind {
+        0 => b"i",
+        1 => b"f",
+        2 => b"b",
+        _ => b"s",
+    };
+    // SAFETY: compiled code gives the shape the slots of both tables hold.
+    let value = |slot: &Slot| unsafe { boxed(slot.as_ptr().cast(), shape) };
+
+    one.len() == two.len()
+        && one.iter().all(|(key, first)| {
+            two.find(key).is_some_and(|second| match (value(first), value(second)) {
+                (Mixed::Int(first), Mixed::Int(second)) => first == second,
+                (Mixed::Float(first), Mixed::Float(second)) => first == second,
+                (Mixed::Bool(first), Mixed::Bool(second)) => first == second,
+                (Mixed::String(first), Mixed::String(second)) => first.as_bytes() == second.as_bytes(),
+                _ => false,
+            })
+        })
 }
 
 /// The `List` of the values, in the order their keys were added, each of `size` bytes: 1 for a `bool`, else 8.

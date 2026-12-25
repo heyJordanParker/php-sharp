@@ -1165,68 +1165,57 @@ impl Tables {
 
     /// Gives each struct the program holds its `==`, once every value it holds has one.
     fn add_struct_equalities(&mut self, structs: &[(Instance, mir::ClassId, Vec<u8>, Vec<Concrete>)]) {
+        // Each struct with no declared `==` is taken to compare, so one that holds itself does, and each that holds a
+        // value nothing compares is dropped until none is left to drop.
+        let mut ready: Vec<_> =
+            structs.iter().filter(|(instance, ..)| !self.equalities.contains_key(instance)).collect();
         let mut known: HashSet<Instance> = self.equalities.keys().cloned().collect();
-        let mut ready = Vec::new();
-        let mut found = true;
-        while found {
-            found = false;
-            for (instance, class, name, fields) in structs {
-                if !known.contains(instance) && fields.iter().all(|field| self.struct_compares(field, &known)) {
-                    known.insert(instance.clone());
-                    ready.push((instance, *class, name, fields));
-                    found = true;
+        known.extend(ready.iter().map(|(instance, ..)| instance.clone()));
+        let mut dropped = true;
+        while dropped {
+            dropped = false;
+            ready.retain(|(instance, _, _, fields)| {
+                let compares = fields.iter().all(|field| match field {
+                    Concrete::Value(_) => true,
+                    Concrete::Nullable(held) if matches!(held.as_ref(), Concrete::Value(_)) => true,
+                    field => self.cases_compare(field, &known, &mut Vec::new()),
+                });
+                if !compares {
+                    known.remove(instance);
+                    dropped = true;
                 }
-            }
+
+                compares
+            });
         }
-        // Each has its number before any is written, since an enum with data that one holds may hold another.
+        // Each has its number before any is written, since one may hold another.
         for (instance, ..) in &ready {
             let number = self.number_function();
-            self.equalities.insert((*instance).clone(), number);
+            self.equalities.insert(instance.clone(), number);
         }
         for (instance, class, name, fields) in ready {
             let compared = fields
                 .iter()
-                .map(|field| match field {
-                    Concrete::Value(kind) => Some((*kind, None)),
-                    Concrete::Nullable(held) => match held.as_ref() {
-                        Concrete::Value(kind) => Some((kind.maybe(), None)),
-                        _ => Some((Type::Object, None)),
-                    },
-                    Concrete::Object(held) => match self.equalities.get(held) {
-                        Some(function) => Some((Type::Object, Some(*function))),
-                        None if self.templates.get(&held.class)?.kind == Kind::Union => {
-                            Some((Type::Object, Some(self.enum_equality(held)?)))
-                        }
-                        None => Some((Type::Object, None)),
-                    },
-                    _ => None,
+                .enumerate()
+                .map(|(index, field)| {
+                    let read = |local| {
+                        mir::Expression::Field(Box::new(mir::Expression::Local(mir::Local(local))), *class, index)
+                    };
+                    let same =
+                        |kind| mir::Expression::Binary(mir::Binary::Equal, kind, Box::new(read(0)), Box::new(read(1)));
+                    match field {
+                        Concrete::Value(kind) => Some(same(*kind)),
+                        Concrete::Nullable(held) => match held.as_ref() {
+                            Concrete::Value(kind) => Some(same(kind.maybe())),
+                            _ => self.equal(field, read(0), read(1)),
+                        },
+                        field => self.equal(field, read(0), read(1)),
+                    }
                 })
                 .collect::<Option<Vec<_>>>();
             if let (Some(compared), Some(number)) = (compared, self.equalities.get(instance)) {
-                self.write_function(*number, equality(class, name, &compared));
+                self.write_function(*number, equality(name, compared));
             }
-        }
-    }
-
-    /// Whether a struct's `==` compares the field, where `known` holds what already has an `==`.
-    fn struct_compares(&self, field: &Concrete, known: &HashSet<Instance>) -> bool {
-        let plain_case = |held: &Instance| {
-            !known.contains(held) && self.templates.get(&held.class).is_some_and(|held| held.kind == Kind::Enum)
-        };
-
-        match field {
-            Concrete::Value(_) => true,
-            // A struct's `==` takes no null of an object yet, but the case of an enum is compared as it is.
-            Concrete::Nullable(held) => match held.as_ref() {
-                Concrete::Value(_) => true,
-                Concrete::Object(held) => plain_case(held),
-                _ => false,
-            },
-            Concrete::Object(held) => {
-                known.contains(held) || plain_case(held) || self.cases_compare(field, known, &mut Vec::new())
-            }
-            // A collection's `==` compares its elements, which a struct's does not yet.
-            _ => false,
         }
     }
 
@@ -1236,6 +1225,9 @@ impl Tables {
             Concrete::Value(kind) => matches!(kind, Type::Int | Type::Float | Type::Bool | Type::Text),
             Concrete::Nullable(held) | Concrete::List(held) => self.cases_compare(held, known, seen),
             Concrete::Set(element) => matches!(element.kind(), Type::Int | Type::Text),
+            Concrete::Map(_, value) => {
+                matches!(value.as_ref(), Concrete::Value(Type::Int | Type::Float | Type::Bool | Type::Text))
+            }
             Concrete::Tuple(elements) => elements.iter().all(|element| self.cases_compare(element, known, seen)),
             Concrete::Object(held) => {
                 if known.contains(held) {
@@ -1771,6 +1763,19 @@ impl Tables {
             Concrete::Set(element) if matches!(element.kind(), Type::Int | Type::Text) => {
                 mir::Expression::Runtime("sharp_set_equals", Type::Bool, vec![left, right])
             }
+            // Two `Map`s are equal when they hold the same keys with equal values, in any order.
+            Concrete::Map(_, value) => {
+                let held = match value.as_ref() {
+                    Concrete::Value(Type::Int) => 0,
+                    Concrete::Value(Type::Float) => 1,
+                    Concrete::Value(Type::Bool) => 2,
+                    Concrete::Value(Type::Text) => 3,
+                    _ => return None,
+                };
+                let arguments = vec![left, right, mir::Expression::Int(held)];
+
+                mir::Expression::Runtime("sharp_map_equals", Type::Bool, arguments)
+            }
             Concrete::Nullable(held) => match held.as_ref() {
                 Concrete::Value(value @ (Type::Int | Type::Float | Type::Bool)) => compare(value.maybe(), left, right),
                 held => {
@@ -2274,18 +2279,9 @@ fn start_of(call: mir::Expression, returns: Option<Type>) -> mir::Function {
 }
 
 /// The `==` of the struct: each field equals the other's, by its own `==` where it is a struct.
-fn equality(class: mir::ClassId, name: &[u8], fields: &[(Type, Option<mir::FunctionId>)]) -> mir::Function {
-    let field =
-        |local, index| mir::Expression::Field(Box::new(mir::Expression::Local(mir::Local(local))), class, index);
+fn equality(name: &[u8], fields: Vec<mir::Expression>) -> mir::Function {
     let equal = fields
-        .iter()
-        .enumerate()
-        .map(|(index, (kind, held))| match held {
-            Some(function) => mir::Expression::Call(*function, vec![field(0, index), field(1, index)]),
-            None => {
-                mir::Expression::Binary(mir::Binary::Equal, *kind, Box::new(field(0, index)), Box::new(field(1, index)))
-            }
-        })
+        .into_iter()
         .reduce(|left, right| mir::Expression::And(Box::new(left), Box::new(right)))
         .unwrap_or(mir::Expression::Bool(true));
 
