@@ -593,6 +593,8 @@ enum By {
     EntryValue,
     /// A new `stdClass`.
     StdClass,
+    /// The `...` before an argument no parameter takes.
+    Unpack,
     Function,
     Static,
     /// A method of the object, the first value.
@@ -1060,6 +1062,10 @@ fn run_frames(
                             _ => return Err(Fault::Form),
                         },
                         (By::StdClass, _) => std_class::new(),
+                        (By::Unpack, _) => {
+                            given.iter().for_each(std_class::unpack);
+                            Mixed::Null
+                        }
                         (By::Value, _) => {
                             let mut given = given.into_iter();
                             let callee = given.next().unwrap_or(Mixed::Null);
