@@ -6135,5 +6135,53 @@ grep -qx 'disk label 2' production.out
 grep -qx 'sent 1 queued 2 disk' production.out
 echo "The native program's module bindings ran as expected."
 
+# A parameter left out takes the enum's case or the empty `Map` its default writes.
+cd "$project"
+"$sharp" new console defaults-app
+cd defaults-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public void main()
+    {
+        const labels = new Labels();
+        this.console.writeLine(labels.describe());
+    }
+}
+SHARP
+cat > app/Labels.sharp <<'SHARP'
+namespace App;
+
+internal class Labels
+{
+    internal string describe(Level level = Level.low, Map<string, int> counts = [:]) =>
+        `${level == Level.low} ${counts.count()}`;
+}
+SHARP
+cat > app/Level.sharp <<'SHARP'
+namespace App;
+
+internal enum Level
+{
+    case low;
+    case high;
+}
+SHARP
+"$sharp" debug native "$project/defaults" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+output="$("$project/defaults")"
+if [[ $output != "true 0" ]]; then
+  echo "The native program's defaults printed: $output" >&2
+  exit 1
+fi
+echo "The native program filled each parameter left out with its default."
+
 cd "$root"
 "$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" sharp/bin/spec --native "$SHARP_RUNTIME_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES" "$sharp"
