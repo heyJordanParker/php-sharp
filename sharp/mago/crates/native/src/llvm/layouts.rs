@@ -105,11 +105,21 @@ pub(super) fn text(context: &Context) -> StructType<'_> {
     context.struct_type(&[context.ptr_type(AddressSpace::default()).into(), context.i64_type().into()], false)
 }
 
-/// The exception object: the header, its type's tag, the type's name, its message, its file and its line.
+/// The exception object: the header, its type's tag, the type's name, its message, its file, its line and the exception that
+/// caused it.
 pub(super) fn exception(context: &Context) -> Vec<BasicTypeEnum<'_>> {
     let integer = context.i64_type();
     let pointer = context.ptr_type(AddressSpace::default());
     let text = text(context);
 
-    vec![integer.into(), pointer.into(), integer.into(), text.into(), pointer.into(), text.into(), integer.into()]
+    vec![
+        integer.into(),
+        pointer.into(),
+        integer.into(),
+        text.into(),
+        pointer.into(),
+        text.into(),
+        integer.into(),
+        pointer.into(),
+    ]
 }

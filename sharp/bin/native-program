@@ -8507,5 +8507,136 @@ true 1 7
 OUTPUT
 echo "The native program's places of lists of null ran as expected."
 
+# An exception holds the one that caused it, through a chain of three, and a million pairs that hold each other are
+# freed. One no code catches names itself, spec section 16.
+cd "$project"
+"$sharp" new console causes-app
+cd causes-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        try
+        {
+            this.save();
+        }
+        catch (IOException failure)
+        {
+            this.console.writeLine(failure.getMessage());
+            this.console.writeLine(failure.getPrevious()?.getMessage() ?? "-");
+            this.console.writeLine(failure.getPrevious()?.getPrevious()?.getMessage() ?? "-");
+        }
+        const refused = new Refused("refused", new FormatException("conflict"));
+        this.console.writeLine(`${refused.getMessage()} ${refused.getPrevious()?.getMessage() ?? "-"}`);
+        const wrapped = new IOException("five tries", refused);
+        this.console.writeLine(wrapped.getPrevious()?.getPrevious()?.getMessage() ?? "-");
+        try
+        {
+            throw new Refused("thrown", wrapped);
+        }
+        catch (Refused failure)
+        {
+            this.console.writeLine(failure.getPrevious()?.getPrevious()?.getMessage() ?? "-");
+        }
+        const named = new ArgumentException("bad name", "name");
+        this.console.writeLine(`${named.getMessage()} ${named.getPrevious() == null}`);
+        int made = 0;
+        while (made < 1000000)
+        {
+            this.ring();
+            made += 1;
+        }
+        this.console.writeLine(`${made}`);
+        this.save();
+    }
+
+    private void ring()
+    {
+        const first = new Link("first");
+        first.next = new Link("second", first);
+    }
+
+    private void save()
+    {
+        try
+        {
+            this.write();
+        }
+        catch (InvalidOperationException failure)
+        {
+            throw new IOException("save failed", failure);
+        }
+    }
+
+    private void write()
+    {
+        try
+        {
+            throw new ArgumentException("bad row");
+        }
+        catch (ArgumentException failure)
+        {
+            throw new InvalidOperationException("write failed", failure);
+        }
+    }
+}
+SHARP
+cat > app/Refused.sharp <<'SHARP'
+namespace App;
+
+import Throwable;
+
+internal class Refused : IOException
+{
+    public Refused(string message, Throwable? previous = null) : super(message, previous) {}
+}
+SHARP
+cat > app/Link.sharp <<'SHARP'
+namespace App;
+
+import Throwable;
+
+internal class Link : IOException
+{
+    public Throwable? next { get; set; } = null;
+
+    public Link(string message, Throwable? previous = null) : super(message, previous) {}
+}
+SHARP
+"$sharp" debug native "$project/causes" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+memory="$("$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" -r '
+$run = proc_open([$argv[1]], [1 => ["file", "causes.out", "w"], 2 => ["file", "causes.err", "w"]], $pipes);
+if (proc_close($run) !== 101) {
+    exit(1);
+}
+echo intdiv(getrusage(1)["ru_maxrss"], PHP_OS_FAMILY === "Darwin" ? 1048576 : 1024);
+' "$project/causes")"
+diff - causes.out <<'OUTPUT'
+save failed
+write failed
+bad row
+refused conflict
+conflict
+refused
+bad name true
+1000000
+OUTPUT
+diff - causes.err <<'OUTPUT'
+error: IOException: save failed
+  at app/Commands.sharp:59
+OUTPUT
+if ((memory > 32)); then
+  echo "The native program's 1,000,000 exceptions that hold each other held $memory MB." >&2
+  exit 1
+fi
+echo "The native program's causes of exceptions ran as expected."
+
 cd "$root"
 "$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" sharp/bin/spec --native "$SHARP_RUNTIME_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES" "$sharp"
