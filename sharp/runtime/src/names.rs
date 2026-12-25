@@ -1557,6 +1557,7 @@ pub unsafe extern "C" fn sharp_call_value(arguments: *const Words, count: usize,
     let mut given = unsafe { given(arguments, count) }.iter().map(|words| unsafe { words.take() });
     let callee = given.next().unwrap_or(Mixed::Null);
     let passed: Vec<Mixed> = given.collect();
+    crate::library::declare();
 
     Words::new(call_from(&callee, passed, &from, &from).unwrap_or_else(|| {
         assert!(raise(b"error", "Value not callable"), "Value not callable");
