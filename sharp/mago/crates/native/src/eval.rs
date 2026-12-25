@@ -174,7 +174,7 @@ fn visibility_of(number: u8) -> Visibility {
 fn prepare(script: Script) -> Result<Rc<Prepared>, String> {
     library::declare();
     let Script { classes, functions, declared, made, interfaces, methods, variables, caught } = script;
-    let program = Program { classes, functions, main: FunctionId(0) };
+    let program = Program { classes, functions, main: FunctionId(0), facts: Vec::new() };
     let mut prepared = Prepared::new(&program)?;
     prepared.binds(&program, variables)?;
     prepared.catches(caught);
