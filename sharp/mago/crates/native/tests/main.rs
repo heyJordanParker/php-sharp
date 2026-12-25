@@ -1453,8 +1453,7 @@ namespace App {
                 $seen .= $index . $node->name . $storage->getInfo() . ',';
             }
             for ($storage->rewind(); $storage->valid(); $storage->next()) {
-                $current = $storage->current();
-                $seen .= $storage->key() . $current->name . $storage[$current];
+                $seen .= $storage->key() . $storage->current()->name . $storage[$storage->current()];
             }
 
             return $seen;
