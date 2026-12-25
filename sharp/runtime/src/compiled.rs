@@ -674,14 +674,14 @@ pub extern "C" fn sharp_headers_refusal(values: ManuallyDrop<Keyed>) -> Text {
     let breaks = |text: &[u8]| text.iter().any(|byte| matches!(byte, b'\r' | b'\n'));
     let refusal = |parts: &[&[u8]]| Text::new(parts.concat());
     for (name, value) in values.strings() {
-        if breaks(name) {
+        if breaks(&name) {
             return refusal(&[b"HttpRequest: a header name holds a line break"]);
         }
         if breaks(&value) {
-            return refusal(&[b"HttpRequest: the value of the header \"", name, b"\" holds a line break"]);
+            return refusal(&[b"HttpRequest: the value of the header \"", &name, b"\" holds a line break"]);
         }
-        if let Some(first) = held.iter().find(|first| first.eq_ignore_ascii_case(name)) {
-            return refusal(&[b"HttpRequest: the headers `", first, b"` and `", name, b"` differ only in case"]);
+        if let Some(first) = held.iter().find(|first| first.eq_ignore_ascii_case(&name)) {
+            return refusal(&[b"HttpRequest: the headers `", first, b"` and `", &name, b"` differ only in case"]);
         }
         held.push(name.to_vec());
     }
