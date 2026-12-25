@@ -2178,7 +2178,7 @@ class Made
 }
 ";
     let text = "<?php
-var_export(preg_grep(\"/a/\", [\"x\"=>\"ab\", 3=>\"c\", 4=>\"ba\"])); echo \"\\n\";
+var_export(preg_grep(\"/a/\", [\"x\"=>\"ab\", 3=>\"c\", 4=>\"xa\"])); echo \"\\n\";
 var_export(preg_grep(\"/(/\", [\"a\"])); echo \"\\n\";
 echo sleep(0), \";\", usleep(1), base_convert(\"ff\", 16, 2), \";\", strlen(random_bytes(4)), \";\", random_int(5, 5), \";\";
 echo is_int(hrtime(true)) ? \"i\" : \"n\", count(hrtime()), \";\", number_format(1234567.891, 2), \";\", number_format(0.5), \";\", number_format(1234.5, 1, \",\", \" \"), \"\\n\";
@@ -2201,7 +2201,7 @@ try { random_bytes(0); } catch (ValueError $e) { echo $e->getMessage(), \"\\n\";
     let program = Program { classes, functions, main: FunctionId(0) };
     let view = view.canonicalize()?.display().to_string();
     let said = concat!(
-        "array (\n  'x' => 'ab',\n  4 => 'ba',\n)\n",
+        "array (\n  'x' => 'ab',\n  4 => 'xa',\n)\n",
         "\nWarning: preg_grep(): Compilation failed: missing closing parenthesis at offset 1 in {view} on line 3\n",
         "false\n0;11111111;4;5;i2;1,234,567.89;1;1 234,5\nThe quick\nbrown fox;3;a\\.b\\*c\\#;h\n",
         "array (\n  2 => 'a',\n  5 => 'b',\n)\nfalse;r\n",
@@ -4195,7 +4195,7 @@ class Made
 /// PHP 8.5 prints these lines.
 #[cfg(feature = "llvm")]
 #[test]
-fn compiled_php_hands_a_callback_the_loop_cannot_take_to_the_librarys_function()
+fn compiled_php_hands_a_callback_no_loop_takes_to_the_library()
 -> Result<(), Box<dyn std::error::Error>> {
     let source = br#"<?php
 
@@ -4211,7 +4211,7 @@ class Walks
         $numbers = [1, $n, 3];
         $twice = fn (int $x): int => $x * 2;
         $said = implode(",", array_map($twice, $numbers));
-        $said = $said . " " . implode(",", array_map('strrev', ['ab', 'cd']));
+        $said = $said . " " . implode(",", array_map('strrev', ['xy', 'cd']));
         $said = $said . " " . implode(",", array_map(function (int $x): int {
             $next = $x + 1;
 
@@ -4233,7 +4233,7 @@ class Walks
     functions.insert(0, printing(call));
 
     let program = Program { classes, functions, main: FunctionId(0) };
-    assert_eq!(compiled(&program)?, "2,4,6 ba,dc 2,3,4 2,4,6 2,3 1,2 any all\n0\n");
+    assert_eq!(compiled(&program)?, "2,4,6 yx,dc 2,3,4 2,4,6 2,3 1,2 any all\n0\n");
 
     Ok(())
 }
