@@ -1301,9 +1301,7 @@ fn run_frames(
                         },
                     }
                 }
-                Instruction::Next { array, position, key, value, to }
-                    if matches!(&value!(array), Mixed::Object(object) if object.properties().is_some()) =>
-                {
+                Instruction::Next { array, position, key, value, to } if std_class::is_one(&value!(array)) => {
                     let from = std_class::next(&value!(array), word!(position));
                     if from < 0 {
                         at = to as usize;

@@ -116,7 +116,9 @@ impl Front<'_> {
         let made = mir::Expression::Runtime(symbol, Type::Mixed, vec![value]);
         let mask = self.mask_of(Type::Array).unwrap_or_default();
 
-        mir::Expression::Cast(Type::Array, Box::new(mir::Expression::Checked(mask, Box::new(made))))
+        let checked = mir::Expression::Checked(mask, Box::new(made), super::UNTOLD.to_vec(), Vec::new());
+
+        mir::Expression::Cast(Type::Array, Box::new(checked))
     }
 
     /// The statements of a `foreach` over a value of any type, or none where the loop runs over an array the program
