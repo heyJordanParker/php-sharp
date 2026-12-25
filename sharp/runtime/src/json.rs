@@ -78,6 +78,51 @@ pub(crate) fn json_written(value: &Mixed, flags: u32, indent: usize) -> Result<V
     Ok(encoder.out)
 }
 
+/// The first part of `value` JSON can't hold: null, a bool, an int, a finite float, a string, and a `List` or `Map`
+/// of them are what it holds. The part is given by its path from `value`, `[1]` in a list and `["key"]` in a map, and
+/// by `NAN`, `INF`, `-INF` or its type's name in dots.
+pub(crate) fn json_problem(value: &Mixed) -> Option<(Vec<u8>, Vec<u8>)> {
+    let held = match value {
+        Mixed::Null | Mixed::Bool(_) | Mixed::Int(_) | Mixed::String(_) => return None,
+        Mixed::Float(float) if float.is_finite() => return None,
+        Mixed::Float(float) if float.is_nan() => b"NAN".to_vec(),
+        Mixed::Float(float) if *float > 0.0 => b"INF".to_vec(),
+        Mixed::Float(_) => b"-INF".to_vec(),
+        Mixed::Array(array) => return part_problem(array.iter()),
+        Mixed::Map(table) => {
+            return part_problem(table.iter().map(|(key, slot)| (key.clone(), Mixed::of_slot(slot))));
+        }
+        Mixed::Set(_) => b"Sharp.Set".to_vec(),
+        Mixed::Object(object) => {
+            let mut name = object.class_value().map_or_else(Vec::new, |name| name.to_vec());
+            for byte in &mut name {
+                if *byte == b'\\' {
+                    *byte = b'.';
+                }
+            }
+            name
+        }
+        Mixed::Resource(_) => b"resource (stream)".to_vec(),
+    };
+
+    Some((Vec::new(), held))
+}
+
+/// The first of the entries JSON can't hold, under its key.
+fn part_problem(entries: impl Iterator<Item = (Key, Mixed)> + Clone) -> Option<(Vec<u8>, Vec<u8>)> {
+    let list = entries.clone().enumerate().all(|(position, (key, _))| key == Key::Word(position as i64));
+    entries.into_iter().find_map(|(key, value)| {
+        let (path, held) = json_problem(&value)?;
+        let key = match key {
+            Key::Word(word) => word.to_string().into_bytes(),
+            Key::Text(text) => text.to_vec(),
+        };
+        let (open, close): (&[u8], &[u8]) = if list { (b"[", b"]") } else { (b"[\"", b"\"]") };
+
+        Some(([open, &key, close, &path].concat(), held))
+    })
+}
+
 /// What `Json.encode` writes for the objects of a class, as compiled code lays it out.
 #[repr(C)]
 pub(crate) struct Described {

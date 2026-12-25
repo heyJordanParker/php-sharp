@@ -190,6 +190,13 @@ impl Reference {
         self.header().holders.get()
     }
 
+    /// The text of the object's class value, or none for an object of no class of the program.
+    pub(crate) fn class_value(&self) -> Option<Text> {
+        let at = self.header().table.get().value;
+        // SAFETY: a nonzero address is of the `string` compiled code holds for as long as the program.
+        (at != 0).then(|| Text::clone(&*unsafe { std::mem::transmute::<usize, ManuallyDrop<Text>>(at) }))
+    }
+
     /// Where the object is, which compiled code lays out.
     pub(crate) fn object(&self) -> *const c_void {
         self.0.as_ptr().cast()
