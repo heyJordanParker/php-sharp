@@ -1780,6 +1780,20 @@ pub(crate) fn get_declared_type<'arena>(
                 is_sharp_receiver.then(|| get_localized_property_type(context, receiver, property_name))?
             }
         }
+        // An index of a `List` or a `Map` is a place too, declared as what the collection around it declares it holds.
+        Expression::ArrayAccess(access) => {
+            let held: Vec<TAtomic> = get_declared_collection(context, block_context, artifacts, access.array)?
+                .types
+                .iter()
+                .filter_map(|atomic| match atomic {
+                    TAtomic::Array(array) => Some(get_array_parameters(array, context.codebase).1),
+                    _ => None,
+                })
+                .flat_map(|value| value.types.into_owned())
+                .collect();
+
+            (!held.is_empty()).then(|| TUnion::from_vec(held))
+        }
         _ => None,
     }
 }
