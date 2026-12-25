@@ -1948,12 +1948,13 @@ impl<'program> Front<'program> {
         each: &Foreach<'_>,
         written: &mut Vec<mir::Statement>,
     ) -> Result<(), Unsupported> {
-        if self.loose_each(body, each, written)? {
-            return Ok(());
-        }
-        let array = self.value_of(body, each.expression, Type::Array)?;
-        let held = body.temporary((Type::Array, None));
+        // A value of any type is walked where it is, so the loop sees what an object gains.
+        let loose = self.loose(body, each.expression);
+        let kind = if loose { Type::Mixed } else { Type::Array };
+        let array = self.value_of(body, each.expression, kind)?;
+        let held = body.temporary((kind, None));
         written.push(mir::Statement::Set(held, array));
+        let site = loose.then(|| (self.file.as_bytes().to_vec(), self.line_of(each.expression)));
         let before = body.set.clone();
         let (key, value) = match &each.target {
             ForeachTarget::Value(target) => (None, target.value),
@@ -1970,7 +1971,7 @@ impl<'program> Front<'program> {
         let value = element(self, value)?;
         let turn = self.statements(body, each.body.statements())?;
         body.set = before;
-        written.push(mir::Statement::ForEach { array: held, key, value, body: turn });
+        written.push(mir::Statement::ForEach { array: held, site, key, value, body: turn });
 
         Ok(())
     }

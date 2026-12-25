@@ -164,6 +164,15 @@ fn value_type(context: &Context, kind: Type) -> BasicTypeEnum<'_> {
     }
 }
 
+/// Whether working the expression out changes no local and runs none of the program's code.
+fn steady(expression: &Expression) -> bool {
+    match expression {
+        Expression::Local(_) | Expression::Text(_) | Expression::Int(_) | Expression::Bool(_) => true,
+        Expression::Boxed(_, value) => steady(value),
+        _ => false,
+    }
+}
+
 /// Whether a value is a PHP value of any type, the one struct of two words.
 fn is_mixed(value: BasicValueEnum<'_>) -> bool {
     let BasicValueEnum::StructValue(held) = value else {
@@ -1160,7 +1169,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Statement::ArraySet(local, key, value) => self.array_set(local, key, value)?,
             Statement::ArrayPush(local, value) => self.array_push(local, value)?,
             Statement::ArrayIncrement(local, key) => self.array_increment(local, key)?,
-            Statement::ForEach { array, key, value, body } => self.for_each(*array, *key, *value, body)?,
+            Statement::ForEach { array, site, key, value, body } => {
+                self.for_each(*array, site.as_ref(), *key, *value, body)?;
+            }
             Statement::Clear(place) => {
                 let (object, slot) = self.place(place)?;
                 self.builder.build_call(self.runtime.tables.clear, &[slot.into()], "")?;
@@ -2387,9 +2398,26 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 return Ok(call.try_as_basic_value().basic());
             }
             Expression::Runtime(symbol, returns, arguments) => {
+                // The function reads each argument and keeps none, so where no argument can change a local, the local
+                // stays the one holder, and the cycle collector hears of no holder lost.
+                let lent = arguments.iter().all(steady);
                 let mark = self.kept.len();
-                let arguments = self.values(arguments)?;
+                let mut read = Vec::with_capacity(arguments.len());
+                let mut held = Vec::with_capacity(arguments.len());
+                for argument in arguments {
+                    let value = match argument {
+                        Expression::Local(local) if lent => self.load(local.0)?,
+                        argument => {
+                            let value = self.value(argument)?;
+                            self.keep(value);
+                            held.push(value);
+                            value
+                        }
+                    };
+                    read.push(value);
+                }
                 self.kept.truncate(mark);
+                let arguments = read;
                 // An `Any` is two words, which the runtime reads where they are.
                 let mut given = Vec::with_capacity(arguments.len());
                 for &argument in &arguments {
@@ -2407,8 +2435,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 });
                 let passed: Vec<BasicMetadataValueEnum<'context>> = given.iter().copied().map(Into::into).collect();
                 let call = self.builder.build_call(function, &passed, "")?;
-                // The function reads each `string` it takes and keeps none.
-                for argument in arguments {
+                for argument in held {
                     self.release(argument)?;
                 }
                 // These throw, and their result has no place for what they threw.
@@ -2807,6 +2834,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     fn for_each(
         &mut self,
         array: Local,
+        site: Option<&(Vec<u8>, u32)>,
         key: Option<Local>,
         value: Local,
         body: &'body [Statement],
@@ -2820,15 +2848,41 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let (test, turn, after) = (self.block("each"), self.block("turn"), self.block("done"));
         self.builder.build_unconditional_branch(test)?;
         self.builder.position_at_end(test);
-        let held = self.builder.build_load(pointer, self.locals[array.0], "")?;
-        let arguments = [held.into(), position.into(), key_out.into(), value_out.into()];
-        let more = self.called(self.runtime.arrays.next, &arguments)?.into_int_value();
+        let more = if let Some((file, line)) = site {
+            // The runtime reads the value where the local holds it, so no turn takes a holder of it.
+            let function = self.module.get_function("sharp_iteration_next").unwrap_or_else(|| {
+                let parameters = [pointer.into(), pointer.into(), pointer.into(), pointer.into(), pointer.into()];
+                let parameters: [BasicMetadataTypeEnum<'context>; 6] =
+                    [parameters[0], parameters[1], parameters[2], parameters[3], parameters[4], integer.into()];
+                let signature = self.context.bool_type().fn_type(&parameters, false);
+                self.module.add_function("sharp_iteration_next", signature, None)
+            });
+            let keys = if key.is_some() { key_out } else { pointer.const_null() };
+            let file = self.literal(file);
+            let line = integer.const_int(u64::from(*line), false);
+            let arguments = [
+                self.locals[array.0].into(),
+                position.into(),
+                keys.into(),
+                value_out.into(),
+                file.into(),
+                line.into(),
+            ];
+            self.called(function, &arguments)?.into_int_value()
+        } else {
+            let held = self.builder.build_load(pointer, self.locals[array.0], "")?;
+            let arguments = [held.into(), position.into(), key_out.into(), value_out.into()];
+            self.called(self.runtime.arrays.next, &arguments)?.into_int_value()
+        };
         self.builder.build_conditional_branch(more, turn, after)?;
         self.builder.position_at_end(turn);
-        let read = self.builder.build_load(mixed, key_out, "")?;
-        match key {
-            Some(local) => self.store(self.locals[local.0], read)?,
-            None => self.release(read)?,
+        // A walk of a value of any type gives no key to a loop that names none.
+        if key.is_some() || site.is_none() {
+            let read = self.builder.build_load(mixed, key_out, "")?;
+            match key {
+                Some(local) => self.store(self.locals[local.0], read)?,
+                None => self.release(read)?,
+            }
         }
         let read = self.builder.build_load(mixed, value_out, "")?;
         self.store(self.locals[value.0], read)?;
