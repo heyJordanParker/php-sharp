@@ -1,63 +1,56 @@
-# PHP#'s SPA framework: SvelteKit's model, compiled to WebAssembly
+# PHP#'s web framework: server pages and SPA pages in one model, SvelteKit's, compiled to WebAssembly
 
 ## Request
 
-The language owner, 12-24:
+The language owner, 12-24 and 12-25:
 
 > I want to write full stack apps on php# end to end, natively
-
-- **"full stack apps on php# end to end":** a view's `@code` runs in the browser, and calls the server's methods by name. `prototype/app.md` is one app written this way.
-
-The goal's five results, and what gives each:
-
-```text
-1. A full stack app in PHP#, end to end        this design
-2. PHP# in the browser, as WebAssembly         this design
-3. A React package in a PHP# app               an-app-uses-packages-from-npm
-4. shadcn's components in a PHP# app           this design, written in PHP#
-5. Components written in React and in Svelte   an-app-uses-packages-from-npm, as tags
-```
-
-> 1. OUR frontend SPA framework (sveltekit inspired & all that; all good)
-> 2. Using arbitrary JS/TS packages
+>
+> OUR frontend SPA framework (sveltekit inspired & all that; all good)
 >
 > I like web assembly & we will vouch for that & lean into this 97% number.
 
-- **"OUR frontend SPA framework":** this design. The npm design is the second.
-- **"97%":** the page needs only what every browser with WebAssembly has.
+- A view's `@code` runs in the browser as WebAssembly, and calls the server's methods by name. `prototype/app.md` is one app written whole.
+- It gives three of the goal's five results, shadcn's components among them, and `an-app-uses-packages-from-npm` the other two.
+
+> We want ONE congruent & coherent design that has FULL capabilities. NOTHING is set in stone.
+>
+> server both a blazor-style server side rendered work AND svelte-style SPA stuff
+
+- One kind of page and one kind of route serve both. A page with no `@on...` or `@bind` is HTML from the server and sends no code.
+
+> find a unified system precedent where we'd have the least # of divergences
+
+- SvelteKit, with the four differences under `## Architecture`.
+
+> I don't want a backend match. I want a CONGRUENT backend.
+>
+> I want a clean API. Make sure [...] we're not duplicating everything, and that all attributes make sense
+
+- A method is written and mapped once, for a page, a React client and a script. For that, a route's handler changes. No attribute is added. `prototype/server.md` says what becomes of each part of today's server.
 
 > I want this to be ABSURDLY fast too btw. No compromises.
 
-- **"ABSURDLY fast":** a release that doesn't beat Svelte on every line of `## Done when` is not published.
+- A release that doesn't beat Svelte on every line of `## Done when` is not published.
 
-> makes this really incomplete
+> if Facebook [...] did it, they PROBABLY had a good fucking reason. So let's learn from that.
 
-- He wrote it about a list of what a single page app needs. This design holds every line of it, tests that click through a page included.
-
-> Stop making stupid shit up for proposals
-
-- What stands here is in the goal or in SvelteKit.
-
-> just make sure those designs are extension of this discussion & I don't need to correct the same things I already did
-
-- `## Related requests` holds each earlier rule.
+- A page that reacts runs in the browser. Its reads start together, its code and data load at the same time, and slow parts come later.
 
 ## Related requests
 
-- **12-12**, on views: "this seems best directionally", of components in their own files as Svelte has them, then "okay, the proposal is approved". Views keep that look, and only gain what runs in the browser.
-- **12-24:** "I'm not sold on running everything server rendered." A page that reacts runs in the browser, and the server only draws it first.
-- **12-12:** "we DO need to have an API that a typescript client CAN use". Routes answer a React client as today.
-- **12-24:** "reimplementing shadcn sounds like a pain; it's acceptable if we gain major wins here but not ideal". The wins were measured on one page with a dialog, with Rust in PHP#'s place: a download of 10 KB, where shadcn's React files take 101 KB, and a dialog that opens in 1 ms, where theirs takes 5 to 6.
-- **12-24:** "the routing and folder structure are ours". `Routes` and `app/` stay.
-- **12-24:** "the correct way to do things is the ONLY way to do things". Each rule below that refuses code names the one way to write it.
+- **12-12**, on views: "this seems best directionally", of components in their own files as Svelte has them, then "okay, the proposal is approved". Views keep that look.
+- **12-24:** "I'm not sold on running everything server rendered." The server draws only the first view of a page that reacts.
+- **12-12:** "we DO need to have an API that a typescript client CAN use". A React client uses the page's own routes.
+- **12-24:** "reimplementing shadcn sounds like a pain". `prototype/components.md` has the wins.
 
 ## Problem
 
-A developer wants an order list that filters while they type. A PHP# view gives finished HTML, and `@onclick` is a compile error. So they write JavaScript beside PHP#, and nothing checks that both sides agree on an order's fields or a server method's name.
+A developer wants an order list that filters as they type. A PHP# view gives finished HTML, and `@onclick` is a compile error. So they write JavaScript beside PHP#, and nothing checks that both sides agree on an order's fields or a server method's name.
 
 ## Why
 
-One build checks the page and the server together, so a renamed server method stops the build and not a customer's click.
+One build checks both sides, so a renamed server method stops the build and not a customer's click.
 
 ## Goal
 
@@ -69,26 +62,24 @@ A handler returns `HttpResponse.html(new OrdersPage(...))`, and each link and fo
 
 ## Solution
 
-A page with `@on...`, `@bind` or `@await` in a view runs in the browser. Its views compile twice: to native code, which draws its first page on the server, and to WebAssembly. Every page of that app then opens without a reload. A view's fields are its state, and the build works out what each one changes. The browser calls a server method that is marked `[Query]` or `[Command]`, with its own types.
+A page loads its data by calling a method, with `@await`, and the server draws it. When one of its views holds `@on...` or `@bind`, its views also compile to WebAssembly and run in the browser. There, a call becomes a request to the route that maps the method. Links between the app's pages then change the page with no reload.
 
 ## User's perspective
 
-- **They can** write a page that reacts, moves without a reload, and checks a form as it is filled in, and test it by clicking.
+- **They can** write a page that reacts, moves without a reload and checks its forms, and test it by clicking.
 - **They no longer** write JavaScript or an API client.
-- **Stays:** every app that exists, with its scripts and its links that load a page, until a view of it holds one of the three.
-- **They give up** a `<script>` in a page's body, once a view of the app holds one of the three. It would run on the first page only, so the build says to move it into `<head>`.
+- **Stays:** what a page shows, and links that load a page, until a view of the app holds `@on...` or `@bind`.
+- **They change** each route's handler once: it no longer takes the context, and gives the page itself. The build names each one.
+- **They give up** a `<script>` in a page's body, once a view of the app holds one of the two. The build says to move it into `<head>`.
 
 ## UX
 
 On the page in `prototype/app.md`:
 
-1. The developer adds `@bind=@this.search` to the input, reads the orders with `@await`, and saves.
-2. The open page changes, and the typed text stays.
-3. They type "ada". Each key asks again, and the old rows stay until the new ones come.
-4. They press "Mark as paid". The row says Paid at once, and goes back when the server refuses.
-5. They pick two orders and open the packing page, which lists them, with no reload.
-
-He approved the view's look on 12-12. What a view gains is new, and goes to him in the Proposal.
+1. The developer adds `@bind=@this.text` to the input and saves. The open page changes, and the typed text stays.
+2. They type "ada". The old rows stay until the new ones come.
+3. They press "Mark as paid". The row says Paid at once, and goes back when the server refuses.
+4. They pick two orders and open the packing page, which lists them, with no reload.
 
 UX.md: none, because the Module's User meets text and code only.
 
@@ -97,36 +88,40 @@ UX.md: none, because the Module's User meets text and code only.
 ```text
 BEFORE  handler -> view.render() -> HTML -> browser
 
-AFTER   a page's views, and the classes they use -> one compiler, one middle form
+AFTER   a page's views, and the classes they use -> one compiler
           |
           +-> native code: the server
-          |     Routes       HTML first, then only the page's name and what it reads
-          |     Remote       a marked method, behind the filters of its group
-          |        ^ calls by name
-          +-> WebAssembly: the browser
-                app.wasm     the runtime functions, and views that several pages use
-                <page>.wasm  one page's own views, loaded with it
-                page.js      written by sharp: changes the page, reports events, sends requests
+          |     Routes, behind each group's filters
+          |        a page -> HTML, a value -> JSON, a response -> as it is
+          |        ^
+          |        | a page that reacts calls the method by its name
+          +-> WebAssembly: the browser, only for a page that reacts
+                app.wasm     the runtime, and views that several pages use
+                <page>.wasm  one page's own views
+                page.js      written by sharp: changes the page, sends requests
 ```
 
+**It differs from SvelteKit in four places,** each decided by the request:
+
+- WebAssembly replaces JavaScript, `Routes` the route folders, and the markup approved on 12-12 Svelte's.
+- One route for a method replaces `load`, actions, `+server.ts`, `query` and `command`.
+
 - **A field write updates the page.** The compiler gives each expression in the markup the list of fields it reads. A write marks those fields, and the marked expressions run once the handler ends or awaits.
-- **`await` and a page's own file work in today's browsers.** Two test programs show it: an LLVM coroutine waited for JavaScript timers, and two page files of 0.7 KB joined a running `app.wasm` and called it.
+- **Two parts were tested in today's browsers:** an LLVM coroutine waited for JavaScript timers, and page files of 0.7 KB joined a running `app.wasm`.
 
 The five questions:
 
-1. One Precedent, SvelteKit. A view keeps Blazor's look, approved before.
-2. Each Module's Precedent holds.
-3. The facts are one source per view, one mark per method the browser may call, and one place that maps it.
-4. Today's Architecture supports it: views are classes, effects say what code touches, and the middle form serves a second target.
-5. A read is `[Query]`, a write is `[Command]`.
+1. One Precedent, SvelteKit, with those differences.
+2. Sharp.Net's handlers keep ASP.NET Core's Minimal APIs, which also give a value or a response.
+3. A view and a route are each written once.
+4. Today's handler has no type for its answer, so it changes.
+5. `get` reads and `post` writes, whatever the method gives.
 
 Decision added:
 
-```diff title="docs/decisions/107-the-browser-calls-marked-methods.md"
-+The browser calls a server method by its name, when the class is `[Remote]` with a path, the method is `[Query]` or `[Command]`, and a route group maps it.
-+So each address the app answers stands in its routes, behind their filters.
-+Rejected: every public method, since an agent then opens one by accident.
-+Rejected: a file name that marks it, as SvelteKit's, since PHP# marks things with attributes.
+```diff title="docs/decisions/107-a-route-maps-a-method-for-every-client.md"
++A route's handler is a method that takes the route's struct and gives a page, a value or an `HttpResponse`. A page calls that method by its name, and every other client uses the address, behind the same filters. So a method is written once, and the routes list all an app answers.
++Rejected: a second kind of route for a page's calls, since each method would need a choice. Marks on the methods, which say it twice. SvelteKit's generated addresses, which no other client can use.
 ```
 
 ## sharp, `sharp/mago`
@@ -243,7 +238,7 @@ Decision added:
 ### Precedent
 
 ```diff
-+- What a page does in the browser: Svelte. The compiler works out which part of the page each value changes.
++- A web app's pages: SvelteKit, and Svelte for how the compiler works out which part of a page each value changes.
 ```
 
 Deviation: it writes WebAssembly. Components copy shadcn/ui, whose command copies a component's code into the project.
@@ -260,26 +255,29 @@ Deviation: it writes WebAssembly. Components copy shadcn/ui, whose command copie
 ```
 
 ```diff title="docs/spec.md, section 33, Views"
-+- **A page runs in the browser** when one of its views, or a component in them, holds `@on...`, `@bind` or `@await`. So does its layout, the component the page starts with.
-+- **Any other page** stays HTML from the server, so its views may still read the database. An app with only such pages gets no script.
-+- **What reaches the browser is decided by effects.** A page in the browser may call marked methods and use `Clock`, `Random` and `Console`. Any other effect is a compile error that says to move the call into a `[Query]` or a `[Command]`.
-+- **Only what a page reads is sent to it.** The compiler knows each field a view reads. A page that takes a `User` and prints its name gets the name, and the build leaves the other fields out of the answer. The same holds for what a `[Query]` returns.
++- **A page runs in the browser** when one of its views, or a component in them, holds `@on...`, `@bind` or `@attach`. So does its layout, the component the page starts with.
++- **Any other page** is HTML from the server. Its `@await` calls the method directly, so nothing has to be mapped. An app with only such pages gets no script. This is SvelteKit's `csr = false`, which the compiler works out here.
++- **What reaches the browser is decided by effects.** A method that a route maps runs on the server, and a page's call of it is a request. Every other method a page calls runs in the browser, where it may use `Clock`, `Random` and `Console`. Any other effect is a compile error. So the first `@onclick` in a page that reads the database stops the build with "`OrderDesk.search` reads the database, and `OrdersPage` now runs in the browser because of `@onclick` in line 12. Map it, as `.get(OrderPaths.search, this.desk.search)`."
++- **Only what a page reads is sent to it.** The compiler knows each field a view reads. A page that takes a `User` and prints its name gets the name, and the build leaves the other fields out. A mapped method answers with its whole result, as it does to every client, so its type holds only what a visitor may see. SvelteKit does the same.
 +- **`@onclick=@this.pay`, any event of the HTML standard.** The value is a method or a lambda that takes nothing, or the event. Copied from Blazor, as the views are.
-+- **`@bind=@this.search`** on an input, a select or a textarea writes the field on each change.
++- **`@bind=@this.text`** on an input, a select or a textarea writes the field on each change.
 +- **`@attributes`** on an element gives it every attribute and event its component was called with and doesn't take itself, checked by that element's table. Copied from Blazor.
++- **`@attach=@this.draw`** hands an element to a method once it stands in the page, as a map or a chart from npm needs it. The function that the method gives runs when the element leaves. A page with it runs in the browser. Copied from Svelte.
 +- **`@key=@order.id`** ties a row to its item. Rows that hold an input or a component with fields need it, or typed text would move to another row.
-+- **`@await (...) { } loading { } catch { }`** shows a value the server gives. Both later blocks are required.
-+  - The server waits for the answers before it sends a first page, so that page holds the data, and the browser doesn't ask for it again. SvelteKit sends the loading state there.
-+  - `loading` shows when a visitor moves to a page whose answer isn't there yet. While a new answer is on its way, the old one stays.
++- **`@await (...) { } loading { } catch { }`** shows a value the server gives. `catch` is required.
++  - **Every read of a page starts at once,** the ones of the components in it too, unless it needs another read's answer. The compiler knows them from the markup. Facebook gets this from Relay's queries.
++  - The server sends a first page as it becomes ready, from the top. The layout shows while a slow read runs, and no script is needed for it. The page holds the data, so the browser doesn't ask for it again. SvelteKit sends the loading state in that place.
++  - `loading` shows when a visitor moves to a page whose answer isn't there yet, and only a page that runs in the browser needs it. While a new answer is on its way, the old one stays.
 +  - `catch` shows when the method throws or its filter refuses the visitor.
-+- **A write to the value `@await` holds** shows at once, and lasts until the command ends. Then the new answer stands there, or the last one when the command threw.
++- **What it needs of a browser** is WebAssembly alone, which 97% of visitors have. The others see the first page.
++- **A write to the value `@await` holds** shows at once, and lasts until the request that changes it ends. Then the new answer stands there, or the last one when that request failed.
 +- **`<form @onsubmit=@this.add>`** gives the method its parameter, built from the inputs. Each input's `name` is a field of that type. A message of the type's constructor shows in the `FieldError` beside its input, and the method runs only when there is none. A wrong name, or a field with no input, is a compile error.
-+- **A link** is `<a href>`, as today. In an app with a page that runs in the browser, each link to another page of the app changes the page with no reload, whichever layout that page has. The back button works, and the next page loads when the pointer rests on its link. Copied from SvelteKit. Any other link is the browser's own.
++- **A link** is `<a href>`, as today. In an app with a page that runs in the browser, each link to another page of the app changes the page with no reload, whichever layout that page has. The back button works. When the pointer rests on a link, the next page's code and its data are asked for at the same time, and the page the visitor is on stays until the code is there. Copied from SvelteKit, and Facebook does the same. Any other link is the browser's own.
 +- **`<script>`** in an app with a page that runs in the browser stands in the `<head>`, and runs once for each load. Anywhere else it is a compile error, because no link would run it again.
 +- **A component that both pages have in the same place stays,** with its fields, its scroll and what was typed in it. Only its parameters change. So a layout both pages start with is never drawn twice. The rest is replaced. Copied from SvelteKit.
-+- **`[Inject]` of a `scoped` class gives each open tab one,** which every view shares until the tab closes or reloads, as in Blazor. A write to its field updates each view that reads it. On the server it lives for one request, as before.
-+- **A `[Remote]` class that no `Routes.remote` maps** is a compile error, since the page would get a 404.
-+- **A `[Query]` or a `[Command]` whose parameter or result can't be written as JSON** is a compile error.
++- **A view takes a service as a `[Parameter]`,** and the handler that draws the page passes it. So a view gets its services through its constructor, as every class does.
++- **A `scoped` class that a view takes lives as long as the open tab,** as in Blazor. The first page brings its object, and each later page gets the tab's own. A write to its field updates each view that reads it. On the server it lives for one request, as before.
++- **A call of a server method that no route maps** is a compile error that says to map it, and so is one that two routes map, since a call needs one address. The route of a method that a page calls has a literal path and stands in no `if` or loop, because the build reads it.
 +- **An icon** is a component, as `<Check class="size-4" />`, so one the app lacks is a compile error. Its size is in the markup.
 ```
 
@@ -287,32 +285,82 @@ Deviation: it writes WebAssembly. Components copy shadcn/ui, whose command copie
 
 - What it uses today, and Tailwind's standalone program.
 
-## Sharp.Web, `sharp/composer/library/Sharp/Web`
+## Sharp.Net, `sharp/composer/library/Sharp/Net`
 
 ### Capabilities
 
 ```diff
-+- A PHP# developer can call a server method from the browser by its name.
-+- A PHP# developer can choose which methods the browser may call, and behind which sign-in.
+ # Sharp.Net
+ 
+ ## Routes and answers
+ - A PHP# developer can answer an address with a page, JSON, text, a file, a redirect or a status.
+ - A PHP# developer can read an address, its query, a form or a JSON body into one type.
+ - A PHP# developer can trust that a value the type refuses answers 400 and names each wrong field.
+ - A PHP# developer can build a link from the same declaration that answers it.
+ - A PHP# developer can put a group of addresses behind a filter, such as a sign-in.
+ - A PHP# developer can answer every address that no route holds.
+ - A PHP# developer can let the pages of another site call an address.
++- A PHP# developer can answer an address with what a method gives, a page or a value, for every client. (not built)
++- A PHP# developer can call a server method from a page by its name. (not built)
+ 
+ ## Visitors
+ - A PHP# developer can sign a visitor in and out, and remember them.
+ - A PHP# developer can sign in a second kind of user, such as an admin, beside the first.
+ - A PHP# developer can end every sign-in of a user whose password changed.
+ - A PHP# developer can decide what a signed-in user may do.
+ - A PHP# developer can sign in a program with a bearer token.
+ - A PHP# developer can send a link that resets a password or confirms an email address.
+ - A PHP# developer can keep values for a visitor between requests.
+ - A PHP# developer can read and write a cookie, and encrypt what it holds.
+ - A PHP# developer can sign a link, so it can't be changed and ends in time.
+ - A PHP# developer can trust that another site can't post a form in a visitor's name.
+ - A PHP# developer can limit how often a client calls an address.
+ - A PHP# developer can serve several tenants from one app.
+ 
+ ## Agents
+ - A PHP# developer can let an agent call a method as an MCP tool.
+ - A PHP# developer can give an MCP tool its own name.
+ - A PHP# developer can answer an MCP tool's call with structured content, or with a refusal.
+ - A PHP# developer can await in an MCP tool.
+ - A PHP# developer can serve a base class's MCP tools beside a class's own.
+ - A PHP# developer can get the JSON Schema of a type that holds itself.
+ 
+ ## Other servers
+ - A PHP# developer can send a request to another server.
+ - A PHP# developer can send an email.
+ - A PHP# developer can look up a name in DNS.
+ - A PHP# developer can read and build a URL, an IP address and an email address.
 ```
 
 ### Precedent
 
-- SvelteKit's remote functions: `query`, `command` and `form`. Deviations: attributes mark them, and a command refreshes every query of the page, as `form` does there. There a command names each query it refreshes, and a forgotten one stays old.
+```diff
+ - MCP tools: the official C# MCP SDK, `McpServerTool`.
++- Routes and their handlers: ASP.NET Core's Minimal APIs.
++- A page's calls: SvelteKit's remote functions.
+```
+
+Deviation: after a write, every read the page shows is asked again, as after SvelteKit's `form`. SvelteKit's `command` names each one, and a forgotten one stays old.
 
 ### API
 
 ```diff
-+- `[Remote("/desk")]` on a class, `[Query]` and `[Command]` on its methods.
-+- **The browser never sees a server class.** For a view, `[Inject] OrderDesk` is a class with the same marked methods, each of which sends a request. The build writes it.
-+- **A method knows its visitor as every service does today:** its class takes `HttpContext`, or a `scoped` service built on it, as `CurrentStaff` in the example. The first page is drawn through the same filters with the visitor's own request, so it shows nothing that the browser couldn't ask for.
-+- **After a `[Command]`, every `[Query]` the page shows is asked again,** and the answers come back in the command's own response, as after a `form` in SvelteKit.
-+- `Routes.remote(desk)`, in `Sharp.Net`, maps a `[Remote]` class inside a group. A filter that answers with a redirect, as to a sign-in page, sends the visitor there.
+ - `Routes`: `get`, `post`, `put`, `patch`, `delete`, `map`, `mcp`, `group` and `fallback`.
+-- A handler is `Function<HttpResponse|Async<HttpResponse>(HttpContext, TRoute)>`.
++- A handler is `Function<TAnswer|Async<TAnswer>(TRoute)>`, as a tool's and a command's method are. The path, the query and the body are read into `TRoute` as today, and a wrong value answers the same 400.
++- **A handler that gives a view** answers with its HTML. `HttpResponse.html(view, status)` stays, for a page with another status.
++- **One that gives a value** answers with JSON, `null` too. One that gives nothing answers 204.
++- **One that gives an `HttpResponse`** answers with it, for text, a file, a redirect or a status.
++- **A class that needs the request** takes `HttpContext` in its constructor, or a `scoped` service built on it, as `CurrentStaff` in the example. That works today, and is now the one way. Filters and `fallback` still take the context.
++- **`get` reads and the others write.** A page's call of a `get` sends the address that `RoutePath.path` builds. Any other sends a JSON body, which needs no antiforgery token, as today. The filters of the group run first, and a redirect, as to a sign-in page, moves the visitor there.
++- **After a write, every read the page shows is asked again,** and the answers come back in the write's own response.
++- **The first page is drawn through the same filters** with the visitor's own request, so it shows nothing that the browser couldn't ask for.
++- **An agent** calls the same method once it also carries `[McpTool]`, which exists today.
 ```
 
 ### Depends on
 
-- Sharp.Net, Sharp.Encoding, Sharp.Data.
+- What it uses today.
 
 ## Sharp.Testing, `sharp/composer/library/Sharp/Testing`
 
@@ -368,41 +416,42 @@ Deviation: it writes WebAssembly. Components copy shadcn/ui, whose command copie
 
 Decisions:
 
+- `056-modules.md`: a class, a view too, gets its services through its constructor.
 - `106-the-browser-runs-webassembly.md`: WebAssembly, and a framework of PHP#'s own.
-- `049-events.md`: `on` keeps its one meaning.
 
 Designs:
 
-- `php-leaves-the-compiler/design.md`: "we will wait for the native build for sure", so this starts after it.
+- `php-leaves-the-compiler/design.md`: this follows it.
 
 ## Overlaps
 
-- **Left out,** because the goal doesn't ask for them: live updates of other visitors' pages, browser errors in the server's log, and a check of images and fonts.
-- `Sharp.Net.Form` reads a posted form through the type's `parse`, and so does a view's form in the browser.
+- **`/openapi.json`,** approved on 12-12, isn't built. A handler's answer now has its type.
+- **Left out:** an answer that keeps coming, as SvelteKit's `query.live`. It needs `yield` in an `async` method, which changes the language.
 
 ## Plan
 
 1. The compiler writes `app.wasm` from a view with fields, `@onclick`, `@bind`, `@key` and `@await`.
-2. `[Remote]`, `[Query]`, `[Command]`, `Routes.remote`, a file for each page, and moving between pages.
-3. Forms, and queries that refresh after a command.
+2. The new handler, a page's calls, a file for each page, and moving between pages.
+3. Forms, and reads that are asked again after a write.
 4. Saves in the open page, and `TestBrowser`.
-5. Tailwind, then the components.
-
-The release turns it on once all five hold.
+5. Tailwind, then the components. One release then turns on all five.
 
 ## Verification
 
-- **The compiler:** the spec's view examples run in a headless Chrome, Firefox and Safari, and each prints what the native build prints.
+- **The compiler:** the spec's view examples run in a headless Chrome, Firefox and Safari, and each prints what the native build does.
 - **Speed:** `browser.php`, new beside `benchmark/speed.php`, times that app and the public benchmark in PHP# and in Svelte, in one run.
 
 ## Done when
 
 - The app of `prototype/app.md` builds, and `sharp test` passes the test at its end.
-- `browser.php` exits 0, which it does only when PHP# is below Svelte on each line: the download, 30 KB at Svelte, opening a dialog, 1.1 ms, a key in a search over 100,000 orders, 6 ms, and the public benchmark, 1.18.
-- One page downloads at most 1 KB more in an app of 200 pages than in an app of one.
-- The web projects PHP# tests today give the same HTML as before, byte for byte.
+- `browser.php` exits 0, which it does only when PHP# beats Svelte's download of 30 KB, dialog of 1.1 ms, search key of 6 ms over 100,000 orders, and 1.18 in the public benchmark.
+- `curl` of the order list gives the JSON that the page gets, and 302 to the sign-in page without its cookie.
+- With a read held back for 2 s, `curl` shows the layout within 100 ms.
+- A page downloads at most 1 KB more in an app of 200 pages than in an app of one.
+- The web projects PHP# tests today, once their handlers changed, give the same HTML.
+- The example's sign-in page sends no script, by `curl`.
 
 ## Revisions
 
-- 7: browser tests, what shadcn in PHP# wins, and where a `<script>` stands.
-- 6: only the goal's results.
+- 10: Facebook's lessons: reads start together, and the first page is sent as it becomes ready.
+- 9: SvelteKit's model with one kind of route and page. Refused in 8: `Routes.query` and `Routes.command` beside `get` and `post`.
