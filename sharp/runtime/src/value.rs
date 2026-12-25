@@ -41,11 +41,14 @@ pub(crate) struct Table {
     pub(crate) visit: Option<Visit>,
     /// What `Json.encode` writes for the object, or none for one it does not write.
     pub(crate) json: Option<&'static Described>,
+    /// The address of the `string` that is the object's class value, which compiled code reads for `Class.of`, or 0
+    /// for an object of no class of the program.
+    pub(crate) value: usize,
 }
 
 impl Table {
     /// The table of the object that stands where a freed cycle held another.
-    pub(crate) const NOTHING: Self = Self { free: Self::keep, visit: None, json: None };
+    pub(crate) const NOTHING: Self = Self { free: Self::keep, visit: None, json: None, value: 0 };
 
     unsafe extern "C" fn keep(_: NonNull<Header>) {}
 }
@@ -58,7 +61,7 @@ pub const HEADER: Layout = Layout {
 
 pub const TABLE: Layout = Layout {
     name: "table",
-    offsets: &[offset_of!(Table, free), offset_of!(Table, visit), offset_of!(Table, json)],
+    offsets: &[offset_of!(Table, free), offset_of!(Table, visit), offset_of!(Table, json), offset_of!(Table, value)],
     size: Some(size_of::<Table>()),
 };
 
@@ -79,9 +82,9 @@ impl Tables {
         T: Body,
     {
         Self {
-            green: Table { free: Object::<T>::drop_box, visit: None, json: None },
-            colored: Table { free: Object::<T>::free, visit: Some(visit), json: None },
-            buffered: Table { free: Object::<T>::free, visit: None, json: None },
+            green: Table { free: Object::<T>::drop_box, visit: None, json: None, value: 0 },
+            colored: Table { free: Object::<T>::free, visit: Some(visit), json: None, value: 0 },
+            buffered: Table { free: Object::<T>::free, visit: None, json: None, value: 0 },
         }
     }
 
@@ -124,7 +127,7 @@ struct Object<T> {
 }
 
 impl<T: Body> Object<T> {
-    const TABLE: &'static Table = &Table { free: Self::free, visit: T::VISIT, json: None };
+    const TABLE: &'static Table = &Table { free: Self::free, visit: T::VISIT, json: None, value: 0 };
 
     unsafe extern "C" fn free(object: NonNull<Header>) {
         if T::VISIT.is_some() || T::TABLES.is_some() {
