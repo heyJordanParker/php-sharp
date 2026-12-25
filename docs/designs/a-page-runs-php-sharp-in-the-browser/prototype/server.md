@@ -21,6 +21,41 @@ Signed links                 the same
 MCP tools                    the same: [McpTool] on a method that a page also calls
 ```
 
+## Every way to connect, and which method answers it
+
+```text
+one answer, `async List<Order> search(OrderSearch search)`
+  a PHP# page                calls it by its name, over HTTP and JSON. This is the RPC
+  any program, REST          its address, with the verb that mapped it
+  a typed client             made from /openapi.json by an OpenAPI generator
+  an agent                   an MCP tool, once the method carries [McpTool]
+  a form without a script    its address, and an HttpResponse that redirects
+  another service's webhook  its address, behind a filter that checks the signature
+
+values over time, `async AsyncIterable<List<Order>> live(OrderSearch search)`
+  a PHP# page                `@await`, which shows the newest
+  any program                its address, as server-sent events
+
+both ways, `async void scan(ScannerRoute route, WebSocket socket)`
+  a PHP# page                calls it by its name, and holds the other end
+  any program                its address, as a WebSocket
+```
+
+gRPC and GraphQL are left out. Each describes the same types a second time, in a language of its own.
+
+## SvelteKit's ways to reach the server, and ours
+
+```text
+load, query            a method with one answer, mapped by get
+query.batch            nothing to write: a page's reads start together
+query.live             a method that gives values over time
+command                a method mapped by post, put, patch or delete
+form, actions          the same method, behind <form @onsubmit>
+prerender              left out: nobody asked for pages written at build
++server.ts             the same route. SvelteKit writes a second function for it
+no way                 a WebSocket, an MCP tool and an OpenAPI file, all from ASP.NET Core
+```
+
 ## The rest of the library
 
 ```text
@@ -58,6 +93,9 @@ SvelteKit marks nothing either: a file's name says what it is. Here the route sa
 ## What is new, and why nothing today does it
 
 ```text
+@rendermode                  nothing says where a page runs
+AsyncIterable, for await     an async method can't give a second value
+socket, openapi              no route opens a connection or describes the others
 A handler with a typed answer  today it gives an HttpResponse, so a page can't call it by name
 @on...                       a compile error today, kept for this
 @bind                        an input can't write a field
