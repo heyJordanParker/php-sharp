@@ -67,7 +67,8 @@ impl NativeCommand {
             file.name.starts_with(b"app/") || file.is_standard_library && file.file_type == FileType::Host
         };
         let mut declared = Vec::new();
-        for file in server.checked_programs(sources, front::declare)? {
+        let effects = server.effects();
+        for file in server.checked_programs(sources, |checked, codebase| front::declare(checked, codebase, effects))? {
             match file {
                 Ok(Ok(classes)) => declared.extend(classes),
                 Ok(Err(unsupported)) => return Ok(refuse(&unsupported.to_string())),
