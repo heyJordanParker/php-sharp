@@ -165,7 +165,9 @@ mod text {
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn sharp_compare(first: *const Slot, second: *const Slot) -> i64 {
         // SAFETY: the caller's contract above.
-        let (first, second) = unsafe { (Mixed::of_slot(&*first), Mixed::of_slot(&*second)) };
+        let first = Mixed::of_slot(unsafe { &*first });
+        // SAFETY: the caller's contract above.
+        let second = Mixed::of_slot(unsafe { &*second });
 
         first.compare(&second) as i64
     }
