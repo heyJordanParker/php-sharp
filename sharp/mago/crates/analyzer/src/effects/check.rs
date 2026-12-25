@@ -102,6 +102,38 @@ use crate::utils::names::sharp_missing_imports;
 use crate::utils::quoted_source;
 use crate::visibility::namespace_of;
 
+/// Spec section 29: `Database.transaction` runs its body again when the database refuses the transaction, so a body
+/// makes no new value from an old one in an object from before the body, which would count twice. Each such write gets
+/// one error.
+pub(crate) fn transaction_bodies_count_nothing(effects: &Effects) -> IssueCollection {
+    let mut reported: Vec<Span> = Vec::new();
+
+    effects
+        .transaction_counts()
+        .filter_map(|(site, root, write, place)| {
+            let before = match root {
+                Changed::This | Changed::HeldByThis | Changed::Shared => true,
+                Changed::Captured(declaration) => {
+                    declaration < site.span.start.offset || declaration > site.span.end.offset
+                }
+                Changed::Parameter(_) | Changed::HeldByParameter(_) | Changed::Result(_) | Changed::Inside(_) => false,
+            };
+            if !before || reported.contains(&write) {
+                return None;
+            }
+            reported.push(write);
+
+            Some(
+                Issue::error(format!(
+                    "`transaction` can run its body again, so this change of `{place}` can count twice. Return the value from the body, and add it after `transaction` returns."
+                ))
+                .with_code(IssueCode::AsyncSharedState.as_str())
+                .with_annotation(Annotation::primary(write).with_message("Changed from its old value here.")),
+            )
+        })
+        .collect()
+}
+
 /// Spec section 12: the function `parallel().map` and `parallel().filter` run on other threads has no effect, changes
 /// nothing that existed before it ran, and reads nothing a thread can't copy. Then the order of the items can't matter,
 /// and running an item twice gives the same result. A site gets one error, the first of these it breaks.

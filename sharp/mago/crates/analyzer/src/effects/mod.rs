@@ -440,6 +440,15 @@ pub(crate) struct Parallel {
     pub(crate) uncopied: Option<(Word, Word)>,
 }
 
+/// A call of `Database.transaction`, spec section 29: the database can refuse the transaction and run its body again.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Transaction {
+    /// The body as the call gives it.
+    pub(crate) span: Span,
+    /// What the body runs.
+    pub(crate) runs: Runs,
+}
+
 /// What one PHP# body does by itself: the effects of the plain PHP it calls, the PHP# bodies it calls, and the state
 /// it changes. A lambda is part of the body that calls it.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -464,6 +473,9 @@ pub struct EffectSummary {
     pub(crate) returns_inside: Roots,
     /// Each change, with the write and the place written as the source writes it.
     pub(crate) changes: Vec<(Changed, Span, Word)>,
+    /// Each change that makes a new value from the old one, so running it twice counts twice.
+    pub(crate) counts: Vec<(Changed, Span, Word)>,
+    pub(crate) transactions: Vec<Transaction>,
     pub(crate) function_values: Vec<FunctionValue>,
     /// Each call the body can't see into: of a function value, with no root and no callee, or of plain PHP on or with
     /// an object, with the object's root. Each comes with the callee and the place written.
@@ -624,6 +636,9 @@ fn written((class, member): (Word, Word), class_name: &dyn Fn(Word) -> String) -
 enum Item {
     Effect(Effect),
     Changed(Changed),
+    /// A change of a root that makes a new value from the old one, with the write and the place written. Each write is
+    /// an item of its own, so each one a transaction's body reaches is refused at its line.
+    Counts(Changed, Span, Word),
     AttributesOf(u32),
     /// A `parse` or `createInstance`, the member, of the type argument at an index of the body's own method, which
     /// each call gives, spec section 25.
@@ -647,6 +662,7 @@ impl Item {
             Item::Effect(effect) => Some(effect),
             Item::AttributesOf(_) => Some(Effect::Any),
             Item::Changed(_)
+            | Item::Counts(..)
             | Item::Builds(..)
             | Item::Unbuildable(..)
             | Item::Opaque(..)
@@ -692,6 +708,7 @@ pub struct Effects {
     after_routes: Vec<AfterRoutes>,
     /// Each call of `parallel().map` or `parallel().filter`, with the position of the body that makes it.
     parallel: Vec<(Parallel, usize)>,
+    transactions: Vec<Transaction>,
     /// The file of each call, with the position of each body it reaches.
     calls: Vec<(FileId, Vec<usize>)>,
 }
@@ -715,6 +732,7 @@ struct StoredEffects<'effects> {
     uses_none: Cow<'effects, [(Span, usize)]>,
     after_routes: Cow<'effects, [AfterRoutes]>,
     parallel: Cow<'effects, [(Parallel, usize)]>,
+    transactions: Cow<'effects, [Transaction]>,
     calls: Cow<'effects, [(FileId, Vec<usize>)]>,
 }
 
@@ -760,6 +778,7 @@ impl serde::Serialize for Effects {
             uses_none: Cow::Borrowed(&self.uses_none),
             after_routes: Cow::Borrowed(&self.after_routes),
             parallel: Cow::Borrowed(&self.parallel),
+            transactions: Cow::Borrowed(&self.transactions),
             calls: Cow::Borrowed(&self.calls),
         };
 
@@ -802,6 +821,7 @@ impl<'de> serde::Deserialize<'de> for Effects {
             uses_none: stored.uses_none.into_owned(),
             after_routes: stored.after_routes.into_owned(),
             parallel: stored.parallel.into_owned(),
+            transactions: stored.transactions.into_owned(),
             calls: stored.calls.into_owned(),
         })
     }
@@ -990,6 +1010,30 @@ impl Effects {
         // Building an object of a class PHP# declares, with every parent, has no effect, spec section 29: a call of its
         // constructor, a named constructor, a declared `parse`, one of their defaults or an initial value brings in
         // the changes it makes but no effect, which the check refuses in the body itself.
+        // An object a call returns is one the caller didn't have, such as a row read from the database, so a count of
+        // it is no count of the caller's.
+        let held_calls: Vec<Vec<Call>> = summaries
+            .iter()
+            .map(|summary| {
+                let held = |roots: &Roots| -> Roots {
+                    let returned = roots.iter().any(|root| matches!(root, Changed::Result(_) | Changed::Inside(_)));
+                    if returned { Roots::new() } else { roots.clone() }
+                };
+                summary
+                    .calls
+                    .iter()
+                    .map(|call| Call {
+                        receiver: held(&call.receiver),
+                        held: held(&call.held),
+                        arguments: call.arguments.iter().map(held).collect(),
+                        arguments_held: call.arguments_held.iter().map(held).collect(),
+                        type_arguments: call.type_arguments.clone(),
+                        ..*call
+                    })
+                    .collect()
+            })
+            .collect();
+
         let built_in_sharp: Vec<bool> =
             summaries.iter().map(|summary| builds_in_sharp(codebase, summary.body)).collect();
 
@@ -1008,7 +1052,9 @@ impl Effects {
                 loop {
                     let mut grew = false;
                     for &body in &part {
-                        for (call, call_targets) in calls[body].iter().zip(&targets[body]) {
+                        for ((call, held_call), call_targets) in
+                            calls[body].iter().zip(&held_calls[body]).zip(&targets[body])
+                        {
                             let on_this = call.receiver.contains(&Changed::This);
                             if full.is_some()
                                 && on_this
@@ -1029,6 +1075,7 @@ impl Effects {
                                         !(effectless && matches!(item, Item::Effect(_)))
                                     })
                                     .flat_map(|(item, _)| {
+                                        let call = if matches!(item, Item::Counts(..)) { held_call } else { call };
                                         through(codebase, *item, call).map(move |mapped| (target, *item, mapped))
                                     })
                                     .collect();
@@ -1120,6 +1167,7 @@ impl Effects {
                 .enumerate()
                 .flat_map(|(position, summary)| summary.parallel.iter().map(move |site| (site.clone(), position)))
                 .collect(),
+            transactions: summaries.iter().flat_map(|summary| summary.transactions.iter().cloned()).collect(),
             calls: summaries
                 .iter()
                 .zip(targets)
@@ -1278,6 +1326,7 @@ impl Effects {
         issues.extend(check::values_have_no_effects(self, codebase));
         issues.extend(check::attributes_have_no_effects(self, codebase));
         issues.extend(check::parallel_functions_share_nothing(self, codebase));
+        issues.extend(check::transaction_bodies_count_nothing(self));
 
         issues
     }
@@ -1349,6 +1398,36 @@ impl Effects {
         found.sort_by_key(|body| self.index[body]);
 
         found.into_iter()
+    }
+
+    /// Each call of `Database.transaction`, with each count its body reaches: the root, the write and the place
+    /// written.
+    pub(crate) fn transaction_counts(&self) -> impl Iterator<Item = (&Transaction, Changed, Span, Word)> + '_ {
+        self.transactions.iter().flat_map(move |site| {
+            let body = match &site.runs {
+                Runs::Body(body) => self.index.get(body),
+                _ => None,
+            };
+            body.into_iter().flat_map(|position| &self.solved[*position]).filter_map(move |(item, _)| match item {
+                Item::Counts(root, write, place) => Some((site, *root, *write, *place)),
+                _ => None,
+            })
+        })
+    }
+
+    /// The issues `of_file` keeps beside the `solved` ones: a count in a transaction's body is the only error for its
+    /// line, so the file's `async-shared-state` there, which would say to declare the class synchronized, goes.
+    pub fn beside<'issues>(
+        of_file: &'issues IssueCollection,
+        solved: &'issues IssueCollection,
+    ) -> impl Iterator<Item = &'issues Issue> {
+        let code = IssueCode::AsyncSharedState.as_str();
+        let counted: Vec<Span> =
+            solved.iter().filter(|issue| issue.code.as_deref() == Some(code)).filter_map(Issue::primary_span).collect();
+
+        of_file.iter().filter(move |issue| {
+            issue.code.as_deref() != Some(code) || !issue.primary_span().is_some_and(|span| counted.contains(&span))
+        })
     }
 
     /// Each call of `parallel().map` or `parallel().filter`, with the imports of its file.
@@ -1672,6 +1751,9 @@ fn own_items(summary: &EffectSummary, shared: &HashSet<Changed>) -> Vec<(Item, O
     let changes = summary.changes.iter().filter_map(|(changed, span, place)| {
         Some((Item::Changed(resolved(*changed, shared)?), *span, (empty_word(), *place)))
     });
+    let counts = summary.counts.iter().filter_map(|(changed, span, place)| {
+        Some((Item::Counts(resolved(*changed, shared)?, *span, *place), *span, (empty_word(), *place)))
+    });
     // A call of plain PHP with a result nothing shares changes nothing shared.
     let opaque = summary.opaque_calls.iter().filter_map(|(root, span, callee, place)| {
         let root = match root {
@@ -1687,9 +1769,8 @@ fn own_items(summary: &EffectSummary, shared: &HashSet<Changed>) -> Vec<(Item, O
     let abstracts = summary.abstract_calls.iter().map(|(root, span, callee, called)| {
         (Item::Abstract(root.and_then(|root| resolved(root, shared)), *called), *span, *callee)
     });
-    for (item, span, cause) in
-        effects.chain(attribute_reads).chain(builds).chain(changes).chain(opaque).chain(abstracts).chain(uncopied)
-    {
+    let own = effects.chain(attribute_reads).chain(builds).chain(changes).chain(counts);
+    for (item, span, cause) in own.chain(opaque).chain(abstracts).chain(uncopied) {
         if !items.iter().any(|(known, _)| *known == item) {
             items.push((item, Origin { span, cause, via: None }));
         }
@@ -1724,7 +1805,17 @@ fn through(codebase: &CodebaseMetadata, item: Item, call: &Call) -> std::vec::In
             vec![Changed::Captured(declaration)]
         }
         Item::Changed(Changed::Captured(_) | Changed::Result(_) | Changed::Inside(_)) => Vec::new(),
-        Item::Opaque(..) | Item::Abstract(..) | Item::Uncopied(..) => Vec::new(),
+        Item::Counts(..) | Item::Opaque(..) | Item::Abstract(..) | Item::Uncopied(..) => Vec::new(),
+    };
+
+    let counts: Vec<Item> = match item {
+        Item::Counts(root, span, place) => through(codebase, Item::Changed(root), call)
+            .filter_map(|mapped| match mapped {
+                Item::Changed(root) => Some(Item::Counts(root, span, place)),
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
     };
 
     // A call the caller can't see into stays one, on the roots the caller passes its object from.
@@ -1773,8 +1864,19 @@ fn through(codebase: &CodebaseMetadata, item: Item, call: &Call) -> std::vec::In
             Some(TypeArgument::Type { unbuildable: None, .. }) | None => None,
         },
         // A refused build is the body's that names the class, and no caller's.
-        Item::Changed(_) | Item::Unbuildable(..) | Item::Opaque(..) | Item::Abstract(..) | Item::Uncopied(..) => None,
+        Item::Changed(_)
+        | Item::Counts(..)
+        | Item::Unbuildable(..)
+        | Item::Opaque(..)
+        | Item::Abstract(..)
+        | Item::Uncopied(..) => None,
     };
 
-    effect.into_iter().chain(roots.into_iter().map(Item::Changed)).chain(opaque).collect::<Vec<_>>().into_iter()
+    effect
+        .into_iter()
+        .chain(roots.into_iter().map(Item::Changed))
+        .chain(counts)
+        .chain(opaque)
+        .collect::<Vec<_>>()
+        .into_iter()
 }

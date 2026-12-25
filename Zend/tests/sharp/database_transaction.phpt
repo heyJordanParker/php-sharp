@@ -27,10 +27,26 @@ $root = container_project('database-transaction', [
             }
         }
         SHARP,
+    // Each run of a body notes itself here, in plain PHP: a build refuses a body that adds to a PHP# list itself.
+    'app/Shop/Runs.php' => <<<'PHP'
+        <?php
+
+        namespace App\Shop;
+
+        final class Runs
+        {
+            public static function note(string $line): void
+            {
+                Hears::$log[] = $line;
+            }
+        }
+        PHP,
     'app/Shop/Stock.sharp' => <<<'SHARP'
         namespace App.Shop;
 
         import Sharp.Data.Database;
+
+        extern Runs.note uses none;
 
         public class Stock
         {
@@ -50,7 +66,7 @@ $root = container_project('database-transaction', [
             {
                 const changed = await this.database.execute("UPDATE stock SET count = count - 1 WHERE sku = ?", [sku]);
                 await emit new Reserved(sku);
-                Hears.log.add(`body ${sku}`);
+                Runs.note(`body ${sku}`);
                 if (fails) {
                     throw new IOException(`no courier for ${sku}`);
                 }
@@ -77,6 +93,7 @@ $root = container_project('database-transaction', [
         }
         SHARP,
 ]);
+require "$root/app/Shop/Runs.php";
 
 // The refusal SQLite gives a writer another transaction's write blocks, SQLITE_BUSY.
 final class Conflict extends PDOException

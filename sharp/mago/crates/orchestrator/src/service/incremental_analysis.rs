@@ -2692,7 +2692,8 @@ impl IncrementalAnalysisService {
             let analysis = file.and_then(|file| file.analysis_issues.as_ref());
             let codebase = file.and_then(|file| file.codebase_issues.as_ref());
 
-            issues.extend(analysis.unwrap_or(&state.analysis_issues).iter().cloned());
+            let analysis = analysis.unwrap_or(&state.analysis_issues);
+            issues.extend(Effects::beside(analysis, &state.project_issues).cloned());
             issues.extend(state.project_issues.iter().cloned());
             issues.extend(codebase.unwrap_or(&state.codebase_issues).iter().cloned());
         }
