@@ -25,13 +25,13 @@ The same day, before it:
 
 - **12-24, on a save:** "aim for 0.25s", "aim for 5" billion instructions, "aim for under 100mb". A write gets the same limits.
 - **12-23:** "it should all take less than .3 seconds for FULL coverage of any issue & instant feedback if the agent messed up something". A write prints every error it causes, in any file.
-- **11-25,** on kept answers or a server: "BOTH of those are goddamn fuckign copign & hacking." **12-12,** on a check after each save: "yes, this shoudl be incremental. if it's not it's abug." He approved kept answers for a save on 12-24, with no process that stays alive. This design adds no process, and one layer to that store.
+- **Kept answers:** on 11-25 he refused them and a server, "BOTH of those are goddamn fuckign copign & hacking." On 12-24 he approved kept answers for a save, with no process that stays alive. This design adds a folder of layers to that store.
 
 ## Problem
 
 rulebook asks PHP# about each write of an agent before the file changes. In the large test project, 2,838 PHP# files, five wrong writes took 2.07 to 2.78 s and 712 to 738 MB on 0.24.191.
 
-A save of that project takes 1.08 s, and its accepted design brings it to 0.25 s. A write gains only part of that. It has a path of its own through the compiler, and most of that path grows with the project.
+A save of that project takes 1.08 s, and its accepted design brings it to 0.25 s. A write gains only part of that, because it has a path of its own through the compiler.
 
 ## Why
 
@@ -43,7 +43,7 @@ An agent hears its mistake before it writes a second file on top of it.
 
 ## Current state
 
-`sharp build --stdin-input app/Shop/Cart.sharp` reads the text from standard input and prints the errors of the project as if it were saved. It keeps nothing of what it worked out.
+`sharp build --stdin-input app/Shop/Cart.sharp` reads the text from standard input and prints the errors of the project as if it were saved.
 
 ## Solution
 
@@ -53,16 +53,13 @@ One path checks a save and a write. A write's text takes the file's place in mem
 
 - **They can** hear in 0.25 s, before the file changes, what a write breaks in any file of a large project.
 - **Stays:** the command, its output and its exit codes.
-- **They still wait longer** on the first check in a new checkout, or after a pull.
+- **They still wait seconds** on the first check in a new checkout or after a pull, and on a write under a slow law.
 - **They give up** no error: a commit still prints every one.
 
 ## UX
 
-1. An agent changes `Order.total` from `int` to `Money`.
-2. rulebook hands PHP# the new text.
-3. 0.25 s later the agent reads each error in `Order.sharp`, and the line of `Cart.sharp` that no longer compiles.
-
-`UX.md`: none.
+1. An agent changes `Order.total` from `int` to `Money`, and rulebook hands PHP# the text.
+2. 0.25 s later the agent reads each error in `Order.sharp`, and the line of `Cart.sharp` that no longer compiles.
 
 ## Architecture
 
@@ -75,34 +72,34 @@ Today a write and a save are two paths:
 - ask again whatever the text changes
 - walk every test of the project                         <- grows with the project
 - print every error of the project
-+ 1. start from the last write's layer, or from the last build's when that is newer
++ 1. start from the newest layer, a write's or a build's
 + 2. compare it with the files on disk, and with the text in place of its file
 + 3. find in the index who uses a changed declaration
 + 4. ask those methods, laws, tests and project checks again
 + 5. print the written file's errors, and the ones the text adds elsewhere
-+ 6. keep the answers as the last write's layer
++ 6. add one layer of the answers it worked out, for the next write
 ```
 
-Steps 2 to 4 are the save's own code. Each question looks for its answer in what this check worked out, then in the last write's layer, then in the layers builds wrote, newest first.
+Steps 2 to 4 are the save's own code. Each question looks for its answer in what this check worked out, then in the layers of earlier writes, then in those of builds, newest first.
 
 - **The fault today:** the compiler holds the project as one value, so a write has to load all of it to change one file. Its path was added beside the save's, and most speed-ups of the save passed it by.
 - **The rule for the boundary:** `Server::check(changes)` takes the changed files and gives the errors. The command knows where a text came from, and decides what is printed and kept.
-- **A write changes nothing an app or a build reads.** It compiles nothing. Its one file is `.sharp/last-write`, a layer in the store's form, which only the check of a write opens. `sharp build` publishes its own layer and deletes that file.
+- **A write changes nothing an app or a build reads.** It compiles nothing. It adds its layer in `.sharp/writes/`, a folder in the store's own form, which only the check of a write opens. A layer holds the answers of that one edit, and 50 of them are joined, as the store joins a build's. `sharp build` publishes its own layer and deletes the folder.
 
 ### Which errors are printed
 
 - **A write:** every error in the written file, also an old one. In another file, each error the text adds.
-- **`--staged`, a named file and `sharp build`:** every error of the project, as today. So a commit still stops at a caller that a saved rename broke.
+- **`--staged`, a named file and `sharp build`:** every error of the project, as today, so a commit still stops at a broken caller.
 
-An error is old when the files on disk have it without the text. The last write's layer holds the errors from before that write and from after it. The later ones are old when the file on disk now holds that write's text, and the earlier ones when the write was refused. The errors of any other file saved since are old too.
+An error is old when the files on disk have it without the text. A write's layer holds the errors from before it and after it, so the next check knows both: the later ones are on disk when the write was let through, and the earlier ones when it was refused.
 
 ### Its cost
 
 The limits are the save's: 0.25 s, 5 billion instructions and under 100 MB, for the whole command.
 
-- **A row of writes, with no build between:** each asks about its own edit alone. The layer already answers for the text before it, whether rulebook let that one through or not. The widest edit alone has to reach 0.22 s and 4.7 billion before the save's store changes.
-- **A write under a law** proves the law in the same 0.25 s. Since 0.24.192 the law checker starts ready: a save that proves one law in a small project takes 0.15 to 0.19 s on the Linux host. A law that needs a longer search makes the write wait for it, as it does a build.
-- **The first check after a pull, or in a new checkout,** asks about every file no answer covers, as a build does. In a new checkout of the large test project that is 42 s today. rulebook stops waiting after 30 s and lets that write through. The check keeps its layer every 500 files, so the next one goes on from there.
+- **Every write but the first:** it asks about its own edit alone and adds 12 to 43 KB, also in a checkout nobody built. The layers already answer for the text before it. The widest edit has to reach 0.22 s and 4.7 billion before the save's store changes.
+- **The first check after a pull, or in a new checkout,** asks about every file no answer covers: 42 s in a new checkout of the large test project. rulebook stops waiting after 30 s and lets that write through. The check adds a layer every 500 files, so the next one goes on from there.
+- **A write under a law waits for its proof.** A law of one line fits the limit, at 0.15 to 0.19 s for such a save. One through a constructor that checks its argument takes 0.31 s, and the longest in the large test project 17 s. Proving faster is work of its own, on the first build's laws. Until it is done, those writes miss the limit.
 - **Beside a running build,** a check takes no lock. It starts from the newest whole layer that build has published.
 
 ### The five questions
@@ -242,17 +239,17 @@ The line on salsa gets one sentence:
 
 ### Depends on
 
-As today: the engine, the standard library, Composer and Lean.
+As today.
 
 ## Related work
 
 - `docs/designs/a-save-reads-what-the-edit-reaches`: the index, the layers and the questions. This is built after its last push.
-- `docs/designs/a-check-names-the-app`: a project's own checks run inside the compiler, so a write starts no program for them.
+- `docs/designs/a-check-names-the-app`: a project's own checks run inside the compiler.
 
 ## Overlaps
 
-- **`--staged` and a named file** share the write's old path today. They move into the same call.
-- **Which errors a write prints** is being built on the old path now, inside the save's work, because rulebook waits for it. Its tests stay. Its filter, about 40 lines in `analyze.rs`, goes with the old path.
+- **`--staged` and a named file** share the write's old path today, and move into the same call.
+- **Which errors a write prints** is built on the old path now, because rulebook waits for it. Its tests stay, and its filter goes with that path.
 
 ## Plan
 
@@ -264,15 +261,17 @@ One task, after the last push of the save's design:
 ## Verification
 
 1. **The same errors:** for the 12 edits the save's design lists, the errors a write prints in the written file are a saved build's, byte for byte. In other files they are that build's less the ones of the build before. `--staged` after each edit prints that whole build's errors.
-2. **Nothing an app reads changes:** after a write, every file of `.sharp/` but `last-write` is byte for byte what it was, also with another file saved and not built.
+2. **Nothing an app reads changes:** after a write, every file of `.sharp/` outside `writes/` is byte for byte what it was, also with another file saved and not built.
 3. **Ten files written and saved in turn, no build between:** the tenth prints none of the first nine's errors in other files. By the service's own count, it asks no method that only their edits reach.
 4. **A refused write, then its fix:** the fix prints no error that only the refused text had.
+5. **A checkout nobody built:** the second write reads and adds no more than it does in a built one.
 
 ## Done when
 
-On the `sharp` the CI run built, `benchmark/speed.php <sharp> --project <the large test project> --write <file>` prints at most 0.25 s, 5 billion instructions and under 100 MB, median of 5 with the load beside it, for a wrong type inside the most used class, for a parameter added to its constructor, for that parameter right after another write of the same file, and for a method that one law reads. It fails today, at 2.07 s and 712 MB at best.
+On the `sharp` the CI run built, `benchmark/speed.php <sharp> --project <the large test project> --write <file>` prints at most 0.25 s, 5 billion instructions and under 100 MB, median of 5 with the load beside it, for a wrong type inside the most used class, for a parameter added to its constructor, for that parameter right after another write of the same file, and for a method that a law of one line reads. The second write in a checkout with an empty `.sharp/` meets them too. It fails today, at 2.07 s and 712 MB at best.
 
 ## Revisions
 
-2. A write keeps its answers where only the next write reads them, and compiles nothing. Refused in 1: a commit's errors, a law's cost, a row of wide writes, a pull, and a check that changed `.sharp/`.
+3. Each write adds a small layer, and the wait for a slow law is stated. Refused in 2: one file that each write wrote whole, and a law's time as if it always fit.
+2. A write keeps its answers where only the next write reads them, and compiles nothing. Refused in 1: a check that changed `.sharp/`, and costs it left out.
 1. First version.
