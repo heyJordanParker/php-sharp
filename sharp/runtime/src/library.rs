@@ -1,5 +1,6 @@
 //! PHP's functions as a text calls them: by name, with values of any type.
 
+mod dates;
 mod filtering;
 mod hashing;
 mod multibyte;
@@ -1422,6 +1423,7 @@ pub fn declare() {
         .chain(hashing::HASHING)
         .chain(standard::STANDARD)
         .chain(system::SYSTEM)
+        .chain(dates::DATES)
         .map(|(signature, function)| (*signature, Run::Reads(*function)));
     let writing = writers::WRITERS.iter().map(|(signature, function)| (*signature, Run::Writes(*function)));
     for (signature, function) in reading.chain(writing) {
