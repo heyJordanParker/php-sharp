@@ -112,20 +112,22 @@ UX.md: the two messages go under `Run the tests` of `sharp/mago/UX.md`. He asked
 - **The app is a new one for each test,** built as `TestServer` builds it, with the test module's services. So no test sees the orders of another, and all of them run at once.
 - **It has a real address,** which answers this machine alone, because a live list needs a connection.
 - **Each call ends when the page has nothing left to do,** as `a-program-opens-pages-in-chrome/design.md` defines it. So `fill` runs the 300 ms, sends the search and shows its results, and `isVisible` after it reads them. The clock moves by those 300 ms alone. A countdown on the page holds no call, and a message that stays for 5 seconds is still there to read.
+- **A test whose requests Chrome dropped starts again,** with a new app and a new visitor. Chrome drops them, and says so, when a starting container brings the machine a new network.
 - **The test processes share the Chromes,** as the threads of an app do, and `sharp test` ends them.
 - **An edit to a page of `Web` reruns the tests that open `Web`,** as an edit does today.
 
 ### Its cost
 
-`prototype/tests.mjs` runs whole tests, and `a-program-opens-pages-in-chrome/measured.md` has each run and one fault that is still open. Each starts an app on an address of its own, opens a page of 100 cards as a new visitor, types into the search, reads its result, clicks Pay and reads the message. Linux, 32 processors:
+`prototype/tests.mjs` runs whole tests, and `a-program-opens-pages-in-chrome/measured.md` has each run. Each starts an app, opens a page of 100 cards as a new visitor, searches, reads the result, clicks Pay and reads the message. Linux, 32 processors:
 
 ```text
                               load       here            Playwright, 32 workers
 one test alone                61         50 ms
 1,024 tests, 32 at once       50 to 57   5.3 s, 7.5 s    31.1 s, 29.4 s
+1,024 tests, 32 at once       84 to 96   11.5 to 15.2 s  34.8 s
 ```
 
-**How far that is from his numbers.** 1,000 tests that click end within his 30 seconds, and 1,000 is our guess at a full suite. 10,000 of them did not end within 100 s, so his 5 seconds for 10,000 hold for tests without a browser.
+**How far that is from his numbers.** 1,000 tests that click end within his 30 seconds, our guess at a full suite. 10,000 of them did not end within 100 s, so his 5 seconds for 10,000 hold for tests without a browser.
 
 The five questions:
 
@@ -168,7 +170,7 @@ Deviations:
 
 - The app runs inside the test, where Playwright starts it as a program and shares it between all tests.
 - A check reads the page once, because the call before it ended at rest. There a check asks again until a limit.
-- No second try of a failed test, no recording and no trace. The picture and the same failure on each run take their place.
+- No second try of a test that failed, no recording and no trace. A picture takes their place.
 
 ### API
 
@@ -214,10 +216,10 @@ Designs:
 
 - `sharp test` runs the test of `## UX` on Linux and on macOS, and prints each message above for its cause.
 - 1,000 such tests, each with its own app and visitor, end within 30 seconds on the Linux host with 32 processors, with the load beside the time, and sooner than Playwright's 32 workers on the same app.
-- The same 1,000 pass 10 times in a row while other work holds the machine at three times its processors.
+- The same 1,000 pass 10 times in a row, with 20 at once for each processor, while containers start.
 
 ## Revisions
 
-- 3: a call moves the clock only to what the page still has to do, so a countdown breaks no test. The distance to both of his numbers is stated.
-- 2: a package of its own, one fixed first time, and the times of whole tests.
-- 1: the first. The page design had `TestBrowser` before.
+- 4: a test that lost its requests to a new network starts again.
+- 3: a countdown breaks no test, and the distance to both of his numbers is stated.
+- 2: a package of its own.
