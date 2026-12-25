@@ -417,6 +417,16 @@ pub fn shape(object: &Reference) -> Option<Shape> {
     Some(Shape { class: class.name.clone(), properties: properties.collect() })
 }
 
+/// The value of the property of the name, where the object's class declares it.
+pub(crate) fn field(object: &Reference, name: &[u8]) -> Option<Mixed> {
+    let object = object.object();
+    let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
+    let class = names.classes.get(names.tables.get(&table(object))?)?;
+    let field = class.fields.iter().find(|field| field.name == name)?;
+
+    Some(read(field.read, object))
+}
+
 fn dynamic_shape(properties: &Array) -> Shape {
     let properties = properties.iter().map(|(key, value)| Property {
         name: match key {
@@ -925,19 +935,16 @@ fn property_of(held: &Mixed, name: &Mixed, from: &[u8]) -> Mixed {
     if let Some(found) = object.with_properties(|properties| properties.get(&Key::Text(name.clone()))) {
         return found.unwrap_or(Mixed::Null);
     }
-    let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
-    let readable =
-        |class: &Class, visibility| folded(from) == folded(&class.name) || matches!(visibility, Visibility::Public);
-    if let Some((_, class)) = names.interpreted_class(object) {
-        let at = class.slots.iter().position(|slot| slot.name == **name && readable(class, slot.visibility));
-
-        return at.and_then(|at| object.field(at)).unwrap_or(Mixed::Null);
-    }
     let object = object.object();
+    let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
     let Some(class) = names.tables.get(&table(object)).and_then(|held| names.classes.get(held)) else {
         return Mixed::Null;
     };
-    let found = class.fields.iter().find(|field| field.name.as_slice() == &**name && readable(class, field.visibility));
+    let within = folded(from) == folded(&class.name);
+    let found = class
+        .fields
+        .iter()
+        .find(|field| field.name.as_slice() == &**name && (within || matches!(field.visibility, Visibility::Public)));
 
     found.map_or(Mixed::Null, |field| read(field.read, object))
 }
