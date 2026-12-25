@@ -3662,5 +3662,118 @@ SHARP
 } | diff - database.out
 echo "The native program's Database transactions ran as expected."
 
+# The services `main`'s class takes are built from the app's module: a `singleton` is one object for every class that
+# takes it, and a `transient` is one each.
+cd "$project"
+"$sharp" new console module-app
+cd module-app
+cat > app/Module.sharp <<'SHARP'
+namespace App;
+
+module
+{
+    singleton Tally = Tally;
+    singleton Store = MemoryStore;
+    transient Ticket = Ticket;
+    transient First = First;
+    transient Second = Second;
+}
+SHARP
+cat > app/Tally.sharp <<'SHARP'
+namespace App;
+
+internal class Tally
+{
+    internal int count { get; set; } = 0;
+}
+SHARP
+cat > app/Store.sharp <<'SHARP'
+namespace App;
+
+internal effect abstract class Store
+{
+    internal abstract string name();
+}
+SHARP
+cat > app/MemoryStore.sharp <<'SHARP'
+namespace App;
+
+internal effect class MemoryStore : Store
+{
+    internal override string name() => "memory";
+}
+SHARP
+cat > app/Ticket.sharp <<'SHARP'
+namespace App;
+
+internal class Ticket
+{
+    internal int stamps { get; set; } = 0;
+}
+SHARP
+cat > app/First.sharp <<'SHARP'
+namespace App;
+
+internal class First
+{
+    public First(
+        private Tally tally,
+        private Ticket ticket,
+    ) {}
+
+    internal string mark()
+    {
+        this.tally.count += 1;
+        this.ticket.stamps += 1;
+
+        return `${this.tally.count} ${this.ticket.stamps}`;
+    }
+}
+SHARP
+cat > app/Second.sharp <<'SHARP'
+namespace App;
+
+internal class Second
+{
+    public Second(
+        private Tally tally,
+        private Ticket ticket,
+        private Store store,
+    ) {}
+
+    internal string mark()
+    {
+        this.tally.count += 1;
+        this.ticket.stamps += 1;
+
+        return `${this.tally.count} ${this.ticket.stamps} ${this.store.name()}`;
+    }
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+        private First first,
+        private Second second,
+    ) {}
+
+    public void main()
+    {
+        this.console.writeLine(this.first.mark());
+        this.console.writeLine(this.second.mark());
+    }
+}
+SHARP
+"$sharp" debug native "$project/modules" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/modules" > modules.out
+printf '%s\n' '1 1' '2 1 memory' | diff - modules.out
+echo "The native program's module bindings ran as expected."
+
 cd "$root"
 "$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" sharp/bin/spec --native "$SHARP_RUNTIME_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES" "$sharp"

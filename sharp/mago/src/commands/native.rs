@@ -9,6 +9,7 @@ use clap::ColorChoice;
 use clap::Parser;
 
 use mago_allocator::LocalArena;
+use mago_codex::metadata::CodebaseMetadata;
 use mago_database::Database;
 use mago_database::DatabaseReader;
 use mago_database::file::File;
@@ -19,6 +20,7 @@ use mago_native::front;
 use mago_native::link::System;
 use mago_reporting::IssueCollection;
 use mago_server::Server;
+use mago_sharp_bridge::CheckedProgram;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::Hint;
 use mago_syntax::cst::ModifierSequenceExt;
@@ -63,9 +65,16 @@ impl NativeCommand {
             file.name.starts_with(b"app/") || file.is_standard_library && file.file_type == FileType::Host
         };
         let mut declared = Vec::new();
-        for file in server.checked_programs(sources, front::declare)? {
+        let mut bindings = Vec::new();
+        let declare = |checked: &CheckedProgram<'_>, codebase: &CodebaseMetadata| {
+            front::declare(checked, codebase).map(|classes| (classes, front::bindings(checked, codebase)))
+        };
+        for file in server.checked_programs(sources, declare)? {
             match file {
-                Ok(Ok(classes)) => declared.extend(classes),
+                Ok(Ok((classes, bound))) => {
+                    declared.extend(classes);
+                    bindings.extend(bound);
+                }
                 Ok(Err(unsupported)) => return Ok(refuse(&unsupported.to_string())),
                 Err(issues) => return Ok(refuse_all(&issues)),
             }
@@ -74,7 +83,7 @@ impl NativeCommand {
         // it lowers the program again until it finds no more.
         let mut used = BTreeSet::new();
         let program = loop {
-            let tables = match front::Tables::new(declared.clone(), &used, self.records.as_deref()) {
+            let tables = match front::Tables::new(declared.clone(), &used, self.records.as_deref(), &bindings) {
                 Ok(tables) => tables,
                 Err(message) => return Ok(refuse(&message)),
             };
