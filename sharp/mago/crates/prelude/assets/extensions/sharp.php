@@ -1321,24 +1321,25 @@ function suspend(string $request): string {}
 function emit(object $event, string $dispatcher): \Generator {}
 
 /**
- * Opens a hold, inside any hold already open, in which each `emit` waits instead of reaching the app's dispatcher.
- * The standard library's `Database.transaction` opens one for each transaction it begins.
+ * Opens a hold, and gives the number that names it. Each `emit` of the calls that carry that number under `sharp.emits`
+ * waits in it instead of reaching the app's dispatcher. The standard library's `Database.transaction` opens one for each
+ * transaction it begins.
  */
-function holdEmits(): void {}
+function holdEmits(): int {}
 
 /**
- * Closes the newest hold once its transaction commits: each emit it held joins the hold around it, or, when none is
- * open, reaches the app's dispatcher in emit order. Gives the Async `Database.transaction` awaits, which runs each
- * dispatch in order.
+ * Closes a hold once its transaction commits: each emit it held joins the hold of the transaction around it, or, when
+ * there is none, reaches the app's dispatcher in emit order. Gives the Async `Database.transaction` awaits, which runs
+ * each dispatch in order.
  *
  * @return \Sharp\Async<void>
  */
-function releaseEmits(): \Generator {}
+function releaseEmits(int $hold): \Generator {}
 
 /**
- * Closes the newest hold once its transaction rolls back, so no dispatcher hears the emits it held.
+ * Closes a hold once its transaction rolls back, so no dispatcher hears the emits it held.
  */
-function dropEmits(): void {}
+function dropEmits(int $hold): void {}
 
 /*
  * The engine functions the standard library's `List`, `Map` and `Set` members run, each with the collection first. A

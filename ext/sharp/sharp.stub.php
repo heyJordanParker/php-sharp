@@ -306,11 +306,11 @@ function build(object $object, \Closure $body, mixed ...$arguments): mixed {}
 
 function emit(object $event, string $dispatcher): \Generator {}
 
-function holdEmits(): void {}
+function holdEmits(): int {}
 
-function releaseEmits(): \Generator {}
+function releaseEmits(int $hold): \Generator {}
 
-function dropEmits(): void {}
+function dropEmits(int $hold): void {}
 
 function listenersFor(object $event): array {}
 
