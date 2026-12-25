@@ -547,6 +547,16 @@ enum Instruction {
         to: Register,
         from: Register,
     },
+    ShareEntry {
+        to: Register,
+        array: Register,
+        key: Register,
+    },
+    BindEntry {
+        array: Register,
+        key: Register,
+        shared: Register,
+    },
     SharedNew {
         to: Register,
         from: Register,
@@ -1300,6 +1310,17 @@ fn turns(
                 }
                 Instruction::Defined { to, from } => {
                     value!(to) = if is_unset(&value!(from)) { Mixed::Null } else { value!(from).clone() };
+                }
+                Instruction::ShareEntry { to, array, key } => {
+                    let key = compiled::key(&value!(key));
+                    let shared = array_mut(&mut value!(array))?.share(&key);
+                    value!(to) = shared.into_value();
+                }
+                Instruction::BindEntry { array, key, shared } => {
+                    let key = compiled::key(&value!(key));
+                    // SAFETY: the front binds only a local it made a shared value in.
+                    let held = unsafe { Shared::of_value(&value!(shared)) };
+                    array_mut(&mut value!(array))?.bind(key, held.ok_or(Fault::Form)?);
                 }
                 Instruction::SharedNew { to, from } => {
                     value!(to) = Shared::new(value!(from).clone()).into_value();

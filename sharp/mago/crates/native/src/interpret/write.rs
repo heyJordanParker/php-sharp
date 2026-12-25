@@ -276,6 +276,7 @@ impl Writer<'_> {
             )
             | Expression::Named(..)
             | Expression::Runtime("sharp_unset" | "sharp_defined" | "sharp_shared_new" | "sharp_shared_get", ..)
+            | Expression::Mutate("sharp_array_share" | "sharp_mixed_share", ..)
             | Expression::New(..)
             | Expression::Allocate(_)
             | Expression::Initialize(..) => File::Value,
@@ -1035,6 +1036,23 @@ impl Writer<'_> {
                 };
                 let (named, arguments) = passed.split_at_checked(parts).ok_or("A call of no name")?;
                 self.call_named(named.iter(), by, arguments, to)?;
+            }
+            Expression::Mutate("sharp_array_share" | "sharp_mixed_share", place, passed, _) => {
+                let Place::Local(array) = &**place else {
+                    return Err("A reference into a property's array is not interpreted yet".to_owned());
+                };
+                let array = self.local(*array)?.at;
+                let key = self.shared_part(passed.first())?;
+                self.instructions.push(Instruction::ShareEntry { to, array, key });
+            }
+            Expression::Mutate("sharp_array_bind" | "sharp_mixed_bind", place, passed, _) => {
+                let Place::Local(array) = &**place else {
+                    return Err("A reference into a property's array is not interpreted yet".to_owned());
+                };
+                let array = self.local(*array)?.at;
+                let key = self.shared_part(passed.first())?;
+                let shared = self.shared_part(passed.get(1))?;
+                self.instructions.push(Instruction::BindEntry { array, key, shared });
             }
             Expression::Runtime("sharp_shared_new", _, passed) => {
                 let from = self.shared_part(passed.first())?;
