@@ -11,11 +11,17 @@ final class Right
 {
 }
 
-function hold(object $first, object $second): Generator
+// Holds `$first` through one wait at least, then asks for `$second`. With `$after`, it asks only once the other call
+// did, so no clock orders the two. The count ends the wait of a call the other never runs beside.
+function hold(object $first, object $second, ?string $after = null): Generator
 {
     yield [3, $first];
     try {
-        yield "sleep\n30";
+        $waits = 0;
+        do {
+            yield "sleep\n1";
+        } while ($after !== null && empty($GLOBALS[$after]) && ++$waits < 5000);
+        $GLOBALS['asked'] = true;
         yield [3, $second];
         yield [4, $second];
     } finally {
@@ -28,7 +34,7 @@ function main(): Generator
     $left = new Left();
     $right = new Right();
     try {
-        yield [1, 0, [hold($left, $right), hold($right, $left)]];
+        yield [1, 0, [hold($left, $right), hold($right, $left, 'asked')]];
     } catch (LogicException $error) {
         echo get_class($error), ': ', $error->getMessage(), "\n";
     }
