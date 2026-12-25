@@ -151,9 +151,8 @@ fn value_type(context: &Context, kind: Type) -> BasicTypeEnum<'_> {
         | Type::Table { .. }
         | Type::Function(_)
         | Type::Tuple(_)
-        | Type::Async
-        | Type::Array => context.ptr_type(AddressSpace::default()).into(),
-        Type::Mixed => context.struct_type(&[context.i64_type().into(), context.i64_type().into()], false).into(),
+        | Type::Async => context.ptr_type(AddressSpace::default()).into(),
+        Type::Mixed => layouts::any(context).into(),
         Type::MaybeInt | Type::MaybeFloat | Type::MaybeBool => {
             let held = match kind {
                 Type::MaybeInt => context.i64_type().into(),
