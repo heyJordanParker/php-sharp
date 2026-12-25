@@ -1982,6 +1982,31 @@ fn a_compile_after_an_edit_that_reaches_one_method_of_a_file_compiles_it_as_a_fi
     assert_eq!(whole(&warm_compiled), whole(&compile(&mut analyzed_for_lowering(&edited), empty_stamp)));
 }
 
+/// An edit of a method's signature asks only the method of another file that calls it, and finds what a first build does.
+#[test]
+fn an_edit_of_a_signature_asks_only_the_method_that_reads_it() {
+    let caller = "namespace App;\n\npublic class Till\n{\n    public int owed(Money money)\n    {\n        return money.amount();\n    }\n\n    public int fee()\n    {\n        return 2;\n    }\n}\n";
+    let money = MONEY.replace("public int amount()", "public string amount()").replace("return 1;", "return \"1\";");
+    let before = project(&[("app/Money.sharp", MONEY), ("app/Till.sharp", caller)]);
+    let edited = project(&[("app/Money.sharp", money.as_str()), ("app/Till.sharp", caller)]);
+    let mut warm = analyzed_for_lowering(&before);
+    warm.update_database(edited.read_only());
+    let warm_result = warm.analyze_incremental(None).expect("the warm path runs");
+
+    let asked: Vec<(String, String)> =
+        warm.work().asked_methods.iter().map(|(class, method)| (class.to_string(), method.to_string())).collect();
+    assert_eq!(asked, vec![("App\\Till".to_string(), "owed".to_string())]);
+    let mut first = analyzed_for_lowering(&before);
+    first.update_database(edited.read_only());
+    assert_eq!(messages(&warm_result.issues), messages(&first.analyze().expect("the analysis runs").issues));
+
+    // The method it asked stays one the next edit reaches, and the one it passed over keeps what it read.
+    warm.update_database(before.read_only());
+    let undone = warm.analyze_incremental(None).expect("the warm path runs");
+    assert_eq!(warm.work().asked_methods.len(), 1);
+    assert_eq!(messages(&undone.issues), Vec::<String>::new());
+}
+
 /// The compiled files and the [`CompiledFiles`] of a compile of `service` that keeps each file `last` and
 /// `previous`, the compiled files of the last compile by name, hold whose key holds, and the name of each file whose
 /// compiled file it read. `intact` tells it which compiled files are the ones `previous` holds.
