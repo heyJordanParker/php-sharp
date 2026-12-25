@@ -130,7 +130,7 @@ impl<'program> Front<'program, '_> {
     /// Whether the value of any type `held` holds is of the type `hint` names, and what reads it as that type.
     fn type_test(
         &self,
-        body: &Body<'_>,
+        body: &mut Body<'_>,
         held: mir::Local,
         hint: &Hint<'_>,
     ) -> Result<(mir::Expression, mir::Expression, Type), Unsupported> {
@@ -144,6 +144,18 @@ impl<'program> Front<'program, '_> {
             }
             Some(Concrete::Object(instance)) if instance.arguments.is_empty() => {
                 (mir::Expression::IsOf(self.classes_of(body, hint, &instance.class)?, value.clone()), Type::Object)
+            }
+            // A `List` or a `Map` of built-in values is read into one of its own, which tells whether it fits.
+            Some(found @ (Concrete::List(_) | Concrete::Map(..))) if is_built_in(&found) => {
+                let Some(shape) = any_shape(&found) else {
+                    return self.refuse(hint, "A type test of an `Any` for this type");
+                };
+                let kind = found.kind();
+                let read = body.temporary(kind);
+                let problems = body.temporary(Type::Table { text: true, values: mir::Element::Counted });
+                let test = mir::Expression::Parsed(shape, value, read, problems);
+
+                return Ok((test, mir::Expression::Local(read), kind));
             }
             _ => return self.refuse(hint, "A type test of an `Any` for this type"),
         };
@@ -239,4 +251,14 @@ pub(super) fn any_shape(kind: &Concrete) -> Option<Vec<u8>> {
     shape.append(&mut any_shape(held)?);
 
     Some(shape)
+}
+
+/// Whether `kind` is a `List` or a `Map` of `int`s, `bool`s and `string`s, keyed by `int`s or `string`s.
+fn is_built_in(kind: &Concrete) -> bool {
+    let built_in = |kind: &Concrete| matches!(kind, Concrete::Value(Type::Int | Type::Bool | Type::Text));
+    match kind {
+        Concrete::List(element) => built_in(element),
+        Concrete::Map(key, value) => built_in(key) && built_in(value),
+        _ => false,
+    }
 }

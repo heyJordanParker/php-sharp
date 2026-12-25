@@ -7576,5 +7576,70 @@ false 1
 OUTPUT
 echo "The native program's member keys ran as expected."
 
+# A constant holding a `List` or a `Map`, read by its class value and tested with `as`, spec section 7.
+cd "$project"
+"$sharp" new console constant-values-app
+cd constant-values-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Throwable;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        const constants = typeof(Limits).constants();
+        this.sizes(constants[1].value());
+        this.sizes(constants[3].value());
+        this.sizes(constants[4].value());
+        this.sizes(constants[5].value());
+        this.sizes(5);
+        this.sizes(null);
+        this.console.writeLine(`${constants[1].value() as Map<string, int> == Limits.PER_SIZE}`);
+        try { constants[2].value(); } catch (Throwable failure) { this.console.writeLine(failure.getMessage()); }
+        try { constants[6].value(); } catch (Throwable failure) { this.console.writeLine(failure.getMessage()); }
+    }
+
+    private void sizes(Any? value)
+    {
+        const map = value as Map<string, int>;
+        const list = value as List<string>;
+        this.console.writeLine(`${map?.count() ?? -1} ${list?.count() ?? -1}`);
+    }
+}
+SHARP
+cat > app/Limits.sharp <<'SHARP'
+namespace App;
+
+internal class Limits
+{
+    public const int MAX = 10;
+    public const Map<string, int> PER_SIZE = ["small": 2, "large": 5];
+    private const string CODE = "lim";
+    public const List<string> NAMES = ["a", "b"];
+    public const Map<string, string> WORDS = ["large": "big"];
+    public const Map<int, int> RANKS = [1: 2];
+    protected const Map<string, int> HIDDEN = ["a": 1];
+}
+SHARP
+"$sharp" debug native "$project/constant-values" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/constant-values" > constant-values.out
+diff - constant-values.out <<'OUTPUT'
+2 -1
+-1 2
+-1 -1
+-1 -1
+-1 -1
+-1 -1
+true
+Cannot access private constant App\Limits::CODE
+Cannot access protected constant App\Limits::HIDDEN
+OUTPUT
+echo "The native program's constant values ran as expected."
+
 cd "$root"
 "$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" sharp/bin/spec --native "$SHARP_RUNTIME_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES" "$sharp"
