@@ -17,7 +17,7 @@ const PHP: [(&str, &str); 7] = [
     ("bccomp", "357cfb2a99c45f9c18fbd264ff3e8bf057d69423acd581b91d2b2246c23f7887"),
     ("strval", "67d20334db077567d35888c8a4c9a7830a5a94499a830d7dff05b8598a618247"),
     ("implode", "8b3fe311940a8de619e55bc43848e47dd8b047a3083a5263567eda1486312a46"),
-    ("hostname", "09c93634e2db1a80f7b5da5923308c9c405e75ed81385b77d6b39496f6363479"),
+    ("hostname", "e5137fcdee3bd9fda5576fd58d5deb217b31780fa545333a40acb828055713e8"),
 ];
 
 struct Inputs(u64);
