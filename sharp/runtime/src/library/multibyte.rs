@@ -1,0 +1,171 @@
+//! The rows of ext/mbstring's functions.
+
+use super::Function;
+use super::Given;
+use super::at;
+use super::bytes;
+use super::given;
+use super::int;
+use super::written;
+use crate::mbstring;
+use crate::mixed::Mixed;
+use crate::names;
+
+/// `STR_PAD_RIGHT`, the side `mb_str_pad` pads where the call names none.
+const PAD_RIGHT: i64 = 1;
+
+pub(super) const MULTIBYTE: &[(&str, Function)] = &[
+    ("mb_strlen(string $string, ?string $encoding=)", |a| {
+        let encoding = encoding(a, 1);
+        let length = mbstring::mb_strlen(bytes(at(a, 0)).as_slice(), encoding.as_deref(), &mut names::warn);
+
+        Ok(Mixed::Int(length.map_err(thrown)?))
+    }),
+    ("mb_substr_count(string $haystack, string $needle, ?string $encoding=)", |a| {
+        let (haystack, needle, encoding) = (bytes(at(a, 0)), bytes(at(a, 1)), encoding(a, 2));
+        let count = mbstring::mb_substr_count(haystack.as_slice(), &needle, encoding.as_deref(), &mut names::warn);
+
+        Ok(Mixed::Int(count.map_err(thrown)?))
+    }),
+    ("mb_str_split(string $string, int $length=, ?string $encoding=)", |a| {
+        let (length, encoding) = (a.get(1).map_or(1, int), encoding(a, 2));
+        let pieces = mbstring::mb_str_split(&bytes(at(a, 0)), length, encoding.as_deref(), &mut names::warn);
+
+        Ok(Mixed::Array(pieces.map_err(thrown)?))
+    }),
+    ("mb_convert_case(string $string, int $mode, ?string $encoding=)", |a| {
+        let encoding = encoding(a, 2);
+        let cased = mbstring::mb_convert_case(&bytes(at(a, 0)), int(at(a, 1)), encoding.as_deref(), &mut names::warn);
+
+        Ok(written(cased.map_err(thrown)?))
+    }),
+    ("mb_strtoupper(string $string, ?string $encoding=)", |a| {
+        let cased = mbstring::mb_strtoupper(&bytes(at(a, 0)), encoding(a, 1).as_deref(), &mut names::warn);
+
+        Ok(written(cased.map_err(thrown)?))
+    }),
+    ("mb_strtolower(string $string, ?string $encoding=)", |a| {
+        let cased = mbstring::mb_strtolower(&bytes(at(a, 0)), encoding(a, 1).as_deref(), &mut names::warn);
+
+        Ok(written(cased.map_err(thrown)?))
+    }),
+    ("mb_ucfirst(string $string, ?string $encoding=)", |a| {
+        let cased = mbstring::mb_ucfirst(&bytes(at(a, 0)), encoding(a, 1).as_deref(), &mut names::warn);
+
+        Ok(written(cased.map_err(thrown)?))
+    }),
+    ("mb_lcfirst(string $string, ?string $encoding=)", |a| {
+        let cased = mbstring::mb_lcfirst(&bytes(at(a, 0)), encoding(a, 1).as_deref(), &mut names::warn);
+
+        Ok(written(cased.map_err(thrown)?))
+    }),
+    ("mb_str_pad(string $string, int $length, string $pad_string=, int $pad_type=, ?string $encoding=)", |a| {
+        let pad = a.get(2).map_or_else(|| b" ".to_vec(), bytes);
+        let (side, encoding) = (a.get(3).map_or(PAD_RIGHT, int), encoding(a, 4));
+        let text = bytes(at(a, 0));
+        let padded =
+            mbstring::mb_str_pad(text.as_slice(), int(at(a, 1)), &pad, side, encoding.as_deref(), &mut names::warn);
+
+        Ok(written(padded.map_err(thrown)?))
+    }),
+    ("mb_strwidth(string $string, ?string $encoding=)", |a| {
+        let width = mbstring::mb_strwidth(&bytes(at(a, 0)), encoding(a, 1).as_deref(), &mut names::warn);
+
+        Ok(Mixed::Int(width.map_err(thrown)?))
+    }),
+    ("mb_strimwidth(string $string, int $start, int $width, string $trim_marker=, ?string $encoding=)", |a| {
+        let marker = a.get(3).map_or_else(Vec::new, bytes);
+        let (start, width, encoding) = (int(at(a, 1)), int(at(a, 2)), encoding(a, 4));
+        let trimmed =
+            mbstring::mb_strimwidth(&bytes(at(a, 0)), start, width, &marker, encoding.as_deref(), &mut names::warn);
+
+        Ok(written(trimmed.map_err(thrown)?))
+    }),
+    ("mb_strcut(string $string, int $start, ?int $length=, ?string $encoding=)", |a| {
+        let (start, length, encoding) = (int(at(a, 1)), given(a, 2).map(int), encoding(a, 3));
+        let cut = mbstring::mb_strcut(&bytes(at(a, 0)), start, length, encoding.as_deref(), &mut names::warn);
+
+        Ok(written(cut.map_err(thrown)?))
+    }),
+    ("mb_ord(string $string, ?string $encoding=)", |a| {
+        let code = mbstring::mb_ord(&bytes(at(a, 0)), encoding(a, 1).as_deref(), &mut names::warn);
+
+        Ok(code.map_err(thrown)?.map_or(Mixed::Bool(false), Mixed::Int))
+    }),
+    ("mb_chr(int $codepoint, ?string $encoding=)", |a| {
+        let character = mbstring::mb_chr(int(at(a, 0)), encoding(a, 1).as_deref(), &mut names::warn);
+
+        Ok(character.map_err(thrown)?.map_or(Mixed::Bool(false), written))
+    }),
+    ("mb_scrub(string $string, ?string $encoding=)", |a| {
+        let text = bytes(at(a, 0));
+        let scrubbed = mbstring::mb_scrub(text.as_slice(), encoding(a, 1).as_deref(), &mut names::warn);
+
+        Ok(written(scrubbed.map_err(thrown)?))
+    }),
+    ("mb_check_encoding(array|string|null $value=, ?string $encoding=)", |a| {
+        let value = a.first().cloned().unwrap_or(Mixed::Null);
+        let checked = mbstring::mb_check_encoding(&value, encoding(a, 1).as_deref(), &mut names::warn);
+
+        Ok(Mixed::Bool(checked.map_err(thrown)?))
+    }),
+    ("mb_internal_encoding(?string $encoding=)", |a| {
+        let Some(name) = encoding(a, 0) else {
+            return Ok(Mixed::text(mbstring::mb_internal_encoding()));
+        };
+        mbstring::mb_set_internal_encoding(&name).map_err(thrown)?;
+
+        Ok(Mixed::Bool(true))
+    }),
+    ("mb_substitute_character(string|int|null $substitute_character=)", |a| {
+        let Some(substitute) = given(a, 0) else {
+            return Ok(mbstring::mb_substitute_character());
+        };
+        mbstring::mb_set_substitute_character(substitute).map_err(thrown)?;
+
+        Ok(Mixed::Bool(true))
+    }),
+    ("mb_preferred_mime_name(string $encoding)", |a| {
+        let name = mbstring::mb_preferred_mime_name(&bytes(at(a, 0)), &mut names::warn).map_err(thrown)?;
+
+        Ok(name.map_or(Mixed::Bool(false), Mixed::text))
+    }),
+    ("mb_list_encodings()", |_| Ok(Mixed::Array(mbstring::mb_list_encodings()))),
+    ("mb_encoding_aliases(string $encoding)", |a| {
+        let aliases = mbstring::mb_encoding_aliases(&bytes(at(a, 0)), &mut names::warn);
+
+        Ok(Mixed::Array(aliases.map_err(thrown)?))
+    }),
+    ("mb_detect_encoding(string $string, array|string|null $encodings=, bool $strict=)", |a| {
+        let strict = a.get(2).is_some_and(Mixed::to_bool);
+        let found = mbstring::mb_detect_encoding(&bytes(at(a, 0)), given(a, 1), strict, &mut names::warn);
+
+        Ok(found.map_err(thrown)?.map_or(Mixed::Bool(false), Mixed::text))
+    }),
+    ("mb_detect_order(array|string|null $encoding=)", |a| {
+        let Some(order) = given(a, 0) else {
+            return Ok(Mixed::Array(mbstring::mb_detect_order()));
+        };
+        mbstring::mb_set_detect_order(order, &mut names::warn).map_err(thrown)?;
+
+        Ok(Mixed::Bool(true))
+    }),
+    ("mb_convert_encoding(array|string $string, string $to_encoding, array|string|null $from_encoding=)", converted),
+];
+
+/// PHP's `ValueError`, as a row throws it.
+fn thrown(error: mbstring::ValueError) -> (&'static [u8], String) {
+    (b"ValueError", error.0)
+}
+
+/// The encoding the argument at `place` names, or `None` for the internal one.
+fn encoding(arguments: &[Mixed], place: usize) -> Option<Vec<u8>> {
+    given(arguments, place).map(bytes)
+}
+
+fn converted(a: &[Mixed]) -> Given {
+    let to = bytes(at(a, 1));
+    let answer = mbstring::mb_convert_encoding(at(a, 0), &to, given(a, 2), &mut names::warn);
+
+    Ok(answer.map_err(thrown)?.unwrap_or(Mixed::Bool(false)))
+}
