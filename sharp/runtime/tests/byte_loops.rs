@@ -112,7 +112,7 @@ fn byte_loops_answer_random_inputs_as_php_does() {
         let second = inputs.number();
         let scale = inputs.below(5) as i64;
         answers[3].update(format!("i{};", bcmath::bccomp(&first, &second, scale).unwrap()));
-        let magnitude = (inputs.below(65_536) as i64) << inputs.below(48);
+        let magnitude = (inputs.below(0x0001_0000) as i64) << inputs.below(48);
         let value = if inputs.below(2) == 0 { magnitude } else { -magnitude };
         answers[4].update(number::strval(Scalar::Int(value), &mut |_| {}));
         answers[4].update(b";");
