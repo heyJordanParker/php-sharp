@@ -877,6 +877,24 @@ impl Writer<'_> {
                 self.instructions.push(Instruction::YieldFrom { to, from: held, sent, position, dropped: u32::MAX });
                 self.closed(at, to)?;
             }
+            Expression::Runtime("sharp_property", _, passed)
+                if let [object, Expression::Text(name), Expression::Text(file), Expression::Boxed(_, line)] =
+                    passed.as_slice()
+                    && let Expression::Int(line) = **line =>
+            {
+                // A script's variable is read where it is, since the read looks for itself whether it is set.
+                let variable = match object {
+                    Expression::Runtime("sharp_defined", _, read) => match read.as_slice() {
+                        [local @ Expression::Local(_)] => local,
+                        _ => object,
+                    },
+                    _ => object,
+                };
+                let held = self.operand(variable)?;
+                let (name, file) = (self.text(name), self.text(file));
+                let line = u32::try_from(line).map_err(|_| "A line past the last one")?;
+                self.instructions.push(Instruction::Property { to, held, name, file, line });
+            }
             Expression::Runtime(
                 symbol @ ("sharp_call_function"
                 | "sharp_call_static"
