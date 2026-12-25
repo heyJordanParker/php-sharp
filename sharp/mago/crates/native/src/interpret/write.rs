@@ -59,6 +59,8 @@ pub(super) fn program(program: &Program) -> Result<Written, String> {
 fn cases(class: &Class) -> Vec<Case> {
     let case = |values: &Vec<CaseValue>| {
         let field = |(at, kind): (usize, &Type)| match values.get(at) {
+            // A value of any type starts as zero where it starts as null.
+            Some(CaseValue::Int(0)) if *kind == Type::Mixed => Mixed::Null,
             Some(CaseValue::Int(value)) => Mixed::Int(*value),
             Some(CaseValue::Text(text)) => Mixed::String(Text::new(text.clone())),
             None => match kind {
