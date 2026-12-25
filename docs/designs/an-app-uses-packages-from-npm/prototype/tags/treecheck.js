@@ -1,0 +1,16 @@
+import { place } from "./src/host.js";
+const settle = () => new Promise((done) => setTimeout(done, 120));
+const parts = new Map();
+customElements.define("sharp-part", class extends HTMLElement { connectedCallback() { const make = parts.get(this.getAttribute("name")); if (make && !this.firstChild) this.append(make()); } });
+const text = (label, onclick) => () => { const one = document.createElement(onclick ? "button" : "b"); one.textContent = label; if (onclick) one.onclick = onclick; return one; };
+const report = {}; const errors = []; addEventListener("error", (e) => errors.push(String(e.message)));
+const put = async (need, name, props) => { const { draw, tags } = await import(`./out/trees-${need}.js`); const element = document.body.appendChild(document.createElement("div")); const placed = place(element, draw, tags[name]); placed.update(props); await settle(); return { element, placed }; };
+const run = async (key, work) => { try { report[key] = await work(); } catch (error) { report[key] = "THREW " + error; } };
+let clicks = 0;
+parts.set("trigger", text("open")); parts.set("content", text("from PHP#", () => clicks++));
+await run("react: Stripe card inside Elements", async () => { const { element } = await put("react", "Card", { t0: { stripe: null }, t1: { id: "card" } }); return element.innerHTML.slice(0, 80); });
+await run("react: Radix tooltip", async () => { const { element } = await put("react", "Tip", { t1: { open: true } }); const at = element.querySelector("sharp-part[name=content] button"); at?.click(); return [element.textContent.slice(0, 60), "PHP# clicks " + clicks]; });
+await run("react: a function that draws", async () => { let pressed; const draw = (name, [row]) => { const id = name + ":" + row.name; parts.set(id, text("PHP# " + row.name, () => (pressed = row.name))); return id; }; const { element, placed } = await put("react", "List", { draw, t0: { rows: [{ name: "Ada" }, { name: "Bo" }] } }); element.querySelectorAll("sharp-part button")[1].click(); const first = element.textContent; placed.update({ draw, t0: { rows: [{ name: "Bo" }, { name: "Cy" }] } }); await settle(); return [first, pressed, element.textContent]; });
+for (const [need, name] of [["vue", "Fold"], ["svelte", "Fold"]]) await run(need + ": collapsible", async () => { clicks = 0; const seen = []; const { element, placed } = await put(need, name, { t0: { defaultOpen: false, open: false, "onUpdate:open": (v) => seen.push(v), onOpenChange: (v) => seen.push(v) } }); const before = element.textContent.trim(); element.querySelector("button").click(); await settle(); placed.update({ t0: { open: true } }); await settle(); element.querySelector("sharp-part[name=content] button")?.click(); const after = element.textContent.trim(); placed.remove(); await settle(); return { before, seen, after, clicks, removed: element.textContent.trim() === "" }; });
+await run("solid: shared context", async () => { let got; const { element, placed } = await put("solid-js", "Pay", { t0: { amount: 5 }, t1: { onPick: (v) => (got = v) } }); const first = element.textContent; placed.update({ t0: { amount: 9 }, t1: { onPick: (v) => (got = v) } }); await settle(); element.querySelector("#solid-pay").click(); return [first, element.textContent, got]; });
+globalThis.report = report; globalThis.errors = errors; document.title = "done";
