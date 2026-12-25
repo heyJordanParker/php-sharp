@@ -1890,6 +1890,55 @@ echo PHP_VERSION_ID > 80500 ? 'new' : 'old', ';', PREG_PATTERN_ORDER, ';', IMAGE
     Ok(())
 }
 
+/// PHP 8.5 prints these.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_text_quotes_runs_and_aliases_as_php_does() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Made
+{
+    public static function run(string $view): int
+    {
+        require $view;
+        return 0;
+    }
+}
+";
+    let text = "<?php
+foreach ([\"\", \"a b\", \"it's\", \"\\xff\\xfe\", \"é\"] as $s) echo bin2hex(escapeshellarg($s)), ';';
+try { escapeshellarg(\"a\\x00b\"); } catch (ValueError $e) { echo $e->getMessage(), \"\\n\"; }
+echo sys_get_temp_dir() !== '' ? 't' : 'f', getmypid() > 0 ? 'p' : 'n', \"\\n\";
+var_export([shell_exec(\"echo hi; echo there\"), shell_exec(\"true\")]);
+try { shell_exec(\"\"); } catch (ValueError $e) { echo $e->getMessage(), \"\\n\"; }
+function first($name) { echo 'load:', $name, ';'; }
+spl_autoload_register('first');
+echo class_alias('Nope', 'C') ? 'yes' : 'no', ';', class_alias('Error', 'Ns\\\\D') ? 'yes' : 'no', ';';
+echo class_exists('\\\\ns\\\\d', false) ? 'yes' : 'no', ';', class_alias('Error', 'NS\\\\D') ? 'yes' : 'no', ';';
+try { throw new \\Ns\\D('aliased'); } catch (\\Ns\\D $e) { echo $e->getMessage(), \"\\n\"; }
+";
+    let folder = tempfile::tempdir()?;
+    let view = folder.path().join("view.php");
+    std::fs::write(&view, text)?;
+    let path = view.as_os_str().as_encoded_bytes().to_vec();
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(path)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"run", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    let said = concat!(
+        "2727;2761206227;276974275c27277327;2727;27c3a927;",
+        "escapeshellarg(): Argument #1 ($arg) must not contain any null bytes\ntp\n",
+        "array (\n  0 => 'hi\nthere\n',\n  1 => NULL,\n)shell_exec(): Argument #1 ($command) must not be empty\n",
+        "load:Nope;\nWarning: Class \"Nope\" not found in {view} on line 9\nno;yes;yes;",
+        "\nWarning: Cannot redeclare class NS\\D in {view} on line 10\nno;aliased\n0\n",
+    );
+    let view = view.canonicalize()?.display().to_string();
+    assert_eq!(compiled(&program)?, said.replace("{view}", &view));
+
+    Ok(())
+}
+
 /// PHP 8.5 prints this line.
 #[cfg(feature = "llvm")]
 #[test]
