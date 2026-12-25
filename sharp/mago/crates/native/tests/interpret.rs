@@ -5080,3 +5080,17 @@ fn a_text_s_property_with_no_type_starts_as_null() -> Result<(), Box<dyn std::er
 
     Ok(())
 }
+
+#[test]
+fn a_text_runs_the_operators_only_php_has() -> Result<(), Box<dyn std::error::Error>> {
+    let file = std::env::temp_dir().join("sharp-interpret-operators.php");
+    let text = "<?php $a = 6; $b = 3; $s = 'AB'; \
+        echo $a & $b, $a | $b, $a ^ $b, $a << $b, $a >> 1, $a ** $b, $a <=> $b, ~$a, '|', $s | '  ', '|'; \
+        $a &= 3; $a <<= 4; $a /= 2; $a **= 2; echo $a, '|', +'7', @$b, (int) (true xor false), (false or true and true);";
+    std::fs::write(&file, text)?;
+    let mut output = Vec::new();
+    mago_native::eval::include(&file, false, &mut output)?;
+    assert_eq!(String::from_utf8(output)?, "2754832161-7|ab|256|7311");
+
+    Ok(())
+}

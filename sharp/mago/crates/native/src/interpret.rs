@@ -7,6 +7,7 @@
 #![expect(clippy::float_arithmetic, reason = "these are the running program's own `float`s")]
 
 mod generator;
+mod operators;
 mod write;
 
 use std::cell::Cell;
@@ -547,6 +548,18 @@ enum Instruction {
         to: Register,
         class: u32,
         case: u16,
+    },
+    /// An operator only a text has, on two values of any type.
+    Operate {
+        operator: Binary,
+        to: Register,
+        left: Register,
+        right: Register,
+    },
+    /// `~` of a value of any type.
+    BitNot {
+        to: Register,
+        from: Register,
     },
     SetField {
         object: Register,
@@ -1364,6 +1377,10 @@ fn turns(
                 Instruction::RemainderImmediate { to, left, right } => {
                     word!(to) = word!(left).wrapping_rem(i64::from(right));
                 }
+                Instruction::Operate { operator, to, left, right } => {
+                    value!(to) = ran!(operators::operate(operator, &value!(left), &value!(right)));
+                }
+                Instruction::BitNot { to, from } => value!(to) = ran!(operators::not(&value!(from))),
                 Instruction::Int { operator, to, left, right } => {
                     word!(to) = divided!(integers(operator, word!(left), word!(right)));
                 }
