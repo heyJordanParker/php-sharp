@@ -713,8 +713,8 @@ struct Code {
     instructions: Vec<Instruction>,
     /// Where each statement's instructions start, and the file and line it is written at.
     lines: Vec<(u32, u32, u32)>,
-    /// The registers that are globals, each with its name.
-    globals: Vec<(Text, Register)>,
+    /// The registers that are globals, each with the place of its name in the table of them.
+    globals: Vec<(usize, Register)>,
     /// Where each parameter goes, and its type.
     parameters: Vec<(Slot, Type)>,
     returns: Option<Type>,
@@ -884,21 +884,21 @@ fn placed(exception: Mixed, written: &Written, code: &Code, after: usize) -> Mix
 /// Gives each global the frame has back to its table. The value a frame that goes on reads is `kept`.
 #[cold]
 #[inline(never)]
-fn publish(globals: &[(Text, Register)], values: &mut [Mixed], kept: Register, leaving: bool) {
-    for (name, register) in globals {
-        if let Some(held) = values.get_mut(usize::from(*register)) {
-            let copied = leaving || *register == kept;
-            statics::give_back(name, || if copied { held.clone() } else { std::mem::replace(held, Mixed::Null) });
+fn publish(globals: &[(usize, Register)], values: &mut [Mixed], kept: Register, leaving: bool) {
+    for &(place, register) in globals {
+        if let Some(held) = values.get_mut(usize::from(register)) {
+            let copied = leaving || register == kept;
+            statics::give_back(place, || if copied { held.clone() } else { std::mem::replace(held, Mixed::Null) });
         }
     }
 }
 
 #[cold]
 #[inline(never)]
-fn load(globals: &[(Text, Register)], values: &mut [Mixed]) {
-    for (name, register) in globals {
-        if let Some(value) = statics::borrow(name)
-            && let Some(held) = values.get_mut(usize::from(*register))
+fn load(globals: &[(usize, Register)], values: &mut [Mixed]) {
+    for &(place, register) in globals {
+        if let Some(value) = statics::borrow(place)
+            && let Some(held) = values.get_mut(usize::from(register))
         {
             *held = value;
         }

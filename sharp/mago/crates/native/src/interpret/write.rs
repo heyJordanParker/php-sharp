@@ -1,5 +1,6 @@
 //! Writes each function of the middle form as the instructions the loop runs.
 
+use sharp_runtime::statics;
 use sharp_runtime::value::Text;
 
 use crate::eval::Runs;
@@ -88,7 +89,7 @@ struct Writer<'program> {
     instructions: Vec<Instruction>,
     lines: Vec<(u32, u32, u32)>,
     /// The registers that are globals, each with its name.
-    globals: Vec<(Text, Register)>,
+    globals: Vec<(usize, Register)>,
     /// The first free register of each file, and the most ever taken.
     next: [Register; 2],
     most: [Register; 2],
@@ -600,7 +601,7 @@ impl Writer<'_> {
                     if held.file != File::Value {
                         return Err("A global that is not a value".to_owned());
                     }
-                    self.globals.push((Text::new(name.clone()), held.at));
+                    self.globals.push((statics::place(name), held.at));
                 }
                 // Before the first of them the frame has none, as at its start.
                 self.instructions.push(Instruction::Load);
