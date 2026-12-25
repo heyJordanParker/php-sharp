@@ -197,3 +197,35 @@ fn preg_quote_escapes_what_a_pattern_reads() {
     assert_eq!(preg_quote(b"a/b", Some(b"/")), b"a\\/b");
     assert_eq!(preg_quote(b"a/b", None), b"a/b");
 }
+
+#[test]
+fn splits_by_the_limit_and_the_flags() {
+    let split = |limit, flags| {
+        sharp_runtime::pcre::preg_split_pieces(b"/(,)|;/", b"a,;b,c", limit, flags, &mut |_| {}).unwrap_or_default()
+    };
+    let some = |pieces: &[&'static str]| pieces.iter().map(|piece| Some(piece.as_bytes())).collect::<Vec<_>>();
+
+    assert_eq!(split(-1, 0), some(&["a", "", "b", "c"]));
+    assert_eq!(split(2, 0), some(&["a", ";b,c"]));
+    assert_eq!(split(-5, 0), some(&["a,;b,c"]));
+    assert_eq!(split(3, 1), some(&["a", "b", "c"]));
+    assert_eq!(split(-1, 2), some(&["a", ",", "", "b", ",", "c"]));
+}
+
+#[test]
+fn replaces_by_a_callback_that_matches_too_and_keeps_the_last_error() {
+    use sharp_runtime::pcre::preg_last_error;
+    use sharp_runtime::pcre::preg_replace_callback;
+
+    let answer = preg_replace_callback(b"/\\d+/", b"a1b22", -1, &mut |_| {}, &mut |matched| {
+        let digits = matched.groups.first().and_then(|group| group.value).unwrap_or_default();
+        assert!(matches!(sharp_runtime::pcre::preg_match(br"/(\d)/", b"99", &mut |_| {}), Ok(Some(_))));
+
+        Some([b"<".as_slice(), digits, b">"].join(&b""[..]))
+    });
+
+    assert_eq!(answer, Ok(Some((b"a<1>b<22>".to_vec(), 2))));
+    assert_eq!(preg_last_error(), None);
+    assert_eq!(preg_match(b"/./u", b"\xff", &mut |_| {}), Err(sharp_runtime::pcre::PregError::BadUtf8));
+    assert_eq!(preg_last_error(), Some(sharp_runtime::pcre::PregError::BadUtf8));
+}
