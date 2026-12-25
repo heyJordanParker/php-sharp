@@ -4405,7 +4405,7 @@ impl IncrementalAnalysisService {
                     .filter(|(symbol, answer)| {
                         merged_codebase
                             .function_likes
-                            .get(*symbol)
+                            .get(symbol)
                             .is_some_and(|method| method.return_from_body.is_some())
                             || change_fingerprint(**symbol, &merged_codebase, &session) != **answer
                     })

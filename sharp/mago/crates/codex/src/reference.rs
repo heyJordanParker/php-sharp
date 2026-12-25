@@ -362,6 +362,10 @@ pub struct SymbolReferences {
     /// that it directly references (e.g., via `parent::method()`).
     symbol_references_to_overridden_members: StableMap<SymbolIdentifier, StableSet<SymbolIdentifier>>,
 
+    /// The members each symbol/member read the signature of, as [`crate::member_reads`] records them. They say what a
+    /// change sends to analysis again, and no check of what code uses reads them.
+    member_reads: References<SymbolIdentifier>,
+
     /// Maps a referencing function/method (`FunctionLikeIdentifier`) to a set of functions/methods (`FunctionLikeIdentifier`)
     /// whose return values it references/uses. Used for dead code analysis on return values.
     functionlike_references_to_functionlike_returns:
@@ -1149,6 +1153,13 @@ impl SymbolReferences {
             .insert(referenced_functionlike);
     }
 
+    /// Records each member read, by its reader, that [`crate::member_reads`] recorded.
+    pub fn add_member_reads(&mut self, reads: impl IntoIterator<Item = (SymbolIdentifier, SymbolIdentifier)>) {
+        for (reader, member) in reads {
+            self.member_reads.extend_from(reader, std::iter::once(member));
+        }
+    }
+
     /// Merges references from another `SymbolReferences` instance into this one.
     /// Existing references are extended, not replaced.
     #[inline]
@@ -1164,6 +1175,9 @@ impl SymbolReferences {
         }
         for (k, v) in other.attribute_references_in_signature {
             self.attribute_references_in_signature.extend_from(k, v);
+        }
+        for (k, v) in other.member_reads {
+            self.member_reads.extend_from(k, v);
         }
         for (k, v) in other.symbol_references_to_overridden_members {
             self.symbol_references_to_overridden_members.entry(k).or_default().extend(v);
@@ -1260,6 +1274,7 @@ impl SymbolReferences {
             .chain(self.symbol_references_to_symbols_in_signature.referrers(target))
             .chain(self.attribute_references.referrers(target))
             .chain(self.attribute_references_in_signature.referrers(target))
+            .chain(self.member_reads.referrers(target))
             .map(|from| ReferenceOrigin::Symbol(*from))
             .chain(
                 self.file_references_to_symbols
@@ -1466,6 +1481,7 @@ impl SymbolReferences {
                 .symbol_references_to_symbols
                 .referrers(&item)
                 .chain(self.attribute_references.referrers(&item))
+                .chain(self.member_reads.referrers(&item))
                 .filter(|from| {
                     codebase.function_likes.get(from).is_some_and(|method| method.return_from_body.is_some())
                 });
@@ -1488,6 +1504,7 @@ impl SymbolReferences {
                 .chain(self.symbol_references_to_symbols_in_signature.referrers(item))
                 .chain(self.attribute_references.referrers(item))
                 .chain(self.attribute_references_in_signature.referrers(item))
+                .chain(self.member_reads.referrers(item))
             {
                 invalidate(*from, &mut invalid_bodies, &mut partially_invalid_symbols);
             }
@@ -1534,6 +1551,12 @@ impl SymbolReferences {
         for (key, refs) in &previous.symbol_references_to_symbols {
             if is_safe(key) && !self.symbol_references_to_symbols.contains_key(key) {
                 self.symbol_references_to_symbols.insert_set(*key, refs.iter().copied());
+            }
+        }
+
+        for (key, refs) in &previous.member_reads {
+            if is_safe(key) && !self.member_reads.contains_key(key) {
+                self.member_reads.insert_set(*key, refs.iter().copied());
             }
         }
 
@@ -1599,6 +1622,7 @@ impl SymbolReferences {
         for key in symbols_and_members {
             self.symbol_references_to_symbols.remove(key);
             self.attribute_references.remove(key);
+            self.member_reads.remove(key);
             self.symbol_references_to_overridden_members.remove(key);
             self.property_write_references.remove(key);
             self.property_read_references.remove(key);
@@ -1661,6 +1685,7 @@ impl SymbolReferences {
         self.symbol_references_to_symbols_in_signature
             .retain(|referencing_item, _| !invalid_symbols_and_members.contains(referencing_item));
         self.attribute_references.retain(|referencing_item, _| !invalid_symbols_and_members.contains(referencing_item));
+        self.member_reads.retain(|referencing_item, _| !invalid_symbols_and_members.contains(referencing_item));
         self.attribute_references_in_signature
             .retain(|referencing_item, _| !invalid_symbols_and_members.contains(referencing_item));
         self.symbol_references_to_overridden_members
@@ -1692,6 +1717,7 @@ impl SymbolReferences {
         self.symbol_references_to_symbols.retain(|k, _| is_safe(k));
         self.symbol_references_to_symbols_in_signature.retain(|k, _| is_safe(k));
         self.attribute_references.retain(|k, _| is_safe(k));
+        self.member_reads.retain(|k, _| is_safe(k));
         self.attribute_references_in_signature.retain(|k, _| is_safe(k));
         self.symbol_references_to_overridden_members.retain(|k, _| is_safe(k));
         self.property_write_references.retain(|k, _| is_safe(k));
@@ -1719,6 +1745,7 @@ impl SymbolReferences {
             self.symbol_references_to_symbols_in_signature.remove(key);
             self.attribute_references.remove(key);
             self.attribute_references_in_signature.remove(key);
+            self.member_reads.remove(key);
             self.symbol_references_to_overridden_members.remove(key);
             self.property_write_references.remove(key);
             self.property_read_references.remove(key);

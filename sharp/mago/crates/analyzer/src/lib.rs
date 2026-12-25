@@ -282,6 +282,7 @@ impl<'ctx, 'ast, 'arena> Analyzer<'ctx, 'ast, 'arena> {
         #[cfg(not(target_arch = "wasm32"))]
         let finish_start = trace_enabled.then(std::time::Instant::now);
         analysis_result.symbol_references.extend(std::mem::take(&mut artifacts.symbol_references));
+        analysis_result.symbol_references.add_member_reads(mago_codex::member_reads::take());
         context.finish_collector(analysis_result);
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(start) = finish_start {

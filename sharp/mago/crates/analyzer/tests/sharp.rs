@@ -17343,7 +17343,7 @@ fn an_unchecked_method_records_nothing_about_its_end() {
     let shapes = "<?php\n\nnamespace App;\n\nfinal class Shapes\n{\n    public function checked() { $x = 1; }\n\n    public function skipped() { return 1; }\n}\n";
     let (_, artifacts, _) =
         analyze_refined(&PLUGIN_REGISTRY, settings(), ("src/App/Shapes.php", shapes), &[], &LIBRARY, |codebase| {
-            for ((_, method), metadata) in &mut codebase.function_likes {
+            for ((_, method), metadata) in codebase.function_likes.iter_mut() {
                 if method.as_bytes() == b"skipped" {
                     metadata.flags |= MetadataFlags::UNCHECKED;
                 }

@@ -2118,6 +2118,78 @@ fn an_edit_of_a_constructor_asks_only_the_methods_that_create_its_class() {
     assert_eq!(asked_by_edit[2], ["App\\Shop\\Till.make"]);
 }
 
+/// Each edit of a constructor that changes what code reads, which never creates the class, finds what a first build does.
+#[test]
+fn an_edit_of_a_constructor_reaches_each_read_of_it() {
+    let line = |parameters: &str| {
+        format!("namespace App;\n\npublic class Line\n{{\n    public Line({parameters}) {{ }}\n}}\n")
+    };
+    let reads = "namespace App;\n\npublic class Reads\n{\n    public Line got(Map<string, Any?> input) => Line.parse(input).unwrap();\n}\n";
+    let money = |condition: &str| {
+        format!(
+            "namespace App;\n\npublic class Money\n{{\n    public Money(public int amount {{ get; }}){condition} {{ }}\n}}\n"
+        )
+    };
+    let till = "namespace App;\n\npublic class Till\n{\n    public static int need(int cents) when cents >= 0 => cents;\n\n    public int spend(Money money) => Till.need(money.amount);\n}\n";
+    let order = |parameters: &str| {
+        format!("namespace App;\n\npublic class OrderRoute\n{{\n    public OrderRoute({parameters}) {{ }}\n}}\n")
+    };
+    let web = "namespace App;\n\nimport Sharp.Net.RoutePath;\nimport Sharp.Net.Routes;\n\npublic class Web\n{\n    public void show() { }\n\n    public void map(Routes routes, RoutePath<OrderRoute> path)\n    {\n        routes.get(path, this.show, defaults: [\"page\": 2]);\n    }\n}\n";
+    let route_path = "namespace Sharp.Net;\n\npublic class RoutePath<TRoute>\n{\n}\n";
+    let mapper = "namespace Sharp.Net;\n\npublic class Routes\n{\n    public void get<TRoute>(RoutePath<TRoute> path, Function<void()> handler, Map<string, int>? defaults = null) { }\n}\n";
+    let note = |body: &str| {
+        format!(
+            "namespace App;\n\npublic class Note\n{{\n    public required string text {{ get; init; }}\n\n    public Note(string start = \"\") {{ {body}}}\n\n    public Note.blank() : this() {{ }}\n}}\n"
+        )
+    };
+    let writer = "namespace App;\n\npublic class Writer\n{\n    public Note make() => new Note.blank() { };\n}\n";
+    let database = |source: &[String; 4]| {
+        project(&[
+            ("app/Line.sharp", source[0].as_str()),
+            ("app/Reads.sharp", reads),
+            ("app/Money.sharp", source[1].as_str()),
+            ("app/Till.sharp", till),
+            ("app/OrderRoute.sharp", source[2].as_str()),
+            ("app/Web.sharp", web),
+            ("vendor/heyjordanparker/php-sharp-composer/library/Sharp/Net/RoutePath.sharp", route_path),
+            ("vendor/heyjordanparker/php-sharp-composer/library/Sharp/Net/Routes.sharp", mapper),
+            ("app/Note.sharp", source[3].as_str()),
+            ("app/Writer.sharp", writer),
+        ])
+    };
+
+    let unedited = [
+        line("public string sku { get; }"),
+        money(" when amount >= 0"),
+        order("int page = 1"),
+        note("this.text = start; "),
+    ];
+    let edits = [
+        (0, line("public string sku { get; }, Function<void()> done")),
+        (1, money("")),
+        (2, order("int size = 1")),
+        (3, note("")),
+    ];
+    let mut warm = analyzed_for_lowering(&database(&unedited));
+    let mut missed: Vec<(usize, Vec<String>, Vec<String>)> = Vec::new();
+    for (at, edited) in edits {
+        let mut states = unedited.clone();
+        states[at] = edited;
+        for source in [&states, &unedited] {
+            let edit = database(source);
+            warm.update_database(edit.read_only());
+            let found = messages(&warm.analyze_incremental(None).expect("the warm path runs").issues);
+            let first = messages(&analyzed_for_lowering(&edit).analyze().expect("the analysis runs").issues);
+            if found != first {
+                let lacking: Vec<String> = first.iter().filter(|message| !found.contains(message)).cloned().collect();
+                let stale: Vec<String> = found.iter().filter(|message| !first.contains(message)).cloned().collect();
+                missed.push((at, lacking, stale));
+            }
+        }
+    }
+    assert_eq!(missed, Vec::new());
+}
+
 /// The compiled files and the [`CompiledFiles`] of a compile of `service` that keeps each file `last` and
 /// `previous`, the compiled files of the last compile by name, hold whose key holds, and the name of each file whose
 /// compiled file it read. `intact` tells it which compiled files are the ones `previous` holds.
