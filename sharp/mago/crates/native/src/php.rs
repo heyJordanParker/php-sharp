@@ -127,6 +127,7 @@ pub fn lower(
         closures: HashMap::default(),
         named: HashSet::default(),
         runs_text: false,
+        raises: false,
         foreign: HashSet::default(),
         caught: Vec::new(),
         lambdas: Vec::new(),
@@ -382,6 +383,8 @@ struct Front<'program> {
     named: HashSet<Vec<u8>>,
     /// Whether the program runs text, which calls any method by name.
     runs_text: bool,
+    /// Whether the runtime throws one of PHP's exceptions, which it finds by its class's name.
+    raises: bool,
     /// The classes of PHP's own that a text takes from the program that runs it.
     foreign: HashSet<usize>,
     /// The classes each `catch` of a script names, which its types count.
@@ -808,11 +811,11 @@ impl<'program> Front<'program> {
 
     /// Has every method a call by name can reach written, of each class that is used.
     fn reach_by_name(&mut self) -> Result<(), Unsupported> {
-        if self.script || (self.named.is_empty() && !self.runs_text) {
+        if self.script || (self.named.is_empty() && !self.runs_text && !self.raises) {
             return Ok(());
         }
-        // A text makes PHP's exceptions from the program's own classes, so a `catch` of the program takes them.
-        if self.runs_text {
+        // A text or the runtime makes PHP's exceptions from the program's own classes, so a `catch` of the program takes them.
+        if self.runs_text || self.raises {
             for declared in 0..self.classes.len() {
                 if self.classes[declared].file != BUILT_IN || self.classes[declared].class.is_none() {
                     continue;

@@ -360,10 +360,12 @@ fn emit<'context>(
     for (function, value) in program.functions.iter().zip(&functions) {
         writer(*value).write(function)?;
     }
-    // Only a program that runs text, or calls a method by name, is called by name. `main` declares the names before
-    // anything else, since not every platform runs a list of constructors.
+    // Only a program that runs text, calls a method by name, or has the runtime throw an exception by its class's name
+    // is called by name. `main` declares the names before anything else, since not every platform runs a list of
+    // constructors.
     let mut names_declared = None;
-    let by_name = ["sharp_eval", "sharp_include", "sharp_require", "sharp_call_method"];
+    let by_name =
+        ["sharp_eval", "sharp_include", "sharp_require", "sharp_call_method", "sharp_property_set", "sharp_unpack"];
     if by_name.iter().any(|name| module.get_function(name).is_some()) {
         let constructor = module.add_function("declare.names", nothing.fn_type(&[], false), Some(Linkage::Internal));
         let builder = context.create_builder();
@@ -2408,6 +2410,10 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 // The function reads each `string` it takes and keeps none.
                 for argument in arguments {
                     self.release(argument)?;
+                }
+                // These throw, and their result has no place for what they threw.
+                if matches!(*symbol, "sharp_property_set" | "sharp_unpack") {
+                    self.crossed()?;
                 }
                 return Ok(call.try_as_basic_value().basic());
             }
