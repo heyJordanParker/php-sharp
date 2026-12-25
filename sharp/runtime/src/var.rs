@@ -1,8 +1,6 @@
 //! ext/standard/var.c.
 
-use std::num::IntErrorKind;
-
-use crate::Warn;
+use crate::classes::std_class;
 use crate::console;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
@@ -432,54 +430,38 @@ fn export(value: &Mixed, level: usize, open: &mut Vec<Reference>, written: &mut 
             }
         }
         Mixed::String(text) => export_text(text, written),
-        Mixed::Array(array) => export_array(array, level, open, written),
-        Mixed::Map(table) => export_array(&Array::of_map(table), level, open, written),
-        Mixed::Set(table) => export_array(&Array::of_set(table), level, open, written),
-        Mixed::Object(object) => export_object(object, level, open, written),
+        Mixed::Array(array) => export_array(array, level, written),
+        Mixed::Map(table) => export_array(&Array::of_map(table), level, written),
+        Mixed::Set(table) => export_array(&Array::of_set(table), level, written),
+        Mixed::Object(object) => match std_class::properties(object) {
+            Some(properties) => export_std_class(&properties, level, written),
+            None => panic!("an object's form needs its class"),
+        },
         Mixed::Resource(_) => written.extend_from_slice(b"NULL"),
     }
 }
 
-fn export_object(object: &Reference, level: usize, open: &mut Vec<Reference>, written: &mut Vec<u8>) {
-    if open.iter().any(|held| held.same(object)) {
-        names::warn("var_export does not handle circular references");
-        written.extend_from_slice(b"NULL");
-        return;
-    }
-    let Some(shape) = shape(object) else {
-        let _ = names::raise(b"Error", "var_export() of this object is not answered yet");
-        return;
-    };
+fn export_std_class(properties: &Array, level: usize, written: &mut Vec<u8>) {
     let indent = |written: &mut Vec<u8>, spaces: usize| written.resize(written.len() + spaces, b' ');
     if level > 1 {
         written.push(b'\n');
         indent(written, level - 1);
     }
-    // A `stdClass` is written as the cast that makes it, and any other object as its class's `__set_state`.
-    let dynamic = shape.class == b"stdClass";
-    if dynamic {
-        written.extend_from_slice(b"(object) array(\n");
-    } else {
-        written.push(b'\\');
-        written.extend_from_slice(&shape.class);
-        written.extend_from_slice(b"::__set_state(array(\n");
-    }
-    open.push(object.clone());
-    for property in &shape.properties {
+    written.extend_from_slice(b"(object) array(\n");
+    for (key, value) in properties.iter() {
         indent(written, level + 2);
-        match key_of(&Text::new(property.name.clone())) {
+        match key {
             Key::Word(key) => written.extend_from_slice(itoa::Buffer::new().format(key).as_bytes()),
             Key::Text(key) => export_text(&key, written),
         }
         written.extend_from_slice(b" => ");
-        export(&property.value, level + 2, open, written);
+        export(&value, level + 2, written);
         written.extend_from_slice(b",\n");
     }
-    open.pop();
     if level > 1 {
         indent(written, level - 1);
     }
-    written.extend_from_slice(if dynamic { b")" } else { b"))" });
+    written.push(b')');
 }
 
 fn export_text(text: &[u8], written: &mut Vec<u8>) {
