@@ -11,4 +11,7 @@ jobs:
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: |
+          SHARP_IMAGE=build sharp/docker/run timeout 900 sh -c 'cd sharp/mago &&
+            CARGO_TARGET_DIR=/src/sharp/build/library-speed cargo test --locked -p sharp-runtime --test sharp-runtime'
       - run: sharp/bin/library-speed
