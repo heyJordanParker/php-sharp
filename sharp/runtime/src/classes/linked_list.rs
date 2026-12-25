@@ -107,13 +107,8 @@ const METHODS: [(&[u8], Call); 22] = [
     (b"__serialize", serialized),
 ];
 
-pub(crate) static LIST_CLASS: BuiltIn = BuiltIn {
-    name: b"SplDoublyLinkedList",
-    table: &LIST,
-    make: construct_list,
-    methods: &METHODS,
-    statics: &[],
-};
+pub(crate) static LIST_CLASS: BuiltIn =
+    BuiltIn { name: b"SplDoublyLinkedList", table: &LIST, make: construct_list, methods: &METHODS, statics: &[] };
 
 pub(crate) static STACK_CLASS: BuiltIn =
     BuiltIn { name: b"SplStack", table: &STACK, make: construct_stack, methods: &METHODS, statics: &[] };
