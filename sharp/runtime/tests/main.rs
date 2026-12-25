@@ -32,6 +32,7 @@ mod number;
 mod output;
 mod pack;
 mod parse;
+mod password;
 mod pcre;
 mod process;
 mod random;
