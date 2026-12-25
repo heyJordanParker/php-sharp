@@ -101,6 +101,7 @@ use crate::web;
 
 mod any;
 mod awaits;
+mod constants;
 mod cycles;
 mod facts;
 mod inheritance;
@@ -573,6 +574,8 @@ pub struct Declared {
     members: Vec<members::Member>,
     /// The methods it declares, as reflection reads them.
     reflected_methods: Vec<methods::Method>,
+    /// The constants it declares, as reflection reads them.
+    reflected_constants: Vec<constants::Constant>,
     /// Whether a backed struct computes its value, which its `==` then compares.
     computes_value: bool,
     /// The exception type of `Sharp` the class extends.
@@ -2816,6 +2819,7 @@ impl<'program> Front<'program, '_> {
                 _ => return self.refuse(member, "An interface member that is not a method or a property to read"),
             }
         }
+        let reflected_constants = self.declared_constants(&interface.members, &type_parameters);
         // An interface names the interfaces it extends after `:`.
         let implements = self.heritage(interface.inheritance.as_ref(), &type_parameters)?;
 
@@ -2843,6 +2847,7 @@ impl<'program> Front<'program, '_> {
             reflected: None,
             members: Vec::new(),
             reflected_methods: Vec::new(),
+            reflected_constants,
             computes_value: false,
             value: None,
             exception: None,
@@ -3698,7 +3703,8 @@ impl<'program> Front<'program, '_> {
             }
         }
         // Much of what a member's reflection reads is not compiled yet, so each member compiles only where it is read.
-        let reflects = [b"sharp\\property".as_slice(), b"sharp\\field", b"sharp\\method", b"sharp\\parameter"];
+        let reflects =
+            [b"sharp\\property".as_slice(), b"sharp\\field", b"sharp\\method", b"sharp\\parameter", b"sharp\\constant"];
         if reflects.contains(&self.key(class).as_slice()) {
             for method in &mut methods {
                 method.when_used = true;
@@ -3717,6 +3723,7 @@ impl<'program> Front<'program, '_> {
         let reflected = self.reflected(class, &type_parameters)?;
         let members = self.declared_members(class, &type_parameters);
         let reflected_methods = self.declared_reflected_methods(class, &type_parameters);
+        let reflected_constants = self.declared_constants(class.members, &type_parameters);
 
         Ok(Declared {
             file: self.checked.file().name.to_vec(),
@@ -3737,6 +3744,7 @@ impl<'program> Front<'program, '_> {
             reflected,
             members,
             reflected_methods,
+            reflected_constants,
             exception,
             is_interface: false,
             is_abstract: class.is_abstract,
@@ -3981,6 +3989,7 @@ impl<'program> Front<'program, '_> {
                 reflected: None,
                 members: Vec::new(),
                 reflected_methods: Vec::new(),
+                reflected_constants: Vec::new(),
                 computes_value: false,
                 value: value.clone(),
                 variant: {
@@ -7447,6 +7456,13 @@ impl<'program> Front<'program, '_> {
                 && let [Argument::Positional(read_on), Argument::Positional(method)] = arguments.arguments.as_slice()
             {
                 return self.method_read(body, name.value, read_on.value, method.value);
+            }
+            if self.names_internal(object)
+                && name.value == b"constant"
+                && let [Argument::Positional(declaring), Argument::Positional(constant)] =
+                    arguments.arguments.as_slice()
+            {
+                return self.constant_value(body, declaring.value, constant.value);
             }
             if self.names_internal(object) && name.value == b"parseAs" {
                 return self.parsed_as(body, expression, arguments);

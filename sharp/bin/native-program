@@ -6681,5 +6681,78 @@ none
 OUTPUT
 echo "The native program's methods of a class value ran as expected."
 
+# `constants()` of a class value and the values of its literal constants, spec section 25.
+cd "$project"
+"$sharp" new console constant-reads-app
+cd constant-reads-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        const constants = typeof(Limits).constants();
+        this.console.writeLine(constants.map(found => found.name).join(","));
+        for (const found of constants) {
+            this.console.writeLine(`${found.name} ${found.declaringClass.name()} ${found.type.name()}`);
+        }
+        this.console.writeLine(`${constants[0].value() as int ?? 0} ${constants[1].value() as string ?? ""}`);
+        this.console.writeLine(`${constants[0].type == typeof(int)} ${constants[0].value() as int == Limits.MAX}`);
+        this.console.writeLine(`${typeof(int).constants().count()} ${typeof(Named).constants().count()}`);
+    }
+}
+SHARP
+cat > app/Base.sharp <<'SHARP'
+namespace App;
+
+internal class Base
+{
+    public const float RATE = 1.5;
+    public const bool ON = true;
+}
+SHARP
+cat > app/Named.sharp <<'SHARP'
+namespace App;
+
+internal interface Named
+{
+    const string KIND = "named";
+}
+SHARP
+cat > app/Limits.sharp <<'SHARP'
+namespace App;
+
+internal class Limits : Base, Named
+{
+    public const int MAX = 10;
+    public const string PREFIX = "lim";
+    public const Map<string, int> PER_SIZE = ["small": 2];
+    private const string CODE = "lim";
+
+    public string code() => Limits.CODE + Limits.PREFIX;
+}
+SHARP
+"$sharp" debug native "$project/constant-reads" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/constant-reads" > constant-reads.out
+diff - constant-reads.out <<'OUTPUT'
+MAX,PREFIX,PER_SIZE,CODE,RATE,ON,KIND
+MAX App.Limits int
+PREFIX App.Limits string
+PER_SIZE App.Limits Map<string, int>
+CODE App.Limits string
+RATE App.Base float
+ON App.Base bool
+KIND App.Named string
+10 lim
+true true
+0 1
+OUTPUT
+echo "The native program's constants of a class value ran as expected."
+
 cd "$root"
 "$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" sharp/bin/spec --native "$SHARP_RUNTIME_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES" "$sharp"
