@@ -9486,6 +9486,31 @@ ZEND_FUNCTION(Sharp_Internal_fill)
 	zend_update_property_ex(info->ce, receiver, name, value);
 }
 
+/* Spec section 25, for the library's `Sharp.Data` namespace alone: the read of the instance property `name` that
+ * `class_name` declares on `receiver`, a column of an entity, as `Property.get` reads it. `Sharp.Data` declares it with
+ * no effects, so `saveChanges` runs inside `Database.transaction`: a column is stored, and reading it runs no work. */
+ZEND_FUNCTION(Sharp_Internal_readColumn)
+{
+	zend_object *receiver;
+	zend_string *class_name;
+	zend_string *name;
+
+	ZEND_PARSE_PARAMETERS_START(3, 3)
+		Z_PARAM_OBJ(receiver)
+		Z_PARAM_STR(class_name)
+		Z_PARAM_STR(name)
+	ZEND_PARSE_PARAMETERS_END();
+
+	const zend_execute_data *caller = sharp_reflection_caller(execute_data);
+	const zend_class_entry *scope = caller ? caller->func->common.scope : NULL;
+	if (!scope || ZSTR_LEN(scope->name) < sizeof("Sharp\\Data\\") - 1
+			|| memcmp(ZSTR_VAL(scope->name), "Sharp\\Data\\", sizeof("Sharp\\Data\\") - 1) != 0) {
+		sharp_throw_invalid_operation("`readColumn` is for the code of Sharp.Data alone.");
+		RETURN_THROWS();
+	}
+	sharp_reflected_read(execute_data, receiver, class_name, name, return_value);
+}
+
 /* Whether the next use of the statics of `ce` runs code a project wrote, spec section 6: the `#statics` of `ce` or of a
  * class above it, which sets their initial values that aren't constant when the request builds them, or a static
  * constructor that has not run yet, see zend_sharp_static_constructors. */
