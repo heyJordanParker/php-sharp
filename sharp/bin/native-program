@@ -3490,6 +3490,160 @@ if (($(grep -c 'closed as the request ended' "$project/ending.log") != 2)); then
 fi
 echo "The native web program closed what each request left paused."
 
+# Each thread that answers a web app's requests keeps its own `singleton`, which it disposes as it stops. A `scoped`
+# service is one object for its request.
+mkdir -p "$project/kept-web/app"
+cd "$project/kept-web"
+printf '[workspace]\nname = "app/kept"\nversion = "0.1.0"\nnamespace = "App"\n' > sharp.toml
+cat > app/Module.sharp <<'SHARP'
+namespace App;
+
+module
+{
+    singleton Journal = Journal;
+    scoped Visit = Visit;
+    transient Reader = Reader;
+}
+SHARP
+cat > app/Journal.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+internal class Journal : Disposable
+{
+    private int entries = 0;
+
+    public Journal(
+        private Console console,
+    ) {}
+
+    public int next()
+    {
+        this.entries += 1;
+
+        return this.entries;
+    }
+
+    public void dispose() => this.console.writeLine(`journal closed after ${this.entries}`);
+}
+SHARP
+cat > app/Visit.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+internal class Visit : Disposable
+{
+    private int marks = 0;
+
+    public Visit(
+        private Console console,
+    ) {}
+
+    public int mark()
+    {
+        this.marks += 1;
+
+        return this.marks;
+    }
+
+    public void dispose() => this.console.writeLine("visit closed");
+}
+SHARP
+cat > app/Reader.sharp <<'SHARP'
+namespace App;
+
+internal class Reader
+{
+    public Reader(
+        private Visit visit,
+        private Journal journal,
+    ) {}
+
+    public int mark() => this.visit.mark();
+
+    public int next() => this.journal.next();
+}
+SHARP
+cat > app/Web.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Net.HttpContext;
+
+public class Web
+{
+    public Web(
+        private Visit visit,
+        private Reader reader,
+        private Journal journal,
+    ) {}
+
+    public void main(HttpContext context)
+    {
+        int first = this.journal.next();
+
+        context.response.write(`${this.visit.mark()} ${this.reader.mark()} ${this.reader.next() - first}`);
+    }
+}
+SHARP
+"$sharp" debug native "$project/kept" --runtime "$web_runtime" --system "$SHARP_SYSTEM_LIBRARIES"
+rm -f "$project/listening"
+mkfifo "$project/listening"
+"$project/kept" --listen 127.0.0.1:0 > "$project/listening" &
+server=$!
+exec 3< "$project/listening"
+read -r -t 30 _ _ _ address <&3
+for _ in first second third; do
+  output="$("$root/sharp/bin/network" curl --silent --show-error --max-time 10 "$address")"
+  if [[ $output != "1 2 1" ]]; then
+    kill "$server"
+    echo "The native web program's services answered: $output" >&2
+    exit 1
+  fi
+done
+kill "$server"
+timeout 10 cat <&3 > "$project/kept.log"
+wait "$server"
+exec 3<&-
+# The singletons hold the two entries of each of the three requests.
+entries="$(awk '/^journal closed after / { sum += $4 } END { print sum + 0 }' "$project/kept.log")"
+if ((entries != 6 || $(grep -c 'visit closed' "$project/kept.log") != 3)); then
+  echo "The native web program's services wrote: $(cat "$project/kept.log")" >&2
+  exit 1
+fi
+echo "The native web program kept each singleton by its thread, and each scoped service by its request."
+
+# A thread builds every singleton as it starts, so one that can't be built fails the start with its error.
+cat > app/Journal.sharp <<'SHARP'
+namespace App;
+
+internal class Journal
+{
+    private int entries = 0;
+
+    public Journal()
+    {
+        throw new InvalidOperationException("the journal cannot open");
+    }
+
+    public int next()
+    {
+        this.entries += 1;
+
+        return this.entries;
+    }
+}
+SHARP
+"$sharp" debug native "$project/unbuilt" --runtime "$web_runtime" --system "$SHARP_SYSTEM_LIBRARIES"
+code=0
+timeout 20 "$project/unbuilt" --listen 127.0.0.1:0 > "$project/unbuilt.log" 2>&1 || code=$?
+if ((code == 0 || code == 124)) || ! grep -q 'the journal cannot open' "$project/unbuilt.log"; then
+  echo "The native web program with a singleton that throws exited $code: $(cat "$project/unbuilt.log")" >&2
+  exit 1
+fi
+echo "The native web program failed its start on a singleton that cannot be built."
+
 # An `HttpHeaders` reads a header by its name written in any case, loops over each as a pair, and refuses a line break
 # and two names that differ only in case.
 cd "$project"

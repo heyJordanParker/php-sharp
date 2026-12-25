@@ -6,9 +6,9 @@ use inkwell::context::Context;
 use inkwell::module::Linkage;
 use inkwell::module::Module;
 use inkwell::types::BasicTypeEnum;
-use inkwell::values::PointerValue;
 use inkwell::values::BasicValueEnum;
 use inkwell::values::IntValue;
+use inkwell::values::PointerValue;
 
 use super::COUNTED_TAG;
 use super::ExceptionLayout;
@@ -16,8 +16,8 @@ use super::Failure;
 use super::Layout;
 use super::Writer;
 use super::value_type;
-use crate::mir::ClassId;
 use crate::mir;
+use crate::mir::ClassId;
 use crate::mir::Expression;
 use crate::mir::Type;
 

@@ -8,6 +8,17 @@ pub struct Program {
     pub classes: Vec<Class>,
     pub functions: Vec<Function>,
     pub main: FunctionId,
+    /// What each thread of a web app that answers requests runs around them.
+    pub worker: Option<Worker>,
+}
+
+/// A web app's thread: what builds its singletons as it starts, what disposes them as it stops, and the class whose
+/// one object holds them, which each thread has its own of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Worker {
+    pub start: FunctionId,
+    pub stop: FunctionId,
+    pub kept: ClassId,
 }
 
 /// A function's place in [`Program::functions`].

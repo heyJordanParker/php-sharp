@@ -84,7 +84,8 @@ fn exhausted() {
 /// # Safety
 ///
 /// `arguments` points at `count` strings that end in zero, `settings` at the `length` bytes of the program's
-/// `server.json`, and `handle` writes an exception or nothing to its `thrown`.
+/// `server.json`, and `handle`, `start` and `stop` each write an exception or nothing to their `thrown`. `start` and
+/// `stop` run on each thread that answers requests, as it starts and as it ends.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sharp_serve(
     count: c_int,
@@ -92,6 +93,8 @@ pub unsafe extern "C" fn sharp_serve(
     settings: *const u8,
     length: usize,
     handle: Handle,
+    start: Handle,
+    stop: Handle,
 ) -> c_int {
     // SAFETY: the caller's contract above.
     let arguments: Vec<&CStr> = (0..usize::try_from(count).unwrap_or(0))
@@ -120,7 +123,7 @@ pub unsafe extern "C" fn sharp_serve(
     let limit = settings.heap_hard_limit.filter(|limit| *limit > 0).unwrap_or_else(budget::share);
     budget::limit_to(limit, exhausted);
     c_int::from(
-        sharp_server::run_replaceable(Box::leak(Box::new(Program { handle, limit })), settings, serving)
+        sharp_server::run_replaceable(Box::leak(Box::new(Program { handle, start, stop, limit })), settings, serving)
             != ExitCode::SUCCESS,
     )
 }
@@ -128,7 +131,23 @@ pub unsafe extern "C" fn sharp_serve(
 /// The compiled program, as the server's app.
 struct Program {
     handle: Handle,
+    start: Handle,
+    stop: Handle,
     limit: usize,
+}
+
+/// Runs what a thread runs as it starts or ends, and says whether nothing left it, after writing what did.
+fn ran(run: Handle) -> bool {
+    let mut thrown = None;
+    // SAFETY: `sharp_serve`'s caller gives a function that writes its exception to `thrown`.
+    unsafe { run(&raw mut thrown) };
+    let Some(exception) = thrown else {
+        return true;
+    };
+    // SAFETY: the function writes an exception and nothing else there.
+    eprintln!("error: {}", unsafe { throw::describe(&exception) });
+
+    false
 }
 
 /// The problem details a request past `request-timeout` answers with, and those a failed one does, as ASP.NET Core's
@@ -141,7 +160,11 @@ const PROBLEM: &[u8] = b"content-type: application/problem+json\n";
 impl App for Program {
     fn start_worker(&self, timeout_seconds: i64) -> bool {
         SECONDS.set(timeout_seconds);
-        true
+        ran(self.start)
+    }
+
+    fn stop_worker(&self) {
+        ran(self.stop);
     }
 
     fn timer(&self) -> usize {

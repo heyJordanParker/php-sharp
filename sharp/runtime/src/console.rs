@@ -1,6 +1,8 @@
 //! The process's streams, the body `Sharp.IO.SystemConsole` has in a native executable.
 
+use std::cell::Cell;
 use std::cell::RefCell;
+use std::io::StdoutLock;
 use std::io::Write;
 
 use crate::Warn;
@@ -24,10 +26,22 @@ pub extern "C" fn sharp_console_write_int(value: i64) {
     write(|output| write!(output, "{value}"));
 }
 
+thread_local! {
+    /// The hold on standard output while this thread writes a line in parts.
+    static LINE: Cell<Option<StdoutLock<'static>>> = const { Cell::new(None) };
+}
+
+/// Starts a line, so that no other thread writes into it until `sharp_console_end_line`.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_console_begin_line() {
+    LINE.set(Some(std::io::stdout().lock()));
+}
+
 /// Writes a newline, and sends the line on.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_console_end_line() {
     write(|output| output.write_all(b"\n").and_then(|()| output.flush()));
+    LINE.take();
 }
 
 thread_local! {
