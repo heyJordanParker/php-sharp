@@ -222,6 +222,8 @@ while ($running !== [] || ($left !== [] && $in_time())) {
             $printed = file_get_contents("$build/$worker/printed");
             $said = file_get_contents("$build/$worker/said");
             $status = $state['signaled'] ? -$state['termsig'] : $state['exitcode'];
+            // A test expects the name run-tests.php gives its file.
+            $printed = str_replace('/zc.php', '/' . basename($test, '.phpt') . '.php', $printed);
             [$kind, $why] = judged($text, $printed, $said, $status);
             $note($kind, $test, $why);
         }
