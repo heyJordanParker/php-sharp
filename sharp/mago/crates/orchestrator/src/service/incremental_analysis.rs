@@ -1026,7 +1026,7 @@ struct SelectiveAnalysisOutput {
     late_symbol_references: SymbolReferences,
     late_symbol_references_by_file: HashMap<FileId, SymbolReferences>,
     reads_by_file: HashMap<FileId, AnalysisReads>,
-    /// What the before-analysis hooks and every callback of the hosts' pass read, for every file.
+    /// What the project-level hooks and every callback of the hosts' pass read, for every file.
     pass_reads: ExtensionReads,
     /// The entries of the workers' class logs the analysis's responses reported.
     class_logs: ClassLogs,
@@ -1133,7 +1133,7 @@ pub struct IncrementalAnalysisService {
     settings: Settings,
     parser_settings: ParserSettings,
     file_states: HashMap<FileId, Shared<FileState>>,
-    /// What the before-analysis hooks and every callback of the hosts' pass read in the last analysis, which counts for
+    /// What the project-level hooks and every callback of the hosts' pass read in the last analysis, which counts for
     /// every file, since a host can answer a later file from what it read for an earlier one.
     pass_reads: ExtensionReads,
     plugin_registry: Arc<PluginRegistry>,
@@ -4392,6 +4392,7 @@ impl IncrementalAnalysisService {
                     .chain(state.reads.extension.code.listings.keys())
             })
             .chain(pass_reads.listings.keys())
+            .chain(self.pass_reads.after_analysis.listings.keys())
             .copied()
             .collect::<HashSet<_>>()
             .into_iter()
@@ -4407,15 +4408,27 @@ impl IncrementalAnalysisService {
                 state.reads.extension.issues.symbols.keys().chain(state.reads.extension.code.symbols.keys())
             })
             .chain(pass_reads.symbols.keys())
+            .chain(self.pass_reads.after_analysis.symbols.keys())
             .copied()
             .collect::<HashSet<_>>()
             .into_iter()
             .map(|read| (read, read_answer(read, &merged_codebase, &session)))
             .collect();
         let symbol_answered_apart = |(read, answer): (&SymbolRead, &u64)| symbol_answers.get(read) != Some(answer);
-        // Every file counts the before-analysis hooks' reads as its own, so a change to one runs every file again.
+        // Every file counts the project-level hooks' reads as its own, so a change to one runs every file again, and
+        // the after-analysis hooks report each file again.
         let extension_read_changed =
             pass_reads.symbols.iter().any(symbol_answered_apart) || pass_reads.listings.iter().any(answered_apart);
+        // An after-analysis hook reports again only on the files it is handed, so once what such a hook read changes, the
+        // files it reported on are analyzed again, and keep an error only while the hook reports it.
+        let after_analysis = &self.pass_reads.after_analysis;
+        let reported_on: HashSet<FileId> = if after_analysis.symbols.iter().any(symbol_answered_apart)
+            || after_analysis.listings.iter().any(answered_apart)
+        {
+            self.lifecycle_issues.iter().filter_map(|issue| issue.primary_span()).map(|span| span.file_id).collect()
+        } else {
+            HashSet::default()
+        };
         let in_changed_module_namespace = |name: &mago_word::Word| {
             changed_module_namespaces.contains(&mago_word::empty_word())
                 || namespaces_of(name).iter().any(|namespace| changed_module_namespaces.contains(namespace))
@@ -4426,6 +4439,7 @@ impl IncrementalAnalysisService {
             };
             let name = mago_word::word(file.name.as_ref());
             if reads_changed(name, file_id)
+                || reported_on.contains(file_id)
                 || self.file_states.get(file_id).is_some_and(|state| {
                     extension_read_changed
                         || state
@@ -5494,7 +5508,7 @@ impl IncrementalAnalysisService {
         codebase.safe_symbols.clear();
         codebase.safe_symbol_members.clear();
 
-        let SessionReads { files, before_analysis: pass_reads, class_logs } =
+        let SessionReads { files, project_hooks: pass_reads, class_logs } =
             external_session.map(|session| session.take_reads()).unwrap_or_default();
         for (file_id, reads) in files {
             reads_by_file.entry(file_id).or_default().extension = reads;

@@ -796,8 +796,8 @@ internal class AnalyzerProtocol
 
     // `reportedIssues` holds each issue with its plugin and the file whose after-file hooks reported it, which a
     // project-level hook's issue has none of: mago keeps an after-file issue with that file's analysis, so it stays until
-    // the hooks of that file run again. `recordedReads` holds each file's codebase reads, or the before-analysis
-    // hooks', which name no file: the reads of plugins with no provider, then those of plugins with one, then the end of
+    // the hooks of that file run again. `recordedReads` holds each file's codebase reads, or a project-level hook's,
+    // which name no file: the reads of plugins with no provider, then those of plugins with one, then the end of
     // `classLoads` when the hooks finished, each list written through `sentReads` for `generation`. `ruleTimes` is how
     // long each rule's calls took, when mago asked.
     internal static List<Any?> writeLifecycleResponse(
@@ -861,7 +861,7 @@ internal class AnalyzerProtocol
         writer.writeCount(recordedReads);
         for (const read of recordedReads) {
             const [file, issueReads, codeReads, end] = read;
-            if (requestKind != AnalyzerProtocol.BEFORE_ANALYSIS_REQUEST) {
+            if (afterFile) {
                 writer.writeBytes(file ?? throw new ProtocolViolationException("A file analysis read names no file."));
             }
             AnalyzerProtocol.writeCodebaseReads(writer, sentReads, generation, issueReads, codeReads, classLoads, end);
