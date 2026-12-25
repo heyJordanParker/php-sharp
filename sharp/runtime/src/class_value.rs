@@ -289,6 +289,12 @@ pub extern "C" fn sharp_class_name(value: ManuallyDrop<Text>) -> Text {
     Text::new(name(&value))
 }
 
+/// Whether the class value names a `List`, a `Map` or a `Set`.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_is_collection_class(value: ManuallyDrop<Text>) -> bool {
+    [b"List<".as_slice(), b"Map<", b"Set<"].iter().any(|start| value.starts_with(start))
+}
+
 #[cfg(test)]
 mod tests {
     use super::arguments;
