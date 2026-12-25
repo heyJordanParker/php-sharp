@@ -24,6 +24,7 @@ use super::Tables;
 use super::Union;
 use super::Unsupported;
 use super::any::any_shape;
+use super::case_classes;
 use super::reflect::by_text;
 use crate::mir;
 use crate::mir::Type;
@@ -566,16 +567,7 @@ impl Front<'_, '_> {
             let cases = template.cases.iter().filter(|_| template.backed);
             for (name, value) in cases {
                 let case = *info.cases.get(name).ok_or(UNREAD)?;
-                let (kind, held, shown) = match value {
-                    Some(mir::CaseValue::Int(int)) => (Type::Int, number(*int), int.to_string()),
-                    Some(mir::CaseValue::Text(held)) => {
-                        (Type::Text, text(held), String::from_utf8_lossy(held).into_owned())
-                    }
-                    None => return Err(UNREAD),
-                };
-                let is = mir::Expression::IsKind(kind, Box::new(local(INPUT)));
-                let unboxed = mir::Expression::Unboxed(kind, Box::new(local(INPUT)));
-                let matches = mir::Expression::And(Box::new(is), Box::new(equal(kind, unboxed, held)));
+                let (matches, shown) = holds_case(value.as_ref().ok_or(UNREAD)?);
                 written.body.push(when(matches, vec![give(mir::Expression::Case(info.id, case))]));
                 values.push(shown);
             }
@@ -584,6 +576,35 @@ impl Front<'_, '_> {
             }
             let expected = if values.is_empty() { expected.to_owned() } else { listed(&values) };
             written.refuse(errors, &expected, mir::Expression::Null(Type::Object));
+
+            return Ok(());
+        }
+
+        // A backed machine with no case that holds data is read as its case's value.
+        let states = case_classes(&tables.templates, instance);
+        let states = states.iter().map(|(_, state)| {
+            let template = tables.templates.get(&state.class)?;
+            let Some(mir::Json::Value(_)) = template.json else {
+                return None;
+            };
+
+            Some((self.info(tables, state)?.id, template.value.as_ref()?))
+        });
+        if let Some(states) = states.collect::<Option<Vec<_>>>().filter(|states| !states.is_empty()) {
+            let ids = states.iter().map(|(id, _)| *id).collect();
+            let already = mir::Expression::IsOf(ids, Box::new(local(INPUT)));
+            let same = mir::Expression::Unboxed(Type::Object, Box::new(local(INPUT)));
+            written.body.push(when(already, vec![give(same)]));
+            let mut values = Vec::new();
+            for (id, value) in states {
+                let (matches, shown) = holds_case(value);
+                written.body.push(when(matches, vec![give(mir::Expression::Case(id, 0))]));
+                values.push(shown);
+            }
+            if nullable {
+                values.push("null".to_owned());
+            }
+            written.refuse(errors, &listed(&values), mir::Expression::Null(Type::Object));
 
             return Ok(());
         }
@@ -941,4 +962,16 @@ fn case_of(name: &[u8], arguments: &[(Vec<u8>, Concrete)]) -> Instance {
         class: [b"sharp\\result\\", name].concat(),
         arguments: arguments.iter().map(|(_, argument)| argument.clone()).collect(),
     }
+}
+
+/// Whether the value read is the one a case holds, and how a problem writes that value.
+fn holds_case(value: &mir::CaseValue) -> (mir::Expression, String) {
+    let (kind, held, shown) = match value {
+        mir::CaseValue::Int(int) => (Type::Int, number(*int), int.to_string()),
+        mir::CaseValue::Text(held) => (Type::Text, text(held), String::from_utf8_lossy(held).into_owned()),
+    };
+    let is = mir::Expression::IsKind(kind, Box::new(local(INPUT)));
+    let unboxed = mir::Expression::Unboxed(kind, Box::new(local(INPUT)));
+
+    (mir::Expression::And(Box::new(is), Box::new(equal(kind, unboxed, held))), shown)
 }
