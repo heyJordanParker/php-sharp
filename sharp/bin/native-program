@@ -4317,8 +4317,8 @@ echo "The native program's number methods ran as expected."
 
 # A literal whose values are of different types is held as a value of any type.
 cd "$project"
-"$sharp" new console mixed-app
-cd mixed-app
+"$sharp" new console literals-app
+cd literals-app
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
@@ -4341,9 +4341,9 @@ public class Commands
     }
 }
 SHARP
-"$sharp" debug native "$project/mixed" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
-"$project/mixed" > mixed.out
-diff - mixed.out <<'OUTPUT'
+"$sharp" debug native "$project/literals" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/literals" > literals.out
+diff - literals.out <<'OUTPUT'
 [1,"a"]
 {"tags":["a"],"none":{},"list":[]}
 [1.5,true,null,{"2":"b","3":4}]
