@@ -12,28 +12,51 @@ use crate::shared::Shared;
 
 thread_local! {
     static HELD: RefCell<HashMap<Vec<u8>, Shared>> = RefCell::default();
-    /// Each global by its name, with no value while a frame has it.
-    static GLOBALS: RefCell<HashMap<Vec<u8>, Option<Mixed>>> = RefCell::default();
+    /// The place of each global's name, which lasts as long as the code that was written with it.
+    static PLACES: RefCell<HashMap<Vec<u8>, usize>> = RefCell::default();
+    static GLOBALS: RefCell<Vec<Global>> = RefCell::default();
     static IN_FUNCTION: Cell<bool> = const { Cell::new(true) };
+}
+
+/// Where the table has a global's value.
+#[derive(Default)]
+enum Global {
+    /// No frame and no text has given it one.
+    #[default]
+    None,
+    /// The frame that runs has it.
+    Lent,
+    Held(Mixed),
+}
+
+/// The place of the global of the name, which the code that names it is written with.
+#[must_use]
+pub fn place(name: &[u8]) -> usize {
+    PLACES.with_borrow_mut(|places| {
+        let next = places.len();
+        *places.entry(name.to_vec()).or_insert(next)
+    })
 }
 
 /// Takes the global's value out of the table, or nothing where a frame has it or none gave it one.
 #[must_use]
-pub fn borrow(name: &[u8]) -> Option<Mixed> {
-    GLOBALS.with_borrow_mut(|globals| match globals.get_mut(name) {
-        Some(value) => value.take(),
-        None => {
-            globals.insert(name.to_vec(), None);
-            None
+pub fn borrow(place: usize) -> Option<Mixed> {
+    GLOBALS.with_borrow_mut(|globals| {
+        if globals.len() <= place {
+            globals.resize_with(place + 1, Global::default);
+        }
+        match std::mem::replace(&mut globals[place], Global::Lent) {
+            Global::Held(value) => Some(value),
+            Global::None | Global::Lent => None,
         }
     })
 }
 
 /// Puts back a global a frame borrowed. It does nothing for one already in the table.
-pub fn give_back(name: &[u8], value: impl FnOnce() -> Mixed) {
+pub fn give_back(place: usize, value: impl FnOnce() -> Mixed) {
     GLOBALS.with_borrow_mut(|globals| {
-        if let Some(held @ None) = globals.get_mut(name) {
-            *held = Some(value());
+        if let Some(global @ Global::Lent) = globals.get_mut(place) {
+            *global = Global::Held(value());
         }
     });
 }
