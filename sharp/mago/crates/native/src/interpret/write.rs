@@ -266,6 +266,7 @@ impl Writer<'_> {
                 | "sharp_to_array"
                 | "sharp_std_class_new"
                 | "sharp_unpack"
+                | "sharp_iterable"
                 | "sharp_unset_path"
                 | "sharp_sited"
                 | "sharp_call_value"
@@ -989,6 +990,7 @@ impl Writer<'_> {
                 | "sharp_to_array"
                 | "sharp_std_class_new"
                 | "sharp_unpack"
+                | "sharp_iterable"
                 | "sharp_unset_path"
                 | "sharp_sited"
                 | "sharp_call_value"),
@@ -1008,6 +1010,7 @@ impl Writer<'_> {
                     "sharp_to_array" => By::ToArray,
                     "sharp_std_class_new" => By::StdClass,
                     "sharp_unpack" => By::Unpack,
+                    "sharp_iterable" => By::Iterable,
                     "sharp_unset_path" => By::Unset,
                     "sharp_sited" => By::Sited,
                     "sharp_call_value" => By::Value,
@@ -1022,6 +1025,7 @@ impl Writer<'_> {
                     | By::ToArray
                     | By::StdClass
                     | By::Unpack
+                    | By::Iterable
                     | By::Unset
                     | By::Sited
                     | By::Value => 0,

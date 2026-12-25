@@ -60,6 +60,7 @@ use crate::mir;
 use crate::mir::MixedOperator;
 use crate::mir::Type;
 
+mod assign;
 mod classes;
 mod closures;
 mod computed;
@@ -303,7 +304,7 @@ fn type_written(hint: &Hint<'_>) -> Vec<u8> {
 /// Whether a declared type is held as a value of any type, which is checked where it is declared.
 fn is_checked(hint: &Hint<'_>) -> bool {
     if let Hint::Identifier(name) = hint {
-        return classes::is_std_class(name.value());
+        return classes::is_std_class(name.value()) || is_closure(name.value());
     }
     matches!(
         hint,
@@ -1931,6 +1932,7 @@ impl<'program> Front<'program> {
         match statement {
             Statement::Block(block) => written.append(&mut self.statements(body, block.statements.as_slice())?),
             Statement::Noop(_) => {}
+            Statement::Constant(constant) => written.extend(self.declared_constants(body, constant)?),
             Statement::Unset(unset) if unset.values.iter().all(|value| self.loose_property(body, value)) => {
                 for value in unset.values.iter() {
                     written.extend(self.loose_unset(body, value)?);
@@ -2197,10 +2199,15 @@ impl<'program> Front<'program> {
         each: &Foreach<'_>,
         written: &mut Vec<mir::Statement>,
     ) -> Result<(), Unsupported> {
-        // A value of any type is walked where it is, so the loop sees what an object gains.
-        let loose = self.loose(body, each.expression);
-        let kind = if loose { Type::Mixed } else { Type::Array };
-        let array = self.value_of(body, each.expression, kind)?;
+        // A value of any type of compiled PHP is walked where it is, so the loop sees what an object gains. A text's
+        // subject may be a generator or an object, which the interpreter walks itself.
+        let loose = !self.script && self.loose(body, each.expression);
+        let kind = if self.script || loose { Type::Mixed } else { Type::Array };
+        let array = if self.script {
+            self.iterable(body, each.expression)?
+        } else {
+            self.value_of(body, each.expression, kind)?
+        };
         let held = body.temporary((kind, None));
         written.push(mir::Statement::Set(held, array));
         let site = loose.then(|| (self.file.as_bytes().to_vec(), self.line_of(each.expression)));
@@ -2216,6 +2223,10 @@ impl<'program> Front<'program> {
         let turn = [first, self.statements(body, each.body.statements())?].concat();
         body.set = before;
         written.push(mir::Statement::ForEach { array: held, site, key, value, body: turn });
+        if self.script {
+            // A generator the loop walked goes with the loop, which runs its `finally`.
+            written.push(mir::Statement::Set(held, mir::Expression::Null(Type::Mixed)));
+        }
 
         Ok(())
     }
@@ -2493,6 +2504,9 @@ impl<'program> Front<'program> {
                 if self.script && matches!(assignment.operator, AssignmentOperator::Coalesce(_)) =>
             {
                 return self.script_assign(body, expression, assignment.lhs, None, assignment.rhs);
+            }
+            Expression::Assignment(assignment) if matches!(assignment.operator, AssignmentOperator::Coalesce(_)) => {
+                return self.coalesce_assigned(body, assignment.lhs, assignment.rhs);
             }
             Expression::Assignment(assignment)
                 if matches!(assignment.operator, AssignmentOperator::Assign(_))
@@ -2939,7 +2953,7 @@ impl<'program> Front<'program> {
             Expression::Yield(yielded) if self.script => self.yielded(body, yielded),
             // The key of `$a[k]` inside a string, where a name stands for its own text.
             Expression::Identifier(name) => Ok((mir::Expression::Text(name.value().to_vec()), Type::Text)),
-            Expression::Closure(_) | Expression::ArrowFunction(_) if self.script => self.lambda_value(body, expression),
+            Expression::Closure(_) | Expression::ArrowFunction(_) => self.lambda_value(body, expression),
             Expression::ConstantAccess(constant) => Ok(self.bare_constant(constant)),
             Expression::Access(Access::ClassConstant(access))
                 if self.script && computed::asks_class_of_value(access) =>
@@ -3282,7 +3296,7 @@ impl<'program> Front<'program> {
             return self.constant_call(body, expression, &name, &arguments);
         }
         if let Some(over) = closures::Over::named(&name) {
-            return self.over(body, expression, &arguments, over);
+            return self.over(body, expression, &name, &arguments, over);
         }
         match (name.as_slice(), arguments.as_slice()) {
             (b"call_user_func", [callee, passed @ ..]) => return self.value_call(body, callee, passed),

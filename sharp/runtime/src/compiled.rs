@@ -615,7 +615,7 @@ pub fn read_as(value: Mixed, mask: u64) -> Result<Mixed, Mixed> {
     };
     let std_class = takes(STD_CLASS) && matches!(&value, Mixed::Object(object) if object.properties().is_some());
     if takes(own) || std_class {
-        return Some(value);
+        return Ok(value);
     }
     let weak = !takes(STRICT);
     let read = match &value {
