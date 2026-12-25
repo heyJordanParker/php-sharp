@@ -5094,3 +5094,17 @@ fn a_text_runs_the_operators_only_php_has() -> Result<(), Box<dyn std::error::Er
 
     Ok(())
 }
+
+#[test]
+fn a_text_reads_an_increment_s_value() -> Result<(), Box<dyn std::error::Error>> {
+    let file = std::env::temp_dir().join("sharp-interpret-stepped.php");
+    let text = "<?php class C { public static int $n = 0; public static $none; public $a = 5; } $i = 0; $list = [3]; $c = new C(); \
+        echo $i++, ++$i, $i--, --$i, '|', $list[0]++, $list[0], '|', $c->a++, $c->a, '|', ++C::$n, C::$n++, C::$n, (int) (C::$none === null); \
+        while ($i++ < 3) echo '.'; echo $i;";
+    std::fs::write(&file, text)?;
+    let mut output = Vec::new();
+    mago_native::eval::include(&file, false, &mut output)?;
+    assert_eq!(String::from_utf8(output)?, "0220|34|56|1121...4");
+
+    Ok(())
+}
