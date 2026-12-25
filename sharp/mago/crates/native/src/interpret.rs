@@ -912,10 +912,19 @@ fn placed(exception: Mixed, written: &Written, code: &Code, after: usize) -> Mix
     names::sited(exception, Mixed::String(file.clone()), Mixed::Int(i64::from(line)))
 }
 
+/// Whether the function's frame holds its globals. The script's top level holds them only where no function's variables
+/// run it, and `$GLOBALS` is the script's wherever it is read.
+fn holds_globals(globals: &[(usize, Register)], function: usize) -> bool {
+    function != 0 || !statics::runs_in_function() || globals.first().is_some_and(|&(place, _)| place == statics::ALL)
+}
+
 /// Gives each global the frame has back to its table. The value a frame that goes on reads is `kept`.
 #[cold]
 #[inline(never)]
-fn publish(globals: &[(usize, Register)], values: &mut [Mixed], kept: Register, leaving: bool) {
+fn publish(globals: &[(usize, Register)], function: usize, values: &mut [Mixed], kept: Register, leaving: bool) {
+    if !holds_globals(globals, function) {
+        return;
+    }
     for &(place, register) in globals {
         if let Some(held) = values.get_mut(usize::from(register)) {
             let copied = leaving || register == kept;
@@ -926,7 +935,10 @@ fn publish(globals: &[(usize, Register)], values: &mut [Mixed], kept: Register, 
 
 #[cold]
 #[inline(never)]
-fn load(globals: &[(usize, Register)], values: &mut [Mixed]) {
+fn load(globals: &[(usize, Register)], function: usize, values: &mut [Mixed]) {
+    if !holds_globals(globals, function) {
+        return;
+    }
     for &(place, register) in globals {
         if let Some(mut value) = statics::borrow(place)
             && let Some(held) = values.get_mut(usize::from(register))
@@ -1059,17 +1071,6 @@ fn turns(
         }
     }
     let mut line = Vec::new();
-    // The script's top level holds the globals only where no function's variables run it.
-    let script = !statics::in_function(false);
-    let _ = statics::in_function(!script);
-    macro_rules! has_globals {
-        ($function:expr) => {
-            written.functions.get($function).is_some_and(|held| {
-                // `$GLOBALS` is the script's wherever it is read.
-                held.globals.first().is_some_and(|&(place, _)| $function != 0 || script || place == statics::ALL)
-            })
-        };
-    }
     'functions: loop {
         // A window of one size, so a register, which is a `u16`, needs no check.
         let w: &mut [i64; FRAME] =
@@ -1079,8 +1080,8 @@ fn turns(
             *v.get_mut(usize::from(register)).ok_or(Fault::Form)? = exception;
         }
         // A frame a call or a throw comes back to takes its globals again. One that starts takes them at its `Load`.
-        if at > 0 && has_globals!(function) {
-            load(&code.globals, v);
+        if at > 0 && !code.globals.is_empty() {
+            load(&code.globals, function, v);
         }
         let instructions = code.instructions.as_slice();
         // Runs one function's instructions until it calls another or returns.
@@ -1150,15 +1151,14 @@ fn turns(
                     // Each frame the exception leaves gives its globals back.
                     let kept = tries.last().map_or(0, |handler| handler.depth);
                     let catches = !tries.is_empty();
-                    if has_globals!(function) {
-                        publish(&code.globals, v, NONE, !catches);
+                    if !code.globals.is_empty() {
+                        publish(&code.globals, function, v, NONE, !catches);
                     }
                     for frame in frames.iter().skip(kept) {
-                        if has_globals!(frame.function)
-                            && let Some(held) = written.functions.get(frame.function)
+                        if let Some(held) = written.functions.get(frame.function)
                             && let Some(registers) = values.get_mut(frame.values..)
                         {
-                            publish(&held.globals, registers, NONE, !catches);
+                            publish(&held.globals, frame.function, registers, NONE, !catches);
                         }
                     }
                     let Some(handler) = tries.pop() else {
@@ -1517,13 +1517,13 @@ fn turns(
                     value!(to) = called!(returned);
                 }
                 Instruction::Publish { kept, leaving } => {
-                    if has_globals!(function) {
-                        publish(&code.globals, v, kept, leaving);
+                    if !code.globals.is_empty() {
+                        publish(&code.globals, function, v, kept, leaving);
                     }
                 }
                 Instruction::Load => {
-                    if has_globals!(function) {
-                        load(&code.globals, v);
+                    if !code.globals.is_empty() {
+                        load(&code.globals, function, v);
                     }
                 }
                 Instruction::Unset { to } => value!(to) = unset(),
@@ -1725,13 +1725,13 @@ fn turns(
                     let held = written.scopes.get(scope as usize).ok_or(Fault::Form)?;
                     let mut variables = variables_of(held, v);
                     // The text takes the script's globals from their table, once its variables are read.
-                    if has_globals!(function) {
-                        publish(&code.globals, v, NONE, false);
+                    if !code.globals.is_empty() {
+                        publish(&code.globals, function, v, NONE, false);
                     }
                     let run = compiled::text(&value!(run));
                     let file = String::from_utf8_lossy(&written.texts[file as usize]);
                     let from = if frames.is_empty() && code.class.is_empty() { class } else { code.class.as_slice() };
-                    let global = function == 0 && frames.is_empty() && script;
+                    let global = function == 0 && frames.is_empty() && !statics::runs_in_function();
                     let before = statics::in_function(!global);
                     let ran = eval::run_from_text(runs, &run, once, &file, &mut variables, this.clone(), from);
                     let _ = statics::in_function(before);
@@ -1748,8 +1748,8 @@ fn turns(
                     if let Some(register) = rest {
                         value!(register) = Mixed::Array(variables);
                     }
-                    if has_globals!(function) {
-                        load(&code.globals, v);
+                    if !code.globals.is_empty() {
+                        load(&code.globals, function, v);
                     }
                     value!(to) = called!(ran);
                 }
