@@ -28,6 +28,7 @@ use crate::layout::Layout;
 use crate::mixed::ARRAYS;
 use crate::mixed::Mixed;
 use crate::mixed::counted_slot;
+use crate::shared::SHARED;
 
 /// The start of every object, as compiled code lays it out.
 #[repr(C)]
@@ -105,12 +106,17 @@ static ENTRIES: Tables = Tables::of::<Entries>(visit_entries);
 
 /// The table an object stands on once the collector holds it, for one that has such a table.
 pub(crate) fn recorded(table: &Table) -> Option<&'static Table> {
-    ENTRIES.buffer(table).or_else(|| ARRAYS.buffer(table))
+    ENTRIES.buffer(table).or_else(|| ARRAYS.buffer(table)).or_else(|| SHARED.buffer(table))
+}
+
+/// Whether the table is a shared value's, which PHP's `gc_collect_cycles` doesn't count as an object it freed.
+pub(crate) fn is_shared(table: &Table) -> bool {
+    std::ptr::eq(table, &raw const SHARED.colored)
 }
 
 /// The table it stands on again once the collector looks at it.
 pub(crate) fn unrecorded(table: &Table) -> Option<&'static Table> {
-    ENTRIES.take_back(table).or_else(|| ARRAYS.take_back(table))
+    ENTRIES.take_back(table).or_else(|| ARRAYS.take_back(table)).or_else(|| SHARED.take_back(table))
 }
 
 /// What an object holds after its header.

@@ -545,7 +545,7 @@ fn hold_again(values: &[Mixed]) -> bool {
 }
 
 /// Whether a value is one a cycle can run through.
-fn can_cycle(value: &Mixed) -> bool {
+pub(crate) fn can_cycle(value: &Mixed) -> bool {
     matches!(value, Mixed::Array(_) | Mixed::Map(_) | Mixed::Set(_) | Mixed::Object(_))
 }
 
@@ -955,6 +955,7 @@ impl Array {
         }
         let shared = Shared::new(ManuallyDrop::into_inner(borrowed(slot)));
         *slot = [word(shared.clone()), SHARED];
+        self.colour(true);
 
         shared
     }
@@ -967,6 +968,7 @@ impl Array {
         } else {
             table.put(key, [word(shared), SHARED]);
         }
+        self.colour(true);
     }
 
     /// The first entry at or after `position`, and the position after it.
