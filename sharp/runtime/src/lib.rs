@@ -14,6 +14,7 @@ pub mod bcmath;
 pub mod budget;
 pub mod builtin;
 pub mod child;
+pub mod classes;
 pub mod clock;
 pub mod compiled;
 pub mod console;
