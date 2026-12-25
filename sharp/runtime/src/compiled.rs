@@ -182,13 +182,11 @@ fn with_words<R>(word: u64, tag: u64, read: impl FnOnce(&Key) -> R) -> R {
 }
 
 /// The value the two words are, whose holder it becomes.
+#[inline]
 #[must_use]
 pub fn owned(word: u64, tag: u64) -> Mixed {
-    let value = Mixed::of_slot(&[word, tag]);
-    // `of_slot` made another holder, so the one the words were is given up.
-    crate::value::give_up([word, tag]);
-
-    value
+    // Read in place and then kept, so no holder is taken to be given up again.
+    ManuallyDrop::into_inner(crate::mixed::borrowed(&[word, tag]))
 }
 
 /// PHP's `(int)` of a value.
