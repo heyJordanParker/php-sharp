@@ -254,7 +254,8 @@ unsafe fn collect(roots: &HashSet<NonNull<Header>>) -> Option<usize> {
             unsafe { slot.write(std::ptr::from_ref(&nothing).cast_mut()) };
         }
     }
-    let freed = garbage.len();
+    // SAFETY: no object is freed yet.
+    let freed = garbage.iter().filter(|&&object| !value::is_shared(unsafe { object.as_ref() }.table.get())).count();
     for object in garbage {
         // SAFETY: the object is live until its own table frees it, and no live object holds it.
         let free = unsafe { object.as_ref() }.table.get().free;
