@@ -3399,6 +3399,68 @@ impl<'program> Front<'program, '_> {
         class.cases.get(case.value).map(|index| mir::Expression::Case(class.id, *index))
     }
 
+    /// `from` or `tryFrom` of a backed enum: the case whose value the argument is. For any other, `from` throws and
+    /// `tryFrom` gives null. None for any other call.
+    fn backed_case(
+        &self,
+        body: &mut Body<'_>,
+        expression: &Expression<'_>,
+        object: &Expression<'_>,
+        member: &[u8],
+        arguments: &ArgumentList<'_>,
+    ) -> Result<Option<mir::Expression>, Unsupported> {
+        let Expression::ConstantAccess(name) = object else {
+            return Ok(None);
+        };
+        if !matches!(self.checked.names().binding(&name.name), Some(Binding::Class)) {
+            return Ok(None);
+        }
+        let tables = body.tables;
+        let class = self.checked.names().get(&name.name).to_ascii_lowercase();
+        let Some(template) = tables.templates.get(&class).filter(|template| template.kind == Kind::Enum) else {
+            return Ok(None);
+        };
+        let kind = match template.cases.first() {
+            Some((_, Some(mir::CaseValue::Int(_)))) => Type::Int,
+            Some((_, Some(mir::CaseValue::Text(_)))) => Type::Text,
+            _ => return Ok(None),
+        };
+        let Some(info) = tables.classes.get(&Instance { class, arguments: Vec::new() }) else {
+            return Ok(None);
+        };
+        let Some(value) = self.arguments(body, expression, arguments, &[kind], None, &[])?.pop() else {
+            return Ok(None);
+        };
+        let held = body.temporary(kind);
+        let mut found = if member == b"tryFrom" {
+            mir::Expression::Null(Type::Object)
+        } else {
+            let quote: &[u8] = if kind == Type::Text { b"\"" } else { b"" };
+            let written = match kind {
+                Type::Int => mir::Expression::IntToText(Box::new(mir::Expression::Local(held))),
+                _ => mir::Expression::Local(held),
+            };
+            let rest = [quote, b" is not a valid backing value for enum ", &template.name].concat();
+            let message = vec![mir::Expression::Text(quote.to_vec()), written, mir::Expression::Text(rest)];
+            let thrown = mir::Expression::Exception(mir::Exception::Error, Box::new(mir::Expression::Join(message)));
+
+            mir::Expression::Throw(Box::new(thrown), Type::Object)
+        };
+        for (index, (_, case)) in template.cases.iter().enumerate().rev() {
+            let case = match case {
+                Some(mir::CaseValue::Int(case)) => mir::Expression::Int(*case),
+                Some(mir::CaseValue::Text(case)) => mir::Expression::Text(case.clone()),
+                None => return Ok(None),
+            };
+            let held = Box::new(mir::Expression::Local(held));
+            let same = mir::Expression::Binary(mir::Binary::Equal, kind, held, Box::new(case));
+            let chosen = mir::Expression::Case(info.id, index);
+            found = mir::Expression::Conditional(Box::new(same), Box::new(chosen), Box::new(found));
+        }
+
+        Ok(Some(mir::Expression::Then(Box::new(mir::Expression::Assign(held, Box::new(value))), Box::new(found))))
+    }
+
     /// The class and the declaration of the case `case` of the enum with data `class`, a lowercase name.
     /// The case of the enum `class` that `case` names, with the type arguments of the value `of` gives.
     fn data_case<'tables>(
@@ -7540,6 +7602,12 @@ impl<'program> Front<'program, '_> {
             && let Some(value) = self.array_function(body, expression, name.value, arguments)?
         {
             return Ok(value);
+        }
+        if matches!(name.value, b"from" | b"tryFrom")
+            && let Some(object) = object
+            && let Some(found) = self.backed_case(body, expression, object, name.value, arguments)?
+        {
+            return Ok(found);
         }
         if let Some(object) = object
             && (names_global(object) || self.names_internal(object))
