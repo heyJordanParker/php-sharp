@@ -5198,13 +5198,96 @@ OUTPUT
 echo "The native program's listeners ran as expected."
 }
 
+# A class writes the JSON that an interface gives the body of.
+defaultjson_program() {
+cd "$project"
+"$sharp" new console defaultjson-app
+cd defaultjson-app
+cat > app/Written.sharp <<'SHARP'
+namespace App;
+
+internal interface Written : JsonSerializable
+{
+    Any? jsonSerialize() => `written`;
+}
+SHARP
+cat > app/Note.sharp <<'SHARP'
+namespace App;
+
+internal class Note : Written
+{
+    public int count { get; } = 1;
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Encoding.Json;
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        this.console.writeLine(Json.encode(new Note()));
+    }
+}
+SHARP
+"$sharp" debug native "$project/defaultjson" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/defaultjson" > defaultjson.out
+diff - defaultjson.out <<'OUTPUT'
+"written"
+OUTPUT
+echo "The native program's interface JSON body ran as expected."
+}
+
+# A `jsonSerialize` whose value `Json.encode` can't write is refused, so its class never writes its fields instead.
+refusedjson_program() {
+cd "$project"
+"$sharp" new console refusedjson-app
+cd refusedjson-app
+cat > app/Note.sharp <<'SHARP'
+namespace App;
+
+internal class Note : JsonSerializable
+{
+    public Function<int()> jsonSerialize() => () => 1;
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Encoding.Json;
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        this.console.writeLine(Json.encode(new Note()));
+    }
+}
+SHARP
+if "$sharp" debug native "$project/refusedjson" --runtime "$SHARP_RUNTIME_ARCHIVE" \
+  --system "$SHARP_SYSTEM_LIBRARIES" > refused.out 2>&1; then
+  echo "The build made a program whose jsonSerialize returns a function."
+  return 1
+fi
+grep -F 'returns `Function<int()>`, which `Json.encode` does not write yet.' refused.out
+echo "The native build's refusal of a jsonSerialize ran as expected."
+}
+
 # Each program above is a project of its own, so they run at once, as many as sharp/bin/jobs prints. What each said
 # prints in the order above.
 jobs="$("$root/sharp/bin/jobs")"
 mkfifo "$project/slots"
 exec 9<> "$project/slots"
 for ((slot = 0; slot < jobs; slot++)); do echo >&9; done
-programs=(commands async cycles web inherit collections any transaction parse getters accessors values tuples backed union status power members json objects cases gstat named variants library indexer yield paused closing closed headers labels database unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit hashed)
+programs=(commands async cycles web inherit collections any transaction parse getters accessors values tuples backed union status power members json objects cases gstat named variants library indexer yield paused closing closed headers labels database unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit hashed defaultjson refusedjson)
 running=()
 for program in "${programs[@]}"; do
   read -r -u 9
