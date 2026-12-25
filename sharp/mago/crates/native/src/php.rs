@@ -129,7 +129,6 @@ pub fn lower(
         named: HashSet::default(),
         runs_text: false,
         checks: false,
-        told: UNTOLD.to_vec(),
         foreign: HashSet::default(),
         caught: Vec::new(),
         lambdas: Vec::new(),
@@ -384,8 +383,6 @@ struct Front<'program> {
     runs_text: bool,
     /// Whether the code written so far checks a type while it runs, which throws PHP's `TypeError`.
     checks: bool,
-    /// What that `TypeError` says of the check being written, with a zero byte where the given type goes.
-    told: Vec<u8>,
     /// The classes of PHP's own that a text takes from the program that runs it.
     foreign: HashSet<usize>,
     /// The classes each `catch` of a script names, which its types count.
@@ -408,6 +405,8 @@ struct Body {
     checked: Option<u64>,
     /// What a `TypeError` says of the value the body returns.
     told: Vec<u8>,
+    /// The classes a script's returned object may be of.
+    returned: Vec<u8>,
     /// The properties a constructor has not set yet, which PHP throws for reading.
     unset: HashSet<usize>,
     /// Where a method that runs text holds its variables for it.
@@ -805,7 +804,7 @@ impl<'program> Front<'program> {
             .map(|(parameter, kind)| {
                 let hint = parameter.hint.as_ref();
                 let default = match &parameter.default_value {
-                    Some(default) => Some(self.value_as(&mut Body::default(), default.value, kind)?),
+                    Some(default) => Some(self.value_as(&mut Body::default(), default.value, kind, UNTOLD)?),
                     None => None,
                 };
 
@@ -994,16 +993,16 @@ impl<'program> Front<'program> {
     }
 
     /// The check of a value against the declared types `mask` names, whose `TypeError` says `told`.
-    fn check(&mut self, mask: u64, value: mir::Expression) -> mir::Expression {
+    fn check(&mut self, mask: u64, value: mir::Expression, told: &[u8]) -> mir::Expression {
         self.checks = true;
 
-        mir::Expression::Checked(mask, Box::new(value), self.told.clone())
+        mir::Expression::Checked(mask, Box::new(value), told.to_vec(), Vec::new())
     }
 
     /// The value, checked where its place has a check.
-    fn checked(&mut self, mask: Option<u64>, value: mir::Expression) -> mir::Expression {
+    fn checked(&mut self, mask: Option<u64>, value: mir::Expression, told: &[u8]) -> mir::Expression {
         match mask {
-            Some(mask) => self.check(mask, value),
+            Some(mask) => self.check(mask, value, told),
             None => value,
         }
     }
@@ -1015,9 +1014,7 @@ impl<'program> Front<'program> {
             return mir::Statement::Return(Some(mir::Expression::Null(Type::Mixed)));
         };
         let told = [of, b"(): Return value must be of type ", &type_written(hint), b", none returned"].concat();
-        let outer = std::mem::replace(&mut self.told, told);
-        let thrown = self.check(0, mir::Expression::Null(Type::Mixed));
-        self.told = outer;
+        let thrown = self.check(0, mir::Expression::Null(Type::Mixed), &told);
 
         mir::Statement::Evaluate(thrown)
     }
@@ -1028,7 +1025,7 @@ impl<'program> Front<'program> {
     }
 
     /// The value of any type as an object of the class, which PHP checks while the program runs.
-    fn instance(&mut self, wanted: usize, value: mir::Expression) -> Result<mir::Expression, Unsupported> {
+    fn instance(&mut self, wanted: usize, value: mir::Expression, told: &[u8]) -> Result<mir::Expression, Unsupported> {
         let mut ids = Vec::new();
         for declared in 0..self.classes.len() {
             let made = !self.is_interface(declared) && self.classes[declared].enumeration.is_none();
@@ -1040,7 +1037,7 @@ impl<'program> Front<'program> {
         self.checks = true;
         let name = self.classes[wanted].full.to_vec();
 
-        Ok(mir::Expression::Instance(Box::new(value), ids, name, self.told.clone()))
+        Ok(mir::Expression::Instance(Box::new(value), ids, name, told.to_vec()))
     }
 
     /// PHP's `count` of an object of a `Countable` class, which its `count` method answers.
@@ -1573,8 +1570,8 @@ impl<'program> Front<'program> {
             let local = self.store(&mut body, parameter, parameter.variable.name, *kind)?;
             if let Some(mask) = self.check_of(parameter.hint.as_ref()) {
                 let of = self.method_written(class, method);
-                self.told = told_argument(&of, parameter, position);
-                let checked = self.check(mask, mir::Expression::Local(local));
+                let told = told_argument(&of, parameter, position);
+                let checked = self.check(mask, mir::Expression::Local(local), &told);
                 statements.push(mir::Statement::Set(local, checked));
             }
         }
@@ -1663,8 +1660,8 @@ impl<'program> Front<'program> {
                 }
                 continue;
             };
-            let value = self.value_as(&mut Body::default(), default, property.kind)?;
-            let value = Box::new(self.checked(property.check, value));
+            let value = self.value_as(&mut Body::default(), default, property.kind, UNTOLD)?;
+            let value = Box::new(self.checked(property.check, value, UNTOLD));
             let object = Box::new(mir::Expression::Local(this));
             statements.push(mir::Statement::Evaluate(mir::Expression::SetField(object, id, index, value)));
         }
@@ -1797,10 +1794,13 @@ impl<'program> Front<'program> {
                 }
                 let value = match (r#return.value, body.returns) {
                     (Some(value), Some(kind)) => {
-                        let outer = std::mem::replace(&mut self.told, body.told.clone());
-                        let value = self.value_as(body, value, kind).map(|value| self.checked(body.checked, value));
-                        self.told = outer;
-                        Some(value?)
+                        let told = body.told.clone();
+                        let value = self.value_as(body, value, kind, &told)?;
+                        let mut value = self.checked(body.checked, value, &told);
+                        if let mir::Expression::Checked(.., classes) = &mut value {
+                            classes.clone_from(&body.returned);
+                        }
+                        Some(value)
                     }
                     (None, None) => None,
                     (None, Some((Type::Mixed, _))) if self.script => Some(mir::Expression::Null(Type::Mixed)),
@@ -2370,7 +2370,7 @@ impl<'program> Front<'program> {
                 let (object, class, index, property) = self.property(body, access)?;
                 let class_written = self.classes.iter().find(|held| held.full == property.declared_by);
                 let class_written = class_written.map_or_else(Vec::new, |held| held.full.to_vec());
-                self.told = [
+                let told = [
                     b"Cannot assign \0 to property ".as_slice(),
                     &class_written,
                     b"::$",
@@ -2380,7 +2380,7 @@ impl<'program> Front<'program> {
                 ]
                 .concat();
                 let value = match (operator, value) {
-                    (None, Some(value)) => self.value_as(body, value, property.kind)?,
+                    (None, Some(value)) => self.value_as(body, value, property.kind, &told)?,
                     (Some(operator), value) => {
                         if !matches!(object, mir::Expression::Local(_) | mir::Expression::Statics(_))
                             || body.unset.contains(&index)
@@ -2401,8 +2401,7 @@ impl<'program> Front<'program> {
                     (None, None) => return self.refuse(expression, "This assignment"),
                 };
 
-                let value = Box::new(self.checked(property.check, value));
-                self.told = UNTOLD.to_vec();
+                let value = Box::new(self.checked(property.check, value, &told));
 
                 Ok(mir::Statement::Evaluate(mir::Expression::SetField(Box::new(object), class, index, value)))
             }
@@ -2431,13 +2430,24 @@ impl<'program> Front<'program> {
         expression: &Expression<'_>,
         kind: Type,
     ) -> Result<mir::Expression, Unsupported> {
+        self.value_told(body, expression, kind, UNTOLD)
+    }
+
+    /// `value_of`, whose check says `told` where it fails.
+    fn value_told(
+        &mut self,
+        body: &mut Body,
+        expression: &Expression<'_>,
+        kind: Type,
+        told: &[u8],
+    ) -> Result<mir::Expression, Unsupported> {
         match self.value(body, expression)? {
             (value, found) if found == kind => Ok(value),
             (value, Type::Int) if kind == Type::Float => Ok(mir::Expression::IntToFloat(Box::new(value))),
             (value, found) if kind == Type::Mixed => Ok(boxed(found, value)),
             (value, found) => match self.mask_of(kind).filter(|_| found != Type::Object) {
                 Some(mask) => {
-                    let checked = self.check(mask, boxed(found, value));
+                    let checked = self.check(mask, boxed(found, value), told);
                     Ok(mir::Expression::Cast(kind, Box::new(checked)))
                 }
                 None => self.refuse(expression, "A value of another type than its place"),
@@ -2460,14 +2470,15 @@ impl<'program> Front<'program> {
         body: &mut Body,
         expression: &Expression<'_>,
         (kind, class): Kind,
+        told: &[u8],
     ) -> Result<mir::Expression, Unsupported> {
         let value = match (kind, class) {
             (Type::Object, Some(wanted)) => match self.value(body, expression)? {
-                (value, Type::Mixed) => return self.instance(wanted, value),
+                (value, Type::Mixed) => return self.instance(wanted, value, told),
                 (value, Type::Object) => value,
                 _ => return self.refuse(expression, "A value of another type than its place"),
             },
-            _ => self.value_of(body, expression, kind)?,
+            _ => self.value_told(body, expression, kind, told)?,
         };
         if let Some(wanted) = class
             && self.class_of(body, &value).is_none_or(|found| !self.closure(found).contains(&wanted))
@@ -2916,10 +2927,7 @@ impl<'program> Front<'program> {
                     let parameter = method.parameter_list.parameters.iter().nth(position)?;
                     Some(told_argument(&self.method_written(class, method), parameter, position))
                 });
-                let outer = std::mem::replace(&mut self.told, told.unwrap_or_else(|| UNTOLD.to_vec()));
-                let value = self.value_as(body, argument, *kind);
-                self.told = outer;
-                value
+                self.value_as(body, argument, *kind, told.as_deref().unwrap_or(UNTOLD))
             })
             .collect::<Result<Vec<_>, _>>()?;
         for (position, kind) in parameters.iter().enumerate().skip(given) {
@@ -2934,7 +2942,7 @@ impl<'program> Front<'program> {
             let name = method.map_or(&[][..], |(_, method)| method.name.value);
             let text = self.declaring(class, name).map_or(class, |(text, _)| text);
             let outer = self.enter((class, text));
-            let value = self.value_as(&mut Body::default(), default, *kind);
+            let value = self.value_as(&mut Body::default(), default, *kind, UNTOLD);
             self.enter(outer);
             values.push(value?);
         }
