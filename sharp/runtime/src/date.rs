@@ -1,5 +1,8 @@
-//! ext/date's `gmdate` and `timezone_identifiers_list`, over the timezone database PHP compiles in.
+//! ext/date's functions, over timelib and the timezone database PHP compiles in.
 
+use std::cell::RefCell;
+use std::ffi::CString;
+use std::ffi::c_void;
 use std::io::Write as _;
 
 include!(concat!(env!("OUT_DIR"), "/timezones.rs"));
@@ -26,7 +29,7 @@ const MONTHS: [&str; 12] = [
     "December",
 ];
 
-/// A UTC time as its calendar parts.
+/// A time as its calendar parts.
 struct Parts {
     timestamp: i64,
     year: i64,
@@ -92,21 +95,193 @@ fn iso_week(parts: &Parts) -> (u32, i64) {
     }
 }
 
-/// PHP's `gmdate`: `format` with each of its letters filled in from `timestamp` in UTC.
+/// A zone's offset from UTC, its summer time, its abbreviation and its name, at one time.
+struct Zone {
+    offset: i64,
+    summer: bool,
+    abbreviation: String,
+    name: String,
+}
+
+thread_local! {
+    /// The zone `date_default_timezone_set` named.
+    static SET: RefCell<Option<String>> = const { RefCell::new(None) };
+}
+
+/// src/engine/date.c, over ext/date/lib.
+mod timelib {
+    use std::ffi::c_char;
+    use std::ffi::c_int;
+    use std::ffi::c_longlong;
+    use std::ffi::c_uint;
+    use std::ffi::c_void;
+
+    unsafe extern "C" {
+        pub(super) fn sharp_date_zone_valid(name: *const c_char) -> c_int;
+        pub(super) fn sharp_date_zone(name: *const c_char) -> *mut c_void;
+        pub(super) fn sharp_date_offset(
+            zone: *mut c_void,
+            timestamp: c_longlong,
+            offset: *mut c_longlong,
+            summer: *mut c_int,
+            abbreviation: *mut [u8; 16],
+        );
+        pub(super) fn sharp_date_strtotime(
+            text: *const u8,
+            length: usize,
+            now: c_longlong,
+            zone: *mut c_void,
+            out: *mut c_longlong,
+        ) -> c_int;
+        pub(super) fn sharp_date_mktime(
+            zone: *mut c_void,
+            now: c_longlong,
+            fields: *const [c_longlong; 6],
+            given: c_uint,
+            out: *mut c_longlong,
+        ) -> c_int;
+    }
+}
+
+/// PHP's `date_default_timezone_get`: the zone the program set, or else `date.timezone`, or else UTC.
+#[must_use]
+pub fn default_zone() -> String {
+    let named = SET.with_borrow(Clone::clone).or_else(|| {
+        let setting = crate::ini::ini_get(b"date.timezone")?;
+
+        String::from_utf8(setting).ok().filter(|name| valid(name.as_bytes()))
+    });
+
+    named.unwrap_or_else(|| "UTC".to_owned())
+}
+
+fn valid(name: &[u8]) -> bool {
+    let name = CString::new(name.split(|&byte| byte == 0).next().unwrap_or_default()).unwrap_or_default();
+    // SAFETY: the name ends in a NUL.
+    unsafe { timelib::sharp_date_zone_valid(name.as_ptr()) != 0 }
+}
+
+/// PHP's `date_default_timezone_set`: false for a name no zone has.
+#[must_use]
+pub fn set_default_zone(name: &[u8]) -> bool {
+    let known = valid(name);
+    if known {
+        SET.set(Some(String::from_utf8_lossy(name).into_owned()));
+    }
+
+    known
+}
+
+/// The default zone as timelib holds it.
+fn held() -> (*mut c_void, String) {
+    let name = default_zone();
+    let ended = CString::new(name.as_str()).unwrap_or_default();
+    // SAFETY: the name ends in a NUL.
+    let zone = unsafe { timelib::sharp_date_zone(ended.as_ptr()) };
+
+    (zone, name)
+}
+
+fn zone_at(timestamp: i64) -> Zone {
+    let (zone, name) = held();
+    let (mut offset, mut summer, mut abbreviation) = (0, 0, [u8::MIN; 16]);
+    if !zone.is_null() {
+        // SAFETY: the zone is timelib's, and each place takes what its type says.
+        unsafe {
+            timelib::sharp_date_offset(zone, timestamp, &raw mut offset, &raw mut summer, &raw mut abbreviation);
+        }
+    }
+    let written = abbreviation.split(|&byte| byte == 0).next().unwrap_or_default();
+
+    Zone { offset, summer: summer != 0, abbreviation: String::from_utf8_lossy(written).into_owned(), name }
+}
+
+/// A time past what an int holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TooFar;
+
+/// PHP's `strtotime`: the time `text` says, counted from `now`, or none where it says none.
+///
+/// # Errors
+///
+/// Fails where the time is past what an int holds.
+pub fn strtotime(text: &[u8], now: i64) -> Result<Option<i64>, TooFar> {
+    if text.is_empty() {
+        return Ok(None);
+    }
+    let (zone, _) = held();
+    let mut found = 0;
+    // SAFETY: the text holds its length, and the zone is timelib's.
+    match unsafe { timelib::sharp_date_strtotime(text.as_ptr(), text.len(), now, zone, &raw mut found) } {
+        0 => Ok(None),
+        1 => Ok(Some(found)),
+        _ => Err(TooFar),
+    }
+}
+
+/// PHP's `mktime`, or `gmmktime` with `utc`, over hour, minute, second, month, day and year. One left out is now's.
+#[must_use]
+pub fn mktime(fields: [Option<i64>; 6], utc: bool) -> Option<i64> {
+    let zone = if utc { std::ptr::null_mut() } else { held().0 };
+    let given = fields.iter().enumerate().filter(|(_, field)| field.is_some()).map(|(place, _)| 1 << place).sum();
+    let fields = fields.map(Option::unwrap_or_default);
+    let mut found = 0;
+    // SAFETY: the zone is timelib's or null, and the six fields are read.
+    let fits =
+        unsafe { timelib::sharp_date_mktime(zone, crate::clock::time(), &raw const fields, given, &raw mut found) };
+
+    (fits != 0).then_some(found)
+}
+
+/// PHP's `checkdate`.
+#[must_use]
+pub fn checkdate(month: i64, day: i64, year: i64) -> bool {
+    let days = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    let last = usize::try_from(month - 1).ok().and_then(|at| days.get(at));
+
+    (1..=0x7FFF).contains(&year)
+        && last.is_some_and(|&last| (1..=last + i64::from(month == 2 && is_leap(year))).contains(&day))
+}
+
+/// PHP's `date`: `format` with each of its letters filled in from `timestamp` in the default zone.
+#[must_use]
+pub fn date(format: &[u8], timestamp: i64) -> Vec<u8> {
+    let zone = zone_at(timestamp);
+
+    formatted(format, timestamp, Some(&zone))
+}
+
+/// PHP's `gmdate`: [`date`] in UTC.
 #[must_use]
 pub fn gmdate(format: &[u8], timestamp: i64) -> Vec<u8> {
-    let parts = parts(timestamp);
+    formatted(format, timestamp, None)
+}
+
+fn formatted(format: &[u8], timestamp: i64, zone: Option<&Zone>) -> Vec<u8> {
+    let offset = zone.map_or(0, |zone| zone.offset);
+    let mut parts = parts(timestamp.saturating_add(offset));
+    parts.timestamp = timestamp;
     let mut out = Vec::with_capacity(format.len() * 4);
     let mut letters = format.iter();
     while let Some(&letter) = letters.next() {
         if letter == b'\\' {
             out.extend(letters.next());
         } else {
-            write_letter(&mut out, letter, &parts);
+            write_letter(&mut out, letter, &parts, zone);
         }
     }
 
     out
+}
+
+/// The offset of a zone as `+hhmm`, with `between` its hours and minutes.
+fn offset(out: &mut Vec<u8>, zone: Option<&Zone>, between: &str) {
+    let seconds = zone.map_or(0, |zone| zone.offset);
+    out.push(if seconds < 0 { b'-' } else { b'+' });
+    let minutes = seconds.unsigned_abs() / 60;
+    two(out, (minutes / 60) as u32);
+    text(out, between);
+    two(out, (minutes % 60) as u32);
 }
 
 fn text(out: &mut Vec<u8>, text: &str) {
@@ -141,7 +316,7 @@ fn padded_year(out: &mut Vec<u8>, year: i64) {
     debug_assert!(written.is_ok(), "a Vec takes every write");
 }
 
-fn write_letter(out: &mut Vec<u8>, letter: u8, parts: &Parts) {
+fn write_letter(out: &mut Vec<u8>, letter: u8, parts: &Parts, zone: Option<&Zone>) {
     let day_name = DAYS[parts.weekday as usize];
     let month_name = MONTHS[parts.month as usize - 1];
     let twelve = (parts.hour + 11) % 12 + 1;
@@ -200,12 +375,16 @@ fn write_letter(out: &mut Vec<u8>, letter: u8, parts: &Parts) {
         b's' => two(out, parts.second),
         b'u' => text(out, "000000"),
         b'v' => text(out, "000"),
-        b'e' => text(out, "UTC"),
-        b'T' => text(out, "GMT"),
-        b'I' | b'Z' => out.push(b'0'),
-        b'O' => text(out, "+0000"),
-        b'P' => text(out, "+00:00"),
-        b'p' => out.push(b'Z'),
+        b'e' => text(out, zone.map_or("UTC", |zone| &zone.name)),
+        b'T' => text(out, zone.map_or("GMT", |zone| &zone.abbreviation)),
+        b'I' => out.push(if zone.is_some_and(|zone| zone.summer) { b'1' } else { b'0' }),
+        b'Z' => number(out, zone.map_or(0, |zone| zone.offset)),
+        b'O' => offset(out, zone, ""),
+        b'P' => offset(out, zone, ":"),
+        b'p' if zone.is_none_or(|zone| matches!(zone.abbreviation.as_str(), "UTC" | "Z" | "GMT+0000")) => {
+            out.push(b'Z');
+        }
+        b'p' => offset(out, zone, ":"),
         b'c' => {
             padded_year(out, parts.year);
             for (before, part) in
@@ -214,7 +393,7 @@ fn write_letter(out: &mut Vec<u8>, letter: u8, parts: &Parts) {
                 out.push(before);
                 two(out, part);
             }
-            text(out, "+00:00");
+            offset(out, zone, ":");
         }
         b'r' => {
             text(out, &day_name[..3]);
@@ -228,7 +407,8 @@ fn write_letter(out: &mut Vec<u8>, letter: u8, parts: &Parts) {
                 out.push(before);
                 two(out, part);
             }
-            text(out, " +0000");
+            out.push(b' ');
+            offset(out, zone, "");
         }
         b'U' => number(out, parts.timestamp),
         other => out.push(other),
