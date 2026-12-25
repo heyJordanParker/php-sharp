@@ -63,6 +63,7 @@ use crate::mir::Type;
 mod assign;
 mod classes;
 mod closures;
+mod constant;
 mod generator;
 mod interpolation;
 mod lambda;
@@ -1890,6 +1891,7 @@ impl<'program> Front<'program> {
         match statement {
             Statement::Block(block) => written.append(&mut self.statements(body, block.statements.as_slice())?),
             Statement::Noop(_) => {}
+            Statement::Constant(constant) => written.extend(self.declared_constants(body, constant)?),
             Statement::Unset(unset) if unset.values.iter().all(|value| self.loose_property(body, value)) => {
                 for value in unset.values.iter() {
                     written.extend(self.loose_unset(body, value)?);
@@ -2837,11 +2839,7 @@ impl<'program> Front<'program> {
             // The key of `$a[k]` inside a string, where a name stands for its own text.
             Expression::Identifier(name) => Ok((mir::Expression::Text(name.value().to_vec()), Type::Text)),
             Expression::Closure(_) | Expression::ArrowFunction(_) if self.script => self.lambda_value(body, expression),
-            Expression::ConstantAccess(constant) => {
-                let name = constant.name.value();
-                let found = magic::constant(name.strip_prefix(b"\\").unwrap_or(name));
-                found.map_or_else(|| self.refuse(expression, "A constant of this name"), Ok)
-            }
+            Expression::ConstantAccess(constant) => Ok(self.bare_constant(constant)),
             Expression::Access(Access::ClassConstant(access)) => match self.scope_class(access) {
                 Some(named) => Ok((named, Type::Mixed)),
                 None => self.class_constant(expression, access),
@@ -3169,6 +3167,9 @@ impl<'program> Front<'program> {
             let line = self.line_of(expression).to_string();
             let site = [&name, self.file.as_bytes(), line.as_bytes()];
             return self.named_call(body, "sharp_call_function", &site, &arguments);
+        }
+        if constant::names_constants(&name) {
+            return self.constant_call(body, expression, &name, &arguments);
         }
         if let Some(over) = closures::Over::named(&name) {
             return self.over(body, expression, &arguments, over);
