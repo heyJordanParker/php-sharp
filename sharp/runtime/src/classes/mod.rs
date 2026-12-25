@@ -3,6 +3,7 @@
 pub(crate) mod array_object;
 pub(crate) mod fiber;
 pub(crate) mod linked_list;
+pub(crate) mod object_storage;
 pub(crate) mod reflection_class;
 pub(crate) mod reflection_function;
 pub(crate) mod reflection_method;
@@ -17,9 +18,7 @@ pub(crate) fn walked(
     object: &crate::value::Reference,
     from: usize,
 ) -> Option<Option<(usize, Option<crate::value::Key>, crate::mixed::Mixed)>> {
-    let held = array_object::array_of(object).map(|array| {
-        array.entry_from(from).map(|(next, key, value)| (next, Some(key), value))
-    });
+    let held = array_object::walked(object, from);
 
-    held.or_else(|| linked_list::walked(object, from))
+    held.or_else(|| linked_list::walked(object, from)).or_else(|| object_storage::walked(object, from))
 }

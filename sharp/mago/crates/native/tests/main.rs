@@ -1287,7 +1287,7 @@ namespace App {
                 $walked = '';
                 $iterator = new \ArrayIterator(['a' => 1, 'b' => 2, 'c' => null]);
                 foreach ($iterator as $key => $value) {
-                    $walked .= $key . '=' . $value . ',';
+                    $walked .= $key . '=' . $value . $iterator->current() . ',';
                 }
                 for ($iterator->rewind(); $iterator->valid(); $iterator->next()) {
                     $walked .= $iterator->key() . $iterator->current();
@@ -1327,7 +1327,7 @@ namespace App {
     // PHP 8.5's own answer.
     assert_eq!(
         String::from_utf8(output.stdout)?,
-        "a=1,b=2,c=,a1b2c;3;yny;3;20;20,30,n;20 30 n 40 ;41 access countable aggregate\n"
+        "a=11,b=22,c=,a1b2c;3;yny;3;20;20,30,n;20 30 n 40 ;41 access countable aggregate\n"
     );
 
     Ok(())
@@ -1495,6 +1495,82 @@ namespace App {
          Can't pop from an empty datastructure;Can't peek at an empty datastructure;\
          SplDoublyLinkedList::offsetGet(): Argument #1 ($index) is out of range\n"
     );
+
+    Ok(())
+}
+
+#[test]
+fn a_package_s_object_storage_keeps_objects_with_their_values() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br"<?php
+
+namespace App {
+    class Node
+    {
+        public function __construct(public string $name)
+        {
+        }
+    }
+
+    class Storage
+    {
+        private static function walked(\SplObjectStorage $storage): string
+        {
+            $seen = '';
+            foreach ($storage as $index => $node) {
+                $seen .= $index . $node->name . $storage->getInfo() . ',';
+            }
+            for ($storage->rewind(); $storage->valid(); $storage->next()) {
+                $current = $storage->current();
+                $seen .= $storage->key() . $current->name . $storage[$current];
+            }
+
+            return $seen;
+        }
+
+        public static function run(int $turns): string
+        {
+            $first = new Node('a');
+            $second = new Node('b');
+            $third = new Node('c');
+            $storage = new \SplObjectStorage();
+            for ($i = 0; $i < $turns; $i++) {
+                $storage = new \SplObjectStorage();
+                $storage[$first] = 1;
+                $storage[$second] = 2;
+                $storage->offsetSet($third);
+                $storage[$first] = 3;
+            }
+            $seen = self::walked($storage) . ';' . count($storage) . $storage->count()
+                . (isset($storage[$first]) ? 'y' : 'n') . (isset($storage[$third]) ? 'y' : 'n')
+                . ($storage->offsetExists($third) ? 'y' : 'n');
+            unset($storage[$second]);
+            $storage->rewind();
+            $storage->setInfo('set');
+            $seen .= ';' . count($storage) . $storage->getInfo() . $storage[$first]
+                . ($storage instanceof \ArrayAccess ? ' access' : '') . ($storage instanceof \Iterator ? ' iterator' : '');
+            try {
+                $seen .= $storage[$second];
+            } catch (\UnexpectedValueException $gone) {
+                $seen .= ';' . $gone->getMessage();
+            }
+
+            return $seen;
+        }
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(100)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) =
+        mago_native::php::lower(&[("Storage.php", &source[..])], b"App\\Storage", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0) })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    // PHP 8.5's own answer.
+    assert_eq!(String::from_utf8(output.stdout)?, "0a3,1b2,2c,0a31b22c;33yyy;2setset access iterator;Object not found\n");
 
     Ok(())
 }
