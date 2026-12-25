@@ -1,0 +1,45 @@
+use std::ffi::c_void;
+
+use sharp_runtime::defined;
+use sharp_runtime::mixed::Mixed;
+use sharp_runtime::names;
+use sharp_runtime::names::Visibility;
+use sharp_runtime::names::Words;
+
+/// Gives the number its context is.
+unsafe extern "C" fn number(context: *const c_void, _: *const Words, _: usize) -> Words {
+    Words::new(Mixed::Int(context.addr() as i64))
+}
+
+fn declare(class: &[u8], name: &[u8], visibility: Visibility, value: usize, case: bool) {
+    names::declare_constant(class, name, visibility, class, case, number, std::ptr::without_provenance(value));
+}
+
+fn int(name: &[u8]) -> Option<i64> {
+    match defined::find(name) {
+        Some(Mixed::Int(value)) => Some(value),
+        _ => None,
+    }
+}
+
+/// PHP 8.5 answers so for these classes.
+#[test]
+fn a_class_constant_is_found_by_name_through_parents_and_interfaces() {
+    declare(b"Paid", b"RATE", Visibility::Public, 2, false);
+    declare(b"Base", b"KIND", Visibility::Public, 3, false);
+    declare(b"Base", b"SECRET", Visibility::Private, 4, false);
+    declare(b"Base", b"HALF", Visibility::Protected, 5, false);
+    names::declare_class(b"Order", std::ptr::without_provenance(64), None, std::ptr::null(), b"Base");
+    names::declare_interfaces(b"Order", &[b"Paid"]);
+    declare(b"Order", b"PAID", Visibility::Public, 1, true);
+
+    assert_eq!(int(b"Order::PAID"), Some(1));
+    assert_eq!(int(b"order::KIND"), Some(3));
+    assert_eq!(int(b"\\Order::RATE"), Some(2));
+    assert_eq!(int(b"Order::paid"), None);
+    assert_eq!(int(b"Order::HALF"), None);
+    assert_eq!(int(b"Nope::X"), None);
+    assert!(names::class_constant(b"Order", b"SECRET").is_none());
+    assert!(names::class_constant(b"Base", b"SECRET").is_some());
+    assert_eq!(names::class_constant(b"Order", b"PAID").map(|found| found.case), Some(true));
+}

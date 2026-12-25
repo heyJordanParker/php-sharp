@@ -546,8 +546,11 @@ const FUNCTIONS: &[(&str, Function)] = &[
         let added = defined::define(&bytes(at(a, 0)), at(a, 1).clone());
         unthrown(Mixed::Bool(added))
     }),
-    ("defined(string $constant_name)", |a| Ok(Mixed::Bool(defined::find(&class_free(a, "defined")?).is_some()))),
-    ("constant(string $name)", |a| unthrown(defined::read(&class_free(a, "constant")?))),
+    ("defined(string $constant_name)", |a| {
+        let found = defined::find(&bytes(at(a, 0))).is_some();
+        unthrown(Mixed::Bool(found))
+    }),
+    ("constant(string $name)", |a| unthrown(defined::read(&bytes(at(a, 0))))),
 ];
 
 /// The argument at the place, which a function reads only where the table says it is given.
@@ -816,16 +819,6 @@ fn write_to(arguments: &[Mixed], function: &str) -> Given {
             Mixed::Bool(false)
         }
     })
-}
-
-/// The function's name of a constant, refused where it is a class's.
-fn class_free(arguments: &[Mixed], function: &str) -> Result<Vec<u8>, Refusal> {
-    let name = bytes(at(arguments, 0));
-    if name.windows(2).any(|pair| pair == b"::") {
-        return Err((b"Error", format!("{function}() of a class constant is not answered yet")));
-    }
-
-    Ok(name)
 }
 
 /// What the function gives, unless what it called has thrown.
