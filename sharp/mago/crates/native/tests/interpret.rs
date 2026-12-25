@@ -2142,3 +2142,38 @@ class Made
 
     Ok(())
 }
+
+/// PHP 8.5 prints these lines.
+#[cfg(feature = "llvm")]
+#[test]
+fn compiled_php_and_a_text_join_the_parts_of_a_string() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br##"<?php
+
+class Made
+{
+    public static function start(string $text): int
+    {
+        $n = 2;
+        $word = 'x';
+        $all = "a$n-{$word}b\n" . <<<END
+            $word
+              two {$n}
+            END . <<<'NOW'
+            $word
+
+            NOW;
+        eval($text);
+        return 0;
+    }
+}
+"##;
+    let text = r#"echo $all, ';'; $a = ['k' => 1.5]; echo "v=$a[k] {$a['k']}", PHP_EOL;"#;
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(text.as_bytes().to_vec())]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    assert_eq!(compiled(&program)?, "a2-xb\nx\n  two 2$word\n;v=1.5 1.5\n0\n");
+
+    Ok(())
+}
