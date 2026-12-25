@@ -696,6 +696,39 @@ fn a_constant_that_refers_back_to_itself_is_refused() {
     assert!(refused.is_err_and(|error| error.to_string().contains("A constant whose value refers back to itself")));
 }
 
+/// The lines PHP 8.5 prints for the same code.
+#[test]
+fn a_constant_is_declared_and_read_by_its_bare_name() -> Result<(), Box<dyn std::error::Error>> {
+    let source: &[u8] = b"<?php class Made {
+    public static function run(int $n): string {
+        eval('const LIMIT = 4; const TWICE = LIMIT * 2;');
+        define('NAMED', 'ada');
+        $said = TWICE . ' ' . NAMED . ' ' . eval('return NAMED . LIMIT;') . ' ';
+        $said .= eval('namespace App; const OWN = 1; return OWN . NAMED . \\App\\OWN;');
+        try {
+            $said .= MISSING;
+        } catch (Error $e) {
+            $said .= ' ' . $e->getMessage();
+        }
+        return $said;
+    }
+}
+";
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"run", 1)?;
+    let mut main = printing(Expression::Int(0));
+    main.body = vec![
+        Statement::WriteLine(vec![Part::Value(Expression::Call(FunctionId(1), vec![Expression::Int(1)]))]),
+        Statement::Return(Some(Expression::Int(0))),
+    ];
+    functions.insert(0, main);
+
+    let output = compiled(&Program { classes, functions, main: FunctionId(0) })?;
+
+    assert_eq!(output, "8 ada ada4 1ada1 Undefined constant \"MISSING\"\n");
+
+    Ok(())
+}
+
 /// Each call PHP 8.5 answers this way: who reaches a private and a protected method, and what `__call` takes.
 #[test]
 fn a_call_by_name_reaches_what_php_lets_the_caller_reach() -> Result<(), Box<dyn std::error::Error>> {
