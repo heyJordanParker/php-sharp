@@ -4726,6 +4726,79 @@ internal class Square<TItem> : Shape
     public int sides() => 4;
 }
 SHARP
+cat > app/Named.sharp <<'SHARP'
+namespace App;
+
+internal interface Named
+{
+}
+SHARP
+cat > app/Polygon.sharp <<'SHARP'
+namespace App;
+
+internal interface Polygon : Shape, Named
+{
+}
+SHARP
+cat > app/Held.sharp <<'SHARP'
+namespace App;
+
+internal interface Held<TItem>
+{
+}
+SHARP
+cat > app/Figure.sharp <<'SHARP'
+namespace App;
+
+internal abstract class Figure : Named
+{
+}
+SHARP
+cat > app/Point.sharp <<'SHARP'
+namespace App;
+
+internal struct Point : Polygon
+{
+    public int sides() => 0;
+}
+SHARP
+cat > app/Tone.sharp <<'SHARP'
+namespace App;
+
+internal enum Tone
+{
+    case Low;
+}
+SHARP
+cat > app/Level.sharp <<'SHARP'
+namespace App;
+
+internal enum Level : string, Polygon
+{
+    case Low = "l";
+
+    public int sides() => 1;
+}
+SHARP
+cat > app/Payment.sharp <<'SHARP'
+namespace App;
+
+internal enum Payment
+{
+    case Card(string last);
+    case Cash;
+}
+SHARP
+cat > app/Box.sharp <<'SHARP'
+namespace App;
+
+internal class Box<TItem> : Figure, Polygon, Held<TItem>
+{
+    public TItem? item { get; set; } = null;
+
+    public int sides() => 4;
+}
+SHARP
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
@@ -4761,6 +4834,33 @@ public class Commands
         this.console.writeLine(typeof(Square<int>?).name());
         this.console.writeLine(typeof(int|string).name());
         this.console.writeLine(`${typeof(string|int) == typeof(int|string)}`);
+        this.facts(typeof(Box<int>));
+        this.facts(typeof(Figure));
+        this.facts(typeof(Polygon));
+        this.facts(typeof(Point));
+        this.facts(typeof(Tone));
+        this.facts(typeof(Payment));
+        this.facts(typeof(Level));
+        this.facts(typeof(int));
+        this.facts(typeof(Held<int>));
+        this.facts(typeof(List<int>));
+        this.facts(Class.of(Payment.Cash));
+        this.facts(Class.of(new Box<int>()));
+        // A generic class only a `typeof` names, its definition, and a generic interface with a type argument.
+        this.facts(typeof(Box<string>));
+        this.facts(typeof(Box));
+        this.facts(typeof(Held<string>));
+        this.console.writeLine(`${typeof(Box).interfaces()[2] == typeof(Held)}`);
+    }
+
+    // What each class's declaration states, read of its class value.
+    private void facts(Class<Any?> type)
+    {
+        const interfaces = type.interfaces().map(found => found.name()).join(",");
+        const base = type.baseType()?.name() ?? "-";
+        const backing = type.enumBackingType()?.name() ?? "-";
+        this.console.writeLine(type.name() + ` base=${base} backing=${backing} [${interfaces}]`);
+        this.console.writeLine(`  ${type.isAbstract()} ${type.isInterface()} ${type.isStruct()} ${type.isEnum()}`);
     }
 
     private void show(Shape shape)
@@ -4791,6 +4891,37 @@ List<App.Square<int>>
 App.Square<int>?
 int|string
 true
+App.Box base=App.Figure backing=- [App.Named,App.Polygon,App.Held,App.Shape]
+  false false false false
+App.Figure base=- backing=- [App.Named]
+  true false false false
+App.Polygon base=- backing=- [App.Shape,App.Named]
+  true true false false
+App.Point base=- backing=- [App.Polygon,Sharp.Struct,App.Named,App.Shape]
+  false false true false
+App.Tone base=- backing=- [UnitEnum]
+  false false false true
+App.Payment base=- backing=- []
+  true false false false
+App.Level base=- backing=string [App.Polygon,UnitEnum,BackedEnum,App.Named,App.Shape]
+  false false false true
+int base=- backing=- []
+  false false false false
+App.Held base=- backing=- []
+  true true false false
+List<int> base=- backing=- []
+  false false false false
+App.Payment.Cash base=App.Payment backing=- [Sharp.Struct]
+  false false true false
+App.Box base=App.Figure backing=- [App.Named,App.Polygon,App.Held,App.Shape]
+  false false false false
+App.Box base=App.Figure backing=- [App.Named,App.Polygon,App.Held,App.Shape]
+  false false false false
+App.Box base=App.Figure backing=- [App.Named,App.Polygon,App.Held,App.Shape]
+  false false false false
+App.Held base=- backing=- []
+  true true false false
+false
 OUTPUT
 echo "The native program's class names ran as expected."
 
