@@ -41,6 +41,7 @@ pub(crate) static OBJECT_CLASS: BuiltIn = BuiltIn {
         (b"getArrayCopy", get_array_copy),
         (b"exchangeArray", exchange_array),
         (b"getIterator", get_iterator),
+        (b"__serialize", serialized),
     ],
     statics: &[],
 };
@@ -62,12 +63,24 @@ pub(crate) static ITERATOR_CLASS: BuiltIn = BuiltIn {
         (b"next", next),
         (b"rewind", rewind),
         (b"valid", valid),
+        (b"__serialize", serialized),
     ],
     statics: &[],
 };
 
 fn held_of(object: &Reference) -> Option<&Held> {
     object.held_by::<Held>(&OBJECT).or_else(|| object.held_by::<Held>(&ITERATOR))
+}
+
+/// PHP's `__serialize`: the flags, the array, the properties and the iterator's class, of which an object here has
+/// the array alone.
+unsafe extern "C" fn serialized(_: *const c_void, arguments: *const Words, count: usize) -> Words {
+    // SAFETY: a method's call passes its arguments so.
+    method(unsafe { passed(arguments, count) }, |held, _| {
+        let array = Mixed::Array(held.array.borrow().clone());
+
+        Mixed::Array(Array::from(vec![Mixed::Int(0), array, Mixed::Array(Array::new()), Mixed::Null]))
+    })
 }
 
 /// What a `foreach` of an object of either class reaches from the position. It moves an iterator's own place, which
