@@ -2055,13 +2055,12 @@ impl<'program> Front<'program> {
         each: &Foreach<'_>,
         written: &mut Vec<mir::Statement>,
     ) -> Result<(), Unsupported> {
-        // A text's subject may be a generator.
+        if !self.script && self.loose_each(body, each, written)? {
+            return Ok(());
+        }
+        // A text's subject may be a generator or an object, which the interpreter walks itself.
         let subject = if self.script { Type::Mixed } else { Type::Array };
-        let array = if self.script {
-            self.value_of(body, each.expression, subject)?
-        } else {
-            self.iterated(body, each.expression)?
-        };
+        let array = self.value_of(body, each.expression, subject)?;
         let held = body.temporary((subject, None));
         written.push(mir::Statement::Set(held, array));
         let before = body.set.clone();
