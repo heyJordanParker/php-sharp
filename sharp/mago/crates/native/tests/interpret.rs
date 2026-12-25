@@ -4729,7 +4729,7 @@ function filled(): string { $slot = &$made["a"]; $slot = 3; return json_encode($
 #[cfg(feature = "llvm")]
 #[test]
 fn a_property_with_no_type_is_null_until_it_is_set() -> Result<(), Box<dyn std::error::Error>> {
-    let source = br"<?php
+    let source = b"<?php
 
 class Waits
 {
