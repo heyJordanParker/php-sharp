@@ -5174,3 +5174,18 @@ try { echo $c->seen; } catch (Error $e) { echo '|', $e->getMessage(); }
 
     Ok(())
 }
+
+#[test]
+fn a_text_makes_a_closure_of_what_it_names() -> Result<(), Box<dyn std::error::Error>> {
+    let file = std::env::temp_dir().join("sharp-interpret-callable.php");
+    let text = "<?php function twice($n) { return $n * 2; } class C { public $by = 3; public function times($n) { \
+        return $n * $this->by; } public static function add($a, $b) { return $a + $b; } } $f = twice(...); \
+        $m = (new C())->times(...); $s = C::add(...); $l = strtoupper(...); $again = $f(...); \
+        echo $f(2), $m(2), $s(2, 3), $l('a'), $again(5), (int) ($f instanceof Closure), implode(array_map($f, [1, 2]));";
+    std::fs::write(&file, text)?;
+    let mut output = Vec::new();
+    mago_native::eval::include(&file, false, &mut output)?;
+    assert_eq!(String::from_utf8(output)?, "465A10124");
+
+    Ok(())
+}
