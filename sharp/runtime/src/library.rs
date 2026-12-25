@@ -11,6 +11,7 @@ use crate::clock;
 use crate::compiled;
 use crate::console;
 use crate::cycles;
+use crate::defined;
 use crate::file;
 use crate::format;
 use crate::handlers;
@@ -536,6 +537,17 @@ const FUNCTIONS: &[(&str, Function)] = &[
 
         Ok(written(streamed(a, "stream_get_contents", Stream::stream_get_contents)?))
     }),
+    ("define(string $constant_name, mixed $value, bool $case_insensitive=)", |a| {
+        if a.get(2).is_some_and(Mixed::to_bool) {
+            let why = "define(): Argument #3 ($case_insensitive) is ignored since declaration of case-insensitive \
+                       constants is no longer supported";
+            names::warn(why);
+        }
+        let added = defined::define(&bytes(at(a, 0)), at(a, 1).clone());
+        unthrown(Mixed::Bool(added))
+    }),
+    ("defined(string $constant_name)", |a| Ok(Mixed::Bool(defined::find(&class_free(a, "defined")?).is_some()))),
+    ("constant(string $name)", |a| unthrown(defined::read(&class_free(a, "constant")?))),
 ];
 
 /// The argument at the place, which a function reads only where the table says it is given.
@@ -804,6 +816,25 @@ fn write_to(arguments: &[Mixed], function: &str) -> Given {
             Mixed::Bool(false)
         }
     })
+}
+
+/// The function's name of a constant, refused where it is a class's.
+fn class_free(arguments: &[Mixed], function: &str) -> Result<Vec<u8>, Refusal> {
+    let name = bytes(at(arguments, 0));
+    if name.windows(2).any(|pair| pair == b"::") {
+        return Err((b"Error", format!("{function}() of a class constant is not answered yet")));
+    }
+
+    Ok(name)
+}
+
+/// What the function gives, unless what it called has thrown.
+fn unthrown(value: Mixed) -> Given {
+    if crate::throw::throwing() {
+        return Err((b"Error", String::new()));
+    }
+
+    Ok(value)
 }
 
 /// Calls what PHP takes as a callable, and takes what it gives.
