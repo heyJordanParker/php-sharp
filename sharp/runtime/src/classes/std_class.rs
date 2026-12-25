@@ -115,11 +115,12 @@ pub fn to_array(value: &Mixed) -> Array {
 ///
 /// An object's properties are read as they are now, so the loop sees what it adds to them.
 #[must_use]
-pub fn next(subject: &Mixed, from: i64) -> i64 {
+pub fn next(subject: &Mixed, from: i64, file: &[u8], line: i64) -> i64 {
     let found = entry(subject, from).map(|(at, _, _)| at);
     if found.is_none() && from == 0 && !matches!(subject, Mixed::Array(_) | Mixed::Object(_)) {
         let given = names::type_name(subject);
-        names::warn(&format!("foreach() argument must be of type array|object, {given} given"));
+        let message = format!("foreach() argument must be of type array|object, {given} given");
+        names::calling_at(file, line, || names::warn(&message));
     }
 
     found.map_or(-1, |at| i64::try_from(at).unwrap_or(-1))
@@ -241,16 +242,23 @@ pub unsafe extern "C" fn sharp_to_array(value: *const Slot) -> names::Words {
 
 /// # Safety
 ///
-/// `subject` and `at` each point at one value.
+/// `subject`, `at` and `line` each point at one value.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn sharp_iteration_next(subject: *const Slot, at: *const Slot) -> names::Words {
+pub unsafe extern "C" fn sharp_iteration_next(
+    subject: *const Slot,
+    at: *const Slot,
+    file: ManuallyDrop<Text>,
+    line: *const Slot,
+) -> names::Words {
     // SAFETY: the caller's contract above.
     let subject = borrowed(unsafe { &*subject });
     // SAFETY: as above.
     let at = borrowed(unsafe { &*at });
-    let at = crate::compiled::int(&at);
+    // SAFETY: as above.
+    let line = borrowed(unsafe { &*line });
+    let found = next(&subject, crate::compiled::int(&at), &file, crate::compiled::int(&line));
 
-    names::Words::new(Mixed::Int(next(&subject, at)))
+    names::Words::new(Mixed::Int(found))
 }
 
 /// # Safety
