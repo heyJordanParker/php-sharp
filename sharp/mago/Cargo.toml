@@ -7,7 +7,7 @@ license = "MIT OR Apache-2.0"
 description = "PHP#'s checker and toolchain: checks PHP and PHP# code, compiles PHP#, and lints and formats PHP."
 homepage = "https://github.com/heyJordanParker/php-sharp"
 repository = "https://github.com/heyJordanParker/php-sharp"
-rust-version = "1.97.0"
+rust-version = "1.97.1"
 exclude = ["composer", "scripts"]
 # Every integration test is a module of tests/main.rs, so the crate links one test binary for them, beside the suite's
 # own harness.
@@ -20,7 +20,7 @@ package.license = "MIT OR Apache-2.0"
 package.version = "0.0.0"
 package.homepage = "https://github.com/heyJordanParker/php-sharp"
 package.repository = "https://github.com/heyJordanParker/php-sharp"
-package.rust-version = "1.97.0"
+package.rust-version = "1.97.1"
 members = ["crates/*", "docs", "../runtime"]
 exclude = ["crates/syntax/fuzz"]
 

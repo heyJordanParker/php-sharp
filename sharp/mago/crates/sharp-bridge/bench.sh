@@ -15,7 +15,7 @@
 set -eu
 
 cd "$(dirname "$0")/../.."
-rustup run 1.97.0 cargo build --quiet --profile memory-debug -p mago-sharp-bridge --example front_end
+rustup run 1.97.1 cargo build --quiet --profile memory-debug -p mago-sharp-bridge --example front_end
 
 front_end=target/memory-debug/examples/front_end
 classes=$(mktemp -d)
