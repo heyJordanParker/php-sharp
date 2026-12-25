@@ -129,6 +129,11 @@ fn settype(arguments: &mut [Mixed]) -> Given {
         b"int" | b"integer" => Mixed::Int(int(&held)),
         b"float" | b"double" => Mixed::Float(super::float(&held)),
         b"bool" | b"boolean" => Mixed::Bool(held.to_bool()),
+        b"string" if matches!(held, Mixed::Object(_)) => {
+            let class = String::from_utf8_lossy(&names::class_of(&held, b"")).into_owned();
+
+            return Err((b"Error", format!("Object of class {class} could not be converted to string")));
+        }
         b"string" => written(bytes(&held)),
         b"null" => Mixed::Null,
         b"array" => match held {

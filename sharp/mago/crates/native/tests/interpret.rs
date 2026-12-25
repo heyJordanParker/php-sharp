@@ -2267,6 +2267,9 @@ echo preg_match_all('/\d/', "1a 2", $all, PREG_SET_ORDER), " ", json_encode($all
 echo preg_match_all('/(z)/', "abc", $all), " ", json_encode($all), "\n";
 echo str_replace('a', 'o', "banana", $count), " $count\n";
 echo str_replace('a', 'o', "banana"), "\n";
+echo json_encode(array_map(null, [1, 2, 3], ['a' => 4])), "\n";
+echo json_encode(array_map(function ($a, $b) { return $a . $b; }, ['x' => 'p', 'y' => 'q'], [1])), "\n";
+try { array_map(null, [1], 2); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
 $value = "12px"; settype($value, "integer"); var_dump($value);
 try { $text = "x"; array_push($text, 1); } catch (TypeError $e) { echo $e->getMessage(), "\n"; } var_dump($text);
 try { settype($value, "nope"); } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
@@ -2280,7 +2283,7 @@ try { settype($value, "nope"); } catch (ValueError $e) { echo $e->getMessage(), 
     functions.insert(0, printing(call));
 
     let program = Program { classes, functions, main: FunctionId(0) };
-    let said = "bool(true)\n1,2,3\n3,2,1\n{\"a\":1,\"b\":2,\"c\":3}\n{\"c\":3,\"b\":2,\"a\":1}\n{\"a\":1,\"b\":2,\"c\":3}\n{\"c\":3,\"b\":2,\"a\":1}\n{\"a\":1,\"b\":2,\"c\":3}\n{\"a\":1,\"b\":2,\"c\":3}\n[3,2,1]\n{\"2\":\"IMG1\",\"1\":\"img2\",\"0\":\"img10\"}\n{\"2\":\"IMG1\",\"1\":\"img2\",\"0\":\"img10\"}\n34251\n3 3 3 0\nint(2)\n[2,3][1,\"a\",\"b\",\"c\",4]\n{\"in\":[1,2,9]}\n1 {\"0\":\"abc\",\"word\":\"abc\",\"1\":\"abc\"}\n1 [[\"ac\",1],[\"a\",1],[\"\",-1],[\"c\",2]]\n1 [\"a\",\"a\",null]\n0 []\n1\n3 {\"0\":[\"1a\",\"2\",\"3c\"],\"d\":[\"1\",\"2\",\"3\"],\"1\":[\"1\",\"2\",\"3\"],\"2\":[\"a\",\"\",\"c\"]}\n2 [[\"1\"],[\"2\"]]\n0 [[],[]]\nbonono 3\nbonono\nint(12)\narray_push(): Argument #1 ($array) must be of type array, string given\nstring(1) \"x\"\nsettype(): Argument #2 ($type) must be a valid type\n0\n";
+    let said = "bool(true)\n1,2,3\n3,2,1\n{\"a\":1,\"b\":2,\"c\":3}\n{\"c\":3,\"b\":2,\"a\":1}\n{\"a\":1,\"b\":2,\"c\":3}\n{\"c\":3,\"b\":2,\"a\":1}\n{\"a\":1,\"b\":2,\"c\":3}\n{\"a\":1,\"b\":2,\"c\":3}\n[3,2,1]\n{\"2\":\"IMG1\",\"1\":\"img2\",\"0\":\"img10\"}\n{\"2\":\"IMG1\",\"1\":\"img2\",\"0\":\"img10\"}\n34251\n3 3 3 0\nint(2)\n[2,3][1,\"a\",\"b\",\"c\",4]\n{\"in\":[1,2,9]}\n1 {\"0\":\"abc\",\"word\":\"abc\",\"1\":\"abc\"}\n1 [[\"ac\",1],[\"a\",1],[\"\",-1],[\"c\",2]]\n1 [\"a\",\"a\",null]\n0 []\n1\n3 {\"0\":[\"1a\",\"2\",\"3c\"],\"d\":[\"1\",\"2\",\"3\"],\"1\":[\"1\",\"2\",\"3\"],\"2\":[\"a\",\"\",\"c\"]}\n2 [[\"1\"],[\"2\"]]\n0 [[],[]]\nbonono 3\nbonono\n[[1,4],[2,null],[3,null]]\n[\"p1\",\"q\"]\narray_map(): Argument #3 must be of type array, int given\nint(12)\narray_push(): Argument #1 ($array) must be of type array, string given\nstring(1) \"x\"\nsettype(): Argument #2 ($type) must be a valid type\n0\n";
     assert_eq!(compiled(&program)?, said);
 
     Ok(())
