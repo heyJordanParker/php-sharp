@@ -485,12 +485,14 @@ function pin_release(string $mago, string $project): void
  * last step the next run: the reset from `$folder`, the release's library, `sharp format`, and the copy to the
  * prepared folder, which rsync resumes and a rename ends. No marker sits in a copy, where an rsync would carry it to
  * another key's copy. `<project>.preparing` beside the working copy names the key whose steps last changed it, and a
- * key that finds another's name there starts again from the reset.
+ * key that finds another's name there starts again from the reset. The run holds the copy it uses, as hold_copy says,
+ * and once it prepared one, deletes old ones, as delete_old_copies says.
  */
 function prepared_copy(string $mago, string $key, string $folder, string $project, array $environment): string
 {
     $folder = realpath($folder);
     $prepared = dirname($folder) . '/' . basename($folder) . "-prepared-{$key}";
+    hold_copy($prepared);
     if (is_dir($prepared)) {
         printf("prepared copy %s: reused\n", basename($prepared));
 
@@ -532,11 +534,63 @@ function prepared_copy(string $mago, string $key, string $folder, string $projec
     run(['rsync', '-a', '--chmod=u+w', '--delete', "{$project}/", "{$building}/"], getcwd());
     rename($building, $prepared);
     printf("prepared copy %s: %.1f s\n", basename($prepared), microtime(true) - $started);
+    delete_old_copies($folder, $prepared);
 
     return $prepared;
 }
 
+/**
+ * Holds a shared lock on the prepared copy `$prepared`, its `<prepared>.lock`, until the run exits, so no other run
+ * deletes the copy while this one reads it, and sets the lock file's modification time, which is when the copy was last
+ * used. A run that deletes the copy just now is waited for, and the copy is then prepared again.
+ */
+function hold_copy(string $prepared): void
+{
+    $lock = fopen("{$prepared}.lock", 'c');
+    if ($lock === false || !flock($lock, LOCK_SH) || !touch("{$prepared}.lock")) {
+        fwrite(STDERR, "speed.php can't lock {$prepared}.lock.\n");
+        exit(1);
+    }
+    register_shutdown_function(static fn () => flock($lock, LOCK_UN));
+}
 
+/**
+ * Keeps `$prepared` and the two other prepared copies of `$folder` that were used last, two being enough to compare a
+ * change with its base, and deletes each older one that no run holds, with its `.steps` folder, since a copy of the
+ * frozen project takes 7.3 GB. A copy is renamed to `<prepared>.deleting` first, so a run stopped while it deletes
+ * leaves no half copy that a later one would take for a whole one, and the next deletion ends it.
+ */
+function delete_old_copies(string $folder, string $prepared): void
+{
+    $used = [];
+    $unfinished = [];
+    foreach (glob("{$folder}-prepared-*") as $path) {
+        if (preg_match('/^(.*-prepared-[0-9a-f]{12})(\.deleting)?$/', $path, $matched) !== 1 || $path === $prepared) {
+            continue;
+        }
+        if (isset($matched[2])) {
+            $unfinished[] = $matched[1];
+        } else {
+            $used[$path] = is_file("{$path}.lock") ? filemtime("{$path}.lock") : 0;
+        }
+    }
+    arsort($used);
+    foreach (array_unique([...array_slice(array_keys($used), 2), ...$unfinished]) as $old) {
+        $lock = fopen("{$old}.lock", 'c');
+        if ($lock === false || !flock($lock, LOCK_EX | LOCK_NB)) {
+            continue;
+        }
+        $started = microtime(true);
+        remove_tree("{$old}.deleting");
+        if (is_dir($old)) {
+            rename($old, "{$old}.deleting");
+            remove_tree("{$old}.deleting");
+        }
+        remove_tree("{$old}.steps");
+        printf("deleted the old prepared copy %s: %.1f s\n", basename($old), microtime(true) - $started);
+        fclose($lock);
+    }
+}
 
 /**
  * The key of the copy of a project prepared for `$mago`, see prepared_copy: its binary and, for a build of this
