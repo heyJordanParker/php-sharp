@@ -1,6 +1,5 @@
 //! ext/filter/logical_filters.c: what `filter_var` answers for each filter the standard library passes it.
 
-use crate::ctype::alnum;
 use crate::email::is_email;
 use crate::pcre::preg_test;
 use crate::url::parse_url;
@@ -119,7 +118,6 @@ pub fn hostname(name: &[u8]) -> bool {
     if end > 253 {
         return false;
     }
-    let is_alnum = alnum();
     // A label starts and ends with a letter or a digit, but for a `-` before the trailing dot.
     let mut labels = name[..end].split(|&byte| byte == b'.').peekable();
     while let Some(label) = labels.next() {
@@ -128,9 +126,9 @@ pub fn hostname(name: &[u8]) -> bool {
         };
         let dotted = last == b'-' && end < name.len() && labels.peek().is_none();
         if label.len() > 63
-            || !is_alnum(first)
-            || !(is_alnum(last) || dotted)
-            || !label.iter().all(|&byte| is_alnum(byte) || byte == b'-')
+            || !first.is_ascii_alphanumeric()
+            || !(last.is_ascii_alphanumeric() || dotted)
+            || !label.iter().fold(true, |all, &byte| all & (byte.is_ascii_alphanumeric() | (byte == b'-')))
         {
             return false;
         }
