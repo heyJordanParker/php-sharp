@@ -525,6 +525,10 @@ pub fn str_repeat(text: &[u8], times: i64) -> Result<Vec<u8>, ValueError> {
 /// as the lengths compare.
 #[must_use]
 pub fn strcasecmp(first: &[u8], second: &[u8]) -> i64 {
+    // One string is itself, as PHP answers it, with no byte read.
+    if std::ptr::eq(first, second) {
+        return 0;
+    }
     let shared = first.len().min(second.len());
     let (blocks, _) = first[..shared].as_chunks::<32>();
     // Equal blocks go 32 bytes at a time, which the compiler compares in vectors.
@@ -557,6 +561,9 @@ pub fn strncmp(first: &[u8], second: &[u8], length: i64) -> Result<i64, ValueErr
         return Err(ValueError("strncmp(): Argument #3 ($length) must be greater than or equal to 0"));
     };
     let (first, second) = (&first[..length.min(first.len())], &second[..length.min(second.len())]);
+    if std::ptr::eq(first, second) {
+        return Ok(0);
+    }
     // SAFETY: the call reads no more bytes of either text than the shorter one has.
     let order = unsafe { libc::memcmp(first.as_ptr().cast(), second.as_ptr().cast(), first.len().min(second.len())) };
 

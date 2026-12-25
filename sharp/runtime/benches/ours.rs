@@ -609,8 +609,8 @@ fn multibyte() {
         case("mb_strpos", size, None, || mb::mb_strpos(black_box(&held), &world, 0, utf8, &mut |_| {}));
         case("mb_stripos", size, None, || mb::mb_stripos(black_box(&text), "WÖRLD".as_bytes(), 0, None, &mut |_| {}));
         case("mb_strrpos", size, None, || mb::mb_strrpos(black_box(&held), &php, 0, utf8, &mut |_| {}));
-        case("mb_strstr", size, None, || mb::mb_strstr(black_box(&text), "世".as_bytes(), false, None, &mut |_| {}));
-        case("mb_substr_count", size, None, || mb::mb_substr_count(black_box(&text), b"l", None, &mut |_| {}));
+        case("mb_strstr", size, None, || mb::mb_strstr(black_box(&held), "世".as_bytes(), false, None, &mut |_| {}));
+        case("mb_substr_count", size, None, || mb::mb_substr_count(black_box(&held), b"l", None, &mut |_| {}));
         case("mb_str_split", size, None, || mb::mb_str_split(black_box(&held), 1, utf8, &mut |_| {}));
         case("mb_strtoupper", size, None, || mb::mb_strtoupper(black_box(&held), utf8, &mut |_| {}));
         case("mb_strtolower", size, None, || mb::mb_strtolower(black_box(&held), utf8, &mut |_| {}));
@@ -635,7 +635,7 @@ fn multibyte() {
         case("mb_strcut", size, None, || mb::mb_strcut(black_box(&text), 2, Some(16), None, &mut |_| {}));
         let value = Mixed::text(&text);
         case("mb_check_encoding", size, None, || mb::mb_check_encoding(black_box(&value), None, &mut |_| {}));
-        case("mb_scrub", size, None, || mb::mb_scrub(black_box(&text), None, &mut |_| {}));
+        case("mb_scrub", size, None, || mb::mb_scrub(black_box(&held), None, &mut |_| {}));
         case("mb_ord", size, None, || mb::mb_ord(black_box(&one), utf8, &mut |_| {}));
         case("mb_chr", size, None, || mb::mb_chr(black_box(0x4E16), None, &mut |_| {}));
         let from = Mixed::text(b"UTF-8");
