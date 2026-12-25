@@ -5,6 +5,7 @@ mod array;
 mod base64;
 mod bcmath;
 mod builtin;
+mod byte_loops;
 mod csv;
 mod cycles;
 mod date;
