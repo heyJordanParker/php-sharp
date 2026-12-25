@@ -951,6 +951,9 @@ struct Fields {
     values: Vec<Cell<Slot>>,
 }
 
+/// An object of `Fields` whose one field is the array of the properties the program gave it.
+static DYNAMIC: Table = Table { free: Object::<Fields>::free, visit: Some(visit_fields) };
+
 static FIELDS: Table = Table { free: Object::<Fields>::free, visit: Some(visit_fields) };
 
 /// Visits each field that holds a counted value.
@@ -984,6 +987,46 @@ impl Reference {
         let object = Object { header, body: Fields { class, declared, values } };
 
         Self(NonNull::from(Box::leak(Box::new(object))).cast())
+    }
+
+    /// A new object that holds the properties the program gives it.
+    pub(crate) fn dynamic() -> Self {
+        let header = Header { holders: Cell::new(1), table: Cell::new(&DYNAMIC) };
+        let values = vec![Cell::new(Mixed::Array(crate::mixed::Array::new()).into_slot())];
+        let object = Object { header, body: Fields { class: 0, declared: 0, values } };
+
+        Self(NonNull::from(Box::leak(Box::new(object))).cast())
+    }
+
+    fn held_properties(&self) -> Option<&Cell<Slot>> {
+        let dynamic = std::ptr::eq(self.header().table.get(), &raw const DYNAMIC);
+
+        // SAFETY: only an object of `Fields` has this table.
+        dynamic.then(|| unsafe { self.body::<Fields>() }).and_then(|fields| fields.values.first())
+    }
+
+    /// The properties of an object `dynamic` made.
+    pub(crate) fn properties(&self) -> Option<crate::mixed::Array> {
+        match Mixed::clone(&crate::mixed::borrowed(&self.held_properties()?.get())) {
+            Mixed::Array(properties) => Some(properties),
+            _ => None,
+        }
+    }
+
+    /// Changes the properties of an object `dynamic` made, and says whether it is one.
+    pub(crate) fn edit_properties(&self, edit: impl FnOnce(&mut crate::mixed::Array)) -> bool {
+        let Some(held) = self.held_properties() else {
+            return false;
+        };
+        let slot = held.replace(Mixed::Null.into_slot());
+        let taken = std::mem::ManuallyDrop::into_inner(crate::mixed::borrowed(&slot));
+        let Mixed::Array(mut properties) = taken else {
+            return false;
+        };
+        edit(&mut properties);
+        held.set(Mixed::Array(properties).into_slot());
+
+        true
     }
 
     fn fields(&self) -> Option<&Fields> {
