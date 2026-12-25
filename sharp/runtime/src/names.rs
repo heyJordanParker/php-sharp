@@ -14,6 +14,7 @@ use crate::console;
 use crate::ini;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
+use crate::mixed::text_of;
 use crate::value::Key;
 use crate::value::Reference;
 use crate::value::Text;
@@ -887,6 +888,36 @@ pub fn invoke_method(method: &[u8], arguments: Vec<Mixed>, from: &[u8]) -> Mixed
 
     // SAFETY: a declared method gives one holder of its result.
     unsafe { call_method(method, &words, from).take() }
+}
+
+/// Calls what PHP takes as a callable, and gives nothing where the value is none.
+///
+/// It takes a closure or other object with `__invoke`, a function's name, `Class::method`, or a class or object and
+/// a method's name.
+#[must_use]
+pub fn call_value(callable: &Mixed, arguments: Vec<Mixed>) -> Option<Mixed> {
+    Some(match callable {
+        Mixed::Object(_) => {
+            let arguments = std::iter::once(callable.clone()).chain(arguments).collect();
+            invoke_method(b"__invoke", arguments, b"")
+        }
+        Mixed::String(name) => match name.windows(2).position(|pair| pair == b"::") {
+            Some(at) => invoke_static(&name[..at], &name[at + 2..], arguments, b""),
+            None => invoke_function(name, arguments),
+        },
+        Mixed::Array(pair) => {
+            let holder = pair.get(&Key::Word(0))?;
+            let method = text_of(&pair.get(&Key::Word(1))?, &mut |_| {});
+            match holder {
+                object @ Mixed::Object(_) => {
+                    let arguments = std::iter::once(object).chain(arguments).collect();
+                    invoke_method(&method, arguments, b"")
+                }
+                class => invoke_static(&text_of(&class, &mut |_| {}), &method, arguments, b""),
+            }
+        }
+        _ => return None,
+    })
 }
 
 /// Makes an object of the class with values the caller gives up.

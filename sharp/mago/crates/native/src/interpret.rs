@@ -566,6 +566,8 @@ enum By {
     Unset,
     /// The first value, an exception made at the file and line the others give.
     Sited,
+    /// What the first value, taken as something to call, gives for the others.
+    Value,
 }
 
 struct Code {
@@ -913,6 +915,15 @@ fn run_frames(
                             let mut given = given.into_iter();
                             let base = given.next().unwrap_or(Mixed::Null);
                             names::look(base, &given.collect::<Vec<_>>(), from)
+                        }
+                        (By::Value, _) => {
+                            let mut given = given.into_iter();
+                            let callee = given.next().unwrap_or(Mixed::Null);
+                            match names::call_value(&callee, given.collect()) {
+                                Some(returned) => returned,
+                                None if names::raise(b"Error", "Value not callable") => Mixed::Null,
+                                None => return Err(Fault::Form),
+                            }
                         }
                         (By::Unset, _) => {
                             let mut given = given.into_iter();
