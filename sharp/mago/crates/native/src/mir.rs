@@ -10,6 +10,8 @@ pub struct Program {
     pub main: FunctionId,
     /// What the declaration of each class states, in the order of the class values.
     pub facts: Vec<Facts>,
+    /// What each thread of a web app that answers requests runs around them.
+    pub worker: Option<Worker>,
 }
 
 /// What one class's declaration states.
@@ -22,6 +24,15 @@ pub struct Facts {
     pub base: Option<Vec<u8>>,
     pub backing: Option<Vec<u8>>,
     pub interfaces: Vec<Vec<u8>>,
+}
+
+/// A web app's thread: what builds its singletons as it starts, what disposes them as it stops, and the class whose
+/// one object holds them, which each thread has its own of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Worker {
+    pub start: FunctionId,
+    pub stop: FunctionId,
+    pub kept: ClassId,
 }
 
 /// A function's place in [`Program::functions`].
