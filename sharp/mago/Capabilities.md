@@ -94,7 +94,7 @@
 - A developer can write a highlighter from what each word of a file is.
 - A PHP# developer can see a file's outline.
 - A PHP# developer can see what a declaration is, by its name, and every use of it.
-- A PHP# developer can see which methods are like one, by its name. (not built)
+- A PHP# developer can see which methods are like one, by its name.
 - A PHP# developer can draw a machine's graph.
 - A PHP# developer can check the effects a project declares against what its tests ran.
 - A PHP# developer can inspect the configured extensions.

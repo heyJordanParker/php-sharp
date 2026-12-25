@@ -93,7 +93,9 @@ fn a_method_prints_its_declaration_and_its_own_uses_alone() {
          public string total(string currency)\n\
          \n\
          1 use\n\
-         app/Shop/Invoice.sharp:7  in Invoice.print  const sum = order.total(\"EUR\");\n"
+         app/Shop/Invoice.sharp:7  in Invoice.print  const sum = order.total(\"EUR\");\n\
+         \n\
+         Like it:\n  100%  App.Shop.Refund.total   app/Shop/Refund.sharp:5\n"
     );
 }
 
@@ -115,7 +117,7 @@ fn a_call_on_an_unknown_type_is_listed_apart_and_a_property_lists_its_reads_and_
 
     let total = String::from_utf8_lossy(&total.stdout).into_owned();
     assert!(
-        total.ends_with(
+        total.contains(
             "1 more place may use it, because its type is unknown:\n\
              app/Shop/Cart.sharp:9  in Cart.add  const sum = order.total(\"EUR\");\n"
         ),
@@ -157,7 +159,9 @@ fn a_member_of_a_class_named_in_the_code_is_no_use_of_the_same_name_elsewhere() 
 
     let shown = String::from_utf8_lossy(&output.stdout).into_owned();
     assert!(
-        shown.ends_with("1 use\napp/Shop/Invoice.sharp:7  in Invoice.print  const sum = order.total(\"EUR\");\n"),
+        shown.contains(
+            "1 use\napp/Shop/Invoice.sharp:7  in Invoice.print  const sum = order.total(\"EUR\");\n\nLike it:\n"
+        ),
         "{}",
         printed(&output)
     );
@@ -459,4 +463,70 @@ fn a_view_prints_its_file_its_members_and_its_uses_at_their_lines_in_the_view() 
     assert!(class_shown.contains("app/Shop/Board.sharphtml:2"), "{class_shown}");
     assert!(property_shown.starts_with("app/Shop/Card.sharphtml:4\n"), "{property_shown}");
     assert!(property_shown.contains("app/Shop/Card.sharphtml:1"), "{property_shown}");
+}
+
+const PRICE: &str = r#"namespace App.Shop;
+
+public class Price
+{
+    public string cell(string? value, bool flag)
+    {
+        if (value == null) {
+            return "none";
+        }
+        if (flag) {
+            return value.trim();
+        }
+
+        return value.uppercase();
+    }
+}
+"#;
+
+const LABEL: &str = r#"namespace App.Shop;
+
+public class Label
+{
+    public string text(string? raw, bool short)
+    {
+        if (raw == null) {
+            return "none";
+        }
+        if (short) {
+            return raw.trim();
+        }
+
+        return raw.lowercase();
+    }
+
+    public int count(List<int> sales)
+    {
+        let sum = 0;
+        for (const sale of sales) {
+            sum = sum + sale;
+        }
+
+        return sum;
+    }
+}
+"#;
+
+#[test]
+fn a_method_lists_the_methods_like_it_and_no_other() {
+    let project = shop();
+    write(project.path(), "app/Shop/Price.sharp", PRICE);
+    write(project.path(), "app/Shop/Label.sharp", LABEL);
+    let built = compile(project.path());
+    assert!(built.status.success(), "{}", printed(&built));
+
+    let output = show(project.path(), "Price.cell");
+
+    let shown = String::from_utf8_lossy(&output.stdout);
+    let (_, like) = shown.split_once("\nLike it:\n").unwrap_or_else(|| panic!("{}", printed(&output)));
+    let rows = like.lines().collect::<Vec<_>>();
+    assert_eq!(rows.len(), 1, "{shown}");
+    assert!(rows[0].ends_with("%  App.Shop.Label.text   app/Shop/Label.sharp:5"), "{shown}");
+
+    let alone = show(project.path(), "Label.count");
+    assert!(!String::from_utf8_lossy(&alone.stdout).contains("Like it:"), "{}", printed(&alone));
 }
