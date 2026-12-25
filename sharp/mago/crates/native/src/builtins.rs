@@ -139,6 +139,19 @@ pub(crate) fn internal(name: &[u8]) -> Option<Builtin> {
             returns: Type::Text,
             missing: false,
         }),
+        // The value a `Hashed` hashes and checks is given as its stored text, which the call writes first.
+        b"hashValue" => Some(Builtin {
+            symbol: "sharp_hash_value",
+            parameters: &[Type::Mixed],
+            returns: Type::Text,
+            missing: false,
+        }),
+        b"verifyHash" => Some(Builtin {
+            symbol: "sharp_verify_hash",
+            parameters: &[Type::Text, Type::Mixed],
+            returns: Type::Bool,
+            missing: false,
+        }),
         b"header" => Some(Builtin {
             symbol: "sharp_header",
             parameters: &[Type::Mixed, Type::Text],

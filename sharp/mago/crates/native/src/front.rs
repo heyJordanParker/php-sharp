@@ -251,6 +251,29 @@ fn removing(element: Type) -> &'static str {
     }
 }
 
+/// The text `called`, a call of `sharp_json_encode`, wrote. A value JSON can't hold throws, as on the engine.
+fn json_written(body: &mut Body<'_>, called: mir::Expression) -> mir::Expression {
+    let held = body.temporary(Type::Text);
+    let why = mir::Expression::Runtime("sharp_json_error", Type::Text, Vec::new());
+    let thrown = mir::Expression::Exception(mir::Exception::Format, Box::new(why));
+    let written = mir::Expression::Assign(held, Box::new(called));
+    // What a method that writes an object threw is thrown on as it is.
+    let own = body.temporary(Type::Object);
+    let taken = mir::Expression::Runtime("sharp_json_thrown", Type::Object, Vec::new());
+    let none = mir::Expression::IsNull(Box::new(mir::Expression::Assign(own, Box::new(taken))));
+    let failed = mir::Expression::Conditional(
+        Box::new(none),
+        Box::new(mir::Expression::Throw(Box::new(thrown), Type::Text)),
+        Box::new(mir::Expression::Throw(Box::new(mir::Expression::Local(own)), Type::Text)),
+    );
+
+    mir::Expression::Conditional(
+        Box::new(mir::Expression::IsNull(Box::new(written))),
+        Box::new(failed),
+        Box::new(mir::Expression::Local(held)),
+    )
+}
+
 /// The function of `global` that `expression` calls, when it is one.
 fn builtin_of(expression: &Expression<'_>) -> Option<builtins::Builtin> {
     let Expression::Call(Call::Method(call)) = expression.unparenthesized() else {
@@ -495,6 +518,9 @@ const NO_MEMBERS: &Sequence<'static, ClassLikeMember<'static>> = &Sequence::empt
 /// The key of PHP's interface of a class that writes its own JSON, and of its method.
 const JSON_SERIALIZABLE: &[u8] = b"jsonserializable";
 const JSON_SERIALIZE: &[u8] = b"jsonSerialize";
+/// The `JSON_UNESCAPED_SLASHES`, `JSON_UNESCAPED_UNICODE` and `JSON_PRESERVE_ZERO_FRACTION` that write a value's stored
+/// text, which a `Hashed` hashes.
+const STORED_JSON_FLAGS: i64 = 64 | 256 | 1024;
 
 /// The field of a case of a backed machine that holds its value, which `Json.encode` writes.
 const VALUE: &[u8] = b"#value";
@@ -3511,11 +3537,17 @@ impl<'program> Front<'program, '_> {
     }
 
     /// What `Json.encode` writes for an object of `class`: the fields its `parse` reads, spec section 10. None for a
-    /// class it does not write yet: one with no generated `parse`, an enum with no backing, and a `Secret` or a
-    /// `Hashed`, which are never written as they are held. An enum with data writes by the classes of its cases. A backed
+    /// class it does not write yet: one with no generated `parse`, an enum with no backing, and a `Secret`,
+    /// which is never written as it is held. An enum with data writes by the classes of its cases. A backed
     /// struct that computes its value is not written yet.
     fn json_of(&self, class: Item<'program>) -> Option<mir::Json<Vec<u8>>> {
         let name = self.codebase.class_key(word(self.checked.names().get(class.name)));
+        // A `Hashed` writes the hash it holds, spec section 24.
+        if self.key(class) == b"sharp\\security\\hashed" {
+            let hash = (b"hashed".to_vec(), b"hash".to_vec(), false);
+
+            return Some(mir::Json::Object { tag: None, fields: vec![hash] });
+        }
         if self.key(class).starts_with(b"sharp\\security\\") || carries_data(class) {
             return None;
         }
@@ -7002,31 +7034,21 @@ impl<'program> Front<'program, '_> {
             {
                 builtin = builtins::INT_ABS;
             }
-            let values = self.arguments(body, expression, arguments, builtin.parameters, None, &[])?;
+            let mut values = self.arguments(body, expression, arguments, builtin.parameters, None, &[])?;
+
+            // A `Hashed` hashes and checks its value's stored text, which `Json.encode` writes by default.
+            if matches!(builtin.symbol, "sharp_hash_value" | "sharp_verify_hash")
+                && let Some(value) = values.pop()
+            {
+                let flags = mir::Expression::Int(STORED_JSON_FLAGS);
+                let encoded = vec![value, flags, mir::Expression::Int(0)];
+                values.push(json_written(body, mir::Expression::Runtime("sharp_json_encode", Type::Text, encoded)));
+            }
 
             let called = mir::Expression::Runtime(builtin.symbol, builtin.returns, values);
 
-            // A value JSON can't hold throws, as on the engine.
             if builtin.symbol == "sharp_json_encode" {
-                let held = body.temporary(builtin.returns);
-                let why = mir::Expression::Runtime("sharp_json_error", Type::Text, Vec::new());
-                let thrown = mir::Expression::Exception(mir::Exception::Format, Box::new(why));
-                let written = mir::Expression::Assign(held, Box::new(called));
-                // What a method that writes an object threw is thrown on as it is.
-                let own = body.temporary(Type::Object);
-                let taken = mir::Expression::Runtime("sharp_json_thrown", Type::Object, Vec::new());
-                let none = mir::Expression::IsNull(Box::new(mir::Expression::Assign(own, Box::new(taken))));
-                let failed = mir::Expression::Conditional(
-                    Box::new(none),
-                    Box::new(mir::Expression::Throw(Box::new(thrown), builtin.returns)),
-                    Box::new(mir::Expression::Throw(Box::new(mir::Expression::Local(own)), builtin.returns)),
-                );
-
-                return Ok(mir::Expression::Conditional(
-                    Box::new(mir::Expression::IsNull(Box::new(written))),
-                    Box::new(failed),
-                    Box::new(mir::Expression::Local(held)),
-                ));
+                return Ok(json_written(body, called));
             }
 
             return Ok(if builtin.missing {
