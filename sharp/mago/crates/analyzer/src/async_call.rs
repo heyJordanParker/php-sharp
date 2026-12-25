@@ -10,7 +10,13 @@ use mago_codex::ttype::atomic::object::TObject;
 use mago_codex::ttype::atomic::object::named::TNamedObject;
 use mago_codex::ttype::combine_union_types;
 use mago_codex::ttype::combiner::CombinerOptions;
+use mago_codex::ttype::comparator::ComparisonResult;
+use mago_codex::ttype::comparator::union_comparator::is_contained_by;
+use mago_codex::ttype::get_int;
+use mago_codex::ttype::get_int_or_float;
+use mago_codex::ttype::get_list;
 use mago_codex::ttype::get_mixed;
+use mago_codex::ttype::get_string;
 use mago_codex::ttype::union::TUnion;
 use mago_names::MIGRATION;
 use mago_reporting::Annotation;
@@ -456,6 +462,9 @@ pub(crate) struct AsyncRead {
     pub(crate) call: String,
     pub(crate) compound: bool,
     pub(crate) value: String,
+    pub(crate) value_type: TUnion,
+    /// The read is an array's value, so it gives one element of the type wanted, and not that type.
+    pub(crate) element: bool,
     pub(crate) within: Within,
     pub(crate) from_variable: bool,
     /// The read is another span's, as a template part's is its value's, so a count of reads counts it once.
@@ -509,6 +518,7 @@ fn value_parts(expression: &mago_syntax::cst::Expression<'_>) -> Vec<Span> {
 pub(crate) struct AsyncListRead {
     pub(crate) list: String,
     pub(crate) value: String,
+    pub(crate) value_type: TUnion,
     /// The edits that turn the `list.map(lambda)` into a loop that awaits each call in turn, as the `map` ran them.
     pub(crate) awaited_in_turn: Option<Vec<TextEdit>>,
 }
@@ -655,6 +665,7 @@ pub(crate) fn note_async_expression<'ctx, 'arena>(
     if !context.dialect.is_sharp() {
         return;
     }
+    expect_operands(context, artifacts, expression);
     let Some(read_type) = artifacts.get_expression_type(expression) else {
         return;
     };
@@ -669,15 +680,33 @@ pub(crate) fn note_async_expression<'ctx, 'arena>(
     );
     let value = async_value(context.codebase, read_type).filter(|_| !coalesced);
     let Some(value) = value else {
-        let arms: Vec<AsyncRead> =
-            value_parts(expression).iter().filter_map(|arm| context.async_reads.get(arm).cloned()).collect();
+        let parts = value_parts(expression);
+        let element = matches!(
+            expression.unparenthesized(),
+            mago_syntax::cst::Expression::Array(_) | mago_syntax::cst::Expression::LegacyArray(_)
+        );
+        // Each operand of a `??` but its last gives the whole its value only when it is not `null`.
+        let last = parts.last().copied().filter(|_| coalesced);
+        let arms: Vec<AsyncRead> = parts
+            .iter()
+            .filter_map(|arm| {
+                let mut read = context.async_reads.get(arm).cloned()?;
+                if coalesced && Some(*arm) != last {
+                    read.value_type = read.value_type.to_non_nullable();
+                }
+                read.element = element;
+
+                Some(read)
+            })
+            .collect();
         if !arms.is_empty() {
             context.async_arm_reads.insert(expression.span(), arms);
         }
         if let Some(element) = listed_async_value(context.codebase, read_type) {
             let value = display_type(context, &element);
             let awaited_in_turn = awaited_in_turn(context, expression, &element, &value);
-            let read = AsyncListRead { list: text(context, expression.span()), value, awaited_in_turn };
+            let written = text(context, expression.span());
+            let read = AsyncListRead { list: written, value, value_type: element, awaited_in_turn };
             context.async_list_reads.insert(expression.span(), read);
         }
 
@@ -696,11 +725,150 @@ pub(crate) fn note_async_expression<'ctx, 'arena>(
         call: text(context, origin),
         compound,
         value: display_type(context, &value),
+        value_type: value,
+        element: false,
         within: within(context, block_context),
         from_variable: variable.is_some(),
         alias: false,
     };
     context.async_reads.insert(expression.span(), read);
+}
+
+/// Called where the value at `span` is checked against `expected`, the type the code declares there. An `await` is the
+/// fix only when the value it gives fits that type, so an error at `span` otherwise keeps its own message, which names
+/// both types.
+pub(crate) fn expect_value(context: &mut Context<'_, '_>, span: Span, expected: &TUnion) {
+    let refused = !expect_where(context, span, |context, value| is_value_of(context, value, expected));
+    if refused && async_value(context.codebase, expected).is_none() {
+        context.async_refused.insert(span);
+    }
+}
+
+fn is_value_of(context: &Context<'_, '_>, value: &TUnion, expected: &TUnion) -> bool {
+    let mut comparison = ComparisonResult::for_dialect(context.dialect);
+
+    is_contained_by(context.codebase, value, expected, false, false, false, &mut comparison)
+}
+
+/// Drops each `await` advice at `span` whose awaited value does not fit what is wanted there, and returns whether every
+/// one stays.
+fn expect_where(context: &mut Context<'_, '_>, span: Span, fits: impl Fn(&Context<'_, '_>, &TUnion) -> bool) -> bool {
+    let fits_read = |read: &AsyncRead| read.element || fits(context, &read.value_type);
+    let keeps_its_read = context.async_reads.get(&span).is_none_or(&fits_read);
+    let keeps_its_arms = context.async_arm_reads.get(&span).is_none_or(|reads| reads.iter().all(fits_read));
+    let keeps_its_list =
+        context.async_list_reads.get(&span).is_none_or(|read| fits(context, &get_list(read.value_type.clone())));
+    if !keeps_its_read {
+        context.async_reads.remove(&span);
+    }
+    if !keeps_its_arms {
+        context.async_arm_reads.remove(&span);
+    }
+    if !keeps_its_list {
+        context.async_list_reads.remove(&span);
+    }
+
+    keeps_its_read && keeps_its_arms && keeps_its_list
+}
+
+/// Judges the `await` advice of each value `expression` shows or computes with by what it takes: a template a value it
+/// shows as text, spec section 8, and an operator a value of its own kind. A condition is judged where it is refused.
+fn expect_operands<'arena>(
+    context: &mut Context<'_, 'arena>,
+    artifacts: &crate::artifacts::AnalysisArtifacts,
+    expression: &mago_syntax::cst::Expression<'arena>,
+) {
+    use mago_syntax::cst::BinaryOperator;
+    use mago_syntax::cst::Expression;
+    use mago_syntax::cst::StringPart;
+    use mago_syntax::cst::UnaryPrefixOperator;
+
+    // What a value awaited, or the value itself, is.
+    let awaited = |context: &Context<'_, '_>, operand: &Expression<'arena>| {
+        artifacts
+            .get_expression_type(operand)
+            .map(|held| async_value(context.codebase, held).unwrap_or_else(|| held.clone()))
+    };
+    match expression {
+        Expression::CompositeString(template) => {
+            for part in template.parts() {
+                let shown = match part {
+                    StringPart::Expression(shown) => shown.span(),
+                    StringPart::BracedExpression(braced) => braced.expression.span(),
+                    StringPart::Literal(_) => continue,
+                };
+                for span in [shown, part.span()] {
+                    expect_where(context, span, |context, value| {
+                        crate::expression::composite_string::shows(context.codebase, value)
+                    });
+                }
+            }
+        }
+        Expression::UnaryPrefix(unary) => {
+            let taken = match unary.operator {
+                UnaryPrefixOperator::Negation(_)
+                | UnaryPrefixOperator::Plus(_)
+                | UnaryPrefixOperator::PreIncrement(_)
+                | UnaryPrefixOperator::PreDecrement(_) => get_int_or_float(),
+                UnaryPrefixOperator::BitwiseNot(_) => get_int(),
+                _ => return,
+            };
+            expect_value(context, unary.operand.span(), &taken);
+        }
+        Expression::Binary(binary) => {
+            let sides = [(binary.lhs, binary.rhs), (binary.rhs, binary.lhs)];
+            for (operand, other) in sides {
+                let other = awaited(context, other);
+                match binary.operator {
+                    // A `+` joins a string with a string, and adds a number to a number.
+                    BinaryOperator::Addition(_) if other.as_ref().is_some_and(TUnion::is_string) => {
+                        expect_value(context, operand.span(), &get_string());
+                    }
+                    BinaryOperator::Addition(_)
+                    | BinaryOperator::Subtraction(_)
+                    | BinaryOperator::Multiplication(_)
+                    | BinaryOperator::Division(_)
+                    | BinaryOperator::Modulo(_)
+                    | BinaryOperator::Exponentiation(_) => {
+                        expect_value(context, operand.span(), &get_int_or_float());
+                    }
+                    BinaryOperator::BitwiseAnd(_)
+                    | BinaryOperator::BitwiseOr(_)
+                    | BinaryOperator::BitwiseXor(_)
+                    | BinaryOperator::LeftShift(_)
+                    | BinaryOperator::RightShift(_) => expect_value(context, operand.span(), &get_int()),
+                    // `==` takes two values of one type, so either may be the narrower one.
+                    BinaryOperator::Equal(_) | BinaryOperator::NotEqual(_) => {
+                        let Some(other) = other else {
+                            continue;
+                        };
+                        expect_where(context, operand.span(), |context, value| {
+                            is_value_of(context, value, &other) || is_value_of(context, &other, value)
+                        });
+                    }
+                    _ => {}
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The operands of `expression`, an operator that refuses an operand that is an `Async`.
+fn operands_refused<'arena>(
+    expression: &mago_syntax::cst::Expression<'arena>,
+) -> Vec<&'arena mago_syntax::cst::Expression<'arena>> {
+    use mago_syntax::cst::Expression;
+    use mago_syntax::cst::UnaryPrefixOperator;
+
+    match expression.unparenthesized() {
+        Expression::Binary(binary) if !binary.operator.is_null_coalesce() => vec![binary.lhs, binary.rhs],
+        Expression::UnaryPrefix(unary) => match unary.operator {
+            UnaryPrefixOperator::Negation(_) | UnaryPrefixOperator::BitwiseNot(_) => vec![unary.operand],
+            _ => Vec::new(),
+        },
+        _ => Vec::new(),
+    }
 }
 
 /// Records that the local `variable` holds the `Async<T>` the call `value` made, or that it holds nothing of the kind.
@@ -729,6 +897,15 @@ pub(crate) fn note_async_assignment<'ctx, 'arena>(
         return;
     }
     if block_context.locals.get(&variable).and_then(|local| async_value(context.codebase, local)).is_none() {
+        block_context.async_origins.remove(&variable);
+
+        return;
+    }
+    // An operator over an `Async` gives no `Async` to await: it refuses the operand, and the error there says so. A
+    // unary `+` refuses nothing, so what it gives stays held.
+    if operands_refused(value).iter().any(|operand| {
+        artifacts.get_expression_type(operand).and_then(|held| async_value(context.codebase, held)).is_some()
+    }) {
         block_context.async_origins.remove(&variable);
 
         return;
@@ -1023,6 +1200,12 @@ pub(crate) fn report_dropped<'arena>(
         return;
     };
     match expression {
+        // An assignment that refused its right side already says why, and no `await` fixes it.
+        mago_syntax::cst::Expression::Assignment(assignment)
+            if context.async_refused.contains(&assignment.rhs.span()) =>
+        {
+            return;
+        }
         // An assignment stores its right side, so the `await` goes there and the target holds the call's result.
         mago_syntax::cst::Expression::Assignment(assignment) if dropped(assignment.rhs).is_some() => {
             return report_dropped(context, block_context, artifacts, assignment.rhs);
@@ -1223,6 +1406,8 @@ pub(crate) fn check_receiver<'ctx, 'arena>(
         call: text(context, origin.unwrap_or_else(|| object.span())),
         compound,
         value: display_type(context, &value),
+        value_type: value.clone(),
+        element: false,
         within: within(context, block_context),
         from_variable: origin.is_some(),
         alias: false,

@@ -472,6 +472,7 @@ pub fn handle_return_value<'ctx>(
             return;
         }
 
+        crate::async_call::expect_value(context, return_value.span(), &expected_return_type);
         let is_contained_by = is_contained_by(
             context.codebase,
             &inferred_return_type,
@@ -813,6 +814,7 @@ fn handle_property_hook_return<'ctx>(
         return;
     }
 
+    crate::async_call::expect_value(context, return_value.span(), &expected_return_type);
     if is_contained_by(
         context.codebase,
         &inferred_return_type,
