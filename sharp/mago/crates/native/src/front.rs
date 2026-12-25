@@ -8008,14 +8008,23 @@ impl<'program> Front<'program, '_> {
                     return self.refuse(expression, "This call of `Internal.scoped`");
                 };
                 let gives = gives.as_deref().map(Concrete::kind);
-                let parameters = vec![Type::Text, Type::Mixed, Type::Async];
+                // An `Async` takes each value in one word, so the value is made an `Any` inside it.
+                let held = match arguments.arguments.iter().nth(1) {
+                    Some(Argument::Positional(argument)) => self.type_of(body, argument.value)?,
+                    _ => return self.refuse(expression, "This call of `Internal.scoped`"),
+                };
+                if !matches!(held, Type::Bool | Type::Int | Type::Float | Type::Text | Type::Object) {
+                    return self.refuse(expression, "A scope that holds a value of this type");
+                }
+                let parameters = vec![Type::Text, held, Type::Async];
                 let values = self.arguments(body, expression, arguments, &parameters, None, &[])?;
                 let awaited = mir::Expression::Await(Box::new(read(2)), gives);
                 let ran = match gives {
                     Some(_) => vec![mir::Statement::Return(Some(awaited))],
                     None => vec![mir::Statement::Evaluate(awaited), mir::Statement::Return(None)],
                 };
-                let enter = mir::Expression::Runtime("sharp_scope_enter", Type::Bool, vec![read(0), read(1)]);
+                let value = mir::Expression::Boxed(held, Box::new(read(1)));
+                let enter = mir::Expression::Runtime("sharp_scope_enter", Type::Bool, vec![read(0), value]);
                 let leave = mir::Expression::Runtime("sharp_scope_leave", Type::Bool, Vec::new());
                 let number = tables.number_function();
                 let function = mir::Function {
