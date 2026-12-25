@@ -3,6 +3,7 @@ use mago_hash::HashSet;
 
 use mago_database::file::FileId;
 use mago_word::empty_word;
+use mago_word::word;
 
 use crate::diff::CodebaseDiff;
 use crate::signature::DefSignatureNode;
@@ -118,7 +119,9 @@ fn myers_diff(file_id: FileId, old_signature: &FileSignature, new_signature: &Fi
                             if a_child.signature_hash == b_child.signature_hash {
                                 keep.insert((a.name, a_child.name));
                             } else {
-                                has_child_sig_change = true;
+                                // A constructor's signature is its own: `new` records it, and the class's signature
+                                // hash says whether the class has one.
+                                has_child_sig_change |= a_child.name != word("__construct");
                                 changed.insert((a.name, a_child.name));
                             }
                         }
