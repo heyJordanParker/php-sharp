@@ -498,6 +498,8 @@ pub enum Expression {
     Given(&'static str, Type, Vec<Expression>),
     /// Throws the exception where a value of the type is written.
     Throw(Box<Expression>, Type),
+    /// Runs the `return`, `break` or `continue` where a value of the type is written.
+    Leave(Box<Statement>, Type),
     /// Runs the `Async` to its end and gives its value of the type, or none. Throws what it threw, and
     /// `InvalidOperationException` for one that has run.
     Await(Box<Expression>, Option<Type>),
