@@ -4069,6 +4069,7 @@ module
     singleton Journal = Journal;
     scoped Visit = Visit;
     transient Reader = Reader;
+    singleton List<Rule> = [TaxRule];
 }
 SHARP
 cat > app/Journal.sharp <<'SHARP'
@@ -4117,6 +4118,30 @@ internal class Visit : Disposable
     public void dispose() => this.console.writeLine("visit closed");
 }
 SHARP
+cat > app/Rule.sharp <<'SHARP'
+namespace App;
+
+internal interface Rule
+{
+    string name();
+}
+SHARP
+cat > app/TaxRule.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+internal class TaxRule : Rule, Disposable
+{
+    public TaxRule(
+        private Console console,
+    ) {}
+
+    public string name() => "tax";
+
+    public void dispose() => this.console.writeLine("rule closed");
+}
+SHARP
 cat > app/Reader.sharp <<'SHARP'
 namespace App;
 
@@ -4143,6 +4168,7 @@ public class Web
         private Visit visit,
         private Reader reader,
         private Journal journal,
+        private List<Rule> rules,
     ) {}
 
     public void main(HttpContext context)
@@ -4150,6 +4176,7 @@ public class Web
         int first = this.journal.next();
 
         context.response.write(`${this.visit.mark()} ${this.reader.mark()} ${this.reader.next() - first}`);
+        context.response.write(` ${this.rules[0].name()}`);
     }
 }
 SHARP
@@ -4162,7 +4189,7 @@ exec 3< "$project/listening"
 read -r -t 30 _ _ _ address <&3
 for _ in first second third; do
   output="$("$root/sharp/bin/network" curl --silent --show-error --max-time 10 "$address")"
-  if [[ $output != "1 2 1" ]]; then
+  if [[ $output != "1 2 1 tax" ]]; then
     kill "$server"
     echo "The native web program's services answered: $output" >&2
     exit 1
@@ -4174,7 +4201,9 @@ wait "$server"
 exec 3<&-
 # The singletons hold the two entries of each of the three requests.
 entries="$(awk '/^journal closed after / { sum += $4 } END { print sum + 0 }' "$project/kept.log")"
-if ((entries != 6 || $(grep -c 'visit closed' "$project/kept.log") != 3)); then
+journals="$(grep -c '^journal closed after ' "$project/kept.log" || true)"
+if ((entries != 6 || $(grep -c 'visit closed' "$project/kept.log") != 3)) ||
+  (($(grep -c '^rule closed' "$project/kept.log" || true) != journals)); then
   echo "The native web program's services wrote: $(cat "$project/kept.log")" >&2
   exit 1
 fi

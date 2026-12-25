@@ -823,6 +823,8 @@ struct Kept {
     fields: Vec<Type>,
     /// The field of each singleton binding, by its place in the bindings.
     of: HashMap<usize, usize>,
+    /// The field of each `Disposable` element of a list, by the list's field and the element's place in it.
+    elements: HashMap<(usize, usize), usize>,
     /// Each `Disposable` one, with its `dispose`, in the order they are built.
     disposed: Vec<(usize, mir::FunctionId)>,
 }
@@ -872,6 +874,8 @@ struct Container<'tables> {
     kept: Option<&'tables mut Kept>,
     /// Whether this builds the singletons alone, as a web app's thread does when it starts.
     starting: bool,
+    /// The field of the singleton list being built.
+    keeping: Option<usize>,
     /// The locals of the function that builds them.
     locals: Vec<Type>,
     /// The local that holds the service of each binding, by its place in `bindings`, and whether every path through
@@ -1071,7 +1075,9 @@ impl Container<'_> {
         kept.of.insert(index, field);
         // What it takes is built with it, also where only singletons are.
         let starting = std::mem::replace(&mut self.starting, false);
+        let keeping = self.keeping.replace(field);
         let object = self.build(value, true);
+        self.keeping = keeping;
         self.starting = starting;
         let object = object?;
         let dispose = match disposed {
@@ -1085,6 +1091,29 @@ impl Container<'_> {
         let built = Box::new(kept.write(field, object));
 
         Ok(mir::Expression::Conditional(Box::new(missing), built, Box::new(kept.read(field))))
+    }
+
+    /// Keeps a `Disposable` element of a singleton list in a field of its own, which its thread disposes.
+    fn kept_element(
+        &mut self,
+        place: (usize, usize),
+        class: &[u8],
+        element: mir::Expression,
+    ) -> Result<mir::Expression, String> {
+        let dispose = self.dispose_of(class)?;
+        let kept = self.kept.as_mut().ok_or("A console program keeps no singleton by the thread.")?;
+        let field = match kept.elements.get(&place) {
+            Some(&field) => field,
+            None => {
+                let field = kept.field(Type::Object);
+                kept.elements.insert(place, field);
+                kept.disposed.push((field, dispose));
+
+                field
+            }
+        };
+
+        Ok(kept.write(field, element))
     }
 
     fn local(&mut self) -> mir::Local {
@@ -1122,16 +1151,19 @@ impl Container<'_> {
     fn build(&mut self, value: &Value, kept: bool) -> Result<mir::Expression, String> {
         match value {
             Value::List(classes) => {
+                let keeping = self.keeping.take();
                 let mut elements = Vec::with_capacity(classes.len());
-                for class in classes {
+                for (place, class) in classes.iter().enumerate() {
                     let mut element = self.object(&Instance { class: class.clone(), arguments: Vec::new() })?;
                     if kept && self.disposes(class) {
-                        if self.kept.is_some() {
-                            return Err("A list of `Disposable` services in a web app is not compiled yet.".to_owned());
-                        }
-                        let local = self.local();
-                        self.dispose_at_end(local, class)?;
-                        element = mir::Expression::Assign(local, Box::new(element));
+                        element = match keeping {
+                            Some(list) => self.kept_element((list, place), class, element)?,
+                            None => {
+                                let local = self.local();
+                                self.dispose_at_end(local, class)?;
+                                mir::Expression::Assign(local, Box::new(element))
+                            }
+                        };
                     }
                     elements.push(element);
                 }
@@ -1506,6 +1538,7 @@ impl Tables {
             class: mir::ClassId(layouts.len() + statics_layouts.len()),
             fields: Vec::new(),
             of: HashMap::default(),
+            elements: HashMap::default(),
             disposed: Vec::new(),
         });
         let mut worker = None;
@@ -1519,6 +1552,7 @@ impl Tables {
                     classes: &classes,
                     kept: kept.as_mut(),
                     starting: false,
+                    keeping: None,
                     locals: Vec::new(),
                     built: HashMap::default(),
                     choices: 0,
