@@ -5,52 +5,40 @@
 The language owner, 12-24 and 12-25:
 
 > I want to write full stack apps on php# end to end, natively
->
-> OUR frontend SPA framework (sveltekit inspired & all that; all good)
->
-> I like web assembly
 
 - A view's `@code` runs in the browser as WebAssembly. `prototype/app.md` is one app written whole.
 
 > We want ONE congruent & coherent design that has FULL capabilities.
 >
 > server both a blazor-style server side rendered work AND svelte-style SPA stuff
-
-- One kind of view and one kind of route serve both.
-
-> I don't want a backend match. I want a CONGRUENT backend.
 >
 > Make sure [...] we're not duplicating everything, and that all attributes make sense
 
-- A method is written and mapped once. No attribute is added.
+- One kind of view and one kind of route serve both. A method is written and mapped once, and no attribute is added.
 
-> What is a "server method"? how many TYPES of server methods do we have? what kind of connectivity we support?
->
 > we should be able to cleanly have REST, RPCs (are those server methods in your lingo?), MCP, and a every other form of modern connectivity supported in the cleanest possible way, following first principles
 
-- It is a public method of the app's own class that a route maps, and a page's call of it is the RPC. It has three types, told by what it takes and gives. `prototype/server.md` lists every way to connect to each.
-
-> how does that change for the SvelteKit frontend precedent
-
-- That file maps each of SvelteKit's ways to one of the three.
+- A server method is a public method that a route maps, and a page's call of it is the RPC. It has three types. `prototype/server.md` lists how REST, gRPC, GraphQL, MCP, event streams and WebSockets reach each.
 
 > what do we make implicit & what do we make explicit?
 
-- Asked of the npm design. A page that runs in the browser says so in its first line, by the core rule of 11-19: "we don't want implicit stuff".
+- A page that runs in the browser says so in its first line, by the rule of 11-19: "we don't want implicit stuff".
 
 > I want this to be ABSURDLY fast too btw. No compromises.
 
-- As Facebook does, a page's reads start together, and its code and data load at the same time. A release that doesn't beat Svelte is not published.
+- A page's reads start together, and its code and data load at the same time. A release that doesn't beat Svelte is not published.
 
+> formal screen verification sounds fantastic for our own UI framework; see how it matches & how we can do that in your proposal
+
+- A test proves that a page fits every width, in `prototype/layout.md`.
 
 ## Related requests
 
-- **12-24**, on REST through OpenAPI: "yes we want that. and an MCP server."
 - **12-24:** "reimplementing shadcn sounds like a pain". `prototype/components.md` has the wins.
 
 ## Problem
 
-A developer wants an order list that filters as they type. A PHP# view gives finished HTML, and `@onclick` is a compile error. So they write JavaScript beside PHP#, and nothing checks that both sides agree on an order's fields or a server method's name.
+A developer wants an order list that filters as they type. A PHP# view gives finished HTML, and `@onclick` is a compile error. So they write JavaScript beside PHP#, and nothing checks that both sides agree on an order's fields.
 
 ## Why
 
@@ -66,15 +54,15 @@ A handler returns `HttpResponse.html(new OrdersPage(...))`, and each link and fo
 
 ## Solution
 
-A page loads its data by calling a method, with `@await`, and the server draws it. When its first line is `@rendermode InteractiveWebAssembly`, it also runs in the browser. There, a call becomes a request to the route that maps the method, and links change the page with no reload.
+A page loads its data by calling a method, with `@await`, and the server draws it. When its first line is `@rendermode InteractiveWebAssembly`, it also runs in the browser. There, a call becomes a request, and links change the page with no reload.
 
 ## User's perspective
 
 - **They can** write a page that reacts, moves without a reload and checks its forms, and test it by clicking.
 - **They no longer** write JavaScript.
 - **Stays:** what a page shows, and links that load a page, until a page of the app has that line.
-- **They change** each route's handler once. The build names each one.
-- **They give up** a `<script>` in a page's body from then on. The build says to move it into `<head>`.
+- **They change** each route's handler once, and the build names each one.
+- **They give up** a `<script>` in a page's body from then on, and move it into `<head>`.
 
 ## UX
 
@@ -85,6 +73,7 @@ On the page in `prototype/app.md`:
 3. They press "Mark as paid". The row says Paid at once, and goes back when the server refuses.
 4. They open the packing page, with no reload.
 5. A colleague adds an order. It stands in the open list within two seconds.
+6. Their test asks `page.fits()`, and fails: "The Menu button is outside the screen from 640 to 702 pixels." It names a screenshot at 702. They change the class, and it passes.
 
 UX.md: none, because the Module's User meets text and code only.
 
@@ -100,36 +89,32 @@ AFTER   a page's views, and the classes they use -> one compiler
           |        a page -> HTML, a value -> JSON, values over time -> an event stream
           |        ^
           |        | a page calls the method by its name, any program by its address,
-          |        | an agent as an MCP tool
+          |        | an agent as an MCP tool, a gRPC or GraphQL client by its name there
           +-> WebAssembly: the browser, only for a page that says so
                 app.wasm     the runtime, and views that several pages use
                 <page>.wasm  one page's own views
                 page.js      written by sharp: changes the page, sends requests
 ```
 
-**It differs from SvelteKit in three places,** by the request:
-
-- WebAssembly replaces JavaScript, and the markup approved on 12-12 Svelte's.
-- One method behind one line of `Routes` replaces the route folders, `load`, actions, `+server.ts` and the remote functions.
-- A page says that it runs in the browser. SvelteKit's says when it doesn't.
+**It differs from SvelteKit in three places,** by the request: WebAssembly, one line of `Routes` for every way to reach a method, and a page that says when it runs in the browser.
 
 The five questions:
 
 1. Pages copy SvelteKit, and the server ASP.NET Core, each whole.
 2. Both Modules' Precedents hold.
-3. A view, a method and a route, each written once.
+3. A view, a method and a route are each written once.
 4. Today's handler has no type for its answer, so it changes.
-5. `get` reads and `post` writes. How an answer travels follows from its type.
+5. A method's type decides how its answer travels.
 
 Decisions added:
 
 ```diff title="docs/decisions/107-a-route-maps-a-method-for-every-client.md"
-+A route's handler is a method that takes the route's struct. A page calls it by its name, and every other client by its address, behind the same filters. Its type says how the answer travels: a value once, an `AsyncIterable` as an event stream, and a `WebSocket` both ways.
-+Rejected: a second kind of route for a page's calls, since each method would need a choice. SvelteKit's generated addresses, which no other client can use. gRPC and GraphQL, which describe each type a second time.
++A route's handler is a method that takes the route's struct. Every client reaches it behind the same filters: a page by its name, a program by its address. Its type says how the answer travels: a value once, an `AsyncIterable` as a stream, a `WebSocket` both ways. The build writes each protocol's description from the same structs.
++Rejected: a second kind of route for a page's calls, since each method would need a choice. A contract file written by hand, since it states each type a second time.
 ```
 
 ```diff title="docs/decisions/110-a-page-says-it-runs-in-the-browser.md"
-+A page runs in the browser only when its first line is `@rendermode InteractiveWebAssembly`, because that decides what a visitor downloads and what the code may reach.
++A page runs in the browser only when its first line is `@rendermode InteractiveWebAssembly`, because that decides what a visitor downloads.
 +Rejected: working it out from `@onclick`, since one line deep in a component would move a whole page unseen.
 ```
 
@@ -326,6 +311,8 @@ Deviation: it writes WebAssembly. Components copy shadcn/ui, whose command copie
 +- A PHP# developer can send a page or a program each new value as it comes. (not built)
 +- A PHP# developer can keep a connection open and send both ways. (not built)
 +- A PHP# developer can give programs in other languages a typed client, from one OpenAPI file. (not built)
++- A PHP# developer can let gRPC clients call the app's server methods. (not built)
++- A PHP# developer can let GraphQL clients call the app's server methods. (not built)
  
  ## Visitors
  - A PHP# developer can sign a visitor in and out, and remember them.
@@ -351,6 +338,9 @@ Deviation: it writes WebAssembly. Components copy shadcn/ui, whose command copie
  
  ## Other servers
  - A PHP# developer can send a request to another server.
+ - A PHP# developer can send a request to the exact address the app checked.
+ - A PHP# developer can limit how long a request takes to connect.
+ - A PHP# developer can choose whether a request follows redirects.
  - A PHP# developer can send an email.
  - A PHP# developer can look up a name in DNS.
  - A PHP# developer can read and build a URL, an IP address and an email address.
@@ -360,21 +350,21 @@ Deviation: it writes WebAssembly. Components copy shadcn/ui, whose command copie
 
 ```diff
  - MCP tools: the official C# MCP SDK, `McpServerTool`.
-+- Routes, their handlers, and every way to connect: ASP.NET Core, with its Minimal APIs, server-sent events, WebSockets and OpenAPI.
++- Routes, their handlers, and every way to connect: ASP.NET Core, with its Minimal APIs, server-sent events, WebSockets and OpenAPI. Its gRPC is written from the code, as protobuf-net.Grpc does there, and its GraphQL as Hot Chocolate does.
 +- A page's calls: SvelteKit's remote functions.
 ```
 
-Deviation: after a write, every read the page shows is asked again, as after SvelteKit's `form`. SvelteKit's `command` names each one, and a forgotten one stays old.
+Deviation: after a write, every read the page shows is asked again. SvelteKit's `command` names each one, and a forgotten one stays old.
 
 ### API
 
 ```diff
  - `Routes`: `get`, `post`, `put`, `patch`, `delete`, `map`, `mcp`, `group` and `fallback`.
-+  And `socket` and `openapi`.
++  And `socket`, `openapi`, `grpc` and `graphql`.
 -- A handler is `Function<HttpResponse|Async<HttpResponse>(HttpContext, TRoute)>`.
 +- **A server method is a handler:** a public method that takes the route's one struct, as a tool's and a command's method do. It has three types:
 +  1. **Gives one answer:** `async List<Order> search(OrderSearch search)`, mapped by `get`, `post`, `put`, `patch` or `delete`.
-+  2. **Gives values over time:** `async AsyncIterable<List<Order>> live(OrderSearch search)`, mapped by the same calls. It answers with server-sent events, each value one JSON event, over plain HTTP.
++  2. **Gives values over time:** `async AsyncIterable<List<Order>> live(OrderSearch search)`, mapped by the same calls. It answers with server-sent events, each value one JSON event.
 +  3. **Talks both ways:** `async void talk(RoomRoute room, WebSocket socket)`, mapped by `socket`. `socket.messages<ChatMessage>()` is an `AsyncIterable`, `socket.send(message)` sends one, and each is checked by its type.
 +- The path, the query and the body are read into `TRoute` as today, and a wrong value answers the same 400.
 +- **A handler that gives a view** answers with its HTML. `HttpResponse.html(view, status)` stays, for a page with another status.
@@ -384,8 +374,10 @@ Deviation: after a write, every read the page shows is asked again, as after Sve
 +- **`get` reads and the others write.** A page's call of a `get` sends the address that `RoutePath.path` builds. Any other sends a JSON body, which needs no antiforgery token, as today. The filters of the group run first, and a redirect, as to a sign-in page, moves the visitor there.
 +- **After a write, every read the page shows is asked again,** and the answers come back in the write's own response.
 +- **The first page is drawn through the same filters** with the visitor's own request, so it shows nothing that the browser couldn't ask for.
-+- **An agent** calls the same method once it also carries `[McpTool]` and `.mcp(path, this.desk)` stands among the routes, as today. In a group, the same filters guard it. A tool gives one answer.
-+- **`.openapi(OrderPaths.openapi)`** answers with the OpenAPI 3.2 file of every route whose method gives a value or values over time, written by the build from the structs and their `[Description]`s. An OpenAPI generator makes a typed client from it. `openapi-typescript` 7.13 was run on such a file: it typed the search, and left the stream's values `unknown`.
++- **An agent** calls the same method once it also carries `[McpTool]` and `.mcp(path, this.desk)` stands among the routes, as today. In a group, the same filters guard it. A tool gives one answer. One that gives values over time is an MCP resource, which the agent listens to, and it reads the newest value when told of one. MCP has no channel both ways.
++- **`.openapi(path)`** answers with the OpenAPI 3.2 file of every route that gives a value, values over time or a socket, written by the build from the structs and their `[Description]`s. An OpenAPI generator makes a typed TypeScript client from it. Run on such a file, `openapi-typescript` 7.13 typed all three, and `@hey-api/openapi-ts` 0.99 wrote a `live()` that reads the events.
++- **`.grpc()`** serves the same routes to gRPC clients in any language: one answer as unary, values over time as server streaming, and a socket as bidirectional streaming. The build writes `app/Web.proto`, which those clients are generated from. It is committed, because a field keeps its number there for good: a new field gets the next one, and a removed one is reserved. The server answers over HTTP/2, with TLS or behind a proxy without it.
++- **`.graphql(path)`** serves them to GraphQL clients: `get` as a query, the other verbs as a mutation, and values over time as a subscription over server-sent events. A client names the fields it wants of a method's answer. GraphQL has no channel both ways.
 +- **A webhook** is a `post` route, behind a filter that checks its signature over `context.request.body`, as today.
 ```
 
@@ -398,17 +390,24 @@ Deviation: after a write, every read the page shows is asked again, as after Sve
 ### Capabilities
 
 ```diff
-+- A PHP# developer can open a page of the app in a real browser, click, type and read it.
++- A PHP# developer can open a page of the app in a real browser, click, type and read it. (not built)
++- A PHP# developer can prove that a page fits every screen width. (not built)
 ```
 
 ### Precedent
 
 - Playwright's `Page` and its locators, which wait until an element is there.
+- `fits`: VizAssert (PLDI 2018), which proves a page's layout for every screen.
+
+Deviation: VizAssert models CSS without flexbox or grid, so it can't read Tailwind. Here Chrome lays the page out at every one of the 2,241 widths, which proves it for all of them.
 
 ### API
 
 ```diff
 +- `TestBrowser<Web>.open(path)` gives a `TestPage`: `button`, `link`, `field`, `text`, each with `click`, `fill` and `isVisible`.
++- `TestPage.fits()` passes when, at every width from 320 to 2560 pixels, the page scrolls only down, no two elements beside each other overlap, no text is cut off, and each button and link is at least 24 pixels wide and high, as WCAG 2.2 asks.
++- `TestPage.atEveryWidth(() => ...)` checks a rule of the app's own at each width, as `!page.button("Menu").overlaps(page.button("Add"))`.
++- It proves what the test put on the page. A `[Test]` with a parameter puts long and short names there.
 ```
 
 ### Depends on
@@ -456,35 +455,35 @@ Designs:
 
 ## Overlaps
 
-- **`/openapi.json`,** approved on 12-12 and not built, is part of this.
-- **Live connections,** a design of its own, has how many one server holds, reaching a page across workers, and PHP# as the client.
+- **`/openapi.json`,** approved on 12-12, is part of this.
+- **Live connections,** a design of its own, has how many one server holds, and PHP# as the client.
 
 ## Plan
 
 1. The compiler writes `app.wasm` from a view.
 2. The new handler, a page's calls, a file for each page, and links.
-3. Forms, reads asked again after a write, and the OpenAPI file.
-4. `AsyncIterable`, values over time and `socket`, once the native server holds an open connection without a thread.
-5. Saves in the open page, and `TestBrowser`.
+3. Forms, reads asked again after a write, the OpenAPI file, and GraphQL.
+4. `AsyncIterable`, values over time, `socket` and gRPC, once the native server holds an open connection without a thread.
+5. Saves in the open page, `TestBrowser` and `fits`.
 6. Tailwind and the components. One release then turns on all six.
 
 ## Verification
 
-- **The compiler:** the spec's view examples run in a headless Chrome, Firefox and Safari, and each prints what the native build does.
-- **Speed:** `browser.php`, new beside `benchmark/speed.php`, times the example app and the public benchmark in PHP# and in Svelte, in one run.
+- The spec's view examples run in a headless Chrome, Firefox and Safari, and each prints what the native build does.
+- `browser.php`, new beside `benchmark/speed.php`, times PHP# and Svelte in one run.
 
 ## Done when
 
-- The app of `prototype/app.md` builds, and passes its test by `sharp test`. Its sign-in page sends no script.
+- The app of `prototype/app.md` builds, and passes its tests by `sharp test`. Its sign-in page sends no script.
 - `browser.php` exits 0, only when PHP# beats Svelte's download of 30 KB, dialog of 1.1 ms, search key of 6 ms over 100,000 orders, and 1.18 in the public benchmark.
-- `curl` of the order list gives the page's JSON, and 302 to the sign-in page without its cookie.
-- `curl -N` of the live list prints an added order within 2 s, and a scanner in TypeScript gets an answer to each code.
-- An MCP client calls the search, and a `fetch` of the list compiles with the types `openapi-typescript` makes.
+- `curl` of the order list gives the page's JSON, and 302 to the sign-in page without its cookie. `curl -N` of the live list prints an added order within 2 s.
+- With the files the build wrote, a TypeScript, a gRPC, a GraphQL and an MCP client each do all that `prototype/server.md` lists for them. A field added in the middle of `Order` changes no number in `app/Web.proto`.
 - Without `@rendermode`, `OrdersPage` stops the build with the message in `## UX`.
-- With a read of 2 s, `curl` shows the layout within 100 ms.
+- With a read of 2 s, the layout shows within 100 ms.
 - A page downloads at most 1 KB more in an app of 200 pages than in an app of one.
+- `fits` finds the menu of `## UX`, and takes at most 5 s for a page of 1,000 elements.
 - PHP#'s own web test projects give the same HTML as before.
 
 ## Revisions
 
-- 11: a server method's three types, and every way to connect to one. A page says that it runs in the browser.
+- 12: gRPC, GraphQL, typed streams and sockets, and a page proven at every width. Refused in 11: a form of connecting left out.
