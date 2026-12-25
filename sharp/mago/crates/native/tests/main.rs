@@ -1534,6 +1534,101 @@ namespace App {
 }
 
 #[test]
+fn a_package_s_classes_extend_the_array_and_spl_classes() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br"<?php
+
+namespace App {
+    class Node
+    {
+        public function __construct(public string $name)
+        {
+        }
+    }
+
+    class Bag extends \ArrayObject
+    {
+        public string $log = '';
+
+        public function offsetSet(mixed $key, mixed $value): void
+        {
+            $this->log .= 's';
+            parent::offsetSet($key, $value);
+        }
+    }
+
+    class Nodes extends \SplObjectStorage
+    {
+        public function names(): string
+        {
+            $seen = '';
+            foreach ($this as $node) {
+                $seen .= $node->name;
+            }
+
+            return $seen;
+        }
+    }
+
+    class Jobs extends \SplQueue
+    {
+        public function drain(): string
+        {
+            $seen = '';
+            while (!$this->isEmpty()) {
+                $seen .= $this->dequeue();
+            }
+
+            return $seen;
+        }
+    }
+
+    class Extending
+    {
+        public static function run(int $turns): string
+        {
+            $seen = '';
+            for ($i = 0; $i < $turns; $i++) {
+                $bag = new Bag(['a' => 1]);
+                $bag['b'] = 2;
+                $bag[] = 3;
+                $walked = '';
+                foreach ($bag as $key => $value) {
+                    $walked .= $key . $value;
+                }
+                $nodes = new Nodes();
+                $nodes[new Node('x')] = 1;
+                $nodes->offsetSet(new Node('y'));
+                $jobs = new Jobs();
+                $jobs->enqueue('p');
+                $jobs[] = 'q';
+                $seen = $walked . ';' . $bag['b'] . count($bag) . $bag->log . (isset($bag['a']) ? 'y' : 'n') . ';'
+                    . $nodes->names() . count($nodes) . ';' . count($jobs) . $jobs->drain() . count($jobs)
+                    . ($bag instanceof \ArrayObject ? ' array' : '') . ($jobs instanceof \SplQueue ? ' queue' : '')
+                    . ($jobs instanceof \Countable ? ' countable' : '');
+            }
+
+            return $seen;
+        }
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(100)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) =
+        mago_native::php::lower(&[("Extending.php", &source[..])], b"App\\Extending", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0) })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    // PHP 8.5's own answer.
+    assert_eq!(String::from_utf8(output.stdout)?, "a1b203;23ssy;xy2;2pq0 array queue countable\n");
+
+    Ok(())
+}
+
+#[test]
 fn a_package_s_exceptions_give_php_s_answers() -> Result<(), Box<dyn std::error::Error>> {
     let source = br"<?php
 
