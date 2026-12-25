@@ -3,29 +3,45 @@ When a call of a fork throws, the others stop at their wait with their finally b
 --FILE--
 <?php
 
+// Waits at least once, and until `$GLOBALS[$event]` is set, so no clock orders the calls. The count ends the wait of
+// a call whose event never comes.
+function until(string $event): Generator
+{
+    $waits = 0;
+    do {
+        yield "sleep\n1";
+    } while (empty($GLOBALS[$event]) && ++$waits < 5000);
+}
+
 function failing(): Generator
 {
-    yield "sleep\n20";
+    yield "sleep\n1";
+    $GLOBALS['failed'] = true;
     throw new RuntimeException('orders failed');
 }
 
-function waiting(string $name): Generator
+// A call the failure doesn't stop sees it, and says it finished.
+function waiting(string $name, ?string $after = null): Generator
 {
     try {
-        yield "sleep\n5000";
+        yield from until('failed');
         echo "$name finished\n";
     } catch (Throwable $caught) {
         echo "$name caught\n";
     } finally {
-        yield "sleep\n20";
+        if ($after !== null) {
+            yield from until($after);
+        }
+        yield "sleep\n1";
         echo "$name cleaned up\n";
+        $GLOBALS[$name] = true;
     }
 }
 
 function main(): Generator
 {
     try {
-        yield [1, 0, [waiting('profile'), failing(), waiting('news')]];
+        yield [1, 0, [waiting('profile'), failing(), waiting('news', 'profile')]];
     } catch (RuntimeException $failure) {
         echo "thrown: {$failure->getMessage()}\n";
     }
