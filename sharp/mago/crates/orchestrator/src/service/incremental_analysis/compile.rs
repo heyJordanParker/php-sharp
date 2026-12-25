@@ -2648,7 +2648,7 @@ impl IncrementalAnalysisService {
         let from_body = self.declared_returns.keys().filter(|key| {
             self.codebase
                 .function_likes
-                .get(*key)
+                .get(key)
                 .is_some_and(|method| method.return_from_body.is_some() && method.return_type_metadata.is_some())
         });
         for method in from_body {
@@ -3049,7 +3049,7 @@ impl IncrementalAnalysisService {
         let mut forms = self.lowered_library_forms(refusing)?;
         forms.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
         let mut metadata = self.library_scan()?;
-        for (key, method) in &mut metadata.function_likes {
+        for (key, method) in metadata.function_likes.iter_mut() {
             if method.return_from_body.is_some()
                 && let Some(analyzed) = self.codebase.function_likes.get(key)
             {

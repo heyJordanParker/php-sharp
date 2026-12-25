@@ -5,12 +5,14 @@ use mago_names::binding::php_method_name;
 use mago_names::binding::php_operator_name;
 use mago_syntax::cst::Class;
 use mago_syntax::cst::ClassLikeConstant;
+use mago_syntax::cst::ClassLikeMember;
 use mago_syntax::cst::Constant;
 use mago_syntax::cst::Enum;
 use mago_syntax::cst::EnumCase;
 use mago_syntax::cst::Function;
 use mago_syntax::cst::Interface;
 use mago_syntax::cst::Method;
+use mago_syntax::cst::Modifier;
 use mago_syntax::cst::Module;
 use mago_syntax::cst::NamedConstructor;
 use mago_syntax::cst::Operator;
@@ -58,6 +60,9 @@ struct SignatureBuilder<'arena> {
     sig_only_options: FingerprintOptions<'arena>,
     class_stack: Vec<DefSignatureNode>,
     ast_nodes: Vec<DefSignatureNode>,
+    /// Whether the class being walked may have a `required` property to set, its own or a parent's. `new` then reads what
+    /// each constructor's body assigns, spec section 9, so a body is part of that constructor's signature.
+    sets_required: bool,
     /// Whether the file is a `.sharp` one, whose class-likes the codebase keys by their exact names, spec section 24.
     sharp: bool,
 }
@@ -73,6 +78,7 @@ impl<'arena> SignatureBuilder<'arena> {
             sig_only_options,
             class_stack: Vec::new(),
             ast_nodes: Vec::new(),
+            sets_required: false,
             sharp,
         }
     }
@@ -110,6 +116,11 @@ impl<'ast, 'arena> MutWalker<'ast, 'arena, ()> for SignatureBuilder<'arena> {
 
         let node = self.create_node(name, false, false, false, hash, signature_hash);
         self.class_stack.push(node);
+        self.sets_required = class.extends.is_some()
+            || class.members.iter().any(|member| {
+                matches!(member, ClassLikeMember::Property(property)
+                    if property.modifiers().iter().any(|modifier| matches!(modifier, Modifier::Required(_))))
+            });
     }
 
     fn walk_out_class(&mut self, _class: &'ast Class<'arena>, _context: &mut ()) {
@@ -213,7 +224,11 @@ impl<'ast, 'arena> MutWalker<'ast, 'arena, ()> for SignatureBuilder<'arena> {
     fn walk_in_method(&mut self, method: &'ast Method<'arena>, _context: &mut ()) {
         let name = php_method_name(method);
         let hash = method.fingerprint(self.resolved_names, &self.fingerprint_options);
-        let signature_hash = method.fingerprint(self.resolved_names, &self.sig_only_options);
+        let signature_hash = if self.sets_required && name == b"__construct" {
+            hash
+        } else {
+            method.fingerprint(self.resolved_names, &self.sig_only_options)
+        };
 
         let node = self.create_node(name, true, false, true, hash, signature_hash);
 
@@ -241,7 +256,11 @@ impl<'ast, 'arena> MutWalker<'ast, 'arena, ()> for SignatureBuilder<'arena> {
     /// A PHP# named constructor is the static method of its name, spec section 9.1.
     fn walk_in_named_constructor(&mut self, named_constructor: &'ast NamedConstructor<'arena>, _context: &mut ()) {
         let hash = named_constructor.fingerprint(self.resolved_names, &self.fingerprint_options);
-        let signature_hash = named_constructor.fingerprint(self.resolved_names, &self.sig_only_options);
+        let signature_hash = if self.sets_required {
+            hash
+        } else {
+            named_constructor.fingerprint(self.resolved_names, &self.sig_only_options)
+        };
 
         let node = self.create_node(named_constructor.name.value, true, false, true, hash, signature_hash);
         if let Some(class_node) = self.class_stack.last_mut() {
