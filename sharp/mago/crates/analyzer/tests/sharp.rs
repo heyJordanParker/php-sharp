@@ -30142,6 +30142,30 @@ fn a_method_that_differs_or_has_to_be_there_is_not_refused() {
     assert_eq!(repeated(&[first, other_type, clock, limits, feed, http, short, test, package]), Vec::<String>::new());
 }
 
+// A constructor initializes its own class, and a member of an extension block reads the block's receiver.
+#[test]
+fn two_constructors_or_two_receivers_are_not_one_code() {
+    let built = |name: &str| {
+        let head = format!("public {name}(string message, int code, string more)");
+
+        format!("public class {name} : Exception\n{{\n    {head} : super(message + more + message, code) {{}}\n}}\n")
+    };
+    let extended = |name: &str, receiver: &str| {
+        let member = "public bool long() => text.trim().lowercase() != text.uppercase();";
+        let block = format!("extension({receiver} text) {{ {member} }}");
+
+        format!("public static class {name}\n{{\n    {block}\n}}\n")
+    };
+    let files = [
+        shop("src/App/Shop/Closed.sharp", &built("Closed")),
+        shop("src/App/Shop/Full.sharp", &built("Full")),
+        shop("src/App/Shop/Names.sharp", &extended("Names", "string")),
+        shop("src/App/Shop/Codes.sharp", &extended("Codes", "string?")),
+    ];
+
+    assert_eq!(repeated(&files), Vec::<String>::new());
+}
+
 #[test]
 fn a_block_of_a_hundred_tokens_that_another_method_holds_is_refused_once() {
     // Sixteen statements of six tokens, and one of four.
