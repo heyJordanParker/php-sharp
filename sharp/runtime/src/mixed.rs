@@ -77,12 +77,23 @@ where
     T::clone(&value)
 }
 
-/// The value a slot holds, without another holder of it, so it is never dropped.
+/// The value a slot holds, read in place: the slot stays its holder, so the value is never dropped.
 pub(crate) fn borrowed(&[value, tag]: &Slot) -> ManuallyDrop<Mixed> {
     ManuallyDrop::new(match tag {
-        // SAFETY: the tag says what `into_slot` wrote, and the slot holds it for as long as the caller reads it.
+        // SAFETY: the tag says what `into_slot` wrote, and the value dropped never.
         STRING => Mixed::String(unsafe { std::mem::transmute_copy::<u64, Text>(&value) }),
-        _ => return ManuallyDrop::new(Mixed::of_slot(&[value, tag])),
+        // SAFETY: as above.
+        ARRAY => Mixed::Array(Array(unsafe { std::mem::transmute_copy::<u64, Reference>(&value) })),
+        // SAFETY: as above.
+        OBJECT => Mixed::Object(unsafe { std::mem::transmute_copy::<u64, Reference>(&value) }),
+        // SAFETY: as above.
+        RESOURCE => Mixed::Resource(unsafe { std::mem::transmute_copy::<u64, Resource>(&value) }),
+        // SAFETY: as above.
+        MAP => Mixed::Map(unsafe { std::mem::transmute_copy::<u64, Keyed>(&value) }),
+        // SAFETY: as above.
+        SET => Mixed::Set(unsafe { std::mem::transmute_copy::<u64, Keyed>(&value) }),
+        // The rest hold nothing counted.
+        _ => Mixed::of_slot(&[value, tag]),
     })
 }
 
@@ -129,21 +140,6 @@ impl Mixed {
             // SAFETY: as above.
             _ => Mixed::Object(unsafe { held(value) }),
         }
-    }
-
-    /// The value a slot holds, read in place: the slot stays its holder.
-    fn in_slot(&[value, tag]: &Slot) -> ManuallyDrop<Self> {
-        ManuallyDrop::new(match tag {
-            // SAFETY: the tag says what `into_slot` wrote, and the value dropped never.
-            STRING => Mixed::String(unsafe { std::mem::transmute_copy::<u64, Text>(&value) }),
-            // SAFETY: as above.
-            ARRAY => Mixed::Array(Array(unsafe { std::mem::transmute_copy::<u64, Reference>(&value) })),
-            // SAFETY: as above.
-            OBJECT => Mixed::Object(unsafe { std::mem::transmute_copy::<u64, Reference>(&value) }),
-            // SAFETY: as above.
-            RESOURCE => Mixed::Resource(unsafe { std::mem::transmute_copy::<u64, Resource>(&value) }),
-            _ => Mixed::of_slot(&[value, tag]),
-        })
     }
 
     /// PHP's `gettype`.
@@ -805,7 +801,7 @@ impl Array {
         });
         let slots = table.into_iter().flat_map(Keyed::iter);
 
-        listed.chain(slots.map(|(key, slot)| (Cow::Borrowed(key), Mixed::in_slot(slot))))
+        listed.chain(slots.map(|(key, slot)| (Cow::Borrowed(key), borrowed(slot))))
     }
 
     pub(crate) fn listed(&self) -> Option<&[Mixed]> {
