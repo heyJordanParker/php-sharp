@@ -31,6 +31,7 @@ pub mod html;
 pub mod ini;
 pub mod json;
 pub mod layout;
+pub mod library;
 pub mod math;
 pub mod mbstring;
 pub mod memory;
