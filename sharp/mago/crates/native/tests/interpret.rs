@@ -4163,7 +4163,7 @@ class Walks
         $said = $said . " " . implode(",", array_filter($numbers, fn (int $key): bool => $key > 0, ARRAY_FILTER_USE_KEY));
         $said = $said . " " . implode(",", array_filter([0, 1, null, 2]));
         $said = $said . (array_any($numbers, $twice) ? " any" : " none");
-        $said = $said . (array_all($numbers, 'is_int') ? " all" : " some") . "\n";
+        $said = $said . (array_all($numbers, $twice) ? " all" : " some") . "\n";
         eval('echo $said;');
 
         return 0;
