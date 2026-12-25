@@ -663,6 +663,10 @@ impl Writer<'_> {
                 };
                 let array = self.local(array)?.at;
                 let key = self.local(key)?.at;
+                // The line of the increment is the one `IncrementSet` names.
+                for line in otherwise.iter().filter(|statement| matches!(statement, Statement::Line(_))) {
+                    self.statement(line)?;
+                }
                 let done = self.jump(Instruction::IncrementSet { array, key, to: 0 });
                 self.statements(then)?;
                 self.land(&[done], self.here());
@@ -1448,8 +1452,11 @@ fn counted(condition: &Expression, otherwise: &[Statement]) -> Option<(Local, Lo
     let (Expression::Local(array), Expression::Local(key)) = (&**array, &**key) else {
         return None;
     };
-    match otherwise {
-        [Statement::ArrayIncrement(Place::Local(counted), Expression::Local(at))] if counted == array && at == key => {
+    let mut counting = otherwise.iter().filter(|statement| !matches!(statement, Statement::Line(_)));
+    match (counting.next(), counting.next()) {
+        (Some(Statement::ArrayIncrement(Place::Local(counted), Expression::Local(at))), None)
+            if counted == array && at == key =>
+        {
             Some((*array, *key))
         }
         _ => None,
