@@ -15,6 +15,7 @@ use std::sync::RwLock;
 use crate::classes::fiber;
 use crate::classes::reflection_class;
 use crate::classes::reflection_function;
+use crate::classes::reflection_property;
 use crate::classes::reflection_method;
 use crate::classes::std_class;
 use crate::classes::weak_map;
@@ -255,6 +256,7 @@ static NAMES: LazyLock<RwLock<Names>> = LazyLock::new(|| {
     let mut names = Names::default();
     names.declare_built_in(&reflection_class::CLASS);
     names.declare_built_in(&reflection_function::CLASS);
+    names.declare_built_in(&reflection_property::CLASS);
     names.declare_built_in(&reflection_method::CLASS);
     names.declare_built_in(&fiber::CLASS);
     names.declare_built_in(&weak_map::CLASS);
@@ -477,6 +479,45 @@ pub fn shape(object: &Reference) -> Option<Shape> {
     });
 
     Some(Shape { class: class.name.clone(), properties: properties.collect() })
+}
+
+/// How a property was declared, as reflection describes it.
+pub(crate) struct ReflectedProperty {
+    pub(crate) name: Vec<u8>,
+    pub(crate) declared_by: Vec<u8>,
+    pub(crate) visibility: Visibility,
+}
+
+/// How the property of the name was declared by the class, or how the object holds it where no class declares it.
+pub(crate) fn property_declared(class: &[u8], object: Option<&Reference>, name: &[u8]) -> Option<ReflectedProperty> {
+    let held = |declared_by: &[u8], visibility| ReflectedProperty {
+        name: name.to_vec(),
+        declared_by: declared_by.to_vec(),
+        visibility,
+    };
+    let declared = {
+        let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
+        names.classes.get(&folded(class)).and_then(|class| {
+            let fields = class.fields.iter().map(|field| (&field.name, &field.declared_by, field.visibility));
+            let slots = class.slots.iter().map(|slot| (&slot.name, &slot.declared_by, slot.visibility));
+            let found = fields.chain(slots).find(|found| found.0 == name);
+
+            found.map(|(_, declared_by, visibility)| held(declared_by, visibility))
+        })
+    };
+    if declared.is_some() {
+        return declared;
+    }
+
+    property_value(object?, name).map(|_| held(class, Visibility::Public))
+}
+
+/// The value the object holds as the property of the name, whether its class declares it or it was added.
+pub(crate) fn property_value(object: &Reference, name: &[u8]) -> Option<Mixed> {
+    match std_class::properties(object) {
+        Some(properties) => properties.get(&crate::mixed::key_of(&Text::new(name.to_vec()))),
+        None => field(object, name),
+    }
 }
 
 /// The value of the property of the name, where the object's class declares it.
