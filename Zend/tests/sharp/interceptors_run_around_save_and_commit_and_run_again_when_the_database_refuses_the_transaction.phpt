@@ -54,8 +54,13 @@ $root = container_project('interceptors', shop_files(<<<'SHARP'
             let runs = 0;
             await this.database.transaction(async () => {
                 runs++;
+                if (runs > 1) {
+                    read(runs);
+                }
                 const product = await data.products.sortedBy(row => row.id).first();
-                read(runs);
+                if (runs == 1) {
+                    read(runs);
+                }
                 product.stock = product.stock - 1;
                 await data.saveChanges();
             });
