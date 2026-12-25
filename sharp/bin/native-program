@@ -4091,5 +4091,67 @@ SHARP
 } | diff - database.out
 echo "The native program's Database transactions ran as expected."
 
+# A union of built-in types holds a value of any type, and an interface property states `get; init;`.
+cd "$project"
+"$sharp" new console unions-app
+cd unions-app
+cat > app/Tagged.sharp <<'SHARP'
+namespace App;
+
+internal interface Tagged
+{
+    string kind { get; init; }
+}
+SHARP
+cat > app/Badge.sharp <<'SHARP'
+namespace App;
+
+internal class Badge : Tagged
+{
+    public string kind { get; init; } = "plain";
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    private string show(int|string id)
+    {
+        if (id is int number) {
+            return `int ${number}`;
+        }
+        return "text";
+    }
+
+    public void main()
+    {
+        Tagged tagged = new Badge { kind: "sale" };
+        this.console.writeLine(tagged.kind);
+        int|string id = 1;
+        this.console.writeLine(this.show(id));
+        id = "a";
+        this.console.writeLine(this.show(id));
+        List<int|string> ids = [1, "b"];
+        this.console.writeLine(`${ids.count()} ${this.show(ids[1])}`);
+    }
+}
+SHARP
+"$sharp" debug native "$project/unions" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/unions" > unions.out
+diff - unions.out <<'OUTPUT'
+sale
+int 1
+text
+2 text
+OUTPUT
+echo "The native program's unions of built-in types ran as expected."
+
 cd "$root"
 "$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" sharp/bin/spec --native "$SHARP_RUNTIME_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES" "$sharp"
