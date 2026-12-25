@@ -1073,10 +1073,10 @@ impl Writer<'_> {
                 let (name, told) = (self.text(class), self.text(told));
                 self.instructions.push(Instruction::Instance { to, from, name, told });
             }
-            Expression::InstanceOf(value, _, class) => {
+            Expression::InstanceOf(value, class) => {
                 let from = self.operand(value)?;
-                let name = self.text(class);
-                self.instructions.push(Instruction::InstanceOf { to, from, name });
+                let class = self.operand(class)?;
+                self.instructions.push(Instruction::InstanceOf { to, from, class });
             }
             Expression::Checked(types, value, told, classes) => {
                 let types = u16::try_from(*types).map_err(|_| "A check of more types than PHP has")?;

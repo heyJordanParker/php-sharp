@@ -166,7 +166,7 @@ impl Front<'_> {
         if !generator {
             inner.checked = self.check_of(hint.as_ref().map(|hint| &hint.hint));
             if inner.checked.is_some() {
-                inner.returned = self.checked_classes(hint.as_ref().map(|hint| &hint.hint))?;
+                inner.returned = self.script_classes(hint.as_ref().map(|hint| &hint.hint))?;
             }
         }
         match expression {

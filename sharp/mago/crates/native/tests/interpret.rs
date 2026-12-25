@@ -2404,6 +2404,130 @@ class Made
     Ok(())
 }
 
+#[cfg(feature = "llvm")]
+#[test]
+fn an_instanceof_and_a_type_answer_as_php_does_for_a_class_of_a_text() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br#"<?php
+
+interface Root
+{
+}
+
+interface Child extends Root
+{
+}
+
+interface Nobody
+{
+}
+
+enum Plain
+{
+    case One;
+}
+
+enum Sized: int implements Root
+{
+    case Big = 1;
+}
+
+class Other
+{
+}
+
+class Made
+{
+    private static function nobody(?Nobody $nobody): void {}
+
+    private static function root(?Root $root): void {}
+
+    private static function is(mixed $any, mixed $name): string
+    {
+        return $any instanceof $name ? "yes " : "no ";
+    }
+
+    private static function of(mixed $any): string
+    {
+        $said = ($any instanceof Root ? "yes " : "no ") . ($any instanceof Nobody ? "yes " : "no ");
+        try {
+            self::nobody($any);
+            $said = $said . "taken\n";
+        } catch (TypeError $e) {
+            $said = $said . $e->getMessage() . "\n";
+        }
+        try {
+            self::root($any);
+            $said = $said . "taken\n";
+        } catch (TypeError $e) {
+            $said = $said . $e->getMessage() . "\n";
+        }
+
+        return $said;
+    }
+
+    public static function start(int $n): int
+    {
+        $written = eval('class Written implements Child {} return new Written();');
+        $said = self::of($written) . self::of(new Other()) . self::of(Sized::Big);
+        eval('echo $said;');
+        $double = eval('return fn ($i) => $i * 2;');
+        $said = ($double instanceof Closure ? "yes " : "no ") . ($n instanceof Closure ? "yes " : "no ");
+        $said = $said . (Sized::Big instanceof UnitEnum ? "yes " : "no ");
+        $said = $said . (Sized::Big instanceof BackedEnum ? "yes " : "no ");
+        $said = $said . (Plain::One instanceof BackedEnum ? "yes " : "no ");
+        $said = $said . (Plain::One instanceof Plain ? "yes\n" : "no\n");
+        $said = $said . self::is($written, 'Root') . self::is($written, '\\Child') . self::is($written, 'root');
+        $said = $said . self::is($written, new Other()) . self::is(new Other(), new Other());
+        $said = $said . self::is($double, 'Closure') . self::is($n, 'Root') . "\n";
+        try {
+            self::is($written, $n);
+        } catch (Error $e) {
+            $said = $said . $e->getMessage() . "\n";
+        }
+        eval('echo $said;');
+        eval('
+            interface Far extends Child {}
+            class Near implements Far {}
+            function far(?Root $root): void {}
+            function none(?Nobody $nobody): void {}
+            $double = fn ($i) => $i * 2;
+            $near = new Near();
+            echo $near instanceof Root ? "yes " : "no ";
+            $name = "Child";
+            echo $near instanceof $name ? "yes " : "no ";
+            echo $double instanceof Closure ? "yes\n" : "no\n";
+            far($near);
+            try { none($near); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+        ');
+
+        return 0;
+    }
+}
+"#;
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(1)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    assert_eq!(
+        compiled(&program)?,
+        "yes no Made::nobody(): Argument #1 ($nobody) must be of type ?Nobody, Written given\n\
+         taken\n\
+         no no Made::nobody(): Argument #1 ($nobody) must be of type ?Nobody, Other given\n\
+         Made::root(): Argument #1 ($root) must be of type ?Root, Other given\n\
+         yes no Made::nobody(): Argument #1 ($nobody) must be of type ?Nobody, Sized given\n\
+         taken\n\
+         yes no yes yes no yes\n\
+         yes yes yes no yes yes no \n\
+         Class name must be a valid object or a string\n\
+         yes yes yes\n\
+         none(): Argument #1 ($nobody) must be of type ?Nobody, Near given\n\
+         0\n"
+    );
+
+    Ok(())
+}
+
 /// PHP 8.5 prints these lines.
 #[cfg(feature = "llvm")]
 #[test]
