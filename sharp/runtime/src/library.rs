@@ -4,8 +4,8 @@ use std::ffi::c_void;
 use std::panic::AssertUnwindSafe;
 use std::panic::catch_unwind;
 
-use crate::classes::std_class;
 use crate::array;
+use crate::classes::std_class;
 use crate::console;
 use crate::format;
 use crate::hash;

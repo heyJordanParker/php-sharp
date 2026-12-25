@@ -199,7 +199,8 @@ mod text {
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_mb_substr(text: Taken, start: i64, count: i64, encoding: Taken) -> Text {
         Text::new(
-            quietly(|warn| mbstring::mb_substr(&text[..], start, Some(count), Some(&encoding), warn)).unwrap_or_default(),
+            quietly(|warn| mbstring::mb_substr(&text[..], start, Some(count), Some(&encoding), warn))
+                .unwrap_or_default(),
         )
     }
 
