@@ -11,6 +11,8 @@ use mago_codex::metadata::function_like::FunctionLikeMetadata;
 use mago_codex::metadata::parameter::FunctionLikeParameterMetadata;
 use mago_codex::misc::GenericParent;
 use mago_codex::ttype::SharpType;
+use mago_codex::ttype::TType;
+use mago_codex::ttype::TypeRef;
 use mago_codex::ttype::atomic::TAtomic;
 use mago_codex::ttype::atomic::array::TArray;
 use mago_codex::ttype::atomic::callable::TCallable;
@@ -39,6 +41,7 @@ use mago_syntax::cst::Argument;
 use mago_syntax::cst::ArgumentList;
 use mago_syntax::cst::ArrowFunction;
 use mago_syntax::cst::Assignment;
+use mago_syntax::cst::AssignmentOperator;
 use mago_syntax::cst::Binary;
 use mago_syntax::cst::Call as CallExpression;
 use mago_syntax::cst::ClassLikeMemberSelector;
@@ -82,6 +85,7 @@ use crate::effects::FunctionValue;
 use crate::effects::Parallel;
 use crate::effects::Roots;
 use crate::effects::Runs;
+use crate::effects::Transaction;
 use crate::effects::TypeArgument;
 use crate::effects::built_by_sharp;
 use crate::effects::check::builds;
@@ -201,6 +205,8 @@ pub(crate) fn record_behaviors(
             returns: Roots::new(),
             returns_inside: Roots::new(),
             changes: Vec::new(),
+            counts: Vec::new(),
+            transactions: Vec::new(),
             function_values: Vec::new(),
             opaque_calls: Vec::new(),
             abstract_calls: Vec::new(),
@@ -236,6 +242,8 @@ pub(crate) fn record_parse(context: &Context<'_, '_>, artifacts: &mut AnalysisAr
         returns: Roots::new(),
         returns_inside: Roots::new(),
         changes: Vec::new(),
+        counts: Vec::new(),
+        transactions: Vec::new(),
         function_values: Vec::new(),
         opaque_calls: Vec::new(),
         abstract_calls: Vec::new(),
@@ -488,6 +496,8 @@ fn summarize<'ast, 'arena>(
         returns: Roots::new(),
         returns_inside: Roots::new(),
         changes: Vec::new(),
+        counts: Vec::new(),
+        transactions: Vec::new(),
         function_values: Vec::new(),
         opaque_calls: Vec::new(),
         abstract_calls: Vec::new(),
@@ -536,6 +546,8 @@ fn summarize<'ast, 'arena>(
         captures_outside,
         subjects: Vec::new(),
         inlining: Vec::new(),
+        counting: false,
+        made_from: HashMap::default(),
         grew: false,
         builds_this: match body {
             Body::Method(class, method) => {
@@ -627,6 +639,10 @@ struct Recorder<'analysis, 'ctx, 'ast, 'arena> {
     subjects: Vec<Roots>,
     /// The lambdas being walked as part of a call, so a lambda that reaches itself is walked once.
     inlining: Vec<Span>,
+    /// Whether the change being recorded makes a new value from the old one.
+    counting: bool,
+    /// The places each local was made from, by where it is declared.
+    made_from: HashMap<Span, HashSet<Word>>,
     /// Whether a local gained a root during this walk.
     grew: bool,
     /// Whether the body builds `this`: a constructor's or a named constructor's, whose writes of `this` run no
@@ -688,7 +704,9 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
                         roots.extend(self.contents(argument.value()));
                     }
                 }
-                roots.insert(Changed::Result(expression.span().start.offset));
+                if !self.gives_back_elements(expression.span()) {
+                    roots.insert(Changed::Result(expression.span().start.offset));
+                }
 
                 roots
             }
@@ -708,6 +726,36 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
             Expression::As(r#as) => self.roots(r#as.value),
             _ => Roots::new(),
         }
+    }
+
+    /// Whether the call at `span` is a member of `List`, `Map` or `Set` that gives back elements its collection
+    /// holds, so what it gives was there before the call: its return type names an element type of the collection it
+    /// takes, as `T? getOrNull(int index)` and `List<List<T>> chunked(int size)` do of a `List<T>`.
+    fn gives_back_elements(&self, span: Span) -> bool {
+        let codebase = self.codebase();
+        let Some(targets) = self.artifacts.call_targets.get(&(span.start.offset, span.end.offset)) else {
+            return false;
+        };
+
+        targets.iter().all(|target| {
+            let CallTarget::FunctionLike { callee: FunctionLikeIdentifier::Method(class, method), .. } = target else {
+                return false;
+            };
+            let members = ["Sharp\\ListMembers", "Sharp\\MapMembers", "Sharp\\SetMembers"];
+            if !members.iter().any(|members| codebase.class_key(*class) == codebase.class_key(word(members))) {
+                return false;
+            }
+            let Some(metadata) = codebase.get_method(*class, *method) else {
+                return false;
+            };
+            let collection = metadata.parameters.first().and_then(|parameter| parameter.type_metadata.as_ref());
+            let (Some(collection), Some(returned)) = (collection, metadata.return_type_metadata.as_ref()) else {
+                return false;
+            };
+            let elements = type_parameters_named(&collection.type_union);
+
+            type_parameters_named(&returned.type_union).iter().any(|name| elements.contains(name))
+        })
     }
 
     /// The roots of `read`, a value read from a place of the roots `place`. An object is no part of the object that
@@ -778,6 +826,8 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
             Expression::Access(Access::Property(access)) => self.contents(access.object),
             Expression::Access(Access::NullSafeProperty(access)) => self.contents(access.object),
             Expression::ArrayAccess(access) => self.contents(access.array),
+            // What a collection gives back of its elements holds what the collection held.
+            Expression::Call(_) if self.gives_back_elements(expression.span()) => self.roots(expression),
             Expression::Call(_) => Roots::from([Changed::Inside(expression.span().start.offset)]),
             Expression::Assignment(assignment) => self.contents(assignment.rhs),
             Expression::Binary(binary) => {
@@ -856,6 +906,11 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
             }
         }
 
+        let places = self.places_read(value);
+        let made_from = self.made_from.entry(declaration).or_default();
+        let before = made_from.len();
+        made_from.extend(places);
+        self.grew |= made_from.len() != before;
         let roots = self.stored_roots(value);
         self.bind(declaration, roots);
         let held = self.contents(value);
@@ -871,12 +926,114 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
         {
             roots.remove(&Changed::Shared);
         }
+        // An object a call returns is new to this body, such as a row read from the database. The standard library
+        // keeps its own state right when a body runs again.
+        let counting = self.counting
+            && !roots.iter().any(|root| matches!(root, Changed::Result(_) | Changed::Inside(_)))
+            && !self.context.codebase.is_standard_library_file(self.context.source_file.id);
         for root in roots {
             self.summary.changes.push((root, span, place));
+            if counting {
+                self.summary.counts.push((root, span, place));
+            }
+        }
+    }
+
+    /// Runs `write`, each change it records making a new value from the old one when `counts`.
+    fn counting(&mut self, counts: bool, write: impl FnOnce(&mut Self)) {
+        let outer = std::mem::replace(&mut self.counting, counts);
+        write(self);
+        self.counting = outer;
+    }
+
+    /// The place `expression` reads or writes, named one way however the source writes it, or `None` for a value
+    /// that is no place.
+    fn place(&self, expression: &Expression<'arena>) -> Option<Word> {
+        let property = |object: &Expression<'arena>, property: &ClassLikeMemberSelector<'arena>| {
+            let ClassLikeMemberSelector::Identifier(name) = property else {
+                return None;
+            };
+            let object = self.place(object).unwrap_or_else(|| self.text(object.span()));
+
+            Some(word([object.as_bytes(), b".", name.value].concat()))
+        };
+        match expression.unparenthesized() {
+            Expression::ConstantAccess(name) => match self.context.resolved_names.binding(&name.name) {
+                Some(Binding::This) => Some(word("this")),
+                Some(Binding::Member | Binding::Field) => Some(word([b"this.", name.name.value()].concat())),
+                Some(Binding::Local(local)) => Some(word(format!("@{}", local.declaration.start.offset).as_bytes())),
+                _ => None,
+            },
+            Expression::Access(Access::Property(access)) => property(access.object, &access.property),
+            Expression::Access(Access::NullSafeProperty(access)) => property(access.object, &access.property),
+            Expression::ArrayAccess(access) => {
+                let array = self.place(access.array)?;
+                let index = self.text(access.index.span());
+
+                Some(word([array.as_bytes(), b"[", index.as_bytes(), b"]"].concat()))
+            }
+            _ => None,
+        }
+    }
+
+    /// The places `value` reads, with the places each local it reads was made from.
+    fn places_read(&self, value: &'ast Expression<'arena>) -> HashSet<Word> {
+        let mut expressions = Vec::new();
+        Expressions.walk_expression(value, &mut expressions);
+        let mut places: HashSet<Word> = expressions.iter().filter_map(|read| self.place(read)).collect();
+        for read in expressions {
+            if let Expression::ConstantAccess(name) = read
+                && let Some(Binding::Local(local)) = self.context.resolved_names.binding(&name.name)
+                && let Some(made_from) = self.made_from.get(&local.declaration)
+            {
+                places.extend(made_from.iter().copied());
+            }
+        }
+
+        places
+    }
+
+    /// Records a call of `Database.transaction` with the body it runs.
+    fn transaction(&mut self, arguments: &'ast ArgumentList<'arena>) {
+        let Some(body) = arguments.arguments.iter().next().map(Argument::value) else {
+            return;
+        };
+        if let Some(runs) = self.runs(body) {
+            self.summary.transactions.push(Transaction { span: body.span(), runs });
+        }
+    }
+
+    /// What the function value `value` runs, `None` for one PHP# can't see into.
+    fn runs(&self, value: &Expression<'arena>) -> Option<Runs> {
+        let codebase = self.context.codebase;
+        let signature = self.artifacts.get_expression_type(value).and_then(|value_type| {
+            value_type.types.iter().find_map(|atomic| match atomic {
+                TAtomic::Callable(TCallable::Signature(signature)) => Some(signature),
+                _ => None,
+            })
+        })?;
+
+        match signature.source {
+            Some(FunctionLikeIdentifier::Closure(name)) => Some(Runs::Body(Body::Lambda(name))),
+            Some(FunctionLikeIdentifier::Method(class, method)) => method_value_runs(codebase, class, method),
+            Some(FunctionLikeIdentifier::Function(function)) => Some(function_value_runs(codebase, function)),
+            None => None,
         }
     }
 
     fn assign(&mut self, assignment: &'ast Assignment<'arena>) {
+        let counts = match assignment.operator {
+            AssignmentOperator::Assign(_) => {
+                self.place(assignment.lhs).is_some_and(|place| self.places_read(assignment.rhs).contains(&place))
+            }
+            // `??=` writes the same value on each run.
+            AssignmentOperator::Coalesce(_) => false,
+            _ => true,
+        };
+        self.counting(counts, |recorder| recorder.assigned(assignment));
+    }
+
+    fn assigned(&mut self, assignment: &'ast Assignment<'arena>) {
         if let Expression::ConstantAccess(name) = assignment.lhs.unparenthesized()
             && let Some(Binding::Local(local)) = self.context.resolved_names.binding(&name.name)
         {
@@ -1698,6 +1855,11 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
         {
             self.parallel(method_name, receiver, arguments);
         }
+        if method_name.as_bytes() == b"transaction"
+            && effect_class(codebase, class).is_some_and(|effect| effect.as_bytes() == b"Sharp\\Data\\Database")
+        {
+            self.transaction(arguments);
+        }
 
         let cause = self.member_cause(declaring_class, method_name, Some(class));
         let receiver_roots = receiver.map(|receiver| self.roots(receiver)).unwrap_or_default();
@@ -1716,7 +1878,12 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
             && metadata.parameters.first().is_some_and(|taken| taken.flags.is_by_reference())
             && let Some(receiver) = receiver
         {
-            self.change(receiver_roots.clone(), span, receiver);
+            // Each of these makes the list it leaves from the list it found.
+            let counts = codebase.class_key(declaring_class) == codebase.class_key(word("Sharp\\ListMembers"))
+                && ["add", "insert", "remove", "removeAt", "removeFirst", "removeLast"]
+                    .iter()
+                    .any(|member| method_name.as_bytes().eq_ignore_ascii_case(member.as_bytes()));
+            self.counting(counts, |recorder| recorder.change(receiver_roots.clone(), span, receiver));
         }
         let (receiver_roots, held, roots, arguments_held) = if extension {
             let roots = std::iter::once(receiver_roots).chain(roots).collect();
@@ -1864,12 +2031,7 @@ impl<'ctx, 'ast, 'arena> Recorder<'_, 'ctx, 'ast, 'arena> {
                 _ => None,
             })
         });
-        let runs = signature.and_then(|signature| match signature.source {
-            Some(FunctionLikeIdentifier::Closure(name)) => Some(Runs::Body(Body::Lambda(name))),
-            Some(FunctionLikeIdentifier::Method(class, method)) => method_value_runs(codebase, class, method),
-            Some(FunctionLikeIdentifier::Function(function)) => Some(function_value_runs(codebase, function)),
-            None => None,
-        });
+        let runs = self.runs(value);
         let asynchronous = match lambda_literal(value) {
             Some(Expression::ArrowFunction(arrow_function)) => arrow_function.r#async.is_some(),
             Some(Expression::Closure(closure)) => closure.r#async.is_some(),
@@ -2461,6 +2623,27 @@ fn uncopiable_class(codebase: &CodebaseMetadata, name: Word, walked: &mut Vec<Wo
     })
 }
 
+/// The names of the type parameters `union` names, at any depth.
+fn type_parameters_named(union: &TUnion) -> Vec<Word> {
+    union
+        .get_all_child_nodes()
+        .into_iter()
+        .filter_map(|node| match node {
+            TypeRef::Atomic(TAtomic::GenericParameter(parameter)) => Some(parameter.parameter_name),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Lists each expression of one expression, itself included.
+struct Expressions;
+
+impl<'ast, 'arena> Walker<'ast, 'arena, Vec<&'ast Expression<'arena>>> for Expressions {
+    fn walk_in_expression(&self, expression: &'ast Expression<'arena>, found: &mut Vec<&'ast Expression<'arena>>) {
+        found.push(expression);
+    }
+}
+
 /// Walks one body, leaving out the lambdas and classes written in it: a lambda runs only where it is called, so the walk
 /// records each lambda as a body of its own.
 struct SummaryWalker;
@@ -2627,12 +2810,12 @@ impl<'ast, 'arena> Walker<'ast, 'arena, Recorder<'_, '_, 'ast, 'arena>> for Summ
     fn walk_in_unary_prefix(&self, unary: &'ast UnaryPrefix<'arena>, recorder: &mut Recorder<'_, '_, 'ast, 'arena>) {
         recorder.operator(unary.span(), &[unary.operand]);
         if unary.operator.is_increment_or_decrement() {
-            recorder.write(unary.operand, unary.span(), None);
+            recorder.counting(true, |recorder| recorder.write(unary.operand, unary.span(), None));
         }
     }
 
     fn walk_in_unary_postfix(&self, unary: &'ast UnaryPostfix<'arena>, recorder: &mut Recorder<'_, '_, 'ast, 'arena>) {
-        recorder.write(unary.operand, unary.span(), None);
+        recorder.counting(true, |recorder| recorder.write(unary.operand, unary.span(), None));
     }
 }
 
