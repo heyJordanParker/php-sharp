@@ -103,6 +103,9 @@ impl<'program> Front<'_, 'program> {
             b"isNullable" => Some(("sharp_class_is_nullable", Type::Bool)),
             b"nonNullable" => Some(("sharp_class_non_nullable", Type::Text)),
             b"typeArguments" => Some(("sharp_class_arguments", Type::List(Element::Counted))),
+            b"parameterTypes" => Some(("sharp_class_parameter_types", Type::List(Element::Counted))),
+            b"unionMembers" => Some(("sharp_class_union_members", Type::List(Element::Counted))),
+            b"intersectionMembers" => Some(("sharp_class_intersection_members", Type::List(Element::Counted))),
             _ => None,
         };
         if let Some((symbol, returns)) = read {
