@@ -2267,6 +2267,9 @@ echo preg_match_all('/\d/', "1a 2", $all, PREG_SET_ORDER), " ", json_encode($all
 echo preg_match_all('/(z)/', "abc", $all), " ", json_encode($all), "\n";
 echo str_replace('a', 'o', "banana", $count), " $count\n";
 echo str_replace('a', 'o', "banana"), "\n";
+echo json_encode(array_map(null, [1, 2, 3], ['a' => 4])), "\n";
+echo json_encode(array_map(function ($a, $b) { return $a . $b; }, ['x' => 'p', 'y' => 'q'], [1])), "\n";
+try { array_map(null, [1], 2); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
 $value = "12px"; settype($value, "integer"); var_dump($value);
 try { $text = "x"; array_push($text, 1); } catch (TypeError $e) { echo $e->getMessage(), "\n"; } var_dump($text);
 try { settype($value, "nope"); } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
@@ -2280,7 +2283,7 @@ try { settype($value, "nope"); } catch (ValueError $e) { echo $e->getMessage(), 
     functions.insert(0, printing(call));
 
     let program = Program { classes, functions, main: FunctionId(0) };
-    let said = "bool(true)\n1,2,3\n3,2,1\n{\"a\":1,\"b\":2,\"c\":3}\n{\"c\":3,\"b\":2,\"a\":1}\n{\"a\":1,\"b\":2,\"c\":3}\n{\"c\":3,\"b\":2,\"a\":1}\n{\"a\":1,\"b\":2,\"c\":3}\n{\"a\":1,\"b\":2,\"c\":3}\n[3,2,1]\n{\"2\":\"IMG1\",\"1\":\"img2\",\"0\":\"img10\"}\n{\"2\":\"IMG1\",\"1\":\"img2\",\"0\":\"img10\"}\n34251\n3 3 3 0\nint(2)\n[2,3][1,\"a\",\"b\",\"c\",4]\n{\"in\":[1,2,9]}\n1 {\"0\":\"abc\",\"word\":\"abc\",\"1\":\"abc\"}\n1 [[\"ac\",1],[\"a\",1],[\"\",-1],[\"c\",2]]\n1 [\"a\",\"a\",null]\n0 []\n1\n3 {\"0\":[\"1a\",\"2\",\"3c\"],\"d\":[\"1\",\"2\",\"3\"],\"1\":[\"1\",\"2\",\"3\"],\"2\":[\"a\",\"\",\"c\"]}\n2 [[\"1\"],[\"2\"]]\n0 [[],[]]\nbonono 3\nbonono\nint(12)\narray_push(): Argument #1 ($array) must be of type array, string given\nstring(1) \"x\"\nsettype(): Argument #2 ($type) must be a valid type\n0\n";
+    let said = "bool(true)\n1,2,3\n3,2,1\n{\"a\":1,\"b\":2,\"c\":3}\n{\"c\":3,\"b\":2,\"a\":1}\n{\"a\":1,\"b\":2,\"c\":3}\n{\"c\":3,\"b\":2,\"a\":1}\n{\"a\":1,\"b\":2,\"c\":3}\n{\"a\":1,\"b\":2,\"c\":3}\n[3,2,1]\n{\"2\":\"IMG1\",\"1\":\"img2\",\"0\":\"img10\"}\n{\"2\":\"IMG1\",\"1\":\"img2\",\"0\":\"img10\"}\n34251\n3 3 3 0\nint(2)\n[2,3][1,\"a\",\"b\",\"c\",4]\n{\"in\":[1,2,9]}\n1 {\"0\":\"abc\",\"word\":\"abc\",\"1\":\"abc\"}\n1 [[\"ac\",1],[\"a\",1],[\"\",-1],[\"c\",2]]\n1 [\"a\",\"a\",null]\n0 []\n1\n3 {\"0\":[\"1a\",\"2\",\"3c\"],\"d\":[\"1\",\"2\",\"3\"],\"1\":[\"1\",\"2\",\"3\"],\"2\":[\"a\",\"\",\"c\"]}\n2 [[\"1\"],[\"2\"]]\n0 [[],[]]\nbonono 3\nbonono\n[[1,4],[2,null],[3,null]]\n[\"p1\",\"q\"]\narray_map(): Argument #3 must be of type array, int given\nint(12)\narray_push(): Argument #1 ($array) must be of type array, string given\nstring(1) \"x\"\nsettype(): Argument #2 ($type) must be a valid type\n0\n";
     assert_eq!(compiled(&program)?, said);
 
     Ok(())
@@ -2340,6 +2343,58 @@ echo printf("%05.1f\n", 3), "\n";
 
     let program = Program { classes, functions, main: FunctionId(0) };
     let said = "ab|   ab|ab   |000ab|****ab|ab\n42|   42|42   |-0042|+42|-0007|-3   |xxxx9\n18446744073709551615|ff|FF|10|101|AB\nffffffffffffffff|101       |000000BEEF\n3.141590|2.35|    -3.500|1.1       |-000001.50|+2.0|100000000000000000000.000000\n1.234568e+4|1.230E-4|2e+1|0.000000e+0|-1.000000e+0\n1.0e-5|100000|1.0e+6|-0|1.5E-10|3.14|0.10000000000000000555|0.5|1.0E+100\n0.100000000000000|1.50000000000000000000000000000000000000000000000000000|INF|-INF|NaN|INF|1.0E+25\n7 a 00007\n    1|2   |3.14|   2.500\nArgumentCountError: 4 arguments are required, 3 given\n12 1 350.000000 0  1.5 1\n0.1|0|2|1.00|0.1\nValueError: Unknown format specifier \"#\"\nArgumentCountError: 3 arguments are required, 2 given\nValueError: Unknown format specifier \"y\"\nValueError: Missing format specifier at end of string\nValueError: Argument number specifier must be greater than zero and less than 2147483647\nValueError: Width must be an integer\nValueError: Precision -1 is only supported for %g, %G, %h and %H\nArgumentCountError: 4 arguments are required, 2 given\nValueError: Missing padding character\nValueError: Width must be between 0 and 2147483647\n0.1\nINF|INF|INF|-INF|NaN|-INF|NaN|-INF\nValueError: The arguments array must contain 2 items, 1 given\n003.0\n6\n0\n";
+    assert_eq!(compiled(&program)?, said);
+
+    Ok(())
+}
+
+/// PHP 8.5 prints these.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_text_reads_a_directory_and_moves_in_a_stream() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Made
+{
+    public static function run(string $view): int
+    {
+        require $view;
+        return 0;
+    }
+}
+";
+    let text = r##"<?php
+$d = __DIR__ . '/dirt';
+mkdir($d); file_put_contents("$d/b", "hello\nworld"); file_put_contents("$d/a", "");
+var_dump(scandir($d), scandir($d, 1));
+$h = opendir($d); $seen = [];
+$e = readdir($h); while ($e !== false) { $seen[] = $e; $e = readdir($h); }
+sort($seen); echo json_encode($seen), "\n";
+rewinddir($h); var_dump(is_string(readdir($h))); closedir($h);
+try { readdir($h); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+var_dump(opendir("$d/none"), scandir("$d/none"));
+try { scandir(""); } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+$f = fopen("$d/b", "r+");
+var_dump(fgetc($f), ftell($f), fseek($f, 2, SEEK_CUR), ftell($f), fgetc($f), fseek($f, -5, SEEK_END), fgets($f), fseek($f, -1), ftell($f));
+rewind($f); echo "[", fpassthru($f), "]\n";
+var_dump(ftruncate($f, 3), ftell($f)); rewind($f); var_dump(fread($f, 100), fgetc($f));
+try { ftruncate($f, -1); } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+var_dump(fclose($f));
+unlink("$d/a"); unlink("$d/b"); rmdir($d);
+"##;
+    let folder = tempfile::tempdir()?;
+    let view = folder.path().join("view.php");
+    std::fs::write(&view, text)?;
+    let path = view.as_os_str().as_encoded_bytes().to_vec();
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(path)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"run", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    let said = "array(4) {\n  [0]=>\n  string(1) \".\"\n  [1]=>\n  string(2) \"..\"\n  [2]=>\n  string(1) \"a\"\n  [3]=>\n  string(1) \"b\"\n}\narray(4) {\n  [0]=>\n  string(1) \"b\"\n  [1]=>\n  string(1) \"a\"\n  [2]=>\n  string(2) \"..\"\n  [3]=>\n  string(1) \".\"\n}\n[\".\",\"..\",\"a\",\"b\"]\nbool(true)\nreaddir(): Argument #1 ($dir_handle) must be an open stream resource\n\nWarning: opendir({folder}/dirt/none): Failed to open directory: No such file or directory in {view} on line 10\n\nWarning: scandir({folder}/dirt/none): Failed to open directory: No such file or directory in {view} on line 10\n\nWarning: scandir(): (errno 2): No such file or directory in {view} on line 10\nbool(false)\nbool(false)\nscandir(): Argument #1 ($directory) must not be empty\nstring(1) \"h\"\nint(1)\nint(0)\nint(3)\nstring(1) \"l\"\nint(0)\nstring(5) \"world\"\nint(-1)\nint(11)\n[hello\nworld11]\nbool(true)\nint(11)\nstring(3) \"hel\"\nbool(false)\nftruncate(): Argument #2 ($size) must be greater than or equal to 0\nbool(true)\n0\n";
+    let view = view.canonicalize()?;
+    let folder = view.parent().ok_or("no folder")?.display().to_string();
+    let said = said.replace("{view}", &view.display().to_string()).replace("{folder}", &folder);
     assert_eq!(compiled(&program)?, said);
 
     Ok(())

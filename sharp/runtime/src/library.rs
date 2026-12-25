@@ -538,6 +538,58 @@ const FUNCTIONS: &[(&str, Function)] = &[
 
         Ok(or_false(streamed(a, "fgets", Stream::fgets)?.map(written)))
     }),
+    ("fseek($stream, int $offset, int $whence=)", |a| {
+        let (offset, whence) = (int(at(a, 1)), a.get(2).map_or(0, int));
+
+        Ok(Mixed::Int(if streamed(a, "fseek", |open| open.fseek(offset, whence))? { 0 } else { -1 }))
+    }),
+    ("ftell($stream)", |a| Ok(or_false(streamed(a, "ftell", Stream::ftell)?.map(Mixed::Int)))),
+    ("fgetc($stream)", |a| Ok(or_false(streamed(a, "fgetc", Stream::fgetc)?.map(written)))),
+    ("fpassthru($stream)", |a| {
+        let rest = streamed(a, "fpassthru", Stream::stream_get_contents)?;
+        console::write(|output| output.write_all(&rest));
+
+        Ok(Mixed::Int(rest.len() as i64))
+    }),
+    ("ftruncate($stream, int $size)", |a| {
+        let Ok(size) = u64::try_from(int(at(a, 1))) else {
+            let why = "ftruncate(): Argument #2 ($size) must be greater than or equal to 0";
+
+            return Err((b"ValueError", why.to_owned()));
+        };
+
+        Ok(Mixed::Bool(streamed(a, "ftruncate", |open| open.ftruncate(size))?))
+    }),
+    ("opendir(string $directory, $context=)", |a| {
+        let opened = stream::opendir(&bytes(at(a, 0)), &mut names::warn);
+
+        Ok(or_false(opened.map(|opened| Mixed::Resource(Resource::new(opened)))))
+    }),
+    ("readdir($dir_handle)", |a| Ok(or_false(streamed(a, "readdir", Stream::readdir)?.map(written)))),
+    ("rewinddir($dir_handle)", |a| {
+        streamed(a, "rewinddir", Stream::rewinddir)?;
+
+        Ok(Mixed::Null)
+    }),
+    ("closedir($dir_handle)", |a| {
+        streamed(a, "closedir", |_| ())?;
+        if let Mixed::Resource(open) = at(a, 0) {
+            open.close();
+        }
+
+        Ok(Mixed::Null)
+    }),
+    ("scandir(string $directory, int $sorting_order=, $context=)", |a| {
+        let path = bytes(at(a, 0));
+        if path.is_empty() {
+            let why = "scandir(): Argument #1 ($directory) must not be empty";
+
+            return Err((b"ValueError", why.to_owned()));
+        }
+        let names = stream::scandir(&path, a.get(1).map_or(0, int), &mut names::warn);
+
+        Ok(or_false(names.map(|names| Mixed::Array(Array::list(names.into_iter().map(written))))))
+    }),
     ("feof($stream)", |a| Ok(Mixed::Bool(streamed(a, "feof", |open| open.feof())?))),
     ("rewind($stream)", |a| Ok(Mixed::Bool(streamed(a, "rewind", Stream::rewind)?))),
     // What is written is the file's at once.
@@ -1066,7 +1118,13 @@ impl Row {
             *argument = compiled::argument(value, parameter.mask).map_err(|value| {
                 let (position, held, written) = (place + 1, parameter.name, parameter.written);
                 let given = names::type_name(&value);
-                let why = format!("{name}(): Argument #{position} ({held}) must be of type {written}, {given} given");
+                // PHP names no variadic parameter.
+                let held = if self.most == usize::MAX && position >= self.parameters.len() {
+                    String::new()
+                } else {
+                    format!(" ({held})")
+                };
+                let why = format!("{name}(): Argument #{position}{held} must be of type {written}, {given} given");
 
                 (b"TypeError".as_slice(), why)
             })?;
@@ -1335,7 +1393,9 @@ fn streamed<R>(
     function: &str,
     used: impl FnOnce(&mut Stream) -> R,
 ) -> Result<R, (&'static [u8], String)> {
-    let refused = |why: String| (b"TypeError".as_slice(), format!("{function}(): Argument #1 ($stream) must be {why}"));
+    let parameter = if function.ends_with("dir") { "dir_handle" } else { "stream" };
+    let refused =
+        |why: String| (b"TypeError".as_slice(), format!("{function}(): Argument #1 (${parameter}) must be {why}"));
     match at(arguments, 0) {
         Mixed::Resource(resource) => resource.with(used).ok_or_else(|| refused("an open stream resource".to_owned())),
         other => Err(refused(format!("of type resource, {} given", names::type_name(other)))),
@@ -1587,6 +1647,9 @@ fn call(callable: &Mixed, arguments: Vec<Mixed>) -> Given {
 }
 
 fn array_map(arguments: &[Mixed]) -> Given {
+    if arguments.len() > 2 {
+        return array_map_side_by_side(arguments);
+    }
     let mut held = array_of(at(arguments, 1))?;
     if matches!(at(arguments, 0), Mixed::Null) {
         return Ok(Mixed::Array(held));
@@ -1597,6 +1660,34 @@ fn array_map(arguments: &[Mixed]) -> Given {
     }
 
     Ok(Mixed::Array(held))
+}
+
+/// `array_map` of several arrays, whose entries it walks side by side. A shorter one gives `null` once it ends, the
+/// keys are numbered from 0, and with no callback each place is a list of the entries.
+fn array_map_side_by_side(arguments: &[Mixed]) -> Given {
+    let callback = at(arguments, 0);
+    let mut walked = Vec::with_capacity(arguments.len() - 1);
+    for (place, argument) in arguments.iter().enumerate().skip(1) {
+        let Mixed::Array(array) = argument else {
+            let (position, given) = (place + 1, names::type_name(argument));
+            let why = format!("array_map(): Argument #{position} must be of type array, {given} given");
+
+            return Err((b"TypeError", why));
+        };
+        walked.push(array.iter().map(|(_, value)| value).collect::<Vec<_>>());
+    }
+    let longest = walked.iter().map(Vec::len).max().unwrap_or(0);
+    let mut mapped = Array::new();
+    for place in 0..longest {
+        let entries: Vec<Mixed> =
+            walked.iter().map(|values| values.get(place).cloned().unwrap_or(Mixed::Null)).collect();
+        mapped.push(match callback {
+            Mixed::Null => Mixed::Array(Array::list(entries)),
+            callback => call(callback, entries)?,
+        });
+    }
+
+    Ok(Mixed::Array(mapped))
 }
 
 fn var_dump(arguments: &[Mixed]) -> Given {
