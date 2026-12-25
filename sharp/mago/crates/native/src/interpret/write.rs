@@ -188,7 +188,13 @@ impl Writer<'_> {
             | Expression::Mixed(..)
             | Expression::Checked(..)
             | Expression::Runtime(
-                "sharp_call_function" | "sharp_call_static" | "sharp_new" | "sharp_call_scoped" | "sharp_class_name",
+                "sharp_call_function"
+                | "sharp_call_static"
+                | "sharp_new"
+                | "sharp_call_scoped"
+                | "sharp_class_name"
+                | "sharp_look"
+                | "sharp_unset_path",
                 ..,
             )
             | Expression::Named(..)
@@ -807,7 +813,9 @@ impl Writer<'_> {
                 | "sharp_call_static"
                 | "sharp_new"
                 | "sharp_call_scoped"
-                | "sharp_class_name"),
+                | "sharp_class_name"
+                | "sharp_look"
+                | "sharp_unset_path"),
                 _,
                 passed,
             ) => {
@@ -816,9 +824,15 @@ impl Writer<'_> {
                     "sharp_new" => By::New,
                     "sharp_call_scoped" => By::Scoped,
                     "sharp_class_name" => By::ClassName,
+                    "sharp_look" => By::Look,
+                    "sharp_unset_path" => By::Unset,
                     _ => By::Function,
                 };
-                let parts = 1 + usize::from(matches!(by, By::Static | By::Scoped));
+                let parts = match by {
+                    By::Look | By::Unset => 0,
+                    By::Static | By::Scoped => 2,
+                    _ => 1,
+                };
                 let (named, arguments) = passed.split_at_checked(parts).ok_or("A call of no name")?;
                 self.call_named(named.iter(), by, arguments, to)?;
             }
