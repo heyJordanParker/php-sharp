@@ -438,7 +438,9 @@ fn class_value(found: &TUnion) -> bool {
 
 /// The names of the static methods among `members` that read `Self`.
 fn late_methods(members: &Sequence<'_, ClassLikeMember<'_>>) -> Vec<Vec<u8>> {
-    let reads = |node: &Node<'_, '_>| matches!(node, Node::Hint(Hint::Self_(_))).then_some(());
+    let reads = |node: &Node<'_, '_>| {
+        matches!(node, Node::Hint(Hint::Self_(_)) | Node::Expression(Expression::Self_(_))).then_some(())
+    };
     let methods = members.iter().filter_map(|member| match member {
         ClassLikeMember::Method(method) if is_static(method) => Some(method),
         _ => None,
@@ -4918,7 +4920,10 @@ impl<'program> Front<'program, '_> {
 
         // `super<Interface>` is this object, which the analysis gives no type.
         // A type written with its arguments, as `List<int>`, is a name, which the analysis gives no type.
-        let unnamed = matches!(object, Expression::SuperOf(_) | Expression::Parent(_) | Expression::GenericClass(_));
+        let unnamed = matches!(
+            object,
+            Expression::SuperOf(_) | Expression::Parent(_) | Expression::GenericClass(_) | Expression::Self_(_)
+        );
         !names && !unnamed && self.may_be_null(body, object)
     }
 
@@ -7448,6 +7453,12 @@ impl<'program> Front<'program, '_> {
         {
             return self.parsed(body, expression, arguments);
         }
+        // `Self` is no value, so a call on it is the call of a static method.
+        let on_self = matches!(object, Some(Expression::Self_(_)));
+        if on_self && body.this.is_some() {
+            return self.refuse(expression, "A call on `Self` in an object's method");
+        }
+        let object = object.filter(|_| !on_self);
         // Only a generic class of the program has code of its own for each set of type arguments.
         if let Some(object @ Expression::GenericClass(_)) = object
             && !self.class_of(body, object).is_some_and(|instance| {
@@ -8091,7 +8102,8 @@ impl<'program> Front<'program, '_> {
         let calls_its_own = matches!(object, Some(Expression::ConstantAccess(called))
             if matches!(self.checked.names().binding(&called.name), Some(Binding::Class))
                 && target.as_deref() == Some(&*self.checked.names().get(&called.name).to_ascii_lowercase()));
-        if late && !calls_its_own {
+        // A method that calls on `Self` is itself only called on the class that declares it.
+        if late && !calls_its_own && !on_self {
             return self.refuse(expression, "A call of a method that reads `Self` on other than its own class");
         }
         let mut values = Vec::new();
