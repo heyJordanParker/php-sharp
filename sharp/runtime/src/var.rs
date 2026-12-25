@@ -230,44 +230,22 @@ fn store_header(class: &[u8], count: usize, written: &mut Vec<u8>) {
 
 /// Writes `i:`, the int and `;` as one copy, since a list's every entry writes its key so.
 fn store_int(value: i64, written: &mut Vec<u8>) {
-    let mut head = [0; HEAD];
-    head[..2].copy_from_slice(b"i:");
-    head[2] = b'-';
-    let end = decimal(value.unsigned_abs(), &mut head, 2 + usize::from(value < 0));
-    head[end] = b';';
-    append(head, end + 1, written);
+    let mut digits = itoa::Buffer::new();
+    let digits = digits.format(value).as_bytes();
+    let mut text = [0; 24];
+    let end = digits.len() + 2;
+    text[..2].copy_from_slice(b"i:");
+    text[2..end].copy_from_slice(digits);
+    text[end] = b';';
+    written.extend_from_slice(&text[..=end]);
 }
 
 fn store_text(text: &[u8], written: &mut Vec<u8>) {
-    let mut head = [0; HEAD];
-    head[..2].copy_from_slice(b"s:");
-    let end = decimal(text.len() as u64, &mut head, 2);
-    head[end..end + 2].copy_from_slice(b":\"");
-    append(head, end + 2, written);
+    written.extend_from_slice(b"s:");
+    written.extend_from_slice(itoa::Buffer::new().format(text.len()).as_bytes());
+    written.extend_from_slice(b":\"");
     written.extend_from_slice(text);
     written.extend_from_slice(b"\";");
-}
-
-/// The bytes that hold the longest start of a stored int or string.
-const HEAD: usize = 24;
-
-/// Writes `value`'s decimal digits at `at`, and gives where they end. It copies no bytes of a length only the value
-/// tells, which would call `memcpy` for a few bytes.
-fn decimal(mut value: u64, into: &mut [u8; HEAD], at: usize) -> usize {
-    let end = at + value.checked_ilog10().unwrap_or(0) as usize + 1;
-    for digit in into[at..end].iter_mut().rev() {
-        *digit = b'0' + (value % 10) as u8;
-        value /= 10;
-    }
-
-    end
-}
-
-/// Appends the first `length` bytes of `head`, with a copy of a length the compiler knows.
-fn append(head: [u8; HEAD], length: usize, written: &mut Vec<u8>) {
-    let start = written.len();
-    written.extend_from_slice(&head);
-    written.truncate(start + length);
 }
 
 fn store_array(array: &Array, once: bool, stored: &mut Stored, written: &mut Vec<u8>) {
