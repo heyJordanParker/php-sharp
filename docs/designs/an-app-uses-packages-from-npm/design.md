@@ -66,14 +66,14 @@ A view can load scripts.
 
 ## Solution
 
-`sharp.toml` lists an npm package as it lists a crate. `sharp restore` installs it and reads its TypeScript types into PHP# declarations. A component is used as a tag, tags nest as in the package's own docs, and everything else is called. An Astro integration from npm draws the component. A package runs where the code that calls it runs: in the page, or on the server in Bun, beside the app.
+`sharp.toml` lists an npm package as it lists a crate. `sharp restore` installs it and reads its TypeScript types into PHP# declarations. A component is used as a tag, tags nest as in the package's own docs, and everything else is called. A package runs where the code that calls it runs: in the page, or on the server in Bun, beside the app.
 
 ## User's perspective
 
 - **They can** use a React, Svelte or Vue component, or any functions from npm, with the build checking each use.
 - **They no longer** write glue or types.
 - **Stays:** an app without an npm package, as it is.
-- **They give up** a component in the first HTML: its place is empty until its JavaScript has loaded. Once the app lists an npm package, its pages load pictures, fonts and scripts only from servers in `sharp.toml`. A React hook is React's own code, so a component that calls one is written in React, in the developer's own folder. On the server, a package that keeps data between requests keeps it for each core apart, as in Node.
+- **They give up** a component in the first HTML: its place is empty until its JavaScript has loaded. Once the app lists an npm package, its pages load pictures, fonts and scripts only from servers in `sharp.toml`. A React hook is React's own code, so a component that calls one is written in React, in the developer's own folder. Svelte components that share data are nested in a Svelte file there, because Svelte reads no JSX.
 
 ## UX
 
@@ -101,11 +101,10 @@ AFTER   sharp.toml -> Bun installs -> TypeScript reads the types -> declarations
 
 - **It is the importer of `packages-in-other-languages`,** with a reader for TypeScript.
 - **Where the calling code runs decides where the package runs.** A handler, a job or a service calls it on the server. A view's first HTML is drawn on the server, so a function in its markup, as `DateFns.format(day, "PPP")`, runs there first, and then in the page if that runs in the browser. Only a component waits for the browser.
-- **Tags copy Astro, and use its integrations as they are.** An integration gives its Vite plugins and a client file through Astro's documented Renderer API. PHP# calls that file to draw and to update a component, and sends its element `astro:unmount` to remove it. `prototype/tags/host.js` is that call, whole.
-- **Nested tags of one framework become one component,** so they share data as its own do. The build writes them as JSX, which the integration's own compiler reads. Svelte has no JSX, so there it writes a `.svelte` file with the same markup. That is the one place where `sharp` names a framework.
-- **PHP# content inside such a component** is an element of the browser's own, `<sharp-part>`, which the page fills and keeps current. So a button in it still calls PHP#.
+- **Tags copy Astro, and use its integrations as they are.** An integration gives its Vite plugins and a client file through Astro's documented Renderer API. PHP# calls that file to draw a component, and again to update it, which Astro's docs leave out and our test holds. It sends its element `astro:unmount` to remove it. `prototype/tags/host.js` is that call, whole.
+- **Nested tags of one framework become one component,** so they share data as its own do. The build writes them as JSX, the format that frameworks share. It holds no list of who reads it: a framework does when it ships a `jsx-runtime`, or when its integration compiles one line of JSX. `prototype/tags/reads-jsx.mjs` is that check, whole.
+- **PHP# content inside such a component** is an element of the browser's own, `<sharp-part>`, which the page fills and keeps current.
 - **A component finds its integration by a peer.** Both `react-day-picker` and `@astrojs/react` name `react` in `peerDependencies`.
-- **Astro's docs leave out the update,** so the test under `## Verification` holds it.
 - **The server runs one package program for each processor core,** outside the app, as Node's `cluster` does. A crash there doesn't end the app.
 
 - **Its cost** is in `prototype/measured.md`.
@@ -253,7 +252,7 @@ The five questions:
 +- `null` and `undefined`: `null`.
 +- A set of fixed texts, as `"single" | "multiple"`: each is checked at build.
 +- An object with methods: an object to call. A call that returns one doesn't wait: it goes with the next call that returns data. So rules built in five calls and used once cross once.
-+- On the server a request stays in one package program, and has it alone until it awaits, as in Node. So `locale("bg")` holds for the date that the next line formats.
++- On the server a request stays in one package program, and has it alone until it awaits, as in Node. So `locale("bg")` holds for the date that the next line formats. A package that keeps data between requests keeps it for each processor core apart.
 +- Each program first makes the app's startup calls, as `dayjs.extend(utc)`, and holds the objects the app keeps in its module.
 +- After a program crashed or was restarted, a call on an object a request made there throws a `PackageException` that says so. The app's startup objects are in the new one.
 +- A call that never returns ends with the caller's `Clock.timeout`, and its program is restarted then, or after 30 seconds. The others go on answering.
@@ -264,7 +263,8 @@ The five questions:
 +- A type PHP# can't write, or no types at all: the call names the type it expects, as `rules.parse<Signup>(form)`.
 +- A component's attributes are its props, under the package's own names. TypeScript names them through the framework's JSX types, or its `ComponentProps` type where it has no JSX.
 +- Content between the tags is `children`: components of the same package or framework, PHP#'s own markup and components with their handlers, or both. Content for another prop that is drawn stands there too, marked `slot="footer"`, as in Astro.
-- A function that draws, as a table's `cell` or a chart's `label`, is a lambda that gives a view: `cell=@((Row row) => new PriceCell(row: row))`. A component that takes such a function as its content takes the lambda between its tags.
++- Tags of a framework that reads no JSX hold PHP#'s markup, and not each other. `prototype/app.md` has the compile error that says so.
++- A function that draws, as a table's `cell` or a chart's `label`, is a lambda that gives a view: `cell=@((Row row) => new PriceCell(row: row))`. A component that takes such a function as its content takes the lambda between its tags.
 +- A tag is drawn in the browser only. The first HTML holds an empty place for it, or what stands in its `slot="fallback"`, as in Astro.
 +- A tag that throws in the browser is replaced by nothing. The error reaches the app's `Logger`, and the rest of the page stays.
 +- A stylesheet is an `@import` in `app/Web.css`. One that a package imports itself comes with it.
@@ -302,14 +302,14 @@ Designs:
 ## Verification
 
 - **The reader:** import the 15 packages the discussion counted, and each export is imported or named with its reason.
-- **Tags:** `prototype/tags/` drew, updated and removed components of React, Svelte, Vue and Solid in a headless Chrome, and each called back. Nested ones shared their data, Stripe's card in its `<Elements>` among them, and PHP#'s buttons inside them were pressed. The build's test does the same from PHP#, and a day crosses in six time zones for 800 days.
+- **Tags:** `prototype/tags/` drew, updated and removed components of React, Svelte, Vue and Solid in a headless Chrome, and each called back. Nested ones of React, Vue and Solid shared their data, Stripe's card in its `<Elements>` among them. So did Svelte's in a Svelte file. PHP#'s buttons inside them were pressed. The build's test does the same from PHP#, and a day crosses in six time zones for 800 days.
 - **Server:** 64 clients each set a language and format a date at once, and each gets its own, also while one program is ended and another never returns.
 
 ## Done when
 
 - The app of `prototype/app.md` builds and passes its tests by `sharp test`.
-- The two mistakes there stop the build with those messages.
-- A Solid component works in that app once `@astrojs/solid-js` is listed, and `grep -riE "react|svelte|solid-js|vue" sharp/mago/crates sharp/runtime` finds only tests and the one line that writes Svelte's file.
+- The three mistakes there stop the build with those messages.
+- A Solid component works in that app once `@astrojs/solid-js` is listed, and `grep -riE "react|svelte|solid-js|vue" sharp/mago/crates sharp/runtime` finds only tests.
 - At least 501 of the 670 functions of the 15 packages need no type named, by `sharp list package`.
 - An app without an npm package builds to the same bytes as before.
 - An app that only shows components starts no Bun process, by the list of its processes under load, and its published files hold no Bun.
@@ -317,6 +317,6 @@ Designs:
 
 ## Revisions
 
+- 11: nested tags have one format, JSX, and `sharp` names no framework. Refused in 10: a line for Svelte alone.
 - 10: nested components share data, and the first HTML holds a function's answer.
 - 9: Astro's integrations draw components. Refused in 8: an adapter for each framework.
-- 1 to 8: days, one list of servers, and components drawn in the browser only.
