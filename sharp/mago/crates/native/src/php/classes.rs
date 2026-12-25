@@ -6,6 +6,7 @@ use mago_syntax::cst::ClassLikeMemberSelector;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::Instantiation;
 use mago_syntax::cst::PropertyAccess;
+use mago_syntax::cst::StaticMethodCall;
 use mago_syntax::cst::Variable;
 
 use super::Body;
@@ -26,10 +27,43 @@ pub(super) fn is_std_class(name: &[u8]) -> bool {
 pub(super) fn is_runtime_class(name: &[u8]) -> bool {
     let name = name.strip_prefix(b"\\").unwrap_or(name);
 
-    [b"ReflectionClass".as_slice(), b"WeakMap"].iter().any(|class| name.eq_ignore_ascii_case(class))
+    [b"ReflectionClass".as_slice(), b"WeakMap", b"WeakReference"].iter().any(|class| name.eq_ignore_ascii_case(class))
 }
 
 impl Front<'_> {
+    /// `WeakReference::create`, where no file declares the class in its place.
+    pub(super) fn weak_reference(
+        &mut self,
+        body: &mut Body,
+        call: &StaticMethodCall<'_>,
+    ) -> Result<Option<mir::Expression>, Unsupported> {
+        let (Expression::Identifier(class), ClassLikeMemberSelector::Identifier(method)) = (call.class, &call.method)
+        else {
+            return Ok(None);
+        };
+        let Some(unit) = self.classes.get(self.text).and_then(|declared| self.names.get(declared.unit)) else {
+            return Ok(None);
+        };
+        let named = full_name(unit, class);
+        let named = named.strip_prefix(b"\\").unwrap_or(named);
+        if self.script
+            || self.class_at(class).is_some()
+            || !named.eq_ignore_ascii_case(b"WeakReference")
+            || !method.value.eq_ignore_ascii_case(b"create")
+        {
+            return Ok(None);
+        }
+        let [Argument::Positional(object)] = call.argument_list.arguments.as_slice() else {
+            return Err(self.unsupported("A `WeakReference::create` of anything but one object"));
+        };
+        let object = self.value_of(body, object.value, Type::Mixed)?;
+        // It calls `get` by name, and throws the program's `TypeError`.
+        self.named.insert(b"get".to_vec());
+        self.raises = true;
+
+        Ok(Some(mir::Expression::Runtime("sharp_weak_reference", Type::Mixed, vec![object])))
+    }
+
     /// `new` of a built-in class that no file declares in its place.
     pub(super) fn built_in_new(
         &mut self,
