@@ -585,6 +585,16 @@ fn a_package_s_property_reads_find_each_object_s_own_value() -> Result<(), Box<d
 
 class Reads
 {
+    private static function walk(object $bag): string
+    {
+        $seen = '';
+        foreach ($bag as $name => $value) {
+            $seen = $seen . $name . ($name === 'list' ? count($value) : ($name === 'other' ? $value->name : $value));
+        }
+
+        return ' ' . $seen;
+    }
+
     private static function read(object $bag): string
     {
         return $bag->name . ':' . count($bag->list) . ':' . $bag->other->name . ' ';
@@ -611,7 +621,7 @@ class Reads
         unset($first->name);
         $first->name = 'moved';
 
-        return $seen . self::read($first) . $inner->name . $inner->missing;
+        return $seen . self::read($first) . $inner->name . $inner->missing . self::walk($second) . self::walk($first);
     }
 }
 ";
@@ -625,7 +635,7 @@ class Reads
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     let printed = String::from_utf8(output.stdout)?;
-    assert!(printed.ends_with("aa:2:nnn aa:2:nnn bb:1:nnn bb:1:nnn moved:2:nnn nnn\n"), "{printed}");
+    assert!(printed.ends_with("aa:2:nnn aa:2:nnn bb:1:nnn bb:1:nnn moved:2:nnn nnn othernnnlist1namebb list2othernnnnamemoved\n"), "{printed}");
     assert!(printed.contains("Undefined property: stdClass::$missing in Reads.php on line"), "{printed}");
 
     Ok(())

@@ -189,6 +189,8 @@ fn is_mixed(value: BasicValueEnum<'_>) -> bool {
 const COUNTED_TAG: u64 = 4;
 /// The tag of a value that holds an object.
 const OBJECT_TAG: u64 = COUNTED_TAG + 2;
+/// The tag of a value that holds an `int`.
+const INT_TAG: u64 = 2;
 /// The `next` of a table's entry that was removed, as sharp/runtime writes it.
 const GONE: u64 = 0xFFFF_FFFE;
 
@@ -2715,6 +2717,77 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         }))
     }
 
+    /// Goes on in `miss` unless `holds`.
+    fn require(&self, holds: IntValue<'context>, miss: BasicBlock<'context>) -> Result<(), Failure> {
+        let next = self.block("holds");
+        self.builder.build_conditional_branch(holds, next, miss)?;
+        self.builder.position_at_end(next);
+
+        Ok(())
+    }
+
+    /// One field of a layout of sharp/runtime, read where it lies.
+    fn read(
+        &self,
+        layout: StructType<'context>,
+        held: PointerValue<'context>,
+        field: u32,
+    ) -> Result<BasicValueEnum<'context>, Failure> {
+        let slot = self.builder.build_struct_gep(layout, held, field, "")?;
+        let of = layout.get_field_type_at_index(field).ok_or(Failure::new("a layout without the field"))?;
+
+        Ok(self.builder.build_load(of, slot, "")?)
+    }
+
+    /// The table of the properties of an object that holds them as an array, how many places it holds and where they
+    /// start. Any other value goes on in `miss`.
+    fn property_table(
+        &self,
+        object: BasicValueEnum<'context>,
+        miss: BasicBlock<'context>,
+    ) -> Result<(IntValue<'context>, PointerValue<'context>), Failure> {
+        let context = self.context;
+        let (integer, pointer) = (context.i64_type(), context.ptr_type(AddressSpace::default()));
+        let [word, tag] = self.words(object)?;
+        let held = self.builder.build_int_compare(IntPredicate::EQ, tag, integer.const_int(OBJECT_TAG, false), "")?;
+        self.require(held, miss)?;
+        let object = self.builder.build_int_to_ptr(word, pointer, "")?;
+        let table = self.read(layouts::header(context), object, 1)?.into_pointer_value();
+        let dynamic = self
+            .module
+            .get_global("sharp_dynamic")
+            .unwrap_or_else(|| self.module.add_global(context.i8_type(), None, "sharp_dynamic"));
+        let table = self.builder.build_ptr_to_int(table, integer, "")?;
+        let dynamic = self.builder.build_ptr_to_int(dynamic.as_pointer_value(), integer, "")?;
+        self.require(self.builder.build_int_compare(IntPredicate::EQ, table, dynamic, "")?, miss)?;
+        let properties = self.builder.build_struct_gep(layouts::dynamic(context), object, 2, "")?;
+        let array = self.builder.build_load(pointer, properties, "")?.into_pointer_value();
+        let listed = self.read(layouts::array(context), array, 1)?.into_int_value();
+        let one = context.i8_type().const_int(1, false);
+        self.require(self.builder.build_int_compare(IntPredicate::EQ, listed, one, "")?, miss)?;
+        let table = self.read(layouts::array(context), array, 2)?.into_pointer_value();
+        let used = self.read(layouts::keyed(context), table, 4)?.into_int_value();
+        let entries = self.read(layouts::keyed(context), table, 3)?.into_pointer_value();
+
+        Ok((used, entries))
+    }
+
+    /// The entry at `position`, one of the table's places, and whether it was removed.
+    fn property_entry(
+        &self,
+        entries: PointerValue<'context>,
+        position: IntValue<'context>,
+    ) -> Result<(PointerValue<'context>, IntValue<'context>), Failure> {
+        let layout = layouts::entry(self.context);
+        // SAFETY: the position is one of the table's places.
+        let entry = unsafe { self.builder.build_gep(layout, entries, &[position], "")? };
+        let next = self.read(layout, entry, 3)?.into_int_value();
+        let gone = next.get_type().const_int(GONE, false);
+        let removed = self.builder.build_int_compare(IntPredicate::EQ, next, gone, "")?;
+
+        Ok((entry, removed))
+    }
+
     /// The value of a property of an object that holds its properties as an array, where the entry at the position the
     /// last read found has this name, with a holder of its own. Anything else goes on in `miss`.
     fn kept_property(
@@ -2724,60 +2797,79 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         kept: PointerValue<'context>,
         miss: BasicBlock<'context>,
     ) -> Result<BasicValueEnum<'context>, Failure> {
-        let context = self.context;
-        let (integer, pointer) = (context.i64_type(), context.ptr_type(AddressSpace::default()));
-        let require = |holds: IntValue<'context>| {
-            let next = self.block("holds");
-            self.builder.build_conditional_branch(holds, next, miss)?;
-            self.builder.position_at_end(next);
-
-            Ok::<(), Failure>(())
-        };
-        let equals = |left: IntValue<'context>, right: IntValue<'context>| {
-            self.builder.build_int_compare(IntPredicate::EQ, left, right, "")
-        };
-        let differs = |left: IntValue<'context>, right: IntValue<'context>| {
-            self.builder.build_int_compare(IntPredicate::NE, left, right, "")
-        };
-        let load = |layout: StructType<'context>, held: PointerValue<'context>, field: u32| {
-            let slot = self.builder.build_struct_gep(layout, held, field, "")?;
-            let of = layout.get_field_type_at_index(field).ok_or(Failure::new("a layout without the field"))?;
-
-            Ok::<BasicValueEnum<'context>, Failure>(self.builder.build_load(of, slot, "")?)
-        };
-        let [word, tag] = self.words(object)?;
-        require(equals(tag, integer.const_int(OBJECT_TAG, false))?)?;
-        let object = self.builder.build_int_to_ptr(word, pointer, "")?;
-        let table = load(layouts::header(context), object, 1)?.into_pointer_value();
-        let dynamic = self.module.get_global("sharp_dynamic").unwrap_or_else(|| {
-            self.module.add_global(context.i8_type(), None, "sharp_dynamic")
-        });
-        let table = self.builder.build_ptr_to_int(table, integer, "")?;
-        let dynamic = self.builder.build_ptr_to_int(dynamic.as_pointer_value(), integer, "")?;
-        require(equals(table, dynamic)?)?;
-        let properties = self.builder.build_struct_gep(layouts::dynamic(context), object, 2, "")?;
-        let array = self.builder.build_load(pointer, properties, "")?.into_pointer_value();
-        let listed = load(layouts::array(context), array, 1)?.into_int_value();
-        require(equals(listed, context.i8_type().const_int(1, false))?)?;
-        let table = load(layouts::array(context), array, 2)?.into_pointer_value();
-        let used = load(layouts::keyed(context), table, 4)?.into_int_value();
+        let integer = self.context.i64_type();
+        let (used, entries) = self.property_table(object, miss)?;
         let position = self.builder.build_load(integer, kept, "")?.into_int_value();
-        require(self.builder.build_int_compare(IntPredicate::ULT, position, used, "")?)?;
-        let entries = load(layouts::keyed(context), table, 3)?.into_pointer_value();
-        // SAFETY: the position is one of the table's places.
-        let entry = unsafe { self.builder.build_gep(layouts::entry(context), entries, &[position], "")? };
-        let number = context.i32_type();
-        let next = load(layouts::entry(context), entry, 3)?.into_int_value();
-        require(differs(next, number.const_int(GONE, false))?)?;
-        let mark = load(layouts::entry(context), entry, 2)?.into_int_value();
-        require(differs(mark, number.const_zero())?)?;
-        let key = load(layouts::entry(context), entry, 1)?.into_int_value();
-        require(equals(key, self.builder.build_ptr_to_int(name, integer, "")?)?)?;
-        let value = value_type(context, Type::Mixed);
-        let value = self.builder.build_load(value, entry, "")?;
+        self.require(self.builder.build_int_compare(IntPredicate::ULT, position, used, "")?, miss)?;
+        let (entry, removed) = self.property_entry(entries, position)?;
+        self.require(self.builder.build_not(removed, "")?, miss)?;
+        let layout = layouts::entry(self.context);
+        let mark = self.read(layout, entry, 2)?.into_int_value();
+        let text = self.builder.build_int_compare(IntPredicate::NE, mark, mark.get_type().const_zero(), "")?;
+        self.require(text, miss)?;
+        let key = self.read(layout, entry, 1)?.into_int_value();
+        let name = self.builder.build_ptr_to_int(name, integer, "")?;
+        self.require(self.builder.build_int_compare(IntPredicate::EQ, key, name, "")?, miss)?;
+        let value = self.builder.build_load(value_type(self.context, Type::Mixed), entry, "")?;
         self.retain(value)?;
 
         Ok(value)
+    }
+
+    /// One turn of a `foreach` over an object that holds its properties as an array: writes the next property's name and
+    /// value, each with a holder of its own, and goes to `turn`, or to `after` past the last one. Any other value goes on
+    /// in `miss`.
+    #[allow(clippy::too_many_arguments)]
+    fn walk_properties(
+        &self,
+        subject: PointerValue<'context>,
+        position: PointerValue<'context>,
+        key_out: Option<PointerValue<'context>>,
+        value_out: PointerValue<'context>,
+        turn: BasicBlock<'context>,
+        after: BasicBlock<'context>,
+        miss: BasicBlock<'context>,
+    ) -> Result<(), Failure> {
+        let integer = self.context.i64_type();
+        let mixed = value_type(self.context, Type::Mixed);
+        let subject = self.builder.build_load(mixed, subject, "")?;
+        let (used, entries) = self.property_table(subject, miss)?;
+        let (seek, within, found, removed) =
+            (self.block("seek"), self.block("within"), self.block("found"), self.block("removed"));
+        self.builder.build_unconditional_branch(seek)?;
+        self.builder.position_at_end(seek);
+        let at = self.builder.build_load(integer, position, "")?.into_int_value();
+        let inside = self.builder.build_int_compare(IntPredicate::ULT, at, used, "")?;
+        self.builder.build_conditional_branch(inside, within, after)?;
+        self.builder.position_at_end(within);
+        let (entry, gone) = self.property_entry(entries, at)?;
+        self.builder.build_conditional_branch(gone, removed, found)?;
+        let next = |of: IntValue<'context>| self.builder.build_int_add(of, integer.const_int(1, false), "");
+        self.builder.position_at_end(removed);
+        self.builder.build_store(position, next(at)?)?;
+        self.builder.build_unconditional_branch(seek)?;
+        self.builder.position_at_end(found);
+        self.builder.build_store(position, next(at)?)?;
+        if let Some(out) = key_out {
+            let layout = layouts::entry(self.context);
+            let word = self.read(layout, entry, 1)?.into_int_value();
+            let mark = self.read(layout, entry, 2)?.into_int_value();
+            let number = self.builder.build_int_compare(IntPredicate::EQ, mark, mark.get_type().const_zero(), "")?;
+            let (int, text) = (integer.const_int(INT_TAG, false), integer.const_int(COUNTED_TAG, false));
+            let tag = self.builder.build_select(number, int, text, "")?;
+            let key = mixed.into_struct_type().get_undef();
+            let key = self.builder.build_insert_value(key, word, 0, "")?;
+            let key: BasicValueEnum<'context> =
+                self.builder.build_insert_value(key, tag, 1, "")?.into_struct_value().into();
+            self.retain(key)?;
+            self.builder.build_store(out, key)?;
+        }
+        let value = self.builder.build_load(mixed, entry, "")?;
+        self.retain(value)?;
+        self.builder.build_store(value_out, value)?;
+        self.builder.build_unconditional_branch(turn)?;
+
+        Ok(())
     }
 
     fn retain(&self, value: BasicValueEnum<'context>) -> Result<(), Failure> {
@@ -3247,7 +3339,12 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 let signature = self.context.bool_type().fn_type(&parameters, false);
                 self.module.add_function("sharp_iteration_next", signature, None)
             });
-            let keys = if key.is_some() { key_out } else { pointer.const_null() };
+            // An object that holds its properties as an array is walked in the code, and any other value by the call.
+            let miss = self.block("miss");
+            let keys = key.map(|_| key_out);
+            self.walk_properties(self.locals[array.0], position, keys, value_out, turn, after, miss)?;
+            self.builder.position_at_end(miss);
+            let keys = keys.unwrap_or_else(|| pointer.const_null());
             let file = self.literal(file);
             let line = integer.const_int(u64::from(*line), false);
             let arguments =
