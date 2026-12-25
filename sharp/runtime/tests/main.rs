@@ -28,6 +28,7 @@ mod names;
 mod normalizer;
 mod number;
 mod output;
+mod shared;
 mod pack;
 mod pcre;
 mod process;
