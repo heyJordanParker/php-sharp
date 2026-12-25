@@ -3,8 +3,8 @@
 declare(strict_types=1);
 
 // Writes sapi/http/text-order-<architecture>.txt: the functions php-http runs, request functions first and start-up-only functions after,
-// as the linker's --symbol-ordering-file reads them. A Rust symbol carries a hash that changes with the source, so the
-// list leaves Rust's out. Usage: php benchmark/text-order.php <start-up run> <whole run> <symbols> > sapi/http/text-order-<architecture>.txt,
+// as the linker's --symbol-ordering-file reads them. A Rust symbol carries a hash that changes with the source, and a
+// function the compiler outlines carries a number that changes with the compiler, so the list leaves both out. Usage: php benchmark/text-order.php <start-up run> <whole run> <symbols> > sapi/http/text-order-<architecture>.txt,
 // the two callgrind files benchmark/text-order.sh leaves and the names php-http defines, one a line: a function of a shared
 // library is no place in php-http.
 
@@ -51,7 +51,7 @@ function symbol(string $name): ?string
 {
     $name = preg_replace("/'\\d+$/", '', $name);
 
-    if (preg_match('/17h[0-9a-f]{16}E$|^_R/', $name) === 1) {
+    if (preg_match('/17h[0-9a-f]{16}E$|^_R|^OUTLINED_FUNCTION_/', $name) === 1) {
         return null;
     }
 
