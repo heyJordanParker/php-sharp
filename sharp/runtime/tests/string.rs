@@ -364,3 +364,39 @@ fn pathinfo_tells_the_parts_php_tells() {
     assert_eq!(parts, wanted);
     assert_eq!(string::pathinfo(b"", string::PATHINFO_ALL).len(), 2);
 }
+
+/// PHP 8.5 answers so for these words.
+#[test]
+fn metaphone_sounds_words_as_php_does() {
+    let words: [(&[u8], &[u8]); 8] = [
+        (b"Thompson", b"0MPSN"),
+        (b"knight", b"NFT"),
+        (b"Christopher", b"XRSTFR"),
+        (b"school", b"SXL"),
+        (b"box", b"BKS"),
+        (b"Schwartz", b"SXWRTS"),
+        (b"Ghislaine", b"FSLN"),
+        (b"  42", b""),
+    ];
+    for (word, sounds) in words {
+        assert_eq!(string::metaphone(word, 0), sounds, "{}", String::from_utf8_lossy(word));
+    }
+    assert_eq!(string::metaphone(b"Christopher", 3), b"XRS");
+}
+
+#[test]
+fn strtok_goes_on_where_its_last_token_ended() {
+    let next = |text: Option<&[u8]>| string::strtok(text, b" ,", &mut |_| {});
+
+    assert_eq!(next(Some(b" a,,b ")), Some(b"a".to_vec()));
+    assert_eq!(next(None), Some(b"b".to_vec()));
+    assert_eq!(next(None), None);
+}
+
+#[test]
+fn str_ireplace_matches_in_either_case_and_keeps_the_rest() {
+    let mut count = 0;
+    let replaced = string::str_ireplace_counting(&[b"ab"], &[b"x"], b"AB-cAbD", &mut count);
+
+    assert_eq!((replaced, count), (b"x-cxD".to_vec(), 2));
+}
