@@ -1615,9 +1615,7 @@ impl Tables {
         self.added.lock().unwrap_or_else(PoisonError::into_inner).enum_equalities.insert(instance.clone(), number);
         let [left, right] = [0, 1].map(mir::Local);
         let mut body = Vec::new();
-        for (tag, (name, _)) in (0..).zip(&self.templates.get(&instance.class)?.cases) {
-            let class = [instance.class.as_slice(), b"\\", &name.to_ascii_lowercase()].concat();
-            let case = Instance { class, arguments: instance.arguments.clone() };
+        for (tag, case) in case_classes(&self.templates, &instance) {
             let template = self.templates.get(&case.class)?;
             // A case the program never holds has no class, and no value of it is ever compared.
             let Some(info) = self.classes.get(&case) else {
@@ -4309,14 +4307,13 @@ impl<'program> Front<'program, '_> {
             Some(enum_of(&body.tables.templates, &instance).unwrap_or(instance))
         };
         let instance = held(lhs)?;
-        let template = body.tables.templates.get(&instance.class).filter(|template| template.kind == Kind::Union)?;
+        body.tables.templates.get(&instance.class).filter(|template| template.kind == Kind::Union)?;
         if held(rhs)? != instance || body.tables.equalities.contains_key(&instance) {
             return None;
         }
         // Each case's class is noted as used, so the function has one to compare.
-        for (name, _) in &template.cases {
-            let class = [instance.class.as_slice(), b"\\", &name.to_ascii_lowercase()].concat();
-            self.info(body.tables, &Instance { class, arguments: instance.arguments.clone() })?;
+        for (_, case) in case_classes(&body.tables.templates, &instance) {
+            self.info(body.tables, &case)?;
         }
 
         body.tables.enum_equality(&instance)
@@ -8310,6 +8307,24 @@ fn enum_of(templates: &HashMap<Vec<u8>, Declared>, instance: &Instance) -> Optio
     let owner = templates.get(&instance.class[..end]).filter(|owner| owner.kind == Kind::Union)?;
 
     Some(Instance { class: owner.key.clone(), arguments: instance.arguments.clone() })
+}
+
+/// Each case of the enum with data `instance`, with the tag its objects hold, in the order of the tags.
+fn case_classes(templates: &HashMap<Vec<u8>, Declared>, instance: &Instance) -> Vec<(i64, Instance)> {
+    let prefix = [instance.class.as_slice(), b"\\"].concat();
+    let mut found: Vec<(i64, Instance)> = templates
+        .values()
+        .filter(|template| template.kind == Kind::Union && template.key.starts_with(&prefix))
+        .filter_map(|template| match template.cases.first() {
+            Some((_, Some(mir::CaseValue::Int(tag)))) => {
+                Some((*tag, Instance { class: template.key.clone(), arguments: instance.arguments.clone() }))
+            }
+            _ => None,
+        })
+        .collect();
+    found.sort_by_key(|(tag, _)| *tag);
+
+    found
 }
 
 /// Whether a backed struct holds its value: it has no field, and computes no `value`.
