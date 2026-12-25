@@ -3843,16 +3843,6 @@ impl<'program, 'check> Front<'program, 'check> {
     }
 
     /// The type `hint` writes, where `scope` names the type parameters in reach.
-    /// Whether `hint` writes a built-in type, or a union of them.
-    fn is_built_in(&self, hint: &Hint<'_>) -> bool {
-        match hint {
-            Hint::Integer(_) | Hint::Float(_) | Hint::Bool(_) | Hint::String(_) => true,
-            Hint::Generic(generic) => matches!(generic.name.value, b"List" | b"Map" | b"Set"),
-            Hint::Union(union) => self.is_built_in(union.left) && self.is_built_in(union.right),
-            _ => false,
-        }
-    }
-
     fn written(&self, hint: &Hint<'_>, scope: &[Vec<u8>]) -> Result<Written, Unsupported> {
         Ok(match hint {
             Hint::Integer(_) => Written::Value(Type::Int),
@@ -3865,7 +3855,7 @@ impl<'program, 'check> Front<'program, 'check> {
             Hint::Readonly(readonly) => self.written(readonly.hint, scope)?,
             Hint::Nullable(nullable) => Written::Nullable(Box::new(self.written(nullable.hint, scope)?)),
             // A union of built-in types holds a value of any type, which its tests tell apart.
-            Hint::Union(union) if self.is_built_in(union.left) && self.is_built_in(union.right) => {
+            Hint::Union(union) if writes_built_in(union.left) && writes_built_in(union.right) => {
                 Written::Value(Type::Mixed)
             }
             Hint::Tuple(tuple) => {
@@ -8331,6 +8321,16 @@ fn compares_null<'ast, 'arena>(binary: &'ast Binary<'arena>) -> Option<(&'ast Ex
 }
 
 /// The type of `Sharp` the class of the lowercase name is.
+/// Whether `hint` writes a built-in type, or a union of them.
+fn writes_built_in(hint: &Hint<'_>) -> bool {
+    match hint {
+        Hint::Integer(_) | Hint::Float(_) | Hint::Bool(_) | Hint::String(_) => true,
+        Hint::Generic(generic) => matches!(generic.name.value, b"List" | b"Map" | b"Set"),
+        Hint::Union(union) => writes_built_in(union.left) && writes_built_in(union.right),
+        _ => false,
+    }
+}
+
 fn exception_of(class: &[u8]) -> Option<mir::Exception> {
     let name = class.strip_prefix(b"sharp\\")?;
 
