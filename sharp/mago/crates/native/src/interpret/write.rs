@@ -31,6 +31,7 @@ use crate::mir::Program;
 use crate::mir::Statement;
 use crate::mir::Type;
 use crate::mir::Unary;
+use crate::php::operators;
 
 use super::Case;
 
@@ -334,6 +335,9 @@ impl Writer<'_> {
             | Expression::Checked(..)
             | Expression::Instance(..)
             | Expression::InstanceOf(..)
+            | Expression::Binary(_, Type::Mixed, ..)
+            | Expression::Case(..)
+            | Expression::Statics(_)
             | Expression::Given("sharp_eval" | "sharp_include" | "sharp_require" | "sharp_variables", ..)
             | Expression::Runtime(
                 "sharp_call_function"
@@ -359,7 +363,8 @@ impl Writer<'_> {
                 | "sharp_sited"
                 | "sharp_call_value"
                 | "sharp_yield"
-                | "sharp_yield_from",
+                | "sharp_yield_from"
+                | operators::NOT,
                 ..,
             )
             | Expression::Named(..)
@@ -1165,6 +1170,13 @@ impl Writer<'_> {
                 let (slot, object) = (advance(0, *slot)?, values);
                 self.call_out(Instruction::Invoke { slot, object, words, values, to: into })?;
             }
+            Expression::Runtime(operators::NOT, _, passed) => {
+                let [value] = passed.as_slice() else {
+                    return Err("`~` of no one value".to_owned());
+                };
+                let from = self.operand(value)?;
+                self.instructions.push(Instruction::BitNot { to, from });
+            }
             Expression::Runtime("sharp_yield", _, passed) => {
                 let (value, key) = passed.split_last().ok_or("A `yield` of nothing")?;
                 let held = self.take(File::Value)?;
@@ -1512,6 +1524,7 @@ impl Writer<'_> {
                 _ => Instruction::Int { operator, to, left, right },
             },
             Type::Float => Instruction::Float { operator, to, left, right },
+            Type::Mixed => Instruction::Operate { operator, to, left, right },
             Type::Text if operator == Binary::Equal => Instruction::TextEqual { to, left, right },
             Type::Text if operator == Binary::NotEqual => {
                 self.instructions.push(Instruction::TextEqual { to, left, right });
