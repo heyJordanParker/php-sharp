@@ -612,8 +612,9 @@ impl Array {
         let mut cyclic = false;
         for values in lists {
             cyclic |= hold_again(values);
+            let room = joined.spare_capacity_mut().as_mut_ptr().cast::<Mixed>();
             // SAFETY: the list has room for every value of every list, and does not overlap them.
-            unsafe { std::ptr::copy_nonoverlapping(values.as_ptr(), joined.as_mut_ptr().add(joined.len()), values.len()) };
+            unsafe { std::ptr::copy_nonoverlapping(values.as_ptr(), room, values.len()) };
             // SAFETY: each value is written, and each counted one gained the holder its bytes are above.
             unsafe { joined.set_len(joined.len() + values.len()) };
         }
@@ -978,15 +979,17 @@ impl Array {
     /// The entries, in the order they were added.
     pub fn iter(&self) -> Iter<'_> {
         match self.store() {
-            Store::List(values) => Iter::List(values.iter().enumerate()),
-            Store::Table(table) => Iter::Table(table.places()),
+            Store::List(values) => Iter(Walk::List(values.iter().enumerate())),
+            Store::Table(table) => Iter(Walk::Table(table.places())),
         }
     }
 }
 
 /// The entries of an array, in the order they were added. It asks which of the two an array is once, and each entry is
 /// one step of that one's own walk.
-pub enum Iter<'array> {
+pub struct Iter<'array>(Walk<'array>);
+
+enum Walk<'array> {
     List(std::iter::Enumerate<std::slice::Iter<'array, Mixed>>),
     Table(std::slice::Iter<'array, Option<Entry>>),
 }
@@ -996,9 +999,9 @@ impl Iterator for Iter<'_> {
 
     #[inline(always)]
     fn next(&mut self) -> Option<(Key, Mixed)> {
-        match self {
-            Iter::List(values) => values.next().map(|(at, value)| (Key::Word(at as i64), value.clone())),
-            Iter::Table(places) => places.find_map(Option::as_ref).map(|entry| {
+        match &mut self.0 {
+            Walk::List(values) => values.next().map(|(at, value)| (Key::Word(at as i64), value.clone())),
+            Walk::Table(places) => places.find_map(Option::as_ref).map(|entry| {
                 let (key, slot) = entry.pair();
 
                 (key.clone(), Mixed::of_slot(slot))
