@@ -152,6 +152,7 @@ impl Front<'_> {
             .collect();
         stored.push(mir::Statement::Return(None));
         let maker = mir::Function {
+            yields: None,
             asynchronous: false,
             name: MAKE.to_vec(),
             parameters: locals.len(),

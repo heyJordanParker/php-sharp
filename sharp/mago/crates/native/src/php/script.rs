@@ -788,6 +788,7 @@ pub(super) fn scripted(
     }
 
     mir::Function {
+        yields: None,
         asynchronous: false,
         name: name.to_vec(),
         parameters,
