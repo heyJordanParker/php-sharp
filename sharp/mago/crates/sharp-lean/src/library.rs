@@ -163,26 +163,6 @@ fn below_hard(limit: &libc::rlimit) -> u64 {
     if limit.rlim_max == libc::RLIM_INFINITY { u64::MAX } else { limit.rlim_max.saturating_sub(1) }
 }
 
-/// Sets the soft processor-time limit of the process about to start to `seconds`, kept under its hard limit, and its
-/// core-file limit to none, so a Lean stopped that way leaves no core file of gigabytes in the project.
-#[cfg(all(unix, test))]
-pub(crate) fn limit_processor_time(seconds: u64) -> io::Result<()> {
-    for (resource, soft) in [(libc::RLIMIT_CPU, seconds), (libc::RLIMIT_CORE, 0)] {
-        let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
-        // SAFETY: `limit` is a valid `rlimit` for `getrlimit` to fill and `setrlimit` to read.
-        if unsafe { libc::getrlimit(resource, &raw mut limit) } != 0 {
-            return Err(io::Error::last_os_error());
-        }
-        limit.rlim_cur = soft.min(below_hard(&limit));
-        // SAFETY: as above.
-        if unsafe { libc::setrlimit(resource, &raw const limit) } != 0 {
-            return Err(io::Error::last_os_error());
-        }
-    }
-
-    Ok(())
-}
-
 /// Whether a Lean process stopped at `processor_seconds()`: `SIGXCPU` ended it, or ended the program `lake env` ran,
 /// which `lake env` reports as a `stopped_code`.
 pub(crate) fn stopped(status: ExitStatus) -> bool {
