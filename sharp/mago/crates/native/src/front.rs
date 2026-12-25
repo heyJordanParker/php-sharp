@@ -2538,6 +2538,27 @@ impl<'program> Front<'program, '_> {
             (left.as_bytes(), first.span.start.offset).cmp(&(right.as_bytes(), second.span.start.offset))
         });
 
+        eprintln!(
+            "error: DEBUG {:?} {:?}",
+            listeners.iter().map(|(class, _)| *class).collect::<Vec<_>>(),
+            self.codebase
+                .listener_rows()
+                .iter()
+                .map(|((class, _), row)| {
+                    (
+                        self.codebase.get_class_like(self.codebase.class_key(*class)).is_some(),
+                        row.listens
+                            .iter()
+                            .map(|listed| {
+                                listed.get_single_named_object().map(|listed| {
+                                    (listed.name, self.codebase.is_instance_of(event, listed.name))
+                                })
+                            })
+                            .collect::<Vec<_>>(),
+                    )
+                })
+                .collect::<Vec<_>>()
+        );
         for (class, row) in listeners {
             let instance = Instance { class: class.as_bytes().to_ascii_lowercase(), arguments: Vec::new() };
             let found = self.info(body.tables, &instance).and_then(|info| {
