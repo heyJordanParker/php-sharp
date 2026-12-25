@@ -286,9 +286,10 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
 }
 
 impl Front<'_> {
-    /// Whether the property is one PHP starts as null: a text's, with no type and no default.
+    /// Whether the property starts as null: a text's, with no default, held as a value of any type. PHP throws where one
+    /// with a type is read before it is set, and a text reads null there.
     pub(super) fn starts_null(&self, property: &Field<'_>) -> bool {
-        self.script && property.default.is_none() && property.written.is_empty()
+        self.script && property.default.is_none() && property.kind.0 == mir::Type::Mixed
     }
 
     /// Each case's object holding its `name`, and its `value` where every case writes one out, or none for a class that
