@@ -20,6 +20,7 @@ use crate::names;
 use crate::pcre;
 use crate::sort;
 use crate::string;
+use crate::url;
 use crate::value::Key;
 use crate::value::Text;
 
@@ -51,6 +52,14 @@ pub(super) const WRITERS: &[(&str, Writer)] = &[
     ("array_unshift(array &$array, mixed ...$values)", array_unshift),
     ("array_splice(array &$array, int $offset, ?int $length=, mixed $replacement=)", array_splice),
     ("settype(mixed &$var, string $type)", settype),
+    ("parse_str(string $string, &$result=)", |a| {
+        let [text, result, ..] = a else {
+            return Err((b"ArgumentCountError", "parse_str() expects exactly 2 arguments, 1 given".to_owned()));
+        };
+        *result = Mixed::Array(url::parse_str(&bytes(text), &mut names::warn));
+
+        Ok(Mixed::Null)
+    }),
     ("str_replace(array|string $search, array|string $replace, string|array $subject, &$count=)", str_replace),
     ("str_ireplace(array|string $search, array|string $replace, string|array $subject, &$count=)", str_ireplace),
     ("preg_match(string $pattern, string $subject, &$matches=, int $flags=, int $offset=)", preg_match),
