@@ -359,8 +359,16 @@ fn replaced(
 pub fn strtr(text: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
     let pairs = from.len().min(to.len());
     let (from, to) = (&from[..pairs], &to[..pairs]);
-    if pairs <= COMPARED_PAIRS && text.len() >= 64 {
-        return strtr_compared(text, from, to);
+    match pairs {
+        1 => return strtr_compared::<1>(text, from, to),
+        2 => return strtr_compared::<2>(text, from, to),
+        3 => return strtr_compared::<3>(text, from, to),
+        4 => return strtr_compared::<4>(text, from, to),
+        5 => return strtr_compared::<5>(text, from, to),
+        6 => return strtr_compared::<6>(text, from, to),
+        7 => return strtr_compared::<7>(text, from, to),
+        8 => return strtr_compared::<8>(text, from, to),
+        _ => {}
     }
     let mut table: [u8; 256] = std::array::from_fn(|byte| byte as u8);
     for (&from, &to) in from.iter().zip(to) {
@@ -370,31 +378,50 @@ pub fn strtr(text: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
     text.iter().map(|&byte| table[usize::from(byte)]).collect()
 }
 
-/// The most pairs `strtr` compares with each byte, past which its table is faster.
-const COMPARED_PAIRS: usize = 8;
-
-/// `strtr` of a few pairs, which compares 32 bytes at a time with each. The compiler does that in vectors on every
-/// processor, where a table takes one byte at a time.
+/// `strtr` of up to 8 pairs, which compares a vector of bytes at a time with each, where a table takes one byte at a
+/// time.
 #[inline(never)]
-fn strtr_compared(text: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
-    let changed_byte =
-        |byte: u8| from.iter().zip(to).fold(byte, |changed, (&from, &to)| if byte == from { to } else { changed });
+fn strtr_compared<const PAIRS: usize>(text: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
+    let pairs: [(u8, u8); PAIRS] = std::array::from_fn(|pair| (from[pair], to[pair]));
+    #[cfg(target_arch = "x86_64")]
+    if text.len() >= 32 && std::arch::is_x86_feature_detected!("avx2") {
+        // SAFETY: the processor has AVX2.
+        return unsafe { strtr_avx2(text, pairs) };
+    }
+
+    strtr_vectors::<PAIRS, 16>(text, pairs)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+fn strtr_avx2<const PAIRS: usize>(text: &[u8], pairs: [(u8, u8); PAIRS]) -> Vec<u8> {
+    strtr_vectors::<PAIRS, 32>(text, pairs)
+}
+
+/// The last vector ends at the text's end, over bytes the one before wrote, and it reads them from `text` again.
+#[inline(always)]
+fn strtr_vectors<const PAIRS: usize, const WIDTH: usize>(text: &[u8], pairs: [(u8, u8); PAIRS]) -> Vec<u8> {
+    if text.len() < WIDTH {
+        return text
+            .iter()
+            .map(|&byte| pairs.iter().fold(byte, |changed, &(from, to)| if byte == from { to } else { changed }))
+            .collect();
+    }
     let mut changed = Vec::with_capacity(text.len());
-    let (written, tail) = changed.spare_capacity_mut()[..text.len()].as_chunks_mut::<32>();
-    let (blocks, rest) = text.as_chunks::<32>();
-    for (written, block) in written.iter_mut().zip(blocks) {
-        let mut bytes = *block;
-        for (&from, &to) in from.iter().zip(to) {
-            for (byte, &read) in bytes.iter_mut().zip(block) {
+    let spare = &mut changed.spare_capacity_mut()[..text.len()];
+    let last = text.len() - WIDTH;
+    for at in (0..last).step_by(WIDTH).chain([last]) {
+        let mut block = [0; WIDTH];
+        block.copy_from_slice(&text[at..at + WIDTH]);
+        let mut bytes = block;
+        for (from, to) in pairs {
+            for (byte, &read) in bytes.iter_mut().zip(&block) {
                 *byte = if read == from { to } else { *byte };
             }
         }
-        *written = bytes.map(MaybeUninit::new);
+        spare[at..at + WIDTH].copy_from_slice(&bytes.map(MaybeUninit::new));
     }
-    for (written, &byte) in tail.iter_mut().zip(rest) {
-        written.write(changed_byte(byte));
-    }
-    // SAFETY: the two loops wrote each of the first `text.len()` bytes.
+    // SAFETY: the vectors wrote each of the first `text.len()` bytes.
     unsafe { changed.set_len(text.len()) };
 
     changed
@@ -808,8 +835,58 @@ fn mask(characters: &[u8], warn: &mut Warn<'_>) -> [bool; 256] {
 /// PHP's `crc32`.
 #[must_use]
 pub fn crc32(text: &[u8]) -> i64 {
+    if text.len() < CRC_FOLDED {
+        return i64::from(crc32_of_short(text));
+    }
     // The answer is in the low 32 bits.
     i64::from(crc_fast::checksum(crc_fast::CrcAlgorithm::Crc32IsoHdlc, text) as u32)
+}
+
+/// From this length, folding with carry-less multiplication is faster than tables.
+const CRC_FOLDED: usize = 64;
+
+/// What each byte adds to a CRC-32 from each place of a group of 8.
+static CRC_TABLES: [[u32; 256]; 8] = {
+    let mut tables = [[0; 256]; 8];
+    let mut byte = 0;
+    while byte < 256 {
+        let mut crc = byte as u32;
+        let mut bit = 0;
+        while bit < 8 {
+            crc = (crc >> 1) ^ if crc & 1 == 1 { 0xEDB8_8320 } else { 0 };
+            bit += 1;
+        }
+        tables[0][byte] = crc;
+        byte += 1;
+    }
+    let mut place = 1;
+    while place < 8 {
+        let mut byte = 0;
+        while byte < 256 {
+            let before = tables[place - 1][byte];
+            tables[place][byte] = (before >> 8) ^ tables[0][(before & 0xFF) as usize];
+            byte += 1;
+        }
+        place += 1;
+    }
+
+    tables
+};
+
+fn crc32_of_short(text: &[u8]) -> u32 {
+    let at = |place: usize, byte: u32| CRC_TABLES[place][(byte & 0xFF) as usize];
+    let (groups, rest) = text.as_chunks::<8>();
+    let mut crc = u32::MAX;
+    for &[a, b, c, d, e, f, g, h] in groups {
+        let low = crc ^ u32::from_le_bytes([a, b, c, d]);
+        crc = at(7, low) ^ at(6, low >> 8) ^ at(5, low >> 16) ^ at(4, low >> 24);
+        crc ^= at(3, e.into()) ^ at(2, f.into()) ^ at(1, g.into()) ^ at(0, h.into());
+    }
+    for &byte in rest {
+        crc = (crc >> 8) ^ at(0, crc ^ u32::from(byte));
+    }
+
+    !crc
 }
 
 /// PHP's `strip_tags`, `php_strip_tags_ex`. `allow` holds the tags to keep, as `<a><br>`.
