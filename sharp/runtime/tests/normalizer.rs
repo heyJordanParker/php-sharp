@@ -14,6 +14,7 @@ use sharp_runtime::normalizer::normalizer_normalize;
 const PHP: &str = "9f238521e88983335ad5a3793fb73458cc700ed9f1423815bbafd4e92b6c7f5f";
 
 /// Unicode's `NormalizationTest.txt`, of the version `unicode-normalization` holds.
+#[expect(clippy::large_include_file, reason = "Unicode's whole conformance file is the test")]
 const CONFORMANCE: &str = include_str!("data/NormalizationTest.txt");
 
 fn normalized(text: &str, form: i64) -> String {
@@ -120,7 +121,7 @@ fn random_text_is_normalized_as_php_does() {
             }
         }
     }
-    let found: String = hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect();
+    let found = crate::hex(hash.finalize());
     assert_eq!(found, PHP);
 }
 
