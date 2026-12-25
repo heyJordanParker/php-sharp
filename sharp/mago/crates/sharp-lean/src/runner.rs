@@ -412,6 +412,7 @@ fn judgments(reader: &mut PayloadReader<'_>, count: usize) -> Result<Vec<Judged>
 #[cfg(test)]
 #[allow(clippy::panic_in_result_fn)]
 mod tests {
+    use std::fs;
     use std::path::PathBuf;
 
     use super::*;
@@ -451,6 +452,30 @@ mod tests {
     /// A check of `modules` with no theorem, which only elaborates them.
     fn elaborating(modules: &[&str]) -> Check<'static> {
         Check { modules: modules.iter().map(|module| (*module).to_owned()).collect(), theorems: Vec::new() }
+    }
+
+    /// The library's memory records nothing of the folder it was saved in, so a copy of the checker proves a law from
+    /// any folder.
+    #[test]
+    fn a_checker_copied_to_another_folder_proves_a_law_from_it() -> io::Result<()> {
+        let library = library()?;
+        let moved = tempfile::tempdir()?;
+        for file in [library::runner(&library), library::runner(&library).with_file_name("library.image")] {
+            let copy = moved.path().join(file.strip_prefix(&library).map_err(io::Error::other)?);
+            if let Some(folder) = copy.parent() {
+                fs::create_dir_all(folder)?;
+            }
+            fs::copy(&file, copy)?;
+        }
+        let text = "theorem honest.proof : \u{2200} n : Nat, n + 0 = n := by simp";
+        let theorem = Theorem { statement: "honest", text, steps: None, judged: true, search: None };
+        let checking = Check { modules: vec!["Sharp.Lean.Law".to_owned()], theorems: vec![theorem] };
+
+        let answers = check(moved.path(), &[], &[checking], THREADS, HEARTBEATS, STEPS_HEARTBEATS, &mut Vec::new())?;
+
+        assert_eq!(untimed(&answers), [Some(vec![Judgment::Proved])]);
+
+        Ok(())
     }
 
     /// A proof that rests on an axiom outside Lean's three standard ones proves nothing, however it reaches the axiom:
