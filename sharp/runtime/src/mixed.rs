@@ -1010,6 +1010,11 @@ impl Array {
         }
     }
 
+    /// Whether the keys are the values' positions.
+    pub(crate) fn is_packed(&self) -> bool {
+        matches!(self.store(), Store::List(_))
+    }
+
     /// The entries, in the order they were added.
     #[must_use]
     pub fn iter(&self) -> Iter<'_> {

@@ -313,7 +313,7 @@ foreach (['short' => 3, 'long' => 1000] as $size => $entries) {
         $named["Key$n"] = $n;
     }
     run('array_change_key_case', $size, 'array_change_key_case($named)', ['named' => $named]);
-    run('array_rand', $size, 'array_rand($array, 2)', ['array' => $array], static fn (array $keys): string => (string) count($keys));
+    run('array_rand', $size, 'array_rand($array, 2)', ['array' => $array]);
     run('usort', $size, '$copy = $unsorted; usort($copy, static fn ($one, $two) => $one <=> $two)', $given);
     run('sort_ints', $size, '$copy = $unsorted; sort($copy)', $given);
     run('sort_strings', $size, '$copy = $strings; sort($copy)', ['strings' => array_map(static fn (int $n): string => "key$n", $unsorted)]);

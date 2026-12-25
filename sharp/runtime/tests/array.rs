@@ -406,5 +406,12 @@ fn array_rand_picks_keys_in_their_order() {
         assert!(keys.is_sorted_by(|one, next| one < next));
     }
     assert!(matches!(array_rand(&array, 1), Ok(Mixed::Int(0..5))));
+    let mut keyed = words(&["a", "b", "c"]);
+    keyed.insert(Key::Word(9), Mixed::Int(1));
+    let Ok(Mixed::Array(every)) = array_rand(&keyed, 4) else {
+        panic!("every key");
+    };
+    assert_eq!(every.len(), 4);
+    assert!(matches!(every.last(), Some((_, Mixed::Int(9)))));
     assert!(matches!(array_rand(&array, 6), Err(ValueError(message)) if message.contains("Argument #2")));
 }
