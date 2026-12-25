@@ -76,7 +76,12 @@ unsafe extern "C" fn construct(_: *const c_void, arguments: *const Words, count:
         return refuse(&format!("Property {class}::${name} does not exist"), 0);
     };
 
-    Words::new(Mixed::Object(Reference::built_in(&TABLE, found)))
+    Words::new(mirror(found))
+}
+
+/// The object that describes the property.
+pub(super) fn mirror(found: ReflectedProperty) -> Mixed {
+    Mixed::Object(Reference::built_in(&TABLE, found))
 }
 
 unsafe extern "C" fn get_name(_: *const c_void, arguments: *const Words, count: usize) -> Words {
