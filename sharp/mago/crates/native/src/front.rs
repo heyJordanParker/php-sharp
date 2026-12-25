@@ -7735,17 +7735,17 @@ impl<'program> Front<'program, '_> {
         }
         // `Enum.Case(…)` makes an object of the case's class.
         // With type arguments written, as `Result<int, E>.Ok(…)`, the case takes those, and otherwise the result's.
-        let (class_name, typed) = match object {
+        let (enumeration, given_by) = match object {
             Some(Expression::GenericClass(generic)) => (generic.class, object),
             Some(object) => (object, Some(expression)),
             None => (expression, None),
         };
-        if let Expression::ConstantAccess(class) = class_name
-            && let Some(typed) = typed
+        if let Expression::ConstantAccess(class) = enumeration
+            && let Some(given_by) = given_by
             && matches!(self.checked.names().binding(&class.name), Some(Binding::Class))
         {
             let class = self.checked.names().get(&class.name).to_ascii_lowercase();
-            if let Some((case, _)) = self.data_case(body, typed, &class, name.value) {
+            if let Some((case, _)) = self.data_case(body, given_by, &class, name.value) {
                 let instance = Instance {
                     class: [class.as_slice(), b"\\", &name.value.to_ascii_lowercase()].concat(),
                     arguments: case.arguments.iter().map(|(_, argument)| argument.clone()).collect(),
