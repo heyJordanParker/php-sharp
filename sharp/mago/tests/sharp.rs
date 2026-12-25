@@ -674,6 +674,104 @@ fn view_errors(name: &str, view: &str) -> Vec<String> {
         .collect()
 }
 
+/// A project that holds three views: `OrderRow.sharphtml`, which names `Order` of its own namespace bare;
+/// `Badge.sharphtml`, which `Shelf.sharp` beside it names bare; and `OrderPage.sharphtml`, which imports `Order` and
+/// `OrderRow` from their namespace, as `Receipt.sharp` does.
+fn view_workspace() -> tempfile::TempDir {
+    let directory = library_workspace("namespace App;\n\npublic class Page\n{\n}\n");
+    // A view takes its namespace from its PSR-4 folder, which `move` also moves it between.
+    for (path, code) in [
+        ("composer.json", r#"{"name": "acme/app", "type": "library", "autoload": {"psr-4": {"App\\": "src/App/"}}}"#),
+        (
+            "src/App/Shop/Order.sharp",
+            "namespace App.Shop;\n\npublic final class Order\n{\n    public Order(public string number { get; }) {}\n}\n",
+        ),
+        (
+            "src/App/Shop/OrderRow.sharphtml",
+            "<tr><td>@this.order.number</td></tr>\n\n@code {\n    [Parameter] public Order order { get; init; }\n}\n",
+        ),
+        ("src/App/Shop/Badge.sharphtml", "<b>New</b>\n"),
+        (
+            "src/App/Shop/Shelf.sharp",
+            "namespace App.Shop;\n\npublic class Shelf\n{\n    public Badge badge() => new Badge();\n}\n",
+        ),
+        (
+            "src/App/Sales/Receipt.sharp",
+            "namespace App.Sales;\n\nimport App.Shop.Order;\nimport App.Shop.OrderRow;\n\npublic class Receipt\n{\n    public OrderRow row(Order order) => new OrderRow(order);\n}\n",
+        ),
+        (
+            "src/App/Sales/OrderPage.sharphtml",
+            "@import App.Shop.Order;\n@import App.Shop.OrderRow;\n<table><OrderRow order=@this.order /></table>\n\n@code {\n    [Parameter] public Order order { get; init; }\n}\n",
+        ),
+    ] {
+        write(directory.path(), path, code);
+    }
+    analyzes_clean(directory.path());
+
+    directory
+}
+
+/// Runs `sharp move name target` in a fresh [`view_workspace`], which builds after it, and gives that project.
+fn moved_view_workspace(name: &str, target: &str) -> tempfile::TempDir {
+    let directory = view_workspace();
+    let output = run(directory.path(), "move", &[name, target]);
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    analyzes_clean(directory.path());
+
+    directory
+}
+
+#[test]
+fn move_moves_a_view_alone_and_imports_what_it_names_where_it_was() {
+    let project = moved_view_workspace("App.Shop.OrderRow", "App.Shared");
+    let read = |path: &str| std::fs::read_to_string(project.path().join(path)).unwrap();
+
+    assert_eq!(
+        read("src/App/Shared/OrderRow.sharphtml"),
+        "@import App.Shop.Order;\n<tr><td>@this.order.number</td></tr>\n\n@code {\n    [Parameter] public Order order { get; init; }\n}\n"
+    );
+    assert!(read("src/App/Sales/Receipt.sharp").contains("\nimport App.Shared.OrderRow;\n"));
+    assert!(
+        read("src/App/Sales/OrderPage.sharphtml")
+            .starts_with("@import App.Shop.Order;\n@import App.Shared.OrderRow;\n<table>")
+    );
+}
+
+#[test]
+fn move_imports_a_moved_view_into_a_class_that_stays() {
+    let project = moved_view_workspace("App.Shop.Badge", "App.Shared");
+
+    let shelf = std::fs::read_to_string(project.path().join("src/App/Shop/Shelf.sharp")).unwrap();
+    assert!(shelf.contains("\nimport App.Shared.Badge;\n"), "{shelf}");
+}
+
+#[test]
+fn move_moves_a_namespace_that_holds_a_view_and_a_class() {
+    let project = moved_view_workspace("App.Shop", "App.Store");
+
+    assert!(project.path().join("src/App/Store/OrderRow.sharphtml").exists());
+    assert!(!project.path().join("src/App/Shop").exists());
+    let page = std::fs::read_to_string(project.path().join("src/App/Sales/OrderPage.sharphtml")).unwrap();
+    assert!(page.starts_with("@import App.Store.Order;\n@import App.Store.OrderRow;\n<table>"), "{page}");
+}
+
+#[test]
+fn move_imports_a_moved_class_into_a_view_that_stays() {
+    let project = moved_view_workspace("App.Shop.Order", "App.Billing");
+    let read = |path: &str| std::fs::read_to_string(project.path().join(path)).unwrap();
+
+    assert!(read("src/App/Shop/OrderRow.sharphtml").starts_with("@import App.Billing.Order;\n<tr>"));
+    assert!(
+        read("src/App/Sales/OrderPage.sharphtml")
+            .starts_with("@import App.Billing.Order;\n@import App.Shop.OrderRow;\n<table>")
+    );
+}
+
 /// Spec section 33: each mistake in a view is an error at the line and column of the `.sharphtml` file, naming what to
 /// write.
 #[test]
