@@ -1048,6 +1048,18 @@ mod tests {
         assert_eq!(processor_seconds_within(&limit(libc::RLIM_INFINITY, libc::RLIM_INFINITY)), 120);
     }
 
+    /// The kernel ends a runner at its limit with `SIGXCPU`, and `lake env` reports that of the program it ran as 128 and
+    /// the signal. `SIGKILL` is the out-of-memory killer's too, so it is a failure and no stop.
+    #[cfg(unix)]
+    #[test]
+    fn a_runner_ended_by_sigxcpu_or_exiting_as_one_that_was_is_stopped_and_one_killed_is_not() {
+        use std::os::unix::process::ExitStatusExt;
+
+        assert!(stopped(ExitStatus::from_raw(libc::SIGXCPU)));
+        assert!(stopped(ExitStatus::from_raw((128 + libc::SIGXCPU) << 8)));
+        assert!(!stopped(ExitStatus::from_raw(libc::SIGKILL)));
+    }
+
     /// The `lake` of the archive `lean_archive` makes, which prints `lake`.
     const LAKE: &str = "#!/bin/sh\necho lake\n";
 
