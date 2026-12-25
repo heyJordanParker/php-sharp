@@ -87,10 +87,11 @@ function pattern(string $expected): string
     $written = '';
     // What stands between two `%r` is a pattern already.
     foreach (preg_split('/%r(.*?)%r/s', $expected, -1, PREG_SPLIT_DELIM_CAPTURE) as $at => $part) {
-        $written .= $at % 2 ? "($part)" : strtr(preg_quote($part, '/'), $holds);
+        $written .= $at % 2 ? "($part)" : preg_quote($part, '/');
     }
 
-    return "/^$written\$/s";
+    // PHP fills the placeholders of the whole pattern, those between two `%r` too.
+    return '/^' . strtr($written, $holds) . '$/s';
 }
 
 /** The PHP that sets the test's `INI` settings, run before its file and its `SKIPIF`. */
@@ -144,7 +145,7 @@ function judged(string $text, string $printed, string $said, int $status): array
     } elseif (($expected = section($text, 'EXPECTF')) !== null) {
         $passed = preg_match(pattern(trim($expected)), $printed) === 1;
     } else {
-        $expected = str_replace('/', '\/', trim(section($text, 'EXPECTREGEX') ?? ''));
+        $expected = trim(section($text, 'EXPECTREGEX') ?? '');
         $passed = preg_match("/^$expected\$/s", $printed) === 1;
     }
     if ($status === 0 && $passed) {
