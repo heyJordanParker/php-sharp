@@ -1553,13 +1553,7 @@ impl<'program> Front<'program> {
             Statement::Noop(_) => {}
             Statement::Unset(unset) if self.interpreted() => {
                 for value in unset.values.iter() {
-                    let Expression::Variable(Variable::Direct(variable)) = value else {
-                        return self.refuse(*value, "`unset` of more than a variable");
-                    };
-                    let local = self.store(body, *value, variable.name, (mir::Type::Mixed, None))?;
-                    body.set.remove(variable.name);
-                    let unset = mir::Expression::Runtime("sharp_unset", mir::Type::Mixed, Vec::new());
-                    written.push(mir::Statement::Set(local, unset));
+                    written.push(self.script_unset(body, value)?);
                 }
             }
             Statement::Expression(statement) => match statement.expression {
@@ -2057,6 +2051,11 @@ impl<'program> Front<'program> {
             ) => {
                 return Ok(mir::Statement::Evaluate(self.value(body, expression)?.0));
             }
+            Expression::Assignment(assignment)
+                if self.script && matches!(assignment.operator, AssignmentOperator::Coalesce(_)) =>
+            {
+                return self.script_assign(body, expression, assignment.lhs, None, assignment.rhs);
+            }
             Expression::Assignment(assignment) => {
                 let operator = match assignment.operator {
                     AssignmentOperator::Assign(_) => None,
@@ -2068,6 +2067,11 @@ impl<'program> Front<'program> {
                     _ => return self.refuse(expression, "This assignment"),
                 };
                 if matches!(assignment.lhs, Expression::ArrayAccess(_) | Expression::ArrayAppend(_)) {
+                    if let Some(operator) = operator
+                        && self.script
+                    {
+                        return self.script_assign(body, expression, assignment.lhs, Some(operator), assignment.rhs);
+                    }
                     if operator.is_some() {
                         return self.refuse(expression, "This assignment to an array's entry");
                     }
@@ -2323,17 +2327,12 @@ impl<'program> Front<'program> {
                 self.included(body, expression, require.value, "sharp_require", true)
             }
             Expression::Construct(Construct::Isset(isset)) => {
-                let mut values = isset.values.iter();
-                if self.script
-                    && isset.values.len() == 1
-                    && let Some(variable @ Expression::Variable(Variable::Direct(_))) =
-                        isset.values.iter().next().copied()
-                {
-                    let held = self.value_of(body, variable, mir::Type::Mixed)?;
-                    let null = Box::new(mir::Expression::IsNull(Box::new(held)));
+                if self.script {
+                    let held = self.script_isset(body, isset.values.iter().copied())?;
 
-                    return Ok((mir::Expression::Unary(mir::Unary::Not, null), Type::Bool));
+                    return Ok((held, Type::Bool));
                 }
+                let mut values = isset.values.iter();
                 let (Some(Expression::ArrayAccess(access)), None) = (values.next().copied(), values.next()) else {
                     return self.refuse(expression, "An `isset` of anything but one array's entry");
                 };
@@ -2891,7 +2890,10 @@ impl<'program> Front<'program> {
 
     fn binary(&mut self, body: &mut Body, binary: &Binary<'_>) -> Result<Value, Unsupported> {
         if self.script && binary.operator.is_null_coalesce() {
-            let left = self.value_of(body, binary.lhs, mir::Type::Mixed)?;
+            let left = match self.look(body, binary.lhs)? {
+                Some(left) => left,
+                None => self.value_of(body, binary.lhs, mir::Type::Mixed)?,
+            };
             let right = self.value_of(body, binary.rhs, mir::Type::Mixed)?;
             // The left side runs once, and the right one only where it is null.
             let held = body.temporary((mir::Type::Mixed, None));
