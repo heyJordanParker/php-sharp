@@ -1,7 +1,5 @@
-//! ext/intl's `normalizer_normalize`, over the `unicode-normalization` crate in place of ICU.
-//!
-//! Unicode never changes the normal form of a character once it is assigned, so the two answer alike for every text
-//! ICU's Unicode knows.
+//! ext/intl's `normalizer_normalize`, over the `unicode-normalization` crate in place of ICU. Unicode never changes the
+//! normal form of a character once it is assigned, so the two answer alike for every text ICU's Unicode knows.
 
 use std::borrow::Cow;
 

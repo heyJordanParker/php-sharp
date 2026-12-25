@@ -14,7 +14,6 @@ use sharp_runtime::normalizer::normalizer_normalize;
 const PHP: &str = "9f238521e88983335ad5a3793fb73458cc700ed9f1423815bbafd4e92b6c7f5f";
 
 /// Unicode's `NormalizationTest.txt`, of the version `unicode-normalization` holds.
-#[expect(clippy::large_include_file, reason = "Unicode's whole conformance file is the test")]
 const CONFORMANCE: &str = include_str!("data/NormalizationTest.txt");
 
 fn normalized(text: &str, form: i64) -> String {
@@ -35,15 +34,15 @@ fn every_line_of_unicodes_conformance_test_holds() {
                 column.split(' ').filter_map(|hex| char::from_u32(u32::from_str_radix(hex, 16).ok()?)).collect()
             })
             .collect();
-        let [source, composed, decomposed, folded, spread] = columns.as_slice() else {
+        let [source, nfc, nfd, nfkc, nfkd] = columns.as_slice() else {
             panic!("{line} holds no five columns");
         };
-        let holds = [source, composed, decomposed].iter().all(|text| normalized(text, FORM_C) == *composed)
-            && [folded, spread].iter().all(|text| normalized(text, FORM_C) == *folded)
-            && [source, composed, decomposed].iter().all(|text| normalized(text, FORM_D) == *decomposed)
-            && [folded, spread].iter().all(|text| normalized(text, FORM_D) == *spread)
-            && columns.iter().all(|text| normalized(text, FORM_KC) == *folded)
-            && columns.iter().all(|text| normalized(text, FORM_KD) == *spread);
+        let holds = [source, nfc, nfd].iter().all(|text| normalized(text, FORM_C) == *nfc)
+            && [nfkc, nfkd].iter().all(|text| normalized(text, FORM_C) == *nfkc)
+            && [source, nfc, nfd].iter().all(|text| normalized(text, FORM_D) == *nfd)
+            && [nfkc, nfkd].iter().all(|text| normalized(text, FORM_D) == *nfkd)
+            && columns.iter().all(|text| normalized(text, FORM_KC) == *nfkc)
+            && columns.iter().all(|text| normalized(text, FORM_KD) == *nfkd);
         if !holds {
             wrong.push(line);
         }
@@ -86,7 +85,7 @@ fn random_text_is_normalized_as_php_does() {
         b"\xF4\x90\x80\x80",
     ];
     let (marks, others) = (pool("mark "), pool("other "));
-    let mut state = 1u64;
+    let mut state = 1_u64;
     let mut below = |bound: usize| {
         state = (state * 1_103_515_245 + 12_345) & 0x7FFF_FFFF;
 
@@ -121,7 +120,7 @@ fn random_text_is_normalized_as_php_does() {
             }
         }
     }
-    let found = crate::hex(hash.finalize());
+    let found: String = hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect();
     assert_eq!(found, PHP);
 }
 
