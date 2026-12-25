@@ -639,8 +639,8 @@ struct DeclaredMethod {
     optional: Vec<Fallback>,
     /// Whether it is a constructor that takes a `Console`, which only the program's start can give.
     takes_console: bool,
-    /// Whether it is compiled only for a program that calls it: a member of an `extension` block, or of a library
-    /// class, such as that of `string`'s members or `Bytes`, which declares more than any one program uses.
+    /// Whether it is compiled only for a program that calls it: a member of an `extension` block, a static method of a library
+    /// class, or a method of the classes of `string`'s and `List`'s members, which declare more than any one program uses.
     when_used: bool,
     /// Whether its first parameter is the receiver of its `extension` block, which a call on a value passes.
     receives: bool,
@@ -3675,16 +3675,16 @@ impl<'program> Front<'program, '_> {
                 ClassLikeMember::Method(method) => match self.declared_method(method, &type_parameters) {
                     Ok(mut declared) => {
                         let key = self.key(class);
-                        declared.when_used = [
-                            b"sharp\\listmembers".as_slice(),
-                            b"sharp\\text\\stringmembers",
-                            b"sharp\\encoding\\json",
-                            b"sharp\\int",
-                            b"sharp\\float",
-                            b"sharp\\classmembers",
-                            b"sharp\\bytes",
-                        ]
-                        .contains(&key.as_slice());
+                        declared.when_used = declared.is_static && !declared.is_virtual && key.starts_with(b"sharp\\")
+                            || [
+                                b"sharp\\listmembers".as_slice(),
+                                b"sharp\\text\\stringmembers",
+                                b"sharp\\encoding\\json",
+                                b"sharp\\int",
+                                b"sharp\\float",
+                                b"sharp\\classmembers",
+                            ]
+                            .contains(&key.as_slice());
                         // An interface's slot takes each argument as written, so it has no `...`.
                         if declared.variadic && class.inheritance.is_some() {
                             return self.refuse(method, "A `...` method of a class that names an interface");
