@@ -657,7 +657,8 @@ fn stored() {
     case("memory_get_usage", "short", None, sharp_runtime::memory::memory_get_usage);
     case("memory_get_peak_usage", "short", None, sharp_runtime::memory::memory_get_peak_usage);
     case("gc_collect_cycles", "short", None, sharp_runtime::cycles::gc_collect_cycles);
-    let opened = sharp_runtime::stream::fopen(b"/etc/passwd").map(sharp_runtime::resource::Resource::new);
+    let opened =
+        sharp_runtime::stream::fopen(b"/etc/passwd", b"r", &mut |_| {}).map(sharp_runtime::resource::Resource::new);
     let resource = opened.map_or(sharp_runtime::mixed::Mixed::Null, sharp_runtime::mixed::Mixed::Resource);
     case("is_resource", "short", None, || sharp_runtime::resource::is_resource(black_box(&resource)));
     case("gc_status", "short", None, sharp_runtime::cycles::gc_status);

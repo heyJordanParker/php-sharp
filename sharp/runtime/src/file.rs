@@ -57,7 +57,7 @@ fn metadata(path: &[u8]) -> Option<Metadata> {
 }
 
 /// The file system's path that `path` names, which a `file://` may start.
-fn local(path: &[u8]) -> &OsStr {
+pub(crate) fn local(path: &[u8]) -> &OsStr {
     let local = match path.split_at_checked(7) {
         Some((scheme, rest)) if scheme.eq_ignore_ascii_case(b"file://") => match rest.split_at_checked(9) {
             Some((host, local)) if host.eq_ignore_ascii_case(b"localhost") && local.starts_with(b"/") => local,
@@ -230,7 +230,7 @@ fn told(function: &str, path: &OsStr, reason: &str) -> String {
 }
 
 /// The C library's words for why a call failed, which PHP's warnings end in.
-fn reason(error: &std::io::Error) -> String {
+pub(crate) fn reason(error: &std::io::Error) -> String {
     let Some(number) = error.raw_os_error() else {
         return error.to_string();
     };
