@@ -156,27 +156,22 @@ fn key_from(value: &Mixed, warn: &mut Warn<'_>) -> Key {
 /// PHP's `array_flip`, which takes ints and strings and warns of any other value.
 #[must_use]
 pub fn array_flip(array: &Array, warn: &mut Warn<'_>) -> Array {
-    let mut flipped = Array::with_room(array.len());
-    for (key, value) in array.iter() {
-        if matches!(value, Mixed::Int(_) | Mixed::String(_)) {
-            flipped.insert(key_from(&value, warn), key_value(&key));
-        } else {
+    let flipped = array.iter().filter_map(|(key, value)| {
+        if !matches!(value, Mixed::Int(_) | Mixed::String(_)) {
             warn("array_flip(): Can only flip string and integer values, entry skipped");
+            return None;
         }
-    }
 
-    flipped
+        Some((key_from(&value, warn), owned_key_value(key)))
+    });
+
+    Array::filled(array.len(), flipped)
 }
 
 /// PHP's `array_fill_keys`.
 #[must_use]
 pub fn array_fill_keys(keys: &Array, value: &Mixed, warn: &mut Warn<'_>) -> Array {
-    let mut filled = Array::with_room(keys.len());
-    for (_, key) in keys.iter() {
-        filled.insert(key_from(&key, warn), value.clone());
-    }
-
-    filled
+    Array::filled(keys.len(), keys.iter().map(|(_, key)| (key_from(&key, warn), value.clone())))
 }
 
 /// PHP's `array_combine`.
@@ -190,12 +185,9 @@ pub fn array_combine(keys: &Array, values: &Array, warn: &mut Warn<'_>) -> Resul
             "array_combine(): Argument #1 ($keys) and argument #2 ($values) must have the same number of elements",
         ));
     }
-    let mut combined = Array::with_room(keys.len());
-    for ((_, key), (_, value)) in keys.iter().zip(values.iter()) {
-        combined.insert(key_from(&key, warn), value);
-    }
+    let combined = keys.iter().zip(values.iter()).map(|((_, key), (_, value))| (key_from(&key, warn), value));
 
-    Ok(combined)
+    Ok(Array::filled(keys.len(), combined))
 }
 
 /// PHP's `implode`.
