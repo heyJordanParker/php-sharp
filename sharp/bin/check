@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
+# A git status a gate runs only reads, so it takes no lock that a stopped run would leave behind.
+export GIT_OPTIONAL_LOCKS=0
 
 # The checks a pull request's required jobs run, on this machine. With no gate, it runs every gate, as every CI run
 # runs every job, fastest first, and prints each gate's time. Every build and test runs the jobs sharp/bin/jobs prints.
