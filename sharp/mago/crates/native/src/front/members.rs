@@ -45,11 +45,11 @@ const INITIALIZED: &str = "isInitialized";
 /// A property or a field a class declares.
 #[derive(Debug, Clone)]
 pub(super) struct Member {
-    name: Vec<u8>,
+    pub(super) name: Vec<u8>,
     /// The name of its case of `Visibility`.
-    visibility: &'static [u8],
+    pub(super) visibility: &'static [u8],
     /// The name of the case of `Visibility` that reaches its `set` or `init`, none for a get-only one.
-    writer: Option<&'static [u8]>,
+    pub(super) writer: Option<&'static [u8]>,
     is_init: bool,
     is_static: bool,
     is_extern: bool,
@@ -62,9 +62,9 @@ pub(super) struct Member {
     /// The text of the class value of its type, where its type names no type parameter.
     spelled: Option<Vec<u8>>,
     /// The type it is written with, none for one that is not compiled.
-    written: Option<Written>,
+    pub(super) written: Option<Written>,
     /// Whether it runs a `get` and a `set`, none for one whose accessors are not compiled yet.
-    accessors: Option<[bool; 2]>,
+    pub(super) accessors: Option<[bool; 2]>,
 }
 
 /// What a declaration writes of one member.
@@ -80,7 +80,7 @@ struct Declaration<'declaration, 'arena> {
 
 /// The members a class value's class holds, each with the class that declares it, and the type arguments their types
 /// read.
-type Listed<'tables> = (Vec<(&'tables [u8], &'tables Member)>, Vec<(Vec<u8>, Concrete)>);
+pub(super) type Listed<'tables> = (Vec<(&'tables [u8], &'tables Member)>, Vec<(Vec<u8>, Concrete)>);
 
 impl<'program> Front<'program, '_> {
     /// The properties and fields `class` declares, in the order it declares them.
@@ -559,7 +559,7 @@ pub(super) fn classes(tables: &Tables) -> Vec<(Instance, Vec<u8>)> {
 
 /// The members of the class of `instance`, its own first and then those it inherits, or none for a class whose members
 /// are not compiled yet: an interface's, and those of a generic class named without its arguments.
-fn listed<'tables>(tables: &'tables Tables, instance: &Instance) -> Option<Listed<'tables>> {
+pub(super) fn listed<'tables>(tables: &'tables Tables, instance: &Instance) -> Option<Listed<'tables>> {
     let template = tables.templates.get(&instance.class)?;
     let arguments = bound(&template.type_parameters, &instance.arguments)?;
     let mut members: Vec<(&[u8], &Member)> = Vec::new();

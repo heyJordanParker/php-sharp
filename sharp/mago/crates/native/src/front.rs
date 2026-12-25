@@ -113,6 +113,7 @@ mod methods;
 mod parse;
 mod reflect;
 mod type_of;
+mod values;
 
 const ASYNC: &[u8] = b"Sharp\\Async";
 const CONSOLE: &str = "Sharp\\IO\\Console";
@@ -7721,6 +7722,24 @@ impl<'program> Front<'program, '_> {
             {
                 return self.created(body, expression, of.value, values.value);
             }
+            if self.names_internal(object)
+                && name.value == b"read"
+                && let [Argument::Positional(receiver), Argument::Positional(class), Argument::Positional(member)] =
+                    arguments.arguments.as_slice()
+            {
+                return self.value_read(body, [receiver.value, class.value, member.value]);
+            }
+            if self.names_internal(object)
+                && name.value == b"write"
+                && let [
+                    Argument::Positional(receiver),
+                    Argument::Positional(class),
+                    Argument::Positional(member),
+                    Argument::Positional(value),
+                ] = arguments.arguments.as_slice()
+            {
+                return self.value_written(body, [receiver.value, class.value, member.value, value.value]);
+            }
             if self.names_internal(object) && name.value == b"parseAs" {
                 return self.parsed_as(body, expression, arguments);
             }
@@ -9228,6 +9247,10 @@ fn writes_built_in(hint: &Hint<'_>) -> bool {
 }
 
 fn exception_of(class: &[u8]) -> Option<mir::Exception> {
+    // `TypeError` is PHP's own, which `Property.set` throws for a value of another type.
+    if class == b"typeerror" {
+        return Some(mir::Exception::Type);
+    }
     let name = class.strip_prefix(b"sharp\\")?;
 
     // `Error` is PHP's own, and `Sharp.Error` is an interface.

@@ -7499,5 +7499,161 @@ true
 OUTPUT
 echo "The native program's accessors of a class value ran as expected."
 
+# `Property.get` and `Property.set`, spec section 25.
+cd "$project"
+"$sharp" new console values-of-value-app
+cd values-of-value-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.Property;
+import TypeError;
+import Throwable;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        const counter = new Counter();
+        const properties = typeof(Counter).properties();
+        properties[0].set(counter, 5);
+        this.shown(properties[0].get(counter));
+        this.shown(properties[1].get(counter));
+        properties[2].set(counter, "hi");
+        this.shown(properties[2].get(counter));
+        properties[2].set(counter, null);
+        this.shown(properties[2].get(counter));
+        this.tried(properties[1], 0, 4);
+        this.tried(properties[0], 0, "x");
+        this.tried(properties[0], 1, 4);
+        this.tried(properties[0], 2, 4);
+        this.tried(properties[4], 0, "x");
+        this.tried(properties[5], 0, 1);
+        this.tried(properties[0], 0, true);
+        this.tried(properties[0], 0, null);
+        this.tried(properties[0], 0, 1.5);
+        this.tried(properties[0], 0, new Other());
+        this.tried(properties[2], 0, 5);
+        this.tried(properties[6], 0, "s");
+        this.tried(properties[7], 0, "s");
+        this.tried(properties[8], 0, "s");
+        this.tried(properties[8], 0, 2);
+        this.shown(properties[8].get(counter));
+        this.tried(properties[6], 0, 5);
+        this.tried(properties[5], 0, "late");
+        this.read(properties[0], 1);
+        this.read(properties[0], 2);
+        this.read(properties[5], 0);
+    }
+
+    private void tried(Property property, int on, Any? value)
+    {
+        try {
+            if (on == 1) {
+                property.set(null, value);
+            } else if (on == 2) {
+                property.set(new Other(), value);
+            } else {
+                property.set(new Counter(), value);
+            }
+            this.console.writeLine("set");
+        } catch (TypeError wrong) {
+            this.console.writeLine(wrong.getMessage());
+        } catch (ArgumentException bad) {
+            this.console.writeLine(bad.getMessage());
+        } catch (Throwable refused) {
+            this.console.writeLine(refused.getMessage());
+        }
+    }
+
+    private void read(Property property, int on)
+    {
+        try {
+            if (on == 1) {
+                this.shown(property.get(null));
+            } else if (on == 2) {
+                this.shown(property.get(new Other()));
+            } else {
+                this.shown(property.get(new Counter()));
+            }
+        } catch (TypeError wrong) {
+            this.console.writeLine(wrong.getMessage());
+        } catch (ArgumentException bad) {
+            this.console.writeLine(bad.getMessage());
+        } catch (Throwable refused) {
+            this.console.writeLine(refused.getMessage());
+        }
+    }
+
+    private void shown(Any? value)
+    {
+        if (value is int number) {
+            this.console.writeLine(`${number}`);
+        } else if (value is string text) {
+            this.console.writeLine(text);
+        } else {
+            this.console.writeLine("other");
+        }
+    }
+}
+SHARP
+cat > app/Counter.sharp <<'SHARP'
+namespace App;
+
+internal class Counter
+{
+    public int count { get; set; } = 1;
+    public int doubled => this.count * 2;
+    public string? label { get; set; } = null;
+    public static int total { get; set; } = 3;
+    public string name { get; } = "c";
+    public late string owner { get; set; }
+    public int? size { get; set; } = null;
+    public bool? on { get; set; } = null;
+    public float ratio { get; set; } = 0.5;
+    public Other? other { get; set; } = null;
+}
+SHARP
+cat > app/Other.sharp <<'SHARP'
+namespace App;
+
+internal class Other
+{
+}
+SHARP
+"$sharp" debug native "$project/values-of-value" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/values-of-value" > values-of-value.out
+diff - values-of-value.out <<'OUTPUT'
+5
+10
+hi
+other
+Property App\Counter::$doubled is read-only
+Cannot assign string to property App\Counter::$count of type int
+`set` uses the instance property App\Counter::$count of a receiver, and was given null.
+`set` takes a receiver of `App\Counter`, and was given `App\Other`.
+Cannot modify readonly property App\Counter::$name
+Cannot assign int to property App\Counter::$owner of type string
+Cannot assign true to property App\Counter::$count of type int
+Cannot assign null to property App\Counter::$count of type int
+Cannot assign float to property App\Counter::$count of type int
+Cannot assign App\Other to property App\Counter::$count of type int
+Cannot assign int to property App\Counter::$label of type string?
+Cannot assign string to property App\Counter::$size of type ?int
+Cannot assign string to property App\Counter::$on of type ?bool
+Cannot assign string to property App\Counter::$ratio of type float
+set
+other
+set
+set
+`get` uses the instance property App\Counter::$count of a receiver, and was given null.
+`get` takes a receiver of `App\Counter`, and was given `App\Other`.
+App.Counter.owner is read before its first write.
+OUTPUT
+echo "The native program's reads and writes of a class value's properties ran as expected."
+
 cd "$root"
 "$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" sharp/bin/spec --native "$SHARP_RUNTIME_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES" "$sharp"
