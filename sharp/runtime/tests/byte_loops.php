@@ -28,10 +28,46 @@ final class Inputs
 
         return $bytes;
     }
+
+    public function spaced(): string
+    {
+        $run = function (): string {
+            $length = $this->below(4) === 0 ? $this->below(120) : $this->below(4);
+            $spaces = '';
+            while ($length-- > 0) {
+                $spaces .= " \n\r\t\x0B\0"[$this->below(6)];
+            }
+
+            return $spaces;
+        };
+
+        return $run() . $this->bytes($this->below(8)) . $run();
+    }
+
+    public function number(): string
+    {
+        $number = ['', '-', '+'][$this->below(3)];
+        for ($part = 0; $part < 2; $part++) {
+            if ($part === 1) {
+                if ($this->below(2) === 0) {
+                    break;
+                }
+                $number .= '.';
+            }
+            for ($digits = $this->below(6); $digits > 0; $digits--) {
+                $number .= '0012'[$this->below(4)];
+            }
+        }
+
+        return $this->below(16) === 0 ? $number . "\0x" : $number;
+    }
 }
 
 $inputs = new Inputs(1);
 $answers = ['strtr' => hash_init('sha256'), 'crc32' => hash_init('sha256')];
+foreach (['trim', 'bccomp', 'strval'] as $function) {
+    $answers[$function] = hash_init('sha256');
+}
 for ($case = 0; $case < 70_000; $case++) {
     $text = $inputs->bytes($inputs->below(200));
     $from = $inputs->bytes($inputs->below(11));
@@ -39,6 +75,13 @@ for ($case = 0; $case < 70_000; $case++) {
     $changed = strtr($text, $from, $to);
     hash_update($answers['strtr'], 's' . strlen($changed) . ':' . $changed);
     hash_update($answers['crc32'], 'i' . crc32($text) . ';');
+    $trimmed = trim($inputs->spaced());
+    hash_update($answers['trim'], 's' . strlen($trimmed) . ':' . $trimmed);
+    $first = $inputs->number();
+    $second = $inputs->number();
+    hash_update($answers['bccomp'], 'i' . bccomp($first, $second, $inputs->below(5)) . ';');
+    $magnitude = $inputs->below(65_536) << $inputs->below(48);
+    hash_update($answers['strval'], strval($inputs->below(2) === 0 ? $magnitude : -$magnitude) . ';');
 }
 foreach ($answers as $function => $answer) {
     echo $function, ' ', hash_final($answer), "\n";
