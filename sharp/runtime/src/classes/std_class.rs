@@ -27,7 +27,7 @@ pub fn new() -> Mixed {
 /// What `$object->name` reads, with PHP's warning at the line of the file where nothing holds the name.
 #[must_use]
 pub fn property(object: &Mixed, name: &Text, kept: &AtomicUsize, file: &[u8], line: impl Fn() -> i64) -> Mixed {
-    let warn = |message: String| names::calling_at(file, line(), || names::warn(&message));
+    let warn = |message: String| names::calling_at(file, line(), b"", b"", || names::warn(&message));
     let Mixed::Object(held) = object else {
         warn(format!("Attempt to read property \"{}\" on {}", shown(name), names::type_name(object)));
         return Mixed::Null;
@@ -57,6 +57,9 @@ pub fn set_property(object: &Mixed, name: &Text, value: Mixed) {
     let Mixed::Object(held) = object else {
         let message = format!("Attempt to assign property \"{}\" on {}", shown(name), names::type_name(object));
         assert!(names::raise(b"error", &message), "{message}");
+        return;
+    };
+    let Some(value) = names::set_field(held, name, value) else {
         return;
     };
     let written = held.edit_properties(|properties| properties.insert(Key::Text(name.clone()), value));
@@ -142,16 +145,38 @@ pub fn walk(subject: &Mixed, from: usize, keyed: bool, file: &[u8], line: i64) -
             object.with_properties(entry).unwrap_or_else(|| panic!("a `foreach` over a declared class"))
         }
         _ => {
-            let given = names::type_name(subject);
-            let message = format!("foreach() argument must be of type array|object, {given} given");
-            names::calling_at(file, line, || names::warn(&message));
+            warn_not_iterable(subject, file, line);
             None
         }
     }
 }
 
+/// What a `foreach` of a text runs over: the value, or an empty array and PHP's warning for one nothing runs over.
+#[must_use]
+pub fn iterable(subject: &Mixed, file: &[u8], line: i64) -> Mixed {
+    if matches!(subject, Mixed::Array(_) | Mixed::Map(_) | Mixed::Set(_) | Mixed::Object(_)) {
+        return subject.clone();
+    }
+    warn_not_iterable(subject, file, line);
+
+    Mixed::Array(Array::new())
+}
+
+/// PHP's warning for a `foreach` over a value nothing runs over.
+fn warn_not_iterable(subject: &Mixed, file: &[u8], line: i64) {
+    let given = names::type_name(subject);
+    let message = format!("foreach() argument must be of type array|object, {given} given");
+    names::calling_at(file, line, b"", b"", || names::warn(&message));
+}
+
 fn shown(name: &Text) -> std::borrow::Cow<'_, str> {
     String::from_utf8_lossy(name)
+}
+
+/// Whether the value is an object of this class.
+#[must_use]
+pub fn is_one(value: &Mixed) -> bool {
+    matches!(value, Mixed::Object(object) if properties(object).is_some())
 }
 
 /// The properties of an object of this class, none for any other object.

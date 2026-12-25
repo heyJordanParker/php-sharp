@@ -410,3 +410,74 @@ fn furthest(values: &[i64], pick: impl Fn(i64, i64) -> i64 + Copy) -> Option<i64
 
     kept.into_iter().chain(rest.iter().copied()).reduce(pick)
 }
+
+/// PHP's `octdec`: a `float` once the number passes an int.
+pub fn octdec(text: &[u8], warn: &mut Warn<'_>) -> Scalar<'static> {
+    read_base(text, 8, warn)
+}
+
+/// PHP's `bindec`: a `float` once the number passes an int.
+pub fn bindec(text: &[u8], warn: &mut Warn<'_>) -> Scalar<'static> {
+    read_base(text, 2, warn)
+}
+
+/// PHP's `number_format` of a `float`, with `places` digits after `point` and `separator` between each three before it.
+#[must_use]
+pub fn number_format(value: f64, places: i64, point: &[u8], separator: &[u8]) -> Vec<u8> {
+    // A float of 2^52 or more has no fraction, and PHP writes one that an int holds as that int.
+    const WHOLE: f64 = 4_503_599_627_370_496.0;
+    let least = i64::MIN as f64;
+    if value.abs() >= WHOLE && (value == least || value.abs() < least.abs()) {
+        return number_format_int(value as i64, places, point, separator);
+    }
+    let rounded = round(value.abs(), places, RoundingMode::HalfAwayFromZero);
+    if !rounded.is_finite() {
+        return if rounded.is_nan() { b"nan".to_vec() } else { b"inf".to_vec() };
+    }
+    // PHP's printf writes no more than 500 digits after the point, and number_format pads the rest.
+    let places = usize::try_from(places).unwrap_or(0);
+    let written = format!("{rounded:.*}", places.min(500));
+    let (whole, fraction) = written.split_once('.').unwrap_or((&written, ""));
+    let mut formatted = grouped(value < 0.0 && rounded != 0.0, whole.as_bytes(), separator);
+    if places > 0 {
+        formatted.extend_from_slice(point);
+        formatted.extend_from_slice(fraction.as_bytes());
+        formatted.resize(formatted.len() + places - fraction.len(), b'0');
+    }
+
+    formatted
+}
+
+/// PHP's `number_format` of an int, which `places` below 0 rounds to tens, hundreds and so on.
+#[must_use]
+pub fn number_format_int(value: i64, places: i64, point: &[u8], separator: &[u8]) -> Vec<u8> {
+    let mut size = value.unsigned_abs();
+    if places < 0 {
+        size = match u32::try_from(places.unsigned_abs()).ok().and_then(|places| 10u64.checked_pow(places)) {
+            Some(power) => (size / power + u64::from(size % power >= power / 2)).wrapping_mul(power),
+            None => 0,
+        };
+    }
+    let mut formatted = grouped(value < 0 && size != 0, size.to_string().as_bytes(), separator);
+    if let Ok(places @ 1..) = usize::try_from(places) {
+        formatted.extend_from_slice(point);
+        formatted.resize(formatted.len() + places, b'0');
+    }
+
+    formatted
+}
+
+fn grouped(negative: bool, digits: &[u8], separator: &[u8]) -> Vec<u8> {
+    let mut written = Vec::with_capacity(digits.len() + digits.len() / 3 * separator.len() + 1);
+    if negative {
+        written.push(b'-');
+    }
+    for (at, &digit) in digits.iter().enumerate() {
+        if at > 0 && (digits.len() - at).is_multiple_of(3) {
+            written.extend_from_slice(separator);
+        }
+        written.push(digit);
+    }
+
+    written
+}

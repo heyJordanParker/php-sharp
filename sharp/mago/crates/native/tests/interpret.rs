@@ -1421,6 +1421,1023 @@ echo PHP_EOL;
     Ok(())
 }
 
+/// PHP 8.5 gives these.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_call_of_php_s_function_is_checked_as_php_checks_it() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Made
+{
+    public static function run(string $view): int
+    {
+        require $view;
+        return 0;
+    }
+}
+";
+    let text = "<?php
+try {
+    strlen();
+} catch (TypeError $e) {
+    echo $e->getMessage(), ';';
+}
+try {
+    strlen('a', 'b');
+} catch (TypeError $e) {
+    echo $e->getMessage(), ';';
+}
+try {
+    str_repeat('a');
+} catch (TypeError $e) {
+    echo $e->getMessage(), ';';
+}
+try {
+    strlen([]);
+} catch (TypeError $e) {
+    echo $e->getMessage(), ';';
+}
+try {
+    str_repeat('a', 'b');
+} catch (TypeError $e) {
+    echo $e->getMessage(), ';';
+}
+try {
+    array_values(1);
+} catch (TypeError $e) {
+    echo $e->getMessage(), ';';
+}
+echo strlen(null), str_repeat('a', '2'), print_r([1], true), count(range('a', 'c')), PHP_EOL;
+function odd($n) {
+    return $n % 2 == 1;
+}
+echo implode(',', array_filter([1, 2, 3], 'odd')), ';', array_any([2, 4], 'odd') ? 'any' : 'none', ';';
+echo implode(',', array_diff([1, 2, 3], [2])), ';', str_pad('a', 3, '-'), ';', dirname('/a/b/c'), ';', hexdec('ff');
+echo ';', strstr('name@host', '@'), ';', stripos('abc', 'z') === false ? 'no' : 'yes', PHP_EOL;
+echo count(array_flip([1.5]));
+error_reporting(0);
+echo count(array_flip([1.5])), PHP_EOL;
+ob_start();
+echo strrev('olleh');
+echo ':', ob_get_clean(), ':', implode(',', unserialize('a:2:{i:0;i:4;i:1;i:5;}')), PHP_EOL;
+assert(true);
+try {
+    assert(false, 'broken');
+} catch (AssertionError $e) {
+    echo $e->getMessage(), PHP_EOL;
+}
+";
+    let folder = tempfile::tempdir()?;
+    let view = folder.path().join("view.php");
+    std::fs::write(&view, text)?;
+    let path = view.as_os_str().as_encoded_bytes().to_vec();
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(path)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"run", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    let said = format!(
+        concat!(
+            "strlen() expects exactly 1 argument, 0 given;",
+            "strlen() expects exactly 1 argument, 2 given;",
+            "str_repeat() expects exactly 2 arguments, 1 given;",
+            "strlen(): Argument #1 ($string) must be of type string, array given;",
+            "str_repeat(): Argument #2 ($times) must be of type int, string given;",
+            "array_values(): Argument #1 ($array) must be of type array, int given;",
+            "0aaArray\n(\n    [0] => 1\n)\n3\n",
+            "1,3;none;1,3;a--;/a/b;255;@host;no\n",
+            "\nWarning: array_flip(): Can only flip string and integer values, entry skipped in {} on line 39\n",
+            "00\nhello::4,5\nbroken\n0\n",
+        ),
+        view.canonicalize()?.display()
+    );
+    assert_eq!(compiled(&program)?, said);
+
+    Ok(())
+}
+
+/// PHP 8.5 prints these.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_text_s_handlers_take_its_errors_and_the_exception_no_code_catches() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Made
+{
+    public static function run(string $view): int
+    {
+        require $view;
+        return 0;
+    }
+}
+";
+    let text = "<?php
+function h($no, $msg, $file, $line) { echo 'H(', $no, ',', $msg, ',', $line, ')'; return $no !== 2; }
+function g($a, $b, $c, $d) { echo 'G(4)'; }
+function inside($no, $msg) { echo '[in:', $msg, ']'; trigger_error('again'); echo '[out]'; }
+function e($x) { echo 'E(', $x->getMessage(), ')'; }
+var_dump(set_error_handler('h'));
+array_flip([1.5]);
+trigger_error(\"plain\");
+trigger_error(\"warned\", E_USER_WARNING);
+error_reporting(0);
+trigger_error(\"silent\");
+error_reporting(E_ALL);
+var_dump(set_error_handler('g', E_USER_WARNING));
+trigger_error(\"filtered\");
+trigger_error(\"kept\", E_USER_WARNING);
+var_dump(restore_error_handler(), get_error_handler());
+set_error_handler(null);
+trigger_error(\"none\");
+trigger_error(\"dep\", E_USER_DEPRECATED);
+var_dump(user_error(\"u\", E_USER_WARNING));
+set_error_handler('inside');
+trigger_error(\"first\");
+try { trigger_error(\"x\", 3); } catch (ValueError $v) { echo $v->getMessage(), \"\\n\"; }
+var_dump(set_exception_handler('e'), set_exception_handler('e'), restore_exception_handler(), get_exception_handler());
+throw new Exception(\"boom\");
+";
+    let folder = tempfile::tempdir()?;
+    let view = folder.path().join("view.php");
+    std::fs::write(&view, text)?;
+    let path = view.as_os_str().as_encoded_bytes().to_vec();
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(path)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"run", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    let path = view.canonicalize()?.display().to_string();
+    let said = [
+        "NULL\n",
+        "H(2,array_flip(): Can only flip string and integer values, entry skipped,7)\nWarning: array_flip(): Can only flip string and integer values, entry skipped in {path} on line 7\n",
+        "H(1024,plain,8)H(512,warned,9)H(1024,silent,11)string(1) \"h\"\n",
+        "\nNotice: filtered in {path} on line 14\n",
+        "G(4)bool(true)\nstring(1) \"h\"\n",
+        "\nNotice: none in {path} on line 18\n",
+        "\nDeprecated: dep in {path} on line 19\n",
+        "\nWarning: u in {path} on line 20\nbool(true)\n",
+        "[in:first]\nNotice: again in {path} on line 4\n[out]",
+        "trigger_error(): Argument #2 ($error_level) must be one of E_USER_ERROR, E_USER_WARNING, E_USER_NOTICE, or E_USER_DEPRECATED\n",
+        "NULL\nstring(1) \"e\"\nbool(true)\nstring(1) \"e\"\n",
+        "E(boom)",
+    ];
+    assert_eq!(compiled(&program)?, said.concat().replace("{path}", &path));
+
+    Ok(())
+}
+
+/// PHP 8.5 prints this line.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_text_s_loaders_are_asked_for_a_class_it_lacks() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Made
+{
+    public static function run(string $view): int
+    {
+        require $view;
+        return 0;
+    }
+}
+";
+    let text = "<?php
+function load($name) {
+    echo 'load:', $name, ';';
+}
+function second($name) {
+    echo 'second:', $name, ';';
+}
+spl_autoload_register('load');
+spl_autoload_register('second', true, true);
+spl_autoload_register('load');
+echo count(spl_autoload_functions()), ';';
+echo class_exists('Foo\\Bar') ? 'yes' : 'no', ';';
+echo class_exists('Quiet', false) ? 'yes' : 'no', ';';
+try {
+    new Missing();
+} catch (Error $e) {
+    echo $e->getMessage(), ';';
+}
+echo spl_autoload_unregister('second') ? 'gone' : 'kept', ';';
+spl_autoload_call('Last');
+echo PHP_EOL;
+";
+    let folder = tempfile::tempdir()?;
+    let view = folder.path().join("view.php");
+    std::fs::write(&view, text)?;
+    let path = view.as_os_str().as_encoded_bytes().to_vec();
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(path)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"run", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    let said = concat!(
+        "2;second:Foo\\Bar;load:Foo\\Bar;no;no;",
+        "second:Missing;load:Missing;Class \"Missing\" not found;gone;load:Last;\n0\n",
+    );
+    assert_eq!(compiled(&program)?, said);
+
+    Ok(())
+}
+
+/// PHP 8.5 writes the buffer its script leaves open once the shutdown functions have written into it.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_program_that_ends_runs_its_shutdown_functions() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Made
+{
+    public static function run(string $view): int
+    {
+        require $view;
+        return 0;
+    }
+}
+";
+    let text = "<?php
+function last($word) {
+    echo $word, ';';
+}
+function first() {
+    echo 'first;';
+    register_shutdown_function('last', 'added');
+}
+register_shutdown_function('first');
+register_shutdown_function('last', 'second');
+ob_start();
+echo 'held;';
+";
+    let folder = tempfile::tempdir()?;
+    let view = folder.path().join("view.php");
+    std::fs::write(&view, text)?;
+    let path = view.as_os_str().as_encoded_bytes().to_vec();
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(path)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"run", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    assert_eq!(compiled(&program)?, "held;0\nfirst;second;added;");
+
+    Ok(())
+}
+
+/// PHP 8.5 prints these.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_text_reads_and_writes_streams_as_php_does() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Made
+{
+    public static function run(string $view): int
+    {
+        require $view;
+        return 0;
+    }
+}
+";
+    let text = "<?php
+$path = __DIR__ . '/held.txt';
+$w = fopen($path, 'w');
+echo is_resource($w) ? 'open' : 'none', ';', fwrite($w, \"one\\ntwo\\n\"), ';', fputs($w, 'three', 3), ';';
+echo fclose($w) ? 'closed' : 'kept', ';', is_resource($w) ? 'open' : 'none', ';';
+$r = fopen($path, 'r');
+echo fgets($r), fread($r, 3), ';', feof($r) ? 'end' : 'more', ';', stream_get_contents($r), ';', feof($r) ? 'end' : 'more', ';';
+echo var_export(fgets($r), true), ';';
+echo rewind($r) ? 'back' : 'stuck', ';', fgets($r);
+echo var_export(fwrite($r, 'no'), true), \"\\n\";
+fclose($r);
+$a = fopen($path, 'a+');
+fwrite($a, '!');
+rewind($a);
+echo fgets($a);
+$p = fopen($path, 'r+');
+echo fgets($p);
+fwrite($p, 'TWO');
+rewind($p);
+echo stream_get_contents($p), \"\\n\";
+echo var_export(fopen($path, 'x'), true), var_export(fopen('/nope/x', 'r'), true), var_export(fopen($path, 'q'), true), \"\\n\";
+$m = fopen('php://memory', 'w+');
+fwrite($m, 'mem');
+rewind($m);
+echo fread($m, 100), ';', fflush($m) ? 'ok' : 'no', \"\\n\";
+$t = tmpfile();
+fwrite($t, 'tmp');
+rewind($t);
+echo fread($t, 100), \"\\n\";
+fclose($t);
+try { fread($t, 1); } catch (TypeError $e) { echo $e->getMessage(), \"\\n\"; }
+try { fread(1, 1); } catch (TypeError $e) { echo $e->getMessage(), \"\\n\"; }
+try { fread($m, 0); } catch (ValueError $e) { echo $e->getMessage(), \"\\n\"; }
+";
+    let folder = tempfile::tempdir()?;
+    let view = folder.path().join("view.php");
+    std::fs::write(&view, text)?;
+    let path = view.as_os_str().as_encoded_bytes().to_vec();
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(path)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"run", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    let view = view.canonicalize()?;
+    let folder = view.parent().ok_or("the view has a folder")?.display().to_string();
+    let said = concat!(
+        "open;8;3;closed;none;one\ntwo;more;\nthr;end;false;back;one\n",
+        "\nNotice: fwrite(): Write of 2 bytes failed with errno=9 Bad file descriptor in {view} on line 10\n",
+        "false\none\none\none\nTWO\nthr!\n",
+        "\nWarning: fopen({folder}/held.txt): Failed to open stream: File exists in {view} on line 21\n",
+        "false\nWarning: fopen(/nope/x): Failed to open stream: No such file or directory in {view} on line 21\n",
+        "false\nWarning: fopen({folder}/held.txt): Failed to open stream: `q' is not a valid mode for fopen in {view} on line 21\n",
+        "false\nmem;ok\ntmp\n",
+        "fread(): Argument #1 ($stream) must be an open stream resource\n",
+        "fread(): Argument #1 ($stream) must be of type resource, int given\n",
+        "fread(): Argument #2 ($length) must be greater than 0\n0\n",
+    );
+    assert_eq!(compiled(&program)?, said.replace("{view}", &view.display().to_string()).replace("{folder}", &folder));
+
+    Ok(())
+}
+
+/// PHP 8.5 prints these.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_text_reads_and_writes_json_as_php_does() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Made
+{
+    public static function run(string $view): int
+    {
+        require $view;
+        return 0;
+    }
+}
+";
+    let text = "<?php
+echo json_encode([1, 'a' => 2.5]), ';', json_last_error(), ';', json_last_error_msg(), \"\\n\";
+var_export(json_encode(\"\\xff\"));
+echo ';', json_last_error(), ';', json_last_error_msg(), \"\\n\";
+var_export(json_decode('{\"a\":[1,true,null,\"x\"]}', true));
+echo ';', json_last_error(), \"\\n\";
+var_export(json_decode('[1,', true));
+echo ';', json_last_error(), ';', json_last_error_msg(), \"\\n\";
+var_export(json_decode('[[1]]', true, 1));
+echo ';', json_last_error(), \"\\n\";
+var_export(json_decode('[5]'));
+echo \"\\n\";
+var_export(json_decode('{\"b\":1}', null, 512, 1));
+echo \"\\n\";
+echo json_validate('{}') ? 'valid' : 'bad', ';', json_validate('{') ? 'valid' : 'bad', ';', json_last_error(), \"\\n\";
+try { json_decode('nope', false, 512, 4194304); } catch (JsonException $e) { echo $e->getMessage(), ';', $e->getCode(), ';', json_last_error(), \"\\n\"; }
+try { json_encode(\"\\xff\", 4194304); } catch (JsonException $e) { echo $e->getMessage(), ';', $e->getCode(), \"\\n\"; }
+try { json_decode('1', true, 0); } catch (ValueError $e) { echo $e->getMessage(), \"\\n\"; }
+try { json_validate('1', 0); } catch (ValueError $e) { echo $e->getMessage(), \"\\n\"; }
+";
+    let folder = tempfile::tempdir()?;
+    let view = folder.path().join("view.php");
+    std::fs::write(&view, text)?;
+    let path = view.as_os_str().as_encoded_bytes().to_vec();
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(path)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"run", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    let said = concat!(
+        "{\"0\":1,\"a\":2.5};0;No error\n",
+        "false;5;Malformed UTF-8 characters, possibly incorrectly encoded\n",
+        "array (\n  'a' => \n  array (\n    0 => 1,\n    1 => true,\n    2 => NULL,\n    3 => 'x',\n  ),\n);0\n",
+        "NULL;4;Syntax error\nNULL;1\narray (\n  0 => 5,\n)\narray (\n  'b' => 1,\n)\n",
+        "valid;bad;4\nSyntax error;4;4\nMalformed UTF-8 characters, possibly incorrectly encoded;5\n",
+        "json_decode(): Argument #3 ($depth) must be greater than 0\n",
+        "json_validate(): Argument #2 ($depth) must be greater than 0\n0\n",
+    );
+    assert_eq!(compiled(&program)?, said);
+
+    Ok(())
+}
+
+/// PHP 8.5 prints these.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_text_defines_and_reads_constants_as_php_does() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Made
+{
+    public static function run(string $view): int
+    {
+        require $view;
+        return 0;
+    }
+}
+";
+    let text = "<?php
+echo define('A', 1) ? 'yes' : 'no', ';';
+echo define('A', 2) ? 'yes' : 'no', ';', constant('A'), constant('\\\\A');
+echo defined('A') ? 'd' : 'u', defined('a') ? 'd' : 'u', defined('\\\\A') ? 'd' : 'u', ';';
+define('Ns\\\\Sub\\\\Name', 'n');
+echo constant('ns\\\\sub\\\\Name'), defined('NS\\\\SUB\\\\Name') ? 'd' : 'u', defined('Ns\\\\Sub\\\\name') ? 'd' : 'u', ';';
+var_export([constant('true'), constant('NULL'), constant('PHP_INT_SIZE')]);
+echo defined('False') ? 'd' : 'u', defined('null') ? 'd' : 'u', \"\\n\";
+echo define('TRUE', 0) ? 'yes' : 'no', define('E_ALL', 0) ? 'yes' : 'no', \"\\n\";
+try { constant('Missing'); } catch (Error $e) { echo $e->getMessage(), \"\\n\"; }
+try { constant('\\\\Missing\\\\One'); } catch (Error $e) { echo $e->getMessage(), \"\\n\"; }
+try { define('X::Y', 1); } catch (ValueError $e) { echo $e->getMessage(), \"\\n\"; }
+echo define('B', 1, true) ? 'yes' : 'no', defined('b') ? 'd' : 'u', ';';
+define('C', [1, 2]);
+echo count(constant('C')), ';', define('', 1) ? 'yes' : 'no', defined('') ? 'd' : 'u', constant(''), ';';
+echo fwrite(constant('STDOUT'), 'out;'), ';', is_resource(constant('STDERR')) ? 'r' : 'n', ';';
+echo PHP_VERSION_ID > 80500 ? 'new' : 'old', ';', PREG_PATTERN_ORDER, ';', IMAGETYPE_PNG, ';', PHP_OS_FAMILY === constant('PHP_OS_FAMILY') ? 'same' : 'other', \"\\n\";
+";
+    let folder = tempfile::tempdir()?;
+    let view = folder.path().join("view.php");
+    std::fs::write(&view, text)?;
+    let path = view.as_os_str().as_encoded_bytes().to_vec();
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(path)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"run", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    let view = view.canonicalize()?.display().to_string();
+    let said = concat!(
+        "yes;\nWarning: Constant A already defined, this will be an error in PHP 9 in {view} on line 3\n",
+        "no;11dud;ndu;array (\n  0 => true,\n  1 => NULL,\n  2 => 8,\n)dd\n",
+        "\nWarning: Constant TRUE already defined, this will be an error in PHP 9 in {view} on line 9\n",
+        "no\nWarning: Constant E_ALL already defined, this will be an error in PHP 9 in {view} on line 9\nno\n",
+        "Undefined constant \"Missing\"\nUndefined constant \"Missing\\One\"\n",
+        "define(): Argument #1 ($constant_name) cannot be a class constant\n",
+        "\nWarning: define(): Argument #3 ($case_insensitive) is ignored since declaration of case-insensitive ",
+        "constants is no longer supported in {view} on line 13\n",
+        "yesu;2;yesd1;out;4;r;new;1;3;same\n0\n",
+    );
+    assert_eq!(compiled(&program)?, said.replace("{view}", &view));
+
+    Ok(())
+}
+
+/// PHP 8.5 prints these.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_text_quotes_runs_and_aliases_as_php_does() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Made
+{
+    public static function run(string $view): int
+    {
+        require $view;
+        return 0;
+    }
+}
+";
+    let text = "<?php
+foreach ([\"\", \"a b\", \"it's\", \"\\xff\\xfe\", \"é\"] as $s) echo bin2hex(escapeshellarg($s)), ';';
+try { escapeshellarg(\"a\\x00b\"); } catch (ValueError $e) { echo $e->getMessage(), \"\\n\"; }
+echo sys_get_temp_dir() !== '' ? 't' : 'f', getmypid() > 0 ? 'p' : 'n', \"\\n\";
+var_export([shell_exec(\"echo hi; echo there\"), shell_exec(\"true\")]);
+try { shell_exec(\"\"); } catch (ValueError $e) { echo $e->getMessage(), \"\\n\"; }
+function first($name) { echo 'load:', $name, ';'; }
+spl_autoload_register('first');
+echo class_alias('Nope', 'C') ? 'yes' : 'no', ';', class_alias('Error', 'Ns\\\\D') ? 'yes' : 'no', ';';
+echo class_exists('\\\\ns\\\\d', false) ? 'yes' : 'no', ';', class_alias('Error', 'NS\\\\D') ? 'yes' : 'no', ';';
+try { throw new \\Ns\\D('aliased'); } catch (\\Ns\\D $e) { echo $e->getMessage(), \"\\n\"; }
+";
+    let folder = tempfile::tempdir()?;
+    let view = folder.path().join("view.php");
+    std::fs::write(&view, text)?;
+    let path = view.as_os_str().as_encoded_bytes().to_vec();
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(path)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"run", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    let said = concat!(
+        "2727;2761206227;276974275c27277327;2727;27c3a927;",
+        "escapeshellarg(): Argument #1 ($arg) must not contain any null bytes\ntp\n",
+        "array (\n  0 => 'hi\nthere\n',\n  1 => NULL,\n)shell_exec(): Argument #1 ($command) must not be empty\n",
+        "load:Nope;\nWarning: Class \"Nope\" not found in {view} on line 9\nno;yes;yes;",
+        "\nWarning: Cannot redeclare class NS\\D in {view} on line 10\nno;aliased\n0\n",
+    );
+    let view = view.canonicalize()?.display().to_string();
+    assert_eq!(compiled(&program)?, said.replace("{view}", &view));
+
+    Ok(())
+}
+
+/// PHP 8.5 prints these.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_function_calls_back_what_the_calling_class_reaches() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Made
+{
+    public static function run(string $view): int
+    {
+        require $view;
+        return 0;
+    }
+}
+";
+    let text = "<?php
+class Order {
+    private const SECRET = 4;
+    private function double($n) { return $n * 2; }
+    public function rows() { return array_map([$this, 'double'], [1, 2]); }
+}
+$rows = (new Order())->rows();
+echo $rows[0], $rows[1], \"\\n\";
+try { array_map([new Order(), 'double'], [1]); } catch (Error $e) { echo 'refused', \"\\n\"; }
+";
+    let folder = tempfile::tempdir()?;
+    let view = folder.path().join("view.php");
+    std::fs::write(&view, text)?;
+    let path = view.as_os_str().as_encoded_bytes().to_vec();
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(path)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"run", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    assert_eq!(compiled(&program)?, "24\nrefused\n0\n");
+
+    Ok(())
+}
+
+/// PHP 8.5 prints these.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_callback_kept_for_later_is_reached_as_the_class_that_gave_it() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Made
+{
+    public static function run(string $view): int
+    {
+        require $view;
+        return 0;
+    }
+}
+";
+    let text = "<?php
+class App {
+    public function boot() {
+        spl_autoload_register([$this, 'load']);
+        register_shutdown_function('self::bye');
+    }
+    private function load($name) { echo 'load:', $name, ';'; }
+    private static function bye() { echo 'bye', \"\\n\"; }
+}
+class Other {
+    public static function ask() {
+        echo class_exists('Missing') ? 'yes' : 'no', ';';
+        echo \"\\n\";
+    }
+}
+(new App())->boot();
+Other::ask();
+";
+    let folder = tempfile::tempdir()?;
+    let view = folder.path().join("view.php");
+    std::fs::write(&view, text)?;
+    let path = view.as_os_str().as_encoded_bytes().to_vec();
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(path)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"run", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    assert_eq!(compiled(&program)?, "load:Missing;no;\n0\nbye\n");
+
+    Ok(())
+}
+
+/// PHP 8.5 prints these.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_text_greps_converts_and_formats_as_php_does() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Made
+{
+    public static function run(string $view): int
+    {
+        require $view;
+        return 0;
+    }
+}
+";
+    let text = "<?php
+var_export(preg_grep(\"/a/\", [\"x\"=>\"ab\", 3=>\"c\", 4=>\"ba\"])); echo \"\\n\";
+var_export(preg_grep(\"/(/\", [\"a\"])); echo \"\\n\";
+echo sleep(0), \";\", usleep(1), base_convert(\"ff\", 16, 2), \";\", strlen(random_bytes(4)), \";\", random_int(5, 5), \";\";
+echo is_int(hrtime(true)) ? \"i\" : \"n\", count(hrtime()), \";\", number_format(1234567.891, 2), \";\", number_format(0.5), \";\", number_format(1234.5, 1, \",\", \" \"), \"\\n\";
+echo wordwrap(\"The quick brown fox\", 9, \"\\n\", false), \";\", levenshtein(\"kitten\", \"sitting\"), \";\", preg_quote(\"a.b*c#\", \"#\"), \";\", gethostname() !== \"\" ? \"h\" : \"n\", \"\\n\";
+var_export(array_column([[\"id\"=>2,\"n\"=>\"a\"],[\"id\"=>5,\"n\"=>\"b\"]], \"n\", \"id\")); echo \"\\n\";
+echo var_export(realpath(\"/nonexistent\"), true), \";\", realpath(\"/tmp/../tmp\") !== false ? \"r\" : \"f\", \"\\n\";
+try { base_convert(\"1\", 1, 2); } catch (ValueError $e) { echo $e->getMessage(), \"\\n\"; }
+try { sleep(-1); } catch (ValueError $e) { echo $e->getMessage(), \"\\n\"; }
+try { random_int(2, 1); } catch (ValueError $e) { echo $e->getMessage(), \"\\n\"; }
+try { random_bytes(0); } catch (ValueError $e) { echo $e->getMessage(), \"\\n\"; }
+";
+    let folder = tempfile::tempdir()?;
+    let view = folder.path().join("view.php");
+    std::fs::write(&view, text)?;
+    let path = view.as_os_str().as_encoded_bytes().to_vec();
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(path)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"run", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    let view = view.canonicalize()?.display().to_string();
+    let said = concat!(
+        "array (\n  'x' => 'ab',\n  4 => 'ba',\n)\n",
+        "\nWarning: preg_grep(): Compilation failed: missing closing parenthesis at offset 1 in {view} on line 3\n",
+        "false\n0;11111111;4;5;i2;1,234,567.89;1;1 234,5\nThe quick\nbrown fox;3;a\\.b\\*c\\#;h\n",
+        "array (\n  2 => 'a',\n  5 => 'b',\n)\nfalse;r\n",
+        "base_convert(): Argument #2 ($from_base) must be between 2 and 36 (inclusive)\n",
+        "sleep(): Argument #1 ($seconds) must be greater than or equal to 0\n",
+        "random_int(): Argument #1 ($min) must be less than or equal to argument #2 ($max)\n",
+        "random_bytes(): Argument #1 ($length) must be greater than 0\n0\n",
+    );
+    assert_eq!(compiled(&program)?, said.replace("{view}", &view));
+
+    Ok(())
+}
+
+/// PHP 8.5 prints these.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_text_asks_about_its_classes_as_php_does() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Made
+{
+    public static function run(string $view): int
+    {
+        require $view;
+        return 0;
+    }
+}
+";
+    let text = "<?php
+class Base {
+    public $a = 1;
+    protected $b = 2;
+    private $c = 3;
+    public function vars() { return array_keys(get_object_vars($this)); }
+    public static function who() { return get_called_class(); }
+    private function hidden() {}
+    public function open() {}
+    public function check() { return [is_callable([$this, 'hidden']), get_parent_class($this)]; }
+}
+class Child extends Base {}
+$c = new Child();
+var_export($c->vars()); echo \"\\n\";
+var_export(array_keys(get_object_vars($c))); echo \"\\n\";
+echo Base::who(), ';', get_parent_class($c), ';', get_parent_class('child'), ';';
+var_export([get_parent_class(new Base()), method_exists($c, 'HIDDEN'), method_exists('Base', 'open'), method_exists('Nope', 'x'), method_exists($c, 'nope')]); echo \"\\n\";
+var_export([is_callable('strlen'), is_callable('nope'), is_callable([$c, 'open']), is_callable([$c, 'hidden']), is_callable('Base::who'), is_callable('Base::open'), is_callable([$c, 'nope']), is_callable(1)]); echo \"\\n\";
+var_export($c->check()); echo \"\\n\";
+echo get_called_class(), \"\\n\";
+try { get_parent_class('Nope'); } catch (TypeError $e) { echo $e->getMessage(), \"\\n\"; }
+ob_start(); echo 'gone'; ob_clean(); echo 'kept'; ob_flush(); echo 'last'; $held = ob_get_flush(); echo ';', $held, \"\\n\";
+";
+    let folder = tempfile::tempdir()?;
+    let view = folder.path().join("view.php");
+    std::fs::write(&view, text)?;
+    let path = view.as_os_str().as_encoded_bytes().to_vec();
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(path)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"run", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    assert_eq!(
+        compiled(&program)?,
+        "array (\n  0 => 'a',\n  1 => 'b',\n  2 => 'c',\n)\narray (\n  0 => 'a',\n)\nBase;Base;Base;array (\n  0 => false,\n  1 => true,\n  2 => true,\n  3 => false,\n  4 => false,\n)\narray (\n  0 => true,\n  1 => false,\n  2 => true,\n  3 => false,\n  4 => true,\n  5 => false,\n  6 => false,\n  7 => false,\n)\narray (\n  0 => true,\n  1 => 'Base',\n)\nMade\nget_parent_class(): Argument #1 ($object_or_class) must be an object or a valid class name, string given\nkeptlast;last\n0\n"
+    );
+
+    Ok(())
+}
+
+/// PHP 8.5 prints these.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_text_encodes_splits_and_copies_as_php_does() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Made
+{
+    public static function run(string $view): int
+    {
+        require $view;
+        return 0;
+    }
+}
+";
+    let text = "<?php
+echo bin2hex(pack(\"NC2\", 1, 2, 97)), \";\", strtr(\"Hi all, I said hello\", [\"Hi\" => \"Hello\", \"Hello\" => \"Hi\", \"hello\" => \"hi\"]), \";\", strtr(\"abc\", \"ab\", \"xy\"), \"\\n\";
+var_export(strtr(\"abc\", [\"\" => \"x\", \"a\" => \"b\"])); echo \"\\n\";
+echo round(1.955, 2), \";\", round(-2.5), \";\", round(5), \";\", base64_encode(\"hey\"), \";\", base64_decode(\"aGV5!!\"), \";\", var_export(base64_decode(\"aGV5!\", true), true), \"\\n\";
+echo http_build_query([\"a\" => 1, \"b\" => [2, \"c d\"]]), \";\", substr_replace(\"Hello\", \"J\", 0, 1), \";\", htmlentities(\"<é'\\\"\"), \";\", html_entity_decode(\"&lt;&amp;&#039;&eacute;\"), \";\", htmlspecialchars_decode(\"&lt;a&gt;\"), \"\\n\";
+var_export(array_diff_assoc([\"a\" => \"g\", \"b\" => \"x\", 0 => \"y\"], [\"a\" => \"g\"], [0 => \"y\"])); echo \"\\n\";
+var_export(parse_url(\"http://u:p@h.example:81/p?q=1#f\")); echo \"\\n\";
+var_export(parse_url(\"http://h/p\", PHP_URL_HOST)); echo \"\\n\";
+echo strcspn(\"abcd\", \"cd\"), strspn(\"aabc\", \"a\"), substr_count(\"hello hello\", \"ll\"), \";\", version_compare(\"1.0\", \"1.1\"), var_export(version_compare(\"2\", \"1\", \"gt\"), true), \";\", strpbrk(\"This is\", \"st\"), \";\", urldecode(\"a+b%21\"), rawurldecode(\"a+b%21\"), \";\", round(atan2(1, 1), 4), var_export(is_infinite(INF), true), \"\\n\";
+var_export(str_getcsv('a,\"b c\",', \",\", '\"', \"\")); echo \"\\n\";
+var_export(array_fill_keys([\"a\", 5], 0)); echo \"\\n\";
+$t = tempnam(sys_get_temp_dir(), \"zz\"); var_export([is_writable($t), is_readable($t), is_writeable($t), copy($t, $t . \"c\")]); echo \"\\n\"; unlink($t); unlink($t . \"c\");
+var_export(copy(\"/nonexistent\", \"/tmp/never\")); echo \"\\n\";
+try { version_compare(\"1\", \"2\", \"no\"); } catch (ValueError $e) { echo $e->getMessage(), \"\\n\"; }
+";
+    let folder = tempfile::tempdir()?;
+    let view = folder.path().join("view.php");
+    std::fs::write(&view, text)?;
+    let path = view.as_os_str().as_encoded_bytes().to_vec();
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(path)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"run", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    let view = view.canonicalize()?.display().to_string();
+    let said = "000000010261;Hello all, I said hi;xyc\n\nWarning: strtr(): Ignoring replacement of empty string in {view} on line 3\n'bbc'\n1.96;-3;5;aGV5;hey;false\na=1&b%5B0%5D=2&b%5B1%5D=c+d;Jello;&lt;&eacute;&#039;&quot;;<&'é;<a>\narray (\n  'b' => 'x',\n)\narray (\n  'scheme' => 'http',\n  'host' => 'h.example',\n  'port' => 81,\n  'user' => 'u',\n  'pass' => 'p',\n  'path' => '/p',\n  'query' => 'q=1',\n  'fragment' => 'f',\n)\n'h'\n222;-1true;s is;a b!a+b!;0.7854true\narray (\n  0 => 'a',\n  1 => 'b c',\n  2 => '',\n)\narray (\n  'a' => 0,\n  5 => 0,\n)\narray (\n  0 => true,\n  1 => true,\n  2 => true,\n  3 => true,\n)\n\nWarning: copy(/nonexistent): Failed to open stream: No such file or directory in {view} on line 13\nfalse\nversion_compare(): Argument #3 ($operator) must be a valid comparison operator\n0\n";
+    assert_eq!(compiled(&program)?, said.replace("{view}", &view));
+
+    Ok(())
+}
+
+/// PHP 8.5 prints these.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_text_dumps_and_stores_its_objects_as_php_does() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Made
+{
+    public static function run(string $view): int
+    {
+        require $view;
+        return 0;
+    }
+}
+";
+    let text = "<?php
+class Held { public $a = 1; protected $b = [2.5, \"x\"]; private $c = null; public $o = null; }
+class Shown { private $secret = 1; public function __debugInfo() { return [\"seen\" => 2]; } }
+class Stored { public $a = 1; protected $b = 2; private $c = 3; public function __serialize() { return [\"k\" => $this->a]; } public function __unserialize(array $d) {} }
+class Slept { public $a = 1; protected $b = 2; private $c = 3; public function __sleep() { return [\"c\", \"a\"]; } }
+$h = new Held(); $h->o = new Held();
+var_dump($h); print_r($h); echo \"\\n\"; var_export($h); echo \"\\n\"; echo str_replace(\"\\0\", \"~\", serialize($h)), \"\\n\";
+var_export([$h->o]); echo \"\\n\"; var_dump([$h->o]);
+var_dump(new Shown()); print_r(new Shown()); echo \"\\n\"; var_export(new Shown()); echo \"\\n\";
+echo serialize(new Stored()), \"\\n\", str_replace(\"\\0\", \"~\", serialize(new Slept())), \"\\n\";
+$s = new stdClass(); $s->x = 1; var_dump($s); echo serialize([$s, $s, 5, $s]), \"\\n\"; echo serialize([1, [2], $h->o, $h->o]) === \"\" ? \"\" : str_replace(\"\\0\", \"~\", serialize([1, [2], $s, $s])), \"\\n\";
+$s->self = $s; var_dump($s); print_r($s); echo \"\\n\"; echo serialize($s), \"\\n\";
+function make() { $t = new stdClass(); return spl_object_id($t); }
+echo make() === make() ? \"same\" : \"other\", \";\", spl_object_id($h) < spl_object_id($h->o) ? \"lt\" : \"ge\", \";\", strlen(spl_object_hash($h)), \"\\n\";
+class Forgetful { public $a = 1; public function __sleep() { return [\"a\", \"gone\"]; } }
+echo serialize(new Forgetful()), \"\\n\";
+try { serialize(function () {}); } catch (Exception $e) { echo $e->getMessage(), \"\\n\"; }
+";
+    let folder = tempfile::tempdir()?;
+    let view = folder.path().join("view.php");
+    std::fs::write(&view, text)?;
+    let path = view.as_os_str().as_encoded_bytes().to_vec();
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(path)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"run", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    let said = "object(Held)#1 (4) {\n  [\"a\"]=>\n  int(1)\n  [\"b\":protected]=>\n  array(2) {\n    [0]=>\n    float(2.5)\n    [1]=>\n    string(1) \"x\"\n  }\n  [\"c\":\"Held\":private]=>\n  NULL\n  [\"o\"]=>\n  object(Held)#2 (4) {\n    [\"a\"]=>\n    int(1)\n    [\"b\":protected]=>\n    array(2) {\n      [0]=>\n      float(2.5)\n      [1]=>\n      string(1) \"x\"\n    }\n    [\"c\":\"Held\":private]=>\n    NULL\n    [\"o\"]=>\n    NULL\n  }\n}\nHeld Object\n(\n    [a] => 1\n    [b:protected] => Array\n        (\n            [0] => 2.5\n            [1] => x\n        )\n\n    [c:Held:private] => \n    [o] => Held Object\n        (\n            [a] => 1\n            [b:protected] => Array\n                (\n                    [0] => 2.5\n                    [1] => x\n                )\n\n            [c:Held:private] => \n            [o] => \n        )\n\n)\n\n\\Held::__set_state(array(\n   'a' => 1,\n   'b' => \n  array (\n    0 => 2.5,\n    1 => 'x',\n  ),\n   'c' => NULL,\n   'o' => \n  \\Held::__set_state(array(\n     'a' => 1,\n     'b' => \n    array (\n      0 => 2.5,\n      1 => 'x',\n    ),\n     'c' => NULL,\n     'o' => NULL,\n  )),\n))\nO:4:\"Held\":4:{s:1:\"a\";i:1;s:4:\"~*~b\";a:2:{i:0;d:2.5;i:1;s:1:\"x\";}s:7:\"~Held~c\";N;s:1:\"o\";O:4:\"Held\":4:{s:1:\"a\";i:1;s:4:\"~*~b\";a:2:{i:0;d:2.5;i:1;s:1:\"x\";}s:7:\"~Held~c\";N;s:1:\"o\";N;}}\narray (\n  0 => \n  \\Held::__set_state(array(\n     'a' => 1,\n     'b' => \n    array (\n      0 => 2.5,\n      1 => 'x',\n    ),\n     'c' => NULL,\n     'o' => NULL,\n  )),\n)\narray(1) {\n  [0]=>\n  object(Held)#2 (4) {\n    [\"a\"]=>\n    int(1)\n    [\"b\":protected]=>\n    array(2) {\n      [0]=>\n      float(2.5)\n      [1]=>\n      string(1) \"x\"\n    }\n    [\"c\":\"Held\":private]=>\n    NULL\n    [\"o\"]=>\n    NULL\n  }\n}\nobject(Shown)#3 (1) {\n  [\"seen\"]=>\n  int(2)\n}\nShown Object\n(\n    [seen] => 2\n)\n\n\\Shown::__set_state(array(\n   'secret' => 1,\n))\nO:6:\"Stored\":1:{s:1:\"k\";i:1;}\nO:5:\"Slept\":2:{s:8:\"~Slept~c\";i:3;s:1:\"a\";i:1;}\nobject(stdClass)#3 (1) {\n  [\"x\"]=>\n  int(1)\n}\na:4:{i:0;O:8:\"stdClass\":1:{s:1:\"x\";i:1;}i:1;r:2;i:2;i:5;i:3;r:2;}\na:4:{i:0;i:1;i:1;a:1:{i:0;i:2;}i:2;O:8:\"stdClass\":1:{s:1:\"x\";i:1;}i:3;r:5;}\nobject(stdClass)#3 (2) {\n  [\"x\"]=>\n  int(1)\n  [\"self\"]=>\n  *RECURSION*\n}\nstdClass Object\n(\n    [x] => 1\n    [self] => stdClass Object\n *RECURSION*\n)\n\nO:8:\"stdClass\":2:{s:1:\"x\";i:1;s:4:\"self\";r:1;}\nsame;lt;32\n\nWarning: serialize(): \"gone\" returned as member variable from __sleep() but does not exist in {view} on line 16\nO:9:\"Forgetful\":1:{s:1:\"a\";i:1;}\nSerialization of 'Closure' is not allowed\n0\n";
+    let view = view.canonicalize()?.display().to_string();
+    assert_eq!(compiled(&program)?, said.replace("{view}", &view));
+
+    Ok(())
+}
+
+/// PHP 8.5 prints these.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_text_calls_the_functions_that_write_their_arguments() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Made
+{
+    public static function run(string $view): int
+    {
+        require $view;
+        return 0;
+    }
+}
+";
+    let text = r#"<?php
+$rows = [3, 1, 2];
+var_dump(sort($rows));
+echo implode(",", $rows), "\n";
+rsort($rows);
+echo implode(",", $rows), "\n";
+$map = ['b' => 2, 'a' => 1, 'c' => 3];
+asort($map); echo json_encode($map), "\n";
+arsort($map); echo json_encode($map), "\n";
+ksort($map); echo json_encode($map), "\n";
+krsort($map); echo json_encode($map), "\n";
+uasort($map, function ($a, $b) { return $a - $b; }); echo json_encode($map), "\n";
+uksort($map, 'strcmp'); echo json_encode($map), "\n";
+usort($map, function ($a, $b) { return $b - $a; }); echo json_encode($map), "\n";
+$files = ['img10', 'img2', 'IMG1'];
+natsort($files); echo json_encode($files), "\n";
+natcasesort($files); echo json_encode($files), "\n";
+mt_srand(7); $deck = [1, 2, 3, 4, 5]; shuffle($deck); echo implode($deck), "\n";
+$stack = [1];
+echo array_push($stack, 2, 3), " ", array_pop($stack), " ", array_unshift($stack, 0), " ", array_shift($stack), "\n";
+$stack = array_pop($stack);
+var_dump($stack);
+$list = [1, 2, 3, 4];
+$cut = array_splice($list, 1, 2, ['a', 'b', 'c']);
+echo json_encode($cut), json_encode($list), "\n";
+$held = ['in' => [2, 1]];
+sort($held['in']); array_push($held['in'], 9); echo json_encode($held), "\n";
+echo preg_match('/(?<word>[a-z]+)(\d)?/', "12 abc", $found), " ", json_encode($found), "\n";
+echo preg_match('/(a)(x)?(c)/', "zac", $found, PREG_OFFSET_CAPTURE), " ", json_encode($found), "\n";
+echo preg_match('/(a)(x)?/', "a", $found, PREG_UNMATCHED_AS_NULL), " ", json_encode($found), "\n";
+echo preg_match('/q/', "abc", $none), " ", json_encode($none), "\n";
+echo preg_match('/b/', "abc"), "\n";
+echo preg_match_all('/(?<d>\d)([a-z])?/', "1a 2 3c", $all), " ", json_encode($all), "\n";
+echo preg_match_all('/\d/', "1a 2", $all, PREG_SET_ORDER), " ", json_encode($all), "\n";
+echo preg_match_all('/(z)/', "abc", $all), " ", json_encode($all), "\n";
+echo str_replace('a', 'o', "banana", $count), " $count\n";
+echo str_replace('a', 'o', "banana"), "\n";
+$value = "12px"; settype($value, "integer"); var_dump($value);
+try { $text = "x"; array_push($text, 1); } catch (TypeError $e) { echo $e->getMessage(), "\n"; } var_dump($text);
+try { settype($value, "nope"); } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+"#;
+    let folder = tempfile::tempdir()?;
+    let view = folder.path().join("view.php");
+    std::fs::write(&view, text)?;
+    let path = view.as_os_str().as_encoded_bytes().to_vec();
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(path)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"run", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    let said = "bool(true)\n1,2,3\n3,2,1\n{\"a\":1,\"b\":2,\"c\":3}\n{\"c\":3,\"b\":2,\"a\":1}\n{\"a\":1,\"b\":2,\"c\":3}\n{\"c\":3,\"b\":2,\"a\":1}\n{\"a\":1,\"b\":2,\"c\":3}\n{\"a\":1,\"b\":2,\"c\":3}\n[3,2,1]\n{\"2\":\"IMG1\",\"1\":\"img2\",\"0\":\"img10\"}\n{\"2\":\"IMG1\",\"1\":\"img2\",\"0\":\"img10\"}\n34251\n3 3 3 0\nint(2)\n[2,3][1,\"a\",\"b\",\"c\",4]\n{\"in\":[1,2,9]}\n1 {\"0\":\"abc\",\"word\":\"abc\",\"1\":\"abc\"}\n1 [[\"ac\",1],[\"a\",1],[\"\",-1],[\"c\",2]]\n1 [\"a\",\"a\",null]\n0 []\n1\n3 {\"0\":[\"1a\",\"2\",\"3c\"],\"d\":[\"1\",\"2\",\"3\"],\"1\":[\"1\",\"2\",\"3\"],\"2\":[\"a\",\"\",\"c\"]}\n2 [[\"1\"],[\"2\"]]\n0 [[],[]]\nbonono 3\nbonono\nint(12)\narray_push(): Argument #1 ($array) must be of type array, string given\nstring(1) \"x\"\nsettype(): Argument #2 ($type) must be a valid type\n0\n";
+    assert_eq!(compiled(&program)?, said);
+
+    Ok(())
+}
+
+/// PHP 8.5 prints these.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_text_formats_as_php_does() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Made
+{
+    public static function run(string $view): int
+    {
+        require $view;
+        return 0;
+    }
+}
+";
+    let text = r##"<?php
+try { echo sprintf('%s|%5s|%-5s|%05s|%\'*6s|%.2s', "ab","ab","ab","ab","ab","abc"), "\n"; } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { echo sprintf('%d|%5d|%-5d|%05d|%+d|%+05d|%-05d|%\'x5d', 42,42,42,-42,42,-7,-3,9), "\n"; } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { echo sprintf('%u|%x|%X|%o|%b|%c%c', -1,255,255,8,5,65,322), "\n"; } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { echo sprintf('%10x|%-10b|%010X', -1,5,48879), "\n"; } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { echo sprintf('%f|%.2f|%10.3f|%-10.1f|%010.2f|%+.1f|%F', 3.14159,2.345,-3.5,1.05,-1.5,2.0,1e20), "\n"; } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { echo sprintf('%e|%.3E|%.0e|%e|%+e', 12345.678,0.000123,25,0,-1), "\n"; } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { echo sprintf('%g|%g|%g|%g|%G|%.3g|%.20g|%h|%H', 0.00001,100000.0,1000000.0,-0.0,1.5e-10,3.14159,0.1,0.5,1e100), "\n"; } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { echo sprintf('%.15F|%.53f|%f|%.3f|%e|%g|%s', 0.1,1.5,INF,-INF,NAN,INF,1.0E+25), "\n"; } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { echo sprintf('%2$s %1$s %2$05d', "a","7"), "\n"; } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { echo sprintf('%*d|%-*d|%.*f|%*.*f', 5,1,4,2,2,3.14159,8,3,2.5), "\n"; } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { echo sprintf('%ld|%lf|%%|%x', 1,2), "\n"; } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { echo sprintf('%d %d %f %d %s %s %d', "12abc",true,"3.5e2",null,false,1.5,[1]), "\n"; } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { echo sprintf('%.1f|%.0f|%.0f|%.2f|%.15g', 0.05,0.5,1.5,1.005,0.1), "\n"; } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { echo sprintf('[%-#3s]', "a"), "\n"; } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { echo sprintf('%d %d', 1), "\n"; } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { echo sprintf('%y', 1), "\n"; } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { echo sprintf('%', 1), "\n"; } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { echo sprintf('%0$d', 1), "\n"; } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { echo sprintf('%*d', "a",1), "\n"; } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { echo sprintf('%.*f', -1,1.5), "\n"; } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { echo sprintf('%3$s', 1), "\n"; } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { echo sprintf('%\'', 1), "\n"; } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { echo sprintf('%99999999999d', 1), "\n"; } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { echo sprintf('%.*g', -1,0.1), "\n"; } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+echo sprintf("%+f|%+e|%+g|%10.2f|%-10F|%05f|%E|%G", INF, INF, INF, -INF, NAN, -INF, NAN, -INF), "\n";
+try { echo vsprintf("%s %s", [1]); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+echo printf("%05.1f\n", 3), "\n";
+"##;
+    let folder = tempfile::tempdir()?;
+    let view = folder.path().join("view.php");
+    std::fs::write(&view, text)?;
+    let path = view.as_os_str().as_encoded_bytes().to_vec();
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(path)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"run", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    let said = "ab|   ab|ab   |000ab|****ab|ab\n42|   42|42   |-0042|+42|-0007|-3   |xxxx9\n18446744073709551615|ff|FF|10|101|AB\nffffffffffffffff|101       |000000BEEF\n3.141590|2.35|    -3.500|1.1       |-000001.50|+2.0|100000000000000000000.000000\n1.234568e+4|1.230E-4|2e+1|0.000000e+0|-1.000000e+0\n1.0e-5|100000|1.0e+6|-0|1.5E-10|3.14|0.10000000000000000555|0.5|1.0E+100\n0.100000000000000|1.50000000000000000000000000000000000000000000000000000|INF|-INF|NaN|INF|1.0E+25\n7 a 00007\n    1|2   |3.14|   2.500\nArgumentCountError: 4 arguments are required, 3 given\n12 1 350.000000 0  1.5 1\n0.1|0|2|1.00|0.1\nValueError: Unknown format specifier \"#\"\nArgumentCountError: 3 arguments are required, 2 given\nValueError: Unknown format specifier \"y\"\nValueError: Missing format specifier at end of string\nValueError: Argument number specifier must be greater than zero and less than 2147483647\nValueError: Width must be an integer\nValueError: Precision -1 is only supported for %g, %G, %h and %H\nArgumentCountError: 4 arguments are required, 2 given\nValueError: Missing padding character\nValueError: Width must be between 0 and 2147483647\n0.1\nINF|INF|INF|-INF|NaN|-INF|NaN|-INF\nValueError: The arguments array must contain 2 items, 1 given\n003.0\n6\n0\n";
+    assert_eq!(compiled(&program)?, said);
+
+    Ok(())
+}
+
+/// PHP 8.5 prints these.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_text_reads_a_directory_and_moves_in_a_stream() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Made
+{
+    public static function run(string $view): int
+    {
+        require $view;
+        return 0;
+    }
+}
+";
+    let text = r##"<?php
+$d = __DIR__ . '/dirt';
+mkdir($d); file_put_contents("$d/b", "hello\nworld"); file_put_contents("$d/a", "");
+var_dump(scandir($d), scandir($d, 1));
+$h = opendir($d); $seen = [];
+$e = readdir($h); while ($e !== false) { $seen[] = $e; $e = readdir($h); }
+sort($seen); echo json_encode($seen), "\n";
+rewinddir($h); var_dump(is_string(readdir($h))); closedir($h);
+try { readdir($h); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+var_dump(opendir("$d/none"), scandir("$d/none"));
+try { scandir(""); } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+$f = fopen("$d/b", "r+");
+var_dump(fgetc($f), ftell($f), fseek($f, 2, SEEK_CUR), ftell($f), fgetc($f), fseek($f, -5, SEEK_END), fgets($f), fseek($f, -1), ftell($f));
+rewind($f); echo "[", fpassthru($f), "]\n";
+var_dump(ftruncate($f, 3), ftell($f)); rewind($f); var_dump(fread($f, 100), fgetc($f));
+try { ftruncate($f, -1); } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+var_dump(fclose($f));
+unlink("$d/a"); unlink("$d/b"); rmdir($d);
+"##;
+    let folder = tempfile::tempdir()?;
+    let view = folder.path().join("view.php");
+    std::fs::write(&view, text)?;
+    let path = view.as_os_str().as_encoded_bytes().to_vec();
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(path)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"run", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    let said = "array(4) {\n  [0]=>\n  string(1) \".\"\n  [1]=>\n  string(2) \"..\"\n  [2]=>\n  string(1) \"a\"\n  [3]=>\n  string(1) \"b\"\n}\narray(4) {\n  [0]=>\n  string(1) \"b\"\n  [1]=>\n  string(1) \"a\"\n  [2]=>\n  string(2) \"..\"\n  [3]=>\n  string(1) \".\"\n}\n[\".\",\"..\",\"a\",\"b\"]\nbool(true)\nreaddir(): Argument #1 ($dir_handle) must be an open stream resource\n\nWarning: opendir({folder}/dirt/none): Failed to open directory: No such file or directory in {view} on line 10\n\nWarning: scandir({folder}/dirt/none): Failed to open directory: No such file or directory in {view} on line 10\n\nWarning: scandir(): (errno 2): No such file or directory in {view} on line 10\nbool(false)\nbool(false)\nscandir(): Argument #1 ($directory) must not be empty\nstring(1) \"h\"\nint(1)\nint(0)\nint(3)\nstring(1) \"l\"\nint(0)\nstring(5) \"world\"\nint(-1)\nint(11)\n[hello\nworld11]\nbool(true)\nint(11)\nstring(3) \"hel\"\nbool(false)\nftruncate(): Argument #2 ($size) must be greater than or equal to 0\nbool(true)\n0\n";
+    let view = view.canonicalize()?;
+    let folder = view.parent().ok_or("no folder")?.display().to_string();
+    let said = said.replace("{view}", &view.display().to_string()).replace("{folder}", &folder);
+    assert_eq!(compiled(&program)?, said);
+
+    Ok(())
+}
+
+/// PHP 8.5 prints these.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_text_links_moves_and_splits_as_php_does() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Made
+{
+    public static function run(string $view): int
+    {
+        require $view;
+        return 0;
+    }
+}
+";
+    let text = "<?php
+$d = sys_get_temp_dir() . \"/zc-fs-\" . getmypid(); mkdir($d); chdir($d);
+var_export([file_put_contents(\"a\", \"hello\"), filesize(\"a\"), symlink(\"a\", \"s\"), readlink(\"s\"), link(\"a\", \"h\"), rename(\"h\", \"r\"), touch(\"t\"), touch(\"a\", 1000000000), filemtime(\"a\"), chmod(\"a\", 0600), fileperms(\"a\") % 512, clearstatcache(), filetype(\"a\"), filetype(\"s\"), filetype(\".\"), fileinode(\"a\") === fileinode(\"r\")]); echo \"\\n\";
+var_dump(filesize(\"no\"), symlink(\"a\", \"s\"), readlink(\"no\"), link(\"no\", \"x\"), rename(\"no\", \"x\"), chmod(\"no\", 0600), touch(\"no/such\"), filetype(\"no\"));
+vprintf(\"%s-%d\\n\", [\"a\", 5]); echo vsprintf(\"%s%s\", [\"c\", \"b\"]), \";\", chunk_split(\"abcd\", 3, \"|\"), \";\", strrchr(\"a/b/c\", \"/\"), var_export(strrchr(\"abc\", \"x\"), true), \";\", strripos(\"abcABC\", \"B\"), var_export(strripos(\"abc\", \"z\"), true), \"\\n\";
+var_export(array_intersect_assoc([\"a\" => \"g\", \"b\" => \"x\", 0 => \"y\"], [\"a\" => \"g\", 0 => \"z\"])); echo \"\\n\";
+echo setlocale(LC_ALL, \"C\"), \";\", setlocale(LC_CTYPE, 0), \";\", \"\\n\";
+foreach ([\"a\", \"s\", \"r\", \"t\"] as $f) { unlink($f); } chdir(\"/\"); rmdir($d);
+try { chunk_split(\"a\", 0); } catch (ValueError $e) { echo $e->getMessage(), \"\\n\"; }
+";
+    let folder = tempfile::tempdir()?;
+    let view = folder.path().join("view.php");
+    std::fs::write(&view, text)?;
+    let path = view.as_os_str().as_encoded_bytes().to_vec();
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(path)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"run", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    let view = view.canonicalize()?.display().to_string();
+    let said = "array (\n  0 => 5,\n  1 => 5,\n  2 => true,\n  3 => 'a',\n  4 => true,\n  5 => true,\n  6 => true,\n  7 => true,\n  8 => 1000000000,\n  9 => true,\n  10 => 384,\n  11 => NULL,\n  12 => 'file',\n  13 => 'link',\n  14 => 'dir',\n  15 => true,\n)\n\nWarning: filesize(): stat failed for no in {view} on line 4\n\nWarning: symlink(): File exists in {view} on line 4\n\nWarning: readlink(): No such file or directory in {view} on line 4\n\nWarning: link(): No such file or directory in {view} on line 4\n\nWarning: rename(no,x): No such file or directory in {view} on line 4\n\nWarning: chmod(): No such file or directory in {view} on line 4\n\nWarning: touch(): Unable to create file no/such because No such file or directory in {view} on line 4\n\nWarning: filetype(): Lstat failed for no in {view} on line 4\nbool(false)\nbool(false)\nbool(false)\nbool(false)\nbool(false)\nbool(false)\nbool(false)\nbool(false)\na-5\ncb;abc|d|;/cfalse;4false\narray (\n  'a' => 'g',\n)\nC;C;\nchunk_split(): Argument #2 ($length) must be greater than 0\n0\n";
+    assert_eq!(compiled(&program)?, said.replace("{view}", &view));
+
+    Ok(())
+}
+
 /// PHP 8.5 prints this line.
 #[cfg(feature = "llvm")]
 #[test]
@@ -1663,7 +2680,7 @@ class Made
 
     public static function start(int $n): int
     {
-        $refused = self::said('yield 1;');
+        $refused = self::said('goto there; there:');
         $stopped = self::said('$a = [1]; $b = $a + 1;');
         $all = $refused . ' ' . $stopped;
         eval('echo $all, PHP_EOL;');
@@ -2163,6 +3180,492 @@ fn a_text_s_std_class_gives_php_s_answers() -> Result<(), Box<dyn std::error::Er
     assert!(output.contains(cases), "{output}");
     assert!(output.ends_with("\nAttempt to assign property \"a\" on string\n0\n"), "{output}");
     assert_eq!(evaluated(STD_CLASS_PRINTED)?, format!("{STD_CLASS_PRINTS}0\n"));
+
+    Ok(())
+}
+
+/// PHP 8.5 prints these lines, and goes on after each.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_value_of_the_wrong_type_throws_php_s_type_error_where_a_catch_takes_it() -> Result<(), Box<dyn std::error::Error>>
+{
+    let source = b"<?php
+
+class Held
+{
+}
+
+class Other
+{
+}
+
+class Made
+{
+    private Held $held;
+
+    public function __construct()
+    {
+        $this->held = new Held();
+    }
+
+    private static function take(Held $held): void {}
+
+    private static function give(mixed $any): Held
+    {
+        return $any;
+    }
+
+    private function set(mixed $any): void
+    {
+        $this->held = $any;
+    }
+
+    public static function start(int $n): int
+    {
+        $any = $n > 0 ? new Other() : 0;
+        $said = '';
+        try {
+            self::take($any);
+        } catch (TypeError $e) {
+            $said = $said . $e->getMessage() . \"\\n\";
+        } finally {
+            $said = $said . \"finally\\n\";
+        }
+        try {
+            self::give($any);
+        } catch (TypeError $e) {
+            $said = $said . $e->getMessage() . \"\\n\";
+        }
+        try {
+            (new Made())->set($any);
+        } catch (TypeError $e) {
+            $said = $said . $e->getMessage() . \"\\n\";
+        }
+        eval('echo $said;');
+        eval('
+            function take(int $count): void {}
+            function give(mixed $any): string { return $any; }
+            try { take([]); } catch (TypeError $e) { echo $e->getMessage(), PHP_EOL; } finally { echo \\'finally\\', PHP_EOL; }
+            try { give([]); } catch (TypeError $e) { echo $e->getMessage(), PHP_EOL; }
+        ');
+        eval('echo \\'on\\', PHP_EOL;');
+        return 0;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(1)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    assert_eq!(
+        compiled(&program)?,
+        "Made::take(): Argument #1 ($held) must be of type Held, Other given\nfinally\n\
+         Made::give(): Return value must be of type Held, Other returned\n\
+         Cannot assign Other to property Made::$held of type Held\n\
+         take(): Argument #1 ($count) must be of type int, array given\nfinally\n\
+         give(): Return value must be of type string, array returned\non\n0\n"
+    );
+
+    Ok(())
+}
+
+/// PHP 8.5 prints these lines.
+#[cfg(feature = "llvm")]
+#[test]
+fn compiled_php_and_a_text_join_the_parts_of_a_string() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br##"<?php
+
+class Made
+{
+    public static function start(string $text): int
+    {
+        $n = 2;
+        $word = 'x';
+        $all = "a$n-{$word}b\n" . <<<END
+            $word
+              two {$n}
+            END . <<<'NOW'
+            $word
+
+            NOW;
+        eval($text);
+        return 0;
+    }
+}
+"##;
+    let text = r#"echo $all, ';'; $a = ['k' => 1.5]; echo "v=$a[k] {$a['k']}", PHP_EOL;"#;
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(text.as_bytes().to_vec())]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    assert_eq!(compiled(&program)?, "a2-xb\nx\n  two 2$word\n;v=1.5 1.5\n0\n");
+
+    Ok(())
+}
+
+/// PHP 8.5 prints these lines.
+#[cfg(feature = "llvm")]
+#[test]
+fn compiled_php_and_a_text_write_an_element_to_any_target() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br#"<?php
+
+class Made
+{
+    private string $last = '';
+
+    private static int $total = 0;
+
+    private function walk(): string
+    {
+        $out = '';
+        foreach (['p' => [1, 'x' => 2], 'q' => [3, 'x' => 4]] as $key => [0 => $a, 'x' => $b]) {
+            $out .= "$key$a$b ";
+        }
+        foreach ([[1, [2, 3]]] as list($a, list(, $b))) {
+            $out .= "$a$b ";
+        }
+        $keys = [];
+        $values = [];
+        foreach (['m' => 'n'] as $keys[] => $values['v']) {
+            $out .= "{$keys[0]}{$values['v']} ";
+        }
+        foreach (['s', 't'] as $this->last) {
+        }
+        foreach ([5, 6] as self::$total) {
+        }
+        [$c, $d] = [1, 3];
+        [$c, $d] = [$d, $c];
+        $last = $this->last;
+        $total = self::$total;
+
+        return $out . "$last$total $c$d\n";
+    }
+
+    private static function loose(mixed $rows): string
+    {
+        $out = '';
+        $seen = [];
+        foreach ($rows as $seen['k'] => [$a]) {
+            $out .= "{$seen['k']}$a ";
+        }
+
+        return $out;
+    }
+
+    public static function start(string $text): int
+    {
+        $made = new Made();
+        $all = $made->walk() . self::loose(['u' => [9]]) . "\n";
+        eval($text);
+        return 0;
+    }
+}
+"#;
+    let text = r#"
+echo $all;
+$o = [];
+foreach ([[1, 2], [3, 4]] as [$a, $o['b']]) { echo "$a{$o['b']} "; }
+foreach (['k' => 'v'] as $o['key'] => $o['value']) { echo "{$o['key']}{$o['value']} "; }
+function pairs() { yield [1, 2] => [3, 4]; }
+foreach (pairs() as $key => [$c, $d]) { echo "$key[0]$key[1]$c$d "; }
+[$a, [$o['c']]] = [7, [8]];
+echo "$a{$o['c']}", PHP_EOL;
+"#;
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(text.as_bytes().to_vec())]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    assert_eq!(compiled(&program)?, "p12 q34 13 mn t6 31\nu9 \n12 34 kv 1234 78\n0\n");
+
+    Ok(())
+}
+
+/// PHP 8.5 prints these lines.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_text_reads_and_writes_the_properties_of_its_own_objects_from_outside() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Made
+{
+    public static function start(string $text): int
+    {
+        eval($text);
+        return 0;
+    }
+}
+";
+    let text = r#"
+class Box {
+    public $value = 4;
+    public int $n = 1;
+    public float $half = 0.5;
+    public function get() { return $this->value; }
+}
+$box = new Box();
+echo get_class($box), $box->value, $box->get(), isset($box->value) ? " set " : " unset ";
+$value = 7;
+$box->value = $value;
+echo $box->value, $box->get(), " ";
+$box->n = 5;
+$box->half = 2;
+echo $box->n, $box->half, " ";
+try { $box->n = "x"; } catch (TypeError $e) { echo $e->getMessage(); }
+echo PHP_EOL;
+"#;
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(text.as_bytes().to_vec())]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", &source[..])], b"Made", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    let printed = "Box44 set 77 52 Cannot assign string to property Box::$n of type int\n0\n";
+    assert_eq!(compiled(&program)?, printed);
+
+    Ok(())
+}
+
+/// PHP 8.5 prints these lines.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_method_that_reaches_its_end_gives_null_or_throws_php_s_type_error() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Made
+{
+    private static function untyped(int $n)
+    {
+        if ($n > 5) {
+            return 'big';
+        }
+    }
+
+    private static function typed(int $n): string
+    {
+        if ($n > 5) {
+            return 'big';
+        }
+    }
+
+    private static function nullable(int $n): ?int
+    {
+        while ($n < 0) {
+            return $n;
+        }
+    }
+
+    public static function start(int $n): int
+    {
+        $said = self::typed(9) . (self::untyped($n) === null ? ' null ' : ' other ');
+        try {
+            self::typed($n);
+        } catch (TypeError $e) {
+            $said = $said . $e->getMessage() . ' ';
+        }
+        try {
+            self::nullable($n);
+        } catch (TypeError $e) {
+            $said = $said . $e->getMessage();
+        }
+        eval('echo $said, PHP_EOL;');
+        eval('
+            function fallen(): int {}
+            try { fallen(); } catch (TypeError $e) { echo $e->getMessage(), PHP_EOL; }
+        ');
+        return 0;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(1)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    assert_eq!(
+        compiled(&program)?,
+        "big null Made::typed(): Return value must be of type string, none returned \
+         Made::nullable(): Return value must be of type ?int, none returned\n\
+         fallen(): Return value must be of type int, none returned\n0\n"
+    );
+
+    Ok(())
+}
+
+/// PHP 8.5 refuses an object of another class. The last message is of a check this compiler words itself.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_text_s_function_takes_only_an_object_of_its_parameter_s_class() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Held
+{
+}
+
+class Below extends Held
+{
+}
+
+class Other
+{
+}
+
+class Made
+{
+    private static function long(Held $held, mixed $any): int
+    {
+        return strlen($any);
+    }
+
+    public static function start(int $n): int
+    {
+        $held = new Held();
+        $below = new Below();
+        $other = new Other();
+        eval('
+            interface Named {}
+            class Known implements Named {}
+            function held(Held $held): string { return \\'held\\'; }
+            function maybe(?Held $held): ?Held { return $held; }
+            function named(Named $named): string { return \\'named\\'; }
+            function wrong(mixed $any): Held { return $any; }
+            echo held($held), held($below), named(new Known()), PHP_EOL;
+            maybe(null);
+            try { held($other); } catch (TypeError $e) { echo $e->getMessage(), PHP_EOL; }
+            try { maybe($other); } catch (TypeError $e) { echo $e->getMessage(), PHP_EOL; }
+            try { wrong($other); } catch (TypeError $e) { echo $e->getMessage(), PHP_EOL; }
+        ');
+        $said = '';
+        try {
+            self::long($held, []);
+        } catch (TypeError $e) {
+            $said = $e->getMessage();
+        }
+        eval('echo $said, PHP_EOL;');
+        return 0;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(1)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    assert_eq!(
+        compiled(&program)?,
+        "heldheldnamed\n\
+         held(): Argument #1 ($held) must be of type Held, Other given\n\
+         maybe(): Argument #1 ($held) must be of type ?Held, Other given\n\
+         wrong(): Return value must be of type Held, Other returned\n\
+         A value of type array where another type is taken\n0\n"
+    );
+
+    Ok(())
+}
+
+/// PHP 8.5 prints these lines.
+#[cfg(feature = "llvm")]
+#[test]
+fn compiled_php_runs_the_generators_of_a_text() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Made
+{
+    public static function start(string $text): int
+    {
+        eval($text);
+        return 0;
+    }
+}
+";
+    let text = r#"
+function counted(int $from): Generator {
+    $sum = 0;
+    for ($i = $from; $i < $from + 3; $i++) {
+        $sent = yield $i;
+        $sum += $sent ?? 1;
+    }
+    return $sum;
+}
+foreach (counted(5) as $key => $value) { echo "$key:$value "; }
+$run = counted(1);
+echo $run->current(), $run->send(10), $run->send(20), " ";
+$run->send(30);
+echo $run->valid() ? "open " : "done ", $run->getReturn(), PHP_EOL;
+
+function outer() {
+    $got = yield from counted(7);
+    yield 'k' => $got;
+    yield from ['a' => 1, 'b' => 2];
+}
+foreach (outer() as $key => $value) { echo "$key=$value "; }
+echo PHP_EOL;
+
+class Held {
+    private $step = 2;
+    public function steps() { yield $this->step; yield $this->step * 2; }
+}
+foreach ((new Held())->steps() as $value) { echo $value; }
+
+$guarded = function () {
+    try { yield 1; } catch (Exception $caught) { yield $caught->getMessage(); } finally { echo " finally "; }
+};
+$run = $guarded();
+echo " ", $run->current(), " ", $run->throw(new Exception("thrown in"));
+$run->next();
+try { $run->rewind(); } catch (Exception $caught) { echo $caught->getMessage(); }
+echo PHP_EOL;
+
+function inner() {
+    try { yield 1; } catch (Exception $e) { yield 'inner ' . $e->getMessage(); }
+}
+function delegates() {
+    try { yield from inner(); } catch (Exception $e) { yield 'outer ' . $e->getMessage(); }
+}
+$g = delegates(); $g->current();
+echo $g->throw(new Exception('x')), PHP_EOL;
+
+function fails() { yield 1; throw new Exception('stop'); }
+$g = fails(); $g->current();
+try { $g->next(); } catch (Exception) {}
+try { $g->getReturn(); } catch (Exception $e) { echo $e->getMessage(), PHP_EOL; }
+
+function cleans() { try { yield 1; yield 2; } finally { echo "finally "; } }
+foreach (cleans() as $v) { echo $v, " "; break; }
+echo "after", PHP_EOL;
+$g = cleans(); $g->current(); $g = null; echo "after ";
+function nested() { try { try { yield 1; } finally { echo "in "; } } finally { echo "out "; } }
+function holds() { $held = nested(); foreach ($held as $v) { return $v; } }
+echo holds(), PHP_EOL;
+
+class Counted {
+    private $at = 0;
+    private $all = ['a' => 1, 'b' => 2];
+    public function rewind() { $this->at = 0; }
+    public function valid() { return $this->at < 2; }
+    public function current() { return $this->all[$this->key()]; }
+    public function key() { return $this->at == 0 ? 'a' : 'b'; }
+    public function next() { $this->at++; }
+}
+function many() { yield from new Counted(); }
+foreach (many() as $k => $v) { echo "$k=$v "; }
+function held($say) { try { $self = yield 1; yield 2; } finally { echo $say; } }
+function leave($say) { $g = held($say); $g->current(); $g->send($g); }
+for ($i = 0; $i < 20000; $i++) { leave($i == 0 ? "closed " : ""); }
+echo "end", PHP_EOL;
+"#;
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(text.as_bytes().to_vec())]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    assert_eq!(
+        compiled(&program)?,
+        "0:5 1:6 2:7 123 done 60\n0=7 1=8 2=9 k=3 a=1 b=2 \n24 1 thrown in finally Cannot rewind a generator that was already run\n\
+         inner x\nCannot get return value of a generator that hasn't returned\n\
+         1 finally after\nfinally after in out 1\na=1 b=2 closed end\n0\n"
+    );
 
     Ok(())
 }

@@ -313,12 +313,18 @@ fn rfind(text: &[u8], needle: &[u8], first: u8) -> Option<usize> {
 /// `replace` is shorter.
 #[must_use]
 pub fn str_replace(search: &[&[u8]], replace: &[&[u8]], subject: &[u8]) -> Vec<u8> {
+    str_replace_counting(search, replace, subject, &mut 0)
+}
+
+/// [`str_replace`], which adds to `count` each text it gave way.
+#[must_use]
+pub fn str_replace_counting(search: &[&[u8]], replace: &[&[u8]], subject: &[u8], count: &mut usize) -> Vec<u8> {
     let mut text = Cow::Borrowed(subject);
     for (at, needle) in search.iter().enumerate().filter(|(_, needle)| !needle.is_empty()) {
         let replacement = replace.get(at).copied().unwrap_or_default();
         let replaced = match **needle {
-            [byte] => replaced(&text, memchr_iter(byte, &text), 1, replacement),
-            _ => replaced(&text, memmem::find_iter(&text, needle), needle.len(), replacement),
+            [byte] => replaced(&text, memchr_iter(byte, &text), 1, replacement, count),
+            _ => replaced(&text, memmem::find_iter(&text, needle), needle.len(), replacement, count),
         };
         if let Some(replaced) = replaced {
             text = Cow::Owned(replaced);
@@ -334,8 +340,10 @@ fn replaced(
     found: impl Iterator<Item = usize> + Clone,
     length: usize,
     replacement: &[u8],
+    total: &mut usize,
 ) -> Option<Vec<u8>> {
     let count = found.clone().count();
+    *total += count;
     if count == 0 {
         return None;
     }
@@ -602,6 +610,42 @@ fn span(text: &[u8], characters: &[u8], wanted: bool) -> i64 {
     at.unwrap_or(text.len()) as i64
 }
 
+/// PHP's `strripos` with no offset: [`strrpos`] with ASCII letters lowered.
+#[must_use]
+pub fn strripos(text: &[u8], needle: &[u8]) -> Option<i64> {
+    strrpos(&text.to_ascii_lowercase(), &needle.to_ascii_lowercase())
+}
+
+/// PHP's `strrchr`: `text` from where the first byte of `needle` last is, or the part before it.
+#[must_use]
+pub fn strrchr<'text>(text: &'text [u8], needle: &[u8], before_needle: bool) -> Option<&'text [u8]> {
+    // An empty needle looks for the zero byte, which ends a C string.
+    let byte = needle.first().copied().unwrap_or(0);
+
+    memrchr(byte, text).map(|at| if before_needle { &text[..at] } else { &text[at..] })
+}
+
+/// PHP's `chunk_split`: `text` with `end` after each `length` bytes and after what is left.
+///
+/// # Errors
+///
+/// Returns PHP's `ValueError` for a `length` below 1.
+pub fn chunk_split(text: &[u8], length: i64, end: &[u8]) -> Result<Vec<u8>, ValueError> {
+    let Some(length) = usize::try_from(length).ok().filter(|&length| length > 0) else {
+        return Err(ValueError("chunk_split(): Argument #2 ($length) must be greater than 0"));
+    };
+    if text.is_empty() {
+        return Ok(end.to_vec());
+    }
+    let mut written = Vec::with_capacity(text.len() + text.len().div_ceil(length) * end.len());
+    for chunk in text.chunks(length) {
+        written.extend_from_slice(chunk);
+        written.extend_from_slice(end);
+    }
+
+    Ok(written)
+}
+
 /// PHP's `stripos`: where `needle` first starts in `text`, at `offset` or after it, with ASCII letters lowered.
 ///
 /// # Errors
@@ -678,6 +722,44 @@ pub fn substr_count(text: &[u8], needle: &[u8], offset: i64, length: Option<i64>
     };
 
     Ok(count as i64)
+}
+
+/// PHP's `strtr` of pairs: at each place the longest key that stands there gives way to its value, and what a pair
+/// wrote is not read again. An empty key is left out, with a warning.
+pub fn strtr_pairs(text: &[u8], pairs: &[(Vec<u8>, Vec<u8>)], warn: &mut Warn<'_>) -> Vec<u8> {
+    let mut held = std::collections::HashMap::with_capacity(pairs.len());
+    let mut lengths = Vec::new();
+    for (from, to) in pairs {
+        if from.is_empty() {
+            warn("strtr(): Ignoring replacement of empty string");
+            continue;
+        }
+        held.insert(from.as_slice(), to.as_slice());
+        lengths.push(from.len());
+    }
+    lengths.sort_unstable_by(|first, second| second.cmp(first));
+    lengths.dedup();
+    let mut written = Vec::with_capacity(text.len());
+    let mut at = 0;
+    while at < text.len() {
+        let found = lengths.iter().find_map(|&length| {
+            let part = text.get(at..at + length)?;
+
+            held.get(part).map(|to| (length, *to))
+        });
+        match found {
+            Some((length, to)) => {
+                written.extend_from_slice(to);
+                at += length;
+            }
+            None => {
+                written.push(text[at]);
+                at += 1;
+            }
+        }
+    }
+
+    written
 }
 
 /// PHP's `substr_replace` of one string: the range [`substr`] would take gives way to `replacement`.
@@ -1062,4 +1144,282 @@ fn allowed_tag(tag: &[u8], allow: &[u8]) -> bool {
     name.push(b'>');
 
     memchr::memmem::find(allow, &name).is_some()
+}
+
+/// PHP's `strcmp`: what the C library's `memcmp` answers, or else -1, 0 or 1 as the first is shorter, as long or longer.
+#[must_use]
+pub fn strcmp(first: &[u8], second: &[u8]) -> i64 {
+    // SAFETY: the call reads no more bytes of either text than the shorter one has.
+    let order = unsafe { libc::memcmp(first.as_ptr().cast(), second.as_ptr().cast(), first.len().min(second.len())) };
+    match order {
+        0 => first.len().cmp(&second.len()) as i64,
+        order => i64::from(order),
+    }
+}
+
+/// PHP's `strncasecmp`: [`strcasecmp`] of the first `length` bytes.
+///
+/// # Errors
+///
+/// Returns PHP's `ValueError` for a `length` below 0.
+pub fn strncasecmp(first: &[u8], second: &[u8], length: i64) -> Result<i64, ValueError> {
+    let Ok(length) = usize::try_from(length) else {
+        return Err(ValueError("strncasecmp(): Argument #3 ($length) must be greater than or equal to 0"));
+    };
+
+    Ok(strcasecmp(&first[..length.min(first.len())], &second[..length.min(second.len())]))
+}
+
+/// The side or sides `str_pad` adds to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PadType {
+    Left = 0,
+    Right = 1,
+    Both = 2,
+}
+
+/// PHP's `str_pad`.
+///
+/// # Errors
+///
+/// Returns PHP's `ValueError` for an empty `pad`, or a `side` that is none of the three.
+pub fn str_pad(text: &[u8], length: i64, pad: &[u8], side: i64) -> Result<Vec<u8>, ValueError> {
+    let added = match usize::try_from(length) {
+        Ok(length) if length > text.len() => length - text.len(),
+        _ => return Ok(text.to_vec()),
+    };
+    if pad.is_empty() {
+        return Err(ValueError("str_pad(): Argument #3 ($pad_string) must not be empty"));
+    }
+    let left = match side {
+        0 => added,
+        1 => 0,
+        2 => added / 2,
+        _ => {
+            return Err(ValueError(
+                "str_pad(): Argument #4 ($pad_type) must be STR_PAD_LEFT, STR_PAD_RIGHT, or STR_PAD_BOTH",
+            ));
+        }
+    };
+    let mut padded = Vec::new();
+    if padded.try_reserve_exact(text.len() + added).is_err() {
+        crate::throw::sharp_out_of_memory();
+    }
+    let fill = |padded: &mut Vec<u8>, count: usize| {
+        let end = padded.len() + count;
+        while padded.len() + pad.len() <= end {
+            padded.extend_from_slice(pad);
+        }
+        padded.extend_from_slice(&pad[..end - padded.len()]);
+    };
+    fill(&mut padded, left);
+    padded.extend_from_slice(text);
+    fill(&mut padded, added - left);
+
+    Ok(padded)
+}
+
+/// PHP's `wordwrap`: breaks `text` at spaces into lines of `width` bytes, and breaks a longer word only when `cut`.
+///
+/// # Errors
+///
+/// Returns PHP's `ValueError` for an empty `line_break`, or a `width` of 0 that cuts.
+pub fn wordwrap(text: &[u8], width: i64, line_break: &[u8], cut: bool) -> Result<Vec<u8>, ValueError> {
+    if text.is_empty() {
+        return Ok(Vec::new());
+    }
+    if line_break.is_empty() {
+        return Err(ValueError("wordwrap(): Argument #3 ($break) must not be empty"));
+    }
+    if width == 0 && cut {
+        return Err(ValueError(
+            "wordwrap(): Argument #4 ($cut_long_words) cannot be true when argument #2 ($width) is 0",
+        ));
+    }
+    let size = text.len();
+    let (mut start, mut space) = (0, 0);
+    // A width below 0 takes every byte past it, as 0 does where no word is cut.
+    let width = isize::try_from(width).unwrap_or(isize::MAX);
+    let reaches = |start: usize| start.saturating_add_signed(width);
+    let first_break = line_break[0];
+    // One byte that breaks, and no word cut, keeps the text's length.
+    if line_break.len() == 1 && !cut {
+        let mut wrapped = text.to_vec();
+        // The byte after the last space or break. Of a word's bytes, the last one says whether it passes the line.
+        let mut word = 0;
+        let passes = |at: usize, start: usize| at as isize - start as isize >= width;
+        for (at, &byte) in text.iter().enumerate() {
+            if byte != b' ' && byte != first_break {
+                continue;
+            }
+            if at > word && at > start && passes(at - 1, start) && start != space {
+                wrapped[space] = first_break;
+                start = space + 1;
+            }
+            if byte == first_break {
+                (start, space) = (at + 1, at + 1);
+            } else {
+                if passes(at, start) {
+                    wrapped[at] = first_break;
+                    start = at + 1;
+                }
+                space = at;
+            }
+            word = at + 1;
+        }
+        if size > word && size > start && passes(size - 1, start) && start != space {
+            wrapped[space] = first_break;
+        }
+
+        return Ok(wrapped);
+    }
+    let lines = usize::try_from(width).map_or(size, |width| size.checked_div(width).map_or(size, |lines| lines + 1));
+    let mut wrapped = Vec::with_capacity(size + lines.saturating_mul(line_break.len()));
+    let line = |wrapped: &mut Vec<u8>, from: usize, to: usize| {
+        wrapped.extend_from_slice(&text[from..to]);
+        wrapped.extend_from_slice(line_break);
+    };
+    let mut current = 0;
+    while current < size {
+        let special = memchr2(b' ', first_break, &text[current..]).map_or(size, |at| current + at);
+        // No byte of a word changes anything before the word passes the line.
+        if current < special {
+            let at = if width < 0 { current } else { current.max(reaches(start)) };
+            if at < special {
+                if cut && start >= space {
+                    line(&mut wrapped, start, at);
+                    (start, space) = (at, at);
+                    current = at + 1;
+                    continue;
+                }
+                if start < space {
+                    line(&mut wrapped, start, space);
+                    start = space + 1;
+                    space = start;
+                    current = at + 1;
+                    continue;
+                }
+            }
+            current = special;
+            continue;
+        }
+        if text[current] == first_break && text[current..].starts_with(line_break) {
+            current += line_break.len();
+            wrapped.extend_from_slice(&text[start..current]);
+            (start, space) = (current, current);
+            continue;
+        }
+        let long = current as isize - start as isize >= width;
+        if text[current] == b' ' {
+            if long {
+                line(&mut wrapped, start, current);
+                start = current + 1;
+            }
+            space = current;
+        } else if long && cut && start >= space {
+            line(&mut wrapped, start, current);
+            (start, space) = (current, current);
+        } else if long && start < space {
+            line(&mut wrapped, start, space);
+            start = space + 1;
+            space = start;
+        }
+        current += 1;
+    }
+    if start != current {
+        wrapped.extend_from_slice(&text[start.min(size)..]);
+    }
+
+    Ok(wrapped)
+}
+
+/// PHP's `strnatcmp`, or `strnatcasecmp` when `caseless`: -1, 0 or 1, with each run of digits compared as a number.
+#[must_use]
+pub fn natural_order(first: &[u8], second: &[u8], caseless: bool) -> i64 {
+    if first.is_empty() || second.is_empty() {
+        return first.len().cmp(&second.len()) as i64;
+    }
+    // C reads the zero that ends a string, so a byte past the end is 0 here.
+    let byte = |text: &[u8], at: usize| text.get(at).copied().unwrap_or(0);
+    let digit = |text: &[u8], at: usize| byte(text, at).is_ascii_digit();
+    let (mut one, mut two) = (0, 0);
+    while first[one] == b'0' && digit(first, one + 1) {
+        one += 1;
+    }
+    while second[two] == b'0' && digit(second, two + 1) {
+        two += 1;
+    }
+    loop {
+        while crate::ctype::is_space(byte(first, one)) {
+            one += 1;
+        }
+        while crate::ctype::is_space(byte(second, two)) {
+            two += 1;
+        }
+        if digit(first, one) && digit(second, two) {
+            // A run that starts with 0 is a fraction, whose first digit that differs decides. In any other the longer
+            // run is larger, and the first digit that differs decides between runs of one length.
+            let fraction = byte(first, one) == b'0' || byte(second, two) == b'0';
+            let mut leading = std::cmp::Ordering::Equal;
+            loop {
+                match (digit(first, one), digit(second, two)) {
+                    (false, false) => break,
+                    (false, true) => return -1,
+                    (true, false) => return 1,
+                    (true, true) => leading = leading.then(first[one].cmp(&second[two])),
+                }
+                if fraction && leading.is_ne() {
+                    break;
+                }
+                (one, two) = (one + 1, two + 1);
+            }
+            if leading.is_ne() {
+                return leading as i64;
+            }
+            match (one == first.len(), two == second.len()) {
+                (true, true) => return 0,
+                (true, false) => return -1,
+                (false, true) => return 1,
+                (false, false) => {}
+            }
+        }
+        let (mut left, mut right) = (byte(first, one), byte(second, two));
+        if caseless {
+            (left, right) = (left.to_ascii_uppercase(), right.to_ascii_uppercase());
+        }
+        if left != right {
+            return left.cmp(&right) as i64;
+        }
+        (one, two) = (one + 1, two + 1);
+        match (one >= first.len(), two >= second.len()) {
+            (true, true) => return 0,
+            (true, false) => return -1,
+            (false, true) => return 1,
+            (false, false) => {}
+        }
+    }
+}
+
+/// PHP's `levenshtein`: the least cost of turning `first` into `second`.
+#[must_use]
+pub fn levenshtein(first: &[u8], second: &[u8], insert: i64, replace: i64, delete: i64) -> i64 {
+    // Each row holds the cost of turning `first`'s bytes read so far into each start of `second`.
+    let mut row: Vec<i64> = (0..=second.len() as i64).map(|length| length.wrapping_mul(insert)).collect();
+    for &from in first {
+        let mut diagonal = row[0];
+        row[0] = diagonal.wrapping_add(delete);
+        for (at, &to) in second.iter().enumerate() {
+            let replaced = diagonal.wrapping_add(if from == to { 0 } else { replace });
+            diagonal = row[at + 1];
+            row[at + 1] = replaced.min(diagonal.wrapping_add(delete)).min(row[at].wrapping_add(insert));
+        }
+    }
+
+    row[second.len()]
+}
+
+/// PHP's `strrev`.
+#[must_use]
+pub fn strrev(text: &[u8]) -> Vec<u8> {
+    text.iter().rev().copied().collect()
 }

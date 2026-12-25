@@ -114,6 +114,7 @@ impl Front<'_> {
                 private: true,
                 declared_by: CLOSURE,
                 check: None,
+                written: Vec::new(),
             })
         });
         let class = mir::ClassId(self.used.len());
@@ -147,19 +148,28 @@ impl Front<'_> {
         let mut inner = Body { returns: Some((Type::Mixed, None)), ..Body::default() };
         let this = inner.temporary((Type::Object, Some(place)));
         let mut statements = Vec::new();
-        self.script_parameters(&mut inner, parameters, &mut statements)?;
+        self.script_parameters(b"{closure}", &mut inner, parameters, &mut statements)?;
         let count = inner.locals.len();
         for (at, (name, kind)) in taken.iter().zip(&kinds).enumerate() {
             let local = self.store(&mut inner, expression, name, *kind)?;
             let object = Box::new(mir::Expression::Local(this));
             statements.push(mir::Statement::Set(local, mir::Expression::Field(object, class, at)));
         }
-        inner.checked = self.check_of(hint.as_ref().map(|hint| &hint.hint));
+        let generator = match expression {
+            Expression::ArrowFunction(arrow) => super::generator::yields(Node::Expression(arrow.expression)),
+            Expression::Closure(closure) => {
+                closure.body.statements.iter().any(|statement| super::generator::yields(Node::Statement(statement)))
+            }
+            _ => false,
+        };
+        if !generator {
+            inner.checked = self.check_of(hint.as_ref().map(|hint| &hint.hint));
+        }
         match expression {
             Expression::ArrowFunction(arrow) => {
                 let mut given = self.value_of(&mut inner, arrow.expression, Type::Mixed)?;
                 if let Some(mask) = inner.checked {
-                    given = mir::Expression::Checked(mask, Box::new(given));
+                    given = self.check(mask, given, super::UNTOLD);
                 }
                 statements.push(mir::Statement::Return(Some(given)));
             }

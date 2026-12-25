@@ -1,0 +1,243 @@
+#!/usr/bin/env php
+<?php
+// Runs each PHP test of a folder, a `.phpt` file, through a native program that runs the test's file as text, and counts
+// what passes. It reads `SKIPIF`, `INI`, `ENV` and `ARGS` as PHP's run-tests.php does, and a skipped test is never a
+// pass. An `INI` setting is set as the test starts, by `ini_set`. A large folder takes several minutes, so a run starts no
+// test after its time is up, and the next run goes on. Each test's outcome is one line of sharp/build/phpt/<folder>.tsv.
+// It runs on macOS and Linux.
+
+const WORKERS = 6;
+const RUN_SECONDS = 230;
+const TEST_SECONDS = 20;
+const TEST_KIBIBYTES = 8_000_000;
+
+$root = dirname(__DIR__, 2);
+$folder = realpath($argv[1] ?? '') ?: exit("usage: sharp/bin/phpt <folder of tests>\n");
+in_array(PHP_OS, ['Darwin', 'Linux'], true) || exit("sharp/bin/phpt runs on macOS and Linux\n");
+$build = "$root/sharp/build/phpt";
+$name = trim(str_replace('/', '-', str_replace($root, '', $folder)), '-');
+$report = "$build/$name.tsv";
+$host = "$build/host";
+
+$tests = [];
+foreach (new RecursiveIteratorIterator(new RecursiveDirectoryIterator($folder, FilesystemIterator::SKIP_DOTS)) as $file) {
+    if ($file->getExtension() === 'phpt') {
+        $tests[] = substr($file->getPathname(), strlen($folder) + 1);
+    }
+}
+sort($tests);
+$done = [];
+foreach (is_file($report) ? file($report) : [] as $line) {
+    $done[explode("\t", $line)[1]] = true;
+}
+
+// A new round builds the program and copies the tests, which may write beside themselves.
+if ($done === [] || count($done) >= count($tests)) {
+    $done = [];
+    is_dir($build) || mkdir($build, 0777, true);
+    $platform = strtolower(PHP_OS) . '-' . php_uname('m');
+    $mago = "$root/sharp/build/$platform/mago";
+    $archive = "$mago/release/libmago_native.a";
+    $for = '';
+    putenv("CARGO_TARGET_DIR=$mago");
+    putenv("LLVM_SYS_231_PREFIX=$root/sharp/build/$platform-llvm/install");
+    $commands = [escapeshellarg("$root/sharp/llvm/build")];
+    if (PHP_OS === 'Linux') {
+        // The program links musl whole, as sharp/bin/native-program builds it, with a toolchain of the build folder.
+        $triple = php_uname('m') . '-unknown-linux-musl';
+        preg_match('/^channel = "(.*)"$/m', file_get_contents("$root/rust-toolchain.toml"), $channel);
+        putenv("RUSTUP_HOME=$root/sharp/build/rustup");
+        putenv('CC_' . str_replace('-', '_', $triple) . '=gcc');
+        $commands[] = escapeshellarg("$root/sharp/bin/network") . " rustup toolchain install $channel[1] "
+            . "--profile minimal --component clippy --target $triple";
+        $archive = "$mago/$triple/release/libmago_native.a";
+        $for = " --target $triple";
+        $libraries = "\"$(rustc --print sysroot)/lib/rustlib/$triple/lib/self-contained\"";
+    } else {
+        $libraries = '"$(xcrun --show-sdk-path)"';
+    }
+    putenv("SHARP_EVAL_ARCHIVE=$archive");
+    $commands[] = "cargo rustc -q --release -p mago-native --features interpret --lib --crate-type staticlib$for";
+    $commands[] = 'cargo build -q --release -p mago-native --features llvm,interpret --example phpt_host';
+    $commands[] = "SHARP_SYSTEM_LIBRARIES=$libraries " . escapeshellarg("$mago/release/examples/phpt_host") . ' '
+        . escapeshellarg($host);
+    foreach ($commands as $command) {
+        passthru('cd ' . escapeshellarg("$root/sharp/mago") . " && $command", $failed);
+        $failed === 0 || exit($failed);
+    }
+    for ($worker = 0; $worker < WORKERS; $worker++) {
+        // A test finds what the last round left beside it, so each round copies into an empty folder.
+        is_dir("$build/$worker/$name") && passthru('rm -rf ' . escapeshellarg("$build/$worker/$name"));
+        mkdir("$build/$worker/$name", 0777, true);
+        passthru('cp -R ' . escapeshellarg("$folder/.") . ' ' . escapeshellarg("$build/$worker/$name"));
+    }
+    file_put_contents($report, '');
+}
+
+function section(string $text, string $name): ?string
+{
+    return preg_match("/^--{$name}--\n(.*?)(?=^--[A-Z_]+--\n|\z)/ms", $text, $match) ? $match[1] : null;
+}
+
+/** The pattern PHP's run-tests.php makes of an EXPECTF section. */
+function pattern(string $expected): string
+{
+    $holds = [
+        '%e' => '\/', '%s' => '[^\r\n]+', '%S' => '[^\r\n]*', '%a' => '.+?', '%A' => '.*?', '%w' => '\s*',
+        '%i' => '[+-]?\d+', '%d' => '\d+', '%x' => '[0-9a-fA-F]+', '%c' => '.', '%0' => '\x00', '%%' => '%',
+        '%f' => '[+-]?(?:\d+|(?=\.\d))(?:\.\d+)?(?:[Ee][+-]?\d+)?',
+    ];
+    $written = '';
+    // What stands between two `%r` is a pattern already.
+    foreach (preg_split('/%r(.*?)%r/s', $expected, -1, PREG_SPLIT_DELIM_CAPTURE) as $at => $part) {
+        $written .= $at % 2 ? "($part)" : strtr(preg_quote($part, '/'), $holds);
+    }
+
+    return "/^$written\$/s";
+}
+
+/** The PHP that sets the test's `INI` settings, run before its file and its `SKIPIF`. */
+function settings(string $text, string $folder): string
+{
+    $written = "<?php\n";
+    foreach (explode("\n", str_replace('{PWD}', $folder, section($text, 'INI') ?? '')) as $line) {
+        [$name, $value] = array_map('trim', explode('=', $line, 2)) + [1 => null];
+        if ($value === null) {
+            continue;
+        }
+        // PHP reads a constant expression of an ini file, such as `E_ALL & ~E_NOTICE`, as its value.
+        $value = preg_match('/^E_[A-Z_ &|~^()]+$/', $value) ? eval("return $value;") : trim($value, '"');
+        $written .= 'ini_set(' . var_export($name, true) . ', ' . var_export((string) $value, true) . ");\n";
+    }
+
+    return $written;
+}
+
+/** The test's `ENV` section over the run's own environment. */
+function environment(string $text): array
+{
+    $environment = getenv();
+    foreach (explode("\n", section($text, 'ENV') ?? '') as $line) {
+        [$name, $value] = explode('=', $line, 2) + [1 => null];
+        if ($value !== null) {
+            $environment[$name] = $value;
+        }
+    }
+
+    return $environment;
+}
+
+/** The words of the test's `ARGS` section, as a shell splits them. */
+function arguments(string $text): array
+{
+    preg_match_all('/"([^"]*)"|\'([^\']*)\'|(\S+)/', section($text, 'ARGS') ?? '', $words, PREG_SET_ORDER);
+    $words = array_map(fn (array $word) => end($word), $words);
+
+    return ($words[0] ?? '') === '--' ? array_slice($words, 1) : $words;
+}
+
+/** What the program printed against what the test expects: its kind, and why where it did not pass. */
+function judged(string $text, string $printed, string $said, int $status): array
+{
+    // The host prints what its `run` gave after the text's own output.
+    $printed = str_ends_with($printed, "0\n") ? substr($printed, 0, -2) : $printed;
+    $printed = trim(str_replace("\r\n", "\n", $printed));
+    if (($expected = section($text, 'EXPECT')) !== null) {
+        $passed = $printed === trim($expected);
+    } elseif (($expected = section($text, 'EXPECTF')) !== null) {
+        $passed = preg_match(pattern(trim($expected)), $printed) === 1;
+    } else {
+        $expected = str_replace('/', '\/', trim(section($text, 'EXPECTREGEX') ?? ''));
+        $passed = preg_match("/^$expected\$/s", $printed) === 1;
+    }
+    if ($status === 0 && $passed) {
+        return ['pass', ''];
+    }
+    if (preg_match('/[^\n]*not (?:compiled|interpreted) yet[^\n]*/', $said . $printed, $refused)) {
+        return ['refused', $refused[0]];
+    }
+    if ($status < 0 || $status > 128 || (str_contains($said, 'panicked') && !str_contains($said . $printed, 'error: '))) {
+        return ['crash', "status $status " . strtok(trim($said), "\n")];
+    }
+
+    return ['differs', (string) strtok(trim($said), "\n")];
+}
+
+$left = array_values(array_filter($tests, fn (string $test) => !isset($done[$test])));
+$record = fopen($report, 'a');
+$note = function (string $kind, string $test, string $why = '') use ($record): void {
+    fwrite($record, "$kind\t$test\t" . substr(strtr($why, "\t\n", '  '), 0, 300) . "\n");
+};
+$running = [];
+$start = hrtime(true);
+$in_time = fn (): bool => hrtime(true) - $start < RUN_SECONDS * 1e9;
+// Starts a worker's program on one section of the test, its `SKIPIF` or its file.
+$begin = function (int $worker, string $test, string $text, string $section) use ($host, $build, $name): array {
+    $cwd = dirname("$build/$worker/$name/$test");
+    file_put_contents("$cwd/zc.ini.php", settings($text, $cwd));
+    file_put_contents("$cwd/zc.php", section($text, $section));
+    $streams = [1 => ['file', "$build/$worker/printed", 'w'], 2 => ['file', "$build/$worker/said", 'w']];
+    // Some tests take all the memory they can, so each gets 8 GB of address space, where the system caps it.
+    $capped = ['sh', '-c', 'ulimit -v ' . TEST_KIBIBYTES . ' 2>/dev/null; exec "$@"', 'sh', $host];
+    $command = [...$capped, ...($section === 'FILE' ? arguments($text) : [])];
+    $process = proc_open($command, $streams, $pipes, $cwd, environment($text));
+
+    return [$process, $test, $text, hrtime(true), $section];
+};
+while ($running !== [] || ($left !== [] && $in_time())) {
+    for ($worker = 0; $worker < WORKERS && $left !== [] && $in_time(); $worker++) {
+        if (isset($running[$worker])) {
+            continue;
+        }
+        $test = array_shift($left);
+        $text = str_replace("\r\n", "\n", file_get_contents("$folder/$test"));
+        if (section($text, 'FILE') === null) {
+            $note('other', $test);
+            continue;
+        }
+        $running[$worker] = $begin($worker, $test, $text, section($text, 'SKIPIF') === null ? 'FILE' : 'SKIPIF');
+    }
+    foreach ($running as $worker => [$process, $test, $text, $began, $section]) {
+        $state = proc_get_status($process);
+        if ($state['running'] && hrtime(true) - $began <= TEST_SECONDS * 1e9) {
+            continue;
+        }
+        if ($state['running']) {
+            proc_terminate($process, 9);
+            $note('crash', $test, $section === 'FILE' ? 'hangs' : 'SKIPIF hangs');
+        } elseif ($section === 'SKIPIF') {
+            proc_close($process);
+            $printed = ltrim(file_get_contents("$build/$worker/printed"));
+            // As run-tests.php does, a `SKIPIF` that says nothing of a skip, or can't run, leaves the test to run.
+            if (strncasecmp($printed, 'skip', 4) === 0) {
+                $note('skipped', $test, preg_replace('/0$/', '', strtok($printed, "\n")));
+                unset($running[$worker]);
+            } else {
+                $running[$worker] = $begin($worker, $test, $text, 'FILE');
+            }
+            continue;
+        } else {
+            $printed = file_get_contents("$build/$worker/printed");
+            $said = file_get_contents("$build/$worker/said");
+            $status = $state['signaled'] ? -$state['termsig'] : $state['exitcode'];
+            [$kind, $why] = judged($text, $printed, $said, $status);
+            $note($kind, $test, $why);
+        }
+        proc_close($process);
+        unset($running[$worker]);
+    }
+    usleep(1000);
+}
+
+$counts = [];
+foreach (file($report) as $line) {
+    $kind = explode("\t", $line)[0];
+    $counts[$kind] = ($counts[$kind] ?? 0) + 1;
+}
+ksort($counts);
+$ran = array_sum($counts);
+echo "$ran of ", count($tests), ':';
+foreach ($counts as $kind => $count) {
+    echo " $count $kind";
+}
+echo $ran < count($tests) ? ". Run it again to go on.\n" : ". Every outcome is in $report\n";

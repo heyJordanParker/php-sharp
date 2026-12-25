@@ -421,9 +421,9 @@ pub enum Expression {
     List(Element, Vec<Expression>),
     /// A value of the type as a value of any type.
     Boxed(Type, Box<Expression>),
-    /// The value of any type as an object of one of the classes, which the name says, as PHP checks a class type. It
-    /// stops the program for any other value.
-    Instance(Box<Expression>, Vec<ClassId>, Vec<u8>),
+    /// The value of any type as an object of one of the classes, which the name says, as PHP checks a class type. Any
+    /// other value throws PHP's `TypeError`, whose message is the last part.
+    Instance(Box<Expression>, Vec<ClassId>, Vec<u8>, Vec<u8>),
     /// A new `List` of the elements of the first list, then of the second.
     ListJoin(Element, Box<Expression>, Box<Expression>),
     /// The element of the list at the index, a value of the type. Throws for an index the list does not have.
@@ -488,8 +488,9 @@ pub enum Expression {
     /// An operator on two values of any type, which gives one.
     Mixed(MixedOperator, Box<Expression>, Box<Expression>),
     /// PHP's check of a value of any type against the declared types the mask names, as sharp/runtime's
-    /// `sharp_mixed_check` reads it.
-    Checked(u64, Box<Expression>),
+    /// `sharp_mixed_check` reads it, with the message of its `TypeError`. A script's check also names the classes an
+    /// object may be of, joined by `|`, where the type takes no other object.
+    Checked(u64, Box<Expression>, Vec<u8>, Vec<u8>),
     FloatToInt(Box<Expression>),
 }
 

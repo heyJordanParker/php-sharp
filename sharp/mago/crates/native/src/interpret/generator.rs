@@ -1,0 +1,384 @@
+//! PHP's `Generator`: a call of a function that holds a `yield` gives one, and it runs the function from one `yield` to
+//! the next. The object keeps the function's registers between two.
+
+use std::any::Any;
+use std::cell::RefCell;
+use std::ffi::c_void;
+use std::panic::AssertUnwindSafe;
+use std::panic::catch_unwind;
+use std::rc::Rc;
+use std::sync::Once;
+use std::sync::atomic::AtomicU32;
+use std::sync::atomic::Ordering;
+
+use sharp_runtime::mixed::Mixed;
+use sharp_runtime::names;
+use sharp_runtime::names::Visibility;
+use sharp_runtime::names::Words;
+use sharp_runtime::value::Kept;
+use sharp_runtime::value::Reference;
+
+use crate::eval::Console;
+use crate::eval::ended;
+use crate::eval::guarded;
+use crate::eval::taken;
+use crate::interpret::FRAME;
+use crate::interpret::Fault;
+use crate::interpret::Register;
+use crate::interpret::Written;
+use crate::interpret::run_frames;
+
+const METHODS: [&[u8]; 8] = [b"current", b"key", b"next", b"rewind", b"valid", b"send", b"throw", b"getReturn"];
+
+/// What a run of a generator's function takes, and what a `yield` leaves.
+#[derive(Default)]
+pub(super) struct Suspension {
+    pub at: usize,
+    /// Each open `try`: where it goes on, and the register that takes what it catches.
+    pub tries: Vec<(usize, Register)>,
+    /// What `throw` gives, which the function throws where it waits.
+    pub thrown: Option<Mixed>,
+    pub paused: Option<Paused>,
+}
+
+pub(super) struct Paused {
+    /// The key the `yield` gives, or none where it counts on.
+    pub key: Option<Mixed>,
+    pub value: Mixed,
+    pub into: Register,
+    /// Whether a `yield from` gave the key, which leaves the count as it is.
+    pub delegated: bool,
+    /// Where the function goes on when the generator is dropped here, or `u32::MAX` where it just goes.
+    pub dropped: u32,
+}
+
+struct Generator {
+    written: Rc<Written>,
+    function: usize,
+    stage: Stage,
+    key: Mixed,
+    current: Mixed,
+    next_key: i64,
+    /// Whether the function ran past its first `yield`, after which `rewind` is refused.
+    passed: bool,
+}
+
+enum Stage {
+    Waiting(Waiting),
+    /// What the function returned, or none where it threw.
+    Done(Option<Mixed>),
+}
+
+struct Waiting {
+    /// Where the function goes on, or zero before it starts.
+    at: usize,
+    /// The arguments before it starts, and its values registers after.
+    values: Vec<Mixed>,
+    words: Vec<i64>,
+    tries: Vec<(usize, Register)>,
+    /// The register the value `send` gives goes in.
+    into: Register,
+    dropped: u32,
+}
+
+thread_local! {
+    /// The words registers a run takes, which are a window of the whole size.
+    static WINDOWS: RefCell<Vec<Vec<i64>>> = RefCell::default();
+}
+
+/// What the table of names knows `Generator` by.
+fn declared() -> u32 {
+    static DECLARE: Once = Once::new();
+    static DECLARED: AtomicU32 = AtomicU32::new(0);
+    DECLARE.call_once(|| {
+        names::declare_interpreted(b"Iterator", b"Traversable");
+        let declared = names::declare_interpreted(b"Generator", b"Iterator");
+        DECLARED.store(declared, Ordering::Release);
+        for (number, name) in METHODS.iter().enumerate() {
+            let context = std::ptr::without_provenance::<c_void>(number);
+            names::declare_method(b"Generator", name, run_method, context, Visibility::Public, b"Generator", true);
+        }
+    });
+
+    DECLARED.load(Ordering::Acquire)
+}
+
+/// The generator a call of the function gives.
+pub(super) fn made(written: &Rc<Written>, function: usize, arguments: Vec<Mixed>) -> Mixed {
+    let waiting =
+        Waiting { at: 0, values: arguments, words: Vec::new(), tries: Vec::new(), into: 0, dropped: u32::MAX };
+    let generator = Generator {
+        written: Rc::clone(written),
+        function,
+        stage: Stage::Waiting(waiting),
+        key: Mixed::Null,
+        current: Mixed::Null,
+        next_key: 0,
+        passed: false,
+    };
+
+    Mixed::Object(Reference::keeping(declared(), Box::new(generator)))
+}
+
+/// Whether the object is a generator.
+pub(super) fn is_one(object: &Reference) -> bool {
+    object.declared() == Some(declared())
+}
+
+pub(super) fn is_in(value: &Mixed) -> bool {
+    matches!(value, Mixed::Object(object) if is_one(object))
+}
+
+/// Throws PHP's exception of the class where the generator was called from.
+fn refused(class: &[u8], message: &str) -> Fault {
+    if names::raise(class, message) { Fault::Thrown } else { Fault::Uncatchable }
+}
+
+/// Runs `used` on the generator, which is out of its object while its function runs.
+fn with<T>(object: &Reference, used: impl FnOnce(&mut Generator) -> Result<T, Fault>) -> Result<T, Fault> {
+    let kept = object.kept().ok_or(Fault::Form)?;
+    let Some(mut held) = kept.take() else {
+        return Err(refused(b"Error", "Cannot resume an already running generator"));
+    };
+    let any: &mut dyn Any = held.as_mut();
+    let result = any.downcast_mut::<Generator>().ok_or(Fault::Form).and_then(used);
+    kept.set(Some(held));
+
+    result
+}
+
+/// Goes to the first entry, or past the one it waits at, and gives the entry there.
+pub(super) fn step(object: &Reference, first: bool) -> Result<Option<(Mixed, Mixed)>, Fault> {
+    with(object, |generator| {
+        if first {
+            generator.rewind()?;
+        } else {
+            generator.advance(Mixed::Null, None)?;
+        }
+
+        Ok(generator.entry())
+    })
+}
+
+/// The entry it waits at, which it runs to where it has not started.
+pub(super) fn current(object: &Reference) -> Result<Option<(Mixed, Mixed)>, Fault> {
+    with(object, |generator| {
+        generator.start()?;
+
+        Ok(generator.entry())
+    })
+}
+
+/// Gives the `yield` it waits at what the generator around it was given.
+pub(super) fn delegate(object: &Reference, sent: Mixed, thrown: Option<Mixed>) -> Result<(), Fault> {
+    with(object, |generator| generator.advance(sent, thrown))
+}
+
+/// What its function returned.
+pub(super) fn returned(object: &Reference) -> Result<Mixed, Fault> {
+    with(object, Generator::returned)
+}
+
+impl Generator {
+    /// Runs the function from where it waits to its next `yield` or to its end. `sent` is what the `yield` it waits at
+    /// gives, and `thrown` what it throws there instead.
+    fn resume(&mut self, sent: Mixed, thrown: Option<Mixed>) -> Result<(), Fault> {
+        let Stage::Waiting(waiting) = &mut self.stage else {
+            return match thrown {
+                Some(exception) if names::throw(exception.clone()) => Err(Fault::Thrown),
+                Some(_) => Err(Fault::Uncatchable),
+                None => Ok(()),
+            };
+        };
+        let code = self.written.functions.get(self.function).ok_or(Fault::Form)?;
+        let mut values = std::mem::take(&mut waiting.values);
+        let arguments = if waiting.at == 0 {
+            std::mem::replace(&mut values, vec![Mixed::Null; code.values])
+        } else {
+            *values.get_mut(usize::from(waiting.into)).ok_or(Fault::Form)? = sent;
+            Vec::new()
+        };
+        let mut words = WINDOWS.try_with(|windows| windows.borrow_mut().pop()).ok().flatten().unwrap_or_default();
+        words.resize(words.len().max(FRAME), 0);
+        for (to, word) in words.iter_mut().zip(&waiting.words) {
+            *to = *word;
+        }
+        let tries = std::mem::take(&mut waiting.tries);
+        let mut suspension = Suspension { at: waiting.at, tries, thrown, paused: None };
+        let nothing = Mixed::Null;
+        let returned = run_frames(
+            &self.written,
+            self.function,
+            arguments,
+            &mut values,
+            &mut words,
+            Some(&mut suspension),
+            (&[], &nothing),
+            &mut Console,
+        );
+        let outcome = match (returned, suspension.paused) {
+            (Ok(_), Some(paused)) => {
+                waiting.at = suspension.at;
+                waiting.tries = suspension.tries;
+                waiting.into = paused.into;
+                waiting.dropped = paused.dropped;
+                waiting.words.clear();
+                waiting.words.extend(words.iter().take(code.words));
+                values.truncate(code.values);
+                waiting.values = values;
+                let key = paused.key.unwrap_or(Mixed::Int(self.next_key));
+                if let Mixed::Int(given) = key
+                    && !paused.delegated
+                    && given >= self.next_key
+                {
+                    self.next_key = given.saturating_add(1);
+                }
+                (self.key, self.current) = (key, paused.value);
+                Ok(())
+            }
+            (returned, _) => {
+                (self.key, self.current) = (Mixed::Null, Mixed::Null);
+                match returned {
+                    Ok(value) => {
+                        self.stage = Stage::Done(Some(value));
+                        Ok(())
+                    }
+                    Err(fault) => {
+                        self.stage = Stage::Done(None);
+                        Err(fault)
+                    }
+                }
+            }
+        };
+        // A window goes back for the next run, unless the thread is ending.
+        let _ = WINDOWS.try_with(|windows| windows.borrow_mut().push(words));
+
+        outcome
+    }
+
+    /// Runs the function to its first `yield`, where it has not started.
+    fn start(&mut self) -> Result<(), Fault> {
+        if matches!(&self.stage, Stage::Waiting(waiting) if waiting.at == 0) {
+            self.resume(Mixed::Null, None)?;
+        }
+
+        Ok(())
+    }
+
+    /// Goes on past the `yield` the function waits at.
+    fn advance(&mut self, sent: Mixed, thrown: Option<Mixed>) -> Result<(), Fault> {
+        self.start()?;
+        self.passed = true;
+
+        self.resume(sent, thrown)
+    }
+
+    fn rewind(&mut self) -> Result<(), Fault> {
+        self.start()?;
+        if self.passed {
+            return Err(refused(b"Exception", "Cannot rewind a generator that was already run"));
+        }
+
+        Ok(())
+    }
+
+    fn entry(&self) -> Option<(Mixed, Mixed)> {
+        matches!(self.stage, Stage::Waiting(_)).then(|| (self.key.clone(), self.current.clone()))
+    }
+
+    fn returned(&mut self) -> Result<Mixed, Fault> {
+        self.start()?;
+        match &self.stage {
+            Stage::Done(Some(value)) => Ok(value.clone()),
+            _ => Err(refused(b"Exception", "Cannot get return value of a generator that hasn't returned")),
+        }
+    }
+
+    fn method(&mut self, name: &[u8], argument: Mixed) -> Result<Mixed, Fault> {
+        Ok(match name {
+            b"current" => {
+                self.start()?;
+                self.current.clone()
+            }
+            b"key" => {
+                self.start()?;
+                self.key.clone()
+            }
+            b"valid" => {
+                self.start()?;
+                Mixed::Bool(self.entry().is_some())
+            }
+            b"next" => {
+                self.advance(Mixed::Null, None)?;
+                Mixed::Null
+            }
+            b"send" => {
+                self.advance(argument, None)?;
+                self.current.clone()
+            }
+            b"throw" => {
+                self.advance(Mixed::Null, Some(argument))?;
+                self.current.clone()
+            }
+            b"rewind" => {
+                self.rewind()?;
+                Mixed::Null
+            }
+            _ => self.returned()?,
+        })
+    }
+}
+
+impl Kept for Generator {
+    fn values(&mut self, seen: &mut dyn FnMut(&mut Mixed)) {
+        seen(&mut self.key);
+        seen(&mut self.current);
+        match &mut self.stage {
+            Stage::Waiting(waiting) => waiting.values.iter_mut().for_each(seen),
+            Stage::Done(Some(value)) => seen(value),
+            Stage::Done(None) => {}
+        }
+    }
+
+    fn closes(&self) -> bool {
+        matches!(&self.stage, Stage::Waiting(waiting) if waiting.dropped != u32::MAX)
+    }
+
+    fn close(&mut self) {
+        let Stage::Waiting(waiting) = &mut self.stage else {
+            return;
+        };
+        waiting.at = waiting.dropped as usize;
+        waiting.dropped = u32::MAX;
+        // What it throws is on its way out to the code that dropped it.
+        drop(catch_unwind(AssertUnwindSafe(|| self.resume(Mixed::Null, None))));
+        // A `finally` that yields has no one to go on for.
+        self.stage = Stage::Done(None);
+    }
+}
+
+/// A generator dropped where a `finally` is open runs it.
+impl Drop for Generator {
+    fn drop(&mut self) {
+        if self.closes() {
+            self.close();
+        }
+    }
+}
+
+unsafe extern "C" fn run_method(context: *const c_void, arguments: *const Words, count: usize) -> Words {
+    let name = METHODS.get(context.addr()).copied().unwrap_or(b"getReturn");
+    // SAFETY: the caller gives `count` values, and one holder of each.
+    let mut arguments = unsafe { taken(arguments, count) }.into_iter();
+    let object = arguments.next();
+    let argument = arguments.next().unwrap_or(Mixed::Null);
+    let returned = guarded(|| {
+        let Some(Mixed::Object(object)) = object else {
+            return Err("A method of a `Generator` with no object".into());
+        };
+
+        Ok(Words::new(with(&object, |generator| generator.method(name, argument)).map_err(Fault::message)?))
+    });
+
+    ended(returned)
+}
