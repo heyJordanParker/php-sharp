@@ -5805,7 +5805,6 @@ impl<'program> Front<'program, '_> {
                         Type::Float
                         | Type::Array
                         | Type::Mixed
-                        | Type::Object
                         | Type::Async
                         | Type::List(_)
                         | Type::Table { .. }
