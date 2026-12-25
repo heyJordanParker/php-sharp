@@ -325,3 +325,22 @@ fn range_counts_as_phps_does() {
     assert_eq!(counted(Mixed::Int(1), Mixed::Int(2), Some(0)), Err(refused));
     assert_eq!(warned, ["range(): Argument #1 ($start) must not be empty, casted to 0"]);
 }
+
+#[test]
+fn arrays_nested_very_deep_compare_without_running_out_of_stack() {
+    let nested = || {
+        let mut array = Mixed::Array(Array::new());
+        for _ in 0..50_000 {
+            let mut outer = Array::new();
+            outer.push(array);
+            array = Mixed::Array(outer);
+        }
+        array
+    };
+    let (one, two) = (nested(), nested());
+
+    assert!(one.identical(&two));
+    assert!(one.equals(&two));
+    // Dropping them runs once per level, more than a test's thread holds.
+    std::mem::forget((one, two));
+}
