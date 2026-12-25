@@ -111,6 +111,7 @@ pub unsafe extern "C" fn sharp_uncaught(exception: *const Exception) -> ! {
     let exception = unsafe { &*exception };
     // SAFETY: the caller's contract above.
     let report = unsafe { report(exception) };
+    crate::handlers::sharp_shutdown();
     crate::console::end(&format!("error: {report}"));
 }
 
