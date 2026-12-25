@@ -463,7 +463,7 @@ pub(crate) struct AsyncRead {
     pub(crate) compound: bool,
     pub(crate) value: String,
     pub(crate) value_type: TUnion,
-    /// The read is an array's value, so it gives one element of the type wanted, and not that type.
+    /// The read is an array's value or the array an index reads, so what it gives is not the whole type wanted.
     pub(crate) element: bool,
     pub(crate) within: Within,
     pub(crate) from_variable: bool,
@@ -672,7 +672,7 @@ pub(crate) fn note_async_expression<'ctx, 'arena>(
     if let mago_syntax::cst::Expression::ArrayAccess(access) = expression.unparenthesized()
         && let Some(read) = context.async_reads.get(&access.array.span()).cloned()
     {
-        context.async_reads.insert(expression.span(), AsyncRead { alias: true, ..read });
+        context.async_reads.insert(expression.span(), AsyncRead { alias: true, element: true, ..read });
     }
     let coalesced = matches!(
         expression.unparenthesized(),
@@ -720,12 +720,14 @@ pub(crate) fn note_async_expression<'ctx, 'arena>(
     let compound =
         origin.map_or_else(|| is_compound(expression), |origin| context.compound_async_origins.contains(&origin));
     let origin = origin.unwrap_or_else(|| expression.span());
+    let value_type =
+        if context.coalesced_async_origins.contains(&origin) { value.to_non_nullable() } else { value.clone() };
     let read = AsyncRead {
         origin,
         call: text(context, origin),
         compound,
         value: display_type(context, &value),
-        value_type: value,
+        value_type,
         element: false,
         within: within(context, block_context),
         from_variable: variable.is_some(),
@@ -920,6 +922,11 @@ pub(crate) fn note_async_assignment<'ctx, 'arena>(
                     .and_then(|left| async_value(context.codebase, left))
                     .is_some() =>
         {
+            // A fallback that gives no `null` leaves the local without one once the call is awaited.
+            if artifacts.get_expression_type(binary.rhs).is_some_and(|fallback| !fallback.is_nullable()) {
+                context.coalesced_async_origins.insert(binary.lhs.span());
+            }
+
             binary.lhs
         }
         _ => value,
