@@ -316,7 +316,7 @@ jobs:
           fi
       - name: Upload the timing report of the mago build
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: ./.github/actions/upload-artifact
         with:
           name: mago-build-timings-linux
           path: sharp/build/linux-x86_64/mago/cargo-timings/cargo-timing.html
@@ -336,7 +336,7 @@ jobs:
             "$build/sapi/http/library" sharp/composer/.sharp \
             -T <(sed "s#^#$build/mago/debug/#" "$build/mago/debug/layout")
       - name: Upload the engine and mago for the suites
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: ./.github/actions/upload-artifact
         with:
           name: build-linux
           path: ${{ runner.temp }}/build.tar.zst
@@ -358,7 +358,7 @@ jobs:
             "sharp/build/linux-$(uname -m)/install/lib/libphp.so" sharp/composer/.sharp \
             --files-from "$RUNNER_TEMP/test-binaries"
       - name: Upload Mago's test binaries
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: ./.github/actions/upload-artifact
         with:
           name: tests-linux
           path: ${{ runner.temp }}/tests.tar.zst
@@ -378,7 +378,7 @@ jobs:
       - &upload-test-report
         name: Upload the test report
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: ./.github/actions/upload-artifact
         with:
           name: test-report-${{ github.job }}
           path: sharp/build/test-report.xml
@@ -561,7 +561,7 @@ jobs:
       - name: Pack the engine mago links
         run: tar --zstd --dereference -cf "$RUNNER_TEMP/mago-engine.tar.zst" sharp/build/linux-${{ matrix.architecture }}-engine/install
       - name: Upload the engine mago links
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: ./.github/actions/upload-artifact
         with:
           name: mago-engine-linux-${{ matrix.architecture }}
           path: ${{ runner.temp }}/mago-engine.tar.zst
@@ -675,7 +675,7 @@ jobs:
       # The release sharp, for PLAIN_PHP and SPEED, which run on x86_64 alone.
       - name: Upload the release sharp for PLAIN_PHP and SPEED
         if: matrix.architecture == 'x86_64'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: ./.github/actions/upload-artifact
         with:
           name: sharp-${{ runner.os }}
           path: ${{ steps.layout.outputs.paths }}
@@ -695,7 +695,7 @@ jobs:
           tar --zstd --dereference -cf "$RUNNER_TEMP/library-code.tar.zst" -C "$install" \
             bin/layout -T <(sed 's#^#bin/#' "$release/layout")
       - name: Upload the standard library's code and sharp
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: ./.github/actions/upload-artifact
         with:
           name: library-code-linux-${{ matrix.architecture }}
           path: ${{ runner.temp }}/library-code.tar.zst
@@ -704,7 +704,7 @@ jobs:
       # cargo's report of each crate's compile in the release build, the profile that picks the next cut of its time.
       - name: Upload cargo's timings of the release build
         if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: ./.github/actions/upload-artifact
         with:
           name: cargo-timings-linux-${{ matrix.architecture }}
           path: sharp/build/linux-${{ matrix.architecture }}/mago/cargo-timings/
@@ -964,7 +964,7 @@ jobs:
           { echo 'lines<<RISES'; jq -r '.rises[] | "- " + .' sharp/build/speed/speed.json; echo RISES; } >> "$GITHUB_OUTPUT"
       - name: Upload what the run counted, a push run's the baseline of the changes after it
         if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: ./.github/actions/upload-artifact
         with:
           name: speed
           path: sharp/build/speed/speed.json
@@ -973,7 +973,7 @@ jobs:
       # them with master's, as benchmark/speed.php's counted explains (#1890).
       - name: Upload the counted runs' per-function profiles
         if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: ./.github/actions/upload-artifact
         with:
           name: speed-profile
           path: sharp/build/speed/profile
@@ -1101,7 +1101,7 @@ jobs:
       - &upload-shard-test-report
         name: Upload the test report
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: ./.github/actions/upload-artifact
         with:
           name: test-report-${{ github.job }}-${{ matrix.shard }}
           path: sharp/build/test-report.xml
@@ -1407,7 +1407,7 @@ jobs:
           { echo 'lines<<RISES'; jq -r '.rises[] | "- " + .' sharp/build/request/request.json; echo RISES; } >> "$GITHUB_OUTPUT"
       - name: Upload what the run counted, a push run's the baseline of the changes after it
         if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: ./.github/actions/upload-artifact
         with:
           name: speed-request
           path: sharp/build/request/*.json
@@ -1528,7 +1528,7 @@ jobs:
       - name: Check that php-http holds every symbol its order file names
         run: sharp/bin/check text-order
       - name: Upload php-http
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: ./.github/actions/upload-artifact
         with:
           name: php-http-linux-${{ matrix.architecture }}
           path: ${{ env.PHP_HTTP }}
@@ -1616,7 +1616,7 @@ jobs:
           mkdir "$RUNNER_TEMP/archive"
           tar -czf "$RUNNER_TEMP/archive/install.tar.gz" -C "$RUNNER_TEMP" install
       - name: Upload the archive for BOOT_IMAGE
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: ./.github/actions/upload-artifact
         with:
           name: archive-${{ matrix.architecture }}
           path: ${{ runner.temp }}/archive/install.tar.gz
@@ -1957,7 +1957,7 @@ jobs:
       # Each suite's time and each test's, which the timeline shows as the one step above (#855).
       - name: Upload the test reports
         if: ${{ !cancelled() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: ./.github/actions/upload-artifact
         with:
           name: test-report
           path: sharp/build/test-report.xml
