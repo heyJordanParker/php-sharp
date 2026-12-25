@@ -6485,5 +6485,109 @@ card 42,cash
 OUTPUT
 echo "The native program's own class of a library name ran as expected."
 
+# `properties()` and `fields()` of a class value, spec section 25.
+cd "$project"
+"$sharp" new console members-read-app
+cd members-read-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        const properties = typeof(Child).properties();
+        this.console.writeLine(properties.map(property => property.name).join(","));
+        for (const property of properties) {
+            this.console.writeLine(`${property.name} ${property.declaringClass.name()} ${property.type.name()}`);
+            const reach = property.setVisibility == null ? "none" : "some";
+            this.console.writeLine(
+                `${property.visibility == Visibility.Public} ${reach} ${property.isInitOnly}`);
+            this.console.writeLine(
+                `${property.isStatic} ${property.isVirtual} ${property.isAbstract} ${property.isOverride}`);
+        }
+        const fields = typeof(Child).fields();
+        this.console.writeLine(fields.map(stored => stored.name).join(","));
+        for (const stored of fields) {
+            this.console.writeLine(`${stored.name} ${stored.declaringClass.name()} ${stored.type.name()}`);
+            this.console.writeLine(`${stored.visibility == Visibility.Private} ${stored.isStatic}`);
+        }
+        this.console.writeLine(`${typeof(int).properties().count()} ${typeof(Empty).fields().count()}`);
+    }
+}
+SHARP
+cat > app/Base.sharp <<'SHARP'
+namespace App;
+
+internal class Base
+{
+    public int id { get; private set; } = 1;
+    private List<string> tags = [];
+    public virtual string kind { get; } = "base";
+}
+SHARP
+cat > app/Child.sharp <<'SHARP'
+namespace App;
+
+internal class Child : Base
+{
+    private int? stock = null;
+    public string name { get; init; } = "tea";
+    public string label => this.name.uppercase();
+    internal float weight { get; set; } = 1.5;
+
+    public Child(public bool sold { get; } = false, private int count = 0) : super() {}
+}
+SHARP
+cat > app/Empty.sharp <<'SHARP'
+namespace App;
+
+internal class Empty {}
+SHARP
+"$sharp" debug native "$project/member-reads" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/member-reads" > member-reads.out
+diff - member-reads.out <<'OUTPUT'
+name,label,weight,sold,id,kind
+name App.Child string
+false some true
+false false false false
+label App.Child string
+false none false
+false false false false
+weight App.Child float
+false some false
+false false false false
+sold App.Child bool
+false none false
+false false false false
+id App.Base int
+false some false
+false false false false
+kind App.Base string
+false none false
+false true false false
+stock,name,weight,sold,count,id,tags
+stock App.Child int?
+true false
+name App.Child string
+false false
+weight App.Child float
+false false
+sold App.Child bool
+false false
+count App.Child int
+true false
+id App.Base int
+false false
+tags App.Base List<string>
+true false
+0 0
+OUTPUT
+echo "The native program's properties and fields of a class value ran as expected."
+
 cd "$root"
 "$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" sharp/bin/spec --native "$SHARP_RUNTIME_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES" "$sharp"

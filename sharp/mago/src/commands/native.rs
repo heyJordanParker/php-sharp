@@ -216,6 +216,18 @@ impl Named {
             let classes: [&[u8]; 3] = [b"sharp\\constructor", b"sharp\\parameter", b"sharp\\visibility"];
             self.made.extend(classes.map(<[u8]>::to_vec));
         }
+        for (member, class) in [("properties", &b"sharp\\property"[..]), ("fields", &b"sharp\\field"[..])] {
+            let calls = Node::Program(program).filter_map(|node| match node {
+                Node::MethodCall(call) if members => match &call.method {
+                    ClassLikeMemberSelector::Identifier(name) if name.value == member.as_bytes() => Some(()),
+                    _ => None,
+                },
+                _ => None,
+            });
+            if !calls.is_empty() {
+                self.made.extend([class.to_vec(), b"sharp\\visibility".to_vec()]);
+            }
+        }
         // A call of an extension's method names no class, so each method call takes the classes of `string`'s and
         // `List`'s.
         let calls = Node::Program(program).filter_map(|node| matches!(node, Node::MethodCall(_)).then_some(()));
