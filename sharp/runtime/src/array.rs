@@ -471,24 +471,30 @@ pub fn array_key_first(array: &Array) -> Mixed {
 /// PHP's `array_sum`, a `float` once a `float` is added or an int overflows.
 #[must_use]
 pub fn array_sum(array: &Array, warn: &mut Warn<'_>) -> Mixed {
-    if let Some(values) = array.listed() {
-        let mut whole = 0i64;
-        let ints = values.iter().take_while(|value| match value {
-            Mixed::Int(value) => whole.checked_add(*value).map(|sum| whole = sum).is_some(),
-            _ => false,
-        });
-        let counted = ints.count();
-
-        return values[counted..].iter().fold(Mixed::Int(whole), |sum, value| folded(&SUM, sum, value, warn));
-    }
-
-    array.iter().fold(Mixed::Int(0), |sum, (_, value)| folded(&SUM, sum, &value, warn))
+    reduced(&SUM, 0, array, warn)
 }
 
 /// PHP's `array_product`, a `float` once a `float` is multiplied in or an int overflows.
 #[must_use]
 pub fn array_product(array: &Array, warn: &mut Warn<'_>) -> Mixed {
-    array.iter().fold(Mixed::Int(1), |product, (_, value)| folded(&PRODUCT, product, &value, warn))
+    reduced(&PRODUCT, 1, array, warn)
+}
+
+/// `array` folded with the operator from `start`. A list's ints are folded as ints until one does not fit.
+#[inline(always)]
+fn reduced(operator: &Operator, start: i64, array: &Array, warn: &mut Warn<'_>) -> Mixed {
+    if let Some(values) = array.listed() {
+        let mut whole = start;
+        let ints = values.iter().take_while(|value| match value {
+            Mixed::Int(value) => (operator.ints)(whole, *value).map(|next| whole = next).is_some(),
+            _ => false,
+        });
+        let counted = ints.count();
+
+        return values[counted..].iter().fold(Mixed::Int(whole), |so_far, value| folded(operator, so_far, value, warn));
+    }
+
+    array.iter().fold(Mixed::Int(start), |so_far, (_, value)| folded(operator, so_far, &value, warn))
 }
 
 /// The operator `array_sum` or `array_product` folds an array with, and what PHP's warnings call both.

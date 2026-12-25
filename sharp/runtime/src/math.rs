@@ -323,27 +323,33 @@ const DIGITS: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
 /// PHP's `decbin`: a negative int as its two's complement.
 #[must_use]
 pub fn decbin(value: i64) -> Vec<u8> {
-    format!("{:b}", value.cast_unsigned()).into_bytes()
+    shifted(value, 1)
 }
 
 /// PHP's `decoct`: a negative int as its two's complement.
 #[must_use]
 pub fn decoct(value: i64) -> Vec<u8> {
-    format!("{:o}", value.cast_unsigned()).into_bytes()
+    shifted(value, 3)
+}
+
+/// The bits of `value` in digits of `bits` bits each, with no leading zero.
+#[inline]
+fn shifted(value: i64, bits: u32) -> Vec<u8> {
+    let mut left = value.cast_unsigned();
+    let digits = 64u32.saturating_sub(left.leading_zeros()).div_ceil(bits).max(1);
+    let mut written = vec![0; usize::try_from(digits).unwrap_or(1)];
+    for byte in written.iter_mut().rev() {
+        *byte = DIGITS[usize::try_from(left & ((1 << bits) - 1)).unwrap_or_default()];
+        left >>= bits;
+    }
+
+    written
 }
 
 /// PHP's `dechex`: a negative int as its two's complement.
 #[must_use]
 pub fn dechex(value: i64) -> Vec<u8> {
-    let mut left = value.cast_unsigned();
-    let digits = 64u32.saturating_sub(left.leading_zeros()).div_ceil(4).max(1);
-    let mut written = vec![0; usize::try_from(digits).unwrap_or(1)];
-    for byte in written.iter_mut().rev() {
-        *byte = DIGITS[usize::try_from(left & 15).unwrap_or_default()];
-        left >>= 4;
-    }
-
-    written
+    shifted(value, 4)
 }
 
 /// PHP's `base_convert`.
