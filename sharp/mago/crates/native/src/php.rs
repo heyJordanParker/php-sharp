@@ -976,7 +976,7 @@ impl<'program> Front<'program> {
                 None if classes::is_std_class(name.value()) => Type::Mixed,
                 None => return self.refuse(node, "A class that no file declares"),
             },
-            None | Some(Hint::Mixed(_)) => Type::Mixed,
+            None | Some(Hint::Mixed(_) | Hint::Never(_)) => Type::Mixed,
             Some(hint) if is_checked(hint) => Type::Mixed,
             _ => return self.refuse(node, "A parameter, property or return of this type"),
         };
@@ -1126,7 +1126,14 @@ impl<'program> Front<'program> {
         let Some(hint) = hint else {
             return mir::Statement::Return(Some(mir::Expression::Null(Type::Mixed)));
         };
-        let told = [of, b"(): Return value must be of type ", &type_written(hint), b", none returned"].concat();
+        let told = match hint {
+            Hint::Never(_) => {
+                let method = of.contains(&b':') && !of.starts_with(b"Closure@");
+                let kind: &[u8] = if method { b"method" } else { b"function" };
+                [of, b"(): never-returning ", kind, b" must not implicitly return"].concat()
+            }
+            _ => [of, b"(): Return value must be of type ", &type_written(hint), b", none returned"].concat(),
+        };
         let thrown = self.check(0, mir::Expression::Null(Type::Mixed), &told);
 
         mir::Statement::Evaluate(thrown)
