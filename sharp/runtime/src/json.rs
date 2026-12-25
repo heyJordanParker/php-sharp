@@ -1,5 +1,6 @@
 //! ext/json's `json_encode` and `json_decode`, with objects decoded as arrays.
 
+use crate::classes::std_class;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
 use crate::mixed::key_of;
@@ -82,7 +83,10 @@ pub(crate) fn json_written(value: &Mixed, flags: u32, indent: usize) -> Result<V
 /// Whether `value` is an object, or holds one. Compiled code gives no class's properties to write it by yet.
 fn holds_object(value: &Mixed) -> bool {
     match value {
-        Mixed::Object(_) => true,
+        Mixed::Object(object) => match std_class::properties(object) {
+            Some(properties) => properties.iter().any(|(_, held)| holds_object(&held)),
+            None => true,
+        },
         Mixed::Array(array) => array.iter().any(|(_, held)| holds_object(&held)),
         Mixed::Map(table) | Mixed::Set(table) => table.iter().any(|(_, slot)| holds_object(&Mixed::of_slot(slot))),
         _ => false,
@@ -121,7 +125,10 @@ impl Encoder {
                 let entries = table.iter().map(|(key, slot)| (key.clone(), Mixed::of_slot(slot)));
                 self.entries(self.flags & FORCE_OBJECT == 0, table.len(), entries)?;
             }
-            Mixed::Object(_) => object(),
+            Mixed::Object(held) => match std_class::properties(held) {
+                Some(properties) => self.entries(false, properties.len(), properties.iter())?,
+                None => object(),
+            },
             Mixed::Resource(_) => return Err(JsonError::UnsupportedType),
         }
 

@@ -2067,10 +2067,38 @@ $o->inner->word = $o->name . '!';
 echo $o->name, ' ', $o->count, ' ', $o->inner->word, PHP_EOL;
 echo $o->missing;
 echo 'end', PHP_EOL;
+var_export($o); echo PHP_EOL;
+print_r($o->inner);
+echo json_encode($o), PHP_EOL;
+foreach ($o as $name => $value) { echo $name, ';'; }
+$held = (array) $o->inner;
+echo $held['word'], PHP_EOL;
+echo isset($o->name), isset($o->none), PHP_EOL;
+unset($o->inner, $o->count);
+echo json_encode($o), PHP_EOL;
 ";
 
 /// What PHP 8.5 prints, up to the warning's file.
 const STD_CLASS_PRINTS: &str = "Ada 4 Ada!\n\nWarning: Undefined property: stdClass::$missing in ";
+
+const STD_CLASS_ENDS: &str = r#"end
+(object) array(
+   'name' => 'Ada',
+   'count' => 4,
+   'inner' => 
+  (object) array(
+     'word' => 'Ada!',
+  ),
+)
+stdClass Object
+(
+    [word] => Ada!
+)
+{"name":"Ada","count":4,"inner":{"word":"Ada!"}}
+name;count;inner;Ada!
+1
+{"name":"Ada"}
+"#;
 
 #[test]
 fn a_text_s_std_class_gives_php_s_answers() -> Result<(), Box<dyn std::error::Error>> {
@@ -2078,7 +2106,7 @@ fn a_text_s_std_class_gives_php_s_answers() -> Result<(), Box<dyn std::error::Er
     mago_native::eval::run(STD_CLASS.as_bytes(), &mut output)?;
     let output = String::from_utf8(output)?;
 
-    assert!(output.starts_with(STD_CLASS_PRINTS) && output.ends_with("end\n"), "{output}");
+    assert!(output.starts_with(STD_CLASS_PRINTS) && output.ends_with(STD_CLASS_ENDS), "{output}");
 
     Ok(())
 }
@@ -2095,7 +2123,7 @@ fn compiled_php_s_std_class_gives_php_s_answers() -> Result<(), Box<dyn std::err
 
     let output = compiled(&Program { classes, functions, main: FunctionId(0) })?;
 
-    assert!(output.starts_with(STD_CLASS_PRINTS) && output.ends_with("end\n1\n"), "{output}");
+    assert!(output.starts_with(STD_CLASS_PRINTS) && output.ends_with(&format!("{STD_CLASS_ENDS}1\n")), "{output}");
 
     Ok(())
 }
