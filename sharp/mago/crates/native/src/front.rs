@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::PoisonError;
 
+use mago_analyzer::effects::Effects;
 use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::metadata::module::BindingMetadata;
 use mago_codex::metadata::module::BindingValueMetadata;
@@ -921,7 +922,7 @@ pub fn bindings(
     codebase: &CodebaseMetadata,
     tests: bool,
 ) -> Result<Vec<Bound>, Unsupported> {
-    let front = Front { checked, codebase, used: RefCell::default(), tests, changing: HashSet::default() };
+    let front = Front { checked, codebase, used: RefCell::default(), tests, changing: HashSet::default(), effects: None };
     let mut bindings = Vec::new();
     for (kind, binding, written) in front.module_bindings() {
         let value = match &binding.value {
@@ -3196,8 +3197,10 @@ pub fn declare(
     checked: &CheckedProgram<'_>,
     codebase: &CodebaseMetadata,
     tests: bool,
+    effects: &Effects,
 ) -> Result<Vec<Declared>, Unsupported> {
-    let front = Front { checked, codebase, used: RefCell::default(), tests, changing: HashSet::default() };
+    let effects = Some(effects);
+    let front = Front { checked, codebase, used: RefCell::default(), tests, changing: HashSet::default(), effects };
 
     let statements = checked.program().statements.as_slice();
     let mut declared = Vec::new();
@@ -3233,7 +3236,7 @@ pub fn lower(
     tables: &Tables,
 ) -> Result<Lowered, Unsupported> {
     let changing = changing_captures(checked);
-    let front = Front { checked, codebase, used: RefCell::default(), tests: tables.tests, changing };
+    let front = Front { checked, codebase, used: RefCell::default(), tests: tables.tests, changing, effects: None };
     let mut functions = Vec::new();
     for class in front.classes(checked.program().statements.as_slice())? {
         let key = front.key(class);
@@ -3337,6 +3340,8 @@ struct Front<'program, 'check> {
     /// The declaration offsets of the locals a lambda captures and code changes, each held in an object of its own, so
     /// the lambda and the code around it share the variable.
     changing: HashSet<u32>,
+    /// The effects the analysis solved, which each declared method records. Lowering a body reads none.
+    effects: Option<&'check Effects>,
 }
 
 fn changing_captures(checked: &CheckedProgram<'_>) -> HashSet<u32> {
