@@ -2940,6 +2940,12 @@ impl<'program> Front<'program> {
         body: &mut Body,
         expression: &Expression<'_>,
     ) -> Result<(mir::Expression, Option<Kind>), Unsupported> {
+        if let Expression::Call(Call::StaticMethod(call)) = expression
+            && self.script
+            && computed::held_by_value(call.class)
+        {
+            return Ok((self.computed_static_call(body, expression, call)?, Some((Type::Mixed, None))));
+        }
         if let Some(called) = self.foreign_static(body, expression)? {
             return Ok(called);
         }

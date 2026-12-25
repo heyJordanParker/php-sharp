@@ -670,6 +670,8 @@ enum By {
     ClassName,
     /// What a chain of entries and properties holds, the first value being what it starts at.
     Look,
+    /// `$class::method()`, given the class, the method's name and the arguments.
+    Computed,
     /// PHP's `clone`.
     Clone,
     /// A `match` none of whose arms holds the subject.
@@ -1293,6 +1295,23 @@ fn turns(
                                 Some(returned) => returned,
                                 None if names::raise(b"Error", "Value not callable") => Mixed::Null,
                                 None => return Err(Fault::Form),
+                            }
+                        }
+                        (By::Computed, _) => {
+                            let mut given = given.into_iter();
+                            let mut callee = Array::new();
+                            for (at, part) in (0..).zip(given.by_ref().take(2)) {
+                                // A static method is called on the object's class, not on the object.
+                                let part = match &part {
+                                    Mixed::Object(_) => Mixed::String(Text::new(names::class_of(&part, b""))),
+                                    _ => part,
+                                };
+                                callee.insert(Key::Word(at), part);
+                            }
+                            match names::call_value(&Mixed::Array(callee), given.collect()) {
+                                Some(returned) => returned,
+                                None if names::raise(b"Error", "Value not callable") => Mixed::Null,
+                                None => return Err(Fault::Uncatchable),
                             }
                         }
                         (By::Unset, _) => {

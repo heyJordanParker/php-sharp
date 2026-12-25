@@ -904,6 +904,28 @@ echo $one->held, $one->copies, $two->held, $two->copies, ' ', $plain->held, $oth
     Ok(())
 }
 
+/// The lines PHP 8.5 prints for the same code.
+#[test]
+fn a_text_calls_a_static_method_of_the_class_a_value_holds() -> Result<(), Box<dyn std::error::Error>> {
+    let folder = tempfile::tempdir()?;
+    let main_file = folder.path().join("main.php");
+    std::fs::write(
+        &main_file,
+        b"<?php
+class Maker { public static function make($x) { return 'made ' . $x; } }
+$class = 'Maker'; $object = new Maker; $method = 'make';
+echo $class::make(1), ', ', $object::make(2), ', ', $class::$method(3);
+",
+    )?;
+    let mut output = Vec::new();
+
+    mago_native::eval::include(&main_file, false, &mut output)?;
+
+    assert_eq!(String::from_utf8(output)?, "made 1, made 2, made 3");
+
+    Ok(())
+}
+
 /// Each call PHP 8.5 answers this way: who reaches a private and a protected method, and what `__call` takes.
 #[test]
 fn a_call_by_name_reaches_what_php_lets_the_caller_reach() -> Result<(), Box<dyn std::error::Error>> {
