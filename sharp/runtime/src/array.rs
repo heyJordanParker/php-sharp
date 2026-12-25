@@ -5,6 +5,7 @@ use std::ops::Range;
 
 use crate::ValueError;
 use crate::Warn;
+use crate::mbstring::ValueError as RangeError;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
 use crate::mixed::key_of;
@@ -113,7 +114,7 @@ pub fn array_reverse(array: &Array, preserve_keys: bool) -> Array {
 }
 
 /// The entries `offset` and `length` name in an array of `size` entries, cut to the array.
-fn range(size: usize, offset: i64, length: Option<i64>) -> Range<usize> {
+fn span(size: usize, offset: i64, length: Option<i64>) -> Range<usize> {
     let size = size as i64;
     let start = if offset < 0 { offset.saturating_add(size).max(0) } else { offset.min(size) };
     let rest = size - start;
@@ -129,11 +130,11 @@ fn range(size: usize, offset: i64, length: Option<i64>) -> Range<usize> {
 /// PHP's `array_slice`.
 #[must_use]
 pub fn array_slice(array: &Array, offset: i64, length: Option<i64>, preserve_keys: bool) -> Array {
-    let taken = range(array.len(), offset, length);
+    let taken = span(array.len(), offset, length);
     if let Some(values) = array.as_list()
         && (!preserve_keys || taken.start == 0)
     {
-        return Array::from(values[taken].to_vec());
+        return Array::copy_of(&values[taken]);
     }
     let mut slice = Array::new();
     for (key, value) in array.iter().skip(taken.start).take(taken.len()) {
@@ -254,7 +255,7 @@ pub fn array_unshift(array: &mut Array, values: &[Mixed]) {
 /// PHP's `array_splice`: takes the range out of `array`, puts `replacement`'s values in its place, and gives what it
 /// took.
 pub fn array_splice(array: &mut Array, offset: i64, length: Option<i64>, replacement: &Array) -> Array {
-    let taken = range(array.len(), offset, length);
+    let taken = span(array.len(), offset, length);
     if let Some(values) = array.as_list() {
         let mut kept = values.to_vec();
         let removed: Vec<Mixed> = kept.splice(taken, replacement.iter().map(|(_, value)| value)).collect();
@@ -312,19 +313,38 @@ pub fn array_diff(array: &Array, others: &[Array], warn: &mut Warn<'_>) -> Array
 /// PHP's `array_diff_key`: the entries of `array` whose key is in none of `others`.
 #[must_use]
 pub fn array_diff_key(array: &Array, others: &[Array]) -> Array {
-    only(array, |key, _| others.iter().all(|other| other.get(key).is_none()))
+    only(array, |key, _| !others.iter().any(|other| other.holds(key)))
 }
 
 /// The entries of `array` that `wanted` keeps, under their own keys.
 fn only(array: &Array, mut wanted: impl FnMut(&Key, &Mixed) -> bool) -> Array {
-    let mut kept = Array::new();
-    for (key, value) in array.iter() {
-        if wanted(&key, &value) {
-            kept.insert(key, value);
+    // A short list's answer is built from one bit a value, so it takes no room of its own first.
+    if let Some(values) = array.as_list()
+        && values.len() <= 64
+    {
+        let picked =
+            (0..).zip(values).fold(0, |picked, (at, value)| picked | (u64::from(wanted(&Key::Word(at), value)) << at));
+
+        return Array::picked(values, picked);
+    }
+    let mut kept = Vec::with_capacity(array.len());
+    // A list is read straight from its values.
+    if let Some(values) = array.as_list() {
+        for (at, value) in (0..).zip(values) {
+            let key = Key::Word(at);
+            if wanted(&key, value) {
+                kept.push((key, value.clone()));
+            }
+        }
+    } else {
+        for (key, value) in array.entries() {
+            if wanted(&key, &value) {
+                kept.push((key.into_owned(), Mixed::clone(&value)));
+            }
         }
     }
 
-    kept
+    Array::distinct(kept)
 }
 
 /// PHP's `array_unique`: the first entry of each text.
@@ -657,4 +677,395 @@ pub fn array_find(array: &Array, callback: &mut Callback<'_>, wanted: bool) -> O
 
         found.then_some((key, value))
     })
+}
+
+/// PHP's `array_key_last`, null for an empty array.
+#[must_use]
+pub fn array_key_last(array: &Array) -> Mixed {
+    array.last().map_or(Mixed::Null, |(key, _)| owned_key_value(key))
+}
+
+/// PHP's `array_pop`, null for an empty array.
+pub fn array_pop(array: &mut Array) -> Mixed {
+    array.pop().unwrap_or(Mixed::Null)
+}
+
+/// The key PHP reads `value` as between `[` and `]`.
+///
+/// # Panics
+///
+/// Panics for an array or an object, which PHP refuses with a `TypeError`.
+fn offset_of(value: &Mixed, warn: &mut Warn<'_>) -> Key {
+    match value {
+        Mixed::Null => {
+            warn("Using null as an array offset is deprecated, use an empty string instead");
+            key_of(&Text::new(Vec::new()))
+        }
+        Mixed::Bool(flag) => Key::Word(i64::from(*flag)),
+        Mixed::Float(float) => {
+            let word = *float as i64;
+            if word as f64 != *float {
+                let written = String::from_utf8_lossy(&crate::number::float_text(*float, None)).into_owned();
+                warn(&format!("Implicit conversion from float {written} to int loses precision"));
+            }
+            Key::Word(word)
+        }
+        Mixed::Array(_) => panic!("Cannot access offset of type array on array"),
+        Mixed::Object(_) => panic!("an object is no offset"),
+        _ => key_from(value, warn),
+    }
+}
+
+/// PHP's `array_any`: whether the callback says `true` of an entry.
+#[must_use]
+pub fn array_any(array: &Array, callback: &mut Callback<'_>) -> bool {
+    array_find(array, callback, true).is_some()
+}
+
+/// PHP's `array_all`: whether the callback says `true` of every entry.
+#[must_use]
+pub fn array_all(array: &Array, callback: &mut Callback<'_>) -> bool {
+    array_find(array, callback, false).is_none()
+}
+
+/// PHP's `array_intersect`: the entries of `array` whose text is the text of a value in each of `others`.
+#[must_use]
+pub fn array_intersect(array: &Array, others: &[Array], warn: &mut Warn<'_>) -> Array {
+    let wanted: Vec<_> = others
+        .iter()
+        .map(|other| {
+            let mut held = texts(other.len());
+            for (_, value) in other.iter() {
+                held.insert(same_text(&value, warn));
+            }
+            held
+        })
+        .collect();
+
+    only(array, |_, value| {
+        let text = same_text(value, warn);
+        wanted.iter().all(|held| held.contains(&text))
+    })
+}
+
+/// PHP's `array_intersect_key`: the entries of `array` whose key is in each of `others`.
+#[must_use]
+pub fn array_intersect_key(array: &Array, others: &[Array]) -> Array {
+    only(array, |key, _| others.iter().all(|other| other.holds(key)))
+}
+
+/// PHP's `array_diff_assoc`: the entries of `array` that no array of `others` holds under their key, by their text.
+#[must_use]
+pub fn array_diff_assoc(array: &Array, others: &[Array], warn: &mut Warn<'_>) -> Array {
+    let mut same = |held: &Mixed, value: &Mixed| match (held, value) {
+        (Mixed::Int(held), Mixed::Int(value)) => held == value,
+        (Mixed::String(held), Mixed::String(value)) => **held == **value,
+        _ => same_text(held, warn) == same_text(value, warn),
+    };
+
+    only(array, |key, value| {
+        !others.iter().any(|other| match (other.as_list(), key) {
+            // A list's value is compared where it is.
+            (Some(held), Key::Word(at)) => held.get(*at as usize).is_some_and(|held| same(held, value)),
+            _ => other.get(key).is_some_and(|held| same(&held, value)),
+        })
+    })
+}
+
+/// PHP's `array_column` of rows that are arrays.
+///
+/// It takes the `column` of each row that has one, or each whole row when `column` is `None`, keyed by the row's `index`
+/// where it has one. An object's row is read by its class, and is left out.
+#[must_use]
+pub fn array_column(rows: &Array, column: Option<&Key>, index: Option<&Key>, warn: &mut Warn<'_>) -> Array {
+    // One column of a list of rows, with no index, is what a program asks most, and gets a loop of its own.
+    if let (Some(column), None, Some(rows)) = (column, index, rows.as_list()) {
+        let mut at = 0;
+        let mut values = Vec::with_capacity(rows.len());
+        let mut cyclic = false;
+        for row in rows {
+            if let Mixed::Array(row) = row
+                && let Some(value) = row.get_near(column, &mut at)
+            {
+                cyclic |= matches!(value, Mixed::Array(_) | Mixed::Object(_));
+                values.push(value);
+            }
+        }
+
+        return Array::of_list(values, cyclic);
+    }
+    // Without an index the answer counts from 0, so it is collected as a list of its whole size.
+    let mut listed = Vec::with_capacity(if index.is_none() { rows.len() } else { 0 });
+    // An array takes an allocation, so an answer that is a list makes none for it.
+    let mut keyed = index.map(|_| Array::new());
+    let (mut column_at, mut index_at) = (0, 0);
+    let mut take = |row: &Mixed| {
+        let Mixed::Array(row) = row else {
+            return;
+        };
+        let value = match column {
+            Some(column) => match row.get_near(column, &mut column_at) {
+                Some(value) => value,
+                None => return,
+            },
+            None => Mixed::Array(row.clone()),
+        };
+        match (index, &mut keyed) {
+            (Some(index), Some(keyed)) => match row.get_near(index, &mut index_at) {
+                Some(key) => keyed.insert(offset_of(&key, warn), value),
+                None => keyed.push(value),
+            },
+            _ => listed.push(value),
+        }
+    };
+    match rows.as_list() {
+        Some(rows) => rows.iter().for_each(&mut take),
+        None => rows.entries().for_each(|(_, row)| take(&row)),
+    }
+
+    keyed.unwrap_or_else(|| Array::from(listed))
+}
+
+/// What `range` reads one of its ends as.
+#[derive(Clone, Copy)]
+enum End {
+    Int(i64),
+    Float(f64),
+    /// A string of one digit, which a range of characters takes as that character.
+    Digit(u8, i64),
+    /// A string that is no number, and its first byte.
+    Byte(u8),
+}
+
+impl End {
+    fn float(self) -> f64 {
+        match self {
+            End::Int(int) | End::Digit(_, int) => int as f64,
+            End::Float(float) => float,
+            End::Byte(_) => 0.0,
+        }
+    }
+
+    fn int(self) -> i64 {
+        match self {
+            End::Int(int) | End::Digit(_, int) => int,
+            // Only a range that holds no float reads an end as an int.
+            End::Float(_) | End::Byte(_) => 0,
+        }
+    }
+
+    fn byte(self) -> Option<u8> {
+        match self {
+            End::Digit(byte, _) | End::Byte(byte) => Some(byte),
+            End::Int(_) | End::Float(_) => None,
+        }
+    }
+}
+
+/// `php_range_process_input`.
+fn end_of(value: &Mixed, argument: usize, name: &str, warn: &mut Warn<'_>) -> Result<End, RangeError> {
+    let finite = |float: f64| {
+        if float.is_finite() {
+            return Ok(End::Float(float));
+        }
+        let given = if float.is_nan() { "NAN" } else { "INF" };
+        Err(RangeError(format!("range(): Argument #{argument} (${name}) must be a finite number, {given} provided")))
+    };
+    match value {
+        Mixed::Int(int) => Ok(End::Int(*int)),
+        Mixed::Bool(value) => Ok(End::Int(i64::from(*value))),
+        Mixed::Float(float) => finite(*float),
+        Mixed::String(text) if text.is_empty() => {
+            warn(&format!("range(): Argument #{argument} (${name}) must not be empty, casted to 0"));
+            Ok(End::Int(0))
+        }
+        Mixed::String(text) => {
+            let number = is_numeric(text).then(|| numeric_prefix(text)).flatten();
+            let Some((number, float)) = number else {
+                if text.len() != 1 {
+                    warn(&format!(
+                        "range(): Argument #{argument} (${name}) must be a single byte, subsequent bytes are ignored"
+                    ));
+                }
+                return Ok(End::Byte(text[0]));
+            };
+            match number.parse() {
+                Ok(int) if !float && text.len() == 1 => Ok(End::Digit(text[0], int)),
+                Ok(int) if !float => Ok(End::Int(int)),
+                _ => finite(number.parse().unwrap_or(0.0)),
+            }
+        }
+        Mixed::Null => {
+            warn(&format!(
+                "range(): Passing null to parameter #{argument} (${name}) of type string|int|float is deprecated"
+            ));
+            Ok(End::Int(0))
+        }
+        _ => Err(RangeError(format!("range(): Argument #{argument} (${name}) must be of type string|int|float"))),
+    }
+}
+
+/// The distance between two elements of a range.
+struct Step {
+    int: u64,
+    float: f64,
+    negative: bool,
+    /// Whether no int is the step, which makes a range of floats.
+    fraction: bool,
+}
+
+fn step_of(step: Option<&Mixed>) -> Result<Step, RangeError> {
+    let refused = |why: &str| RangeError(format!("range(): Argument #3 ($step) {why}"));
+    let step = match step {
+        None => return Ok(Step { int: 1, float: 1.0, negative: false, fraction: false }),
+        Some(Mixed::Float(float)) => {
+            if !float.is_finite() {
+                let given = if float.is_nan() { "NAN" } else { "INF" };
+                return Err(refused(&format!("must be a finite number, {given} provided")));
+            }
+            let size = float.abs();
+            let int = size as u64;
+            // 2 to the 63, the first size no int holds.
+            let fraction = size >= i64::MAX as f64 || int as f64 != size;
+            Step { int, float: size, negative: *float < 0.0, fraction }
+        }
+        Some(Mixed::Int(i64::MIN)) => return Err(refused(&format!("must be greater than {}", i64::MIN))),
+        Some(Mixed::Int(int)) => {
+            Step { int: int.unsigned_abs(), float: int.unsigned_abs() as f64, negative: *int < 0, fraction: false }
+        }
+        Some(_) => return Err(refused("must be of type int or float")),
+    };
+    if step.float == 0.0 {
+        return Err(refused("cannot be 0"));
+    }
+
+    Ok(step)
+}
+
+/// PHP's `range`: the ints, floats or characters from `start` to `end`, `step` apart.
+///
+/// # Errors
+///
+/// Returns PHP's `ValueError` for an end or a step that is not finite, a step of 0 or one the ends do not take, and a
+/// range past the most an array holds, and its `TypeError`'s words for an end that is an array or an object.
+///
+#[expect(clippy::float_arithmetic, reason = "PHP counts a range of floats in float arithmetic")]
+pub fn range(start: &Mixed, end: &Mixed, step: Option<&Mixed>, warn: &mut Warn<'_>) -> Result<Array, RangeError> {
+    let step = step_of(step)?;
+    let mut low = end_of(start, 1, "start", warn)?;
+    let mut high = end_of(end, 2, "end", warn)?;
+    let ascending = || RangeError("range(): Argument #3 ($step) must be greater than 0 for increasing ranges".into());
+    let too_far = || {
+        RangeError(
+            "range(): Argument #3 ($step) must be less than the range spanned by argument #1 ($start) and argument #2 \
+             ($end)"
+                .into(),
+        )
+    };
+
+    if low.byte().is_some() || high.byte().is_some() {
+        match (low.byte(), high.byte()) {
+            (Some(_), Some(_)) if step.fraction => {
+                if matches!(low, End::Byte(_)) || matches!(high, End::Byte(_)) {
+                    warn(
+                        "range(): Argument #3 ($step) must be of type int when generating an array of characters, \
+                         inputs converted to 0",
+                    );
+                }
+                low = End::Int(low.int());
+                high = End::Int(high.int());
+            }
+            (Some(from), Some(to)) => {
+                let apart = u64::from(from.abs_diff(to));
+                if from < to && step.negative {
+                    return Err(ascending());
+                }
+                if from != to && apart < step.int {
+                    return Err(too_far());
+                }
+                let count = if from == to { 1 } else { apart / step.int + 1 };
+                let characters = (0..count).map(|at| {
+                    let by = (at * step.int) as u8;
+
+                    if from > to { from - by } else { from + by }
+                });
+
+                return Ok(Array::of_plain(Text::of_each_byte(characters, Mixed::String)));
+            }
+            (None, _) => {
+                if !matches!(high, End::Digit(..)) {
+                    warn(
+                        "range(): Argument #1 ($start) must be a single byte string if argument #2 ($end) is a single \
+                         byte string, argument #2 ($end) converted to 0",
+                    );
+                }
+                high = End::Int(high.int());
+            }
+            (_, None) => {
+                if !matches!(low, End::Digit(..)) {
+                    warn(
+                        "range(): Argument #2 ($end) must be a single byte string if argument #1 ($start) is a single \
+                         byte string, argument #1 ($start) converted to 0",
+                    );
+                }
+                low = End::Int(low.int());
+            }
+        }
+    }
+
+    if matches!(low, End::Float(_)) || matches!(high, End::Float(_)) || step.fraction {
+        let (from, to) = (low.float(), high.float());
+        if from == to {
+            return Ok(Array::from(vec![Mixed::Float(from)]));
+        }
+        if from < to && step.negative {
+            return Err(ascending());
+        }
+        let apart = (from - to).abs();
+        if apart < step.float {
+            return Err(too_far());
+        }
+        let size = apart / step.float + 1.0;
+        if size >= MOST as f64 {
+            let (small, large) = if from > to { (to, from) } else { (from, to) };
+            return Err(RangeError(format!(
+                "The supplied range exceeds the maximum array size by {:.1} elements: start={small:.1}, end={large:.1}, \
+                 step={:.1}. Max size: {MOST}",
+                size - MOST as f64,
+                step.float,
+            )));
+        }
+        let sign = if from > to { -1.0 } else { 1.0 };
+        let elements = (0..size.round() as u64).map(|at| from + sign * (at as f64 * step.float));
+        let within = elements.take_while(|element| if from > to { *element >= to } else { *element <= to });
+
+        return Ok(Array::from(within.map(Mixed::Float).collect::<Vec<_>>()));
+    }
+
+    let (from, to) = (low.int(), high.int());
+    if from == to {
+        return Ok(Array::from(vec![Mixed::Int(from)]));
+    }
+    if from < to && step.negative {
+        return Err(ascending());
+    }
+    let apart = from.abs_diff(to);
+    if apart < step.int {
+        return Err(too_far());
+    }
+    let size = apart / step.int;
+    if size >= MOST.cast_unsigned() - 1 {
+        let (small, large) = if from > to { (to, from) } else { (from, to) };
+        return Err(RangeError(format!(
+            "The supplied range exceeds the maximum array size by {} elements: start={small}, end={large}, step={}. \
+             Calculated size: {size}. Maximum size: {MOST}.",
+            size - (MOST.cast_unsigned() - 1),
+            step.int,
+        )));
+    }
+    let step = step.int.cast_signed();
+    let step = if from > to { step.wrapping_neg() } else { step };
+    let elements = (0..=size).map(|at| Mixed::Int(from.wrapping_add(step.wrapping_mul(at.cast_signed()))));
+
+    Ok(Array::of_plain(elements.collect()))
 }

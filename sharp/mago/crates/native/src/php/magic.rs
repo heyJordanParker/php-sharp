@@ -6,6 +6,8 @@ use mago_syntax::cst::MagicConstant;
 use mago_syntax::cst::Statement;
 
 use super::Front;
+use crate::constants;
+use crate::constants::Constant;
 use crate::front::Unsupported;
 use crate::mir;
 
@@ -108,65 +110,13 @@ fn folder(file: &str) -> &str {
     file.rsplit_once('/').map_or(".", |(folder, _)| if folder.is_empty() { "/" } else { folder })
 }
 
-/// The value of a constant the language gives every program.
+/// The value of a constant PHP gives every program, or none for another.
 pub(super) fn constant(name: &[u8]) -> Option<(mir::Expression, mir::Type)> {
-    let text = |bytes: &[u8]| Some((mir::Expression::Text(bytes.to_vec()), mir::Type::Text));
-    let float = |value: f64| Some((mir::Expression::Float(value), mir::Type::Float));
-    let int = match name {
-        b"PHP_EOL" => return text(b"\n"),
-        b"DIRECTORY_SEPARATOR" => return text(b"/"),
-        b"PATH_SEPARATOR" => return text(b":"),
-        b"NAN" => return float(f64::NAN),
-        b"INF" => return float(f64::INFINITY),
-        b"M_PI" => return float(std::f64::consts::PI),
-        b"PHP_FLOAT_EPSILON" => return float(f64::EPSILON),
-        b"PHP_FLOAT_MAX" => return float(f64::MAX),
-        b"PHP_FLOAT_MIN" => return float(f64::MIN_POSITIVE),
-        b"PHP_INT_MAX" => i64::MAX,
-        b"PHP_INT_MIN" => i64::MIN,
-        b"PHP_INT_SIZE" => 8,
-        b"E_ERROR" => 1,
-        b"E_WARNING" => 2,
-        b"E_PARSE" => 4,
-        b"E_NOTICE" => 8,
-        b"E_CORE_ERROR" => 16,
-        b"E_CORE_WARNING" => 32,
-        b"E_COMPILE_ERROR" => 64,
-        b"E_COMPILE_WARNING" => 128,
-        b"E_USER_ERROR" => 256,
-        b"E_USER_WARNING" => 512,
-        b"E_USER_NOTICE" => 1024,
-        b"E_RECOVERABLE_ERROR" => 0x1000,
-        b"E_DEPRECATED" => 0x2000,
-        b"E_USER_DEPRECATED" => 0x4000,
-        b"E_ALL" => 0x77FF,
-        b"JSON_PRETTY_PRINT" => 128,
-        b"JSON_UNESCAPED_SLASHES" => 64,
-        b"JSON_UNESCAPED_UNICODE" => 256,
-        b"JSON_THROW_ON_ERROR" => 0x0040_0000,
-        b"JSON_FORCE_OBJECT" => 16,
-        b"JSON_HEX_TAG" => 1,
-        b"JSON_HEX_AMP" => 2,
-        b"JSON_HEX_APOS" => 4,
-        b"JSON_HEX_QUOT" => 8,
-        b"JSON_NUMERIC_CHECK" => 32,
-        b"JSON_PRESERVE_ZERO_FRACTION" => 1024,
-        b"JSON_PARTIAL_OUTPUT_ON_ERROR" => 512,
-        b"ENT_QUOTES" => 3,
-        b"ENT_NOQUOTES" => 0,
-        b"ENT_COMPAT" => 2,
-        b"ENT_HTML5" => 48,
-        b"ENT_SUBSTITUTE" => 8,
-        b"SORT_REGULAR" => 0,
-        b"SORT_NUMERIC" => 1,
-        b"SORT_STRING" => 2,
-        b"COUNT_RECURSIVE" => 1,
-        b"PHP_FLOAT_DIG" => 15,
-        b"SEEK_SET" => 0,
-        b"SEEK_CUR" => 1,
-        b"SEEK_END" => 2,
-        _ => return None,
-    };
-
-    Some((mir::Expression::Int(int), mir::Type::Int))
+    Some(match constants::constant(name)? {
+        Constant::Null => return None,
+        Constant::Bool(value) => (mir::Expression::Bool(value), mir::Type::Bool),
+        Constant::Int(value) => (mir::Expression::Int(value), mir::Type::Int),
+        Constant::Float(value) => (mir::Expression::Float(value), mir::Type::Float),
+        Constant::Text(value) => (mir::Expression::Text(value.to_vec()), mir::Type::Text),
+    })
 }

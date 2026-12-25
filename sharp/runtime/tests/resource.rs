@@ -10,7 +10,7 @@ use sharp_runtime::var::var_dump;
 use sharp_runtime::var::var_export;
 
 fn open() -> Resource {
-    let Some(stream) = fopen(b"Cargo.toml") else {
+    let Some(stream) = fopen(b"Cargo.toml", b"r", &mut |_| {}) else {
         panic!("the crate's own file opens");
     };
 

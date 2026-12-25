@@ -42,6 +42,26 @@ pub fn putenv(assignment: &[u8]) -> Result<bool, ValueError> {
     Ok(changed == 0)
 }
 
+/// PHP's `escapeshellarg` of an argument with no NUL: the argument in single quotes, which a shell reads as it is.
+///
+/// A byte that is no part of a UTF-8 character is left out, as PHP leaves it out under its command line's locale.
+#[must_use]
+pub fn escapeshellarg(argument: &[u8]) -> Vec<u8> {
+    let mut quoted = vec![b'\''];
+    for chunk in argument.utf8_chunks() {
+        for byte in chunk.valid().bytes() {
+            if byte == b'\'' {
+                quoted.extend_from_slice(b"'\\''");
+            } else {
+                quoted.push(byte);
+            }
+        }
+    }
+    quoted.push(b'\'');
+
+    quoted
+}
+
 /// PHP's `getmypid`.
 #[must_use]
 pub fn getmypid() -> i64 {
