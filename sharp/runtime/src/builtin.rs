@@ -147,6 +147,8 @@ mod text {
     use crate::json;
     use crate::mbstring;
     use crate::mixed::Mixed;
+    use crate::network;
+    use crate::pack;
     use crate::pcre;
     use crate::string;
     use crate::value::List;
@@ -422,7 +424,20 @@ mod text {
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_sprintf(format: Taken, values: ManuallyDrop<List<Slot>>) -> Text {
         let values: Vec<Mixed> = values.iter().map(Mixed::of_slot).collect();
-        let values: Vec<Scalar<'_>> = values
+
+        Text::new(quietly(|warn| format::sprintf(&format, &scalars(&values), warn)).unwrap_or_default())
+    }
+
+    /// PHP's `pack` of values that are no array and no object.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_pack(format: Taken, values: ManuallyDrop<List<Slot>>) -> Text {
+        let values: Vec<Mixed> = values.iter().map(Mixed::of_slot).collect();
+
+        Text::new(quietly(|warn| pack::pack(&format, &scalars(&values), warn)).unwrap_or_default())
+    }
+
+    fn scalars(values: &[Mixed]) -> Vec<Scalar<'_>> {
+        values
             .iter()
             .map(|value| match value {
                 Mixed::Bool(value) => Scalar::Bool(*value),
@@ -431,9 +446,18 @@ mod text {
                 Mixed::String(value) => Scalar::String(value),
                 _ => Scalar::Null,
             })
-            .collect();
+            .collect()
+    }
 
-        Text::new(quietly(|warn| format::sprintf(&format, &values, warn)).unwrap_or_default())
+    /// The bytes of the address, or null where PHP gives `false`.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_inet_pton(address: Taken) -> Option<Text> {
+        network::inet_pton(&address).ok().flatten().map(Text::new)
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_chr(value: i64) -> Text {
+        Text::new(vec![quietly(|warn| string::chr(value, warn))])
     }
 
     #[unsafe(no_mangle)]

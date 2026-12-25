@@ -7609,7 +7609,7 @@ impl<'program> Front<'program, '_> {
             {
                 builtin = builtins::INT_ABS;
             }
-            let variadic = (builtin.symbol == "sharp_sprintf").then_some(Type::Mixed);
+            let variadic = matches!(builtin.symbol, "sharp_sprintf" | "sharp_pack").then_some(Type::Mixed);
             let mut values = self.arguments(body, expression, arguments, builtin.parameters, variadic, &[])?;
 
             // A `Hashed` hashes and checks its value's stored text, which `Json.encode` writes by default.
