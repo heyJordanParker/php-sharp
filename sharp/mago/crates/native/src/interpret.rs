@@ -562,8 +562,12 @@ enum By {
     Remove,
     /// The first value as PHP's `(array)` casts it.
     ToArray,
-    /// What a `foreach` over the first value runs over.
-    Iterated,
+    /// Where a `foreach` over the first value stands next, from the place the second gives.
+    Next,
+    /// The key of the entry at that place.
+    Key,
+    /// Its value.
+    EntryValue,
     /// A new `stdClass`.
     StdClass,
     Function,
@@ -931,23 +935,33 @@ fn run_frames(
                             let base = given.next().unwrap_or(Mixed::Null);
                             names::look(base, &given.collect::<Vec<_>>(), from)
                         }
-                        (By::Property | By::Set | By::Isset | By::Remove | By::ToArray | By::Iterated, _) => {
-                            match (by, given.as_slice()) {
-                                (By::Property, [held, Mixed::String(name)]) => std_class::property(held, name),
-                                (By::Set, [held, Mixed::String(name), value]) => {
-                                    std_class::set_property(held, name, value.clone());
-                                    Mixed::Null
-                                }
-                                (By::Isset, [held, Mixed::String(name)]) => Mixed::Bool(std_class::isset(held, name)),
-                                (By::Remove, [held, Mixed::String(name)]) => {
-                                    std_class::unset(held, name);
-                                    Mixed::Null
-                                }
-                                (By::ToArray, [value]) => Mixed::Array(std_class::to_array(value)),
-                                (By::Iterated, [value]) => std_class::iterated(value),
-                                _ => return Err(Fault::Form),
+                        (
+                            By::Property
+                            | By::Set
+                            | By::Isset
+                            | By::Remove
+                            | By::ToArray
+                            | By::Next
+                            | By::Key
+                            | By::EntryValue,
+                            _,
+                        ) => match (by, given.as_slice()) {
+                            (By::Property, [held, Mixed::String(name)]) => std_class::property(held, name),
+                            (By::Set, [held, Mixed::String(name), value]) => {
+                                std_class::set_property(held, name, value.clone());
+                                Mixed::Null
                             }
-                        }
+                            (By::Isset, [held, Mixed::String(name)]) => Mixed::Bool(std_class::isset(held, name)),
+                            (By::Remove, [held, Mixed::String(name)]) => {
+                                std_class::unset(held, name);
+                                Mixed::Null
+                            }
+                            (By::ToArray, [value]) => Mixed::Array(std_class::to_array(value)),
+                            (By::Next, [held, Mixed::Int(from)]) => Mixed::Int(std_class::next(held, *from)),
+                            (By::Key, [held, Mixed::Int(at)]) => std_class::key(held, *at),
+                            (By::EntryValue, [held, Mixed::Int(at)]) => std_class::value(held, *at),
+                            _ => return Err(Fault::Form),
+                        },
                         (By::StdClass, _) => std_class::new(),
                         (By::Value, _) => {
                             let mut given = given.into_iter();

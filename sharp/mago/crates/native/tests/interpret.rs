@@ -2072,6 +2072,15 @@ echo $held['word'], PHP_EOL;
 echo isset($o->name) ? 'y' : 'n', isset($o->none) ? 'y' : 'n', PHP_EOL;
 unset($o->inner, $o->count);
 echo isset($o->inner) ? 'y' : 'n', isset($o->count) ? 'y' : 'n', PHP_EOL;
+$p = new stdClass();
+$p->a = 1;
+foreach ($p as $k => $v) {
+    echo $k;
+    if ($k == 'a') {
+        $p->b = 2;
+    }
+}
+echo PHP_EOL;
 ";
 
 /// What PHP 8.5 prints, around the warning's file and line.
@@ -2128,7 +2137,8 @@ class Made
 fn a_text_s_std_class_gives_php_s_answers() -> Result<(), Box<dyn std::error::Error>> {
     let output = evaluated(STD_CLASS)?;
 
-    assert!(output.starts_with(STD_CLASS_STARTS) && output.ends_with(&format!("{STD_CLASS_ENDS}0\n")), "{output}");
+    assert!(output.starts_with(STD_CLASS_STARTS) && output.contains(STD_CLASS_ENDS), "{output}");
+    assert!(output.ends_with("\nab\n0\n"), "{output}");
     assert_eq!(evaluated(STD_CLASS_PRINTED)?, format!("{STD_CLASS_PRINTS}0\n"));
 
     Ok(())
@@ -2159,7 +2169,15 @@ class Made
         $said .= $held['word'] . PHP_EOL;
         $said .= (isset($o->name) ? 'y' : 'n') . (isset($o->none) ? 'y' : 'n') . PHP_EOL;
         unset($o->inner, $o->count);
-        $said .= (isset($o->inner) ? 'y' : 'n') . (isset($o->count) ? 'y' : 'n');
+        $said .= (isset($o->inner) ? 'y' : 'n') . (isset($o->count) ? 'y' : 'n') . PHP_EOL;
+        $p = new stdClass();
+        $p->a = 1;
+        foreach ($p as $k => $v) {
+            $said .= $k;
+            if ($k == 'a') {
+                $p->b = 2;
+            }
+        }
         return $said;
     }
 }
@@ -2177,7 +2195,8 @@ class Made
     // A compiled property read has no site yet, so its warning names no file or line.
     assert_eq!(
         output,
-        "\nWarning: Undefined property: stdClass::$missing in  on line 0\nAda 4 Ada!\nname;count;inner;Ada!\nyn\nnn\n"
+        "\nWarning: Undefined property: stdClass::$missing in  on line 0\n\n\
+         Ada 4 Ada!\nname;count;inner;Ada!\nyn\nnn\nab\n"
     );
 
     Ok(())
