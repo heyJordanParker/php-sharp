@@ -29,7 +29,7 @@ usage() {
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 # The steps of pre-land, fastest first, see gate_pre_land.
 pre_land_steps=(order_lists_name_no_numbered_symbol rust_is_formatted sharp_files_are_formatted generated_files
-  linux_runtime_clippy no_crate_version no_build_id_below_root workspace_hack)
+  linux_runtime_clippy linux_arm64_link no_crate_version no_build_id_below_root workspace_hack)
 if [[ ${1:-} == --pre-land-steps ]]; then
   printf '%s\n' "${pre_land_steps[@]}"
   exit 0
@@ -2196,6 +2196,7 @@ pre_land_in() {
     no_build_id_below_root() { :; }
     workspace_hack() { :; }
     linux_runtime_clippy() { :; }
+    linux_arm64_link() { :; }
     gate_pre_land 2>&1
   )
 }
@@ -2389,8 +2390,7 @@ land_lets_one_of_two_at_once_push() {
 # The note sharp/bin/check pre-land writes on a commit every step passed on, without the steps given.
 passed_note() {
   local name left
-  for name in rust_is_formatted sharp_files_are_formatted generated_files linux_runtime_clippy no_crate_version \
-    no_build_id_below_root workspace_hack; do
+  for name in "${pre_land_steps[@]}"; do
     for left in "$@"; do
       [[ $name != "$left" ]] || continue 2
     done
@@ -2443,7 +2443,7 @@ land_refuses_a_commit_with_no_note() {
     return 1
   fi
   not_pushed "$folder" unnoted
-  if [[ $printed != *"has no passed pre-land check for rust_is_formatted "*"Run sharp/bin/check pre-land on that commit, on the test host, and"*"fetch its note: git fetch <lane tree> +refs/notes/review:refs/notes/unnoted"* ]]; then
+  if [[ $printed != *"has no passed pre-land check for order_lists_name_no_numbered_symbol rust_is_formatted "*"Run sharp/bin/check pre-land on that commit, on the test host, and"*"fetch its note: git fetch <lane tree> +refs/notes/review:refs/notes/unnoted"* ]]; then
     echo "sharp/bin/land refused a commit with no note without saying how to write one: $printed" >&2
     return 1
   fi
@@ -2556,15 +2556,15 @@ land_refuses_a_commit_not_on_master() {
 # from the step it was stopped in when it runs again on that commit, and a new commit starts from the first step.
 pre_land_goes_on_after_a_stopped_run() {
   local folder="$TMPDIR/pre-land-stopped" printed
-  local all="rust_is_formatted sharp_files_are_formatted generated_files linux_runtime_clippy no_crate_version"
-  all+=" no_build_id_below_root workspace_hack "
+  local all="${pre_land_steps[*]} "
   land_fixture "$folder"
-  # Each step logs its name, and the fourth stops the whole run the first time.
+  # Each step logs its name, and linux_runtime_clippy stops the whole run the first time.
   stubbed_pre_land() {
     (
       root="$folder/tree"
       gate_passed=true
       run=$(exec sh -c 'echo $PPID')
+      order_lists_name_no_numbered_symbol() { echo order_lists_name_no_numbered_symbol >> "$folder/ran"; }
       rust_is_formatted() { echo rust_is_formatted >> "$folder/ran"; }
       sharp_files_are_formatted() { echo sharp_files_are_formatted >> "$folder/ran"; }
       generated_without_build_output() { echo generated_files >> "$folder/ran"; }
@@ -2575,6 +2575,7 @@ pre_land_goes_on_after_a_stopped_run() {
         fi
         echo linux_runtime_clippy >> "$folder/ran"
       }
+      linux_arm64_link() { echo linux_arm64_link >> "$folder/ran"; }
       no_crate_version() { echo no_crate_version >> "$folder/ran"; }
       no_build_id_below_root() { echo no_build_id_below_root >> "$folder/ran"; }
       workspace_hack() { echo workspace_hack >> "$folder/ran"; }
@@ -2582,13 +2583,13 @@ pre_land_goes_on_after_a_stopped_run() {
     )
   }
   printed="$(stubbed_pre_land)" || true
-  if [[ $(tr '\n' ' ' < "$folder/ran") != "rust_is_formatted sharp_files_are_formatted generated_files "* ]]; then
+  if [[ $(tr '\n' ' ' < "$folder/ran") != "order_lists_name_no_numbered_symbol rust_is_formatted "* ]]; then
     echo "The first run of pre-land ran $(tr '\n' ' ' < "$folder/ran"), and printed: $printed" >&2
     return 1
   fi
   : > "$folder/ran"
   printed="$(stubbed_pre_land)"
-  if [[ $(tr '\n' ' ' < "$folder/ran") != "linux_runtime_clippy no_crate_version no_build_id_below_root workspace_hack " ]]; then
+  if [[ $(tr '\n' ' ' < "$folder/ran") != "linux_runtime_clippy linux_arm64_link no_crate_version no_build_id_below_root workspace_hack " ]]; then
     echo "pre-land after a stopped run ran $(tr '\n' ' ' < "$folder/ran"), and printed: $printed" >&2
     return 1
   fi
@@ -2615,6 +2616,7 @@ pre_land_notes_only_the_commit_it_checked() {
   no_build_id_below_root() { :; }
   workspace_hack() { :; }
   linux_runtime_clippy() { :; }
+  linux_arm64_link() { :; }
   gate_pre_land
   if [[ $(git -C "$root" notes --ref=review show HEAD | sed '/^$/d') != "$(passed_note)" ]]; then
     echo "sharp/bin/check pre-land passed on a clean tree and wrote no note." >&2
@@ -2954,6 +2956,11 @@ sharp_files_are_formatted() {
 # sharp-runtime's tests and lints on Linux, where clippy sees code and libc types that no Mac build compiles.
 linux_runtime_clippy() {
   sharp/docker/run sharp/bin/build-mago --crate sharp-runtime
+}
+# The link of a native program for arm64 against sharp-runtime, as NATIVE's arm64 job links it, which no x86_64 build
+# does.
+linux_arm64_link() {
+  sharp/docker/run sharp/bin/link-arm64
 }
 # generated_without_build_output as one step of pre-land: it fails when a step inside it failed.
 generated_files() {

@@ -61,8 +61,12 @@ FROM base AS build
 # elan and rustup install the toolchains below. linux-perf's perf samples where a run spends its CPU, with the software
 # cpu-clock event, since the VM a test host runs Docker in exposes no hardware counter, and strace -f -e futex counts
 # where a run's threads wait (#3081).
+# gcc-aarch64-linux-gnu compiles sharp-runtime's C for arm64, which sharp/bin/link-arm64 links, over the arm64 C headers
+# an amd64 image takes from libc6-dev-arm64-cross.
 RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      $(if [ "$(uname -m)" = x86_64 ]; then echo libc6-dev-arm64-cross; fi) \
+      gcc-aarch64-linux-gnu \
       autoconf \
       bison \
       build-essential \
@@ -102,6 +106,7 @@ ENV ELAN_HOME=/opt/elan RUSTUP_HOME=/opt/rustup PATH=/opt/actionlint:$PATH
 COPY --from=tools /opt/ /opt/
 RUN "$ELAN_HOME"/toolchains/*/bin/lake --version \
  && rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component clippy --component rustfmt \
+ && rustup target add --toolchain "$RUST_TOOLCHAIN" aarch64-unknown-linux-musl \
  && rustup run "$RUST_TOOLCHAIN" cargo --version \
  && chmod -R a+rX,go-w "$RUSTUP_HOME"
 
