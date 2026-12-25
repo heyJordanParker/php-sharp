@@ -1,5 +1,7 @@
 use mago_codex::metadata::class_like::ClassLikeMetadata;
 use mago_codex::metadata::property::PropertyMetadata;
+use mago_codex::ttype::atomic::TAtomic;
+use mago_codex::ttype::atomic::array::TArray;
 use mago_codex::ttype::union::TUnion;
 use mago_names::ENTITY_FOREIGN_KEY;
 use mago_names::ENTITY_KEY;
@@ -14,9 +16,11 @@ use crate::code::IssueCode;
 use crate::context::Context;
 use crate::utils::names::display_sharp_type;
 
+const TO_JSON: &str = "Sharp\\Data\\ToJson";
+
 /// Reports what is wrong with the entity class the type argument `value` of a call of a method that `[EntityType]` marks
-/// names, as `DbContext.set<T>()`: a class with no `[Table]`, no key, a key that is not `late`, a property no column
-/// holds, and a `[ForeignKey]` that is not on a relation to an entity or has not its key's type. A type parameter is the
+/// names, as `DbContext.set<T>()`: a class with no `[Table]`, no key, a key that is not `late`, a `Function` or a
+/// collection with no `[ToJson]`, which no column holds, and a `[ForeignKey]` that is not on a relation to an entity or has not its key's type. A type parameter is the
 /// caller's to bound.
 pub(crate) fn check_entity_type_argument(context: &mut Context<'_, '_>, value: &TUnion, span: Span) {
     if value.has_template_types() || value.is_mixed() {
@@ -71,6 +75,19 @@ fn entity_problems(context: &Context<'_, '_>, class: &ClassLikeMetadata) -> Vec<
             && union.has_callable()
         {
             problems.push(format!("`{entity}.{name}` is a `Function`, which no column holds."));
+        }
+        let computed = property.flags.is_virtual_property() && !property.hooks.contains_key(&word("set"));
+        if let Some(union) = property.type_metadata.as_ref().map(|metadata| &metadata.type_union)
+            && !computed
+            && !property.has_attribute(codebase, word(TO_JSON))
+            && is_unstored_collection(context, union)
+        {
+            let held = if union.is_nullable() { union.to_non_nullable() } else { union.clone() };
+            let held = display_sharp_type(context, &held);
+            problems.push(format!(
+                "`{entity}.{name}` is {} `{held}`, which no column holds. Store it as JSON: [ToJson].",
+                article(&held)
+            ));
         }
     }
 
@@ -143,6 +160,22 @@ fn entity_problems(context: &Context<'_, '_>, class: &ClassLikeMetadata) -> Vec<
     }
 
     problems
+}
+
+/// Whether `union` is a `List`, a `Map` or a `Set` that no table holds: every one but a `List` of entities, which
+/// is a relation.
+fn is_unstored_collection(context: &Context<'_, '_>, union: &TUnion) -> bool {
+    let codebase = context.codebase;
+    let bare = if union.is_nullable() { union.to_non_nullable() } else { union.clone() };
+    match bare.get_single() {
+        TAtomic::Array(TArray::List(list)) => !list
+            .element_type
+            .get_single_named_object()
+            .and_then(|named| codebase.get_class_like(named.name))
+            .is_some_and(|element| element.has_attribute(codebase, word(ENTITY_TABLE))),
+        TAtomic::Array(_) => true,
+        _ => false,
+    }
 }
 
 /// The class name without its namespace.

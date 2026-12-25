@@ -1235,11 +1235,21 @@ impl<'analysis> Types<'analysis> {
         &self,
         arrow: &'arena ArrowFunction<'arena>,
         method: &str,
+        parameter: &str,
     ) -> Option<mago_analyzer::query_lambda::Translation<'arena>> {
         let type_of = |expression: &Expression<'arena>| self.artifacts.get_expression_type(expression).cloned();
         let analyzed = self.artifacts.get_expression_type(arrow)?;
 
-        mago_analyzer::query_lambda::translate_lambda(self.codebase, &type_of, method, arrow, analyzed)?.ok()
+        mago_analyzer::query_lambda::translate_lambda(
+            self.codebase,
+            &self.names,
+            &type_of,
+            method,
+            parameter,
+            arrow,
+            analyzed,
+        )?
+        .ok()
     }
 
     /// The PHP# function or method the checker resolved `call` to.
