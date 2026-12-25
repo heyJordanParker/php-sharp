@@ -49,6 +49,8 @@ jobs:
     runs-on: ubuntu-24.04
     # 3 times its longest green run among the last 50 land runs, 35 s, 105 s, so a step that never ends fails the job
     # in 2 minutes where GitHub's default of 360 held #531's land run in it for an hour and every job after it.
+    # Building sharp/docker's images takes about 17 minutes, so a change to sharp/docker first runs
+    # `gh workflow run base-images.yml --ref <its land branch>`, which pushes them under the hash this job looks for.
     timeout-minutes: 2
     permissions:
       actions: read
