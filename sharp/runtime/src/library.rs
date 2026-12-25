@@ -97,16 +97,16 @@ const FUNCTIONS: &[(&str, Function)] = &[
     ("strtoupper(string $string)", |a| Ok(written(string::strtoupper(&bytes(at(a, 0)))))),
     ("ucfirst(string $string)", |a| Ok(written(string::ucfirst(&bytes(at(a, 0)))))),
     ("ucwords(string $string, string $separators=)", |a| {
-        Ok(written(string::ucwords(&bytes(at(a, 0)), None, &mut |_| {})))
+        Ok(written(string::ucwords(&bytes(at(a, 0)), None, &mut names::warn)))
     }),
     ("trim(string $string, string $characters=)", |a| {
-        Ok(Mixed::text(string::trim(&bytes(at(a, 0)), optional(a, 1).as_deref(), &mut |_| {})))
+        Ok(Mixed::text(string::trim(&bytes(at(a, 0)), optional(a, 1).as_deref(), &mut names::warn)))
     }),
     ("ltrim(string $string, string $characters=)", |a| {
-        Ok(Mixed::text(string::ltrim(&bytes(at(a, 0)), optional(a, 1).as_deref(), &mut |_| {})))
+        Ok(Mixed::text(string::ltrim(&bytes(at(a, 0)), optional(a, 1).as_deref(), &mut names::warn)))
     }),
     ("rtrim(string $string, string $characters=)", |a| {
-        Ok(Mixed::text(string::rtrim(&bytes(at(a, 0)), optional(a, 1).as_deref(), &mut |_| {})))
+        Ok(Mixed::text(string::rtrim(&bytes(at(a, 0)), optional(a, 1).as_deref(), &mut names::warn)))
     }),
     ("str_contains(string $haystack, string $needle)", |a| {
         Ok(Mixed::Bool(string::str_contains(&bytes(at(a, 0)), &bytes(at(a, 1)))))
@@ -123,7 +123,7 @@ const FUNCTIONS: &[(&str, Function)] = &[
     }),
     ("mb_substr(string $string, int $start, ?int $length=, ?string $encoding=)", |a| {
         let length = a.get(2).filter(|held| !matches!(held, Mixed::Null)).map(int);
-        mbstring::mb_substr(&bytes(at(a, 0)), int(at(a, 1)), length, None, &mut |_| {})
+        mbstring::mb_substr(&bytes(at(a, 0)), int(at(a, 1)), length, None, &mut names::warn)
             .map(written)
             .map_err(|error| (b"ValueError".as_slice(), error.0))
     }),
@@ -139,7 +139,7 @@ const FUNCTIONS: &[(&str, Function)] = &[
         Ok(Mixed::Int(string::strcasecmp(&bytes(at(a, 0)), &bytes(at(a, 1)))))
     }),
     ("ord(string $character)", |a| Ok(Mixed::Int(string::ord(&bytes(at(a, 0)))))),
-    ("chr(int $codepoint)", |a| Ok(written(vec![string::chr(int(at(a, 0)), &mut |_| {})]))),
+    ("chr(int $codepoint)", |a| Ok(written(vec![string::chr(int(at(a, 0)), &mut names::warn)]))),
     ("bin2hex(string $string)", |a| Ok(written(string::bin2hex(&bytes(at(a, 0)))))),
     ("dechex(int $num)", |a| Ok(written(math::dechex(int(at(a, 0)))))),
     ("crc32(string $string)", |a| Ok(Mixed::Int(string::crc32(&bytes(at(a, 0)))))),
@@ -163,17 +163,17 @@ const FUNCTIONS: &[(&str, Function)] = &[
         let preserved = a.get(3).is_some_and(Mixed::to_bool);
         Ok(Mixed::Array(array::array_slice(&array_of(at(a, 0))?, int(at(a, 1)), length, preserved)))
     }),
-    ("array_flip(array $array)", |a| Ok(Mixed::Array(array::array_flip(&array_of(at(a, 0))?, &mut |_| {})))),
+    ("array_flip(array $array)", |a| Ok(Mixed::Array(array::array_flip(&array_of(at(a, 0))?, &mut names::warn)))),
     ("array_unique(array $array, int $flags=)", |a| {
-        Ok(Mixed::Array(array::array_unique(&array_of(at(a, 0))?, &mut |_| {})))
+        Ok(Mixed::Array(array::array_unique(&array_of(at(a, 0))?, &mut names::warn)))
     }),
-    ("array_sum(array $array)", |a| Ok(array::array_sum(&array_of(at(a, 0))?, &mut |_| {}))),
+    ("array_sum(array $array)", |a| Ok(array::array_sum(&array_of(at(a, 0))?, &mut names::warn))),
     ("array_merge(array ...$arrays)", |a| {
         let arrays = a.iter().map(array_of).collect::<Result<Vec<_>, _>>()?;
         Ok(Mixed::Array(array::array_merge(&arrays)))
     }),
     ("array_combine(array $keys, array $values)", |a| {
-        let combined = array::array_combine(&array_of(at(a, 0))?, &array_of(at(a, 1))?, &mut |_| {});
+        let combined = array::array_combine(&array_of(at(a, 0))?, &array_of(at(a, 1))?, &mut names::warn);
         combined.map(Mixed::Array).map_err(value_error)
     }),
     ("array_fill(int $start_index, int $count, mixed $value)", |a| {
@@ -219,7 +219,7 @@ const FUNCTIONS: &[(&str, Function)] = &[
         Ok(whole.map_or_else(|| Mixed::Float(float(at(a, 0)).powf(float(at(a, 1)))), Mixed::Int))
     }),
     ("addcslashes(string $string, string $characters)", |a| {
-        Ok(written(string::addcslashes(&bytes(at(a, 0)), &bytes(at(a, 1)), &mut |_| {})))
+        Ok(written(string::addcslashes(&bytes(at(a, 0)), &bytes(at(a, 1)), &mut names::warn)))
     }),
     ("array_all(array $array, callable $callback)", |a| {
         let held = array_of(at(a, 0))?;
@@ -234,10 +234,10 @@ const FUNCTIONS: &[(&str, Function)] = &[
         array::array_chunk(&array_of(at(a, 0))?, int(at(a, 1)), preserved).map(Mixed::Array).map_err(value_error)
     }),
     ("array_count_values(array $array)", |a| {
-        Ok(Mixed::Array(array::array_count_values(&array_of(at(a, 0))?, &mut |_| {})))
+        Ok(Mixed::Array(array::array_count_values(&array_of(at(a, 0))?, &mut names::warn)))
     }),
     ("array_diff(array $array, array ...$arrays)", |a| {
-        Ok(Mixed::Array(array::array_diff(&array_of(at(a, 0))?, &arrays(&a[1..])?, &mut |_| {})))
+        Ok(Mixed::Array(array::array_diff(&array_of(at(a, 0))?, &arrays(&a[1..])?, &mut names::warn)))
     }),
     ("array_diff_key(array $array, array ...$arrays)", |a| {
         Ok(Mixed::Array(array::array_diff_key(&array_of(at(a, 0))?, &arrays(&a[1..])?)))
@@ -257,7 +257,7 @@ const FUNCTIONS: &[(&str, Function)] = &[
         }
     }),
     ("array_intersect(array $array, array ...$arrays)", |a| {
-        Ok(Mixed::Array(array::array_intersect(&array_of(at(a, 0))?, &arrays(&a[1..])?, &mut |_| {})))
+        Ok(Mixed::Array(array::array_intersect(&array_of(at(a, 0))?, &arrays(&a[1..])?, &mut names::warn)))
     }),
     ("array_intersect_key(array $array, array ...$arrays)", |a| {
         Ok(Mixed::Array(array::array_intersect_key(&array_of(at(a, 0))?, &arrays(&a[1..])?)))
@@ -281,7 +281,7 @@ const FUNCTIONS: &[(&str, Function)] = &[
     ("basename(string $path, string $suffix=)", |a| {
         Ok(Mixed::text(string::basename(&bytes(at(a, 0)), &optional(a, 1).unwrap_or_default())))
     }),
-    ("bindec(string $binary_string)", |a| Ok(scalar(math::bindec(&bytes(at(a, 0)), &mut |_| {})))),
+    ("bindec(string $binary_string)", |a| Ok(scalar(math::bindec(&bytes(at(a, 0)), &mut names::warn)))),
     ("chdir(string $directory)", |a| Ok(Mixed::Bool(file::chdir(&bytes(at(a, 0)))))),
     ("dirname(string $path, int $levels=)", |a| {
         let levels = a.get(1).map_or(1, int);
@@ -289,7 +289,7 @@ const FUNCTIONS: &[(&str, Function)] = &[
     }),
     ("error_reporting(?int $error_level=)", |a| Ok(Mixed::Int(ini::error_reporting(given(a, 0).map(int))))),
     ("file(string $filename, int $flags=, $context=)", |a| {
-        let lines = file::file(&bytes(at(a, 0)), a.get(1).map_or(0, int), &mut |_| {}).map_err(value_error)?;
+        let lines = file::file(&bytes(at(a, 0)), a.get(1).map_or(0, int), &mut names::warn).map_err(value_error)?;
         Ok(or_false(lines.map(Mixed::Array)))
     }),
     ("file_exists(string $filename)", |a| Ok(Mixed::Bool(file::file_exists(&bytes(at(a, 0)))))),
@@ -300,9 +300,15 @@ const FUNCTIONS: &[(&str, Function)] = &[
         let flags = a.get(2).map_or(0, int);
         Ok(or_false(file::file_put_contents(&bytes(at(a, 0)), &bytes(at(a, 1)), flags).map(Mixed::Int)))
     }),
-    ("filemtime(string $filename)", |a| Ok(or_false(file::filemtime(&bytes(at(a, 0)), &mut |_| {}).map(Mixed::Int)))),
-    ("fileowner(string $filename)", |a| Ok(or_false(file::fileowner(&bytes(at(a, 0)), &mut |_| {}).map(Mixed::Int)))),
-    ("fileperms(string $filename)", |a| Ok(or_false(file::fileperms(&bytes(at(a, 0)), &mut |_| {}).map(Mixed::Int)))),
+    ("filemtime(string $filename)", |a| {
+        Ok(or_false(file::filemtime(&bytes(at(a, 0)), &mut names::warn).map(Mixed::Int)))
+    }),
+    ("fileowner(string $filename)", |a| {
+        Ok(or_false(file::fileowner(&bytes(at(a, 0)), &mut names::warn).map(Mixed::Int)))
+    }),
+    ("fileperms(string $filename)", |a| {
+        Ok(or_false(file::fileperms(&bytes(at(a, 0)), &mut names::warn).map(Mixed::Int)))
+    }),
     ("gc_collect_cycles()", |_| Ok(Mixed::Int(cycles::gc_collect_cycles()))),
     ("gc_disable()", |_| {
         cycles::gc_disable();
@@ -321,7 +327,7 @@ const FUNCTIONS: &[(&str, Function)] = &[
         };
         Ok(or_false(process::getenv(&bytes(name)).map(written)))
     }),
-    ("hexdec(string $hex_string)", |a| Ok(scalar(math::hexdec(&bytes(at(a, 0)), &mut |_| {})))),
+    ("hexdec(string $hex_string)", |a| Ok(scalar(math::hexdec(&bytes(at(a, 0)), &mut names::warn)))),
     ("ini_get(string $option)", |a| Ok(or_false(ini::ini_get(&bytes(at(a, 0))).map(written)))),
     ("ini_set(string $option, string|int|float|bool|null $value)", |a| {
         Ok(or_false(ini::ini_set(&bytes(at(a, 0)), &bytes(at(a, 1))).map(written)))
@@ -339,17 +345,17 @@ const FUNCTIONS: &[(&str, Function)] = &[
     ("mkdir(string $directory, int $permissions=, bool $recursive=, $context=)", |a| {
         let mode = a.get(1).map_or(0o777, int);
         let recursive = a.get(2).is_some_and(Mixed::to_bool);
-        Ok(Mixed::Bool(file::mkdir(&bytes(at(a, 0)), mode, recursive, &mut |_| {})))
+        Ok(Mixed::Bool(file::mkdir(&bytes(at(a, 0)), mode, recursive, &mut names::warn)))
     }),
-    ("ob_end_clean()", |_| Ok(Mixed::Bool(console::ob_end_clean(&mut |_| {})))),
+    ("ob_end_clean()", |_| Ok(Mixed::Bool(console::ob_end_clean(&mut names::warn)))),
     ("ob_get_clean()", |_| Ok(or_false(console::ob_get_clean().map(written)))),
     ("ob_get_contents()", |_| Ok(or_false(console::ob_get_contents().map(written)))),
-    ("octdec(string $octal_string)", |a| Ok(scalar(math::octdec(&bytes(at(a, 0)), &mut |_| {})))),
+    ("octdec(string $octal_string)", |a| Ok(scalar(math::octdec(&bytes(at(a, 0)), &mut names::warn)))),
     ("posix_kill(int $process_id, int $signal)", |a| {
         Ok(Mixed::Bool(process::posix_kill(int(at(a, 0)), int(at(a, 1)))))
     }),
     ("putenv(string $assignment)", |a| process::putenv(&bytes(at(a, 0))).map(Mixed::Bool).map_err(value_error)),
-    ("rmdir(string $directory, $context=)", |a| Ok(Mixed::Bool(file::rmdir(&bytes(at(a, 0)), &mut |_| {})))),
+    ("rmdir(string $directory, $context=)", |a| Ok(Mixed::Bool(file::rmdir(&bytes(at(a, 0)), &mut names::warn)))),
     ("str_pad(string $string, int $length, string $pad_string=, int $pad_type=)", |a| {
         let pad = optional(a, 2).unwrap_or_else(|| b" ".to_vec());
         let side = a.get(3).map_or(1, int);
@@ -380,7 +386,7 @@ const FUNCTIONS: &[(&str, Function)] = &[
         Ok(or_false(string::strstr(&bytes(at(a, 0)), &bytes(at(a, 1)), before).map(Mixed::text)))
     }),
     ("time()", |_| Ok(Mixed::Int(clock::time()))),
-    ("unlink(string $filename, $context=)", |a| Ok(Mixed::Bool(file::unlink(&bytes(at(a, 0)), &mut |_| {})))),
+    ("unlink(string $filename, $context=)", |a| Ok(Mixed::Bool(file::unlink(&bytes(at(a, 0)), &mut names::warn)))),
 ];
 
 /// The argument at the place, which a function reads only where the table says it is given.
@@ -506,7 +512,7 @@ fn written(bytes: Vec<u8>) -> Mixed {
 }
 
 fn bytes(value: &Mixed) -> Vec<u8> {
-    text_of(value, &mut |_| {})
+    text_of(value, &mut names::warn)
 }
 
 fn optional(arguments: &[Mixed], at: usize) -> Option<Vec<u8>> {
@@ -650,7 +656,7 @@ fn sprintf(arguments: &[Mixed]) -> Result<Vec<u8>, (&'static [u8], String)> {
     });
     let scalars = scalars.collect::<Result<Vec<_>, _>>()?;
 
-    format::sprintf(&format, &scalars, &mut |_| {}).map_err(value_error)
+    format::sprintf(&format, &scalars, &mut names::warn).map_err(value_error)
 }
 
 fn printf(arguments: &[Mixed]) -> Given {
@@ -726,7 +732,7 @@ fn implode(arguments: &[Mixed]) -> Given {
         _ => (Vec::new(), array_of(at(arguments, 0))?),
     };
 
-    Ok(written(array::implode(&separator, &pieces, &mut |_| {})))
+    Ok(written(array::implode(&separator, &pieces, &mut names::warn)))
 }
 
 fn htmlspecialchars(arguments: &[Mixed]) -> Given {
@@ -735,11 +741,11 @@ fn htmlspecialchars(arguments: &[Mixed]) -> Given {
     let flags = arguments.get(1).map_or(11, int);
     let twice = arguments.get(3).is_none_or(Mixed::to_bool);
 
-    Ok(written(html::htmlspecialchars(&text, flags, None, twice, &mut |_| {}).into_owned()))
+    Ok(written(html::htmlspecialchars(&text, flags, None, twice, &mut names::warn).into_owned()))
 }
 
 fn range(arguments: &[Mixed]) -> Given {
-    array::range(at(arguments, 0), at(arguments, 1), arguments.get(2), &mut |_| {})
+    array::range(at(arguments, 0), at(arguments, 1), arguments.get(2), &mut names::warn)
         .map(Mixed::Array)
         .map_err(|error| (b"ValueError".as_slice(), error.0))
 }
