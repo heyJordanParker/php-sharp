@@ -34,6 +34,7 @@ use sharp_runtime::mixed::key_of;
 use sharp_runtime::network;
 use sharp_runtime::number;
 use sharp_runtime::pack;
+use sharp_runtime::password;
 use sharp_runtime::pcre;
 use sharp_runtime::random;
 use sharp_runtime::sort;
@@ -325,6 +326,12 @@ fn main() {
         for (name, free) in [("disk_total_space", false), ("disk_free_space", true), ("diskfreespace", true)] {
             case(name, size, None, || sharp_runtime::file::disk_space(black_box(b"/tmp"), free, &mut |_| {}));
         }
+        let hash = password::bcrypt(b"secret", 4, &[7; 16]).unwrap_or_default();
+        answered!("crypt", size, |v| v, password::crypt(black_box(data), b"rl"));
+        case("password_hash", size, None, || password::bcrypt(black_box(data), 4, &[7; 16]).ok());
+        case("password_verify", size, None, || password::verify(b"secret", black_box(&hash)));
+        case("password_get_info", size, None, || password::bcrypt_cost(black_box(&hash)));
+        case("password_needs_rehash", size, None, || password::bcrypt_cost(black_box(&hash)) != Some(12));
         answered!("strnatcmp", size, |v| text(v), string::natural_order(black_box(data), black_box(data), false));
         answered!("strnatcasecmp", size, |v| text(v), string::natural_order(black_box(data), black_box(data), true));
         answered!("quoted_printable_encode", size, |v| v, string::quoted_printable_encode(black_box(data)));
