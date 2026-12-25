@@ -228,6 +228,33 @@ export function WeekChart({ days }: { days: { name: string; orders: number }[] }
 
 `week` is a `List` of the app's own struct with a `string name` and an `int orders`. A field that `WeekChart` needs and the struct lacks is a compile error.
 
+## Svelte components that share data
+
+Bits UI is a Svelte library whose `Collapsible.Trigger` works only inside its `Collapsible.Root`. React, Vue and Solid read JSX, so such tags nest in a view. Svelte reads none, so a view that nests them stops the build:
+
+```text
+<Collapsible.Root><Collapsible.Trigger /></Collapsible.Root>
+
+compile error: `svelte` reads no JSX, so `Collapsible.Trigger` can't stand in `Collapsible.Root` in a view.
+               Nest them in a Svelte file of your own folder, and use that file as one tag.
+```
+
+The developer nests them in Svelte, as Bits UI's own docs do:
+
+```svelte
+<!-- frontend/Fold.svelte -->
+<script>
+  import { Collapsible } from "bits-ui";
+  let { title, open, onOpenChange, children } = $props();
+</script>
+<Collapsible.Root {open} {onOpenChange}>
+  <Collapsible.Trigger>{title}</Collapsible.Trigger>
+  <Collapsible.Content>{@render children()}</Collapsible.Content>
+</Collapsible.Root>
+```
+
+`<Fold title="Details" open=@this.open onOpenChange=@this.fold>` is then a tag, and what stands in it is PHP#, with its handlers.
+
 ## The tests
 
 ```csharp
