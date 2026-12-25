@@ -97,7 +97,7 @@ class Integer
         mago_native::php::lower(&[("Integer.php", &source[..])], b"Integer", b"primesBelow", 1)?;
     functions.insert(0, main);
 
-    let program = Program { classes, functions, main: FunctionId(0) };
+    let program = Program { classes, functions, main: FunctionId(0), facts: Vec::new() };
 
     let output = run(&program)?;
 
@@ -157,7 +157,7 @@ class Driver
     let (classes, mut functions) = mago_native::php::lower(&sources, b"Driver", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0) })?;
+    let output = run(&Program { classes, functions, main: FunctionId(0), facts: Vec::new() })?;
 
     assert_eq!(String::from_utf8(output.stdout)?, "2340\n");
     assert!(output.status.success());
@@ -229,7 +229,7 @@ class Ledger
     let (classes, mut functions) = mago_native::php::lower(&[("Ledger.php", &source[..])], b"Ledger", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0) })?;
+    let output = run(&Program { classes, functions, main: FunctionId(0), facts: Vec::new() })?;
 
     assert_eq!(String::from_utf8(output.stdout)?, "20500\n");
     assert!(output.status.success());
@@ -294,7 +294,7 @@ class Mixer
     let (classes, mut functions) = mago_native::php::lower(&[("Mixer.php", &source[..])], b"Mixer", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0) })?;
+    let output = run(&Program { classes, functions, main: FunctionId(0), facts: Vec::new() })?;
 
     assert_eq!(String::from_utf8(output.stdout)?, "none,small 4,large 42,small 3.5,equal,5150,2575,3.5,4\n");
     assert!(output.status.success());
@@ -336,7 +336,7 @@ class Words
     let (classes, mut functions) = mago_native::php::lower(&[("Words.php", &source[..])], b"Words", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0) })?;
+    let output = run(&Program { classes, functions, main: FunctionId(0), facts: Vec::new() })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     assert_eq!(String::from_utf8(output.stdout)?, "fox,slow,slow,the 31|FOX|4 11 2 --- 9 012\n");
@@ -410,7 +410,7 @@ class Shapes
     let (classes, mut functions) = mago_native::php::lower(&[("Shapes.php", &source[..])], b"Shapes", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0) })?;
+    let output = run(&Program { classes, functions, main: FunctionId(0), facts: Vec::new() })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     assert_eq!(String::from_utf8(output.stdout)?, "square16/48 line1/3\n");
@@ -501,7 +501,7 @@ class Zoo
     let (classes, mut functions) = mago_native::php::lower(&[("Zoo.php", &source[..])], b"Zoo", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0) })?;
+    let output = run(&Program { classes, functions, main: FunctionId(0), facts: Vec::new() })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     let expected = "rex the dog 4 woof none 2,bo the puppy 4 woof none 7,al the fish 0 none\n";
@@ -571,7 +571,7 @@ class Numbers
     let (classes, mut functions) = mago_native::php::lower(&[("Numbers.php", &source[..])], b"Numbers", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0) })?;
+    let output = run(&Program { classes, functions, main: FunctionId(0), facts: Vec::new() })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     assert_eq!(String::from_utf8(output.stdout)?, "1 2 1 2 3 4 5 6 7 7\n");
@@ -1686,7 +1686,7 @@ class Guard
     let (classes, mut functions) = mago_native::php::lower(&[("Guard.php", &source[..])], b"Guard", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0) })?;
+    let output = run(&Program { classes, functions, main: FunctionId(0), facts: Vec::new() })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     assert_eq!(String::from_utf8(output.stdout)?, "2;.odd 7;.zero;.\n");
@@ -1751,7 +1751,7 @@ class Counter
     let (classes, mut functions) = mago_native::php::lower(&[("Counter.php", &source[..])], b"Counter", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0) })?;
+    let output = run(&Program { classes, functions, main: FunctionId(0), facts: Vec::new() })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     assert_eq!(String::from_utf8(output.stdout)?, "7 3000 40 turns 3\nCounter\n");
@@ -1807,7 +1807,7 @@ class Picker
     let (classes, mut functions) = mago_native::php::lower(&[("Picker.php", &source[..])], b"Picker", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0) })?;
+    let output = run(&Program { classes, functions, main: FunctionId(0), facts: Vec::new() })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     assert_eq!(String::from_utf8(output.stdout)?, "Large large 1 2\n");
@@ -1846,7 +1846,7 @@ class Text
     let (classes, mut functions) = mago_native::php::lower(&[("Text.php", source)], b"Text", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0) })?;
+    let output = run(&Program { classes, functions, main: FunctionId(0), facts: Vec::new() })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     let expected = concat!(
@@ -1898,7 +1898,7 @@ class Kept
     let (classes, mut functions) = mago_native::php::lower(&[("Kept.php", &source[..])], b"Kept", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0) })?;
+    let output = run(&Program { classes, functions, main: FunctionId(0), facts: Vec::new() })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     assert_eq!(String::from_utf8(output.stdout)?, "2,4,6,8|2,3|3,4 any not all\n");
@@ -1970,7 +1970,7 @@ class Basket
     let (classes, mut functions) = mago_native::php::lower(&files, b"Basket", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0) })?;
+    let output = run(&Program { classes, functions, main: FunctionId(0), facts: Vec::new() })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     assert_eq!(String::from_utf8(output.stdout)?, "n2000+apple n\n");
@@ -2020,7 +2020,7 @@ class Basket
     let (classes, mut functions) = mago_native::php::lower(&[("Basket.php", &source[..])], b"Basket", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0) })?;
+    let output = run(&Program { classes, functions, main: FunctionId(0), facts: Vec::new() })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     assert_eq!(String::from_utf8(output.stdout)?, "apples 5\n");
