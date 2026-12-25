@@ -35,14 +35,14 @@ use crate::php::Script;
 ///
 /// Returns the first construct that is not interpreted yet, or what ended the text early.
 pub fn run(text: &[u8], output: &mut impl Write) -> Result<Mixed, Box<dyn std::error::Error>> {
-    let script = lowered_script(text)?;
+    let script = lowered_script("eval", text)?;
 
     Ok(script_run(script, output)?.1)
 }
 
 /// Runs `text` as PHP's `eval` does where a method calls it.
 ///
-/// The text reads and sets the variables `scope` holds by name, `this` is the method's object, or null, and `class` the
+/// `file` is what `__FILE__` gives in the text. The text reads and sets the variables `scope` holds by name, `this` is the method's object, or null, and `class` the
 /// class the method is written in, or nothing.
 ///
 /// # Errors
@@ -50,12 +50,13 @@ pub fn run(text: &[u8], output: &mut impl Write) -> Result<Mixed, Box<dyn std::e
 /// As `run`.
 pub fn run_in(
     text: &[u8],
+    file: &str,
     scope: &mut Array,
     this: Mixed,
     class: &[u8],
     output: &mut impl Write,
 ) -> Result<Mixed, Box<dyn std::error::Error>> {
-    let prepared = prepare(lowered_script(text)?)?;
+    let prepared = prepare(lowered_script(file, text)?)?;
 
     Ok(prepared.evaluate_in(scope, this, class, output)?)
 }
@@ -72,10 +73,10 @@ impl std::fmt::Display for Unparsed {
 
 impl std::error::Error for Unparsed {}
 
-fn lowered_script(text: &[u8]) -> Result<Script, Box<dyn std::error::Error>> {
-    php::lower_script(text, names::makes).map_err(|refused| {
+fn lowered_script(file: &str, text: &[u8]) -> Result<Script, Box<dyn std::error::Error>> {
+    php::lower_script(file, text, names::makes).map_err(|refused| {
         let source = [b"<?php ", text].concat();
-        php::parse_error("eval", &source).map_or_else(|| refused.into(), |message| Unparsed(message).into())
+        php::parse_error(file, &source).map_or_else(|| refused.into(), |message| Unparsed(message).into())
     })
 }
 
@@ -250,6 +251,7 @@ unsafe extern "C" fn run_declared(context: *const c_void, arguments: *const Word
 
 /// What an `eval` in compiled PHP calls. What the text prints goes where the program's own output goes.
 ///
+/// `file` is the calling file and line, which `__FILE__` gives in the text.
 /// `scope` holds an array of the caller's variables by name, which the text reads and sets. `this` is the caller's
 /// object, or null. `class` is the class the calling code is written in and `called` the one `static` names there, each
 /// empty outside a class.
@@ -262,12 +264,20 @@ unsafe extern "C" fn run_declared(context: *const c_void, arguments: *const Word
 ///
 /// Panics where the text is not interpreted yet, or ends early.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn sharp_eval(text: Text, scope: *mut Words, this: Words, class: Text, called: Text) -> Words {
+pub unsafe extern "C" fn sharp_eval(
+    text: Text,
+    file: Text,
+    scope: *mut Words,
+    this: Words,
+    class: Text,
+    called: Text,
+) -> Words {
     // A text does not read what `static` names yet.
     drop(called);
     // SAFETY: the caller gives one holder of it.
     let this = unsafe { this.take() };
-    let returned = run_with(scope, |scope| run_in(&text, scope, this, &class, &mut Console));
+    let file = String::from_utf8_lossy(&file);
+    let returned = run_with(scope, |scope| run_in(&text, &file, scope, this, &class, &mut Console));
 
     ended(returned.map(Words::new))
 }

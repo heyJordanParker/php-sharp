@@ -520,7 +520,7 @@ fn a_text_reads_and_sets_the_variables_of_the_code_that_runs_it() -> Result<(), 
     scope.insert(key("x"), Mixed::Int(5));
     scope.insert(key("untouched"), Mixed::Int(1));
     let mut output = Vec::new();
-    mago_native::eval::run_in(b"$y = $x + 2; $x = 9; echo $unset;", &mut scope, Mixed::Null, b"", &mut output)?;
+    mago_native::eval::run_in(b"$y = $x + 2; $x = 9; echo $unset;", "eval", &mut scope, Mixed::Null, b"", &mut output)?;
 
     assert!(matches!(scope.get(&key("x")), Some(Mixed::Int(9))));
     assert!(matches!(scope.get(&key("y")), Some(Mixed::Int(7))));
@@ -546,8 +546,9 @@ fn compiled_code_runs_a_text_in_its_scope_with_its_object() -> Result<(), Box<dy
     let mut scope = Words::new(Mixed::Array(variables));
     let code = text("$sum = $this->seven() + $x; return $sum;");
     // SAFETY: `scope` holds an array.
-    let returned =
-        unsafe { mago_native::eval::sharp_eval(code, &raw mut scope, Words::new(this), text("Held"), text("Held")) };
+    let returned = unsafe {
+        mago_native::eval::sharp_eval(code, text("eval"), &raw mut scope, Words::new(this), text("Held"), text("Held"))
+    };
     // SAFETY: the call gives one holder of its result.
     assert!(matches!(unsafe { returned.take() }, Mixed::Int(12)));
     // SAFETY: the call puts an array back.
@@ -735,7 +736,8 @@ fn an_exception_a_text_s_call_throws_ends_the_text_with_its_variables_put_back()
 
     sharp_runtime::names::declare_function(b"throws", throws, std::ptr::null());
     let mut scope = Array::new();
-    let ran = mago_native::eval::run_in(b"$x = 2; throws(); $x = 3;", &mut scope, Mixed::Null, b"", &mut Vec::new());
+    let ran =
+        mago_native::eval::run_in(b"$x = 2; throws(); $x = 3;", "eval", &mut scope, Mixed::Null, b"", &mut Vec::new());
 
     assert!(matches!(ran, Err(error) if error.to_string() == "An exception left the text"));
     assert!(!sharp_runtime::throw::sharp_thrown().is_null());
@@ -826,7 +828,7 @@ fn a_text_adds_a_variable_it_sets_to_null_and_drops_one_it_unsets() -> Result<()
     let mut output = Vec::new();
     let code =
         b"$fresh = null; unset($gone); unset($never); $list[] = 2; echo $missing ?? 'none', isset($gone) ? 1 : 0;";
-    mago_native::eval::run_in(code, &mut scope, Mixed::Null, b"", &mut output)?;
+    mago_native::eval::run_in(code, "eval", &mut scope, Mixed::Null, b"", &mut output)?;
 
     assert_eq!(String::from_utf8(output)?, "none0");
     assert!(matches!(scope.get(&key("fresh")), Some(Mixed::Null)));
@@ -1557,6 +1559,44 @@ echo $row['n'], $row['s'], $row['z'], PHP_EOL;
 
     let program = Program { classes, functions, main: FunctionId(0) };
     assert_eq!(compiled(&program)?, "0;01;010;0;0;d;n;4;2bc7\n0\n");
+
+    Ok(())
+}
+
+/// PHP 8.5 gives these for a file of the name.
+#[cfg(feature = "llvm")]
+#[test]
+fn compiled_php_and_its_text_give_the_magic_constants() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Made
+{
+    public function run(string $text): int
+    {
+        $said = __LINE__ . ' ' . __FILE__ . ' ' . __DIR__ . ' ' . __CLASS__ . ' ' . __METHOD__ . ' ' . __FUNCTION__;
+        eval($text);
+        return 0;
+    }
+
+    public static function start(string $text): int
+    {
+        return (new Made())->run($text);
+    }
+}
+";
+    let text =
+        "echo $said, ';', __LINE__, ' ', __FILE__, ' ', __DIR__, ' ', __CLASS__, ' ', __FUNCTION__ === '' ? 1 : 0, ';';
+function named() { echo __FUNCTION__; }
+named(); echo PHP_EOL;";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(text.as_bytes().to_vec())]);
+    let (classes, mut functions) = mago_native::php::lower(&[("/app/Made.php", source)], b"Made", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    assert_eq!(
+        compiled(&program)?,
+        "7 /app/Made.php /app Made Made::run run;1 /app/Made.php(8) : eval()'d code /app Made 1;named\n0\n"
+    );
 
     Ok(())
 }

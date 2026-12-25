@@ -60,9 +60,11 @@ use crate::mir::MixedOperator;
 use crate::mir::Type;
 
 mod closures;
+mod magic;
 mod scope;
 mod script;
 
+pub use magic::EVALUATED;
 pub use script::Compiled;
 pub use script::Declaring;
 pub use script::Script;
@@ -115,6 +117,7 @@ pub fn lower(
         script: false,
         scoped: false,
         functions: Vec::new(),
+        namespaces: Vec::new(),
         first,
         slots: Vec::new(),
         made: HashSet::default(),
@@ -360,6 +363,8 @@ struct Front<'program> {
     scoped: bool,
     /// The functions a script declares, which its class of no name holds.
     functions: Vec<&'program mago_syntax::cst::Function<'program>>,
+    /// The namespaces of the file a script is.
+    namespaces: Vec<magic::Namespace>,
     /// The classes some function makes an object of.
     made: HashSet<usize>,
     /// The function of each closure a call writes, until it takes its place among the functions.
@@ -2316,6 +2321,7 @@ impl<'program> Front<'program> {
             Expression::Literal(Literal::Float(float)) => {
                 Ok((mir::Expression::Float(float.value.into_inner()), Type::Float))
             }
+            Expression::MagicConstant(constant) => self.magic_constant(constant),
             Expression::Literal(Literal::Null(_)) => Ok((mir::Expression::Null(Type::Mixed), Type::Mixed)),
             Expression::Literal(Literal::True(_)) => Ok((mir::Expression::Bool(true), Type::Bool)),
             Expression::Literal(Literal::False(_)) => Ok((mir::Expression::Bool(false), Type::Bool)),
@@ -2334,7 +2340,10 @@ impl<'program> Front<'program> {
             Expression::Construct(Construct::Eval(eval)) => {
                 let text = self.text_of(body, eval.value)?;
                 self.runs_text = true;
-                Ok((self.text_run(body, expression, "sharp_eval", vec![text])?, Type::Mixed))
+                let file = format!("{}({}){EVALUATED}", self.file, self.line_of(expression));
+                let arguments = vec![text, mir::Expression::Text(file.into_bytes())];
+
+                Ok((self.text_run(body, expression, "sharp_eval", arguments)?, Type::Mixed))
             }
             Expression::Construct(Construct::Include(include)) => {
                 self.included(body, expression, include.value, "sharp_include", false)

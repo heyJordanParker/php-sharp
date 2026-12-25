@@ -116,8 +116,8 @@ pub struct Declaring {
 /// # Errors
 ///
 /// Returns the first construct that is not compiled yet.
-pub fn lower_script(text: &[u8], compiled: Compiled) -> Result<Script, Unsupported> {
-    lower_source("eval", &[b"<?php ", text].concat(), mir::Expression::Null(mir::Type::Mixed), compiled)
+pub fn lower_script(file: &str, text: &[u8], compiled: Compiled) -> Result<Script, Unsupported> {
+    lower_source(file, &[b"<?php ", text].concat(), mir::Expression::Null(mir::Type::Mixed), compiled)
 }
 
 /// The classes and functions of a PHP file, as `include` takes it. The first function runs the top-level statements, and
@@ -189,6 +189,7 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
                 _ => None,
             })
             .collect(),
+        namespaces: super::magic::namespaces(statements),
         first: 1,
         slots: Vec::new(),
         made: HashSet::default(),
