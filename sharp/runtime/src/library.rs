@@ -405,6 +405,38 @@ const FUNCTIONS: &[(&str, Function)] = &[
     }),
     ("trigger_error(string $message, int $error_level=)", trigger_error),
     ("user_error(string $message, int $error_level=)", trigger_error),
+    ("unserialize(string $data, array $options=)", |a| {
+        if a.get(1).is_some_and(Mixed::to_bool) {
+            return Err((b"Error", "unserialize() with options is not answered yet".to_owned()));
+        }
+        var::unserialize(&bytes(at(a, 0)), &mut names::warn).map_err(|why| (b"Error".as_slice(), why.to_owned()))
+    }),
+    ("strrev(string $string)", |a| Ok(written(string::strrev(&bytes(at(a, 0)))))),
+    ("ob_start(?callable $callback=, int $chunk_size=, int $flags=)", |a| {
+        if given(a, 0).is_some() || a.get(1).map_or(0, int) != 0 {
+            let why = "ob_start() with a callback or a chunk size is not answered yet";
+
+            return Err((b"Error", why.to_owned()));
+        }
+        console::ob_start();
+
+        Ok(Mixed::Bool(true))
+    }),
+    ("assert(mixed $assertion, Throwable|string|null $description=)", |a| {
+        if at(a, 0).to_bool() {
+            return Ok(Mixed::Bool(true));
+        }
+        match given(a, 1) {
+            Some(thrown @ Mixed::Object(_)) => assert!(names::throw(thrown.clone()), "assert() was given no Throwable"),
+            description => {
+                let why = description.map(bytes).unwrap_or_default();
+                let thrown = names::raise(b"assertionerror", &String::from_utf8_lossy(&why));
+                assert!(thrown, "the program has no AssertionError");
+            }
+        }
+
+        Err((b"Error", String::new()))
+    }),
 ];
 
 /// The argument at the place, which a function reads only where the table says it is given.
