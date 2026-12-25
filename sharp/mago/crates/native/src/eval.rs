@@ -148,11 +148,6 @@ fn prepare(script: Script) -> Result<Rc<Prepared>, String> {
             names::declare_slots(&held.name, slots(held));
         }
     }
-    for (identity, held) in identities.iter_mut().zip(&program.classes) {
-        if held.above.iter().any(|name| name == b"Closure") {
-            *identity = names::declare_interpreted(&held.name, b"", &held.above);
-        }
-    }
     prepared.declared_as(identities);
     let prepared = Rc::new(prepared);
     declare(&prepared, declared);
