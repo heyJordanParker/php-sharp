@@ -109,6 +109,21 @@ pub unsafe extern "C" fn sharp_uncaught(exception: *const Exception) -> ! {
     });
     // SAFETY: the caller's contract above.
     let exception = unsafe { &*exception };
+    // A PHP class's exception keeps its file and line in properties.
+    // SAFETY: the holder taken here is never let go, as the process ends.
+    let held = std::mem::ManuallyDrop::new(unsafe {
+        crate::names::Words::object(std::ptr::from_ref(exception).cast()).take()
+    });
+    // SAFETY: the exception's name points at its bytes.
+    let name = unsafe { exception.name.read() };
+    if exception.line == 0
+        && let Some(fatal) = crate::names::fatal(name.as_ref(), &held)
+    {
+        crate::console::write(|output| output.write_all(fatal.as_bytes()));
+        crate::handlers::sharp_shutdown();
+        #[expect(clippy::exit, reason = "an uncaught exception ends the program, and no caller can handle it")]
+        std::process::exit(255);
+    }
     // SAFETY: the caller's contract above.
     let report = unsafe { report(exception) };
     crate::handlers::sharp_shutdown();

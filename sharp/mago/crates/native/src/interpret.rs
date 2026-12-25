@@ -1023,11 +1023,12 @@ fn turns(
                     let returned = $result;
                     if throw::throwing() {
                         // It is taken here, so a call a `finally` makes sees none on its way out.
-                        // A program with no compiled `Exception` has no line to give it, so it stays on its way out.
-                        if tries.is_empty() && !names::makes(b"Exception") {
-                            return Err(Fault::Thrown);
-                        }
                         if let Some(exception) = names::thrown() {
+                            // With no `try` open it stays on its way out, as it is.
+                            if tries.is_empty() {
+                                names::rethrow(placed(exception, written, code, at));
+                                return Err(Fault::Thrown);
+                            }
                             throw!(exception);
                         }
                     }

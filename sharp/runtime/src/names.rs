@@ -1063,6 +1063,31 @@ pub fn thrown() -> Option<Mixed> {
     (!object.is_null()).then(|| unsafe { Words { word: object.addr() as u64, tag: crate::mixed::OBJECT }.take() })
 }
 
+/// What PHP prints for the exception of a PHP class that no code catches, or nothing for any other object.
+pub(crate) fn fatal(class: &str, exception: &Mixed) -> Option<String> {
+    let Mixed::Object(object) = exception else {
+        return None;
+    };
+    if !NAMES.read().unwrap_or_else(PoisonError::into_inner).throws(object) {
+        return None;
+    }
+    let read = |method: &[u8]| {
+        let given = invoke_method(method, vec![exception.clone()], b"");
+        String::from_utf8_lossy(&crate::compiled::text(&given)).into_owned()
+    };
+    let (file, line, message) = (read(b"getFile"), read(b"getLine"), read(b"getMessage"));
+    let said = if message.is_empty() { class.to_owned() } else { format!("{class}: {message}") };
+
+    Some(format!(
+        "\nFatal error: Uncaught {said} in {file}:{line}\nStack trace:\n#0 {{main}}\n  thrown in {file} on line {line}\n"
+    ))
+}
+
+/// Puts back on its way out, as it is, the exception `thrown` took.
+pub fn rethrow(exception: Mixed) {
+    crate::throw::sharp_raise(Words::new(exception).word as *const c_void);
+}
+
 /// A new object of PHP's class of the name, where the program has it compiled.
 #[must_use]
 pub fn made(class: &[u8], message: &str) -> Option<Mixed> {
