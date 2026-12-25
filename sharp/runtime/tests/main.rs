@@ -3,6 +3,7 @@
 mod array;
 mod base64;
 mod bcmath;
+mod byte_loops;
 mod csv;
 mod cycles;
 mod date;
