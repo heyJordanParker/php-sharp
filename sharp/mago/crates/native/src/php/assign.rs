@@ -1,13 +1,17 @@
 //! A write of a value the running code already holds, to whatever PHP takes on the left of `=`: what `foreach` gives
 //! its targets, and what a destructuring takes apart.
 
+use mago_span::HasSpan;
+use mago_syntax::cst::Access;
 use mago_syntax::cst::ArrayElement;
+use mago_syntax::cst::ClassLikeMemberSelector;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::Variable;
 
 use super::Body;
 use super::Front;
 use super::UNTOLD;
+use super::Value;
 use super::is_this;
 use crate::front::Unsupported;
 use crate::mir;
@@ -33,6 +37,112 @@ impl Front<'_> {
                 Ok(held)
             }
         }
+    }
+
+    pub(super) fn assigned(
+        &mut self,
+        body: &mut Body,
+        assignment: &Expression<'_>,
+        target: &Expression<'_>,
+    ) -> Result<Value, Unsupported> {
+        let appended = match assignment {
+            Expression::Assignment(assignment) if matches!(target, Expression::ArrayAppend(_)) => Some(assignment.rhs),
+            _ => None,
+        };
+        if appended.is_none() && !read_again(target) {
+            return self.refuse(target, "An assignment to this inside an expression");
+        }
+        let mut ran = Vec::new();
+        let mut held = self.hold_indexes(body, target, &mut ran)?;
+        if let Some(value) = appended {
+            held.push(self.hold(body, value, &mut ran)?);
+        }
+        ran.push(self.effect(body, assignment)?);
+        let (value, kind) = self.value(body, appended.unwrap_or(target))?;
+        for place in held {
+            body.held.remove(&place);
+        }
+
+        Ok((mir::Expression::Around(ran, Box::new(value), Vec::new()), kind))
+    }
+
+    /// Runs the expression into a local, which every read of it gives until its place is dropped.
+    fn hold(
+        &mut self,
+        body: &mut Body,
+        expression: &Expression<'_>,
+        ran: &mut Vec<mir::Statement>,
+    ) -> Result<(u32, u32), Unsupported> {
+        let (value, kind) = self.value(body, expression)?;
+        let class = self.class_of(body, &value);
+        let local = body.temporary((kind, class));
+        ran.push(mir::Statement::Set(local, value));
+        body.held.insert(place_of(expression), (local, kind));
+
+        Ok(place_of(expression))
+    }
+
+    /// Holds each key of the target that is not a literal, in PHP's order, so reading the target runs none twice.
+    fn hold_indexes(
+        &mut self,
+        body: &mut Body,
+        target: &Expression<'_>,
+        ran: &mut Vec<mir::Statement>,
+    ) -> Result<Vec<(u32, u32)>, Unsupported> {
+        match target {
+            Expression::ArrayAccess(access) => {
+                let mut held = self.hold_indexes(body, access.array, ran)?;
+                if !matches!(access.index, Expression::Literal(_)) && !body.held.contains_key(&place_of(access.index)) {
+                    held.push(self.hold(body, access.index, ran)?);
+                }
+
+                Ok(held)
+            }
+            Expression::ArrayAppend(append) => self.hold_indexes(body, append.array, ran),
+            Expression::Access(Access::Property(access)) => self.hold_indexes(body, access.object, ran),
+            _ => Ok(Vec::new()),
+        }
+    }
+
+    pub(super) fn coalesce_assigned(
+        &mut self,
+        body: &mut Body,
+        target: &Expression<'_>,
+        value: &Expression<'_>,
+    ) -> Result<mir::Statement, Unsupported> {
+        if !read_again(target) {
+            return self.refuse(target, "A `??=` to this");
+        }
+        let mut ran = Vec::new();
+        let held = self.hold_indexes(body, target, &mut ran)?;
+        let missing = match target {
+            Expression::ArrayAccess(access) => {
+                let array = Box::new(self.value_of(body, access.array, Type::Array)?);
+                let key = Box::new(self.value_of(body, access.index, Type::Mixed)?);
+
+                mir::Expression::Unary(mir::Unary::Not, Box::new(mir::Expression::ArrayIsset(array, key)))
+            }
+            Expression::Variable(Variable::Direct(variable)) if !body.set.contains(variable.name) => {
+                mir::Expression::Bool(true)
+            }
+            _ => mir::Expression::IsNull(Box::new(self.value_of(body, target, Type::Mixed)?)),
+        };
+        let then = match self.loose_write(body, target, None, Some(value))? {
+            Some(written) => vec![written],
+            None => {
+                let value = self.value_of(body, value, Type::Mixed)?;
+                let mut then = Vec::new();
+                self.written_to(body, target, value, &mut then)?;
+                then
+            }
+        };
+
+        for place in held {
+            body.held.remove(&place);
+        }
+        ran.push(mir::Statement::If { condition: missing, then, otherwise: Vec::new() });
+
+        Ok(mir::Statement::If { condition: mir::Expression::Bool(true), then: ran, otherwise: Vec::new() })
     }
 
     /// `[$a, $b] = $value` as one statement.
@@ -117,5 +227,24 @@ impl Front<'_> {
         }
 
         Ok(())
+    }
+}
+
+/// Where the expression stands in its file.
+pub(super) fn place_of(expression: &Expression<'_>) -> (u32, u32) {
+    let span = expression.span();
+
+    (span.start.offset, span.end.offset)
+}
+
+/// Whether reading the target once more after writing it, its keys held, runs nothing a second time.
+fn read_again(target: &Expression<'_>) -> bool {
+    match target {
+        Expression::Variable(Variable::Direct(_)) | Expression::Access(Access::StaticProperty(_)) => true,
+        Expression::Access(Access::Property(access)) => {
+            matches!(access.property, ClassLikeMemberSelector::Identifier(_)) && read_again(access.object)
+        }
+        Expression::ArrayAccess(access) => read_again(access.array),
+        _ => false,
     }
 }
