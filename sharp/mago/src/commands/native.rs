@@ -173,12 +173,12 @@ impl Named {
             _ => None,
         });
         self.extended.extend(heritage.into_iter().flatten());
-        // `List<T>.parse` gives a `Result`, whose failure is a `ParseError`.
+        // `List<T>.parse` makes a `Result`, whose failure is a `ParseError`.
         let generic = Node::Program(program).filter_map(|node| {
             matches!(node, Node::MethodCall(call) if matches!(call.object, Expression::GenericClass(_))).then_some(())
         });
         if !generic.is_empty() {
-            self.called.extend([b"sharp\\result".to_vec(), b"sharp\\parseerror".to_vec()]);
+            self.made.extend([b"sharp\\result".to_vec(), b"sharp\\parseerror".to_vec()]);
         }
         // A call of an extension's method names no class, so each method call takes the classes of `string`'s and
         // `List`'s.
