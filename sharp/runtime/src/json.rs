@@ -1,6 +1,7 @@
 //! ext/json's `json_encode` and `json_decode`, with objects decoded as arrays.
 
 use std::borrow::Borrow;
+use std::mem::ManuallyDrop;
 
 use crate::classes::std_class;
 use crate::mixed::Array;
@@ -95,6 +96,15 @@ pub(crate) fn holds_object(value: &Mixed) -> bool {
     }
 }
 
+/// A key or a value an array holds, read where it is, with no holder of its own.
+struct InPlace<T>(ManuallyDrop<T>);
+
+impl<T> Borrow<T> for InPlace<T> {
+    fn borrow(&self) -> &T {
+        &self.0
+    }
+}
+
 struct Encoder {
     out: Vec<u8>,
     flags: u32,
@@ -121,8 +131,9 @@ impl Encoder {
                     self.entries(listed, values.len(), entries)?;
                 } else {
                     let list = listed
-                        && array.iter().enumerate().all(|(position, (key, _))| key == Key::Word(position as i64));
-                    self.entries(list, array.len(), array.iter())?;
+                        && array.entries().enumerate().all(|(position, (key, _))| *key == Key::Word(position as i64));
+                    let entries = array.entries().map(|(key, value)| (InPlace(key), InPlace(value)));
+                    self.entries(list, array.len(), entries)?;
                 }
             }
             // A `Map` is an object, and a `Set` an array, whatever they hold.
@@ -186,13 +197,14 @@ impl Encoder {
         Ok(())
     }
 
-    fn entries<Held>(
+    fn entries<Name, Held>(
         &mut self,
         list: bool,
         count: usize,
-        entries: impl Iterator<Item = (Key, Held)>,
+        entries: impl Iterator<Item = (Name, Held)>,
     ) -> Result<(), JsonError>
     where
+        Name: Borrow<Key>,
         Held: Borrow<Mixed>,
     {
         let (open, close) = if list { (b'[', b']') } else { (b'{', b'}') };
@@ -212,7 +224,7 @@ impl Encoder {
             }
             self.line();
             if !list {
-                match &key {
+                match key.borrow() {
                     Key::Word(word) => {
                         self.out.push(b'"');
                         self.out.extend_from_slice(itoa::Buffer::new().format(*word).as_bytes());
