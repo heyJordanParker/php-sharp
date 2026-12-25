@@ -53,7 +53,7 @@ final class Inputs
                 $name .= '.';
             }
             for ($length = $this->below(16) === 0 ? 60 + $this->below(8) : $this->below(6); $length > 0; $length--) {
-                $name .= $this->below(24) === 0 ? chr($this->below(256)) : 'ab0-'[$this->below(4)];
+                $name .= $this->below(24) === 0 ? chr($this->below(128)) : 'ab0-'[$this->below(4)];
             }
         }
 
