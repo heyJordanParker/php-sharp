@@ -484,11 +484,16 @@ struct Item<'program> {
     /// The type an enum's header gives its cases' values.
     backing: Option<&'program Hint<'program>>,
     type_parameters: Option<&'program TypeParameterList<'program>>,
+    /// Whether it is a `machine`, whose cases are classes with methods of their own.
+    machine: bool,
     /// An event's parameters, which its constructor takes and its objects hold.
     event: Option<&'program FunctionLikeParameterList<'program>>,
 }
 
 const NO_MEMBERS: &Sequence<'static, ClassLikeMember<'static>> = &Sequence::empty();
+
+/// The field of a case of a backed machine that holds its value. It is read as `value` too.
+const VALUE: &[u8] = b"#value";
 
 /// A class of the program, as one file declares it and every file reaches it.
 #[derive(Debug, Clone)]
@@ -521,6 +526,8 @@ pub struct Declared {
     kind: Kind,
     /// An enum's cases, each with the value of a backed one.
     cases: Vec<(Vec<u8>, Option<mir::CaseValue>)>,
+    /// What the case of a backed machine that the class is holds in [`VALUE`].
+    value: Option<mir::CaseValue>,
     /// What `Json.encode` writes for an object, each field by its name.
     json: Option<mir::Json<Vec<u8>>>,
     /// Each constant whose value is one of the platform's floats, which the checker gives no literal for.
@@ -656,6 +663,9 @@ fn class_info(template: &Declared, arguments: Vec<(Vec<u8>, Concrete)>, id: mir:
     let mut fields = HashMap::default();
     for (slot, (name, written)) in template.fields.iter().enumerate() {
         fields.insert(name.clone(), (slot, written.with(&arguments)?.kind()));
+        if name == VALUE {
+            fields.insert(b"value".to_vec(), (slot, written.with(&arguments)?.kind()));
+        }
     }
     let cases = template.cases.iter().enumerate().map(|(index, (name, _))| (name.clone(), index)).collect();
 
@@ -845,7 +855,8 @@ impl Tables {
             let cases = if made {
                 Vec::new()
             } else {
-                template.cases.iter().map(|(_, value)| value.iter().cloned().collect()).collect()
+                let held = |value: &Option<mir::CaseValue>| value.iter().chain(&template.value).cloned().collect();
+                template.cases.iter().map(|(_, value)| held(value)).collect()
             };
             let json = template.json.as_ref().and_then(|json| {
                 json.with(|name| {
@@ -899,7 +910,9 @@ impl Tables {
                     if method.name == CONSTRUCTOR {
                         constructor = Some(function);
                         if let (true, [(_, Some(mir::CaseValue::Int(tag)))]) = (made, template.cases.as_slice()) {
-                            equality_functions.push((function, carry(id, &template.name, *tag, &taken.parameters)));
+                            let value = template.value.as_ref();
+                            let written = carry(id, &template.name, *tag, value, &taken.parameters);
+                            equality_functions.push((function, written));
                         }
                     }
                     if template.file == entry.as_bytes()
@@ -1955,12 +1968,26 @@ impl Tables {
 }
 
 /// The constructor of a case that carries data: it writes the case's tag, then each field from its parameter.
-fn carry(class: mir::ClassId, name: &[u8], tag: i64, parameters: &[Type]) -> mir::Function {
+fn carry(
+    class: mir::ClassId,
+    name: &[u8],
+    tag: i64,
+    value: Option<&mir::CaseValue>,
+    parameters: &[Type],
+) -> mir::Function {
     let object = || Box::new(mir::Expression::Local(mir::Local(0)));
     let write =
         |index, value| mir::Statement::Evaluate(mir::Expression::SetField(object(), class, index, Box::new(value)));
     let mut body = vec![write(TAG, mir::Expression::Int(tag))];
-    body.extend((1..=parameters.len()).map(|index| write(index, mir::Expression::Local(mir::Local(index)))));
+    body.extend(value.map(|value| {
+        let value = match value {
+            mir::CaseValue::Int(value) => mir::Expression::Int(*value),
+            mir::CaseValue::Text(text) => mir::Expression::Text(text.clone()),
+        };
+        write(TAG + 1, value)
+    }));
+    let before = usize::from(value.is_some());
+    body.extend((1..=parameters.len()).map(|index| write(before + index, mir::Expression::Local(mir::Local(index)))));
 
     mir::Function {
         name: [name, b"::", CONSTRUCTOR].concat(),
@@ -2185,6 +2212,35 @@ pub fn lower(
         }
     }
 
+    for class in front.classes(checked.program().statements.as_slice())? {
+        if !class.machine {
+            continue;
+        }
+        let cases = class.members.iter().filter_map(|member| match member {
+            ClassLikeMember::EnumCase(case) => Some(case),
+            _ => None,
+        });
+        for case in cases {
+            let name = case.item.name().value;
+            let key = [front.key(class).as_slice(), b"\\", &name.to_ascii_lowercase()].concat();
+            let mut copies: Vec<(&Instance, &Vec<u8>, &Arc<Signature>)> = tables
+                .signatures
+                .iter()
+                .filter(|((instance, method, _), _)| instance.class == key && method != CONSTRUCTOR)
+                .map(|((instance, method, _), signature)| (instance, method, signature))
+                .collect();
+            copies.sort_by_key(|(_, _, signature)| signature.id.0);
+            for (instance, method, signature) in copies {
+                // The method of the case's block, and else the one of the machine's body.
+                let found = moves_of(class, case)
+                    .find_map(|(_, members)| runs_of(members, class.name.value).find(|runs| runs.is_named(method)));
+                if let Some(found) = found {
+                    functions.push(front.method(tables, name, instance, signature, found)?);
+                }
+            }
+        }
+    }
+
     for interface in interfaces_of(checked.program().statements.as_slice()) {
         let key = checked.names().get(&interface.name).to_ascii_lowercase();
         let Some(declared) = tables.interfaces.get(&key) else {
@@ -2342,17 +2398,19 @@ impl<'program> Front<'program, '_> {
                     members: &class.members,
                     inheritance: class.inheritance.as_ref(),
                     kind: Kind::Class,
+                    machine: false,
                     is_abstract: class.modifiers.iter().any(|modifier| matches!(modifier, Modifier::Abstract(_))),
                     backing: None,
                     type_parameters: class.type_parameters.as_ref(),
                     event: None,
                 }),
-                Statement::Enum(r#enum) if r#enum.r#enum.value.eq_ignore_ascii_case(b"enum") => {
+                Statement::Enum(r#enum) => {
                     classes.push(Item {
                         name: &r#enum.name,
                         members: &r#enum.members,
                         inheritance: r#enum.inheritance.as_ref(),
                         kind: Kind::Enum,
+                        machine: r#enum.is_machine(),
                         is_abstract: false,
                         backing: r#enum.backing_type_hint.as_ref().map(|backing| &backing.hint),
                         type_parameters: r#enum.type_parameters.as_ref(),
@@ -2365,6 +2423,7 @@ impl<'program> Front<'program, '_> {
                         members: &r#struct.members,
                         inheritance: r#struct.inheritance.as_ref(),
                         kind: Kind::Struct,
+                        machine: false,
                         is_abstract: false,
                         backing: r#struct.backing_type_hint.as_ref().map(|backing| &backing.hint),
                         type_parameters: r#struct.type_parameters.as_ref(),
@@ -2376,6 +2435,7 @@ impl<'program> Front<'program, '_> {
                     members: NO_MEMBERS,
                     inheritance: event.inheritance.as_ref(),
                     kind: Kind::Class,
+                    machine: false,
                     backing: None,
                     type_parameters: event.type_parameters.as_ref(),
                     event: Some(&event.parameter_list),
@@ -2480,6 +2540,7 @@ impl<'program> Front<'program, '_> {
             base: None,
             constructs: false,
             computes_value: false,
+            value: None,
             exception: None,
             is_interface: true,
             is_abstract: true,
@@ -3117,16 +3178,17 @@ impl<'program> Front<'program, '_> {
         let mut methods = Vec::new();
         let mut cases = Vec::new();
         let backed_struct = class.kind == Kind::Struct && class.backing.is_some();
-        match class.backing {
-            Some(_) if backed_struct => {}
-            Some(Hint::Integer(_)) => fields.push((b"value".to_vec(), Written::Value(Type::Int))),
-            Some(Hint::String(_)) => fields.push((b"value".to_vec(), Written::Value(Type::Text))),
-            Some(hint) => return self.refuse(hint, "An enum backed by other than `int` or `string`"),
-            None => {}
-        }
         let union = carries_data(class);
         if union {
             fields.push((b"#tag".to_vec(), Written::Value(Type::Int)));
+        }
+        let backed = if union { VALUE } else { b"value" };
+        match class.backing {
+            Some(_) if backed_struct => {}
+            Some(Hint::Integer(_)) => fields.push((backed.to_vec(), Written::Value(Type::Int))),
+            Some(Hint::String(_)) => fields.push((backed.to_vec(), Written::Value(Type::Text))),
+            Some(hint) => return self.refuse(hint, "An enum backed by other than `int` or `string`"),
+            None => {}
         }
         let type_parameters = names_of(class.type_parameters);
         let mut constructor = DeclaredMethod {
@@ -3329,6 +3391,7 @@ impl<'program> Front<'program, '_> {
             is_abstract: class.is_abstract,
             kind: if union { Kind::Union } else { class.kind },
             computes_value,
+            value: None,
             cases,
             constants,
             json: self.json_of(class),
@@ -3393,19 +3456,26 @@ impl<'program> Front<'program, '_> {
             _ => None,
         });
         let type_parameters = names_of(class.type_parameters);
+        let value_type = match class.backing {
+            Some(Hint::Integer(_)) => Some(Type::Int),
+            Some(Hint::String(_)) => Some(Type::Text),
+            _ => None,
+        };
         for (tag, case) in (0..).zip(cases) {
-            if !matches!(case.body, EnumCaseBody::Terminator(_)) || !case.modifiers.is_empty() {
-                return self.refuse(case, "A case of a machine");
-            }
             let mut fields = vec![(b"#tag".to_vec(), Written::Value(Type::Int))];
+            fields.extend(value_type.map(|kind| (VALUE.to_vec(), Written::Value(kind))));
             let mut methods = Vec::new();
             let mut cases = Vec::new();
+            let mut value = None;
             let name = match &case.item {
                 EnumCaseItem::Unit(item) => {
                     cases.push((item.name.value.to_vec(), Some(mir::CaseValue::Int(tag))));
                     item.name.value
                 }
                 EnumCaseItem::Data(item) => {
+                    if let Some(backing) = &item.backing {
+                        value = Some(self.case_value(case, backing.value)?);
+                    }
                     let mut parameters = Vec::new();
                     for parameter in &item.parameter_list.parameters {
                         let written = self.parameter(parameter, &type_parameters)?;
@@ -3432,8 +3502,16 @@ impl<'program> Front<'program, '_> {
                     });
                     item.name.value
                 }
+                EnumCaseItem::Backed(item) if class.machine => {
+                    value = Some(self.case_value(case, item.value)?);
+                    cases.push((item.name.value.to_vec(), Some(mir::CaseValue::Int(tag))));
+                    item.name.value
+                }
                 EnumCaseItem::Backed(_) => return self.refuse(case, "A case with a value beside one with data"),
             };
+            if class.machine {
+                methods.extend(self.declared_moves(class, case, &type_parameters)?);
+            }
             let full = [self.checked.names().get(class.name), b"\\", name].concat();
             declared.push(Declared {
                 file: self.checked.file().name.to_vec(),
@@ -3451,10 +3529,18 @@ impl<'program> Front<'program, '_> {
                 base: None,
                 constructs: false,
                 computes_value: false,
+                value,
                 json: {
                     let of: &[u8] = self.checked.names().get(class.name);
                     let name = [of, b"\\", case.item.name().value].concat();
-                    self.json_object(self.codebase.class_key(word(&name)), true)
+                    let name = self.codebase.class_key(word(&name));
+                    let family = self.codebase.get_class_like(name).and_then(|found| self.codebase.family_of(found));
+                    // A backed machine with no tag is stored as its case's value.
+                    if value.is_some() && family.is_none() {
+                        Some(mir::Json::Value(VALUE.to_vec()))
+                    } else {
+                        self.json_object(name, true)
+                    }
                 },
                 exception: None,
                 is_interface: false,
@@ -3468,39 +3554,60 @@ impl<'program> Front<'program, '_> {
         Ok(declared)
     }
 
+    /// The methods of a machine's case: those in its block, and those of the machine's body it has none of.
+    fn declared_moves(
+        &self,
+        class: Item<'program>,
+        case: &'program EnumCase<'program>,
+        type_parameters: &[Vec<u8>],
+    ) -> Result<Vec<DeclaredMethod>, Unsupported> {
+        let mut methods: Vec<DeclaredMethod> = Vec::new();
+        for (member, _) in moves_of(class, case) {
+            let declared = match member {
+                ClassLikeMember::Method(method) => self.declared_method(method, type_parameters)?,
+                ClassLikeMember::Property(Property::Computed(property)) => {
+                    self.computed_property(property, type_parameters)?
+                }
+                _ => return self.refuse(member, "A member of a machine's case that is no method"),
+            };
+            if methods.iter().all(|method| method.name != declared.name) {
+                methods.push(declared);
+            }
+        }
+
+        Ok(methods)
+    }
+
+    /// The `int` or `string` the literal writes for the case.
+    fn case_value(&self, case: &EnumCase<'_>, value: &Expression<'_>) -> Result<mir::CaseValue, Unsupported> {
+        let (negated, value) = match value {
+            Expression::UnaryPrefix(unary) if matches!(unary.operator, UnaryPrefixOperator::Negation(_)) => {
+                (true, unary.operand)
+            }
+            value => (false, value),
+        };
+        if let Expression::Literal(Literal::String(text)) = value
+            && let Some(text) = text.value
+        {
+            return Ok(mir::CaseValue::Text(text.to_vec()));
+        }
+        let value = match value {
+            Expression::Literal(Literal::Integer(integer)) => integer.value.and_then(|value| i64::try_from(value).ok()),
+            _ => None,
+        };
+        match value {
+            Some(value) => Ok(mir::CaseValue::Int(if negated { -value } else { value })),
+            None => self.refuse(case, "A case whose value is no `int` or `string` literal"),
+        }
+    }
+
     fn case_declared(&self, case: &EnumCase<'_>) -> Result<(Vec<u8>, Option<mir::CaseValue>), Unsupported> {
         if !matches!(case.body, EnumCaseBody::Terminator(_)) || !case.modifiers.is_empty() {
             return self.refuse(case, "A case of a machine");
         }
         match &case.item {
             EnumCaseItem::Unit(item) => Ok((item.name.value.to_vec(), None)),
-            EnumCaseItem::Backed(item) => {
-                let (negated, value) = match item.value {
-                    Expression::UnaryPrefix(unary) if matches!(unary.operator, UnaryPrefixOperator::Negation(_)) => {
-                        (true, unary.operand)
-                    }
-                    value => (false, value),
-                };
-                if let Expression::Literal(Literal::String(text)) = value
-                    && let Some(text) = text.value
-                {
-                    return Ok((item.name.value.to_vec(), Some(mir::CaseValue::Text(text.to_vec()))));
-                }
-                let value = match value {
-                    Expression::Literal(Literal::Integer(integer)) => {
-                        integer.value.and_then(|value| i64::try_from(value).ok())
-                    }
-                    _ => None,
-                };
-                match value {
-                    Some(value) => {
-                        let value = if negated { -value } else { value };
-
-                        Ok((item.name.value.to_vec(), Some(mir::CaseValue::Int(value))))
-                    }
-                    None => self.refuse(case, "A case whose value is no `int` or `string` literal"),
-                }
-            }
+            EnumCaseItem::Backed(item) => Ok((item.name.value.to_vec(), Some(self.case_value(case, item.value)?))),
             EnumCaseItem::Data(_) => self.refuse(case, "A case that carries data"),
         }
     }
@@ -6205,7 +6312,8 @@ impl<'program> Front<'program, '_> {
                 };
                 let mut test = is_case(held, class.id, *tag);
                 let patterns = fields.iter().flat_map(|fields| fields.fields.iter());
-                for (index, (pattern, (_, written))) in (1..).zip(patterns.zip(template.fields.iter().skip(1))) {
+                let data = 1 + usize::from(template.value.is_some());
+                for (index, (pattern, (_, written))) in (data..).zip(patterns.zip(template.fields.iter().skip(data))) {
                     let Some(field) = written.with(&class.arguments) else {
                         return self.refuse(subject, "A case's field of this type");
                     };
@@ -8422,10 +8530,31 @@ fn holds_value(class: Item<'_>) -> bool {
 }
 
 fn carries_data(class: Item<'_>) -> bool {
-    class
-        .members
-        .iter()
-        .any(|member| matches!(member, ClassLikeMember::EnumCase(case) if matches!(case.item, EnumCaseItem::Data(_))))
+    class.machine
+        || class.members.iter().any(
+            |member| matches!(member, ClassLikeMember::EnumCase(case) if matches!(case.item, EnumCaseItem::Data(_))),
+        )
+}
+
+/// Each member that gives a method of the machine's `case`, with the members it is one of: those of the case's block,
+/// then those of the machine's body that need an object.
+fn moves_of<'program>(
+    class: Item<'program>,
+    case: &'program EnumCase<'program>,
+) -> impl Iterator<Item = (&'program ClassLikeMember<'program>, &'program Sequence<'program, ClassLikeMember<'program>>)>
+{
+    let block = match &case.body {
+        EnumCaseBody::Members(block) => Some(&block.members),
+        EnumCaseBody::Terminator(_) => None,
+    };
+    let block = block.into_iter().flat_map(|members| members.iter().map(move |member| (member, members)));
+    let body = class.members.iter().filter(|member| match member {
+        ClassLikeMember::Method(method) => !is_static(method),
+        ClassLikeMember::Property(Property::Computed(_)) => true,
+        _ => false,
+    });
+
+    block.chain(body.map(move |member| (member, class.members)))
 }
 
 fn methods_of(class: Item<'_>) -> impl Iterator<Item = Runs<'_>> {
