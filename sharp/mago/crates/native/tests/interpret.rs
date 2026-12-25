@@ -987,7 +987,9 @@ unsafe extern "C" fn throws(
     _: *const sharp_runtime::names::Words,
     _: usize,
 ) -> sharp_runtime::names::Words {
-    sharp_runtime::throw::sharp_raise(std::ptr::dangling());
+    if let Ok(object) = mago_native::eval::run(b"return new stdClass;", &mut Vec::new()) {
+        sharp_runtime::names::rethrow(object);
+    }
 
     sharp_runtime::names::Words::default()
 }
