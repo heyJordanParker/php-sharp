@@ -3097,6 +3097,16 @@ impl IncrementalAnalysisService {
         Ok(lowered.into_iter().filter_map(Result::ok).flat_map(|(lowered, _)| lowered.forms).collect())
     }
 
+    /// Every issue the analysis the service holds keeps, the refusals of its checked laws included, as the report
+    /// over it prints them. Read right after a restore, they are the issues of the saved project.
+    pub fn kept_issues(&mut self) -> IssueCollection {
+        let mut issues = self.collect_all_issues();
+        self.checked_laws.read();
+        issues.extend(self.checked_laws.held.values().flat_map(|checked| checked.refusals.iter().cloned()));
+
+        issues
+    }
+
     /// The issues that refuse the laws of the last analysis, as [`Self::compile`]'s `check` reports them.
     ///
     /// They are what `check` reports of the laws of the workspace's own files, each in the file that states its law.
