@@ -53,6 +53,8 @@ pub(super) struct Member {
     is_field: bool,
     /// Whether it is storage a `Field` reads.
     stored: bool,
+    /// The text of the class value of its type, where its type names no type parameter.
+    spelled: Option<Vec<u8>>,
     /// The type it is written with, none for one that is not compiled.
     written: Option<Written>,
 }
@@ -174,6 +176,7 @@ impl<'program> Front<'program, '_> {
         let is_override = declared.modifiers.iter().any(|modifier| matches!(modifier, Modifier::Override(_)));
         let stored = is_field || (!is_extern && !declared.runs_accessor && !is_abstract && !is_virtual);
         let written = declared.hint.and_then(|hint| self.written(hint, type_parameters).ok());
+        let spelled = declared.hint.and_then(|hint| self.hint_text(hint));
 
         Some(Member {
             name: declared.name,
@@ -187,6 +190,7 @@ impl<'program> Front<'program, '_> {
             is_override,
             is_field,
             stored,
+            spelled,
             written,
         })
     }
@@ -293,8 +297,7 @@ impl<'program> Front<'program, '_> {
                 values.push(mir::Expression::Text(member.name.clone()));
                 values.push(case(member.visibility)?);
                 if fields {
-                    let kind = member.written.as_ref()?.with(&arguments)?;
-                    let kind = declared_text(tables, &kind)?;
+                    let kind = member_type(tables, member, &arguments)?;
                     values.push(mir::Expression::Text(kind));
                     values.push(mir::Expression::Bool(member.is_static));
                 } else {
@@ -341,8 +344,7 @@ fn property_type_function(tables: &Tables) -> mir::FunctionId {
             continue;
         };
         let types = members.into_iter().filter(|(_, member)| !member.is_field).map(|(_, member)| {
-            let kind = member.written.as_ref().and_then(|written| written.with(&arguments));
-            let kind = kind.and_then(|kind| declared_text(tables, &kind));
+            let kind = member_type(tables, member, &arguments);
 
             (member.name.clone(), kind.map_or_else(unread, mir::Expression::Text))
         });
@@ -353,8 +355,15 @@ fn property_type_function(tables: &Tables) -> mir::FunctionId {
     tables.reflecting(PROPERTY_TYPE, 2, vec![Type::Text, Type::Text], Type::Text, found)
 }
 
-/// The text of the class value of a declared type, or none for one that holds `Any` or `Any?`, whose two spellings
-/// the compiler does not tell apart yet.
+/// The text of the class value of the type of `member`, with `arguments` for its class's type parameters.
+fn member_type(tables: &Tables, member: &Member, arguments: &[(Vec<u8>, Concrete)]) -> Option<Vec<u8>> {
+    let read = || declared_text(tables, &member.written.as_ref()?.with(arguments)?);
+
+    member.spelled.clone().or_else(read)
+}
+
+/// The text of the class value of a type that names a type parameter, or none for one that holds a value of any type,
+/// which may stand for a union that the compiler does not keep.
 pub(super) fn declared_text(tables: &Tables, kind: &Concrete) -> Option<Vec<u8>> {
     let text = type_text(&tables.templates, &tables.interfaces, kind)?;
     let any = text.split(|byte| !byte.is_ascii_alphanumeric() && *byte != b'\\').any(|word| word == b"Any");
