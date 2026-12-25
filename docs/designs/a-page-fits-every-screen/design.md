@@ -43,11 +43,11 @@ Nothing in PHP# reads a drawn page. An agent takes a few screenshots and judges 
 
 ## Solution
 
-`page.fits()` lays the page out at every width from 320 to 2560 pixels and checks four rules at each. A page has only 2,241 whole widths there, so checking all of them is the proof.
+`ScreenProof(page).fits()` lays the page out at every width from 320 to 2560 pixels, on the lowest screen and on each height the page's styles name, and checks five rules at each. A page has only 2,241 whole widths there, so checking all of them is the proof.
 
 ## User's perspective
 
-- **They can** prove that a page fits every width, and prove a rule of their own at every width.
+- **They can** prove that a page fits every width, also on a phone held sideways, and prove a rule of their own at every width.
 - **They no longer** compare screenshots to find where a page breaks.
 - **Stays:** taste. A page can fit and look bad, so a person still sees it.
 
@@ -60,7 +60,7 @@ The page from the Problem:
 public async void theMenuFits()
 {
     using page = await new TestBrowser<Web>().open("/orders");
-    await page.fits();
+    await new ScreenProof(page).fits();
 }
 ```
 
@@ -76,7 +76,7 @@ failed MenuTests.theMenuFits (612 ms)
 3. The page has a rule of its own, that the total stays above the button:
 
 ```csharp
-await page.atEveryWidth(() =>
+await new ScreenProof(page).atEveryWidth(() =>
     page.getByText("Total").boundingBox().bottom <= page.getByRole(Role.Button, "Pay").boundingBox().top);
 ```
 
@@ -93,37 +93,40 @@ a failure gives a screen size            the widths where it breaks, and a pictu
 ```
 
 ```diff
-  sharp test ─▶ Page, sharp/browser ─▶ Chrome
-+   fits     ─▶ one script in the page, for all widths at once
-+                 width ─▶ layout ─▶ the box of each element ─▶ four rules
+  sharp test ─▶ TestBrowser ─▶ Page ─▶ Chrome
++   ScreenProof ─▶ one script in the page, for all screens at once
++                 height, width ─▶ layout ─▶ the box of each element ─▶ five rules
 +            ◀─ the widths where a rule breaks, joined into ranges
 ```
 
-The four rules, each from VizAssert, with WCAG 2.2 for the size:
+The five rules, from VizAssert and WCAG 2.2:
 
 - The page scrolls only down.
 - Two elements beside each other don't overlap, unless one is placed over the other by `position`.
 - No text is cut off.
-- A button or a link is at least 24 pixels wide and high.
+- A button or a link is at least 24 pixels wide and high, or stands free: a circle of 24 pixels on its middle meets no other target. A link inside a sentence is excepted. Both exceptions are WCAG 2.2's own.
+- Each button, link and field can be scrolled to a place where nothing fixed to the screen covers it.
 
-**What it doesn't prove:** other words on the page, since the test decides what stands there, another browser's layout, and heights. A page's height changes no layout but that of `vh`, and `setViewportSize` sets it.
+**The heights.** 256 pixels is the lowest screen WCAG's rule on reflow asks for, about a phone held sideways. The browser also lists each height the page's styles ask about, as `(min-height: 600px)`. The page is laid out one pixel below and at each. Between those, a height moves only what is fixed to the bottom or sized by the screen, and the lowest screen is where such a part covers the most.
+
+**What it doesn't prove:** other words than the test puts on the page, and another browser's layout. A test of the longest name writes that name. A test with a parameter runs on 100 values, each with 200 ms, so it can't hold this proof, and its deadline says so.
 
 ### Its cost
 
-Measured on a page with a side bar, a header and cards, on a Mac at a load of 186 on 12 processors:
+[prototype/fits.mjs](prototype/fits.mjs) lays a page of cards out at every width and reads each box. One height:
 
 ```text
-125 elements                    0.6 s
-1,025 elements                  4.6 s
-1,025 elements, long names      7.4 s
+                    Mac, load 186 on 12    Linux, load 103 on 32
+130 elements        0.6 s                  1.5 to 1.9 s
+1,005 elements      4.6 s                  11.9 to 12.3 s
 ```
 
-A layout is nearly all of it, so only a test that calls `fits` pays. The other tests run meanwhile.
+Both machines were overloaded, so a quiet one is faster, and I have no quiet number. A second height doubles it. Laying the page out is nearly all of it. So the proof is a test of its own for each page, beside 1,000 that click, and an app with 20 pages has 20 of them. They run at once, one on each processor, and only an edit that reaches the page runs its proof again.
 
 The five questions:
 
 1. Yes, VizAssert.
-2. Yes. `sharp/browser` stays Playwright's library, and this adds two calls to its `Page`.
+2. Yes. `Sharp.Browser` stays Playwright's library, and the proof stands beside `TestBrowser`, where tests are.
 3. The box of each element at each width. Chrome keeps it, and nothing is stored.
 4. Yes. `evaluate` runs a script in a page already.
 5. Yes. `fits` has the rules every page needs, and `atEveryWidth` takes the app's own.
@@ -138,7 +141,7 @@ Decision, new:
 +Rejected: a model of CSS in a prover, as VizAssert has. It has no flexbox and no grid, and a model can differ from the browser.
 ```
 
-## Sharp.Browser, `packages/browser`
+## Sharp.Browser.Testing, `packages/browser-testing`
 
 ### Capabilities
 
@@ -147,20 +150,24 @@ Decision, new:
 +- A PHP# developer can prove a rule of their own at every screen width. (not built)
 ```
 
-Every line of `a-program-opens-pages-in-chrome/design.md` stays.
+Every line of `tests-that-click/design.md` stays.
 
 ### Precedent
 
 VizAssert (PLDI 2018), for the rules. It proved 14 of them on 62 pages, for widths of 1024 to 1920 pixels.
 
-Deviation: Chrome is asked in place of a model of CSS.
+Deviations:
+
+- Chrome is asked in place of a model of CSS.
+- The size of a target follows WCAG 2.2, with its exceptions, and the lowest screen its rule on reflow.
 
 ### API
 
 ```diff
-  Page     every call of a-program-opens-pages-in-chrome/design.md
-+          fits()                      throws ExpectationFailed, with the element and its widths
-+          atEveryWidth(() => bool)    throws the same, with the widths where the rule is false
+  TestBrowser<TFront>    as in tests-that-click/design.md
++ ScreenProof            new ScreenProof(page)
++                        fits()                      throws ExpectationFailed, with the element and its widths
++                        atEveryWidth(() => bool)    throws the same, with the widths where the rule is false
 ```
 
 ### Depends on
@@ -175,19 +182,23 @@ Designs: `a-program-opens-pages-in-chrome/design.md` brings `Page`, and `tests-t
 
 ## Overlaps
 
-- **`fits` and `atEveryWidth`.** `sharp/browser` owns them. `a-page-runs-php-sharp-in-the-browser/design.md` had them in `Sharp.Testing`, and loses them.
+- **`fits` and `atEveryWidth`.** `ScreenProof` in `sharp/browser-testing` owns them, so a running app's `Page` has no call of a test. `a-page-runs-php-sharp-in-the-browser/design.md` had them in `Sharp.Testing`, and loses them.
 
 ## Verification
 
 - **Rules:** for each rule, one page that breaks it in a known range of widths, and one that doesn't.
 - **Ranges:** a page that breaks from 640 to 702 pixels is reported with those two numbers.
+- **A phone held sideways:** a bar fixed to the bottom that covers Pay on a screen 256 pixels high fails. With space below the button it passes.
+- **A height the styles name:** a page that breaks below `(min-height: 600px)` alone is reported at 599.
+- **Links:** an ordinary link in a paragraph passes, and two small icons side by side fail.
 - **The app's own rule:** `atEveryWidth` with a rule that is false at 1,000 pixels alone names 1,000.
 
 ## Done when
 
 - The test of `## UX`, on the page with the side bar, prints both ranges and writes the picture. With the class changed, it passes.
-- `fits` on a page of 1,000 elements ends within 5 seconds on Linux and on macOS, with the load beside the time.
+- 20 pages of 130 elements, each with its proof at two heights, end within 5 seconds in one `sharp test` on the Linux host, with the load beside the time.
 
 ## Revisions
 
+- 2: the lowest screen and each height the styles name are laid out too. A link in a sentence passes, as WCAG 2.2 has it. The proof is a type of the test package, and its cost is that of a page, never of 100 values.
 - 1: the first. The page design had it before.
