@@ -60,6 +60,7 @@ use crate::mir::MixedOperator;
 use crate::mir::Type;
 
 mod closures;
+mod interpolation;
 mod lambda;
 mod magic;
 mod scope;
@@ -2561,6 +2562,9 @@ impl<'program> Front<'program> {
                 (_, None) => self.refuse(expression, "A value of a method that gives none"),
             },
             Expression::Instantiation(new) => self.instantiation(body, expression, new),
+            Expression::CompositeString(string) => self.interpolated(body, expression, string),
+            // The key of `$a[k]` inside a string, where a name stands for its own text.
+            Expression::Identifier(name) => Ok((mir::Expression::Text(name.value().to_vec()), Type::Text)),
             Expression::Closure(_) | Expression::ArrowFunction(_) if self.script => self.lambda_value(body, expression),
             Expression::ConstantAccess(constant) => {
                 let name = constant.name.value();
