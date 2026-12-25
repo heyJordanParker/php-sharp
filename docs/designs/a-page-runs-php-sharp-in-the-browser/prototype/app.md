@@ -2,11 +2,11 @@
 
 A shop's staff signs in, sees their own orders, searches them, adds one, marks one paid, and picks the ones to pack. It has five pages: sign-in, the list, one order, the packing page, and help.
 
-The server half, with its sign-in, built with sharp 0.24.170 today without its four new marks. The pages in the browser, the components and the test are what the design adds.
+The server half, with its sign-in, built with sharp 0.24.170 today, with a stand-in for `Routes` that takes the new handlers. The pages in the browser, the components and the test are what the design adds.
 
 ## The server
 
-`[Remote]`, `[Query]`, `[Command]` and `.remote(...)` are new. The rest of these files is PHP# as it is.
+What a handler takes and gives in `app/Web.sharp` and `app/Staff/SignIn.sharp` is new. The rest of these files is PHP# as it is.
 
 ```csharp
 // app/Orders/OrderDesk.sharp
@@ -14,39 +14,32 @@ namespace App.Orders;
 
 import App.Staff.CurrentStaff;
 import Sharp.Data.Database;
-import Sharp.Web.Command;
-import Sharp.Web.Query;
-import Sharp.Web.Remote;
 
-[Remote("/desk")]
 public class OrderDesk
 {
     public OrderDesk(private Database database, private CurrentStaff staff) {}
 
-    [Query]
-    internal async List<Order> matching(string search)
+    public async List<Order> search(OrderSearch search)
     {
         const rows = await this.database.query(
             "select id, customer, amount, paid from orders where staff = ? and customer like ? order by id desc limit 50",
-            [await this.staff.name(), `%${search}%`],
+            [await this.staff.name(), `%${search.text}%`],
         );
 
         return rows.map(row => Order.parse(row).unwrap());
     }
 
-    [Query]
-    internal async Order? find(int id)
+    public async Order? find(OrderRoute order)
     {
         const rows = await this.database.query(
             "select id, customer, amount, paid from orders where staff = ? and id = ?",
-            [await this.staff.name(), id],
+            [await this.staff.name(), order.id],
         );
 
-        return rows.map(row => Order.parse(row).unwrap()).firstOrNull(order => true);
+        return rows.map(row => Order.parse(row).unwrap()).firstOrNull(each => true);
     }
 
-    [Command]
-    internal async void add(NewOrder order)
+    public async void add(NewOrder order)
     {
         await this.database.execute(
             "insert into orders (staff, customer, amount, paid) values (?, ?, ?, 0)",
@@ -54,12 +47,11 @@ public class OrderDesk
         );
     }
 
-    [Command]
-    internal async void pay(int id)
+    public async void pay(OrderRoute order)
     {
         await this.database.execute(
             "update orders set paid = 1 where staff = ? and id = ?",
-            [await this.staff.name(), id],
+            [await this.staff.name(), order.id],
         );
     }
 }
@@ -102,30 +94,39 @@ import App.Orders.OrderRoute;
 import App.Orders.OrdersPage;
 import App.Orders.OrdersRoute;
 import App.Orders.PackPage;
+import App.Orders.Picked;
 import App.Orders.PackRoute;
 import App.Staff.CurrentStaff;
 import App.Staff.SignIn;
+import App.Staff.SignInForm;
 import App.Staff.SignInRoute;
 import Sharp.Net.HttpContext;
-import Sharp.Net.HttpResponse;
 import Sharp.Net.RoutePath;
 import Sharp.Net.Routes;
 
 public class Web
 {
-    public Web(private CurrentStaff staff, private OrderDesk desk, private SignIn signIn) {}
+    public Web(
+        private CurrentStaff staff,
+        private OrderDesk desk,
+        private Picked picked,
+        private SignIn signIn,
+    ) {}
 
     public void main(HttpContext context)
     {
         new Routes(context)
             .get(new RoutePath<SignInRoute>("/sign-in"), this.signIn.show)
-            .post(new RoutePath<SignInRoute>("/sign-in"), this.signIn.save)
+            .post(new RoutePath<SignInForm>("/sign-in"), this.signIn.save)
             .group("/", this.staff.required, (Routes signedIn) => signedIn
-                .get(OrderPaths.orders, (HttpContext c, OrdersRoute route) => HttpResponse.html(new OrdersPage()))
-                .get(OrderPaths.order, (HttpContext c, OrderRoute route) => HttpResponse.html(new OrderPage(id: route.id)))
-                .get(new RoutePath<PackRoute>("/pack"), (HttpContext c, PackRoute route) => HttpResponse.html(new PackPage()))
-                .get(new RoutePath<HelpRoute>("/help"), (HttpContext c, HelpRoute route) => HttpResponse.html(new HelpPage()))
-                .remote(this.desk));
+                .get(OrderPaths.orders, (OrdersRoute route) => new OrdersPage(desk: this.desk, picked: this.picked))
+                .get(OrderPaths.order, (OrderRoute route) => new OrderPage(id: route.id, desk: this.desk, picked: this.picked))
+                .get(new RoutePath<PackRoute>("/pack"), (PackRoute route) => new PackPage(picked: this.picked))
+                .get(new RoutePath<HelpRoute>("/help"), (HelpRoute route) => new HelpPage(picked: this.picked))
+                .get(OrderPaths.search, this.desk.search)
+                .get(OrderPaths.found, this.desk.find)
+                .post(OrderPaths.add, this.desk.add)
+                .post(OrderPaths.pay, this.desk.pay));
     }
 }
 ```
@@ -223,12 +224,16 @@ public static class OrderPaths
 {
     public static RoutePath<OrdersRoute> orders { get; } = new RoutePath<OrdersRoute>("/");
     public static RoutePath<OrderRoute> order { get; } = new RoutePath<OrderRoute>("/orders/{id}");
+    public static RoutePath<OrderSearch> search { get; } = new RoutePath<OrderSearch>("/desk/orders");
+    public static RoutePath<OrderRoute> found { get; } = new RoutePath<OrderRoute>("/desk/orders/{id}");
+    public static RoutePath<NewOrder> add { get; } = new RoutePath<NewOrder>("/desk/orders");
+    public static RoutePath<OrderRoute> pay { get; } = new RoutePath<OrderRoute>("/desk/orders/{id}/pay");
 
     internal static Url linkTo(int id) => Url.parse(OrderPaths.order.path(new OrderRoute(id))).unwrap();
 }
 ```
 
-`OrdersRoute`, `OrderRoute`, `PackRoute`, `HelpRoute` and `SignInRoute` are the structs of the five addresses.
+`OrdersRoute`, `OrderRoute`, `PackRoute`, `HelpRoute` and `SignInRoute` are the structs of the five pages' addresses. `OrderSearch` holds `string text`.
 
 ## A page that stays as it is today
 
@@ -261,24 +266,33 @@ namespace App.Staff;
 
 import Sharp.Net.Antiforgery;
 import Sharp.Net.Authentication;
-import Sharp.Net.Form;
 import Sharp.Net.HttpContext;
 import Sharp.Net.HttpResponse;
 
 public class SignIn
 {
-    public SignIn(private Authentication authentication) {}
+    public SignIn(private HttpContext context, private Authentication authentication) {}
 
-    public HttpResponse show(HttpContext context, SignInRoute route) => HttpResponse.html(new SignInPage(tokens: Antiforgery.tokens(context)));
+    public SignInPage show(SignInRoute route) => new SignInPage(tokens: Antiforgery.tokens(this.context));
 
-    public HttpResponse save(HttpContext context, SignInRoute route)
+    public HttpResponse save(SignInForm form)
     {
-        const form = Form.parse<SignInForm>(context.request).unwrap();
-        this.authentication.signIn(context, form.name);
+        this.authentication.signIn(this.context, form.name);
 
         return HttpResponse.redirect("/");
     }
 }
+```
+
+`SignInForm` holds `string name`.
+
+## A React client, and a script
+
+Both use the address that the page's own button uses, with the visitor's cookie or a bearer token:
+
+```ts
+await fetch(`/desk/orders/${id}/pay`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })
+const orders: Order[] = await (await fetch('/desk/orders?text=ada')).json()
 ```
 
 ## What the signed-in pages share
@@ -325,7 +339,7 @@ The module binds `Picked` as `scoped`, so there is one for each open tab. The li
 @code {
     [Parameter] public string title { get; init; }
     [Parameter] public Html content { get; init; }
-    [Inject] private Picked picked { get; }
+    [Parameter] internal Picked picked { get; init; }
 }
 ```
 
@@ -340,12 +354,12 @@ The module binds `Picked` as `scoped`, so there is one for each open tab. The li
 @import App.Components.Skeleton;
 @import App.Layout;
 
-<Layout title="Orders">
+<Layout title="Orders" picked=@this.picked>
   <Label for="search">Search</Label>
-  <Input id="search" @bind=@this.search />
+  <Input id="search" @bind=@this.text />
   <Button @onclick=@this.startAdding>Add an order</Button>
 
-  @await (let orders = this.desk.matching(this.search)) {
+  @await (let orders = this.desk.search(new OrderSearch(this.text))) {
     <p>@orders.count() orders</p>
     <table>
     @for (const order of orders) {
@@ -365,7 +379,7 @@ The module binds `Picked` as `scoped`, so there is one for each open tab. The li
         } else {
           <Button variant="outline" @onclick=@(async () => {
             orders = orders.map(o => o.id == order.id ? o with { paid: true } : o);
-            await this.desk.pay(order.id);
+            await this.desk.pay(new OrderRoute(order.id));
           })>Mark as paid</Button>
         }
         </td>
@@ -378,14 +392,14 @@ The module binds `Picked` as `scoped`, so there is one for each open tab. The li
     <p>The orders did not load.</p>
   }
 
-  <AddOrder open=@this.adding onOpenChange=@((bool open) => { this.adding = open; }) />
+  <AddOrder desk=@this.desk open=@this.adding onOpenChange=@((bool open) => { this.adding = open; }) />
 </Layout>
 
 @code {
-    [Inject] private OrderDesk desk { get; }
-    [Inject] private Picked picked { get; }
+    [Parameter] internal OrderDesk desk { get; init; }
+    [Parameter] internal Picked picked { get; init; }
 
-    private string search = "";
+    private string text = "";
     private bool adding = false;
 
     private void startAdding() { this.adding = true; }
@@ -427,7 +441,7 @@ The module binds `Picked` as `scoped`, so there is one for each open tab. The li
 @code {
     [Parameter] public bool open { get; init; }
     [Parameter] public Function<void(bool)> onOpenChange { get; init; }
-    [Inject] private OrderDesk desk { get; }
+    [Parameter] internal OrderDesk desk { get; init; }
 
     private async void add(NewOrder order)
     {
@@ -446,8 +460,8 @@ A link from the list opens it with no reload. The layout stays, with its count.
 @import App.Components.Skeleton;
 @import App.Layout;
 
-<Layout title="Order">
-  @await (const order = this.desk.find(this.id)) {
+<Layout title="Order" picked=@this.picked>
+  @await (const order = this.desk.find(new OrderRoute(this.id))) {
     @if (order is Order found) {
       <h1>@found.customer.value</h1>
       <p>@found.amount.value cents, @(found.paid ? "paid" : "not paid yet")</p>
@@ -463,7 +477,8 @@ A link from the list opens it with no reload. The layout stays, with its count.
 
 @code {
     [Parameter] public int id { get; init; }
-    [Inject] private OrderDesk desk { get; }
+    [Parameter] internal OrderDesk desk { get; init; }
+    [Parameter] internal Picked picked { get; init; }
 }
 ```
 
@@ -482,19 +497,23 @@ The packing area has no header. A link to it still opens with no reload, so the 
 </PackLayout>
 
 @code {
-    [Inject] private Picked picked { get; }
+    [Parameter] internal Picked picked { get; init; }
 }
 ```
 
 ## A page with nothing to click
 
-It opens without a reload too, as every page of this app does. The count in the header stays, and only the text comes from the server.
+Its own view sends no code. It opens without a reload too, as every page of this app does. The count in the header stays, and only the text comes from the server.
 
 ```sharphtml
 @* app/HelpPage.sharphtml *@
-<Layout title="Help">
+<Layout title="Help" picked=@this.picked>
   <p>Pick the orders you pack today. The count stays until you close this tab.</p>
 </Layout>
+
+@code {
+    [Parameter] internal Picked picked { get; init; }
+}
 ```
 
 ## A component the app owns
