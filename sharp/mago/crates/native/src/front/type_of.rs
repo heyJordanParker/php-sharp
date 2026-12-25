@@ -1,0 +1,179 @@
+//! `typeof` and `Class.of`: the class value, held as the text that names the type, so two of one type are equal. A class
+//! is named by its whole name as PHP writes it, `App\Orders\Counted`, by which plain PHP finds the class.
+
+use mago_hash::HashMap;
+
+use mago_syntax::cst::Expression;
+use mago_syntax::cst::Hint;
+use mago_syntax::cst::TypeOf;
+
+use super::Body;
+use super::Concrete;
+use super::Declared;
+use super::Front;
+use super::Specialization;
+use super::Unsupported;
+use super::Use;
+use super::Written;
+use crate::mir;
+use crate::mir::Type;
+
+pub(super) type Declarations = HashMap<Vec<u8>, Declared>;
+
+impl<'program> Front<'_, 'program> {
+    pub(super) fn type_of_value(
+        &self,
+        body: &Body<'_>,
+        expression: &Expression<'program>,
+        type_of: &TypeOf<'program>,
+    ) -> Result<mir::Expression, Unsupported> {
+        let tables = body.tables;
+        let scope: Vec<Vec<u8>> = body.arguments.iter().map(|(name, _)| name.clone()).collect();
+        // A class named alone needs no type read, so a class the program declares nothing of has one too.
+        if let Hint::Identifier(name) = &type_of.r#type
+            && !scope.iter().any(|parameter| parameter == name.value())
+            && self.checked.names().resolve(name).is_some()
+        {
+            let class = self.checked.names().get(name);
+            return Ok(mir::Expression::Text(spelled(&tables.templates, &tables.interfaces, class)));
+        }
+        // A union of built-in types holds a value of any type, so its text is read from how it is written.
+        if matches!(type_of.r#type, Hint::Union(_)) {
+            let Some(text) = self.union_text(body, &type_of.r#type, &scope)? else {
+                return self.refuse(expression, "A `typeof` of this union");
+            };
+
+            return Ok(mir::Expression::Text(text));
+        }
+        let written = self.written(&type_of.r#type, &scope)?;
+        // A class value's text is its class's, and a `string`'s is not kept apart from it.
+        let found = match written {
+            Written::Value(Type::Text) if !matches!(type_of.r#type, Hint::String(_)) => None,
+            written => written.with(body.arguments),
+        };
+        // A generic class that only a `typeof` names is made too, so the program holds its class's record.
+        if let Some(Concrete::Object(instance)) = &found
+            && !instance.arguments.is_empty()
+        {
+            if tables.interfaces.contains_key(&instance.class) {
+                self.used.borrow_mut().insert(Specialization(Use::Class(instance.clone())));
+            } else {
+                self.info(tables, instance);
+            }
+        }
+        let Some(text) = found.as_ref().and_then(|found| type_text(&tables.templates, &tables.interfaces, found))
+        else {
+            return self.refuse(expression, "A `typeof` of this type");
+        };
+
+        Ok(mir::Expression::Text(text))
+    }
+
+    /// The members of the union `hint`, in the order PHP# names them, or none where a member has no text here.
+    fn union_text(
+        &self,
+        body: &Body<'_>,
+        hint: &Hint<'program>,
+        scope: &[Vec<u8>],
+    ) -> Result<Option<Vec<u8>>, Unsupported> {
+        let mut members = Vec::new();
+        let mut pending = vec![hint];
+        while let Some(member) = pending.pop() {
+            match member {
+                Hint::Union(union) => pending.extend([union.left, union.right]),
+                Hint::Parenthesized(inner) => pending.push(inner.hint),
+                member => {
+                    let found = self.written(member, scope)?.with(body.arguments);
+                    let text =
+                        found.and_then(|found| type_text(&body.tables.templates, &body.tables.interfaces, &found));
+                    let Some(text) = text else {
+                        return Ok(None);
+                    };
+                    members.push(text);
+                }
+            }
+        }
+        members.sort();
+        members.dedup();
+
+        Ok(Some(members.join(&b'|')))
+    }
+
+    /// `Class.of(value)`: the class value of the object `value` holds, read from the table the object points to.
+    pub(super) fn class_of_value(
+        &self,
+        body: &mut Body<'_>,
+        expression: &Expression<'program>,
+        value: &Expression<'program>,
+    ) -> Result<mir::Expression, Unsupported> {
+        let tables = body.tables;
+        let found = self.class_of(body, value).map(Concrete::Object);
+        if found.and_then(|found| type_text(&tables.templates, &tables.interfaces, &found)).is_none() {
+            return self.refuse(expression, "A `Class.of` of a value of this type");
+        }
+
+        Ok(mir::Expression::ClassOf(Box::new(self.expression(body, value)?)))
+    }
+}
+
+/// The name PHP writes for the class or interface `class`, in its declared case, from any spelling of it.
+fn spelled(templates: &Declarations, interfaces: &Declarations, class: &[u8]) -> Vec<u8> {
+    let key = class.to_ascii_lowercase();
+    match templates.get(&key).or_else(|| interfaces.get(&key)) {
+        // A declaration keeps its name as PHP# writes it, with `.` between its parts.
+        Some(declared) => declared.name.iter().map(|byte| if *byte == b'.' { b'\\' } else { *byte }).collect(),
+        // A collection named alone is the built-in type, which has no namespace.
+        None if matches!(key.as_slice(), b"sharp\\list" | b"sharp\\map" | b"sharp\\set") => {
+            class[b"sharp\\".len()..].to_vec()
+        }
+        None => class.to_vec(),
+    }
+}
+
+/// The text that names the type, or none for one that has no text here.
+pub(super) fn type_text(templates: &Declarations, interfaces: &Declarations, found: &Concrete) -> Option<Vec<u8>> {
+    let text = |found: &Concrete| type_text(templates, interfaces, found);
+    let wrapped = |name: &[u8], arguments: &[&Concrete]| {
+        let arguments = arguments.iter().copied().map(text).collect::<Option<Vec<_>>>()?;
+
+        Some([name, b"<", &arguments.join(&b", "[..]), b">"].concat())
+    };
+
+    match found {
+        Concrete::Value(Type::Int) => Some(b"int".to_vec()),
+        Concrete::Value(Type::Float) => Some(b"float".to_vec()),
+        Concrete::Value(Type::Bool) => Some(b"bool".to_vec()),
+        Concrete::Value(Type::Text) => Some(b"string".to_vec()),
+        Concrete::Value(Type::Mixed) => Some(b"Any".to_vec()),
+        Concrete::Object(instance) => {
+            let name = spelled(templates, interfaces, &instance.class);
+            if instance.arguments.is_empty() {
+                return Some(name);
+            }
+
+            wrapped(&name, &instance.arguments.iter().collect::<Vec<_>>())
+        }
+        Concrete::List(element) => wrapped(b"List", &[element]),
+        Concrete::Set(element) => wrapped(b"Set", &[element]),
+        Concrete::Map(key, value) => wrapped(b"Map", &[key, value]),
+        Concrete::Nullable(held) => Some([text(held)?.as_slice(), b"?"].concat()),
+        Concrete::Function(returns, parameters) => {
+            let returns = match returns {
+                Some(returns) => text(returns)?,
+                None => b"void".to_vec(),
+            };
+            let parameters = parameters.iter().map(text).collect::<Option<Vec<_>>>()?;
+
+            Some([b"Function<", returns.as_slice(), b"(", &parameters.join(&b", "[..]), b")>"].concat())
+        }
+        Concrete::Tuple(elements) => {
+            let elements = elements.iter().map(text).collect::<Option<Vec<_>>>()?;
+
+            Some([b"[", elements.join(&b", "[..]).as_slice(), b"]"].concat())
+        }
+        Concrete::Async(Some(gives)) => wrapped(b"Sharp\\Async", &[gives]),
+        Concrete::Async(None) => Some(b"Sharp\\Async<void>".to_vec()),
+        Concrete::Iterable(element) => wrapped(b"Iterable", &[element]),
+        Concrete::Value(_) => None,
+    }
+}

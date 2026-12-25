@@ -139,6 +139,7 @@ mod text {
 
     use crate::Warn;
     use crate::csv;
+    use crate::hash;
     use crate::json;
     use crate::mbstring;
     use crate::mixed::Mixed;
@@ -157,6 +158,21 @@ mod text {
 
     /// The text `Json.encode` writes for `value`, or none when JSON can't hold it.
     ///
+    /// PHP's `<=>` of two values: -1, 0 or 1.
+    ///
+    /// # Safety
+    ///
+    /// Each points at a value of any type as compiled code holds it, which keeps its holder.
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn sharp_compare(first: *const Slot, second: *const Slot) -> i64 {
+        // SAFETY: the caller's contract above.
+        let first = Mixed::of_slot(unsafe { &*first });
+        // SAFETY: the caller's contract above.
+        let second = Mixed::of_slot(unsafe { &*second });
+
+        first.compare(&second) as i64
+    }
+
     /// # Safety
     ///
     /// `value` points at a value of any type as compiled code holds it, which keeps its holder.
@@ -174,6 +190,58 @@ mod text {
                 None
             }
         }
+    }
+
+    /// `Internal.hashValue`: the Argon2id hash of a `Hashed` value's stored text.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_hash_value(stored: Taken) -> Text {
+        Text::new(hash::password_hash(&stored).into_bytes())
+    }
+
+    /// `Internal.verifyHash`: whether `hashed` is the hash of the stored text `stored`.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_verify_hash(hashed: Taken, stored: Taken) -> bool {
+        hash::password_verify(&stored, &hashed)
+    }
+
+    /// PHP's `json_encode` of `value` with `flags`, or null where PHP gives `false`.
+    ///
+    /// # Safety
+    ///
+    /// `value` points at a value of any type as compiled code holds it, which keeps its holder.
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn sharp_json_encode_flags(value: *const Slot, flags: i64) -> Option<Text> {
+        // SAFETY: the caller's contract above.
+        let value = Mixed::of_slot(unsafe { &*value });
+        let flags = u32::try_from(flags).unwrap_or_default();
+
+        json::json_encode(&value, flags, 512).ok().map(Text::new)
+    }
+
+    /// The first part of `value` JSON can't hold, as its path and what it holds, or null, spec section 24.
+    ///
+    /// # Safety
+    ///
+    /// As [`sharp_json_encode_flags`].
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn sharp_json_problem(value: *const Slot) -> Option<List<Text>> {
+        // SAFETY: the caller's contract above.
+        let value = Mixed::of_slot(unsafe { &*value });
+
+        json::json_problem(&value).map(|(path, held)| texts([path.as_slice(), held.as_slice()]))
+    }
+
+    /// PHP's `mb_convert_encoding` of a `string`, or null where PHP gives `false`.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_mb_convert_encoding(text: Taken, to: Taken, from: Taken) -> Option<Text> {
+        let input = Mixed::String(Text::clone(&text));
+        let from = Mixed::String(Text::clone(&from));
+        let written = quietly(|warn| mbstring::mb_convert_encoding(&input, &to, Some(&from), warn));
+        let Ok(Some(Mixed::String(converted))) = written else {
+            return None;
+        };
+
+        Some(converted)
     }
 
     /// Why `sharp_json_encode` gave none.
@@ -369,6 +437,12 @@ pub extern "C" fn sharp_processor_count() -> i64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_max(values: ManuallyDrop<List<i64>>) -> i64 {
     math::max(&values).unwrap_or_default()
+}
+
+/// PHP's `abs` of an `int` other than the smallest one.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_abs_int(value: i64) -> i64 {
+    value.wrapping_abs()
 }
 
 /// PHP's `min`, as `sharp_max` is its `max`.

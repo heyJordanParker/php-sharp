@@ -2,13 +2,21 @@
 
 use inkwell::AddressSpace;
 use inkwell::IntPredicate;
+use inkwell::context::Context;
+use inkwell::module::Linkage;
+use inkwell::module::Module;
+use inkwell::types::BasicTypeEnum;
 use inkwell::values::BasicValueEnum;
+use inkwell::values::FunctionValue;
 use inkwell::values::IntValue;
+use inkwell::values::PointerValue;
 
 use super::COUNTED_TAG;
 use super::Failure;
+use super::Layout;
 use super::Writer;
 use super::value_type;
+use crate::mir;
 use crate::mir::ClassId;
 use crate::mir::Expression;
 use crate::mir::Type;
@@ -113,4 +121,127 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             _ => return Err(Failure::new("a value of any type is not read as this type")),
         })
     }
+}
+
+/// The constant sharp/runtime's `Json.encode` reads an object of the class by, as `json::Described` lays it out.
+pub(super) fn described<'context>(
+    context: &'context Context,
+    module: &Module<'context>,
+    layout: &Layout<'context>,
+    json: Option<&mir::Json<mir::JsonRead>>,
+    writes: Option<mir::FunctionId>,
+    functions: &[FunctionValue<'context>],
+) -> Result<PointerValue<'context>, Failure> {
+    let pointer = context.ptr_type(AddressSpace::default());
+    let integer = context.i64_type();
+    let words = |bytes: &[u8]| {
+        let held = context.const_string(bytes, false);
+        let global = module.add_global(held.get_type(), None, "json");
+        global.set_initializer(&held);
+        global.set_constant(true);
+        global.set_linkage(Linkage::Private);
+
+        [global.as_pointer_value().into(), integer.const_int(bytes.len() as u64, false).into()]
+    };
+    let call = |function: mir::FunctionId| read_into(context, module, functions[function.0]);
+    let field = |key: &[u8], held: &mir::JsonRead, omits_null: bool| -> Result<_, Failure> {
+        let (offset, shape, read) = match held {
+            mir::JsonRead::Slot(slot, shape) => {
+                let index =
+                    u32::try_from(*slot).map_err(|_| Failure::new("a class has too many fields"))? + layout.header;
+                let indices = [integer.const_zero(), context.i32_type().const_int(u64::from(index), false)];
+                // SAFETY: the address is of a slot the object has, counted from no object, so it is the slot's offset.
+                let offset = unsafe { pointer.const_null().const_gep(layout.object, &indices) }.const_to_int(integer);
+
+                (offset, shape.as_slice(), pointer.const_null())
+            }
+            mir::JsonRead::Call(function) => (integer.const_zero(), b"a".as_slice(), call(*function)?),
+        };
+        let [key, key_length]: [BasicValueEnum<'context>; 2] = words(key);
+        let [shape, shape_length]: [BasicValueEnum<'context>; 2] = words(shape);
+        let omits_null = integer.const_int(u64::from(omits_null), false);
+
+        let parts = [key, key_length, shape, shape_length, offset.into(), omits_null.into(), read.into()];
+
+        Ok(context.const_struct(&parts, false))
+    };
+    let (value, tag, fields) = match json {
+        // A class that only writes itself has no field to fall back on.
+        None => (1, None, Vec::new()),
+        Some(mir::Json::Value(held)) => (1, None, vec![field(b"", held, false)?]),
+        Some(mir::Json::Object { tag, fields }) => (
+            0,
+            tag.as_ref(),
+            fields
+                .iter()
+                .map(|(key, held, omits_null)| field(key, held, *omits_null))
+                .collect::<Result<Vec<_>, _>>()?,
+        ),
+    };
+    let empty: (&[u8], &[u8]) = (b"", b"");
+    let (tag_key, tag) = tag.map_or(empty, |(key, name)| (key.as_slice(), name.as_slice()));
+    let kinds: [BasicTypeEnum<'context>; 7] = [
+        pointer.into(),
+        integer.into(),
+        pointer.into(),
+        integer.into(),
+        integer.into(),
+        integer.into(),
+        pointer.into(),
+    ];
+    let each = context.struct_type(&kinds, false);
+    let held = each.const_array(&fields);
+    let list = module.add_global(held.get_type(), None, "json");
+    list.set_initializer(&held);
+    list.set_constant(true);
+    list.set_linkage(Linkage::Private);
+    let [tag_key, tag_key_length] = words(tag_key);
+    let [tag, tag_length] = words(tag);
+    let value = integer.const_int(value, false);
+    let count = integer.const_int(fields.len() as u64, false);
+    let writes = writes.map(call).transpose()?.unwrap_or_else(|| pointer.const_null());
+    let described = context.const_struct(
+        &[
+            value.into(),
+            tag_key,
+            tag_key_length,
+            tag,
+            tag_length,
+            count.into(),
+            list.as_pointer_value().into(),
+            writes.into(),
+        ],
+        false,
+    );
+    let global = module.add_global(described.get_type(), None, "json");
+    global.set_initializer(&described);
+    global.set_constant(true);
+    global.set_linkage(Linkage::Private);
+
+    Ok(global.as_pointer_value())
+}
+
+/// The function the runtime calls for `function`, which takes an object and gives a value of any type: it takes a holder
+/// of the object and where to write the value, and gives what `function` threw, or null.
+fn read_into<'context>(
+    context: &'context Context,
+    module: &Module<'context>,
+    function: FunctionValue<'context>,
+) -> Result<PointerValue<'context>, Failure> {
+    let pointer = context.ptr_type(AddressSpace::default());
+    let signature = pointer.fn_type(&[pointer.into(), pointer.into()], false);
+    let written = module.add_function("json_read", signature, Some(Linkage::Private));
+    let builder = context.create_builder();
+    builder.position_at_end(context.append_basic_block(written, "entry"));
+    let missing = || Failure::new("a function `Json.encode` calls takes no object");
+    let object = written.get_nth_param(0).ok_or_else(missing)?;
+    let out = written.get_nth_param(1).ok_or_else(missing)?.into_pointer_value();
+    let given = builder.build_call(function, &[object.into()], "")?.try_as_basic_value().basic();
+    let given = given.ok_or_else(missing)?.into_struct_value();
+    let value = builder.build_extract_value(given, 0, "")?;
+    builder.build_store(out, value)?;
+    let thrown = builder.build_extract_value(given, 1, "")?;
+    builder.build_return(Some(&thrown))?;
+
+    Ok(written.as_global_value().as_pointer_value())
 }

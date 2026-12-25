@@ -1,0 +1,279 @@
+//! A class value is the text that names its type, as `App\Orders\Counted`.
+//!
+//! A generic class's keeps its type arguments, so two of one class with other arguments are not equal.
+
+use std::mem::ManuallyDrop;
+
+use crate::value::List;
+use crate::value::Text;
+
+/// The flag of a record whose class declares a type parameter.
+const GENERIC: u64 = 16;
+
+/// What one class's declaration states, as compiled code writes it.
+#[repr(C)]
+pub struct Facts {
+    value: ManuallyDrop<Text>,
+    flags: u64,
+    base: Option<ManuallyDrop<Text>>,
+    backing: Option<ManuallyDrop<Text>>,
+    interfaces: *const ManuallyDrop<Text>,
+    count: usize,
+}
+
+/// The program's records in the order of their class values, behind the two words of an object no release ends.
+#[repr(C)]
+pub struct Records {
+    holders: i64,
+    table: usize,
+    count: usize,
+    all: *const Facts,
+}
+
+/// The record of the class value, or for a generic type it has none of, the record of its definition.
+///
+/// # Safety
+///
+/// `records` is the table compiled code writes.
+unsafe fn find<'records>(records: *const Records, value: &[u8]) -> Option<&'records Facts> {
+    // SAFETY: the table holds `count` records, which live as long as the program.
+    let table = unsafe { &*records };
+    // SAFETY: as above.
+    let all = unsafe { std::slice::from_raw_parts(table.all, table.count) };
+    let of = |value: &[u8]| {
+        let found = all.binary_search_by(|facts| facts.value[..].cmp(value)).ok()?;
+
+        all.get(found)
+    };
+
+    of(value).or_else(|| of(&value[..arguments_of_a_class(value)?]))
+}
+
+/// Whether the class has the flag.
+///
+/// # Safety
+///
+/// `records` is the table compiled code writes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_class_has(records: *const Records, value: ManuallyDrop<Text>, flag: i64) -> bool {
+    // SAFETY: the caller's.
+    let found = unsafe { find(records, &value) };
+
+    found.is_some_and(|facts| facts.flags & flag.cast_unsigned() != 0)
+}
+
+/// The class value of the class the class extends.
+///
+/// # Safety
+///
+/// `records` is the table compiled code writes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_class_base(records: *const Records, value: ManuallyDrop<Text>) -> Option<Text> {
+    // SAFETY: the caller's.
+    let found = unsafe { find(records, &value) };
+
+    found.and_then(|facts| facts.base.as_deref().cloned())
+}
+
+/// The class value of the type an enum's cases are backed by.
+///
+/// # Safety
+///
+/// `records` is the table compiled code writes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_class_backing(records: *const Records, value: ManuallyDrop<Text>) -> Option<Text> {
+    // SAFETY: the caller's.
+    let found = unsafe { find(records, &value) };
+
+    found.and_then(|facts| facts.backing.as_deref().cloned())
+}
+
+/// The class values of the interfaces the class implements.
+///
+/// # Safety
+///
+/// `records` is the table compiled code writes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_class_interfaces(records: *const Records, value: ManuallyDrop<Text>) -> List<Text> {
+    // SAFETY: the caller's.
+    let found = unsafe { find(records, &value) };
+    let interfaces = found.map_or(&[][..], |facts| {
+        // SAFETY: a record holds `count` interfaces.
+        unsafe { std::slice::from_raw_parts(facts.interfaces, facts.count) }
+    });
+
+    List::new(interfaces.iter().map(|interface| Text::clone(interface)).collect())
+}
+
+/// What `name()` gives: the text with PHP#'s dots, and a generic class without its type arguments, as PHP's engine
+/// names it.
+fn name(value: &[u8]) -> Vec<u8> {
+    let value = parameter(value).unwrap_or(value);
+    let named = match arguments_of_a_class(value) {
+        Some(start) => &value[..start],
+        None => value,
+    };
+
+    named.iter().map(|byte| if *byte == b'\\' { b'.' } else { *byte }).collect()
+}
+
+/// Where the type arguments start, for the text of a class with them. `List`, `Map` and the other built-in types have
+/// no namespace, and they keep theirs.
+fn arguments_of_a_class(value: &[u8]) -> Option<usize> {
+    let start = arguments_start(value)?;
+
+    (value[..start].contains(&b'\\') && !value.starts_with(b"Sharp\\Async<")).then_some(start)
+}
+
+/// Where the type arguments of a class or a built-in type begin. A function type has none, its parts are its own.
+fn arguments_start(value: &[u8]) -> Option<usize> {
+    let start = value.iter().position(|byte| *byte == b'<')?;
+    if &value[..start] == b"Function" {
+        return None;
+    }
+    let mut open = 0usize;
+    for (index, byte) in value.iter().enumerate().skip(start) {
+        match byte {
+            b'<' => open += 1,
+            b'>' => {
+                open = open.saturating_sub(1);
+                // A `?` or a `|` after the arguments makes the class one part of a longer type.
+                if open == 0 {
+                    return (index == value.len() - 1).then_some(start);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    None
+}
+
+/// The name of the type parameter a class value names, which its text writes before a colon and its bound.
+fn parameter(value: &[u8]) -> Option<&[u8]> {
+    let end = value.windows(3).position(|bytes| bytes == b" : ")?;
+    let name = &value[..end];
+
+    (!name.iter().any(|byte| matches!(byte, b'<' | b'(' | b'['))).then_some(name)
+}
+
+/// The type without the `?` that lets it take null.
+fn without_null(value: &[u8]) -> &[u8] {
+    let Some(bare) = value.strip_suffix(b"?") else {
+        return value;
+    };
+
+    // A union is in parentheses, so the `?` is the whole union's.
+    bare.strip_prefix(b"(").and_then(|inner| inner.strip_suffix(b")")).unwrap_or(bare)
+}
+
+/// The type arguments of the class value, each whole.
+fn arguments(value: &[u8]) -> Vec<&[u8]> {
+    if parameter(value).is_some() {
+        return Vec::new();
+    }
+    let value = without_null(value);
+    let Some(start) = arguments_start(value) else {
+        return Vec::new();
+    };
+    let inner = &value[start + 1..value.len() - 1];
+    let mut found = Vec::new();
+    let (mut open, mut from) = (0usize, 0);
+    for (index, byte) in inner.iter().enumerate() {
+        match byte {
+            b'<' | b'(' | b'[' => open += 1,
+            b'>' | b')' | b']' => open = open.saturating_sub(1),
+            b',' if open == 0 => {
+                found.push(&inner[from..index]);
+                // A space follows each comma.
+                from = index + 2;
+            }
+            _ => {}
+        }
+    }
+    found.push(&inner[from..]);
+
+    found
+}
+
+/// Whether the type takes null.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_class_is_nullable(value: ManuallyDrop<Text>) -> bool {
+    parameter(&value).is_none() && (value.ends_with(b"?") || &value[..] == b"null")
+}
+
+/// The class value of the type without null.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_class_non_nullable(value: ManuallyDrop<Text>) -> Text {
+    let bare = match &value[..] {
+        b"null" => b"never",
+        value if parameter(value).is_some() => value,
+        value => without_null(value),
+    };
+
+    Text::new(bare.to_vec())
+}
+
+/// The class values of the type's arguments.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_class_arguments(value: ManuallyDrop<Text>) -> List<Text> {
+    List::new(arguments(&value).into_iter().map(|argument| Text::new(argument.to_vec())).collect())
+}
+
+/// The class value of the generic type without its type arguments, or none for a type that declares no type parameter.
+///
+/// # Safety
+///
+/// `records` is the table compiled code writes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_class_definition(records: *const Records, value: ManuallyDrop<Text>) -> Option<Text> {
+    if parameter(&value).is_some() {
+        return None;
+    }
+    let bare = without_null(&value);
+    if let Some(start) = arguments_start(bare) {
+        return Some(Text::new(bare[..start].to_vec()));
+    }
+    let built_in: [&[u8]; 6] = [b"List", b"Map", b"Set", b"Iterable", b"Class", b"Sharp\\Async"];
+    // SAFETY: the caller's.
+    let found = unsafe { find(records, bare) };
+    let generic = built_in.contains(&bare) || found.is_some_and(|facts| facts.flags & GENERIC != 0);
+
+    generic.then(|| Text::new(bare.to_vec()))
+}
+
+/// The name of the class value, which compiled code still owns.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_class_name(value: ManuallyDrop<Text>) -> Text {
+    Text::new(name(&value))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::arguments;
+    use super::name;
+    use super::parameter;
+    use super::without_null;
+
+    #[test]
+    fn a_generic_class_is_named_without_its_type_arguments() {
+        assert_eq!(name(br"App\Square<App\Square<int>>"), b"App.Square");
+        assert_eq!(name(br"List<App\Square<int>>"), b"List<App.Square<int>>");
+        assert_eq!(name(br"App\Square<int>?"), b"App.Square<int>?");
+        assert_eq!(name(br"Sharp\Async<int>"), b"Sharp.Async<int>");
+        assert_eq!(name(b"int|string"), b"int|string");
+        assert_eq!(name(br"TItem : App\Shape"), b"TItem");
+        assert_eq!(name(br"App\Held<TItem : Any?>"), b"App.Held");
+    }
+
+    #[test]
+    fn a_type_gives_each_of_its_arguments_whole() {
+        let map: [&[u8]; 2] = [b"string", br"App\Box<int, [int, string]>?"];
+        assert_eq!(arguments(br"Map<string, App\Box<int, [int, string]>?>?"), map);
+        assert_eq!(arguments(b"Function<void(int, string)>"), [] as [&[u8]; 0]);
+        assert_eq!(arguments(b"[int, List<int>]"), [] as [&[u8]; 0]);
+        assert_eq!(without_null(b"(int|string)?"), b"int|string");
+        assert_eq!(parameter(b"TItem : Any?"), Some(&b"TItem"[..]));
+        assert_eq!(parameter(b"List<TItem : Any?>"), None);
+    }
+}
