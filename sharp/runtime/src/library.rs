@@ -4,6 +4,7 @@ use std::ffi::c_void;
 use std::panic::AssertUnwindSafe;
 use std::panic::catch_unwind;
 
+use crate::classes::std_class;
 use crate::array;
 use crate::console;
 use crate::format;
@@ -345,12 +346,20 @@ fn print_r(arguments: &[Mixed]) -> Given {
 }
 
 fn printed(value: &Mixed, indent: usize, text: &mut Vec<u8>) {
-    let Mixed::Array(array) = value else {
-        text.extend_from_slice(&bytes(value));
-        return;
+    let properties = match value {
+        Mixed::Object(object) => std_class::properties(object),
+        _ => None,
+    };
+    let (array, header): (&Array, &[u8]) = match (value, &properties) {
+        (Mixed::Array(array), _) => (array, b"Array\n"),
+        (_, Some(properties)) => (properties, b"stdClass Object\n"),
+        _ => {
+            text.extend_from_slice(&bytes(value));
+            return;
+        }
     };
     let pad = |text: &mut Vec<u8>, width| text.resize(text.len() + width, b' ');
-    text.extend_from_slice(b"Array\n");
+    text.extend_from_slice(header);
     pad(text, indent);
     text.extend_from_slice(b"(\n");
     for (key, value) in array.iter() {

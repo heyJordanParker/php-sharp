@@ -556,6 +556,14 @@ enum By {
     Property,
     /// A write to it.
     Set,
+    /// Its `isset`.
+    Isset,
+    /// Its `unset`.
+    Remove,
+    /// The first value as PHP's `(array)` casts it.
+    ToArray,
+    /// What a `foreach` over the first value runs over.
+    Iterated,
     Function,
     Static,
     /// A method of the object, the first value.
@@ -926,6 +934,13 @@ fn run_frames(
                             std_class::set_property(held, name, value.clone());
                             Mixed::Null
                         }
+                        (By::Isset, [held, Mixed::String(name), ..]) => Mixed::Bool(std_class::isset(held, name)),
+                        (By::Remove, [held, Mixed::String(name), ..]) => {
+                            std_class::unset(held, name);
+                            Mixed::Null
+                        }
+                        (By::ToArray, [value, ..]) => Mixed::Array(std_class::to_array(value)),
+                        (By::Iterated, [value, ..]) => std_class::iterated(value),
                         (By::Value, _) => {
                             let mut given = given.into_iter();
                             let callee = given.next().unwrap_or(Mixed::Null);
