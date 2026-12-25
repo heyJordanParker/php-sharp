@@ -4524,6 +4524,8 @@ dependencies = [
  "rustls",
  "tokio",
  "tokio-postgres",
+ "tower-service",
+ "url",
 ]
 
 [[package]]
