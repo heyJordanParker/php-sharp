@@ -1360,9 +1360,12 @@ pub fn array_rand(array: &Array, wanted: i64) -> Result<Mixed, ValueError> {
     if count == 0 {
         return Err(ValueError("array_rand(): Argument #1 ($array) must not be empty"));
     }
-    let key_at = |at: usize| array.iter().nth(at).map_or(Mixed::Null, |(key, _)| key_value(&key));
+    let listed = array.is_packed();
     if wanted == 1 {
-        return Ok(key_at(mt::below_count(count)));
+        let at = mt::below_count(count);
+        let key =
+            if listed { Some(Mixed::Int(at as i64)) } else { array.iter().nth(at).map(|(key, _)| key_value(&key)) };
+        return Ok(key.unwrap_or(Mixed::Null));
     }
     let Some(wanted) = usize::try_from(wanted).ok().filter(|&wanted| wanted > 0 && wanted <= count) else {
         return Err(ValueError(
@@ -1370,16 +1373,37 @@ pub fn array_rand(array: &Array, wanted: i64) -> Result<Mixed, ValueError> {
         ));
     };
     let left_out = wanted > count / 2;
-    let mut drawn = vec![false; count];
+    let mut drawn = vec![0u64; count.div_ceil(64)];
     let mut missing = if left_out { count - wanted } else { wanted };
     while missing > 0 {
         let at = mt::below_count(count);
-        if !drawn[at] {
-            drawn[at] = true;
+        if let Some(word) = drawn.get_mut(at / 64)
+            && *word & (1 << (at % 64)) == 0
+        {
+            *word |= 1 << (at % 64);
             missing -= 1;
         }
     }
-    let kept = array.iter().zip(drawn).filter(|&(_, drawn)| drawn != left_out);
+    let flipped = if left_out { u64::MAX } else { 0 };
+    let mut kept = drawn
+        .iter()
+        .enumerate()
+        .flat_map(|(word, &bits)| {
+            std::iter::successors(Some(bits ^ flipped), |&bits| Some(bits & bits.wrapping_sub(1)))
+                .take_while(|&bits| bits != 0)
+                .map(move |bits| word * 64 + bits.trailing_zeros() as usize)
+        })
+        .take_while(|&at| at < count);
+    if listed {
+        return Ok(Mixed::Array(Array::list(kept.map(|at| Mixed::Int(at as i64)))));
+    }
+    let mut next = kept.next();
+    let keys = array.iter().enumerate().filter_map(|(at, (key, _))| {
+        (next == Some(at)).then(|| {
+            next = kept.next();
+            key_value(&key)
+        })
+    });
 
-    Ok(Mixed::Array(Array::list(kept.map(|((key, _), _)| key_value(&key)))))
+    Ok(Mixed::Array(Array::list(keys)))
 }
