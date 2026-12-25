@@ -2515,11 +2515,10 @@ class Made
 
     let output = compiled(&Program { classes, functions, main: FunctionId(0) })?;
 
-    // A compiled property read has no site yet, so its warning names no file or line.
     assert_eq!(
         output,
-        "\nWarning: Undefined property: stdClass::$missing in  on line 0\n\
-         \nWarning: Undefined property: stdClass::$absent in  on line 0\n\
+        "\nWarning: Undefined property: stdClass::$missing in Made.php on line 15\n\
+         \nWarning: Undefined property: stdClass::$absent in Made.php on line 24\n\
          Ada 4 Ada!\nname;count;inner;Ada!\nyn\nnn\nab\n"
     );
 
