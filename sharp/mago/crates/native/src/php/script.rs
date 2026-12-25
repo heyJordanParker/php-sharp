@@ -534,6 +534,21 @@ impl Front<'_> {
     ) -> Result<mir::Expression, Unsupported> {
         let mut all = None;
         for value in values {
+            // An entry of a variable that is an array is looked up once, with no look along a chain.
+            if let Expression::ArrayAccess(access) = value
+                && let Expression::Variable(Variable::Direct(variable)) = access.array
+                && body.set.contains(variable.name)
+                && body.names.get(variable.name).is_some_and(|local| body.locals[local.0] == mir::Type::Array)
+            {
+                let array = Box::new(self.value_of(body, access.array, mir::Type::Array)?);
+                let key = Box::new(self.value_of(body, access.index, mir::Type::Mixed)?);
+                let set = mir::Expression::ArrayIsset(array, key);
+                all = Some(match all {
+                    Some(before) => mir::Expression::And(Box::new(before), Box::new(set)),
+                    None => set,
+                });
+                continue;
+            }
             let held = match self.look(body, value)? {
                 Some(held) => held,
                 None => self.value_of(body, value, mir::Type::Mixed)?,
