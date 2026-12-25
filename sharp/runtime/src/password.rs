@@ -7,6 +7,7 @@ use std::sync::Once;
 
 use md5::Digest as _;
 use md5::Md5;
+use memchr::memchr;
 
 use crate::ValueError;
 
@@ -44,7 +45,7 @@ pub const BCRYPT_COST: i64 = 12;
 
 /// The bytes before the first NUL.
 fn until_nul(bytes: &[u8]) -> &[u8] {
-    bytes.split(|&byte| byte == 0).next().unwrap_or_default()
+    memchr(0, bytes).map_or(bytes, |end| &bytes[..end])
 }
 
 /// PHP's `crypt`: the hash of `password` under `salt`, or `*0`, or `*1` for the salt `*0`.

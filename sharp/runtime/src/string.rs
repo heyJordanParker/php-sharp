@@ -1735,7 +1735,7 @@ pub fn strtok(text: Option<Text>, delimiters: &[u8], warn: &mut Warn<'_>) -> Opt
 #[must_use]
 pub fn metaphone(word: &[u8], most: usize) -> Vec<u8> {
     // The word ends at its first NUL.
-    let word = word.split(|&byte| byte == 0).next().unwrap_or_default();
+    let word = memchr(0, word).map_or(word, |end| &word[..end]);
     let raw = |at: usize| word.get(at).copied().unwrap_or(0);
     let upper = |at: usize| raw(at).to_ascii_uppercase();
     let vowel = |letter: u8| matches!(letter, b'A' | b'E' | b'I' | b'O' | b'U');
