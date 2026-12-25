@@ -5505,7 +5505,17 @@ namespace App;
 import Sharp.Tag;
 
 [Tag("kind")]
-internal abstract class Shipment { }
+internal abstract class Shipment
+{
+    public required Shipment(public string label { get; }) { }
+
+    public static Self fromRow(string kind, string label)
+        => new (typeof(Self).withTag(kind) ?? throw new ArgumentException(`No shipment is of the kind ${kind}.`))(label);
+
+    public static string named() => typeof(Self).name();
+
+    public string own() => typeof(Self).name();
+}
 SHARP
 cat > app/Letter.sharp <<'SHARP'
 namespace App;
@@ -5663,6 +5673,27 @@ public class Commands
         this.console.writeLine(typeof(Shipment).withTag("card")?.name() ?? "-");
         this.console.writeLine(typeof(Status).withTag("completed")?.name() ?? "-");
         this.console.writeLine(typeof(Card).withTag("card")?.name() ?? "-");
+        // `Self` in a method of the class and of an object, and `new` of a class value.
+        this.console.writeLine(Shipment.fromRow("letter", "to Bo").label);
+        this.console.writeLine(Shipment.named());
+        this.console.writeLine(Shipment.fromRow("letter", "x").own());
+        this.make(typeof(Letter));
+        try
+        {
+            this.make(typeof(Shipment));
+        }
+        catch (Throwable error)
+        {
+            this.console.writeLine(error.getMessage());
+        }
+        try
+        {
+            Shipment.fromRow("crate", "none");
+        }
+        catch (ArgumentException error)
+        {
+            this.console.writeLine(error.getMessage());
+        }
         // A variant no code names, and a generic family, whose generic variant goes by its name alone.
         this.console.writeLine(typeof(Tender).withTag("check")?.name() ?? "-");
         this.console.writeLine(`${this.checks(null)}`);
@@ -5682,6 +5713,11 @@ public class Commands
     }
 
     private bool checks(Check? check) => check == null;
+
+    private void make(Class<Shipment> type)
+    {
+        this.console.writeLine(Class.of(new (type)("made")).name());
+    }
 
     private void cases(Class<Any?> type)
     {
@@ -5816,6 +5852,12 @@ App.Letter
 -
 App.Status.Completed
 -
+to Bo
+App.Shipment
+App.Letter
+App.Letter
+Cannot instantiate abstract class App\Shipment
+No shipment is of the kind crate.
 App.Check
 true
 done
