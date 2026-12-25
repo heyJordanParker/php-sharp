@@ -204,6 +204,46 @@ mod text {
         hash::password_verify(&stored, &hashed)
     }
 
+    /// PHP's `json_encode` of `value` with `flags`, or null where PHP gives `false`.
+    ///
+    /// # Safety
+    ///
+    /// `value` points at a value of any type as compiled code holds it, which keeps its holder.
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn sharp_json_encode_flags(value: *const Slot, flags: i64) -> Option<Text> {
+        // SAFETY: the caller's contract above.
+        let value = Mixed::of_slot(unsafe { &*value });
+        let flags = u32::try_from(flags).unwrap_or_default();
+
+        json::json_encode(&value, flags, 512).ok().map(Text::new)
+    }
+
+    /// The first part of `value` JSON can't hold, as its path and what it holds, or null, spec section 24.
+    ///
+    /// # Safety
+    ///
+    /// As [`sharp_json_encode_flags`].
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn sharp_json_problem(value: *const Slot) -> Option<List<Text>> {
+        // SAFETY: the caller's contract above.
+        let value = Mixed::of_slot(unsafe { &*value });
+
+        json::json_problem(&value).map(|(path, held)| texts([path.as_slice(), held.as_slice()]))
+    }
+
+    /// PHP's `mb_convert_encoding` of a `string`, or null where PHP gives `false`.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_mb_convert_encoding(text: Taken, to: Taken, from: Taken) -> Option<Text> {
+        let input = Mixed::String(Text::clone(&text));
+        let from = Mixed::String(Text::clone(&from));
+        let written = quietly(|warn| mbstring::mb_convert_encoding(&input, &to, Some(&from), warn));
+        let Ok(Some(Mixed::String(converted))) = written else {
+            return None;
+        };
+
+        Some(converted)
+    }
+
     /// Why `sharp_json_encode` gave none.
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_json_error() -> Text {
