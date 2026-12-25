@@ -4575,13 +4575,71 @@ OUTPUT
 echo "The native program's cases read as their interface ran as expected."
 }
 
+# Two values of an enum with data are equal when they hold the same case and equal values, a `Set` in any order.
+enumeq_program() {
+cd "$project"
+"$sharp" new console enumeq-app
+cd enumeq-app
+cat > app/Badge.sharp <<'SHARP'
+namespace App;
+
+internal enum Badge
+{
+    case Marked(Set<string> tags);
+    case Ranked(int rank, Set<int> seen);
+    case Blank;
+}
+SHARP
+cat > app/Chain.sharp <<'SHARP'
+namespace App;
+
+internal enum Chain
+{
+    case Link(int value, Chain next);
+    case Held(List<Chain> all);
+    case End;
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        Badge badge = Badge.Marked(["vip", "new"]);
+        bool same = badge == Badge.Marked(["new", "vip"]);
+        this.console.writeLine(`${same} ${badge == Badge.Marked(["new"])} ${badge != Badge.Blank} ${Badge.Blank == Badge.Blank}`);
+        Badge ranked = Badge.Ranked(2, [1, 3]);
+        this.console.writeLine(`${ranked == Badge.Ranked(2, [3, 1])} ${ranked == Badge.Ranked(1, [3, 1])} ${ranked == Badge.Ranked(2, [3, 4])}`);
+        Chain first = Chain.Link(1, Chain.Held([Chain.Link(2, Chain.End)]));
+        Chain second = Chain.Link(1, Chain.Held([Chain.Link(2, Chain.End)]));
+        Chain third = Chain.Link(1, Chain.Held([Chain.Link(3, Chain.End)]));
+        this.console.writeLine(`${first == second} ${first == third} ${first != third}`);
+    }
+}
+SHARP
+"$sharp" debug native "$project/enumeq" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/enumeq" > enumeq.out
+diff - enumeq.out <<'OUTPUT'
+true false true true
+true false false
+true false true
+OUTPUT
+echo "The native program's enum equality ran as expected."
+}
+
 # Each program above is a project of its own, so they run at once, as many as sharp/bin/jobs prints. What each said
 # prints in the order above.
 jobs="$("$root/sharp/bin/jobs")"
 mkfifo "$project/slots"
 exec 9<> "$project/slots"
 for ((slot = 0; slot < jobs; slot++)); do echo >&9; done
-programs=(commands async cycles web inherit collections any transaction parse getters accessors values tuples backed union status power members json objects cases gstat named variants library indexer yield paused closing closed headers labels database unions equality numbers literals priority shown plain)
+programs=(commands async cycles web inherit collections any transaction parse getters accessors values tuples backed union status power members json objects cases gstat named variants library indexer yield paused closing closed headers labels database unions equality numbers literals priority shown plain enumeq)
 running=()
 for program in "${programs[@]}"; do
   read -r -u 9
