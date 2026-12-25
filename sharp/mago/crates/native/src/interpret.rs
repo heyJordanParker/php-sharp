@@ -406,7 +406,7 @@ enum Instruction {
     Instance {
         to: Register,
         from: Register,
-        class: Box<[u8]>,
+        name: u32,
     },
     Check {
         mask: u16,
@@ -1036,7 +1036,8 @@ fn run_frames(
                 Instruction::Check { mask, to, from } => {
                     value!(to) = compiled::check(value!(from).clone(), u64::from(mask));
                 }
-                Instruction::Instance { to, from, ref class } => {
+                Instruction::Instance { to, from, name } => {
+                    let class = written.texts.get(name as usize).ok_or(Fault::Form)?;
                     let held = value!(from).clone();
                     assert!(names::is_a(&held, class), "TypeError: a value of a type its place does not take");
                     value!(to) = held;
