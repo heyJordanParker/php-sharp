@@ -19,6 +19,10 @@ function cpu(): int
 // Each case is compiled into its own loop, so the loop calls the function itself, with no closure around each call.
 function run(string $name, string $size, string $code, array $given = [], ?Closure $shown = null): void
 {
+    $rows = getenv('SPEED_ROWS');
+    if ($rows !== false && !in_array("$name/$size", explode(' ', $rows), true)) {
+        return;
+    }
     $rounds = eval("return static function (int \$calls, array \$given) { extract(\$given); while (\$calls--) { $code; } };");
     $value = eval("extract(\$given); return $code;");
     $calls = 1;
