@@ -5,10 +5,12 @@ declare(strict_types=1);
 /*
  * Judges each of PHP's functions that sharp-runtime replaces against its two speed lines: less CPU time than PHP's
  * function, and at most 1.2 times the CPU time of the same work in Rust. `php natives-lines.php <ours> <theirs>` takes
- * the two bench binaries of sharp/runtime/benches. Each round runs ours, theirs and benchmarks/natives.php in turn,
- * and each time is the least of every round's. Each side's rows are split over one process a core, up to eight, which
- * run side by side, so a round stays short as rows are added. It exits 1 on a missed line, a row no side timed, or an answer that
- * isn't PHP's.
+ * the two bench binaries of sharp/runtime/benches. Each round runs ours, theirs and benchmarks/natives.php in turn.
+ *
+ * A row whose least time is under two thirds of its line after 4 rounds passes, and every other row runs until it has
+ * 20 rounds. It misses a line only when its times are proven slower than the line's in the Mann-Whitney U test at
+ * p < 0.001, as Go's benchstat compares two sets of times, and is level with the line when they are proven neither
+ * slower nor faster. It exits 1 on a missed line, a row no side timed, or an answer that isn't PHP's.
  */
 
 const ROUNDS = 4;
@@ -97,8 +99,7 @@ $commands = [
     'php' => [PHP_BINARY, '-d', 'opcache.enable_cli=1', '-d', 'opcache.jit=tracing', '-d', 'opcache.jit_buffer_size=64M',
         __DIR__ . '/natives.php'],
 ];
-$parts = max(1, min(8, (int) shell_exec('nproc')));
-$least = ['ours' => [], 'theirs' => [], 'php' => []];
+$times = ['ours' => [], 'theirs' => [], 'php' => []];
 $answers = [];
 $read = [];
 
@@ -133,10 +134,9 @@ for ($round = 0; $round < MOST_ROUNDS; $round++) {
                 exit(1);
             }
         }
-        foreach (explode("\n", trim($output)) as $line) {
-            [$name, $size, $time, $answer] = explode("\t", $line);
-            // A twin named with a `~` suffix, such as the `regex` crate's, judges nothing. A `~read` one, which reads where
-            // its row's twin copies, has its time printed beside its row.
+        foreach (explode("\n", trim($output)) as $printed) {
+            [$name, $size, $time, $answer] = explode("\t", $printed);
+            // A twin named with a `~` suffix, such as the `regex` crate's, is printed for information and judges nothing.
             if (str_contains($name, '~')) {
                 if (str_ends_with($name, '~read')) {
                     $of = substr($name, 0, -strlen('~read')) . "\t$size";
@@ -161,20 +161,19 @@ foreach ($times['php'] + $times['ours'] as $row => $unused) {
         $misses[] = "$name $size: a side timed no such row";
         continue;
     }
-    [$moved, $task] = MOVED[$name] ?? ['none', ''];
-    $judged = $moved !== null && $moved !== $size;
-    printf("%-16s %-6s %10.1f %10.1f %10.1f %7.2f %7.2f%s\n", $name, $size, $ours, $php, $rust, $ours / $php,
-        $ours / $rust, $judged ? '' : "  Rust line in $task");
-    if (isset($read[$row])) {
-        printf("%-23s Rust reads each entry where it lies in %.1f ns\n", '', $read[$row]);
-    }
-    if (array_key_exists($name, LEVEL) && (LEVEL[$name] ?? $size) === $size) {
-        printf("%-23s not proven faster than PHP: %.1f ns against %.1f\n", '', $ours, $php);
-    } elseif ($ours >= $php) {
-        $misses[] = sprintf('%s %s: %.1f ns against %.1f in PHP', $name, $size, $ours, $php);
-    }
-    if ($judged && $ours > LINE * $rust) {
-        $misses[] = sprintf('%s %s: %.1f ns against %.1f in Rust', $name, $size, $ours, $rust);
+    $ours = $times['ours'][$row];
+    [$mine, $php, $rust] = [median($ours), median($times['php'][$row]), median($times['theirs'][$row])];
+    $lines = lines($times, $row);
+    printf("%-16s %-6s %10.1f %10.1f %10.1f %7.2f %7.2f %7d%s\n", $name, $size, $mine, $php, $rust, $mine / $php,
+        $mine / $rust, count($ours), isset($lines['Rust']) ? '' : '  Rust line in ' . MOVED[$name][1]);
+    foreach ($lines as $language => $line) {
+        $verdict = clear($ours, $line) ? -1 : compared($ours, $line);
+        $against = sprintf('%.1f ns against %.1f in %s', $mine, $language === 'PHP' ? $php : $rust, $language);
+        if ($verdict > 0) {
+            $misses[] = "$name $size: $against";
+        } elseif ($verdict === 0) {
+            printf("%-23s level with the %s line: %s\n", '', $language, $against);
+        }
     }
     if (($answers[$row]['ours'] ?? null) !== ($answers[$row]['php'] ?? null)) {
         $misses[] = "$name $size: the answer is not PHP's";

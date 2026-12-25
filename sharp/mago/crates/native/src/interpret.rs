@@ -11,6 +11,7 @@ mod write;
 
 use std::cell::Cell;
 use std::io::Write;
+use std::rc::Rc;
 use std::sync::atomic::AtomicUsize;
 
 use sharp_runtime::classes::std_class;
@@ -676,6 +677,8 @@ enum By {
     StdClass,
     /// The `...` before an argument no parameter takes.
     Unpack,
+    /// What a `foreach` of a text runs over, which warns where the value is nothing it runs over.
+    Iterable,
     Function,
     Static,
     /// A method of the object, the first value.
@@ -1227,7 +1230,7 @@ fn turns(
                             let base = given.next().unwrap_or(Mixed::Null);
                             names::look(base, &given.collect::<Vec<_>>(), from)
                         }
-                        (By::Property | By::Set | By::Isset | By::Remove | By::ToArray, _) => {
+                        (By::Property | By::Set | By::Isset | By::Remove | By::ToArray | By::Iterable, _) => {
                             match (by, given.as_slice()) {
                                 (By::Property, [held, Mixed::String(name), Mixed::String(file), Mixed::Int(line)]) => {
                                     std_class::property(held, name, &AtomicUsize::new(0), file, || *line)
@@ -1244,6 +1247,9 @@ fn turns(
                                     Mixed::Null
                                 }
                                 (By::ToArray, [value]) => Mixed::Array(std_class::to_array(value)),
+                                (By::Iterable, [value, Mixed::String(file), Mixed::Int(line)]) => {
+                                    std_class::iterable(value, file, *line)
+                                }
                                 _ => return Err(Fault::Form),
                             }
                         }
@@ -1529,6 +1535,94 @@ fn turns(
                     }
                 }
                 Instruction::Count { to, array } => word!(to) = array_of(&value!(array))?.len() as i64,
+                Instruction::Yield { to, key, value, dropped } => {
+                    let key = (key != NONE).then(|| value!(key).clone());
+                    pause!(key, value!(value).clone(), to, at, false, dropped);
+                }
+                Instruction::YieldFrom { to, from, sent, position, dropped } => {
+                    let resume = at - 1;
+                    let first = word!(position) == 0;
+                    match &value!(from) {
+                        Mixed::Object(object) if generator::is_one(object) => {
+                            let inner = object.clone();
+                            word!(position) = 1;
+                            if !first {
+                                let thrown = suspension.as_deref_mut().and_then(|held| held.thrown.take());
+                                let sent = value!(sent).clone();
+                                ran!(generator::delegate(&inner, sent, thrown));
+                            }
+                            if let Some((key, held)) = ran!(generator::current(&inner)) {
+                                pause!(Some(key), held, sent, resume, true, dropped);
+                            }
+                            value!(to) = ran!(generator::returned(&inner));
+                        }
+                        Mixed::Object(object) => {
+                            let inner = Mixed::Object(object.clone());
+                            let own = code.class.as_slice();
+                            let call = |name: &[u8]| names::invoke_method(name, vec![inner.clone()], own);
+                            let step: &[u8] = if first { b"rewind" } else { b"next" };
+                            word!(position) = 1;
+                            called!(call(step));
+                            if called!(call(b"valid")).to_bool() {
+                                let key = called!(call(b"key"));
+                                pause!(Some(key), called!(call(b"current")), sent, resume, true, dropped);
+                            }
+                            value!(to) = Mixed::Null;
+                        }
+                        _ => match array_of(&value!(from))?.entry_from(word!(position) as usize) {
+                            Some((next, key, held)) => {
+                                word!(position) = next as i64;
+                                pause!(Some(compiled::key_value(&key)), held, sent, resume, true, dropped);
+                            }
+                            None => value!(to) = Mixed::Null,
+                        },
+                    }
+                }
+                Instruction::Next { array, position, key, value, to, .. } if std_class::is_one(&value!(array)) => {
+                    let subject = value!(array).clone();
+                    match std_class::walk(&subject, word!(position) as usize, key != NONE, b"", 0) {
+                        Some((next, found, held)) => {
+                            if let Some(found) = found {
+                                value!(key) = compiled::key_value(&found);
+                            }
+                            value!(value) = held;
+                            word!(position) = next as i64;
+                        }
+                        None => at = to as usize,
+                    }
+                }
+                Instruction::Next { array, position, key, value, to: done, .. } if generator::is_in(&value!(array)) => {
+                    let walked = object_of(&value!(array))?.clone();
+                    let first = word!(position) == 0;
+                    word!(position) = 1;
+                    match ran!(generator::step(&walked, first)) {
+                        Some((found, held)) => {
+                            value!(value) = held;
+                            if key != NONE {
+                                value!(key) = found;
+                            }
+                        }
+                        None => at = done as usize,
+                    }
+                }
+                Instruction::Next { array, position, key, value, to: done, .. }
+                    if matches!(value!(array), Mixed::Object(_)) =>
+                {
+                    let subject = value!(array).clone();
+                    let own = code.class.as_slice();
+                    let call = |name: &[u8]| names::invoke_method(name, vec![subject.clone()], own);
+                    let step: &[u8] = if word!(position) == 0 { b"rewind" } else { b"next" };
+                    word!(position) = 1;
+                    called!(call(step));
+                    if called!(call(b"valid")).to_bool() {
+                        value!(value) = called!(call(b"current"));
+                        if key != NONE {
+                            value!(key) = called!(call(b"key"));
+                        }
+                    } else {
+                        at = done as usize;
+                    }
+                }
                 Instruction::Next { array, position, key, value, site, to } => {
                     let from = word!(position) as usize;
                     let found = if site != u32::MAX {
