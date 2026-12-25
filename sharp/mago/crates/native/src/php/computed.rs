@@ -2,26 +2,55 @@
 
 use mago_syntax::cst::ClassConstantAccess;
 use mago_syntax::cst::ClassLikeConstantSelector;
+use mago_syntax::cst::ClassLikeMemberSelector;
 use mago_syntax::cst::Expression;
+use mago_syntax::cst::StaticMethodCall;
 
 use super::Body;
 use super::Front;
 use super::Value;
 use crate::front::Unsupported;
+use crate::mir;
+
+/// Whether the class before a `::` is what a value holds, as in `$class::make()`.
+pub(super) fn held_by_value(class: &Expression<'_>) -> bool {
+    !matches!(class, Expression::Identifier(_) | Expression::Self_(_) | Expression::Static(_) | Expression::Parent(_))
+}
 
 /// Whether the access is `::class` of a value, as `$error::class`.
 pub(super) fn asks_class_of_value(access: &ClassConstantAccess<'_>) -> bool {
-    let value = !matches!(
-        access.class,
-        Expression::Identifier(_) | Expression::Self_(_) | Expression::Static(_) | Expression::Parent(_)
-    );
-
-    value
+    held_by_value(access.class)
         && matches!(&access.constant, ClassLikeConstantSelector::Identifier(name)
         if name.value.eq_ignore_ascii_case(b"class"))
 }
 
 impl Front<'_> {
+    /// `$class::method()`, whose class is a name or an object the value holds.
+    pub(super) fn computed_static_call(
+        &mut self,
+        body: &mut Body,
+        expression: &Expression<'_>,
+        call: &StaticMethodCall<'_>,
+    ) -> Result<mir::Expression, Unsupported> {
+        let class = self.value_of(body, call.class, mir::Type::Mixed)?;
+        let method = match &call.method {
+            ClassLikeMemberSelector::Identifier(name) => {
+                super::boxed(mir::Type::Text, mir::Expression::Text(name.value.to_vec()))
+            }
+            ClassLikeMemberSelector::Variable(variable) => {
+                let name = Expression::Variable(variable.clone());
+                self.value_of(body, &name, mir::Type::Mixed)?
+            }
+            _ => return self.refuse(expression, "A call of a computed method"),
+        };
+        let mut passed = vec![class, method];
+        for argument in self.arguments(call.argument_list.arguments.as_slice())? {
+            passed.push(self.value_of(body, argument, mir::Type::Mixed)?);
+        }
+
+        Ok(mir::Expression::Runtime("sharp_call_computed", mir::Type::Mixed, passed))
+    }
+
     pub(super) fn class_of_value(
         &mut self,
         body: &mut Body,
