@@ -63,6 +63,11 @@ impl Shared {
         }
     }
 
+    /// The words of the value, with no holder of their own.
+    pub(crate) fn words(&self) -> Slot {
+        self.held().get()
+    }
+
     fn held(&self) -> &Cell<Slot> {
         // SAFETY: only `new` makes a `Shared`, whose body is a `Held`.
         &unsafe { self.0.body::<Held>() }.0
