@@ -1638,6 +1638,11 @@ impl Keyed {
     }
 
     /// Adds or replaces the key's value, and gives whether the key is new.
+    /// A table that holds an array, an object or a shared value can be in a cycle from then on.
+    pub(crate) fn colour(&self) {
+        self.0.colour_as(&ENTRIES);
+    }
+
     pub fn put(&mut self, key: Key, value: Slot) -> bool {
         let entries = self.own();
         // Past the tag of a `string` come an array and an object.
