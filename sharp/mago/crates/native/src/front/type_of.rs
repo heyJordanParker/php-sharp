@@ -37,6 +37,12 @@ impl<'program> Front<'_, 'program> {
             let class = self.checked.names().get(name);
             return Ok(mir::Expression::Text(spelled(&tables.templates, &tables.interfaces, class)));
         }
+        // In an object's method, `Self` is the class of the object.
+        if let Hint::Self_(_) = &type_of.r#type
+            && let Some((this, _)) = &body.this
+        {
+            return Ok(mir::Expression::ClassOf(Box::new(mir::Expression::Local(*this))));
+        }
         // A union of built-in types holds a value of any type, so its text is read from how it is written.
         if matches!(type_of.r#type, Hint::Union(_)) {
             let Some(text) = self.union_text(body, &type_of.r#type, &scope)? else {
