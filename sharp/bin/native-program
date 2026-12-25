@@ -7701,5 +7701,82 @@ title: expected string, got int 5
 OUTPUT
 echo "The native program's machine parse ran as expected."
 
+# What a class value says of its type: its kind and the types it is made of, spec section 25.
+cd "$project"
+"$sharp" new console type-kinds-app
+cd type-kinds-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.TypeKind;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        this.describe(typeof(int));
+        this.describe(typeof(int?));
+        this.describe(typeof(List<int>));
+        this.describe(typeof(Function<int(string, List<int>)>));
+        this.describe(typeof(Function<void()>?));
+        this.describe(typeof(Any?));
+        this.describe(typeof(Holder));
+        const properties = typeof(Holder).properties();
+        this.describe(properties[0].type);
+        this.describe(properties[1].type);
+        this.describe(properties[2].type);
+        this.console.writeLine(`${properties[1].type.parameterTypes() == [typeof(string)]}`);
+    }
+
+    private void describe(Class<Any?> type)
+    {
+        const kind = type.kind();
+        const code = kind == TypeKind.Named ? 1 : kind == TypeKind.Union ? 2 : kind == TypeKind.Function ? 3 : kind == TypeKind.Tuple ? 4 : kind == TypeKind.TypeParameter ? 5 : 6;
+        this.console.writeLine(`${type.name()} ${code} ${type.isNullable()} ${type.nonNullable().name()} ${type.parameterTypes().count()} ${type.unionMembers().count()}`);
+        if (kind == TypeKind.Function) {
+            this.console.writeLine(type.returnType().name());
+            for (const taken of type.parameterTypes()) {
+                this.console.writeLine(taken.name());
+            }
+        }
+    }
+}
+SHARP
+cat > app/Holder.sharp <<'SHARP'
+namespace App;
+
+internal class Holder
+{
+    public int|string either { get; set; } = 1;
+    public Function<int(string)>? reader { get; set; } = null;
+    public int? item { get; set; } = null;
+}
+SHARP
+"$sharp" debug native "$project/type-kinds" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/type-kinds" > type-kinds.out
+diff - type-kinds.out <<'OUTPUT'
+int 1 false int 0 0
+int? 1 true int 0 0
+List<int> 1 false List<int> 0 0
+Function<int(string, List<int>)> 3 false Function<int(string, List<int>)> 2 0
+int
+string
+List<int>
+Function<void()>? 3 true Function<void()> 0 0
+void
+Any? 1 true Any 0 0
+App.Holder 1 false App.Holder 0 0
+int|string 2 false int|string 0 2
+Function<int(string)>? 3 true Function<int(string)> 1 0
+int
+string
+int? 1 true int 0 0
+true
+OUTPUT
+echo "The native program's type kinds ran as expected."
+
 cd "$root"
 "$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" sharp/bin/spec --native "$SHARP_RUNTIME_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES" "$sharp"

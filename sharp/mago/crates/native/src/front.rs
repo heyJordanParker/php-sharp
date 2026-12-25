@@ -7690,6 +7690,18 @@ impl<'program> Front<'program, '_> {
             {
                 return self.assignable(body, given.value, wanted.value);
             }
+            if self.names_internal(object)
+                && let Some((symbol, returns)) = match name.value {
+                    b"typeKind" => Some(("sharp_class_kind", Type::Text)),
+                    b"typeParts" => Some(("sharp_class_parts", Type::List(mir::Element::Counted))),
+                    _ => None,
+                }
+                && let [Argument::Positional(of)] = arguments.arguments.as_slice()
+            {
+                let value = self.expression(body, of.value)?;
+
+                return Ok(mir::Expression::Runtime(symbol, returns, vec![value]));
+            }
             if self.names_internal(object) && name.value == b"parseAs" {
                 return self.parsed_as(body, expression, arguments);
             }
