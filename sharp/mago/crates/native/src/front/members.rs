@@ -1,7 +1,11 @@
 //! `Class<T>.properties()` and `fields()`: a `Property` or a `Field` of each member the class of a class value
 //! declares, its own first and then those it inherits, in the order they are declared, spec section 25.
 
+use mago_syntax::cst::Argument;
+use mago_syntax::cst::ArrayAccess;
+use mago_syntax::cst::Call;
 use mago_syntax::cst::ClassLikeMember;
+use mago_syntax::cst::ClassLikeMemberSelector;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::Hint;
 use mago_syntax::cst::Modifier;
@@ -35,6 +39,8 @@ const FIELDS: &str = "fields";
 const PROPERTY: &str = "property";
 const FIELD: &str = "field";
 const PROPERTY_TYPE: &str = "propertyType";
+const ACCESSORS: &str = "accessors";
+const INITIALIZED: &str = "isInitialized";
 
 /// A property or a field a class declares.
 #[derive(Debug, Clone)]
@@ -57,6 +63,8 @@ pub(super) struct Member {
     spelled: Option<Vec<u8>>,
     /// The type it is written with, none for one that is not compiled.
     written: Option<Written>,
+    /// Whether it runs a `get` and a `set`, none for one whose accessors are not compiled yet.
+    accessors: Option<[bool; 2]>,
 }
 
 /// What a declaration writes of one member.
@@ -66,6 +74,8 @@ struct Declaration<'declaration, 'arena> {
     hint: Option<&'declaration Hint<'arena>>,
     is_field: bool,
     runs_accessor: bool,
+    /// Whether it runs a `get` and a `set`.
+    hooks: [bool; 2],
 }
 
 /// The members a class value's class holds, each with the class that declares it, and the type arguments their types
@@ -86,6 +96,7 @@ impl<'program> Front<'program, '_> {
                             hint: plain.hint.as_ref(),
                             is_field: true,
                             runs_accessor: false,
+                            hooks: [false; 2],
                         };
                         members.extend(self.declared_member(class, type_parameters, declared));
                     }
@@ -97,6 +108,7 @@ impl<'program> Front<'program, '_> {
                         hint: hooked.hint.as_ref(),
                         is_field: false,
                         runs_accessor: runs_accessor(&hooked.hook_list),
+                        hooks: accessors_run(&hooked.hook_list),
                     };
                     members.extend(self.declared_member(class, type_parameters, declared));
                 }
@@ -107,6 +119,7 @@ impl<'program> Front<'program, '_> {
                         hint: computed.hint.as_ref(),
                         is_field: false,
                         runs_accessor: true,
+                        hooks: [true, false],
                     };
                     members.extend(self.declared_member(class, type_parameters, declared));
                 }
@@ -121,6 +134,7 @@ impl<'program> Front<'program, '_> {
                             hint: parameter.hint.as_ref(),
                             is_field: parameter.hooks.is_none(),
                             runs_accessor: parameter.hooks.as_ref().is_some_and(runs_accessor),
+                            hooks: parameter.hooks.as_ref().map_or([false; 2], accessors_run),
                         };
                         members.extend(self.declared_member(class, type_parameters, declared));
                     }
@@ -178,7 +192,11 @@ impl<'program> Front<'program, '_> {
         let written = declared.hint.and_then(|hint| self.written(hint, type_parameters).ok());
         let spelled = declared.hint.and_then(|hint| self.hint_text(hint));
 
+        // Which accessors the other kinds run is not followed.
+        let accessors = (!is_abstract && !is_static && !is_extern).then_some(declared.hooks);
+
         Some(Member {
+            accessors,
             name: declared.name,
             visibility,
             writer,
@@ -220,6 +238,156 @@ impl<'program> Front<'program, '_> {
         };
 
         Ok(mir::Expression::Call(function, arguments))
+    }
+
+    /// The class value, the property's name and which of its accessors `Internal.accessors(…)[which]` reads.
+    pub(super) fn accessor_read(
+        &self,
+        access: &'program ArrayAccess<'program>,
+    ) -> Option<[&'program Expression<'program>; 3]> {
+        let Expression::Call(Call::Method(call)) = access.array.unparenthesized() else {
+            return None;
+        };
+        let ClassLikeMemberSelector::Identifier(name) = &call.method else {
+            return None;
+        };
+        let [Argument::Positional(read_on), Argument::Positional(property)] = call.argument_list.arguments.as_slice()
+        else {
+            return None;
+        };
+        let accessors = name.value == b"accessors" && self.names_internal(call.object);
+
+        accessors.then_some([read_on.value, property.value, access.index])
+    }
+
+    /// What `Internal.accessors(readOn, name)[which]` gives: the `Method` of the `get` or the `set` the property runs,
+    /// or null.
+    pub(super) fn accessor_of(
+        &self,
+        body: &mut Body<'_>,
+        read: [&Expression<'program>; 3],
+    ) -> Result<mir::Expression, Unsupported> {
+        let mut arguments = Vec::new();
+        for value in read {
+            arguments.push(self.expression(body, value)?);
+        }
+        let function = match body.tables.reflection(ACCESSORS) {
+            Some(function) => function,
+            None => self.accessors_function(body.tables, read[0])?,
+        };
+
+        Ok(mir::Expression::Call(function, arguments))
+    }
+
+    fn accessors_function(
+        &self,
+        tables: &Tables,
+        object: &Expression<'program>,
+    ) -> Result<mir::FunctionId, Unsupported> {
+        let Some(built) = self.built(tables, b"sharp\\method") else {
+            return self.refuse(object, "`getter()` without the classes it gives");
+        };
+        let [held, name, which] = [0, 1, 2].map(mir::Local);
+        let unread = || thrown("The accessors of this property are not compiled yet.", Type::Object);
+        let mut arms = Vec::new();
+        for (instance, text) in classes(tables) {
+            let Some((members, _)) = listed(tables, &instance) else {
+                continue;
+            };
+            let properties = members.into_iter().filter(|(_, member)| !member.is_field).map(|(declaring, member)| {
+                let declaring = Instance { class: declaring.to_vec(), arguments: Vec::new() };
+                let declaring = type_text(&tables.templates, &tables.interfaces, &Concrete::Object(declaring));
+                let made = member.accessors.zip(declaring).map(|(runs, declaring)| {
+                    let accessor = |kind: &str, runs: bool| {
+                        if !runs {
+                            return mir::Expression::Null(Type::Object);
+                        }
+                        let hook = [b"$".as_slice(), &member.name, b"::", kind.as_bytes()].concat();
+                        let values = vec![
+                            mir::Expression::Text(text.clone()),
+                            mir::Expression::Text(declaring.clone()),
+                            mir::Expression::Text(hook),
+                            mir::Expression::List(Element::Counted, Vec::new()),
+                        ];
+
+                        mir::Expression::New(built.class, built.constructor, values)
+                    };
+                    let get = mir::Expression::Binary(
+                        mir::Binary::Equal,
+                        Type::Int,
+                        Box::new(mir::Expression::Local(which)),
+                        Box::new(mir::Expression::Int(0)),
+                    );
+
+                    mir::Expression::Conditional(
+                        Box::new(get),
+                        Box::new(accessor("get", runs[0])),
+                        Box::new(accessor("set", runs[1])),
+                    )
+                });
+
+                (member.name.clone(), made.unwrap_or_else(unread))
+            });
+            arms.push((text.clone(), by_text(properties.collect(), name, &unread())));
+        }
+        let found = by_text(arms, held, &unread());
+        let locals = vec![Type::Text, Type::Text, Type::Int];
+
+        Ok(tables.reflecting(ACCESSORS, 3, locals, Type::Object, found))
+    }
+
+    /// What `ClassMembers.isInitialized` gives: whether the property or field `name` of the class `declaring` names
+    /// holds a value on `receiver`, which only a `late` one may not.
+    pub(super) fn holds_value(
+        &self,
+        body: &mut Body<'_>,
+        read: [&Expression<'program>; 3],
+    ) -> Result<mir::Expression, Unsupported> {
+        let mut arguments = Vec::new();
+        for value in read {
+            arguments.push(self.expression(body, value)?);
+        }
+        let function = match body.tables.reflection(INITIALIZED) {
+            Some(function) => function,
+            None => self.initialized_function(body.tables),
+        };
+
+        Ok(mir::Expression::Call(function, arguments))
+    }
+
+    fn initialized_function(&self, tables: &Tables) -> mir::FunctionId {
+        let [held, name, receiver] = [0, 1, 2].map(mir::Local);
+        let unread = || thrown("`isInitialized` of this property is not compiled yet.", Type::Bool);
+        let mut arms = Vec::new();
+        for (instance, text) in classes(tables) {
+            let Some((members, _)) = listed(tables, &instance) else {
+                continue;
+            };
+            let found = members.into_iter().map(|(declaring, member)| {
+                let late = tables.templates.get(declaring).is_some_and(|class| class.unset.contains(&member.name));
+                if !late {
+                    return (member.name.clone(), mir::Expression::Bool(true));
+                }
+                let declaring = Instance { class: declaring.to_vec(), arguments: Vec::new() };
+                let written = self.info(tables, &declaring).and_then(|class| {
+                    let (index, _) = class.fields.get(&member.name)?;
+                    let classes = self.classes_extending(tables, &declaring.class)?;
+                    let value = || Box::new(mir::Expression::Local(receiver));
+                    let boxed = mir::Expression::Boxed(Type::Object, value());
+                    let held = mir::Expression::IsOf(classes, Box::new(boxed));
+                    let written = mir::Expression::IsWritten(value(), class.id, *index);
+
+                    Some(mir::Expression::Conditional(Box::new(held), Box::new(written), Box::new(unread())))
+                });
+
+                (member.name.clone(), written.unwrap_or_else(unread))
+            });
+            arms.push((text, by_text(found.collect(), name, &unread())));
+        }
+        let found = by_text(arms, held, &unread());
+        let locals = vec![Type::Text, Type::Text, Type::Object];
+
+        tables.reflecting(INITIALIZED, 3, locals, Type::Bool, found)
     }
 
     /// What `Internal.propertyType` gives: the class value of the type of the property `name` of the class value
@@ -415,6 +583,18 @@ fn listed<'tables>(tables: &'tables Tables, instance: &Instance) -> Option<Liste
     members.sort_by_key(|(_, member)| member.is_extern);
 
     Some((members, arguments))
+}
+
+/// Whether a property with `hooks` runs a `get` and a `set`. One with `willSet` or `didSet` runs both.
+fn accessors_run(hooks: &PropertyHookList<'_>) -> [bool; 2] {
+    let observed = hooks.hooks.iter().any(PropertyHook::is_observer);
+    let runs = |name: &[u8]| {
+        let body = |hook: &PropertyHook<'_>| matches!(hook.body, PropertyHookBody::Concrete(_));
+
+        observed || hooks.hooks.iter().any(|hook| hook.name.value == name && body(hook))
+    };
+
+    [runs(b"get"), runs(b"set")]
 }
 
 fn runs_accessor(hooks: &PropertyHookList<'_>) -> bool {
