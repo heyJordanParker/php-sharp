@@ -241,7 +241,7 @@ unsafe extern "C" fn run_maker(context: *const c_void, arguments: *const Words, 
 /// # Safety
 ///
 /// `arguments` points at `count` values, and the caller gives one holder of each.
-unsafe fn taken(arguments: *const Words, count: usize) -> Vec<Mixed> {
+pub(crate) unsafe fn taken(arguments: *const Words, count: usize) -> Vec<Mixed> {
     (0..count)
         .map(|at| {
             // SAFETY: the caller gives `count` values.
@@ -368,7 +368,7 @@ fn included_in(
 
 /// What compiled code gets from a text: its result, or nothing when it threw, which `sharp_thrown` then gives. A text
 /// that is refused or fails throws too, so it ends the program only where no code catches that.
-fn ended(returned: Result<Words, Box<dyn std::error::Error>>) -> Words {
+pub(crate) fn ended(returned: Result<Words, Box<dyn std::error::Error>>) -> Words {
     returned.unwrap_or_else(|error| {
         let thrown = throw::throwing()
             || match error.downcast_ref::<Unparsed>() {
@@ -382,7 +382,9 @@ fn ended(returned: Result<Words, Box<dyn std::error::Error>>) -> Words {
 }
 
 /// Runs a text, and gives what stopped it in the runtime as its error.
-fn guarded<T>(run: impl FnOnce() -> Result<T, Box<dyn std::error::Error>>) -> Result<T, Box<dyn std::error::Error>> {
+pub(crate) fn guarded<T>(
+    run: impl FnOnce() -> Result<T, Box<dyn std::error::Error>>,
+) -> Result<T, Box<dyn std::error::Error>> {
     catch_unwind(AssertUnwindSafe(run)).unwrap_or_else(|payload| {
         let written = payload.downcast_ref::<String>().map(String::as_str);
         let why = written.or_else(|| payload.downcast_ref::<&str>().copied());
@@ -426,7 +428,7 @@ fn run_with<T>(scope: *mut Words, run: impl FnOnce(&mut Array) -> T) -> T {
 }
 
 /// Standard output, or the innermost output buffer the program has started.
-struct Console;
+pub(crate) struct Console;
 
 impl Write for Console {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
