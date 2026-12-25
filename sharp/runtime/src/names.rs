@@ -15,6 +15,7 @@ use std::sync::RwLock;
 use crate::classes::reflection_class;
 use crate::classes::std_class;
 use crate::classes::weak_map;
+use crate::classes::weak_reference;
 use crate::compiled::with_key;
 use crate::handlers;
 use crate::mixed::Array;
@@ -238,12 +239,15 @@ pub(crate) struct BuiltIn {
     pub(crate) make: Call,
     /// Its public methods, each of which takes its object first.
     pub(crate) methods: &'static [(&'static [u8], Call)],
+    /// Its public static methods.
+    pub(crate) statics: &'static [(&'static [u8], Call)],
 }
 
 static NAMES: LazyLock<RwLock<Names>> = LazyLock::new(|| {
     let mut names = Names::default();
     names.declare_built_in(&reflection_class::CLASS);
     names.declare_built_in(&weak_map::CLASS);
+    names.declare_built_in(&weak_reference::CLASS);
 
     RwLock::new(names)
 });
@@ -543,10 +547,11 @@ impl Names {
         let held = self.classes.entry(key).or_default();
         held.name = class.name.to_vec();
         held.make = Some(Callable { call: class.make, context: std::ptr::null() });
-        for &(name, call) in class.methods {
+        let methods = class.methods.iter().map(|method| (method, true));
+        for (&(name, call), instance) in methods.chain(class.statics.iter().map(|method| (method, false))) {
             let callable = Callable { call, context: std::ptr::null() };
             let declared_by = class.name.to_vec();
-            let method = Method { callable, instance: true, visibility: Visibility::Public, declared_by };
+            let method = Method { callable, instance, visibility: Visibility::Public, declared_by };
             held.methods.insert(folded(name), method);
         }
     }
