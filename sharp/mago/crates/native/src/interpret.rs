@@ -1038,9 +1038,7 @@ fn run_frames(
                 }
                 Instruction::Instance { to, from, name } => {
                     let class = written.texts.get(name as usize).ok_or(Fault::Form)?;
-                    let held = value!(from).clone();
-                    assert!(names::is_a(&held, class), "TypeError: a value of a type its place does not take");
-                    value!(to) = held;
+                    value!(to) = compiled::instance(value!(from).clone(), class);
                 }
                 Instruction::Null { to } => value!(to) = Mixed::Null,
                 Instruction::Echo { from } => {

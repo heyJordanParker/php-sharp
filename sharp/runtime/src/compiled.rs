@@ -432,6 +432,18 @@ pub unsafe extern "C" fn sharp_instance(word: u64, tag: u64, tables: *const *con
     object
 }
 
+/// PHP's check of a value against a class type, by the class's name.
+///
+/// # Panics
+///
+/// Panics where PHP throws a `TypeError`.
+#[must_use]
+pub fn instance(value: Mixed, class: &[u8]) -> Mixed {
+    assert!(crate::names::is_a(&value, class), "TypeError: a value of a type its place does not take");
+
+    value
+}
+
 /// The value a declared type, which `mask` names, reads the value as.
 ///
 /// # Panics
