@@ -67,6 +67,30 @@ if [[ -n $missing ]]; then
   echo "fetch its note: git fetch <lane tree> +refs/notes/review:refs/notes/$thread" >&2
   exit 1
 fi
+# sharp.yml's CHANGES builds the images ghcr.io lacks and stops at 2 minutes, where the build takes about 17, so a commit
+# whose images are unpublished can't pass. base-images.yml publishes them from a branch of their own, which holds no turn.
+absent=
+for tag in $(sharp/docker/publish --names); do
+  image=heyjordanparker/${tag%:*}
+  token=$(sharp/bin/network curl -fsS "https://ghcr.io/token?scope=repository:$image:pull" | jq -r .token)
+  code=$(sharp/bin/network curl -sS -o /dev/null -w '%{http_code}' --head -H "Authorization: Bearer $token" \
+    -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json' \
+    "https://ghcr.io/v2/$image/manifests/${tag#*:}")
+  case $code in
+    200) ;;
+    404) absent+=" $tag" ;;
+    *)
+      echo "ghcr.io answered $code for image ghcr.io/$image:${tag#*:}." >&2
+      exit 1
+      ;;
+  esac
+done
+if [[ -n $absent ]]; then
+  commit=$(git rev-parse --short=12 HEAD)
+  echo "ghcr.io lacks$absent, which the land run needs. Publish them, and land again once that run of Base images passed:" >&2
+  echo "git push origin HEAD:refs/heads/image/$commit && gh workflow run base-images.yml --ref image/$commit" >&2
+  exit 1
+fi
 # A run of this land branch that already checks this patch on this master, running or passed, makes another run of the
 # same tree an extra one: four of 12-18's 47 extra land runs were (#2427). So the land names that run and stops.
 own=$(sharp/bin/land-patch HEAD)
