@@ -194,6 +194,17 @@ impl Named {
             });
             self.made.extend(hints);
         }
+        // `toBytes` of an extension gives a `Bytes`, which the app may never name.
+        let bytes = Node::Program(program).filter_map(|node| match node {
+            Node::MethodCall(call) if members => match &call.method {
+                ClassLikeMemberSelector::Identifier(name) if name.value == b"toBytes" => Some(()),
+                _ => None,
+            },
+            _ => None,
+        });
+        if !bytes.is_empty() {
+            self.made.insert(b"sharp\\bytes".to_vec());
+        }
         // `enumCases` builds each `EnumCase`, which the app may never name.
         let cases = Node::Program(program).filter_map(|node| match node {
             Node::MethodCall(call) if members => match &call.method {
