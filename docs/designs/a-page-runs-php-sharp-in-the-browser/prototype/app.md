@@ -14,11 +14,16 @@ namespace App.Orders;
 
 import App.Staff.CurrentStaff;
 import Sharp.Data.Database;
+import Sharp.Net.McpTool;
+import Sharp.Time.Clock;
+import Sharp.Time.Duration;
 
 public class OrderDesk
 {
-    public OrderDesk(private Database database, private CurrentStaff staff) {}
+    public OrderDesk(private Database database, private CurrentStaff staff, private Clock clock) {}
 
+    // The first type of server method: one answer. The attribute lets an agent call it too.
+    [McpTool("Finds the signed-in member of staff's newest 50 orders whose customer starts with a text.")]
     public async List<Order> search(OrderSearch search)
     {
         const rows = await this.database.query(
@@ -27,6 +32,15 @@ public class OrderDesk
         );
 
         return rows.map(row => Order.parse(row).unwrap());
+    }
+
+    // The second type: values over time.
+    public async AsyncIterable<List<Order>> live(OrderSearch search)
+    {
+        while (true) {
+            yield await this.search(search);
+            await this.clock.sleep(Duration.ofSeconds(2));
+        }
     }
 
     public async Order? find(OrderRoute order)
@@ -53,6 +67,26 @@ public class OrderDesk
             "update orders set paid = 1 where staff = ? and id = ?",
             [await this.staff.name(), order.id],
         );
+    }
+}
+```
+
+```csharp
+// app/Orders/PackingTable.sharp
+namespace App.Orders;
+
+import Sharp.Net.WebSocket;
+
+public class PackingTable
+{
+    public PackingTable(private OrderDesk desk) {}
+
+    // The third type: both ways. The table's scanner sends each code, and shows whether the order is this desk's.
+    public async void scan(ScannerRoute route, WebSocket socket)
+    {
+        for await (const scan of socket.messages<Scan>()) {
+            await socket.send(new Scanned(scan.order, await this.desk.find(new OrderRoute(scan.order)) is Order));
+        }
     }
 }
 ```
@@ -93,6 +127,7 @@ import App.Orders.OrderPaths;
 import App.Orders.OrderRoute;
 import App.Orders.OrdersPage;
 import App.Orders.OrdersRoute;
+import App.Orders.PackingTable;
 import App.Orders.PackPage;
 import App.Orders.Picked;
 import App.Orders.PackRoute;
@@ -109,6 +144,7 @@ public class Web
     public Web(
         private CurrentStaff staff,
         private OrderDesk desk,
+        private PackingTable table,
         private Picked picked,
         private SignIn signIn,
     ) {}
@@ -124,9 +160,13 @@ public class Web
                 .get(new RoutePath<PackRoute>("/pack"), (PackRoute route) => new PackPage(picked: this.picked))
                 .get(new RoutePath<HelpRoute>("/help"), (HelpRoute route) => new HelpPage(picked: this.picked))
                 .get(OrderPaths.search, this.desk.search)
+                .get(OrderPaths.live, this.desk.live)
                 .get(OrderPaths.found, this.desk.find)
                 .post(OrderPaths.add, this.desk.add)
-                .post(OrderPaths.pay, this.desk.pay));
+                .post(OrderPaths.pay, this.desk.pay)
+                .socket(OrderPaths.scan, this.table.scan)
+                .mcp(OrderPaths.mcp, this.desk)
+                .openapi(OrderPaths.openapi));
     }
 }
 ```
@@ -136,6 +176,7 @@ public class Web
 namespace App;
 
 import App.Orders.OrderDesk;
+import App.Orders.PackingTable;
 import App.Orders.Picked;
 import App.Staff.CurrentStaff;
 import App.Staff.SignIn;
@@ -154,6 +195,7 @@ module
     scoped CurrentStaff = CurrentStaff;
     scoped SignIn = SignIn;
     scoped OrderDesk = OrderDesk;
+    scoped PackingTable = PackingTable;
     scoped Picked = Picked;
 }
 ```
@@ -225,6 +267,10 @@ public static class OrderPaths
     public static RoutePath<OrdersRoute> orders { get; } = new RoutePath<OrdersRoute>("/");
     public static RoutePath<OrderRoute> order { get; } = new RoutePath<OrderRoute>("/orders/{id}");
     public static RoutePath<OrderSearch> search { get; } = new RoutePath<OrderSearch>("/desk/orders");
+    public static RoutePath<OrderSearch> live { get; } = new RoutePath<OrderSearch>("/desk/orders/live");
+    public static RoutePath<ScannerRoute> scan { get; } = new RoutePath<ScannerRoute>("/desk/scan");
+    public static RoutePath<McpRoute> mcp { get; } = new RoutePath<McpRoute>("/mcp");
+    public static RoutePath<OpenApiRoute> openapi { get; } = new RoutePath<OpenApiRoute>("/openapi.json");
     public static RoutePath<OrderRoute> found { get; } = new RoutePath<OrderRoute>("/desk/orders/{id}");
     public static RoutePath<NewOrder> add { get; } = new RoutePath<NewOrder>("/desk/orders");
     public static RoutePath<OrderRoute> pay { get; } = new RoutePath<OrderRoute>("/desk/orders/{id}/pay");
@@ -233,11 +279,11 @@ public static class OrderPaths
 }
 ```
 
-`OrdersRoute`, `OrderRoute`, `PackRoute`, `HelpRoute` and `SignInRoute` are the structs of the five pages' addresses. `OrderSearch` holds `string text`.
+`OrdersRoute`, `OrderRoute`, `PackRoute`, `HelpRoute` and `SignInRoute` are the structs of the five pages' addresses. `ScannerRoute`, `McpRoute` and `OpenApiRoute` are empty ones. `OrderSearch` holds `string text`, `Scan` holds `int order`, and `Scanned` holds `int order` and `bool mine`.
 
 ## A page that stays as it is today
 
-Nothing in the sign-in page reacts to a click. So it is HTML from the server, and its form posts.
+The sign-in page has no `@rendermode` line. So it is HTML from the server, and its form posts.
 
 ```sharphtml
 @* app/Staff/SignInPage.sharphtml *@
@@ -286,13 +332,26 @@ public class SignIn
 
 `SignInForm` holds `string name`.
 
-## A React client, and a script
+## Everything else that calls the same methods
 
-Both use the address that the page's own button uses, with the visitor's cookie or a bearer token:
+A React client and a script use the address that the page's own button uses, with the visitor's cookie or a bearer token. The types come from the app's own file, by `npx openapi-typescript https://shop.example/openapi.json`:
 
 ```ts
 await fetch(`/desk/orders/${id}/pay`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' })
 const orders: Order[] = await (await fetch('/desk/orders?text=ada')).json()
+```
+
+```ts
+// Values over time, and both ways, with what every browser has
+new EventSource('/desk/orders/live?text=ada').onmessage = event => show(JSON.parse(event.data))
+
+const scanner = new WebSocket('wss://shop.example/desk/scan')
+scanner.onopen = () => scanner.send(JSON.stringify({ order: 7 }))
+scanner.onmessage = event => light(JSON.parse(event.data).mine)
+```
+
+```sh
+claude mcp add --transport http shop https://shop.example/mcp   # an agent finds orders with the tool `search`
 ```
 
 ## What the signed-in pages share
@@ -347,6 +406,7 @@ The module binds `Picked` as `scoped`, so there is one for each open tab. The li
 
 ```sharphtml
 @* app/Orders/OrdersPage.sharphtml *@
+@rendermode InteractiveWebAssembly
 @import App.Components.Button;
 @import App.Components.Checkbox;
 @import App.Components.Input;
@@ -359,7 +419,7 @@ The module binds `Picked` as `scoped`, so there is one for each open tab. The li
   <Input id="search" @bind=@this.text />
   <Button @onclick=@this.startAdding>Add an order</Button>
 
-  @await (let orders = this.desk.search(new OrderSearch(this.text))) {
+  @await (let orders = this.desk.live(new OrderSearch(this.text))) {
     <p>@orders.count() orders</p>
     <table>
     @for (const order of orders) {
@@ -488,6 +548,7 @@ The packing area has no header. A link to it still opens with no reload, so the 
 
 ```sharphtml
 @* app/Orders/PackPage.sharphtml *@
+@rendermode InteractiveWebAssembly
 @import App.PackLayout;
 
 <PackLayout>
