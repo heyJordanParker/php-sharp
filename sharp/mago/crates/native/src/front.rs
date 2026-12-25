@@ -2519,12 +2519,6 @@ impl<'program> Front<'program, '_> {
 
         let event = word(&event.class);
         let mut listeners = Vec::new();
-        eprintln!(
-            "error: DEBUG {} rows={} {:?}",
-            String::from_utf8_lossy(event.as_bytes()),
-            self.codebase.listener_rows().len(),
-            self.codebase.listener_rows().iter().map(|(k, r)| (k, r.listens.len())).collect::<Vec<_>>()
-        );
         for ((class, _), row) in self.codebase.listener_rows() {
             let mut hears = false;
             for listed in &row.listens {
@@ -2536,7 +2530,7 @@ impl<'program> Front<'program, '_> {
                 }
                 hears |= self.codebase.is_instance_of(event, listed.name);
             }
-            if let Some(class) = self.codebase.get_class_like(*class).filter(|_| hears) {
+            if let Some(class) = self.codebase.get_class_like(self.codebase.class_key(*class)).filter(|_| hears) {
                 listeners.push((class.original_name, row));
             }
         }
