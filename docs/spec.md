@@ -1254,6 +1254,12 @@ public class Saving
 }
 ```
 
+**Code stands once in a project.** A rule that stands once is changed once, so the build refuses a copy and names the other place.
+
+- **A method with another method's code is a compile error:** "`ModelSchema.columnName` has the same code as `DbContext.columnOf`." Two methods are the same when their parameter types, return type, `async` and effects are equal, and so is their code once formatting, comments and the names of parameters and locals are set aside. Every other name is the declaration it resolves to, so the same text over two imports is not the same, two classes that each read their own members are not, and two classes' constructors are not.
+- **A block of another method is a compile error:** "these 12 lines of `Refunds.export` also stand in `Orders.export`." A block is 100 tokens in a row over at least 10 lines, compared as a method's code is. The longest run two places share is one error, and two equal methods are one error.
+- **These are not copies:** an override, a whole method that implements an interface, a whole method of fewer than 20 tokens, a test, and an installed package's code.
+
 ## 8. Functions
 
 There are no top-level functions. Shared code lives in static methods on a class.
