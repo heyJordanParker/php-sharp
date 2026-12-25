@@ -14,6 +14,7 @@ use mago_names::ResolvedNames;
 use mago_names::resolver::NameResolver;
 use mago_span::HasSpan;
 use mago_syntax::cst::Access;
+use mago_syntax::cst::AnonymousClass;
 use mago_syntax::cst::Argument;
 use mago_syntax::cst::ArgumentList;
 use mago_syntax::cst::ArrayElement;
@@ -60,6 +61,7 @@ use crate::mir;
 use crate::mir::MixedOperator;
 use crate::mir::Type;
 
+mod anonymous;
 mod assign;
 mod classes;
 mod closures;
@@ -166,12 +168,20 @@ struct Declared<'program> {
     implements: Vec<&'program [u8]>,
     /// The class's node, none for an interface.
     class: Option<&'program Class<'program>>,
+    /// The node of a `new class {}`.
+    anonymous: Option<&'program AnonymousClass<'program>>,
     /// The enum's node, none for a class and an interface.
     enumeration: Option<&'program Enum<'program>>,
     /// The class it extends.
     parent: Option<&'program [u8]>,
     /// The traits it uses.
     traits: Vec<&'program [u8]>,
+}
+
+impl Declared<'_> {
+    fn is_class(&self) -> bool {
+        self.class.is_some() || self.anonymous.is_some()
+    }
 }
 
 /// A file being read for its classes.
@@ -238,6 +248,7 @@ fn find<'program>(
             members,
             implements,
             class,
+            anonymous: None,
             enumeration,
             parent,
         });
@@ -847,7 +858,7 @@ impl<'program> Front<'program> {
         // A text or the runtime makes PHP's exceptions from the program's own classes, so a `catch` of the program takes them.
         if self.runs_text || self.raises {
             for declared in 0..self.classes.len() {
-                if self.classes[declared].file != BUILT_IN || self.classes[declared].class.is_none() {
+                if self.classes[declared].file != BUILT_IN || !self.classes[declared].is_class() {
                     continue;
                 }
                 self.use_class(declared)?;
@@ -1373,7 +1384,7 @@ impl<'program> Front<'program> {
     }
 
     fn is_interface(&self, declared: usize) -> bool {
-        self.classes[declared].class.is_none() && self.classes[declared].enumeration.is_none()
+        !self.classes[declared].is_class() && self.classes[declared].enumeration.is_none()
     }
 
     /// The cases of an enum, none for a class and an interface.
@@ -1520,7 +1531,7 @@ impl<'program> Front<'program> {
         if self.classes[declared].enumeration.is_some() {
             return Ok(Vec::new());
         }
-        if self.classes[declared].class.is_none() {
+        if !self.classes[declared].is_class() {
             return Err(self.unsupported("An object of an interface"));
         }
         let public = |modifiers: &[Modifier<'_>]| {
@@ -2123,7 +2134,7 @@ impl<'program> Front<'program> {
     fn tags(&mut self, caught: usize) -> Result<Vec<u64>, Unsupported> {
         let mut tags = Vec::new();
         for declared in 0..self.classes.len() {
-            if self.classes[declared].class.is_some() && self.closure(declared).contains(&caught) {
+            if self.classes[declared].is_class() && self.closure(declared).contains(&caught) {
                 let id = self.use_class(declared)?;
                 tags.push(mir::Exception::tag_of(id));
             }
@@ -2319,7 +2330,7 @@ impl<'program> Front<'program> {
         let name = variable.name.strip_prefix(b"$").unwrap_or(variable.name);
         // A class shares the static properties of the class it extends, unless it declares them again.
         for held in self.closure(class) {
-            if self.classes[held].class.is_none() {
+            if !self.classes[held].is_class() {
                 continue;
             }
             let id = self.use_statics(held)?;
@@ -2412,6 +2423,9 @@ impl<'program> Front<'program> {
             }
             Expression::Instantiation(new) => {
                 return Ok(mir::Statement::Evaluate(self.instantiation(body, expression, new)?.0));
+            }
+            Expression::AnonymousClass(node) if self.script => {
+                return Ok(mir::Statement::Evaluate(self.anonymous_object(body, expression, node)?.0));
             }
             Expression::Yield(yielded) if self.script => {
                 return Ok(mir::Statement::Evaluate(self.yielded(body, yielded)?.0));
@@ -2840,6 +2854,7 @@ impl<'program> Front<'program> {
                 (_, None) => self.refuse(expression, "A value of a method that gives none"),
             },
             Expression::Instantiation(new) => self.instantiation(body, expression, new),
+            Expression::AnonymousClass(node) if self.script => self.anonymous_object(body, expression, node),
             Expression::CompositeString(string) => self.interpolated(body, expression, string),
             Expression::Yield(yielded) if self.script => self.yielded(body, yielded),
             // The key of `$a[k]` inside a string, where a name stands for its own text.
@@ -3127,16 +3142,28 @@ impl<'program> Front<'program> {
             return Ok(called);
         }
         let class = self.class_of_name(new.class)?;
-        let id = self.use_class(class)?;
         if self.classes[class].class.is_some_and(|node| node.modifiers.iter().any(Modifier::is_abstract)) {
             return self.refuse(expression, "An object of an abstract class");
         }
+        let written = new.argument_list.as_ref().map_or(&[][..], |list| list.arguments.as_slice());
+
+        self.object_of(body, expression, class, written)
+    }
+
+    /// A new object of the class, whose constructor the arguments are passed to.
+    fn object_of(
+        &mut self,
+        body: &mut Body,
+        expression: &Expression<'_>,
+        class: usize,
+        written: &[Argument<'_>],
+    ) -> Result<Value, Unsupported> {
+        let id = self.use_class(class)?;
         let method = self.method_of(class, CONSTRUCTOR);
         let parameters = match method {
             Some((held, method)) => self.signature(held, method)?.0,
             None => Vec::new(),
         };
-        let written = new.argument_list.as_ref().map_or(&[][..], |list| list.arguments.as_slice());
         let arguments = self.passed(body, expression, written, &parameters, method)?;
         self.made.insert(class);
         let mut name = NEW.to_vec();
