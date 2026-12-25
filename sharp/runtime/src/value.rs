@@ -1123,7 +1123,7 @@ impl Reference {
     pub(crate) fn dynamic() -> Self {
         let header = Header { holders: Cell::new(1), table: Cell::new(&DYNAMIC) };
         let values = vec![Cell::new(Mixed::Array(crate::mixed::Array::new()).into_slot())];
-        let object = Object { header, body: Fields { class: 0, declared: 0, handle: take_handle(), values } };
+        let object = Object { header, body: Fields { class: 0, declared: 0, values } };
 
         Self(NonNull::from(Box::leak(Box::new(object))).cast())
     }
@@ -1143,14 +1143,6 @@ impl Reference {
         }
     }
 
-    /// Reads the properties of an object `dynamic` made where they are, or gives none for any other object.
-    pub(crate) fn with_properties<R>(&self, read: impl FnOnce(&crate::mixed::Array) -> R) -> Option<R> {
-        match &*crate::mixed::borrowed(&self.held_properties()?.get()) {
-            Mixed::Array(properties) => Some(read(properties)),
-            _ => None,
-        }
-    }
-
     /// Changes the properties of an object `dynamic` made, and says whether it is one.
     pub(crate) fn edit_properties(&self, edit: impl FnOnce(&mut crate::mixed::Array)) -> bool {
         let Some(held) = self.held_properties() else {
@@ -1165,19 +1157,6 @@ impl Reference {
         held.set(Mixed::Array(properties).into_slot());
 
         true
-    }
-
-    /// PHP's number of an object `instance` or `dynamic` made.
-    pub(crate) fn handle(&self) -> Option<u32> {
-        let dynamic = std::ptr::eq(self.header().table.get(), &raw const DYNAMIC);
-        let fields = if dynamic {
-            // SAFETY: only an object of `Fields` has this table.
-            Some(unsafe { self.body::<Fields>() })
-        } else {
-            self.fields()
-        };
-
-        fields.map(|fields| fields.handle).filter(|&handle| handle != 0)
     }
 
     fn fields(&self) -> Option<&Fields> {

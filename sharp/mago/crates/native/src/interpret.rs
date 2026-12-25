@@ -641,24 +641,6 @@ enum By {
     Property,
     /// A write to it.
     Set,
-    /// Its `isset`.
-    Isset,
-    /// Its `unset`.
-    Remove,
-    /// The first value as PHP's `(array)` casts it.
-    ToArray,
-    /// Where a `foreach` over the first value stands next, from the place the second gives.
-    Next,
-    /// The key of the entry at that place.
-    Key,
-    /// Its value.
-    EntryValue,
-    /// A new `stdClass`.
-    StdClass,
-    /// The `...` before an argument no parameter takes.
-    Unpack,
-    /// What a `foreach` of a text runs over, which warns where the value is nothing it runs over.
-    Iterable,
     Function,
     Static,
     /// A method of the object, the first value.
@@ -1210,44 +1192,9 @@ fn turns(
                             let base = given.next().unwrap_or(Mixed::Null);
                             names::look(base, &given.collect::<Vec<_>>(), from)
                         }
-                        (
-                            By::Property
-                            | By::Set
-                            | By::Isset
-                            | By::Remove
-                            | By::ToArray
-                            | By::Next
-                            | By::Iterable
-                            | By::Key
-                            | By::EntryValue,
-                            _,
-                        ) => match (by, given.as_slice()) {
-                            (By::Property, [held, Mixed::String(name), Mixed::String(file), Mixed::Int(line)]) => {
-                                std_class::property(held, name, file, *line)
-                            }
-                            (By::Set, [held, Mixed::String(name), value]) => {
-                                std_class::set_property(held, name, value.clone());
-                                Mixed::Null
-                            }
-                            (By::Isset, [held, Mixed::String(name)]) => Mixed::Bool(std_class::isset(held, name)),
-                            (By::Remove, [held, Mixed::String(name)]) => {
-                                std_class::unset(held, name);
-                                Mixed::Null
-                            }
-                            (By::ToArray, [value]) => Mixed::Array(std_class::to_array(value)),
-                            (By::Next, [held, Mixed::Int(from), Mixed::String(file), Mixed::Int(line)]) => {
-                                Mixed::Int(std_class::next(held, *from, file, *line))
-                            }
-                            (By::Iterable, [value, Mixed::String(file), Mixed::Int(line)]) => {
-                                std_class::iterable(value, file, *line)
-                            }
-                            (By::Key, [held, Mixed::Int(at)]) => std_class::key(held, *at),
-                            (By::EntryValue, [held, Mixed::Int(at)]) => std_class::value(held, *at),
-                            _ => return Err(Fault::Form),
-                        },
-                        (By::StdClass, _) => std_class::new(),
-                        (By::Unpack, _) => {
-                            given.iter().for_each(std_class::unpack);
+                        (By::Property, [held, Mixed::String(name), ..]) => std_class::property(held, name),
+                        (By::Set, [held, Mixed::String(name), value]) => {
+                            std_class::set_property(held, name, value.clone());
                             Mixed::Null
                         }
                         (By::Value, _) => {
