@@ -297,6 +297,8 @@ pub enum Exception {
     DivideByZero,
     Overflow,
     Io,
+    /// PHP's `Error`.
+    Error,
 }
 
 impl Exception {
@@ -312,7 +314,7 @@ impl Exception {
         Self::ALL.len() as u64 + class.0 as u64
     }
 
-    pub const ALL: [Exception; 7] = [
+    pub const ALL: [Exception; 8] = [
         Exception::Argument,
         Exception::ArgumentOutOfRange,
         Exception::InvalidOperation,
@@ -320,6 +322,7 @@ impl Exception {
         Exception::DivideByZero,
         Exception::Overflow,
         Exception::Io,
+        Exception::Error,
     ];
 
     #[must_use]
@@ -332,6 +335,7 @@ impl Exception {
             Exception::DivideByZero => "DivideByZeroException",
             Exception::Overflow => "OverflowException",
             Exception::Io => "IOException",
+            Exception::Error => "Error",
         }
     }
 }
