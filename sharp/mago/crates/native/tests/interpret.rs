@@ -2243,3 +2243,74 @@ class Made
 
     Ok(())
 }
+
+/// PHP 8.5 refuses an object of another class. The last message is of a check this compiler words itself.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_text_s_function_takes_only_an_object_of_its_parameter_s_class() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Held
+{
+}
+
+class Below extends Held
+{
+}
+
+class Other
+{
+}
+
+class Made
+{
+    private static function long(Held $held, mixed $any): int
+    {
+        return strlen($any);
+    }
+
+    public static function start(int $n): int
+    {
+        $held = new Held();
+        $below = new Below();
+        $other = new Other();
+        eval('
+            interface Named {}
+            class Known implements Named {}
+            function held(Held $held): string { return \\'held\\'; }
+            function maybe(?Held $held): ?Held { return $held; }
+            function named(Named $named): string { return \\'named\\'; }
+            function wrong(mixed $any): Held { return $any; }
+            echo held($held), held($below), named(new Known()), PHP_EOL;
+            maybe(null);
+            try { held($other); } catch (TypeError $e) { echo $e->getMessage(), PHP_EOL; }
+            try { maybe($other); } catch (TypeError $e) { echo $e->getMessage(), PHP_EOL; }
+            try { wrong($other); } catch (TypeError $e) { echo $e->getMessage(), PHP_EOL; }
+        ');
+        $said = '';
+        try {
+            self::long($held, []);
+        } catch (TypeError $e) {
+            $said = $e->getMessage();
+        }
+        eval('echo $said, PHP_EOL;');
+        return 0;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(1)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    assert_eq!(
+        compiled(&program)?,
+        "heldheldnamed\n\
+         held(): Argument #1 ($held) must be of type Held, Other given\n\
+         maybe(): Argument #1 ($held) must be of type ?Held, Other given\n\
+         wrong(): Return value must be of type Held, Other returned\n\
+         A value of type array where another type is taken\n0\n"
+    );
+
+    Ok(())
+}
