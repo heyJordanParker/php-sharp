@@ -67,7 +67,10 @@ use mago_word::Word;
 use mago_word::word;
 
 use crate::issues;
+use crate::reach::Question;
 use crate::reach::Reach;
+use crate::reach::ask;
+use crate::reach::asked_by;
 use crate::translate::body::Body;
 use crate::translate::body::class_value;
 use crate::translate::body::indented;
@@ -96,9 +99,18 @@ pub struct Translation {
     pub(crate) receivers: Vec<(String, bool)>,
     /// The Lean name of each data case's field, whose value a proof reads through the theorem `{key}.«$held»`.
     pub(crate) held: Vec<String>,
+    /// What the translation asked the walk and of other files' declarations, in the order first asked.
+    pub(crate) asked: Vec<Question>,
 }
 
 impl Translation {
+    /// What the translation read of the walk and of other files: it holds while its file does and
+    /// [`Reach::answers`] gives these the same hash.
+    #[must_use]
+    pub fn asked(&self) -> &[Question] {
+        &self.asked
+    }
+
     /// Names each file the translation names as `moved` gives it, a file it gives none for as it was: a standard library
     /// file's translation, written where the library's package is the workspace, moves to where a project installs the
     /// package.
@@ -330,12 +342,16 @@ pub fn translate(checked: &CheckedProgram<'_>, reach: &Reach, codebase: &Codebas
             declarations: Vec::new(),
             receivers: Vec::new(),
             held: Vec::new(),
+            asked: Vec::new(),
         },
     };
 
-    for statement in &checked.program().statements {
-        translator.statement(statement);
-    }
+    let ((), asked) = asked_by(|| {
+        for statement in &checked.program().statements {
+            translator.statement(statement);
+        }
+    });
+    translator.translation.asked = asked;
 
     translator.translation
 }
@@ -1596,6 +1612,7 @@ impl Translator<'_, '_> {
         let written = Span::between(law.law.span(), law.name.span);
         // A law the parser added for a class-like that declares `operator ==`, spec section 19, sits past the end of
         // the file's source, so its errors stand at the class-like's name.
+        ask(Question::DeclaredAt(word(full)));
         let span = match self.codebase.get_class_like(full) {
             Some(declared) if written.start.offset as usize >= self.checked.file().contents().len() => {
                 declared.name_span.unwrap_or(declared.span)
@@ -1696,6 +1713,7 @@ impl Translator<'_, '_> {
                 .into_iter()
                 .next()
         })?;
+        ask(Question::DeclaredAt(mago_word::word(&called)));
         let class = self.codebase.get_class_like(mago_word::word(&called))?;
 
         Some((class.span.file_id, class.span.end.offset.checked_sub(1)?))
@@ -1822,6 +1840,7 @@ impl Translator<'_, '_> {
     /// `law`'s statement with each value of the interface read as one of `implementer`, as [`Body::reads_as`] says,
     /// named `<implementer>.«creditAdds$Ledger»` and reported on `implementer`'s name.
     fn obligation(&mut self, full: Word, short: &str, law: &LawNode, name: &str, implementer: Word) {
+        ask(Question::DeclaredAt(implementer));
         let (Some(reached), Some(declared)) =
             (self.reach.class(implementer), self.codebase.get_class_like(implementer))
         else {

@@ -23,8 +23,70 @@ use mago_word::empty_word;
 use mago_word::word;
 use sha2::Digest;
 use sha2::Sha256;
+use std::cell::RefCell;
 
 const TEST: &str = "Sharp\\Testing\\Test";
+
+/// What a translation asked the walk, or asked the codebase about a declaration of any file, whose answers
+/// [`Reach::answers`] hashes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum Question {
+    Reaches(Word, Word),
+    Class(Word),
+    Implementers(Word),
+    LawImplementers(Word),
+    InterfaceLaws(Word),
+    Invariants(Word),
+    LawInterfaces(Word),
+    Sealed,
+    Cases(Word),
+    SealedInterfaces(Word),
+    SameFamily(Word, Word),
+    FamilyPairs,
+    Interfaces(Word),
+    SameClass(Word, Word),
+    Method(Word, Word),
+    InheritedFrom(Word, Word),
+    Inheritors(Word, Word),
+    StoredField(Word, Word),
+    AbstractProperty(Word, Word),
+    Valid(Word),
+    NullableField(Word, Word),
+    DeclaredAt(Word),
+}
+
+thread_local! {
+    /// The questions of the translation this thread runs, each once, in the order first asked, while [`asked_by`] runs
+    /// one.
+    static ASKED: RefCell<Option<(HashSet<Question>, Vec<Question>)>> = const { RefCell::new(None) };
+}
+
+/// Keeps `question` for the translation that asked it.
+pub(crate) fn ask(question: Question) {
+    ASKED.with_borrow_mut(|asked| {
+        if let Some((seen, order)) = asked
+            && seen.insert(question)
+        {
+            order.push(question);
+        }
+    });
+}
+
+/// What `translate` returns, and each question it asked. A translation runs on one thread and runs no other inside it.
+pub(crate) fn asked_by<T>(translate: impl FnOnce() -> T) -> (T, Vec<Question>) {
+    ASKED.set(Some(Default::default()));
+    let translated = translate();
+    let asked = ASKED.take().map(|(_, order)| order).unwrap_or_default();
+
+    (translated, asked)
+}
+
+fn answer<T>(answer: T) -> Vec<u8>
+where
+    T: serde::Serialize,
+{
+    serde_json::to_vec(&answer).unwrap_or_default()
+}
 
 /// What the analysis knows about a class a law reaches, from outside the class's own file. It holds no position in a
 /// source, which an edit of a body moves, so a stored reach stands while the declarations and the reference edges do.
@@ -113,58 +175,47 @@ pub struct Reach {
 }
 
 impl Reach {
-    /// The hash of everything the walk reached, in any order, so a translation made over one walk holds over another
-    /// that reached the same.
+    /// The hash of this walk's answer to each of `asked`, "none" included, and of where `codebase` declares what a
+    /// translation asked it for, so a translation holds over another walk that answers them the same.
     #[must_use]
-    pub fn fingerprint(&self) -> [u8; 32] {
-        fn hash<T>(hasher: &mut Sha256, entries: impl Iterator<Item = T>)
-        where
-            T: serde::Serialize,
-        {
-            let mut lines: Vec<String> = entries.filter_map(|entry| serde_json::to_string(&entry).ok()).collect();
-            lines.sort_unstable();
-            for line in lines {
-                hasher.update(line.as_bytes());
-                hasher.update([0]);
-            }
-            hasher.update([1]);
-        }
-
-        let Self {
-            declarations,
-            classes,
-            methods,
-            stored_fields,
-            abstract_properties,
-            nullable_fields,
-            files,
-            implementers,
-            cases,
-            interfaces,
-            valid,
-            law_implementers,
-            interface_laws,
-            invariants,
-            inherited,
-            inheritors,
-        } = self;
+    pub fn answers(&self, asked: &[Question], codebase: &CodebaseMetadata) -> [u8; 32] {
         let mut hasher = Sha256::new();
-        hash(&mut hasher, declarations.iter());
-        hash(&mut hasher, classes.iter());
-        hash(&mut hasher, methods.iter());
-        hash(&mut hasher, stored_fields.iter());
-        hash(&mut hasher, abstract_properties.iter());
-        hash(&mut hasher, nullable_fields.iter());
-        hash(&mut hasher, files.iter());
-        hash(&mut hasher, implementers.iter());
-        hash(&mut hasher, cases.iter());
-        hash(&mut hasher, interfaces.iter());
-        hash(&mut hasher, valid.iter());
-        hash(&mut hasher, law_implementers.iter());
-        hash(&mut hasher, interface_laws.iter());
-        hash(&mut hasher, invariants.iter());
-        hash(&mut hasher, inherited.iter());
-        hash(&mut hasher, inheritors.iter());
+        for question in asked {
+            let answer = match *question {
+                Question::Reaches(class, member) => answer(self.reaches(class, member.as_bytes())),
+                Question::Class(class) => answer(self.class(class)),
+                Question::Implementers(interface) => answer(self.implementers(interface)),
+                Question::LawImplementers(interface) => answer(self.law_implementers(interface)),
+                Question::InterfaceLaws(interface) => answer(self.interface_laws(interface)),
+                Question::Invariants(case) => answer(self.invariants(case)),
+                Question::LawInterfaces(class) => answer(self.law_interfaces(class)),
+                Question::Sealed => {
+                    let mut sealed: Vec<Word> = self.sealed().collect();
+                    sealed.sort_unstable_by(|left, right| left.as_bytes().cmp(right.as_bytes()));
+                    answer(sealed)
+                }
+                Question::Cases(r#enum) => answer(self.cases(r#enum)),
+                Question::SealedInterfaces(class) => answer(self.sealed_interfaces(class)),
+                Question::SameFamily(left, right) => answer(self.same_family(left, right)),
+                Question::FamilyPairs => answer(self.family_pairs()),
+                Question::Interfaces(class) => answer(self.interfaces(class)),
+                Question::SameClass(left, right) => answer(self.same_class(left, right)),
+                Question::Method(class, method) => answer(self.method(class, method.as_bytes())),
+                Question::InheritedFrom(class, method) => answer(self.inherited_from(class, method.as_bytes())),
+                Question::Inheritors(class, method) => answer(self.inheritors(class, method.as_bytes())),
+                Question::StoredField(class, property) => answer(self.is_stored_field(class, property.as_bytes())),
+                Question::AbstractProperty(class, property) => {
+                    answer(self.is_abstract_property(class, property.as_bytes()))
+                }
+                Question::Valid(class) => answer(self.is_valid(class)),
+                Question::NullableField(class, property) => answer(self.is_nullable_field(class, property.as_bytes())),
+                Question::DeclaredAt(class) => {
+                    answer(codebase.get_class_like(class).map(|declared| (declared.span, declared.name_span)))
+                }
+            };
+            hasher.update(answer);
+            hasher.update([0]);
+        }
 
         hasher.finalize().into()
     }
@@ -511,44 +562,53 @@ impl Reach {
 
     /// Whether a law reaches `member` of the fully qualified `class`, or `class` itself when `member` is empty.
     pub(crate) fn reaches(&self, class: Word, member: &[u8]) -> bool {
+        ask(Question::Reaches(class, word(member)));
         self.declarations.contains(&self.member_key(class, member))
     }
 
     /// What the analysis knows about the reached class `class`.
     pub(crate) fn class(&self, class: Word) -> Option<ReachedClass> {
+        ask(Question::Class(class));
         self.classes.get(&self.class_key(class)).copied()
     }
 
     /// The implementers of the reached sealed interface `interface`, each by its full name, in name order. None for an
     /// interface that is not sealed.
     pub(crate) fn implementers(&self, interface: Word) -> Option<&[Word]> {
+        ask(Question::Implementers(interface));
         self.implementers.get(&self.class_key(interface)).map(Vec::as_slice)
     }
 
     /// The PHP# classes that prove the laws of `interface`, spec sections 22 and 28, each by its full name, in name
     /// order: none for an interface that states no law.
     pub(crate) fn law_implementers(&self, interface: Word) -> &[Word] {
+        ask(Question::LawImplementers(interface));
         self.law_implementers.get(&self.class_key(interface)).map_or(&[], Vec::as_slice)
     }
 
     /// The laws `interface` states, each by its name as written and the number of its parameters, in the order it
     /// states them: none for any other class-like.
     pub(crate) fn interface_laws(&self, interface: Word) -> &[(Word, usize)] {
+        ask(Question::InterfaceLaws(interface));
         self.interface_laws.get(&self.class_key(interface)).map_or(&[], Vec::as_slice)
     }
 
     /// The invariants of the case of a machine whose class is `case`, spec section 20.2, each by its name as written, in
     /// the order the machine states them: none for any other class-like.
     pub(crate) fn invariants(&self, case: Word) -> &[Word] {
+        ask(Question::Invariants(case));
         self.invariants.get(&self.class_key(case)).map_or(&[], Vec::as_slice)
     }
 
     /// The full name of each interface whose laws `class` proves, in name order.
     pub(crate) fn law_interfaces(&self, class: Word) -> Vec<Word> {
+        ask(Question::LawInterfaces(class));
         let mut interfaces: Vec<Word> = self
             .law_implementers
             .iter()
-            .filter(|(_, implementers)| implementers.iter().any(|implementer| self.same_class(*implementer, class)))
+            .filter(|(_, implementers)| {
+                implementers.iter().any(|implementer| self.class_key(*implementer) == self.class_key(class))
+            })
             .filter_map(|(interface, _)| self.classes.get(interface).map(|reached| reached.name))
             .collect();
         interfaces.sort_unstable_by(|left, right| left.as_bytes().cmp(right.as_bytes()));
@@ -558,21 +618,26 @@ impl Reach {
 
     /// The full name of each reached sealed interface, spec section 20.1.
     pub(crate) fn sealed(&self) -> impl Iterator<Item = Word> + '_ {
+        ask(Question::Sealed);
         self.implementers.keys().filter_map(|interface| self.classes.get(interface).map(|reached| reached.name))
     }
 
     /// The cases of the reached enum `r#enum`, each by its name, in the order it declares them. None for any other
     /// class-like.
     pub(crate) fn cases(&self, r#enum: Word) -> &[Word] {
+        ask(Question::Cases(r#enum));
         self.cases.get(&self.class_key(r#enum)).map_or(&[], Vec::as_slice)
     }
 
     /// The full names of the reached sealed interfaces `class` implements, spec section 20.1, in name order.
     pub(crate) fn sealed_interfaces(&self, class: Word) -> Vec<Word> {
+        ask(Question::SealedInterfaces(class));
         let mut interfaces: Vec<Word> = self
             .implementers
             .iter()
-            .filter(|(_, implementers)| implementers.iter().any(|implementer| self.same_class(*implementer, class)))
+            .filter(|(_, implementers)| {
+                implementers.iter().any(|implementer| self.class_key(*implementer) == self.class_key(class))
+            })
             .filter_map(|(interface, _)| self.classes.get(interface).map(|reached| reached.name))
             .collect();
         interfaces.sort_unstable_by(|left, right| left.as_bytes().cmp(right.as_bytes()));
@@ -583,16 +648,18 @@ impl Reach {
     /// Whether the classes `left` and `right` both implement one reached sealed interface, spec section 20.1, so a law
     /// compares a value of one with a value of the other.
     pub(crate) fn same_family(&self, left: Word, right: Word) -> bool {
+        ask(Question::SameFamily(left, right));
         self.implementers.values().any(|implementers| {
-            [left, right]
-                .iter()
-                .all(|class| implementers.iter().any(|implementer| self.same_class(*implementer, *class)))
+            [left, right].iter().all(|class| {
+                implementers.iter().any(|implementer| self.class_key(*implementer) == self.class_key(*class))
+            })
         })
     }
 
     /// Each pair of two classes that implement one reached sealed interface, spec section 20.1, each by its full name,
     /// once in each order.
     pub(crate) fn family_pairs(&self) -> Vec<(Word, Word)> {
+        ask(Question::FamilyPairs);
         let mut pairs: Vec<(Word, Word)> = self
             .implementers
             .values()
@@ -612,11 +679,13 @@ impl Reach {
 
     /// The full names of the interfaces the reached class `class` names in its own header, in name order.
     pub(crate) fn interfaces(&self, class: Word) -> &[Word] {
+        ask(Question::Interfaces(class));
         self.interfaces.get(&self.class_key(class)).map_or(&[], Vec::as_slice)
     }
 
     /// Whether the names `left` and `right` name one class, by [`Reach::class_key`].
     pub(crate) fn same_class(&self, left: Word, right: Word) -> bool {
+        ask(Question::SameClass(left, right));
         self.class_key(left) == self.class_key(right)
     }
 
@@ -633,17 +702,20 @@ impl Reach {
 
     /// What the analysis knows about the reached method `method` of `class`.
     pub(crate) fn method(&self, class: Word, method: &[u8]) -> Option<ReachedMethod> {
+        ask(Question::Method(class, word(method)));
         self.methods.get(&self.member_key(class, method)).copied()
     }
 
     /// The full name of the PHP# parent that declares the reached `==` `method` of `class` inherits, spec section 19,
     /// or none when `class` declares its own or a law reaches none.
     pub(crate) fn inherited_from(&self, class: Word, method: &[u8]) -> Option<Word> {
+        ask(Question::InheritedFrom(class, word(method)));
         self.inherited.get(&self.member_key(class, method)).copied()
     }
 
     /// The classes that inherit the reached `==` `method` of `class`, each by its full name, in name order.
     pub(crate) fn inheritors(&self, class: Word, method: &[u8]) -> &[Word] {
+        ask(Question::Inheritors(class, word(method)));
         self.inheritors.get(&self.member_key(class, method)).map_or(&[], Vec::as_slice)
     }
 
@@ -658,22 +730,26 @@ impl Reach {
 
     /// Whether `class`'s property `property` holds a value, so its structure has a field for it.
     pub(crate) fn is_stored_field(&self, class: Word, property: &[u8]) -> bool {
+        ask(Question::StoredField(class, word(property)));
         self.stored_fields.contains(&(self.class_key(class), word(property)))
     }
 
     /// Whether `class`'s property `property` has no storage of its own and each implementation gives its value, as one
     /// with no accessor body and an overridable computed one do, so a law reads it through `class`'s reader.
     pub(crate) fn is_abstract_property(&self, class: Word, property: &[u8]) -> bool {
+        ask(Question::AbstractProperty(class, word(property)));
         self.abstract_properties.contains(&(self.class_key(class), word(property)))
     }
 
     /// Whether every value of the reached class-like `class` keeps a precondition, which `«$valid»` states.
     pub(crate) fn is_valid(&self, class: Word) -> bool {
+        ask(Question::Valid(class));
         self.valid.contains(&self.class_key(class))
     }
 
     /// Whether the declared type of `class`'s property `property` takes `null`.
     pub(crate) fn is_nullable_field(&self, class: Word, property: &[u8]) -> bool {
+        ask(Question::NullableField(class, word(property)));
         self.nullable_fields.contains(&(self.class_key(class), word(property)))
     }
 }
