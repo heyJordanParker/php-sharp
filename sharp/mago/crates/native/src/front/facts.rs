@@ -68,6 +68,9 @@ impl<'program> Front<'_, 'program> {
             if name == b"classValue" {
                 return self.expression(body, argument).map(Some);
             }
+            if name == b"method" {
+                return self.method_list(body, object, Some(argument)).map(Some);
+            }
             if name != b"withTag" {
                 return Ok(None);
             }
@@ -82,6 +85,9 @@ impl<'program> Front<'_, 'program> {
         }
         if name == b"properties" || name == b"fields" {
             return self.member_list(body, name, object).map(Some);
+        }
+        if name == b"methods" {
+            return self.method_list(body, object, None).map(Some);
         }
         if name == b"constructor" {
             return self.constructor_of(body, object).map(Some);

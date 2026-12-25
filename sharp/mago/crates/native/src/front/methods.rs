@@ -1,0 +1,404 @@
+//! `Class<T>.methods()`, `method(name)` and what a `Method` reads of itself: a method of the class of a class value,
+//! spec section 25.
+
+use mago_syntax::cst::ClassLikeMember;
+use mago_syntax::cst::Expression;
+use mago_syntax::cst::Hint;
+use mago_syntax::cst::Modifier;
+use mago_syntax::cst::ModifierSequenceExt;
+use mago_word::word;
+
+use super::Body;
+use super::CONSTRUCTOR;
+use super::Concrete;
+use super::Declared;
+use super::Front;
+use super::Instance;
+use super::Item;
+use super::Tables;
+use super::Unsupported;
+use super::Written;
+use super::bound;
+use super::inheritance;
+use super::members::classes;
+use super::members::thrown;
+use super::names_of;
+use super::reflect::by_text;
+use super::type_of::type_text;
+use super::variable_name;
+use crate::mir;
+use crate::mir::Element;
+use crate::mir::Type;
+
+const METHODS: &str = "methods";
+const METHOD: &str = "method";
+const METHOD_TYPE: &str = "methodType";
+const VISIBILITY: &str = "methodVisibility";
+const PARAMETERS: &str = "parameters";
+const FACTS: [&str; 4] = ["methodIsStatic", "methodIsVirtual", "methodIsAbstract", "methodIsOverride"];
+
+/// A method a class declares.
+#[derive(Debug, Clone)]
+pub(super) struct Method {
+    name: Vec<u8>,
+    /// The name of its case of `Visibility`.
+    visibility: &'static [u8],
+    /// Whether it is static, virtual, abstract and an override, in [`FACTS`]' order.
+    facts: [bool; 4],
+    returns: Typed,
+    parameters: Vec<Parameter>,
+}
+
+#[derive(Debug, Clone)]
+struct Parameter {
+    name: Vec<u8>,
+    kind: Typed,
+    variadic: bool,
+    has_default: bool,
+}
+
+#[derive(Debug, Clone)]
+enum Typed {
+    /// A type named by the text of its class value: `void`, `never`, and those of a `parse` the compiler writes.
+    Named(&'static str),
+    /// None for a type that is not compiled.
+    Written(Option<Written>),
+}
+
+/// The classes a list builds its values of.
+struct Built<'tables> {
+    class: mir::ClassId,
+    constructor: mir::FunctionId,
+    visibility: mir::ClassId,
+    cases: &'tables [(Vec<u8>, Option<mir::CaseValue>)],
+}
+
+impl<'program> Front<'program, '_> {
+    /// The methods `class` declares, in the order it declares them, without its constructor.
+    pub(super) fn declared_reflected_methods(&self, class: Item<'program>, type_parameters: &[Vec<u8>]) -> Vec<Method> {
+        let key = self.codebase.class_key(word(self.checked.names().get(class.name)));
+        let Some(owner) = self.codebase.get_class_like(key) else {
+            return Vec::new();
+        };
+        let sealed = self.codebase.is_enum_or_final_class(key);
+        let declared = class.members.iter().filter_map(|member| match member {
+            ClassLikeMember::Method(method) if method.name.value != class.name.value => Some(method),
+            _ => None,
+        });
+        let methods = declared.filter_map(|method| {
+            let lowered = word(method.name.value.to_ascii_lowercase());
+            let metadata = self.codebase.get_method(key, lowered)?.method_metadata.as_ref()?;
+            let visibility: &[u8] = if metadata.visibility.is_private() {
+                b"Private"
+            } else if metadata.visibility.is_protected() {
+                b"Protected"
+            } else if self.codebase.get_method(key, lowered)?.flags.is_internal_reach()
+                || owner.flags.is_internal_reach()
+            {
+                b"Internal"
+            } else {
+                b"Public"
+            };
+            let scope = [type_parameters, &names_of(method.type_parameters)].concat();
+            let returns = match method.return_type_hint.as_ref().map(|hint| &hint.hint) {
+                Some(Hint::Void(_)) => Typed::Named("void"),
+                Some(Hint::Never(_)) => Typed::Named("never"),
+                hint => Typed::Written(hint.and_then(|hint| self.written(hint, &scope).ok())),
+            };
+            let parameters = method.parameter_list.parameters.iter().map(|parameter| Parameter {
+                name: variable_name(parameter.variable.name),
+                kind: Typed::Written(parameter.hint.as_ref().and_then(|hint| self.written(hint, &scope).ok())),
+                variadic: parameter.ellipsis.is_some(),
+                has_default: parameter.default_value.is_some(),
+            });
+            let (_, is_abstract) = inheritance::dispatch(&method.modifiers);
+            let facts = [
+                method.modifiers.contains_static(),
+                !sealed && !metadata.is_final && !metadata.visibility.is_private(),
+                is_abstract,
+                method.modifiers.iter().any(|modifier| matches!(modifier, Modifier::Override(_))),
+            ];
+
+            Some(Method {
+                name: method.name.value.to_vec(),
+                visibility,
+                facts,
+                returns,
+                parameters: parameters.collect(),
+            })
+        });
+
+        let mut methods: Vec<Method> = methods.collect();
+        // The `parse` the compiler writes follows the methods the class declares, spec section 10.
+        if self.codebase.parses(key) && !methods.iter().any(|method| method.name == b"parse") {
+            methods.push(Method {
+                name: b"parse".to_vec(),
+                visibility: b"Public",
+                facts: [true, false, false, false],
+                returns: Typed::Named("Sharp\\Result"),
+                parameters: vec![Parameter {
+                    name: b"value".to_vec(),
+                    kind: Typed::Named("Map<string, Any?>|Object"),
+                    variadic: false,
+                    has_default: false,
+                }],
+            });
+        }
+
+        methods
+    }
+
+    /// The `Method`s of the class the value of `object` names, or the one `name` gives the name of, or null.
+    pub(super) fn method_list(
+        &self,
+        body: &mut Body<'_>,
+        object: &Expression<'program>,
+        name: Option<&Expression<'program>>,
+    ) -> Result<mir::Expression, Unsupported> {
+        let mut arguments = vec![self.expression(body, object)?];
+        let what = match name {
+            Some(name) => {
+                arguments.push(self.expression(body, name)?);
+                METHOD
+            }
+            None => METHODS,
+        };
+        let function = match body.tables.reflection(what) {
+            Some(function) => function,
+            None => self.method_list_function(body.tables, what, object)?,
+        };
+
+        Ok(mir::Expression::Call(function, arguments))
+    }
+
+    /// What `Internal.methodType`, `Internal.methodVisibility` or `Internal.parameters`, as `what` names it, gives of
+    /// the method `name` of the class value `read_on`.
+    pub(super) fn method_read(
+        &self,
+        body: &mut Body<'_>,
+        what: &[u8],
+        read_on: &Expression<'program>,
+        name: &Expression<'program>,
+    ) -> Result<mir::Expression, Unsupported> {
+        let arguments = vec![self.expression(body, read_on)?, self.expression(body, name)?];
+        let function = match what {
+            b"methodType" => match body.tables.reflection(METHOD_TYPE) {
+                Some(function) => function,
+                None => method_type_function(body.tables),
+            },
+            b"methodVisibility" => match body.tables.reflection(VISIBILITY) {
+                Some(function) => function,
+                None => self.method_visibility_function(body.tables, read_on)?,
+            },
+            _ => match body.tables.reflection(PARAMETERS) {
+                Some(function) => function,
+                None => self.parameters_function(body.tables, read_on)?,
+            },
+        };
+
+        Ok(mir::Expression::Call(function, arguments))
+    }
+
+    fn built<'tables>(&self, tables: &'tables Tables, class: &[u8]) -> Option<Built<'tables>> {
+        let library = |name: &[u8]| Instance { class: name.to_vec(), arguments: Vec::new() };
+        let built = library(class);
+        let info = self.info(tables, &built)?;
+        let constructor = self.method_of(tables, &built, CONSTRUCTOR, Vec::new())?;
+        let visibility = self.info(tables, &library(b"sharp\\visibility"))?;
+        let cases = &tables.templates.get(b"sharp\\visibility".as_slice())?.cases;
+
+        Some(Built { class: info.id, constructor: constructor.id, visibility: visibility.id, cases })
+    }
+
+    fn method_list_function(
+        &self,
+        tables: &Tables,
+        what: &'static str,
+        object: &Expression<'program>,
+    ) -> Result<mir::FunctionId, Unsupported> {
+        let Some(built) = self.built(tables, b"sharp\\method") else {
+            return self.refuse(object, "`methods()` without the classes it gives");
+        };
+        let new = |text: &[u8], declaring: &[u8], method: &Method| {
+            let values = vec![
+                mir::Expression::Text(text.to_vec()),
+                mir::Expression::Text(declaring.to_vec()),
+                mir::Expression::Text(method.name.clone()),
+                mir::Expression::List(Element::Counted, Vec::new()),
+            ];
+
+            mir::Expression::New(built.class, built.constructor, values)
+        };
+        let [held, name] = [0, 1].map(mir::Local);
+        let single = what == METHOD;
+        let gives = if single { Type::Object } else { Type::List(Element::Counted) };
+        let unread = || thrown(&format!("`{what}()` of this class is not compiled yet."), gives);
+        let empty = || {
+            if single {
+                mir::Expression::Null(Type::Object)
+            } else {
+                mir::Expression::List(Element::Counted, Vec::new())
+            }
+        };
+        let mut arms = Vec::new();
+        for (instance, text) in classes(tables) {
+            let Some(methods) = listed(tables, &instance) else {
+                arms.push((text, unread()));
+                continue;
+            };
+            let found = if single {
+                let named =
+                    methods.iter().map(|(declaring, method)| (method.name.clone(), new(&text, declaring, method)));
+
+                by_text(named.collect(), name, &empty())
+            } else {
+                let all = methods.iter().map(|(declaring, method)| new(&text, declaring, method));
+
+                mir::Expression::List(Element::Counted, all.collect())
+            };
+            arms.push((text, found));
+        }
+        let found = by_text(arms, held, &empty());
+        let locals = vec![Type::Text; if single { 2 } else { 1 }];
+
+        Ok(tables.reflecting(what, locals.len(), locals, gives, found))
+    }
+
+    fn method_visibility_function(
+        &self,
+        tables: &Tables,
+        object: &Expression<'program>,
+    ) -> Result<mir::FunctionId, Unsupported> {
+        let Some(built) = self.built(tables, b"sharp\\method") else {
+            return self.refuse(object, "`visibility` without the classes it gives");
+        };
+
+        Ok(by_method(tables, VISIBILITY, Type::Object, |_, _, method| {
+            let case = built.cases.iter().position(|(held, _)| held == method.visibility)?;
+
+            Some(mir::Expression::Case(built.visibility, case))
+        }))
+    }
+
+    fn parameters_function(
+        &self,
+        tables: &Tables,
+        object: &Expression<'program>,
+    ) -> Result<mir::FunctionId, Unsupported> {
+        let Some(built) = self.built(tables, b"sharp\\parameter") else {
+            return self.refuse(object, "`parameters()` without the classes it gives");
+        };
+        let gives = Type::List(Element::Counted);
+
+        Ok(by_method(tables, PARAMETERS, gives, |instance, declaring, method| {
+            let template = tables.templates.get(&instance.class)?;
+            let arguments = bound(&template.type_parameters, &instance.arguments)?;
+            let parameters = method.parameters.iter().zip(0..).map(|(parameter, position)| {
+                let kind = class_text(tables, &parameter.kind, &arguments)?;
+                let values = vec![
+                    mir::Expression::Text(declaring.to_vec()),
+                    mir::Expression::Text(method.name.clone()),
+                    mir::Expression::Int(position),
+                    mir::Expression::Text(parameter.name.clone()),
+                    mir::Expression::Text(kind),
+                    mir::Expression::Bool(parameter.variadic || parameter.has_default),
+                    mir::Expression::Bool(parameter.variadic),
+                    mir::Expression::Bool(parameter.has_default),
+                ];
+
+                Some(mir::Expression::New(built.class, built.constructor, values))
+            });
+            let parameters = parameters.collect::<Option<Vec<_>>>()?;
+
+            Some(mir::Expression::List(Element::Counted, parameters))
+        }))
+    }
+
+    /// `Internal.methodFacts(readOn, name)[fact]`: whether the method is static, virtual, abstract or an override.
+    pub(super) fn method_fact(
+        &self,
+        body: &mut Body<'_>,
+        read_on: &Expression<'program>,
+        name: &Expression<'program>,
+        fact: usize,
+    ) -> Result<mir::Expression, Unsupported> {
+        let arguments = vec![self.expression(body, read_on)?, self.expression(body, name)?];
+        let Some(what) = FACTS.get(fact).copied() else {
+            return self.refuse(name, "This fact of a method");
+        };
+        let function = body.tables.reflection(what).unwrap_or_else(|| {
+            by_method(body.tables, what, Type::Bool, |_, _, method| {
+                method.facts.get(fact).map(|value| mir::Expression::Bool(*value))
+            })
+        });
+
+        Ok(mir::Expression::Call(function, arguments))
+    }
+}
+
+fn method_type_function(tables: &Tables) -> mir::FunctionId {
+    by_method(tables, METHOD_TYPE, Type::Text, |instance, _, method| {
+        let template = tables.templates.get(&instance.class)?;
+        let arguments = bound(&template.type_parameters, &instance.arguments)?;
+
+        class_text(tables, &method.returns, &arguments).map(mir::Expression::Text)
+    })
+}
+
+/// The text of the class value of `typed`, with `arguments` for the class's type parameters.
+fn class_text(tables: &Tables, typed: &Typed, arguments: &[(Vec<u8>, Concrete)]) -> Option<Vec<u8>> {
+    match typed {
+        Typed::Named(text) => Some(text.as_bytes().to_vec()),
+        Typed::Written(written) => {
+            type_text(&tables.templates, &tables.interfaces, &written.as_ref()?.with(arguments)?)
+        }
+    }
+}
+
+/// Writes the function that gives `value` of a method by the class value it is read on and its name.
+fn by_method(
+    tables: &Tables,
+    what: &'static str,
+    gives: Type,
+    value: impl Fn(&Instance, &[u8], &Method) -> Option<mir::Expression>,
+) -> mir::FunctionId {
+    let [held, name] = [0, 1].map(mir::Local);
+    let unread = || thrown("This fact of this method is not compiled yet.", gives);
+    let mut arms = Vec::new();
+    for (instance, text) in classes(tables) {
+        let Some(methods) = listed(tables, &instance) else {
+            continue;
+        };
+        let values = methods.into_iter().map(|(declaring, method)| {
+            (method.name.clone(), value(&instance, &declaring, method).unwrap_or_else(unread))
+        });
+        arms.push((text, by_text(values.collect(), name, &unread())));
+    }
+    let found = by_text(arms, held, &unread());
+
+    tables.reflecting(what, 2, vec![Type::Text, Type::Text], gives, found)
+}
+
+/// The methods of the class of `instance`, its own first and then those it inherits, each with the text of the class
+/// that declares it, or none for a class whose methods are not compiled yet.
+fn listed<'tables>(tables: &'tables Tables, instance: &Instance) -> Option<Vec<(Vec<u8>, &'tables Method)>> {
+    let mut class: &Declared = tables.templates.get(&instance.class)?;
+    let mut methods: Vec<(Vec<u8>, &Method)> = Vec::new();
+    loop {
+        let declaring = Instance { class: class.key.clone(), arguments: Vec::new() };
+        let declaring = type_text(&tables.templates, &tables.interfaces, &Concrete::Object(declaring))?;
+        for method in &class.reflected_methods {
+            if !methods.iter().any(|(_, held)| held.name == method.name) {
+                methods.push((declaring.clone(), method));
+            }
+        }
+        let Some(base) = &class.base else {
+            return Some(methods);
+        };
+        class = tables.templates.get(base)?;
+        // What a generic base's methods read is not compiled yet.
+        if !class.type_parameters.is_empty() {
+            return None;
+        }
+    }
+}
