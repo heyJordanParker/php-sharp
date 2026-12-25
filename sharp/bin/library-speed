@@ -22,5 +22,5 @@ printf '%s\n' \
   'RUN apt-get update -qq && apt-get install -qq -y libicu-dev > /dev/null && docker-php-ext-install bcmath intl > /dev/null' |
   "$root/sharp/bin/network" docker build --quiet --tag php-sharp-library-speed - > /dev/null
 
-docker run --rm --init --volume "$root:/src:ro" php-sharp-library-speed \
+docker run --rm --init --env SPEED_PART --volume "$root:/src:ro" php-sharp-library-speed \
   timeout 2400 php /src/benchmark/natives-lines.php "/src/$build/ours" "/src/$build/theirs"

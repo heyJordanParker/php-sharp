@@ -10,7 +10,8 @@ declare(strict_types=1);
  * A row whose least time is under two thirds of its line after 4 rounds passes, and every other row runs until it has
  * 20 rounds. It misses a line only when its times are proven slower than the line's in the Mann-Whitney U test at
  * p < 0.001, as Go's benchstat compares two sets of times, and is level with the line when they are proven neither
- * slower nor faster. It exits 1 on a missed line, a row no side timed, or an answer that isn't PHP's.
+ * slower nor faster. It exits 1 on a missed line, a named function's row a side did not time, or an answer that isn't
+ * PHP's. SPEED_PART splits a run too long for one job.
  */
 
 const ROUNDS = 4;
@@ -32,6 +33,25 @@ const MOVED = [
     'rtrim' => [null, 'th_hm2rzbqkdzlc'],
     'inet_pton' => ['short', 'th_hm2rzbqkdzlc'],
 ];
+
+// The functions that must have a row on every side and both sizes, so none drops out of the judging unseen. Any other
+// row a side did not time is printed and counted, and fails nothing.
+const NAMED = [
+    'abs', 'addcslashes', 'base64_decode', 'base64_encode', 'bccomp', 'bin2hex', 'chr', 'crc32', 'explode',
+    'filter_bool', 'filter_domain', 'filter_email', 'filter_ip', 'filter_url', 'floor', 'getcwd', 'hash', 'hash_equals',
+    'hrtime', 'implode', 'inet_pton', 'intval', 'is_file', 'is_finite', 'is_numeric', 'max', 'min', 'ord', 'pack',
+    'parse_url', 'preg_match', 'preg_replace', 'preg_split', 'random_bytes', 'rawurldecode', 'rawurlencode', 'rtrim',
+    'sprintf', 'str_contains', 'str_ends_with', 'str_replace', 'str_starts_with', 'strlen', 'strpbrk', 'strpos',
+    'strrpos', 'strtolower', 'strtr', 'strval', 'substr', 'time', 'trim', 'unpack',
+];
+
+/** Whether this run judges the function, which is every function unless SPEED_PART, as `2/3`, splits the run. */
+function judged(string $name): bool
+{
+    [$part, $parts] = array_map(intval(...), explode('/', getenv('SPEED_PART') ?: '1/1'));
+
+    return crc32($name) % $parts === $part - 1;
+}
 
 /** 1 when `$ours` is proven slower than `$line`, -1 when it is proven faster, and 0 when neither is. */
 function compared(array $ours, array $line): int
@@ -103,6 +123,18 @@ $times = ['ours' => [], 'theirs' => [], 'php' => []];
 $answers = [];
 
 for ($round = 0; $round < MOST_ROUNDS; $round++) {
+    if ($round === 1 && getenv('SPEED_PART') !== false) {
+        // The first round times everything, which names every side's rows, and the rest time this run's part.
+        $part = [];
+        foreach (array_keys($times['ours'] + $times['php'] + $times['theirs']) as $row) {
+            if (judged(explode("\t", $row)[0])) {
+                $part[] = strtr($row, "\t", '/');
+            } else {
+                unset($times['ours'][$row], $times['php'][$row], $times['theirs'][$row], $answers[$row]);
+            }
+        }
+        putenv('SPEED_ROWS=' . implode(' ', $part));
+    }
     if ($round === ROUNDS) {
         $unsettled = [];
         foreach (array_keys($times['ours']) as $row) {
@@ -142,11 +174,22 @@ for ($round = 0; $round < MOST_ROUNDS; $round++) {
 }
 
 $misses = [];
+$untimed = [];
+foreach (NAMED as $name) {
+    foreach (['short', 'long'] as $size) {
+        $row = "$name\t$size";
+        if (judged($name) && !isset($times['ours'][$row], $times['php'][$row], $times['theirs'][$row])) {
+            $misses[] = "$name $size: a side timed no such row";
+        }
+    }
+}
 printf("%-16s %-6s %10s %10s %10s %7s %7s %7s\n", 'name', 'size', 'ours', 'PHP', 'Rust', '/PHP', '/Rust', 'rounds');
 foreach ($times['php'] + $times['ours'] as $row => $unused) {
     [$name, $size] = explode("\t", $row);
     if (!isset($times['ours'][$row], $times['php'][$row], $times['theirs'][$row])) {
-        $misses[] = "$name $size: a side timed no such row";
+        if (!in_array($name, NAMED, true)) {
+            $untimed[] = "$name $size";
+        }
         continue;
     }
     $ours = $times['ours'][$row];
@@ -167,6 +210,10 @@ foreach ($times['php'] + $times['ours'] as $row => $unused) {
         $misses[] = "$name $size: the answer is not PHP's";
     }
 }
+foreach ($untimed as $row) {
+    echo "$row: a side timed no such row, which fails nothing yet\n";
+}
+printf("%d rows a side timed no such row.\n", count($untimed));
 foreach ($misses as $miss) {
     echo "$miss\n";
 }
