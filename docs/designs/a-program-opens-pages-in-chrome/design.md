@@ -119,7 +119,7 @@ one visitor at a time                 83 ms                 33 ms
 1,000, 32 at once, load 45 to 120     46 to 107 a second    257 to 278 a second
 ```
 
-Playwright ran 32 workers, as its test runner does. `prototype/measured.md` holds every run.
+Playwright ran 32 workers, as its test runner does. [measured.md](measured.md) holds every run.
 
 The five questions:
 
