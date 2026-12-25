@@ -6,5 +6,6 @@ function-calls
 integer-division
 interface-init
 internal-struct
+list-csv
 one-body-per-method
 static-constructor
