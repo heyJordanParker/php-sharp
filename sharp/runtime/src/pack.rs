@@ -7,6 +7,7 @@ use crate::Scalar;
 use crate::Warn;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
+use crate::mixed::key_of;
 use crate::value::Key;
 use crate::value::Text;
 
@@ -277,6 +278,18 @@ pub fn unpack(format: &[u8], data: &[u8], offset: i64, warn: &mut Warn<'_>) -> R
                 let Some(size) = size(code) else {
                     return Err(Refused(format!("Invalid format type {letter}")));
                 };
+                // The keys of a format's only code all differ, so its array is made at once and no key is looked up.
+                if !format.contains(&b'/') {
+                    let held = data.len() / size;
+                    if count.is_some_and(|count| count > held) {
+                        short_of(code, size, data.len() % size, warn);
+                        return Ok(None);
+                    }
+                    let entry = |(place, taken)| (key(name, place, count != Some(1)), number(code, taken));
+                    let taken = data.chunks_exact(size).take(count.unwrap_or(held));
+
+                    return Ok(Some(Array::distinct(taken.enumerate().map(entry).collect())));
+                }
                 let mut place = 0;
                 while count.is_none_or(|count| place < count) {
                     let left = data.len().saturating_sub(at);
@@ -300,16 +313,18 @@ pub fn unpack(format: &[u8], data: &[u8], offset: i64, warn: &mut Warn<'_>) -> R
 
 /// Where `unpack` puts a value: the code's name, with its number among the code's values where it has several, or no
 /// name. A name that writes an int is that int, as in any PHP array.
+#[inline]
 fn key(name: &[u8], place: usize, several: bool) -> Key {
-    let mut key = name.to_vec();
-    if several || name.is_empty() {
-        key.extend_from_slice(itoa::Buffer::new().format(place + 1).as_bytes());
+    let number = place.saturating_add(1);
+    if name.is_empty() {
+        return Key::Word(i64::try_from(number).unwrap_or(i64::MAX));
     }
-    let int = std::str::from_utf8(&key)
-        .ok()
-        .and_then(|text| text.parse::<i64>().ok().filter(|value| value.to_string() == text));
+    let mut key = name.to_vec();
+    if several {
+        key.extend_from_slice(itoa::Buffer::new().format(number).as_bytes());
+    }
 
-    int.map_or_else(|| Key::Text(Text::new(key)), Key::Word)
+    key_of(&Text::new(key))
 }
 
 /// The value the bytes of a code that takes a number hold.
