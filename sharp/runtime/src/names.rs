@@ -13,6 +13,7 @@ use std::sync::PoisonError;
 use std::sync::RwLock;
 
 use crate::classes::fiber;
+use crate::classes::array_object;
 use crate::classes::reflection_class;
 use crate::classes::reflection_function;
 use crate::classes::reflection_property;
@@ -257,6 +258,14 @@ static NAMES: LazyLock<RwLock<Names>> = LazyLock::new(|| {
     names.declare_built_in(&reflection_class::CLASS);
     names.declare_built_in(&reflection_function::CLASS);
     names.declare_built_in(&reflection_property::CLASS);
+    let walked: [(&BuiltIn, &[u8]); 2] =
+        [(&array_object::OBJECT_CLASS, b"IteratorAggregate"), (&array_object::ITERATOR_CLASS, b"Iterator")];
+    for (class, walks) in walked {
+        names.declare_built_in(class);
+        let above = [walks, b"Traversable", b"ArrayAccess", b"Countable"].map(<[u8]>::to_vec);
+        let above = names.listed(&above);
+        names.classes.entry(folded(class.name)).or_default().above = above;
+    }
     names.declare_built_in(&reflection_method::CLASS);
     names.declare_built_in(&fiber::CLASS);
     names.declare_built_in(&weak_map::CLASS);

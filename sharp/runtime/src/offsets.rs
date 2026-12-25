@@ -1,6 +1,7 @@
 //! `$value[$key]` where the program knows no type of `$value`: an array's entry, or the method of an object that PHP's
 //! `ArrayAccess` and `Countable` name.
 
+use crate::classes::array_object;
 use crate::compiled::key;
 use crate::compiled::owned;
 use crate::mixed::Array;
@@ -55,6 +56,10 @@ pub extern "C" fn sharp_offset_isset(value: &Slot, key_slot: &Slot) -> bool {
     let (held, at) = (borrowed(value), borrowed(key_slot));
     match &*held {
         Mixed::Array(array) => array.is_set(&key(&at)),
+        // An array object is set where its array is, so a null it holds is not.
+        Mixed::Object(object) if array_object::array_of(object).is_some() => {
+            array_object::array_of(object).is_some_and(|array| array.is_set(&key(&at)))
+        }
         object @ Mixed::Object(_) => call(object, b"offsetExists", &[&at]).to_bool(),
         _ => false,
     }
