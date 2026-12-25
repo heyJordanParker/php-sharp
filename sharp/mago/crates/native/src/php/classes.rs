@@ -24,7 +24,11 @@ pub(super) fn is_std_class(name: &[u8]) -> bool {
 
 impl Front<'_> {
     /// `new` of a built-in class that no file declares in its place.
-    pub(super) fn built_in_new(&mut self, new: &Instantiation<'_>) -> Result<Option<Value>, Unsupported> {
+    pub(super) fn built_in_new(
+        &mut self,
+        body: &mut Body,
+        new: &Instantiation<'_>,
+    ) -> Result<Option<Value>, Unsupported> {
         let Expression::Identifier(name) = new.class else {
             return Ok(None);
         };
@@ -35,10 +39,13 @@ impl Front<'_> {
         if !is_std_class(full) || self.class_at(name).is_some() {
             return Ok(None);
         }
-        if new.argument_list.as_ref().is_some_and(|list| !list.arguments.is_empty()) {
-            return self.refuse(new.class, "An argument to `stdClass`");
+        let written = new.argument_list.as_ref().map_or(&[][..], |list| list.arguments.as_slice());
+        let mut made = mir::Expression::Runtime("sharp_std_class_new", Type::Mixed, Vec::new());
+        // PHP runs each argument and reads none.
+        for argument in written.iter().rev() {
+            let (argument, _) = self.value(body, argument.value())?;
+            made = mir::Expression::Then(Box::new(argument), Box::new(made));
         }
-        let made = mir::Expression::Runtime("sharp_std_class_new", Type::Mixed, Vec::new());
 
         Ok(Some((made, Type::Mixed)))
     }
