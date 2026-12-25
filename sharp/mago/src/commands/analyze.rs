@@ -79,6 +79,7 @@ use crate::commands::compile::hosts_key;
 use crate::commands::compile::is_package_file;
 use crate::commands::compile::restored_server;
 use crate::commands::compile::restored_unchanged;
+use crate::commands::fix::host_failure;
 use crate::commands::outcome::CommandOutcome;
 use crate::commands::stdin_input;
 use crate::config::Configuration;
@@ -233,6 +234,32 @@ impl AnalyzeCommand {
             return Ok(ExitCode::SUCCESS.into());
         }
 
+        let stdin_override =
+            stdin_input::resolve_stdin_override(self.stdin_input, &self.path, &configuration.source.workspace)?;
+        match self.analyze(configuration.clone(), color_choice, stdin_override.clone(), None) {
+            // A check of named files, staged files or standard input goes on without a host that failed, as the
+            // compile of the whole project does.
+            Err(failure) if !self.reporting.fix => {
+                let Some(host) = host_failure(&failure) else {
+                    return Err(failure);
+                };
+                let mut without_hosts = configuration;
+                without_hosts.extension_hosts.clear();
+
+                self.analyze(without_hosts, color_choice, stdin_override, Some(host.issue()))
+            }
+            outcome => outcome,
+        }
+    }
+
+    /// Analyzes once with the hosts `configuration` names, and reports `failed_host` beside what it finds.
+    fn analyze(
+        &self,
+        configuration: Configuration,
+        color_choice: ColorChoice,
+        stdin_override: Option<(String, Vec<u8>)>,
+        failed_host: Option<Issue>,
+    ) -> Result<CommandOutcome, Error> {
         let trace_enabled = tracing::enabled!(tracing::Level::TRACE);
         let command_start = trace_enabled.then(Instant::now);
 
@@ -240,9 +267,6 @@ impl AnalyzeCommand {
 
         let mut orchestrator = create_orchestrator(&configuration, color_choice, true, false);
         analyze_the_whole_workspace_without_paths(&mut orchestrator);
-
-        let stdin_override =
-            stdin_input::resolve_stdin_override(self.stdin_input, &self.path, &configuration.source.workspace)?;
 
         let workspace = configuration.source.workspace.as_path();
         let mut scope = None;
@@ -470,6 +494,7 @@ impl AnalyzeCommand {
         // A test refused for what it reaches is found by walking every test, which also hashes each.
         let walked = walk_tests(server.codebase(), server.symbol_references());
         issues.extend(walked.refusals);
+        issues.extend(failed_host);
         // The runner runs the tests that a PHP# file of the project's test folders declares.
         let mut tests = walked.tests;
         tests.retain(|test| {
