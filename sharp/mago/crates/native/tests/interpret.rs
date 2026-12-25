@@ -4195,8 +4195,7 @@ class Made
 /// PHP 8.5 prints these lines.
 #[cfg(feature = "llvm")]
 #[test]
-fn compiled_php_hands_a_callback_no_loop_takes_to_the_library()
--> Result<(), Box<dyn std::error::Error>> {
+fn compiled_php_hands_a_callback_no_loop_takes_to_the_library() -> Result<(), Box<dyn std::error::Error>> {
     let source = br#"<?php
 
 class Walks
@@ -4234,6 +4233,74 @@ class Walks
 
     let program = Program { classes, functions, main: FunctionId(0) };
     assert_eq!(compiled(&program)?, "2,4,6 yx,dc 2,3,4 2,4,6 2,3 1,2 any all\n0\n");
+
+    Ok(())
+}
+
+/// PHP 8.5 prints these lines.
+#[cfg(feature = "llvm")]
+#[test]
+fn compiled_php_and_a_text_call_a_function_that_never_returns() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br#"<?php
+
+class Stops
+{
+    private static function fail(string $why): never
+    {
+        throw new RuntimeException($why);
+    }
+
+    private static function forgets(): never
+    {
+    }
+
+    private static function half(int $n): int
+    {
+        if ($n % 2 === 0) {
+            return intdiv($n, 2);
+        }
+
+        self::fail("odd $n");
+    }
+
+    public static function start(string $text): int
+    {
+        $said = self::half(8);
+        try {
+            self::half(3);
+        } catch (RuntimeException $error) {
+            $said = $said . " " . $error->getMessage();
+        }
+        try {
+            self::forgets();
+        } catch (TypeError $error) {
+            $said = $said . " " . $error->getMessage();
+        }
+        $halve = function (): never {
+            self::fail("closure");
+        };
+        try {
+            $halve();
+        } catch (RuntimeException $error) {
+            $said = $said . " " . $error->getMessage();
+        }
+        eval($text);
+
+        return 0;
+    }
+}
+"#;
+    let text = r#"function stop(): never {} try { stop(); } catch (TypeError $e) { echo $said, " | ", $e->getMessage(), "\n"; }"#;
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(text.as_bytes().to_vec())]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Stops.php", source)], b"Stops", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    assert_eq!(
+        compiled(&program)?,
+        "4 odd 3 Stops::forgets(): never-returning method must not implicitly return closure | stop(): \
+         never-returning function must not implicitly return\n0\n"
+    );
 
     Ok(())
 }
