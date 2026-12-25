@@ -6857,5 +6857,60 @@ Low 1 High
 OUTPUT
 echo "The native program's enum case names ran as expected."
 
+# A declared `==` is lifted over null, spec section 19.
+cd "$project"
+"$sharp" new console lifted-app
+cd lifted-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        Money? none = null;
+        Money? some = new Money(500);
+        const total = new Money(500);
+        this.console.writeLine(`${none == total} ${some == total} ${total == none} ${none != some}`);
+        this.console.writeLine(`${some == new Money(1)} ${some != new Money(500)}`);
+        Money? other = null;
+        this.console.writeLine(`${none == other} ${none != other} ${some == some}`);
+        let count = 0;
+        while (count < 100000) {
+            Money? made = new Money(count);
+            if (made == total) {
+                this.console.writeLine(`found ${count}`);
+            }
+            count += 1;
+        }
+    }
+}
+SHARP
+cat > app/Money.sharp <<'SHARP'
+namespace App;
+
+internal struct Money
+{
+    public Money(public int cents { get; }) {}
+
+    public static bool operator ==(Money a, Money b) => a.cents == b.cents;
+
+    public int hash() => this.cents;
+}
+SHARP
+"$sharp" debug native "$project/lifted" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/lifted" > lifted.out
+diff - lifted.out <<'OUTPUT'
+false true false true
+false false
+true false true
+found 500
+OUTPUT
+echo "The native program's nullable equality ran as expected."
+
 cd "$root"
 "$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" sharp/bin/spec --native "$SHARP_RUNTIME_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES" "$sharp"

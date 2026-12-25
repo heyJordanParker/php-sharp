@@ -7029,7 +7029,7 @@ impl<'program> Front<'program, '_> {
             return self.refuse(expression, "This operator");
         };
         if self.may_be_null(body, binary.lhs) || self.may_be_null(body, binary.rhs) {
-            return self.refuse(expression, "An operator on a value that may be null");
+            return self.lifted_equality(body, expression, binary, function);
         }
         let lhs = self.expression_as(body, binary.lhs, parameters.first().copied())?;
         let rhs = self.expression_as(body, binary.rhs, parameters.get(1).copied())?;
@@ -7048,6 +7048,39 @@ impl<'program> Front<'program, '_> {
                 mir::Expression::Binary(operator, Type::Int, Box::new(call), zero)
             }
             _ => call,
+        })
+    }
+
+    /// `==` or `!=` of two values of which one may be null, spec section 19: null equals only null, and two values
+    /// run the declared `==`, `function`.
+    fn lifted_equality(
+        &self,
+        body: &mut Body<'_>,
+        expression: &Expression<'_>,
+        binary: &Binary<'_>,
+        function: mir::FunctionId,
+    ) -> Result<mir::Expression, Unsupported> {
+        let equality = matches!(binary.operator, BinaryOperator::Equal(_) | BinaryOperator::NotEqual(_));
+        let objects =
+            self.type_of(body, binary.lhs)? == Type::Object && self.type_of(body, binary.rhs)? == Type::Object;
+        if !equality || !objects {
+            return self.refuse(expression, "An operator on a value that may be null");
+        }
+        let lhs = self.expression(body, binary.lhs)?;
+        let rhs = self.expression(body, binary.rhs)?;
+        let [left, right] = [body.temporary(Type::Object), body.temporary(Type::Object)];
+        let held = |local| Box::new(mir::Expression::Local(local));
+        let is_null = |local| Box::new(mir::Expression::IsNull(held(local)));
+        let call = mir::Expression::Call(function, vec![*held(left), *held(right)]);
+        let other =
+            mir::Expression::Conditional(is_null(right), Box::new(mir::Expression::Bool(false)), Box::new(call));
+        let found = mir::Expression::Conditional(is_null(left), is_null(right), Box::new(other));
+        let found = mir::Expression::Then(Box::new(mir::Expression::Assign(right, Box::new(rhs))), Box::new(found));
+        let found = mir::Expression::Then(Box::new(mir::Expression::Assign(left, Box::new(lhs))), Box::new(found));
+
+        Ok(match binary.operator {
+            BinaryOperator::NotEqual(_) => mir::Expression::Unary(mir::Unary::Not, Box::new(found)),
+            _ => found,
         })
     }
 
