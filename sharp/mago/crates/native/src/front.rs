@@ -2603,7 +2603,7 @@ impl<'program> Front<'program, '_> {
             return Some(nullable(self.concrete(&found.to_non_nullable(), arguments)?));
         }
         if let [TAtomic::Iterable(iterable)] = found.types.as_ref() {
-            return Some(Concrete::Iterable(Box::new(Self::concrete(iterable.get_value_type(), arguments)?)));
+            return Some(Concrete::Iterable(Box::new(self.concrete(iterable.get_value_type(), arguments)?)));
         }
         if found.is_int() {
             return Some(Concrete::Value(Type::Int));
@@ -4420,7 +4420,7 @@ impl<'program> Front<'program, '_> {
         {
             return None;
         }
-        match Self::concrete(self.checked.types().expression_type(expression), body.arguments)? {
+        match self.concrete(self.checked.types().expression_type(expression), body.arguments)? {
             Concrete::Nullable(held) => Some(*held),
             found => Some(found),
         }
