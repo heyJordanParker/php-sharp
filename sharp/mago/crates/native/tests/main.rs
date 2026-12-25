@@ -1274,6 +1274,66 @@ namespace App {
 }
 
 #[test]
+fn a_package_s_array_object_and_iterator_hold_and_walk_arrays() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br"<?php
+
+namespace App {
+    class Lists
+    {
+        public static function run(int $turns): string
+        {
+            $seen = '';
+            for ($i = 0; $i < $turns; $i++) {
+                $walked = '';
+                $iterator = new \ArrayIterator(['a' => 1, 'b' => 2, 'c' => null]);
+                foreach ($iterator as $key => $value) {
+                    $walked .= $key . '=' . $value . ',';
+                }
+                for ($iterator->rewind(); $iterator->valid(); $iterator->next()) {
+                    $walked .= $iterator->key() . $iterator->current();
+                }
+                $seen = $walked . ';' . count($iterator) . ';' . (isset($iterator['b']) ? 'y' : 'n')
+                    . (isset($iterator['c']) ? 'y' : 'n') . ($iterator->offsetExists('c') ? 'y' : 'n');
+            }
+            $list = new \ArrayObject([10, 20]);
+            $list[] = 30;
+            $list['name'] = 'n';
+            unset($list[0]);
+            $seen .= ';' . count($list) . ';' . $list[1] . ';' . implode(',', $list->getArrayCopy()) . ';';
+            $each = $list->getIterator();
+            $list->append(40);
+            foreach ($each as $value) {
+                $seen .= $value . ' ';
+            }
+            $old = $list->exchangeArray([5]);
+            $seen .= ';' . count($old) . count($list) . ($list instanceof \ArrayAccess ? ' access' : '')
+                . ($list instanceof \Countable ? ' countable' : '')
+                . ($list instanceof \IteratorAggregate ? ' aggregate' : '');
+
+            return $seen;
+        }
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(100)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) = mago_native::php::lower(&[("Lists.php", &source[..])], b"App\\Lists", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0) })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    // PHP 8.5's own answer.
+    assert_eq!(
+        String::from_utf8(output.stdout)?,
+        "a=1,b=2,c=,a1b2c;3;yny;3;20;20,30,n;20 30 n 40 ;41 access countable aggregate\n"
+    );
+
+    Ok(())
+}
+
+#[test]
 fn a_package_s_exceptions_give_php_s_answers() -> Result<(), Box<dyn std::error::Error>> {
     let source = br"<?php
 
