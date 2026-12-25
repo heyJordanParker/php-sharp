@@ -60,6 +60,27 @@ if ! docker image inspect "$image" > /dev/null 2>&1; then
   docker image prune --force > /dev/null
   docker builder prune --force --filter until=24h > /dev/null
 fi
+# On macOS the tree reaches the container through the Mac's file sharing, where a read of a build folder's modification
+# times took 2 s against 0.008 s on the VM's own disk, and a Linux engine build with nothing changed took 197 s. So a
+# tree's sharp/build is a volume of its own on that disk, as Docker's advice for a Mac keeps build output in a named
+# volume and mounts the sources. A command on the Mac reads a file of a Linux build through this script. On Linux, as in
+# CI, the mount is the same disk. A volume names its tree in a label, so the volume of a tree that is gone is removed.
+if [[ "$(uname -s)" == Darwin ]]; then
+  while read -r name tree; do
+    [[ -d $tree ]] || docker volume rm "$name" > /dev/null || echo "sharp/docker/run: kept $name, which docker would not delete." >&2
+  done < <(docker volume ls --filter label=php-sharp.tree --format '{{.Name}} {{.Label "php-sharp.tree"}}')
+  volume="php-sharp-build-$(printf '%s' "$root" | git hash-object --stdin | cut -c1-12)"
+  # A new volume belongs to root, so it is handed to the caller, whom every run is, before its first run. The file says
+  # that happened, so a run stopped in between hands it over again.
+  owned="$root/sharp/build/linux-volume"
+  if [[ ! -e $owned ]] || ! docker volume inspect "$volume" > /dev/null 2>&1; then
+    mkdir -p "$root/sharp/build"
+    docker volume create --label "php-sharp.tree=$root" "$volume" > /dev/null
+    docker run --rm --user 0 --volume "$volume:/build" "$image" timeout 60 chown "$(id -u):$(id -g)" /build
+    echo "$volume" > "$owned"
+  fi
+  volumes+=(--volume "$volume:/src/sharp/build")
+fi
 # The time the image is ready, on its own line, so a run's log splits the pull or build above from the command below
 # (#1249).
 echo "sharp/docker/run: $image ready at $(date -u +%Y-%m-%dT%H:%M:%SZ)" >&2
