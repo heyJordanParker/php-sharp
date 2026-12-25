@@ -1307,12 +1307,12 @@ fn turns(
                 Instruction::SharedRead { to, from } => {
                     // SAFETY: the front reads only a local it made a shared value in.
                     let shared = unsafe { Shared::of_value(&value!(from)) };
-                    value!(to) = shared.ok_or("A read of no shared value")?.get();
+                    value!(to) = shared.ok_or(Fault::Form)?.get();
                 }
                 Instruction::SharedWrite { shared, from } => {
                     // SAFETY: as above.
                     let held = unsafe { Shared::of_value(&value!(shared)) };
-                    held.ok_or("A write of no shared value")?.set(value!(from).clone());
+                    held.ok_or(Fault::Form)?.set(value!(from).clone());
                 }
                 Instruction::IsNull { to, from } => word!(to) = i64::from(matches!(value!(from), Mixed::Null)),
                 Instruction::Return { value } => {
