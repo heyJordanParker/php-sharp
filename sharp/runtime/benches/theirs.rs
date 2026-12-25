@@ -14,6 +14,7 @@ use std::fs::OpenOptions;
 use std::hint::black_box;
 use std::net::IpAddr;
 use std::path::Path;
+use std::rc::Rc;
 use std::str::FromStr;
 use std::time::Instant;
 use std::time::SystemTime;
@@ -769,7 +770,15 @@ fn main() {
     case("table_build", "int", None, || (0..1000).map(|n| (black_box(n) * 7, n)).collect::<IndexMap<i64, i64>>());
     case("table_read", "int", None, || (0..1000).filter_map(|n| ints.get(&(black_box(n) * 7))).count());
     case("table_isset", "int", None, || (0..1000).filter(|&n| ints.contains_key(&(black_box(n) * 7))).count());
-    case("table_foreach", "int", None, || ints.iter().for_each(|entry| _ = black_box(entry)));
+    // A `foreach` copies each key and value into variables, so the judged twin does too. The one that reads each entry
+    // where it lies is printed beside it.
+    case("table_foreach", "int", None, || {
+        ints.iter().for_each(|(&key, &value)| {
+            black_box(key);
+            black_box(value);
+        });
+    });
+    case("table_foreach~read", "int", None, || ints.iter().for_each(|entry| _ = black_box(entry)));
     case("table_build", "string", None, || {
         words.iter().zip(0..).map(|(word, n)| (black_box(word.as_str()), n)).collect::<IndexMap<&str, i64>>()
     });
@@ -779,7 +788,15 @@ fn main() {
     case("table_isset", "string", None, || {
         words.iter().filter(|word| strings.contains_key(black_box(word.as_str()))).count()
     });
-    case("table_foreach", "string", None, || strings.iter().for_each(|entry| _ = black_box(entry)));
+    // A `string` key is held again, as PHP holds it, not copied.
+    let shared: IndexMap<Rc<str>, i64> = strings.iter().map(|(&word, &value)| (Rc::from(word), value)).collect();
+    case("table_foreach", "string", None, || {
+        shared.iter().for_each(|(key, &value)| {
+            black_box(Rc::clone(key));
+            black_box(value);
+        });
+    });
+    case("table_foreach~read", "string", None, || strings.iter().for_each(|entry| _ = black_box(entry)));
     for (size, count) in [("short", 3i64), ("long", 1000)] {
         let ints: Vec<i64> = (0..count).map(|n| (n * 7919) % 10_007).collect();
         let strings: Vec<String> = ints.iter().map(|n| format!("key{n}")).collect();

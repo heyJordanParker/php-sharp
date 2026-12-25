@@ -44,6 +44,7 @@ $commands = [
 $parts = max(1, min(8, (int) shell_exec('nproc')));
 $least = ['ours' => [], 'theirs' => [], 'php' => []];
 $answers = [];
+$read = [];
 
 for ($round = 0; $round < ROUNDS; $round++) {
     foreach ($commands as $side => $command) {
@@ -62,8 +63,13 @@ for ($round = 0; $round < ROUNDS; $round++) {
         }
         foreach (explode("\n", trim($output)) as $line) {
             [$name, $size, $time, $answer] = explode("\t", $line);
-            // A twin named with a `~` suffix, such as the `regex` crate's, is printed for information and judges nothing.
+            // A twin named with a `~` suffix, such as the `regex` crate's, judges nothing. A `~read` one, which reads where
+            // its row's twin copies, has its time printed beside its row.
             if (str_contains($name, '~')) {
+                if (str_ends_with($name, '~read')) {
+                    $of = substr($name, 0, -strlen('~read')) . "\t$size";
+                    $read[$of] = min($read[$of] ?? INF, (float) $time);
+                }
                 continue;
             }
             $row = "$name\t$size";
@@ -90,6 +96,9 @@ foreach ($least['php'] + $least['ours'] as $row => $unused) {
     $judged = $moved !== null && $moved !== $size;
     printf("%-16s %-6s %10.1f %10.1f %10.1f %7.2f %7.2f%s\n", $name, $size, $ours, $php, $rust, $ours / $php,
         $ours / $rust, $judged ? '' : "  Rust line in $task");
+    if (isset($read[$row])) {
+        printf("%-23s Rust reads each entry where it lies in %.1f ns\n", '', $read[$row]);
+    }
     if (array_key_exists($name, LEVEL) && (LEVEL[$name] ?? $size) === $size) {
         printf("%-23s not proven faster than PHP: %.1f ns against %.1f\n", '', $ours, $php);
     } elseif ($ours >= $php) {
