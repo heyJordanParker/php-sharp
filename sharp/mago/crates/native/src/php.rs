@@ -130,7 +130,7 @@ pub fn lower(
         closures: HashMap::default(),
         named: HashSet::default(),
         runs_text: false,
-        checks: false,
+        raises: false,
         foreign: HashSet::default(),
         caught: Vec::new(),
         lambdas: Vec::new(),
@@ -388,8 +388,8 @@ struct Front<'program> {
     named: HashSet<Vec<u8>>,
     /// Whether the program runs text, which calls any method by name.
     runs_text: bool,
-    /// Whether the code written so far checks a type while it runs, which throws PHP's `TypeError`.
-    checks: bool,
+    /// Whether the runtime throws one of PHP's exceptions, which it finds by its class's name.
+    raises: bool,
     /// The classes of PHP's own that a text takes from the program that runs it.
     foreign: HashSet<usize>,
     /// The classes each `catch` of a script names, which its types count.
@@ -767,7 +767,7 @@ impl<'program> Front<'program> {
     /// What each method of each used class takes of a call by name, in a program that calls by name.
     fn signatures(&mut self) -> Result<Signatures, Unsupported> {
         let mut signatures = HashMap::default();
-        if self.script || (self.named.is_empty() && !self.runs_text && !self.checks) {
+        if self.script || (self.named.is_empty() && !self.runs_text && !self.raises) {
             return Ok(signatures);
         }
         for place in 0..self.used.len() {
@@ -830,18 +830,11 @@ impl<'program> Front<'program> {
 
     /// Has every method a call by name can reach written, of each class that is used.
     fn reach_by_name(&mut self) -> Result<(), Unsupported> {
-        if self.script || (self.named.is_empty() && !self.runs_text && !self.checks) {
+        if self.script || (self.named.is_empty() && !self.runs_text && !self.raises) {
             return Ok(());
         }
-        if self.checks
-            && let Some(declared) = self.class_named(b"TypeError")
-        {
-            self.use_class(declared)?;
-            self.made.insert(declared);
-            self.function_of(declared, NEW);
-        }
-        // A text makes PHP's exceptions from the program's own classes, so a `catch` of the program takes them.
-        if self.runs_text {
+        // A text or the runtime makes PHP's exceptions from the program's own classes, so a `catch` of the program takes them.
+        if self.runs_text || self.raises {
             for declared in 0..self.classes.len() {
                 if self.classes[declared].file != BUILT_IN || self.classes[declared].class.is_none() {
                     continue;
@@ -1002,7 +995,7 @@ impl<'program> Front<'program> {
 
     /// The check of a value against the declared types `mask` names, whose `TypeError` says `told`.
     fn check(&mut self, mask: u64, value: mir::Expression, told: &[u8]) -> mir::Expression {
-        self.checks = true;
+        self.raises = true;
 
         mir::Expression::Checked(mask, Box::new(value), told.to_vec(), Vec::new())
     }
@@ -1042,7 +1035,7 @@ impl<'program> Front<'program> {
             }
         }
 
-        self.checks = true;
+        self.raises = true;
         let name = self.classes[wanted].full.to_vec();
 
         Ok(mir::Expression::Instance(Box::new(value), ids, name, told.to_vec()))
