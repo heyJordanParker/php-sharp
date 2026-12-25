@@ -267,7 +267,8 @@ mod text {
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_mb_substr(text: Taken, start: i64, count: i64, encoding: Taken) -> Text {
         Text::new(
-            quietly(|warn| mbstring::mb_substr(&text, start, Some(count), Some(&encoding), warn)).unwrap_or_default(),
+            quietly(|warn| mbstring::mb_substr::<[u8]>(&text, start, Some(count), Some(&encoding), warn))
+                .unwrap_or_default(),
         )
     }
 
@@ -276,7 +277,7 @@ mod text {
         ($($symbol:ident $function:ident,)*) => { $(
             #[unsafe(no_mangle)]
             pub extern "C" fn $symbol(text: Taken, needle: Taken, offset: i64, encoding: Taken) -> i64 {
-                let found = quietly(|warn| mbstring::$function(&text, &needle, offset, Some(&encoding), warn));
+                let found = quietly(|warn| mbstring::$function::<[u8]>(&text, &needle, offset, Some(&encoding), warn));
 
                 found.ok().flatten().unwrap_or(-1)
             }
@@ -290,7 +291,9 @@ mod text {
 
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_mb_convert_case(text: Taken, mode: i64, encoding: Taken) -> Text {
-        Text::new(quietly(|warn| mbstring::mb_convert_case(&text, mode, Some(&encoding), warn)).unwrap_or_default())
+        Text::new(
+            quietly(|warn| mbstring::mb_convert_case::<[u8]>(&text, mode, Some(&encoding), warn)).unwrap_or_default(),
+        )
     }
 
     macro_rules! trims {
@@ -299,7 +302,7 @@ mod text {
             pub extern "C" fn $symbol(text: Taken, characters: ManuallyDrop<Option<Text>>) -> Text {
                 let characters = characters.as_ref().map(|characters| &**characters);
 
-                Text::new(quietly(|warn| mbstring::$function(&text, characters, None, warn)).unwrap_or_default())
+                Text::new(quietly(|warn| mbstring::$function::<[u8]>(&text, characters, None, warn)).unwrap_or_default())
             }
         )* };
     }
@@ -314,7 +317,7 @@ mod text {
         ($($symbol:ident $function:ident,)*) => { $(
             #[unsafe(no_mangle)]
             pub extern "C" fn $symbol(text: Taken, encoding: Taken) -> Text {
-                Text::new(quietly(|warn| mbstring::$function(&text, Some(&encoding), warn)).unwrap_or_default())
+                Text::new(quietly(|warn| mbstring::$function::<[u8]>(&text, Some(&encoding), warn)).unwrap_or_default())
             }
         )* };
     }
@@ -352,7 +355,7 @@ mod text {
     /// The code point, or -1 where PHP gives `false`.
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_mb_ord(text: Taken, encoding: Taken) -> i64 {
-        quietly(|warn| mbstring::mb_ord(&text, Some(&encoding), warn)).ok().flatten().unwrap_or(-1)
+        quietly(|warn| mbstring::mb_ord::<[u8]>(&text, Some(&encoding), warn)).ok().flatten().unwrap_or(-1)
     }
 
     #[unsafe(no_mangle)]
