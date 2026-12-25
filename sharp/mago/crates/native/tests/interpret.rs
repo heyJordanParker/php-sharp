@@ -1498,16 +1498,16 @@ try {
     let program = Program { classes, functions, main: FunctionId(0) };
     let said = format!(
         concat!(
-        "strlen() expects exactly 1 argument, 0 given;",
-        "strlen() expects exactly 1 argument, 2 given;",
-        "str_repeat() expects exactly 2 arguments, 1 given;",
-        "strlen(): Argument #1 ($string) must be of type string, array given;",
-        "str_repeat(): Argument #2 ($times) must be of type int, string given;",
-        "array_values(): Argument #1 ($array) must be of type array, int given;",
-        "0aaArray\n(\n    [0] => 1\n)\n3\n",
-        "1,3;none;1,3;a--;/a/b;255;@host;no\n",
-        "\nWarning: array_flip(): Can only flip string and integer values, entry skipped in {} on line 39\n",
-        "00\nhello::4,5\nbroken\n0\n",
+            "strlen() expects exactly 1 argument, 0 given;",
+            "strlen() expects exactly 1 argument, 2 given;",
+            "str_repeat() expects exactly 2 arguments, 1 given;",
+            "strlen(): Argument #1 ($string) must be of type string, array given;",
+            "str_repeat(): Argument #2 ($times) must be of type int, string given;",
+            "array_values(): Argument #1 ($array) must be of type array, int given;",
+            "0aaArray\n(\n    [0] => 1\n)\n3\n",
+            "1,3;none;1,3;a--;/a/b;255;@host;no\n",
+            "\nWarning: array_flip(): Can only flip string and integer values, entry skipped in {} on line 39\n",
+            "00\nhello::4,5\nbroken\n0\n",
         ),
         view.canonicalize()?.display()
     );
@@ -1679,6 +1679,83 @@ echo 'held;';
 
     let program = Program { classes, functions, main: FunctionId(0) };
     assert_eq!(compiled(&program)?, "held;0\nfirst;second;added;");
+
+    Ok(())
+}
+
+/// PHP 8.5 prints these.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_text_reads_and_writes_streams_as_php_does() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Made
+{
+    public static function run(string $view): int
+    {
+        require $view;
+        return 0;
+    }
+}
+";
+    let text = "<?php
+$path = __DIR__ . '/held.txt';
+$w = fopen($path, 'w');
+echo is_resource($w) ? 'open' : 'none', ';', fwrite($w, \"one\\ntwo\\n\"), ';', fputs($w, 'three', 3), ';';
+echo fclose($w) ? 'closed' : 'kept', ';', is_resource($w) ? 'open' : 'none', ';';
+$r = fopen($path, 'r');
+echo fgets($r), fread($r, 3), ';', feof($r) ? 'end' : 'more', ';', stream_get_contents($r), ';', feof($r) ? 'end' : 'more', ';';
+echo var_export(fgets($r), true), ';';
+echo rewind($r) ? 'back' : 'stuck', ';', fgets($r);
+echo var_export(fwrite($r, 'no'), true), \"\\n\";
+fclose($r);
+$a = fopen($path, 'a+');
+fwrite($a, '!');
+rewind($a);
+echo fgets($a);
+$p = fopen($path, 'r+');
+echo fgets($p);
+fwrite($p, 'TWO');
+rewind($p);
+echo stream_get_contents($p), \"\\n\";
+echo var_export(fopen($path, 'x'), true), var_export(fopen('/nope/x', 'r'), true), var_export(fopen($path, 'q'), true), \"\\n\";
+$m = fopen('php://memory', 'w+');
+fwrite($m, 'mem');
+rewind($m);
+echo fread($m, 100), ';', fflush($m) ? 'ok' : 'no', \"\\n\";
+$t = tmpfile();
+fwrite($t, 'tmp');
+rewind($t);
+echo fread($t, 100), \"\\n\";
+fclose($t);
+try { fread($t, 1); } catch (TypeError $e) { echo $e->getMessage(), \"\\n\"; }
+try { fread(1, 1); } catch (TypeError $e) { echo $e->getMessage(), \"\\n\"; }
+try { fread($m, 0); } catch (ValueError $e) { echo $e->getMessage(), \"\\n\"; }
+";
+    let folder = tempfile::tempdir()?;
+    let view = folder.path().join("view.php");
+    std::fs::write(&view, text)?;
+    let path = view.as_os_str().as_encoded_bytes().to_vec();
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(path)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"run", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    let view = view.canonicalize()?;
+    let folder = view.parent().ok_or("the view has a folder")?.display().to_string();
+    let said = concat!(
+        "open;8;3;closed;none;one\ntwo;more;\nthr;end;false;back;one\n",
+        "\nNotice: fwrite(): Write of 2 bytes failed with errno=9 Bad file descriptor in {view} on line 10\n",
+        "false\none\none\none\nTWO\nthr!\n",
+        "\nWarning: fopen({folder}/held.txt): Failed to open stream: File exists in {view} on line 21\n",
+        "false\nWarning: fopen(/nope/x): Failed to open stream: No such file or directory in {view} on line 21\n",
+        "false\nWarning: fopen({folder}/held.txt): Failed to open stream: `q' is not a valid mode for fopen in {view} on line 21\n",
+        "false\nmem;ok\ntmp\n",
+        "fread(): Argument #1 ($stream) must be an open stream resource\n",
+        "fread(): Argument #1 ($stream) must be of type resource, int given\n",
+        "fread(): Argument #2 ($length) must be greater than 0\n0\n",
+    );
+    assert_eq!(compiled(&program)?, said.replace("{view}", &view.display().to_string()).replace("{folder}", &folder));
 
     Ok(())
 }
