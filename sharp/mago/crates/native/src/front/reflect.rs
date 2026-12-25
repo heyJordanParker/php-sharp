@@ -1,5 +1,7 @@
 //! `Class<T>.constructor()`: the `Constructor` of the class a class value names, with each `Parameter` it takes.
 
+use std::sync::PoisonError;
+
 use mago_syntax::cst::ClassLikeMember;
 use mago_syntax::cst::Expression;
 use mago_word::word;
@@ -11,6 +13,7 @@ use super::Fallback;
 use super::Front;
 use super::Instance;
 use super::Item;
+use super::Tables;
 use super::Unsupported;
 use super::Written;
 use super::any::any_shape;
@@ -21,6 +24,9 @@ use super::variable_name;
 use crate::mir;
 use crate::mir::Element;
 use crate::mir::Type;
+
+const CONSTRUCTORS: &str = "constructor";
+const DEFAULT_VALUE: &str = "defaultValue";
 
 /// What a `Constructor` says of the constructor a class declares.
 #[derive(Debug, Clone)]
@@ -104,11 +110,19 @@ impl<'program> Front<'program, '_> {
         declaring: &Expression<'program>,
         position: &Expression<'program>,
     ) -> Result<mir::Expression, Unsupported> {
-        let tables = body.tables;
         let class = self.expression(body, declaring)?;
         let index = self.expression(body, position)?;
-        let held = body.temporary(Type::Text);
-        let at = body.temporary(Type::Int);
+        let function = match body.tables.reflection(DEFAULT_VALUE) {
+            Some(function) => function,
+            None => self.defaults_function(body.tables, declaring)?,
+        };
+
+        Ok(mir::Expression::Call(function, vec![class, index]))
+    }
+
+    /// The function that gives the default of a parameter from the class that declares it and its position.
+    fn defaults_function(&self, tables: &Tables, node: &Expression<'program>) -> Result<mir::FunctionId, Unsupported> {
+        let [held, at] = [0, 1].map(mir::Local);
         // A default is read of a `Parameter`, so what no class below matches is a parameter with none.
         let missing = |name: &[u8]| {
             let message = [
@@ -120,9 +134,9 @@ impl<'program> Front<'program, '_> {
             let message = Box::new(mir::Expression::Text(message));
             let error = mir::Expression::Exception(mir::Exception::ArgumentOutOfRange, message);
 
-            mir::Expression::Throw(Box::new(self.at(declaring, error)), Type::Mixed)
+            mir::Expression::Throw(Box::new(error), Type::Mixed)
         };
-        let mut found = missing(b"");
+        let mut arms = Vec::new();
         for (key, template) in &tables.templates {
             let Some(reflected) = template.reflected.as_ref().filter(|reflected| reflected.declaring == *key) else {
                 continue;
@@ -131,34 +145,29 @@ impl<'program> Front<'program, '_> {
             let Some(text) = type_text(&tables.templates, &tables.interfaces, &class) else {
                 continue;
             };
+            let mut found = missing(b"");
             for (taken, position) in reflected.parameters.iter().zip(0..) {
                 let value = match &taken.default {
                     Some(default) => boxed_default(default),
                     None => Some(missing(&taken.name)),
                 };
                 let Some(value) = value else {
-                    return self.refuse(declaring, "This default value as an `Any`");
+                    return self.refuse(node, "This default value as an `Any`");
                 };
-                let named = mir::Expression::Text(text.clone());
-                let same_class = mir::Expression::Binary(
-                    mir::Binary::Equal,
-                    Type::Text,
-                    Box::new(mir::Expression::Local(held)),
-                    Box::new(named),
-                );
-                let same_position = mir::Expression::Binary(
+                let same = mir::Expression::Binary(
                     mir::Binary::Equal,
                     Type::Int,
                     Box::new(mir::Expression::Local(at)),
                     Box::new(mir::Expression::Int(position)),
                 );
-                let both = mir::Expression::And(Box::new(same_class), Box::new(same_position));
-                found = mir::Expression::Conditional(Box::new(both), Box::new(value), Box::new(found));
+                found = mir::Expression::Conditional(Box::new(same), Box::new(value), Box::new(found));
             }
+            arms.push((text, found));
         }
-        let read = mir::Expression::Then(Box::new(mir::Expression::Assign(at, Box::new(index))), Box::new(found));
+        let found = by_text(arms, held, &missing(b""));
+        let locals = vec![Type::Text, Type::Int];
 
-        Ok(mir::Expression::Then(Box::new(mir::Expression::Assign(held, Box::new(class))), Box::new(read)))
+        Ok(tables.reflecting(DEFAULT_VALUE, 2, locals, Type::Mixed, found))
     }
 
     /// The `Constructor` of the class the value of `object` names, or null for a class with none. The classes it can
@@ -168,7 +177,21 @@ impl<'program> Front<'program, '_> {
         body: &mut Body<'_>,
         object: &Expression<'program>,
     ) -> Result<mir::Expression, Unsupported> {
-        let tables = body.tables;
+        let value = self.expression(body, object)?;
+        let function = match body.tables.reflection(CONSTRUCTORS) {
+            Some(function) => function,
+            None => self.constructors_function(body.tables, object)?,
+        };
+
+        Ok(mir::Expression::Call(function, vec![value]))
+    }
+
+    /// The function that gives the `Constructor` of the class a class value names.
+    fn constructors_function(
+        &self,
+        tables: &Tables,
+        object: &Expression<'program>,
+    ) -> Result<mir::FunctionId, Unsupported> {
         let library = |name: &[u8]| Instance { class: name.to_vec(), arguments: Vec::new() };
         let made = |name: &[u8]| {
             let instance = library(name);
@@ -183,13 +206,11 @@ impl<'program> Front<'program, '_> {
         else {
             return self.refuse(object, "`constructor()` without the classes it gives");
         };
-        let value = self.expression(body, object)?;
-        let held = body.temporary(Type::Text);
         let declared = tables.templates.keys().map(|key| library(key));
         let mut instances: Vec<Instance> = tables.classes.keys().cloned().chain(declared).collect();
         instances.sort();
         instances.dedup();
-        let mut found = mir::Expression::Null(Type::Object);
+        let mut arms = Vec::new();
         for instance in instances {
             let Some(template) = tables.templates.get(&instance.class) else {
                 continue;
@@ -242,17 +263,68 @@ impl<'program> Front<'program, '_> {
                 let message = Box::new(mir::Expression::Text(message));
                 let error = mir::Expression::Exception(mir::Exception::Error, message);
 
-                mir::Expression::Throw(Box::new(self.at(object, error)), Type::Object)
+                mir::Expression::Throw(Box::new(error), Type::Object)
             });
-            let named = Box::new(mir::Expression::Text(text));
-            let matches_it =
-                mir::Expression::Binary(mir::Binary::Equal, Type::Text, Box::new(mir::Expression::Local(held)), named);
-            found = mir::Expression::Conditional(Box::new(matches_it), Box::new(described), Box::new(found));
+            arms.push((text, described));
         }
-        let read = mir::Expression::Assign(held, Box::new(value));
+        let found = by_text(arms, mir::Local(0), &mir::Expression::Null(Type::Object));
 
-        Ok(mir::Expression::Then(Box::new(read), Box::new(found)))
+        Ok(tables.reflecting(CONSTRUCTORS, 1, vec![Type::Text], Type::Object, found))
     }
+}
+
+impl Tables {
+    /// The function of the program that reads `what` of a class, once one is written.
+    pub(super) fn reflection(&self, what: &'static str) -> Option<mir::FunctionId> {
+        self.added.lock().unwrap_or_else(PoisonError::into_inner).reflections.get(what).copied()
+    }
+
+    /// Writes the function of the program that reads `what` of a class, which gives `found`.
+    pub(super) fn reflecting(
+        &self,
+        what: &'static str,
+        parameters: usize,
+        locals: Vec<Type>,
+        returns: Type,
+        found: mir::Expression,
+    ) -> mir::FunctionId {
+        let body = vec![mir::Statement::Return(Some(found))];
+        let function = self.written(what, parameters, locals, returns, body);
+        self.added.lock().unwrap_or_else(PoisonError::into_inner).reflections.insert(what, function);
+
+        function
+    }
+}
+
+/// What the class named by the text in `held` gives, of `arms` by class value, or `none`. It halves the arms at each
+/// comparison, so it compares no more texts than the logarithm of the classes.
+pub(super) fn by_text(
+    mut arms: Vec<(Vec<u8>, mir::Expression)>,
+    held: mir::Local,
+    none: &mir::Expression,
+) -> mir::Expression {
+    arms.sort_by(|(first, _), (second, _)| first.cmp(second));
+    halved(arms, held, none)
+}
+
+fn halved(mut arms: Vec<(Vec<u8>, mir::Expression)>, held: mir::Local, none: &mir::Expression) -> mir::Expression {
+    let compared = |operator, text: &[u8]| {
+        let named = Box::new(mir::Expression::Text(text.to_vec()));
+
+        Box::new(mir::Expression::Binary(operator, Type::Text, Box::new(mir::Expression::Local(held)), named))
+    };
+    if arms.len() > 2 {
+        let upper = arms.split_off(arms.len() / 2);
+        let middle = upper.first().map(|(text, _)| text.clone()).unwrap_or_default();
+        let below = compared(mir::Binary::Less, &middle);
+        let lower = Box::new(halved(arms, held, none));
+
+        return mir::Expression::Conditional(below, lower, Box::new(halved(upper, held, none)));
+    }
+
+    arms.into_iter().fold(none.clone(), |found, (text, value)| {
+        mir::Expression::Conditional(compared(mir::Binary::Equal, &text), Box::new(value), Box::new(found))
+    })
 }
 
 fn boxed_default(default: &Fallback) -> Option<mir::Expression> {
