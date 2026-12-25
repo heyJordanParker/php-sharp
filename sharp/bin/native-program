@@ -5582,6 +5582,12 @@ public class CountTests
         return this.count;
     }
 
+    [Test(arguments: ["a/b", "é"])]
+    public void named(string name)
+    {
+        Expect.that(name == "a/b");
+    }
+
     [Test]
     public void skipped()
     {
@@ -5592,21 +5598,24 @@ public class CountTests
 }
 SHARP
 "$sharp" debug native "$project/tested" --tests --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
-printf '["Tests\\\\CommandsTests::greets","Tests\\\\CountTests::holds","Tests\\\\CountTests::fails","Tests\\\\CountTests::breaks","Tests\\\\CountTests::compares"]' > list.json
+printf '["Tests\\\\CommandsTests::greets","Tests\\\\CountTests::holds","Tests\\\\CountTests::fails","Tests\\\\CountTests::breaks","Tests\\\\CountTests::compares","Tests\\\\CountTests::named"]' > list.json
 local share separator=$'\x1e'
 for share in "0 1" "1 2"; do
   SHARP_TEST_LIST=list.json "$project/tested" run $share
 done > tested.out
 diff - tested.out <<OUTPUT
-${separator}{"cases":[{"at":0,"label":"greets()","test":"Tests\\\\CommandsTests::greets"},{"at":1,"label":"breaks()","test":"Tests\\\\CountTests::breaks"},{"at":2,"label":"compares()","test":"Tests\\\\CountTests::compares"},{"at":3,"label":"fails()","test":"Tests\\\\CountTests::fails"},{"at":4,"label":"holds()","test":"Tests\\\\CountTests::holds"}]}
+${separator}{"cases":[{"at":0,"label":"greets()","test":"Tests\\\\CommandsTests::greets"},{"at":1,"label":"breaks()","test":"Tests\\\\CountTests::breaks"},{"at":2,"label":"compares()","test":"Tests\\\\CountTests::compares"},{"at":3,"label":"fails()","test":"Tests\\\\CountTests::fails"},{"at":4,"label":"holds()","test":"Tests\\\\CountTests::holds"},{"at":5,"label":"named(\\"a\\\\/b\\")","test":"Tests\\\\CountTests::named"},{"at":6,"label":"named(\\"\\\\u00e9\\")","test":"Tests\\\\CountTests::named"}]}
 ${separator}{"at":0,"failure":null}
 ${separator}{"at":1,"failure":"$PWD/tests/CountTests.sharp:24: Sharp\\\\InvalidOperationException: no \\"count\\""}
 ${separator}{"at":2,"failure":"$PWD/tests/CountTests.sharp:30: (this.next() + this.next() → 3) == 4"}
 ${separator}{"at":3,"failure":"$PWD/tests/CountTests.sharp:17: Expectation failed"}
 ${separator}{"at":4,"failure":null}
-${separator}{"cases":[{"at":1,"label":"breaks()","test":"Tests\\\\CountTests::breaks"},{"at":3,"label":"fails()","test":"Tests\\\\CountTests::fails"}]}
+${separator}{"at":5,"failure":null}
+${separator}{"at":6,"failure":"$PWD/tests/CountTests.sharp:45: (name → \\"é\\") == \\"a/b\\""}
+${separator}{"cases":[{"at":1,"label":"breaks()","test":"Tests\\\\CountTests::breaks"},{"at":3,"label":"fails()","test":"Tests\\\\CountTests::fails"},{"at":5,"label":"named(\\"a\\\\/b\\")","test":"Tests\\\\CountTests::named"}]}
 ${separator}{"at":1,"failure":"$PWD/tests/CountTests.sharp:24: Sharp\\\\InvalidOperationException: no \\"count\\""}
 ${separator}{"at":3,"failure":"$PWD/tests/CountTests.sharp:17: Expectation failed"}
+${separator}{"at":5,"failure":null}
 OUTPUT
 echo "The native test program's lines ran as expected."
 }

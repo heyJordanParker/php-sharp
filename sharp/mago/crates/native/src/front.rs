@@ -3,6 +3,7 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeSet;
+use std::fmt::Write as _;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::PoisonError;
@@ -606,7 +607,9 @@ struct DeclaredMethod {
     /// Whether its first parameter is the receiver of its `extension` block, which a call on a value passes.
     receives: bool,
     /// Whether `sharp test` runs it, as `[Test]` marks it.
-    test: bool,
+    /// Each run of a `[Test]` method, with the argument it takes when the attribute gives arguments. None for a method
+    /// that is no test.
+    test: Option<Vec<Option<Fallback>>>,
 }
 
 /// Every class of the program, with the ids of its class and of its functions.
@@ -1414,14 +1417,35 @@ impl Tables {
                     {
                         main = Some((function, taken.gives, taken.returns, method.is_static));
                     }
-                    if tests && method.test {
-                        tested.push(TestMethod {
-                            instance: instance.clone(),
-                            class: template.name.clone(),
-                            method: method.name.clone(),
-                            function,
-                            gives: taken.gives,
-                        });
+                    if tests && let Some(runs) = &method.test {
+                        for argument in runs {
+                            let mut given = Vec::new();
+                            let mut label = String::new();
+                            if let Some(argument) = argument {
+                                let value = match taken.parameters.as_slice() {
+                                    [kind] => argument.value(*kind, &classes),
+                                    _ => None,
+                                };
+                                let Some(value) = value else {
+                                    let name = String::from_utf8_lossy(&method.name);
+                                    return Err(format!(
+                                        "`{name}` takes a test's argument as another type, which is not compiled yet."
+                                    ));
+                                };
+                                given.push(value);
+                                label = argument.json();
+                            }
+                            let name = String::from_utf8_lossy(&method.name);
+                            tested.push(TestMethod {
+                                instance: instance.clone(),
+                                class: template.name.clone(),
+                                method: method.name.clone(),
+                                label: format!("{name}({label})").into_bytes(),
+                                arguments: given,
+                                function,
+                                gives: taken.gives,
+                            });
+                        }
                     }
                     signatures.insert((instance.clone(), method.name.clone(), types), Arc::new(taken));
                 }
@@ -2853,6 +2877,9 @@ struct TestMethod {
     instance: Instance,
     class: Vec<u8>,
     method: Vec<u8>,
+    /// How `sharp test` shows this run, as `adds(1)`.
+    label: Vec<u8>,
+    arguments: Vec<mir::Expression>,
     function: mir::FunctionId,
     /// What an `async` method's `Async` gives.
     gives: Option<Option<Type>>,
@@ -2869,32 +2896,34 @@ fn test_run(container: &mut Container<'_>, tested: &[TestMethod]) -> Result<mir:
         mir::Expression::Text([class.as_slice(), b"::", &test.method].concat())
     };
     let mut body = Vec::new();
-    for test in tested {
-        let label = mir::Expression::Text([test.method.as_slice(), b"()"].concat());
-        body.push(told("sharp_test_add", vec![named(test), label]));
+    let at = |run: usize| mir::Expression::Int(run as i64);
+    for (run, test) in tested.iter().enumerate() {
+        let label = mir::Expression::Text(test.label.clone());
+        body.push(told("sharp_test_add", vec![at(run), named(test), label]));
     }
     body.push(told("sharp_test_list", Vec::new()));
     let mut runs = Vec::new();
     for test in tested {
         let receiver = container.object(&test.instance)?;
-        let call = mir::Expression::Call(test.function, vec![receiver]);
+        let passed = std::iter::once(receiver).chain(test.arguments.iter().cloned()).collect();
+        let call = mir::Expression::Call(test.function, passed);
         let call = match test.gives {
             Some(gives) => mir::Expression::Await(Box::new(call), gives),
             None => call,
         };
-        runs.push((named(test), call));
+        runs.push(call);
     }
     let mut locals = std::mem::take(&mut container.locals);
-    for (name, call) in runs {
+    for (run, call) in runs.into_iter().enumerate() {
         let thrown = mir::Local(locals.len());
         locals.push(Type::Object);
-        let failed = told("sharp_test_failed", vec![name.clone(), mir::Expression::Local(thrown)]);
+        let failed = told("sharp_test_failed", vec![at(run), mir::Expression::Local(thrown)]);
         let ran = mir::Statement::Try {
-            body: vec![mir::Statement::Evaluate(call), told("sharp_test_passed", vec![name.clone()])],
+            body: vec![mir::Statement::Evaluate(call), told("sharp_test_passed", vec![at(run)])],
             catches: vec![mir::Catch { types: Vec::new(), local: Some(thrown), body: vec![failed] }],
             finally: Vec::new(),
         };
-        let condition = mir::Expression::Runtime("sharp_test_runs", Type::Bool, vec![name]);
+        let condition = mir::Expression::Runtime("sharp_test_runs", Type::Bool, vec![at(run)]);
         body.push(mir::Statement::If { condition, then: vec![ran], otherwise: Vec::new() });
     }
     body.push(mir::Statement::Return(None));
@@ -3404,7 +3433,7 @@ impl<'program, 'check> Front<'program, 'check> {
                         takes_console: false,
                         when_used: false,
                         receives: false,
-                        test: false,
+                        test: None,
                     });
                 }
                 ClassLikeMember::Indexer(indexer) => {
@@ -3517,7 +3546,7 @@ impl<'program, 'check> Front<'program, 'check> {
             takes_console: false,
             when_used: false,
             receives: false,
-            test: false,
+            test: None,
         })
     }
 
@@ -3560,24 +3589,45 @@ impl<'program, 'check> Front<'program, 'check> {
             takes_console: false,
             when_used: false,
             receives: false,
-            test: self.marked_test(method)?,
+            test: self.test_runs(method)?,
         })
     }
 
-    /// Whether `[Test]` marks the method.
-    fn marked_test(&self, method: &Method<'_>) -> Result<bool, Unsupported> {
-        let attributes = method.attribute_lists.iter().flat_map(|list| list.attributes.iter());
-        for attribute in attributes {
-            if self.checked.names().get(&attribute.name).eq_ignore_ascii_case(TEST) {
-                if attribute.argument_list.as_ref().is_some_and(|list| !list.arguments.is_empty()) {
-                    return self.refuse(method, "A `[Test]` with arguments");
+    /// The runs of a method `[Test]` marks: one, or one for each of its `arguments`.
+    fn test_runs(&self, method: &Method<'_>) -> Result<Option<Vec<Option<Fallback>>>, Unsupported> {
+        let mut attributes = method.attribute_lists.iter().flat_map(|list| list.attributes.iter());
+        let Some(attribute) =
+            attributes.find(|attribute| self.checked.names().get(&attribute.name).eq_ignore_ascii_case(TEST))
+        else {
+            return Ok(None);
+        };
+        let Some(argument) = attribute.argument_list.as_ref().and_then(|list| list.arguments.first()) else {
+            return Ok(Some(vec![None]));
+        };
+        let Some(Expression::Array(array)) = argument.value() else {
+            return self.refuse(method, "A `[Test]` with `arguments` that are no written list");
+        };
+        let mut runs = Vec::new();
+        for element in array.elements.iter() {
+            let ArrayElement::Value(element) = element else {
+                return self.refuse(method, "A `[Test]` with `arguments` that are no written list");
+            };
+            runs.push(Some(match element.value {
+                Expression::Literal(Literal::Null(_)) => Fallback::Null,
+                Expression::Literal(Literal::True(_)) => Fallback::Bool(true),
+                Expression::Literal(Literal::False(_)) => Fallback::Bool(false),
+                Expression::Literal(Literal::Integer(integer)) => match integer.value.map(i64::try_from) {
+                    Some(Ok(value)) => Fallback::Int(value),
+                    _ => return self.refuse(method, "A test's argument past `int`'s range"),
+                },
+                Expression::Literal(Literal::String(text)) if text.value.is_some() => {
+                    Fallback::Text(text.value.unwrap_or_default().to_vec())
                 }
-
-                return Ok(true);
-            }
+                _ => return self.refuse(method, "A test's argument other than a written `int`, `bool` or `string`"),
+            }));
         }
 
-        Ok(false)
+        Ok(Some(runs))
     }
 
     /// A member of an `extension` block is the static method it runs as, whose first parameter is the receiver, and
@@ -3634,7 +3684,7 @@ impl<'program, 'check> Front<'program, 'check> {
             computed: false,
             when_used: false,
             receives: false,
-            test: false,
+            test: None,
             is_async: false,
             yields: false,
             variadic: false,
@@ -3720,7 +3770,7 @@ impl<'program, 'check> Front<'program, 'check> {
             takes_console: false,
             when_used: false,
             receives: false,
-            test: false,
+            test: None,
         })
     }
 
@@ -4145,7 +4195,7 @@ impl<'program, 'check> Front<'program, 'check> {
             takes_console: false,
             when_used: false,
             receives: false,
-            test: false,
+            test: None,
         };
         let mut constructs = false;
         // Each parameter of an event is a property of it.
@@ -4448,7 +4498,7 @@ impl<'program, 'check> Front<'program, 'check> {
                         takes_console: false,
                         when_used: false,
                         receives: false,
-                        test: false,
+                        test: None,
                     });
                     item.name.value
                 }
@@ -9503,6 +9553,35 @@ enum Fallback {
 }
 
 impl Fallback {
+    /// As a test's label shows the argument, which PHP's `json_encode` writes.
+    fn json(&self) -> String {
+        match self {
+            Fallback::Bool(value) => value.to_string(),
+            Fallback::Int(value) => value.to_string(),
+            Fallback::Text(value) => {
+                let mut json = String::from("\"");
+                for character in String::from_utf8_lossy(value).chars() {
+                    match character {
+                        '"' | '\\' | '/' => json.extend(['\\', character]),
+                        '\n' => json.push_str("\\n"),
+                        '\r' => json.push_str("\\r"),
+                        '\t' => json.push_str("\\t"),
+                        ' '..='~' => json.push(character),
+                        _ => {
+                            for unit in character.encode_utf16(&mut [0; 2]) {
+                                let _ = write!(json, "\\u{unit:04x}");
+                            }
+                        }
+                    }
+                }
+                json.push('"');
+
+                json
+            }
+            Fallback::Null | Fallback::Float(_) | Fallback::EmptyList | Fallback::Case(..) => "null".to_owned(),
+        }
+    }
+
     /// The value in a parameter of the type, or none for one it does not stand in as written.
     fn value(&self, kind: Type, classes: &HashMap<Instance, Arc<ClassInfo>>) -> Option<mir::Expression> {
         let written = match (self, kind) {
@@ -9711,7 +9790,7 @@ fn declared_accessor(name: Vec<u8>, kind: Written) -> DeclaredMethod {
         takes_console: false,
         when_used: false,
         receives: false,
-        test: false,
+        test: None,
     }
 }
 

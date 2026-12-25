@@ -16,6 +16,8 @@ use crate::throw::Exception;
 use crate::value::Text;
 
 struct Case {
+    /// Which of the program's runs it is, since one test has a run for each of its arguments.
+    run: i64,
     test: String,
     label: String,
 }
@@ -54,9 +56,9 @@ fn say(report: &str) {
     let _ = writeln!(output, "\u{1e}{report}").and_then(|()| output.flush());
 }
 
-/// The test's place among the listed ones.
-fn place(test: &str) -> Option<usize> {
-    CASES.lock().unwrap_or_else(PoisonError::into_inner).iter().position(|case| case.test == test)
+/// The run's place among the listed ones.
+fn place(run: i64) -> Option<usize> {
+    CASES.lock().unwrap_or_else(PoisonError::into_inner).iter().position(|case| case.run == run)
 }
 
 fn is_mine(at: usize) -> bool {
@@ -78,14 +80,14 @@ pub extern "C" fn sharp_test_checks(file: ManuallyDrop<Text>, line: i64) -> bool
 
 /// Keeps the test when `sharp test` lists it.
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_test_add(test: ManuallyDrop<Text>, label: ManuallyDrop<Text>) -> bool {
+pub extern "C" fn sharp_test_add(run: i64, test: ManuallyDrop<Text>, label: ManuallyDrop<Text>) -> bool {
     let test = String::from_utf8_lossy(&test).into_owned();
     let listed = process::getenv(b"SHARP_TEST_LIST")
         .and_then(|file| std::fs::read(String::from_utf8_lossy(&file).as_ref()).ok())
         .is_some_and(|list| String::from_utf8_lossy(&list).contains(&quoted(&test)));
     if listed {
         let label = String::from_utf8_lossy(&label).into_owned();
-        CASES.lock().unwrap_or_else(PoisonError::into_inner).push(Case { test, label });
+        CASES.lock().unwrap_or_else(PoisonError::into_inner).push(Case { run, test, label });
     }
 
     listed
@@ -110,13 +112,13 @@ pub extern "C" fn sharp_test_list() -> bool {
 
 /// Whether this process runs the test.
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_test_runs(test: ManuallyDrop<Text>) -> bool {
-    place(&String::from_utf8_lossy(&test)).is_some_and(is_mine)
+pub extern "C" fn sharp_test_runs(run: i64) -> bool {
+    place(run).is_some_and(is_mine)
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_test_passed(test: ManuallyDrop<Text>) -> bool {
-    let at = place(&String::from_utf8_lossy(&test)).unwrap_or_default();
+pub extern "C" fn sharp_test_passed(run: i64) -> bool {
+    let at = place(run).unwrap_or_default();
     say(&format!("{{\"at\":{at},\"failure\":null}}"));
 
     true
@@ -126,8 +128,8 @@ pub extern "C" fn sharp_test_passed(test: ManuallyDrop<Text>) -> bool {
 ///
 /// `exception` points at an exception object whose name and file point at their bytes, and whose message is a `string`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn sharp_test_failed(test: ManuallyDrop<Text>, exception: *const Exception) -> bool {
-    let at = place(&String::from_utf8_lossy(&test)).unwrap_or_default();
+pub unsafe extern "C" fn sharp_test_failed(run: i64, exception: *const Exception) -> bool {
+    let at = place(run).unwrap_or_default();
     // SAFETY: the caller's contract above.
     let exception = unsafe { exception.as_ref() };
     let (file, line) = CHECK.lock().unwrap_or_else(PoisonError::into_inner).clone();
