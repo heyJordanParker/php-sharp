@@ -322,6 +322,11 @@ const FUNCTIONS: &[(&str, Function)] = &[
     }),
     ("array_udiff_assoc(array $array, ...$rest)", |a| by_value(a, false)),
     ("array_uintersect_assoc(array $array, ...$rest)", |a| by_value(a, true)),
+    ("array_change_key_case(array $array, int $case=)", |a| {
+        let upper = a.get(1).map_or(0, int) != 0;
+
+        Ok(Mixed::Array(array::array_change_key_case(&array_of(at(a, 0))?, upper)))
+    }),
     ("array_diff_key(array $array, array ...$arrays)", |a| {
         Ok(Mixed::Array(array::array_diff_key(&array_of(at(a, 0))?, &arrays(&a[1..])?)))
     }),
@@ -1091,6 +1096,14 @@ const FUNCTIONS: &[(&str, Function)] = &[
         Ok(or_false(found.map(Mixed::text)))
     }),
     ("soundex(string $string)", |a| Ok(Mixed::text(&string::soundex(&bytes(at(a, 0)))))),
+    ("strnatcmp(string $string1, string $string2)", |a| {
+        Ok(Mixed::Int(string::natural_order(&bytes(at(a, 0)), &bytes(at(a, 1)), false)))
+    }),
+    ("strnatcasecmp(string $string1, string $string2)", |a| {
+        Ok(Mixed::Int(string::natural_order(&bytes(at(a, 0)), &bytes(at(a, 1)), true)))
+    }),
+    ("quoted_printable_encode(string $string)", |a| Ok(written(string::quoted_printable_encode(&bytes(at(a, 0)))))),
+    ("quoted_printable_decode(string $string)", |a| Ok(written(string::quoted_printable_decode(&bytes(at(a, 0)))))),
     ("chunk_split(string $string, int $length=, string $separator=)", |a| {
         let length = a.get(1).map_or(76, int);
         let end = optional(a, 2).unwrap_or_else(|| b"\r\n".to_vec());

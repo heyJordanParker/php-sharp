@@ -506,6 +506,27 @@ fn main() {
             }
             code
         });
+        answered!("strnatcmp", size, |v| text(v), i64::from(black_box(data).cmp(black_box(data)) as i8));
+        answered!("strnatcasecmp", size, |v| text(v), {
+            let lowered = |held: &[u8]| held.to_ascii_lowercase();
+            i64::from(lowered(black_box(data)).cmp(&lowered(black_box(data))) as i8)
+        });
+        answered!("quoted_printable_encode", size, |v| v, {
+            let mut written = Vec::with_capacity(data.len());
+            let mut line = 0;
+            for &byte in black_box(data) {
+                if line == 75 {
+                    written.extend_from_slice(b"=\r\n");
+                    line = 0;
+                }
+                written.push(byte);
+                line += 1;
+            }
+            written
+        });
+        answered!("quoted_printable_decode", size, |v| v, {
+            black_box(data).split(|&byte| byte == b'=').collect::<Vec<_>>().concat()
+        });
         answered!("ucfirst", size, |v| v, {
             let mut raised = black_box(data).to_vec();
             raised[0].make_ascii_uppercase();
@@ -895,6 +916,10 @@ fn main() {
         });
         case("ksort", size, None, || black_box(&ints).iter().copied().enumerate().collect::<IndexMap<_, _>>());
         // Each sorts both arrays by the caller's comparison. Those by value then walk them side by side.
+        let named: Vec<(String, usize)> = (0..ints.len()).map(|n| (format!("Key{n}"), n)).collect();
+        case("array_change_key_case", size, None, || {
+            black_box(&named).iter().map(|(key, value)| (key.to_ascii_lowercase(), *value)).collect::<IndexMap<_, _>>()
+        });
         for (name, shared) in [("array_udiff", false), ("array_uintersect", true)] {
             case(name, size, None, || walked(black_box(&ints), black_box(&ints), shared));
         }

@@ -291,6 +291,10 @@ fn main() {
         case("hex2bin", size, None, || string::hex2bin(black_box(&string::bin2hex(data))));
         answered!("stristr", size, |v| v.unwrap().to_vec(), string::stristr(black_box(data), b"WORLD", false));
         answered!("soundex", size, |v| v.to_vec(), string::soundex(black_box(data)));
+        answered!("strnatcmp", size, |v| text(v), string::natural_order(black_box(data), black_box(data), false));
+        answered!("strnatcasecmp", size, |v| text(v), string::natural_order(black_box(data), black_box(data), true));
+        answered!("quoted_printable_encode", size, |v| v, string::quoted_printable_encode(black_box(data)));
+        answered!("quoted_printable_decode", size, |v| v, string::quoted_printable_decode(black_box(data)));
     }
     for (size, path) in [("short", "/etc/hosts"), ("long", long_path.as_str())] {
         answered!("basename", size, |v| v.to_vec(), string::basename(black_box(path.as_bytes()), b""));
@@ -588,6 +592,11 @@ fn sorts() {
             copy
         });
         compared_cases(size, &ints);
+        let mut named = Array::new();
+        for n in 0..count {
+            named.insert(Key::Text(Text::new(format!("Key{n}").into_bytes())), Mixed::Int(n));
+        }
+        case("array_change_key_case", size, None, || array::array_change_key_case(black_box(&named), false));
         case("usort", size, None, || {
             let mut copy = ints.clone();
             sort::usort(&mut copy, &mut |args| match args {
