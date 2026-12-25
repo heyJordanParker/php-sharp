@@ -10,15 +10,15 @@ The language owner, 12-25, on a Proposal to print the name of a test that has ru
 
 > What is the precedent for test suites outputting shit
 
-- `### Precedent`: Bazel's `bazel test`, which `sharp test` already copies to decide which tests run.
+- `### Precedent`: .NET's `dotnet test`. `sharp`'s commands are already copied from the .NET CLI.
 
 > also keep in mind that test output that's too rich can fill up agent context windows (& agents run this, not people) so we need to use a precedent that works in 2026 for agent development
 
-- `## UX`: one line for each failed test, at most 20 of them, nothing for one that passed, and the rest in a file. Bun and Vitest print only the failures to an agent too.
+- .NET's test platform finds out when an agent runs it, and then prints only what failed. `sharp test` always prints that.
 
 > shift left, propose a fix of the problem, not the symptom & make sure it has SYSTEM precedent
 
-- `## Architecture`: `sharp test` reads its test processes while they run. All five faults of the output come from reading them at the end.
+- `## Architecture`: `sharp test` reads its test processes while they run. All five faults come from reading them at the end.
 
 ## Related requests
 
@@ -45,7 +45,7 @@ With it back: today's `sharp test` of the same project printed only what the bui
 
 ## Why
 
-An agent goes from a failed run to the fix with no second run, and never reads more than about 6,000 characters.
+An agent goes from a failed run to the fix with no second run, and its context isn't filled with what it can't use.
 
 ## Goal
 
@@ -57,30 +57,32 @@ The build's INFO lines, then nothing until the last test ends, then a line for e
 
 ## Solution
 
-`sharp test` runs and reports tests as Bazel does. Each test has 60 seconds. A failed test is one line, printed when it fails, and what it printed is in a file of its own. A passed test prints nothing.
+`sharp test` runs and reports tests as `dotnet test` does for an agent. Each failed test is a block, printed when it fails, with its place, both values and what it printed. A passed test prints nothing. Each test has 60 seconds.
 
 ## User's perspective
 
 - **They can** read what failed while the rest runs, and trust that a run ends.
 - **They no longer** search for an endless test, or run a test again to see what it printed.
 - **Stays:** which tests run, `--filter`, `--all`, `--threads`, both values of a failed check, and the exit code.
-- **They give up** a test that takes over 60 seconds, unless the run says so with `--timeout`. Constructor's 131 tests take 4.5 seconds together, on a Mac at a load of 133.
+- **They give up** a test that takes over 60 seconds, unless the run says so with `--test-timeout`. Constructor's 131 tests take 4.5 seconds together, on a Mac at a load of 133.
 
 ## UX
 
 An agent edits `Orders` and runs the tests. One of them now never ends:
 
 ```text title="sharp test"
-✘ CommandsTests.greets at tests/CommandsTests.sharp:15: (console.written → ["Hello.\n", "pricing 1\n"]) == ["Hello.\n"]
-✘ OrdersTests.refundsOnce at tests/OrdersTests.sharp:11: (new Orders(console).total(4) → 8) == 9
-✘ OrdersTests.ships(1) at tests/OrdersTests.sharp:14: (new Orders(console).total(day) → 2) == 40. 14 more of its 15 cases failed.
-✘ OrdersTests.waits at app/Orders.sharp:23: it ran for 60 seconds and was ended.
-✘ Test run with 2,019 tests failed after 60.4 seconds: 18 failed, 2,001 passed. What each printed is in .sharp/tests/.
+failed OrdersTests.refundsOnce (1 ms)
+  tests/OrdersTests.sharp:11: (new Orders(console).total(4) → 8) == 9
+  Printed: pricing 4
+failed OrdersTests.ships(1), and 14 more of its 15 cases (1 ms)
+  tests/OrdersTests.sharp:14: (new Orders(console).total(day) → 2) == 40
+failed OrdersTests.waits (60 s)
+  app/Orders.sharp:23: it ran past 60 seconds and was ended.
+✘ Test run with 2,018 tests failed after 60.4 seconds: 17 failed, 2,001 passed.
 ```
 
-1. The first three lines are there within a second, so the agent fixes them while the run goes on.
-2. The fourth names the line the test was on, so the agent opens `Orders.sharp` at its loop.
-3. `.sharp/tests/OrdersTests.ships.log` holds what `ships` printed for each day, and each failure's stack.
+1. The first two blocks are there within a second, so the agent fixes them while the run goes on.
+2. The third names the line the test was on, so the agent opens `Orders.sharp` at its loop.
 
 With no failure:
 
@@ -88,11 +90,10 @@ With no failure:
 ✔ Test run with 3 tests passed after 0.041 seconds. Skipped 9,998 tests this edit can't reach.
 ```
 
-Every rule of the output:
-
-- **One line for one test,** cut at 300 characters. The file holds it whole. A test with arguments shows its first failed case and counts the others.
-- **At most 20 failed tests,** then "480 more tests failed. Each has its file in .sharp/tests/.".
-- **A test that ends its process** fails alone, with the last line the process wrote. The tests after it run in a new process.
+- **A test with arguments** is one block, with its first failed case and the count of the others.
+- **After 20 failed tests the run stops,** and its last line says how many tests didn't run. They run the next time, as failed ones do. `--maximum-failed-tests` changes the 20.
+- **What a test printed** is cut to its last 10 lines, and a value to 300 characters. `--output detailed` cuts nothing.
+- **A test that ends its process** fails alone, with what the process wrote last. The tests after it run in a new one.
 - **The build's INFO lines are gone** from `sharp test`. Its errors and warnings stay.
 
 The language owner asked for new output, and has approved none of these lines yet.
@@ -102,11 +103,10 @@ UX.md of `sharp/mago`:
 ```diff
  ## Run the tests
 -Sees: the build's INFO lines, then the last line. A failed test prints its file, line and both values.
-+Sees: the last line alone when every test passes. A failed test prints one line as it fails, with its class, file, line and both values. The last line counts the failed and the passed tests.
-+Goes to: the shell, or `.sharp/tests/<Class>.<test>.log`, which holds all that a failed test printed.
++Sees: the last line alone when every test passes. A failed test prints a block as it fails, with its class, file, line, both values and what it printed. After 20 failed tests the run stops. The last line counts the failed, the passed and the tests that didn't run.
 +
 +## Have an endless test stopped
-+Sees: after 60 seconds, or the seconds `--timeout` gives, "OrdersTests.waits at app/Orders.sharp:23: it ran for 60 seconds and was ended." The other tests run on, and the exit code is 1.
++Sees: after 60 seconds, or the seconds `--test-timeout` gives, the test's block with "app/Orders.sharp:23: it ran past 60 seconds and was ended." The other tests run on, and the exit code is 1.
 +Goes to: the shell.
 ```
 
@@ -122,24 +122,25 @@ AFTER    sharp test ──starts──▶ test processes
                     ◀──"case 7 starts", what it prints, "case 7 failed", as it happens──
            │ knows the running case of each process, and since when
            ├─▶ past the limit: ends the process, fails that case, starts a new one for the rest
-           ├─▶ a failed test: its line to the output, all it printed to .sharp/tests/
+           ├─▶ a failed test: its block to the output
            └─▶ a passed test: into tests.json, as today
 ```
 
 - **`tests.php` prints a line before each case,** beside the one after it. What comes between is that case's own output.
 - **An endless test gets a signal first.** The runner answers with the stack, which names the line of the loop. A process that is silent for 1 second is killed.
+- **`tests.json` is the only record, and holds passed tests alone,** as today. A test that failed, was ended or didn't run isn't in it, so the next run never skips it.
 - **A native test program prints the same lines,** so nothing here depends on PHP's engine.
 - **Cost:** one more short line for each case.
 
 The five questions:
 
-1. One Precedent, Bazel's `bazel test`.
-2. The Module already named Bazel for which tests run. Now it covers how they run and report too.
-3. The work needs which case runs where, since when, and what it printed. `sharp test` works these out from the lines it reads, and stores only the files.
+1. One Precedent, `dotnet test`.
+2. The Module already copies the .NET CLI's commands. Bazel stays the Precedent for which tests run again.
+3. The work needs which case runs where, since when, and what it printed. `sharp test` works these out from the lines it reads, and stores none of them.
 4. Today's Architecture hides them until the end, so it changes there.
 5. One command, `sharp test`.
 
-Files: `.sharp/tests/`, one file for each failed test, deleted when that test runs again. No Decision is added.
+No Decision is added.
 
 ## sharp, `sharp/mago`
 
@@ -216,7 +217,7 @@ Files: `.sharp/tests/`, one file for each failed test, deleted when that test ru
  - A PHP# developer can keep a project running and restart it when a file changes.
  - A PHP# developer can run the tests an edit can reach, and see how many it skipped.
  - A PHP# developer can run all of a project's tests.
-+- A PHP# developer can see each failed test in one line that says where and why, and read all it printed in a file. (not built)
++- A PHP# developer can see each failed test with its place, both values and what it printed. (not built)
 +- A PHP# developer can have a test that never ends stopped, failed and named. (not built)
  - A PHP# developer can test an app against a real database or server.
  - A PHP# developer can be sure a test reaches nothing real that its test module doesn't bind.
@@ -251,26 +252,22 @@ Files: `.sharp/tests/`, one file for each failed test, deleted when that test ru
 ### Precedent
 
 ```diff
--- Which tests run again: Bazel's `bazel test`. …
-+- Tests: Bazel's `bazel test`. … Each test has a time limit, and one past it is ended and fails. A failed test is a line as it fails, and all it printed is in its own file.
++- How tests run and report: .NET's test platform, behind `dotnet test`, as it prints for an agent.
 ```
 
-The sentences at `…` stay as they are.
+Run on the same tests with `CLAUDECODE=1`, it printed the failed tests alone, each with its values, place and output, and `failed Waits (3s 010ms)` for the endless one. Bun 1.4 and Vitest 5 also have an output for agents, and on that test both ran on until they were stopped from outside.
 
-Run with a passing, a failing and an endless test, Bazel 9.4 printed the failure at once with the path of its log, and ended the endless one as `TIMEOUT`.
-
-- Deviation: the limit is Bazel's for a `small` test, 60 seconds. Its default of 300 is for a whole file of tests, and here each method has a limit.
-- Deviation: the failed check stands in the line. Bazel can't read a test's failure, so it prints only the path.
-- Deviation: a passed test isn't listed, and its output isn't kept.
-- Deviation: 20 failed tests at most. Bazel prints each one.
-
-Rejected: Bun 1.4 and Vitest 5, which have a mode for agents. On an endless loop both named no test, and ran until they were stopped from outside after 40 seconds.
+- Deviation: every run prints what an agent gets there, because agents run `sharp test`.
+- Deviation: each test has a limit, where .NET's tests ask for one with `[Timeout]`. No person watches the run to stop it.
+- Deviation: the run stops after 20 failed tests. `--maximum-failed-tests` has no limit there until it is given.
+- Deviation: a test's cases are one block, and long output is cut. Both keep an agent's context free.
 
 ### API
 
 ```diff
  - The commands `sharp --help` lists.
-+  `sharp test --timeout <seconds>` is new: the limit of each test in this run, 60 without it, as Bazel's `--test_timeout`.
++  `sharp test` takes three new options, each .NET's:
++  `--test-timeout <seconds>`, `--maximum-failed-tests <n>` and `--output detailed`
  - sharp.toml, the project's settings.
  - .sharp/, the compiled project the runtime reads.
 ```
@@ -283,7 +280,7 @@ Rejected: Bun 1.4 and Vitest 5, which have a mode for agents. On an endless loop
 
 Decisions:
 
-- `108-a-tried-rule-is-a-test.md`: such a test reports its smallest failing value in its one line.
+- `108-a-tried-rule-is-a-test.md`: such a test reports its smallest failing value in its block.
 
 Designs: none.
 
@@ -294,20 +291,21 @@ none
 ## Plan
 
 1. `sharp test` reads its processes live, ends a test at its limit, and starts the rest again.
-2. The lines, the files and the counts, in the same release.
+2. The blocks, the limits and the counts, in the same release.
 
 ## Verification
 
-- **Runner:** in `sharp/language-tests`, a project with a test of each kind: failed, failed for 15 arguments, endless, one that ends its process, passed. With `--timeout 1`, its output is the lines of `## UX`, and the tests after the endless one and the dead one passed.
-- **Size:** 500 failed tests print 22 lines and under 7,000 characters.
+- **Runner:** in `sharp/language-tests`, a project with a test of each kind: failed, failed for 15 arguments, endless, one that ends its process, passed. With `--test-timeout 1`, its output is the blocks of `## UX`, and the tests after the endless one and the dead one passed. The next run runs the failed and the ended ones again.
+- **Size:** 500 failed tests print 20 blocks.
 - **Speed:** 10,000 passing tests take no more instructions than before, within 1%.
 
 ## Done when
 
-- A run with one test that loops forever ends within 62 seconds and names that test and the line of its loop. Today it never ends.
-- The run of `## UX` prints 5 lines, where today's prints 21, and a failure stands in the output while other tests still run.
+- A run with one test that loops forever ends within 62 seconds, and names that test and the line of its loop. Today it never ends.
+- A failure stands in the output while other tests still run.
 - `sharp test` in constructor's library prints one line, and passes.
 
 ## Revisions
 
+- 2: .NET's test platform is the one Precedent, for the runner and the output. Refused in 1: Bazel, whose output is not made for agents, and a folder of logs beside `tests.json`.
 - 1: the first.
