@@ -5189,3 +5189,17 @@ fn a_text_makes_a_closure_of_what_it_names() -> Result<(), Box<dyn std::error::E
 
     Ok(())
 }
+
+#[test]
+fn a_text_finds_a_property_by_a_name_it_computes() -> Result<(), Box<dyn std::error::Error>> {
+    let file = std::env::temp_dir().join("sharp-interpret-computed-property.php");
+    let text = "<?php class C { public $ab = 1; public function get($name) { return $this->$name; } } \
+        $c = new C(); $name = 'ab'; $c->$name = 5; $c->{'a' . 'b'} += 2; \
+        echo $c->$name, $c->get('ab'), $c->{$name}, (int) isset($c->$name);";
+    std::fs::write(&file, text)?;
+    let mut output = Vec::new();
+    mago_native::eval::include(&file, false, &mut output)?;
+    assert_eq!(String::from_utf8(output)?, "7771");
+
+    Ok(())
+}
