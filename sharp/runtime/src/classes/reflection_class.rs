@@ -35,6 +35,7 @@ pub(crate) static CLASS: BuiltIn = BuiltIn {
         (b"newInstance", new_instance),
         (b"newInstanceArgs", new_instance_args),
     ],
+    statics: &[],
 };
 
 fn mirror(class: Vec<u8>) -> Mixed {
