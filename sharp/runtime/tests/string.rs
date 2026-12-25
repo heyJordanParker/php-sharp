@@ -338,3 +338,11 @@ fn substr_compare_and_hex2bin_answer_as_php_does() {
     assert_eq!(string::hex2bin(b"414"), Err(string::NotHex::OddLength));
     assert_eq!(string::hex2bin(b"4142"), Ok(b"AB".to_vec()));
 }
+
+#[test]
+fn a_backslash_is_added_past_the_first_block_of_a_long_text() {
+    let text = [b"a".repeat(40), b"^.[\\]$()*+?'\0".to_vec(), b"b".repeat(40)].concat();
+    let quoted = [b"a".repeat(40), b"\\^\\.\\[\\\\\\]\\$\\(\\)\\*\\+\\?'\0".to_vec(), b"b".repeat(40)].concat();
+    assert_eq!(string::quotemeta(&text), quoted);
+    assert_eq!(string::stripslashes(&string::addslashes(&text)), text);
+}
