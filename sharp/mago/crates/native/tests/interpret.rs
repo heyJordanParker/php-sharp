@@ -1680,3 +1680,52 @@ class Made
 
     Ok(())
 }
+
+#[cfg(feature = "llvm")]
+#[test]
+fn a_constructor_calls_its_parents_before_it_sets_its_own_properties() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Base
+{
+    protected string $name;
+
+    public function __construct(string $name)
+    {
+        $this->name = $name;
+    }
+}
+
+class Made extends Base
+{
+    private string $greeting;
+
+    public function __construct()
+    {
+        parent::__construct('Ada');
+        $this->greeting = 'Hello, ' . $this->name;
+    }
+
+    private static function said(): string
+    {
+        $made = new Made();
+        return $made->greeting;
+    }
+
+    public static function start(int $n): int
+    {
+        $all = self::said();
+        eval('echo $all, PHP_EOL;');
+        return 0;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    assert_eq!(compiled(&program)?, "Hello, Ada\n0\n");
+
+    Ok(())
+}
