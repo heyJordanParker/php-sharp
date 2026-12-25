@@ -8962,6 +8962,12 @@ impl<'program, 'check> Front<'program, 'check> {
 
                 return Ok(mir::Expression::Runtime(symbol, returns, vec![value]));
             }
+            if self.names_internal(object)
+                && name.value == b"makeGenericType"
+                && let [Argument::Positional(of), Argument::Positional(given)] = arguments.arguments.as_slice()
+            {
+                return self.generic_type(body, of.value, given.value);
+            }
             if self.names_internal(object) && name.value == b"parseAs" {
                 return self.parsed_as(body, expression, arguments);
             }
