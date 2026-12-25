@@ -1528,7 +1528,20 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     /// A value of the type as one of any type, which takes its holder.
     fn boxed(&mut self, kind: Type, value: &'body Expression) -> Result<BasicValueEnum<'context>, Failure> {
         let integer = self.context.i64_type();
-        let value = self.value(value)?;
+        let mut value = self.value(value)?;
+        let mut kind = kind;
+        // A `T?` of a number or a `bool` is its value and whether it is there.
+        let mut there = None;
+        if kind.is_maybe() {
+            let held = value.into_struct_value();
+            value = self.builder.build_extract_value(held, 0, "")?;
+            there = Some(self.builder.build_extract_value(held, 1, "")?.into_int_value());
+            kind = match kind {
+                Type::MaybeInt => Type::Int,
+                Type::MaybeFloat => Type::Float,
+                _ => Type::Bool,
+            };
+        }
         let (word, tag) = match kind {
             Type::Bool => (self.builder.build_int_z_extend(value.into_int_value(), integer, "")?, 1),
             Type::Int => (value.into_int_value(), 2),
@@ -1543,6 +1556,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         if value.is_pointer_value() {
             let none = self.builder.build_is_null(value.into_pointer_value(), "")?;
             tag = self.builder.build_select(none, integer.const_zero(), tag, "")?.into_int_value();
+        }
+        if let Some(there) = there {
+            tag = self.builder.build_select(there, tag, integer.const_zero(), "")?.into_int_value();
         }
         let empty = value_type(self.context, Type::Mixed).into_struct_type().const_zero();
         let held = self.builder.build_insert_value(empty, word, 0, "")?;
@@ -1603,7 +1619,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let slot = unsafe { self.builder.build_gep(held, start, &[index], "")? };
         let mut value = self.builder.build_load(held, slot, "")?;
         self.retain(value)?;
-        if !value.is_pointer_value() {
+        // A value of any type that is all zero is null already.
+        if !value.is_pointer_value() && kind != Type::Mixed {
             value = self.some(value)?;
         }
         let found_end = self.current()?;

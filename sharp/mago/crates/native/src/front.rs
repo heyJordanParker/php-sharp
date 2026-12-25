@@ -416,11 +416,20 @@ enum Concrete {
 }
 
 impl Concrete {
+    /// The type a `List` holds an element of this type as: a value of any type for a `T?`, so a list of numbers has no
+    /// room for null.
+    fn slot(&self) -> Type {
+        match self {
+            Concrete::Nullable(_) => Type::Mixed,
+            element => element.kind(),
+        }
+    }
+
     fn kind(&self) -> Type {
         match self {
             Concrete::Value(kind) => *kind,
             Concrete::Object(_) => Type::Object,
-            Concrete::List(element) => Type::List(element.kind().element()),
+            Concrete::List(element) => Type::List(element.slot().element()),
             Concrete::Map(key, value) => {
                 let text = key.kind() == Type::Text || keys::separator(key).is_some();
 
@@ -499,9 +508,16 @@ fn nullable(held: Concrete) -> Concrete {
     }
 }
 
-/// The `List` of `element`. A `List` of a `T?` is not compiled yet.
+/// The `List` of `element`. A `T?` is compiled for a number, a `bool`, a `string` and an object.
 fn list_of(element: Concrete) -> Option<Concrete> {
-    (!matches!(element, Concrete::Nullable(_))).then(|| Concrete::List(Box::new(element)))
+    let held = match &element {
+        Concrete::Nullable(held) => {
+            matches!(**held, Concrete::Object(_) | Concrete::Value(Type::Int | Type::Float | Type::Bool | Type::Text))
+        }
+        _ => true,
+    };
+
+    held.then(|| Concrete::List(Box::new(element)))
 }
 
 /// A class with a type for each of its type parameters, which compiles to a class of its own.
@@ -805,7 +821,7 @@ fn signature(method: &DeclaredMethod, arguments: Vec<(Vec<u8>, Concrete)>, id: m
         .collect::<Option<Vec<_>>>()?;
     let variadic = match method.parameters.last() {
         Some(last) if method.variadic => match last.with(&arguments)? {
-            Concrete::List(element) => Some(element.kind()),
+            Concrete::List(element) => Some(element.slot()),
             _ => return None,
         },
         _ => None,
@@ -1861,7 +1877,15 @@ impl Tables {
                 mir::Expression::Call(function, vec![left, right])
             }
             Concrete::List(element) => {
-                mir::Expression::Call(self.list_equality(kind.kind(), element)?, vec![left, right])
+                match element.as_ref() {
+                    // A list of a `T?` holds each element as a value of any type. Objects in one compare by identity,
+                    // as a value of any type does, which a `struct` does not.
+                    Concrete::Nullable(held) if matches!(**held, Concrete::Object(_)) => return None,
+                    Concrete::Nullable(_) => {
+                        mir::Expression::Runtime("sharp_any_list_equals", Type::Bool, vec![left, right])
+                    }
+                    element => mir::Expression::Call(self.list_equality(kind.kind(), element)?, vec![left, right]),
+                }
             }
             // Two `Set`s are equal when they hold the same elements, in any order.
             Concrete::Set(element) if matches!(element.kind(), Type::Int | Type::Text) => {
@@ -3241,11 +3265,13 @@ impl<'program> Front<'program, '_> {
             // A literal's type gives each element apart, and names no element type of its own.
             let element = match &list.known_elements {
                 Some(known) if list.element_type.is_never() => {
-                    let types = known.values().map(|(_, element)| self.concrete(element, arguments));
+                    let given = known.values().filter(|(_, element)| !element.is_null());
+                    let types = given.map(|(_, element)| self.concrete(element, arguments));
                     let types = types.collect::<Option<Vec<_>>>()?;
                     let first = types.first()?;
                     if types.iter().all(|other| other == first) {
-                        first.clone()
+                        // A literal of values of one type and `null`s holds a `T?`.
+                        if types.len() < known.len() { nullable(first.clone()) } else { first.clone() }
                     } else {
                         self.one_enum(known.values().flat_map(|(_, element)| element.types.iter()), arguments)?
                     }
@@ -5121,13 +5147,17 @@ impl<'program> Front<'program, '_> {
         if held.is_maybe() && !self.may_be_null(body, expression) {
             return mir::Expression::Unwrap(Box::new(written));
         }
-        // An `Any` the checker proved is of one type is read as that type.
+        // An `Any` the checker proved is of one type, or of one or null, is read as that type.
         if held == Type::Mixed
-            && let Some(found @ (Concrete::Value(_) | Concrete::Object(_))) =
-                self.concrete(self.checked.types().expression_type(expression), body.arguments)
-            && found.kind() != Type::Mixed
+            && let Some(found) = self.concrete(self.checked.types().expression_type(expression), body.arguments)
         {
-            return mir::Expression::Unboxed(found.kind(), Box::new(written));
+            let one = match &found {
+                Concrete::Nullable(held) => held.as_ref(),
+                found => found,
+            };
+            if matches!(one, Concrete::Value(_) | Concrete::Object(_)) && one.kind() != Type::Mixed {
+                return mir::Expression::Unboxed(found.kind(), Box::new(written));
+            }
         }
 
         written
@@ -5715,9 +5745,9 @@ impl<'program> Front<'program, '_> {
             return self.refuse(expression, "A collection other than a `List`");
         }
         match self.concrete(self.checked.types().expression_type(expression), body.arguments) {
-            Some(Concrete::List(element)) => Ok(element.kind()),
+            Some(Concrete::List(element)) => Ok(element.slot()),
             Some(Concrete::Nullable(held)) => match *held {
-                Concrete::List(element) => Ok(element.kind()),
+                Concrete::List(element) => Ok(element.slot()),
                 _ => self.refuse(expression, "A collection other than a `List`"),
             },
             _ => self.refuse(expression, "A collection other than a `List`"),
@@ -6237,6 +6267,9 @@ impl<'program> Front<'program, '_> {
         if kind == Some(Type::Async) && !self.calls_native(expression, b"headerEntries") {
             match self.value_of(body, expression) {
                 Some(Concrete::List(element)) => {
+                    if matches!(*element, Concrete::Nullable(_)) {
+                        return self.refuse(expression, "A `List` of a `T?` read as an `Iterable`");
+                    }
                     let Some(walk) = body.tables.walk(ELEMENTS, element.kind(), None) else {
                         return self.refuse(expression, "A `List` of these values read as an `Iterable`");
                     };
@@ -6708,7 +6741,9 @@ impl<'program> Front<'program, '_> {
                 let element = self.element_of(body, access.array)?;
                 let list = self.expression(body, access.array)?;
                 let index = self.expression(body, access.index)?;
-                mir::Expression::Index(Box::new(list), Box::new(index), element)
+                let read = mir::Expression::Index(Box::new(list), Box::new(index), element);
+
+                self.narrowed(body, expression, element, read)
             }
             Expression::PatternMatch(found) => self.matched(body, expression, found)?,
             Expression::Call(Call::NullSafeMethod(call)) => self.safe_call(body, expression, call.object)?,
@@ -7968,8 +8003,8 @@ impl<'program> Front<'program, '_> {
         {
             let element = self.element_of(body, object)?;
             // The runtime has no other function over values of any type.
-            if element == Type::Mixed && !matches!(name.value, b"count" | b"isEmpty" | b"isNotEmpty" | b"add" | b"set")
-            {
+            let kept = matches!(name.value, b"count" | b"isEmpty" | b"isNotEmpty" | b"add" | b"set" | b"getOrNull");
+            if element == Type::Mixed && !kept {
                 return self.refuse(expression, "This method of a `List` of `Any?`");
             }
             let null_safe = receiver.is_some();
@@ -7993,7 +8028,9 @@ impl<'program> Front<'program, '_> {
                 }
                 (b"getOrNull", Some(index), None) => {
                     let index = Box::new(self.expression(body, index.value)?);
-                    mir::Expression::Find(list, index, element)
+                    let found = mir::Expression::Find(list, index, element);
+
+                    self.narrowed(body, expression, element, found)
                 }
                 (b"last", None, _) => return self.walked(body, expression, b"last", *list, element, None),
                 (extreme @ (b"max" | b"min"), None, _) if element == Type::Int => {
@@ -8711,9 +8748,15 @@ impl<'program> Front<'program, '_> {
             Some(argument) => {
                 let kind = self.type_of(body, argument)?;
                 let taken = function_of(kind).filter(|(parameters, _)| *parameters == [element]);
-                let Some((_, Some(given))) = taken else {
+                let Some((_, Some(mut given))) = taken else {
                     return self.refuse(expression, "A function of this type over a collection");
                 };
+                let mut kind = kind;
+                // A `map` to a `T?` gives each value as a value of any type, which its `List` holds.
+                if name == b"map" && self.element_of(body, expression).ok() == Some(Type::Mixed) {
+                    given = Type::Mixed;
+                    kind = function_type((vec![element], Some(given)));
+                }
                 values.push(self.expression_as(body, argument, Some(kind))?);
                 Some((kind, given))
             }
@@ -9086,6 +9129,8 @@ fn shape_of(kind: &Concrete) -> Option<Vec<u8>> {
         | Concrete::Tuple(_)
         | Concrete::Async(_)
         | Concrete::Iterable(_) => return None,
+        // A list of a `T?` holds each element as a value of any type.
+        Concrete::List(element) if matches!(**element, Concrete::Nullable(_)) => return Some(b"La".to_vec()),
         Concrete::List(element) => (b'L', element),
         Concrete::Set(element) => (b'S', element),
         Concrete::Map(key, value) => {

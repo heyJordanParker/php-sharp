@@ -87,9 +87,14 @@ impl<'program> Front<'program, '_> {
         let written = self.expression(body, expression)?;
         match kind {
             Type::Mixed => Ok(written),
-            Type::Int | Type::Float | Type::Bool | Type::Text | Type::Object => {
-                Ok(mir::Expression::Boxed(kind, Box::new(written)))
-            }
+            Type::Int
+            | Type::Float
+            | Type::Bool
+            | Type::Text
+            | Type::Object
+            | Type::MaybeInt
+            | Type::MaybeFloat
+            | Type::MaybeBool => Ok(mir::Expression::Boxed(kind, Box::new(written))),
             // A collection goes in as the array PHP reads it as.
             Type::List(_) | Type::Table { .. } => {
                 let found = self.concrete(self.checked.types().expression_type(expression), body.arguments);
@@ -238,6 +243,8 @@ pub(super) fn any_shape(kind: &Concrete) -> Option<Vec<u8>> {
     let (mut shape, held) = match kind {
         Concrete::Object(_) => return Some(b"o".to_vec()),
         Concrete::Value(Type::Mixed) => return Some(b"a".to_vec()),
+        // A list of a `T?` holds each element as a value of any type.
+        Concrete::List(element) if matches!(**element, Concrete::Nullable(_)) => return Some(b"La".to_vec()),
         Concrete::List(element) => (b"L".to_vec(), element),
         Concrete::Map(key, value) => {
             let mut shape = b"M".to_vec();
