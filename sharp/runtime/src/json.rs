@@ -1,5 +1,7 @@
 //! ext/json's `json_encode` and `json_decode`, with objects decoded as arrays.
 
+use std::borrow::Borrow;
+
 use crate::classes::std_class;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
@@ -112,9 +114,16 @@ impl Encoder {
             Mixed::Float(float) => self.float(*float)?,
             Mixed::String(text) => self.string(text)?,
             Mixed::Array(array) => {
-                let list = self.flags & FORCE_OBJECT == 0
-                    && array.iter().enumerate().all(|(position, (key, _))| key == Key::Word(position as i64));
-                self.entries(list, array.len(), array.iter())?;
+                let listed = self.flags & FORCE_OBJECT == 0;
+                // A list's values are read where they are, with no holder of their own.
+                if let Some(values) = array.listed() {
+                    let entries = values.iter().zip(0..).map(|(value, at)| (Key::Word(at), value));
+                    self.entries(listed, values.len(), entries)?;
+                } else {
+                    let list = listed
+                        && array.iter().enumerate().all(|(position, (key, _))| key == Key::Word(position as i64));
+                    self.entries(list, array.len(), array.iter())?;
+                }
             }
             // A `Map` is an object, and a `Set` an array, whatever they hold.
             Mixed::Map(table) => {
@@ -177,11 +186,11 @@ impl Encoder {
         Ok(())
     }
 
-    fn entries(
+    fn entries<Held: Borrow<Mixed>>(
         &mut self,
         list: bool,
         count: usize,
-        entries: impl Iterator<Item = (Key, Mixed)>,
+        entries: impl Iterator<Item = (Key, Held)>,
     ) -> Result<(), JsonError> {
         let (open, close) = if list { (b'[', b']') } else { (b'{', b'}') };
         if self.level >= self.depth {
@@ -213,7 +222,7 @@ impl Encoder {
                     self.out.push(b' ');
                 }
             }
-            self.value(&value)?;
+            self.value(value.borrow())?;
         }
         self.level -= 1;
         self.line();
