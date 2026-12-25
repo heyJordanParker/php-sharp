@@ -1058,7 +1058,13 @@ impl Row {
             *argument = compiled::argument(value, parameter.mask).map_err(|value| {
                 let (position, held, written) = (place + 1, parameter.name, parameter.written);
                 let given = names::type_name(&value);
-                let why = format!("{name}(): Argument #{position} ({held}) must be of type {written}, {given} given");
+                // PHP names no variadic parameter.
+                let held = if self.most == usize::MAX && position >= self.parameters.len() {
+                    String::new()
+                } else {
+                    format!(" ({held})")
+                };
+                let why = format!("{name}(): Argument #{position}{held} must be of type {written}, {given} given");
 
                 (b"TypeError".as_slice(), why)
             })?;
@@ -1575,6 +1581,9 @@ fn call(callable: &Mixed, arguments: Vec<Mixed>) -> Given {
 }
 
 fn array_map(arguments: &[Mixed]) -> Given {
+    if arguments.len() > 2 {
+        return array_map_side_by_side(arguments);
+    }
     let mut held = array_of(at(arguments, 1))?;
     if matches!(at(arguments, 0), Mixed::Null) {
         return Ok(Mixed::Array(held));
@@ -1585,6 +1594,34 @@ fn array_map(arguments: &[Mixed]) -> Given {
     }
 
     Ok(Mixed::Array(held))
+}
+
+/// `array_map` of several arrays, whose entries it walks side by side. A shorter one gives `null` once it ends, the
+/// keys are numbered from 0, and with no callback each place is a list of the entries.
+fn array_map_side_by_side(arguments: &[Mixed]) -> Given {
+    let callback = at(arguments, 0);
+    let mut walked = Vec::with_capacity(arguments.len() - 1);
+    for (place, argument) in arguments.iter().enumerate().skip(1) {
+        let Mixed::Array(array) = argument else {
+            let (position, given) = (place + 1, names::type_name(argument));
+            let why = format!("array_map(): Argument #{position} must be of type array, {given} given");
+
+            return Err((b"TypeError", why));
+        };
+        walked.push(array.iter().map(|(_, value)| value).collect::<Vec<_>>());
+    }
+    let longest = walked.iter().map(Vec::len).max().unwrap_or(0);
+    let mut mapped = Array::new();
+    for place in 0..longest {
+        let entries: Vec<Mixed> =
+            walked.iter().map(|values| values.get(place).cloned().unwrap_or(Mixed::Null)).collect();
+        mapped.push(match callback {
+            Mixed::Null => Mixed::Array(Array::list(entries)),
+            callback => call(callback, entries)?,
+        });
+    }
+
+    Ok(Mixed::Array(mapped))
 }
 
 fn var_dump(arguments: &[Mixed]) -> Given {
