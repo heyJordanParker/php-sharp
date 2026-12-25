@@ -1830,7 +1830,14 @@ impl<'analysis> Types<'analysis> {
     /// raises what PHP raises when it runs, as the hosts' compile lowers it, spec section 27.
     #[must_use]
     pub fn call_target(&self, call: &Expression) -> Option<Declaration> {
-        let targets: Vec<&CallTarget> = self.artifacts.get_callees(call).collect();
+        // A native of `Internal` is one of PHP's functions, which no declaration of the program answers.
+        let targets: Vec<&CallTarget> = self
+            .artifacts
+            .get_callees(call)
+            .filter(|target| {
+                !matches!(target, CallTarget::FunctionLike { callee: FunctionLikeIdentifier::Function(_), .. })
+            })
+            .collect();
         let calls_property = targets.iter().any(|target| matches!(target, CallTarget::Property { .. }));
         let declarations: Vec<Declaration> = targets
             .into_iter()
