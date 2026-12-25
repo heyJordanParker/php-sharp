@@ -1945,10 +1945,10 @@ fn a_compile_lowers_each_file_from_the_analysis_before_it_as_analyzing_the_file_
     }
 }
 
-/// An incremental analysis keeps nothing for the lowering, since it skips the methods it keeps, so the compile
-/// after it analyzes each file it lowers again, and writes what a clean compile writes.
+/// An incremental analysis keeps what it gave the lowering of each file it analyzes, so the compile after it analyzes
+/// only the other files it lowers, and writes what a clean compile writes.
 #[test]
-fn a_compile_after_an_incremental_analysis_analyzes_each_file_it_lowers_again() {
+fn a_compile_after_an_incremental_analysis_lowers_each_file_it_analyzed_from_that_analysis() {
     let edited = shop_project(&shop(&MONEY.replace("return 1;", "return 2;"), RATE));
     let mut warm = analyzed_for_lowering(&shop_project(&shop(MONEY, RATE)));
     warm.update_database(edited.read_only());
@@ -1959,15 +1959,8 @@ fn a_compile_after_an_incremental_analysis_analyzes_each_file_it_lowers_again() 
     assert_eq!(
         analyzed_to_lower(&warm),
         BTreeSet::from(
-            [
-                "app/Cash.sharp",
-                "app/Money.sharp",
-                "app/Order.sharp",
-                "app/Rates.sharp",
-                "app/Stubs/Shop.sharp",
-                "app/Unrelated.sharp",
-            ]
-            .map(str::to_owned)
+            ["app/Cash.sharp", "app/Order.sharp", "app/Rates.sharp", "app/Stubs/Shop.sharp", "app/Unrelated.sharp",]
+                .map(str::to_owned)
         )
     );
     assert_eq!(whole(&warm_compiled), whole(&compile(&mut analyzed_for_lowering(&edited), empty_stamp)));

@@ -2957,6 +2957,17 @@ impl IncrementalAnalysisService {
         }
     }
 
+    /// Keeps what each file this run analyzed gave the lowering, which holds the file's call targets.
+    fn store_lowering_inputs(&mut self, lowering_inputs: HashMap<FileId, (LoweringInput, bool)>) {
+        for (file_id, (input, reaches_extension)) in lowering_inputs {
+            if let Some(state) = self.file_states.get_mut(&file_id) {
+                state.lowering_input = Some(input);
+                state.call_targets = CallTargets::default();
+                state.reaches_extension = reaches_extension;
+            }
+        }
+    }
+
     /// Takes `state` as the state of the file `file_id`, as its analysis this run left it, writing into the state the
     /// service holds only each field whose value changed, so a state equal to it stays the entry a store last held.
     /// The effect summaries, project issues, parse issues and call targets stay, since this run's project passes,
@@ -3363,13 +3374,7 @@ impl IncrementalAnalysisService {
                 state.reads = reads_by_file.remove(&file_id).unwrap_or_default();
             }
         }
-        for (file_id, (input, reaches_extension)) in lowering_inputs {
-            if let Some(state) = self.file_states.get_mut(&file_id) {
-                state.lowering_input = Some(input);
-                state.call_targets = CallTargets::default();
-                state.reaches_extension = reaches_extension;
-            }
-        }
+        self.store_lowering_inputs(lowering_inputs);
         self.store_effect_summaries(per_file_effect_summaries);
         self.store_package_errors(per_file_package_errors);
         self.store_parse_issues(per_file_parse_issues);
@@ -4127,13 +4132,13 @@ impl IncrementalAnalysisService {
                 before_issues,
                 per_file_effect_summaries,
                 per_file_package_errors,
-                ..
+                lowering_inputs,
             } = self.run_analyzer_selective(
                 &mut merged_codebase,
                 symbol_references,
                 &self.settings,
                 &files_to_skip,
-                false,
+                self.keeps_lowering_inputs,
             )?;
             self.take_pass_reads(pass_reads, files_to_skip.is_empty());
             self.class_logs.extend(class_logs);
@@ -4237,6 +4242,7 @@ impl IncrementalAnalysisService {
             self.store_package_errors(per_file_package_errors);
             self.store_parse_issues(per_file_parse_issues);
             self.store_call_targets(per_file_call_targets);
+            self.store_lowering_inputs(lowering_inputs);
 
             self.codebase = merged_codebase;
             self.refresh_late_reference_issues();
@@ -4544,13 +4550,13 @@ impl IncrementalAnalysisService {
             before_issues,
             per_file_effect_summaries,
             per_file_package_errors,
-            ..
+            lowering_inputs,
         } = self.run_analyzer_selective(
             &mut merged_codebase,
             symbol_references,
             &self.settings,
             &files_to_skip,
-            false,
+            self.keeps_lowering_inputs,
         )?;
         self.analyzed_files = per_file_issues.keys().copied().collect();
         self.last_change = Some(PassChange { deleted, diff: changed, modules: changed_modules });
@@ -4653,6 +4659,7 @@ impl IncrementalAnalysisService {
         self.store_package_errors(per_file_package_errors);
         self.store_parse_issues(per_file_parse_issues);
         self.store_call_targets(per_file_call_targets);
+        self.store_lowering_inputs(lowering_inputs);
 
         self.codebase = merged_codebase;
         self.refresh_late_reference_issues();
