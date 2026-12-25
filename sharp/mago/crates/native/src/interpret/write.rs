@@ -187,6 +187,7 @@ impl Writer<'_> {
             | Expression::Boxed(..)
             | Expression::Mixed(..)
             | Expression::Checked(..)
+            | Expression::Instance(..)
             | Expression::Runtime(
                 "sharp_call_function"
                 | "sharp_call_static"
@@ -941,6 +942,10 @@ impl Writer<'_> {
                 let left = self.first_operand(left, right)?;
                 let right = self.operand(right)?;
                 self.instructions.push(Instruction::Operator { operator, to, left, right });
+            }
+            Expression::Instance(value, _, class) => {
+                let from = self.operand(value)?;
+                self.instructions.push(Instruction::Instance { to, from, class: class.as_slice().into() });
             }
             Expression::Checked(types, value) => {
                 let types = u16::try_from(*types).map_err(|_| "A check of more types than PHP has")?;

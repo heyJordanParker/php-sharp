@@ -4,6 +4,7 @@
 #![expect(clippy::float_arithmetic, reason = "these are the running program's own `float`s")]
 
 use std::cmp::Ordering;
+use std::ffi::c_void;
 use std::mem::ManuallyDrop;
 
 use crate::mixed::Array;
@@ -402,6 +403,28 @@ const STRICT: u64 = 128;
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_mixed_check(word: u64, tag: u64, mask: u64, out: &mut Slot) {
     *out = check(owned(word, tag), mask).into_slot();
+}
+
+/// PHP's check of a value against a class type: the object the value holds, whose table is one of `tables`. It takes the
+/// value's holder.
+///
+/// # Panics
+///
+/// Panics where PHP throws a `TypeError`.
+///
+/// # Safety
+///
+/// `tables` holds `count` pointers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_instance(word: u64, tag: u64, tables: *const *const c_void, count: u64) -> *mut c_void {
+    let object = word as usize as *mut c_void;
+    // SAFETY: the caller gives `count` pointers.
+    let tables = unsafe { std::slice::from_raw_parts(tables, count as usize) };
+    // SAFETY: a value tagged an object holds one, whose second slot is its table.
+    let held = tag == OBJECT && tables.contains(&unsafe { *object.cast::<*const c_void>().add(1) });
+    assert!(held, "TypeError: a value of a type its place does not take");
+
+    object
 }
 
 /// The value a declared type, which `mask` names, reads the value as.

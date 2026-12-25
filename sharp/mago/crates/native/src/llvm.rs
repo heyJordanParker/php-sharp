@@ -690,6 +690,7 @@ struct Arrays<'context> {
     float: FunctionValue<'context>,
     operator: FunctionValue<'context>,
     check: FunctionValue<'context>,
+    instance: FunctionValue<'context>,
 }
 
 impl<'context> Arrays<'context> {
@@ -719,6 +720,7 @@ impl<'context> Arrays<'context> {
             float: declare("sharp_mixed_float", context.f64_type().fn_type(&[word, word], false)),
             operator: declare("sharp_mixed_operator", nothing.fn_type(&[word, word, word, word, word, pointer], false)),
             check: declare("sharp_mixed_check", nothing.fn_type(&[word, word, word, pointer], false)),
+            instance: declare("sharp_instance", object.fn_type(&[word, word, pointer, word], false)),
         }
     }
 }
@@ -2127,6 +2129,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Expression::Cast(kind, value) => self.cast(*kind, value)?,
             Expression::Mixed(operator, one, two) => self.mixed_operator(*operator, one, two)?,
             Expression::Checked(mask, value) => self.type_checked(*mask, value)?,
+            Expression::Instance(value, classes, _) => self.instance(value, classes)?,
             Expression::Join(parts) => self.join(parts)?,
             Expression::List(element, values) => self.list(*element, values)?,
             Expression::ListJoin(element, left, right) => self.list_join(*element, left, right)?,
@@ -2778,6 +2781,21 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         self.builder.build_call(self.runtime.arrays.check, &[word.into(), tag.into(), mask.into(), out.into()], "")?;
 
         Ok(self.builder.build_load(value_type(self.context, Type::Mixed), out, "")?)
+    }
+
+    fn instance(&mut self, value: &'body Expression, classes: &[ClassId]) -> Result<BasicValueEnum<'context>, Failure> {
+        let value = self.value(value)?;
+        let [word, tag] = self.words(value)?;
+        let tables: Vec<_> = classes.iter().map(|class| self.classes[class.0].table).collect();
+        let tables = self.context.ptr_type(AddressSpace::default()).const_array(&tables);
+        let global = self.module.add_global(tables.get_type(), None, "classes");
+        global.set_initializer(&tables);
+        global.set_constant(true);
+        global.set_linkage(Linkage::Private);
+        let count = self.context.i64_type().const_int(classes.len() as u64, false);
+        let arguments = [word.into(), tag.into(), global.as_pointer_value().into(), count.into()];
+
+        self.called(self.runtime.arrays.instance, &arguments)
     }
 
     fn for_each(
