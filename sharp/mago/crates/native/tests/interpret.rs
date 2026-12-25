@@ -1600,3 +1600,43 @@ named(); echo PHP_EOL;";
 
     Ok(())
 }
+
+/// PHP 8.5 gives these file names and lines.
+#[cfg(feature = "llvm")]
+#[test]
+fn compiled_php_gets_the_line_and_file_of_what_a_text_throws() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Made
+{
+    private static function said(string $text): string
+    {
+        try {
+            eval($text);
+        } catch (Throwable $thrown) {
+            return $thrown->getFile() . ':' . $thrown->getLine();
+        }
+        return '';
+    }
+
+    public static function start(int $n): int
+    {
+        $said = self::said('\n\nthrow new RuntimeException(\"a\");');
+        $mine = self::said('class Mine extends Exception {}\nthrow new Mine();');
+        $broken = self::said('\n$a = ;');
+        $all = $said . ' ' . $mine . ' ' . $broken;
+        eval('echo $all, PHP_EOL;');
+        return 0;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    let ran = "Made.php(8) : eval()'d code";
+    assert_eq!(compiled(&program)?, format!("{ran}:3 {ran}:2 {ran}:2\n0\n"));
+
+    Ok(())
+}
