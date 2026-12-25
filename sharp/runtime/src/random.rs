@@ -1,9 +1,9 @@
-//! ext/random's `random_bytes`, from the system's secure source, and `random_int`, from the `rand` crate's secure
-//! generator, which each thread seeds from it.
+//! ext/random's `random_bytes` and `random_int`, from the `rand` crate's secure generator, which each thread seeds
+//! from the system's secure source.
 
 use std::sync::Once;
 
-use rand::Rng;
+use rand::{Rng, RngCore};
 use rand::rngs::ThreadRng;
 
 use crate::ValueError;
@@ -16,14 +16,14 @@ use crate::ValueError;
 ///
 /// # Panics
 ///
-/// Panics when the system gives no random bytes, where PHP throws.
+/// Panics when the system gives no random bytes to seed the generator, where PHP throws.
 #[inline]
 pub fn random_bytes(length: i64) -> Result<Vec<u8>, ValueError> {
     let Some(length) = usize::try_from(length).ok().filter(|&length| length > 0) else {
         return Err(ValueError("random_bytes(): Argument #1 ($length) must be greater than 0"));
     };
     let mut bytes = vec![0; length];
-    fill(&mut bytes);
+    generator().fill_bytes(&mut bytes);
 
     Ok(bytes)
 }
@@ -64,26 +64,4 @@ fn generator() -> ThreadRng {
 /// Runs in the child of a fork, where the thread that forked is the only one.
 extern "C" fn reseed() {
     assert!(rand::rng().reseed().is_ok(), "the system gave no random bytes");
-}
-
-#[cfg(target_vendor = "apple")]
-fn fill(bytes: &mut [u8]) {
-    // SAFETY: the call writes `bytes`, for its length.
-    unsafe { libc::arc4random_buf(bytes.as_mut_ptr().cast(), bytes.len()) }
-}
-
-#[cfg(not(target_vendor = "apple"))]
-#[inline]
-fn fill(mut bytes: &mut [u8]) {
-    while !bytes.is_empty() {
-        // SAFETY: the call writes at most the length of `bytes`.
-        let written = unsafe { libc::getrandom(bytes.as_mut_ptr().cast(), bytes.len(), 0) };
-        match usize::try_from(written) {
-            Ok(written) => bytes = &mut bytes[written..],
-            Err(_) => assert!(
-                std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted,
-                "the system gave no random bytes"
-            ),
-        }
-    }
 }
