@@ -13,7 +13,6 @@ use mago_database::Database;
 use mago_database::DatabaseReader;
 use mago_database::file::File;
 use mago_database::file::FileType;
-use mago_names::ResolvedNames;
 use mago_names::binding::Binding;
 use mago_names::resolver::NameResolver;
 use mago_native::front;
@@ -24,7 +23,6 @@ use mago_syntax::cst::Expression;
 use mago_syntax::cst::Hint;
 use mago_syntax::cst::ModifierSequenceExt;
 use mago_syntax::cst::Node;
-use mago_syntax::cst::Program;
 use mago_syntax::parser::parse_file;
 
 use crate::commands::analyze::decode_prelude;
