@@ -3,7 +3,7 @@
 ```csharp title="app/Orders/OrderDesk.sharp"
 public class OrderDesk
 {
-    public OrderDesk(private Database database, private CurrentStaff staff, private Clock clock) {}
+    public OrderDesk(private Database database, private Invoices invoices, private CurrentStaff staff, private Clock clock) {}
 
     [McpTool("Finds the newest 50 orders whose customer starts with a text.")]
     public async List<Order> search(OrderSearch search) { … }
@@ -12,6 +12,17 @@ public class OrderDesk
 
     public async void pay(OrderRoute order) { … }
 
+    public async Created<Order> add(NewOrder order)
+    {
+        const added = await this.save(order);
+
+        return new Created(added, OrderPaths.found.path(new OrderRoute(added.id)));
+    }
+
+    public async FileContent invoice(OrderRoute order) =>
+        new FileContent(await this.invoices.print(order.id), "application/pdf", `invoice-${order.id}.pdf`);
+
+    [McpResource("The newest 50 orders, as they change.")]
     public async AsyncIterable<List<Order>> live(OrderSearch search)
     {
         while (true) {
@@ -38,18 +49,25 @@ public struct OrderMissing : StatusError
 
 ```diff title="app/Web.sharp"
   new Routes(context)
++     .openapi(ShopPaths.openapi)        // these three cover every route and group below
++     .graphql(ShopPaths.graphql)
++     .grpc()
++     .get(ShopPaths.products, this.products.list)
       .group("/desk", this.staff.required, (Routes desk) => desk
 -         .get(OrderPaths.search, (HttpContext c, OrderSearch s) => HttpResponse.json(this.desk.search(s)))
 +         .get(OrderPaths.search, this.desk.search)
 +         .get(OrderPaths.found, this.desk.find)
 +         .get(OrderPaths.live, this.desk.live)
++         .get(OrderPaths.invoice, this.desk.invoice)
++         .post(OrderPaths.added, this.desk.add)
 +         .post(OrderPaths.pay, this.desk.pay)
 +         .socket(OrderPaths.scan, this.desk.scan)
-          .mcp(OrderPaths.mcp, this.desk)
-+         .openapi(OrderPaths.openapi)
-+         .graphql(OrderPaths.graphql)
-+         .grpc());
+          .mcp(OrderPaths.mcp, this.desk))
++     .group("/staff", this.admins.required, (Routes staff) => staff
++         .get(StaffPaths.refunds, this.refunds.list), excludeFromDescription: true);
 ```
+
+A mobile app's one client has the products and the desk. The staff's routes are in no public file, and no gRPC or GraphQL client reaches them.
 
 ## What each client sends
 
@@ -57,6 +75,8 @@ public struct OrderMissing : StatusError
 GET /desk/orders?text=ada            200, [{"id":7,"customer":"Ada","amount":4200,"paid":false}]
 GET /desk/orders/9                   404, application/problem+json, "This order isn't on your desk."
 POST /desk/orders/7/pay              204
+POST /desk/orders                    201, Location: /desk/orders/8, the order as JSON
+GET /desk/orders/7/invoice           application/pdf, invoice-7.pdf
 GET /desk/orders/live?text=ada       text/event-stream, one JSON list in each event
 GET /desk/scan, Upgrade: websocket   {"order":7} in, {"order":7,"mine":true} out
 ```
@@ -66,6 +86,8 @@ service OrderDesk {
   rpc search(OrderSearch) returns (SearchReply);
   rpc find(OrderRoute) returns (Order);
   rpc pay(OrderRoute) returns (google.protobuf.Empty);
+  rpc add(NewOrder) returns (Order);
+  rpc invoice(OrderRoute) returns (google.api.HttpBody);
   rpc live(OrderSearch) returns (stream LiveReply);
   rpc scan(stream Scan) returns (stream Scanned);
 }
@@ -74,11 +96,14 @@ service OrderDesk {
 ```graphql title="GraphQL"
 query { orderDeskSearch(text: "ada") { id customer } }
 mutation { orderDeskPay(id: 7) }
+mutation { orderDeskAdd(customer: "Mia", amount: 1200) { id } }
+query { orderDeskInvoice(id: 7) }                     # "/desk/orders/7/invoice"
 subscription { orderDeskLive(text: "ada") { id paid } }
 ```
 
 ```json title="MCP, an agent"
 {"method": "tools/call", "params": {"name": "search", "arguments": {"text": "ada"}}}
+{"method": "subscriptions/listen", "params": {"notifications": {"resourceSubscriptions": ["resource://live?text=ada"]}}}
 ```
 
 ## How a type travels
