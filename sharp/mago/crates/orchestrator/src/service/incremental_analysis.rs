@@ -47,6 +47,7 @@ use mago_analyzer::external::change_fingerprint;
 use mago_analyzer::external::read_answer;
 use mago_analyzer::is_collection_member;
 use mago_analyzer::plugin::PluginRegistry;
+use mago_analyzer::repeated_code;
 use mago_analyzer::settings::Settings;
 #[cfg(not(target_arch = "wasm32"))]
 use mago_analyzer::telemetry as analyzer_telemetry;
@@ -2784,6 +2785,20 @@ impl IncrementalAnalysisService {
         test_files
     }
 
+    /// The files built from source outside test folders, in the order of their names, which [`repeated_code`] reads. An
+    /// installed package's files are vendored, so they are not among them, and the standard library's are when it is
+    /// the package being built.
+    fn source_files(&self) -> Vec<FileId> {
+        let mut files: Vec<_> = self
+            .database
+            .files()
+            .filter(|file| file.file_type == FileType::Host && file.folder_namespace != Some(FolderNamespace::Test))
+            .collect();
+        files.sort_unstable_by(|one, other| one.name.cmp(&other.name));
+
+        files.iter().map(|file| file.id).collect()
+    }
+
     /// The answer of a project-wide query over the analysis the service holds, whose declarations are named
     /// `declarations`: `held`, the one the service last computed or read, while the declarations, the reference graphs
     /// and `inputs`, the query's other inputs, stand, else the one the store holds under the analysis's name, `stored`
@@ -2882,6 +2897,7 @@ impl IncrementalAnalysisService {
         let (too_wide, unused) = &*held.answer;
         let mut too_wide = too_wide.issues(&self.codebase);
         too_wide.extend(unused.issues(&self.codebase));
+        too_wide.extend(repeated_code(&self.codebase, &self.source_files()));
         self.use_findings = Some(held);
         let mut issues: HashMap<FileId, IssueCollection> = HashMap::default();
         let mut in_no_file = IssueCollection::default();
