@@ -208,6 +208,7 @@ impl Front<'_> {
         self.closures.insert(
             function.0 - self.first,
             mir::Function {
+                yields: None,
                 asynchronous: false,
                 name: [name.as_slice(), format!(" at {offset}").as_bytes()].concat(),
                 parameters,
