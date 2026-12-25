@@ -2498,7 +2498,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let header = layouts::header(self.context);
         let held = self.builder.build_struct_gep(header, object.into_pointer_value(), 1, "")?;
         let table = self.builder.build_load(pointer, held, "")?.into_pointer_value();
-        // The table's first two entries free and visit an object, so the slots start after them.
+        // An object's table starts with `layouts::table`'s three entries, so the slots start after them.
         let position = self.context.i64_type().const_int(slot as u64 + 3, false);
         // SAFETY: every class's table holds an entry for each slot, and the front end numbers no other.
         let entry = unsafe { self.builder.build_gep(pointer, table, &[position], "")? };
