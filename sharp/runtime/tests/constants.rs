@@ -29,7 +29,7 @@ fn a_class_constant_is_found_by_name_through_parents_and_interfaces() {
     declare(b"Base", b"KIND", Visibility::Public, 3, false);
     declare(b"Base", b"SECRET", Visibility::Private, 4, false);
     declare(b"Base", b"HALF", Visibility::Protected, 5, false);
-    names::declare_class(b"Order", std::ptr::without_provenance(64), None, std::ptr::null(), b"Base");
+    names::declare_class(b"Order", std::ptr::without_provenance(64), None, std::ptr::null(), b"Base", &[]);
     names::declare_interfaces(b"Order", &[b"Paid"]);
     declare(b"Order", b"PAID", Visibility::Public, 1, true);
 
@@ -49,7 +49,7 @@ fn a_class_constant_is_found_by_name_through_parents_and_interfaces() {
 fn a_class_constant_is_reached_as_the_calling_class_reaches_it() {
     declare(b"Vault", b"SECRET", Visibility::Private, 7, false);
     declare(b"Vault", b"HALF", Visibility::Protected, 8, false);
-    names::declare_class(b"Safe", std::ptr::without_provenance(128), None, std::ptr::null(), b"Vault");
+    names::declare_class(b"Safe", std::ptr::without_provenance(128), None, std::ptr::null(), b"Vault", &[]);
 
     let from = |class: &[u8], name: &[u8]| names::calling_at(b"page.php", 1, class, class, || int(name));
     assert_eq!(from(b"Vault", b"Vault::SECRET"), Some(7));
