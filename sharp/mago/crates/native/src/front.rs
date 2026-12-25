@@ -4244,6 +4244,29 @@ impl<'program> Front<'program, '_> {
         class.is_some_and(|class| class.kind == Kind::Enum)
     }
 
+    /// Whether `expression` is read as an interface that only enums with no data implement, none declaring `==`, so two
+    /// of its values are equal when they are the same case.
+    fn holds_plain_cases(&self, body: &Body<'_>, expression: &Expression<'_>) -> bool {
+        let Some(read) = self.class_of(body, expression) else {
+            return false;
+        };
+        if !body.tables.interfaces.contains_key(&read.class) {
+            return false;
+        }
+        let templates = &body.tables.templates;
+
+        templates.values().all(|template| {
+            let implements = closure(&body.tables.interfaces, &template.implements, &[])
+                .iter()
+                .any(|instance| instance.class == read.class);
+
+            !implements
+                || (template.kind == Kind::Enum
+                    && !templates.values().any(|case| case.base.as_ref() == Some(&template.key))
+                    && !body.tables.equalities.keys().any(|compared| compared.class == template.key))
+        })
+    }
+
     /// Whether the checker found that `expression` may give null.
     fn may_be_null(&self, body: &Body<'_>, expression: &Expression<'_>) -> bool {
         let found = self.checked.types().expression_type(expression);
@@ -5608,7 +5631,8 @@ impl<'program> Front<'program, '_> {
                     }
                     operator @ (BinaryOperator::Equal(_) | BinaryOperator::NotEqual(_))
                         if self.type_of(body, binary.lhs)? == Type::Object
-                            && (!self.is_enum(body, binary.lhs) || self.has_equality(body, binary.lhs)) =>
+                            && (!self.is_enum(body, binary.lhs) || self.has_equality(body, binary.lhs))
+                            && !self.holds_plain_cases(body, binary.lhs) =>
                     {
                         if self.may_be_null(body, binary.lhs) || self.may_be_null(body, binary.rhs) {
                             return self.refuse(expression, "An `==` of a struct that may be null");
