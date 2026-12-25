@@ -1520,6 +1520,76 @@ echo count(array_flip([1.5])), PHP_EOL;
     Ok(())
 }
 
+/// PHP 8.5 prints these.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_text_s_handlers_take_its_errors_and_the_exception_no_code_catches() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Made
+{
+    public static function run(string $view): int
+    {
+        require $view;
+        return 0;
+    }
+}
+";
+    let text = "<?php
+function h($no, $msg, $file, $line) { echo 'H(', $no, ',', $msg, ',', $line, ')'; return $no !== 2; }
+function g($a, $b, $c, $d) { echo 'G(4)'; }
+function inside($no, $msg) { echo '[in:', $msg, ']'; trigger_error('again'); echo '[out]'; }
+function e($x) { echo 'E(', $x->getMessage(), ')'; }
+var_dump(set_error_handler('h'));
+array_flip([1.5]);
+trigger_error(\"plain\");
+trigger_error(\"warned\", E_USER_WARNING);
+error_reporting(0);
+trigger_error(\"silent\");
+error_reporting(E_ALL);
+var_dump(set_error_handler('g', E_USER_WARNING));
+trigger_error(\"filtered\");
+trigger_error(\"kept\", E_USER_WARNING);
+var_dump(restore_error_handler(), get_error_handler());
+set_error_handler(null);
+trigger_error(\"none\");
+trigger_error(\"dep\", E_USER_DEPRECATED);
+var_dump(user_error(\"u\", E_USER_WARNING));
+set_error_handler('inside');
+trigger_error(\"first\");
+try { trigger_error(\"x\", 3); } catch (ValueError $v) { echo $v->getMessage(), \"\\n\"; }
+var_dump(set_exception_handler('e'), set_exception_handler('e'), restore_exception_handler(), get_exception_handler());
+throw new Exception(\"boom\");
+";
+    let folder = tempfile::tempdir()?;
+    let view = folder.path().join("view.php");
+    std::fs::write(&view, text)?;
+    let path = view.as_os_str().as_encoded_bytes().to_vec();
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(path)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"run", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    let path = view.canonicalize()?.display().to_string();
+    let said = [
+        "NULL\n",
+        "H(2,array_flip(): Can only flip string and integer values, entry skipped,7)\nWarning: array_flip(): Can only flip string and integer values, entry skipped in {path} on line 7\n",
+        "H(1024,plain,8)H(512,warned,9)H(1024,silent,11)string(1) \"h\"\n",
+        "\nNotice: filtered in {path} on line 14\n",
+        "G(4)bool(true)\nstring(1) \"h\"\n",
+        "\nNotice: none in {path} on line 18\n",
+        "\nDeprecated: dep in {path} on line 19\n",
+        "\nWarning: u in {path} on line 20\nbool(true)\n",
+        "[in:first]\nNotice: again in {path} on line 4\n[out]",
+        "trigger_error(): Argument #2 ($error_level) must be one of E_USER_ERROR, E_USER_WARNING, E_USER_NOTICE, or E_USER_DEPRECATED\n",
+        "NULL\nstring(1) \"e\"\nbool(true)\nstring(1) \"e\"\n",
+        "E(boom)",
+    ];
+    assert_eq!(compiled(&program)?, said.concat().replace("{path}", &path));
+
+    Ok(())
+}
+
 /// PHP 8.5 prints this line.
 #[cfg(feature = "llvm")]
 #[test]
