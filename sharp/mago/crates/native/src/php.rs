@@ -981,7 +981,8 @@ impl<'program> Front<'program> {
             Some(Hint::Identifier(name)) if is_closure(name.value()) => Type::Mixed,
             Some(Hint::Identifier(name)) => match self.class_at(name) {
                 Some(class) => return Ok((Type::Object, Some(class))),
-                None if classes::is_std_class(name.value()) => Type::Mixed,
+                // A text names classes PHP has of its own, such as `Generator`.
+                None if classes::is_std_class(name.value()) || self.script => Type::Mixed,
                 None => return self.refuse(node, "A class that no file declares"),
             },
             None | Some(Hint::Mixed(_) | Hint::Never(_)) => Type::Mixed,
