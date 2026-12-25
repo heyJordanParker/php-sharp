@@ -890,6 +890,10 @@ fn run_frames(
                             Some(class) => names::invoke_scoped(&class, held, this.clone(), given, from),
                             None => names::no_scope(word),
                         },
+                        (By::ClassName, [word, ..]) if &**word == b"__class__" => {
+                            let class = if from.is_empty() { Vec::new() } else { names::written(from) };
+                            Mixed::String(Text::new(class))
+                        }
                         (By::ClassName, [word, ..]) => match scoped(word, this) {
                             Some(class) => Mixed::String(Text::new(names::written(&class))),
                             None => names::no_scope(word),
