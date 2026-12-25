@@ -6,12 +6,13 @@ It extends the order desk of `a-page-runs-php-sharp-in-the-browser`. On an order
 # sharp.toml
 [dependencies]
 react-day-picker = { npm = "^9" }
+"@astrojs/react" = { npm = "^7" }
 date-fns = { npm = "^4" }
 zod = { npm = "^4" }
 frontend = { path = "frontend" }
 ```
 
-`sharp add package react-day-picker --npm` writes such a line. React comes with it, because the package asks for it.
+`sharp add package react-day-picker --npm` writes the first two lines. React comes with them, because both ask for it, and `@astrojs/react` draws its components.
 
 ```css
 /* app/Web.css */
@@ -64,12 +65,12 @@ frontend = { path = "frontend" }
 @import App.Layout;
 @import Sharp.Time.Date;
 
-<Layout title="Order">
-  @await (const order = this.desk.find(this.id)) {
+<Layout title="Order" picked=@this.picked>
+  @await (const order = this.desk.find(new OrderRoute(this.id))) {
     @if (order is Order found) {
       <h1>@found.customer.value</h1>
       <p>@(found.delivery is Date day ? `Delivery on ${day.toString()}` : "No delivery day yet")</p>
-      <PickDelivery day=@found.delivery onPick=@((Date day) => this.desk.deliverOn(this.id, day)) />
+      <PickDelivery day=@found.delivery onPick=@((Date day) => this.desk.deliverOn(new DeliveryDay(this.id, day))) />
     } else {
       <p>You have no order with this number.</p>
     }
@@ -82,21 +83,20 @@ frontend = { path = "frontend" }
 
 @code {
     [Parameter] public int id { get; init; }
-    [Inject] private OrderDesk desk { get; }
+    [Parameter] internal OrderDesk desk { get; init; }
+    [Parameter] internal Picked picked { get; init; }
 }
 ```
 
-`Order` gains `internal Date? delivery { get; }`, and `OrderDesk` one method:
+`Order` gains `internal Date? delivery { get; }`, and `OrderDesk` one method. `Web.sharp` maps it with `.post(OrderPaths.deliver, this.desk.deliverOn)`, and `DeliveryDay` holds `int id` and `Date day`:
 
 ```csharp
-    [Command]
-    internal async void deliverOn(int id, Date day)
+    public async void deliverOn(DeliveryDay delivery)
     {
         await this.database.execute(
             "update orders set delivery = ? where staff = ? and id = ?",
-            [day.value, await this.staff.name(), id],
+            [delivery.day.value, await this.staff.name(), delivery.id],
         );
-        await emit new OrdersChanged(await this.staff.name());
     }
 ```
 
@@ -153,7 +153,7 @@ Zod works its result's type out from the rules, and PHP# can't write that type. 
 
 ## React the shop wrote itself
 
-`frontend/` is a React project like any other, with a `package.json`. `npx shadcn add chart` works in it.
+`frontend/` is a React project like any other, with a `package.json` that lists `react`. `npx shadcn add chart` works in it.
 
 ```tsx
 // frontend/index.tsx
