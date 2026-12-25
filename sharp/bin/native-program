@@ -5542,13 +5542,62 @@ OUTPUT
 echo "The native program's enum values ran as expected."
 }
 
+# A case made with its enum's type arguments written, and its enum's methods called on it.
+resultcalls_program() {
+cd "$project"
+"$sharp" new console resultcalls-app
+cd resultcalls-app
+cat > app/PaymentError.sharp <<'SHARP'
+namespace App;
+
+internal enum PaymentError : Error
+{
+    case Expired;
+    public string message => match (this) {
+        PaymentError.Expired => "card expired",
+    };
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        this.console.writeLine(`${Result<int, PaymentError>.Ok(8080).ok() ?? -1}`);
+        this.console.writeLine(`${Result<int, PaymentError>.Err(PaymentError.Expired).ok() ?? -1}`);
+        this.console.writeLine(`${Result<int, PaymentError>.Ok(8080).unwrap()}`);
+        try {
+            this.console.writeLine(`${Result<int, PaymentError>.Err(PaymentError.Expired).unwrap()}`);
+        } catch (Throwable failure) {
+            this.console.writeLine(failure.getMessage());
+        }
+    }
+}
+SHARP
+"$sharp" debug native "$project/resultcalls" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/resultcalls" > resultcalls.out
+diff - resultcalls.out <<'OUTPUT'
+8080
+-1
+8080
+card expired
+OUTPUT
+echo "The native program's calls on a result ran as expected."
+}
+
 # Each program above is a project of its own, so they run at once, as many as sharp/bin/jobs prints. What each said
 # prints in the order above.
 jobs="$("$root/sharp/bin/jobs")"
 mkfifo "$project/slots"
 exec 9<> "$project/slots"
 for ((slot = 0; slot < jobs; slot++)); do echo >&9; done
-programs=(commands async cycles web inherit collections any transaction parse getters accessors values tuples backed union status power members json objects cases gstat named variants library indexer yield paused closing closed headers labels database unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit hashed defaultjson refusedjson bagequal unionfield functions enumfrom)
+programs=(commands async cycles web inherit collections any transaction parse getters accessors values tuples backed union status power members json objects cases gstat named variants library indexer yield paused closing closed headers labels database unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit hashed defaultjson refusedjson bagequal unionfield functions enumfrom resultcalls)
 running=()
 for program in "${programs[@]}"; do
   read -r -u 9
