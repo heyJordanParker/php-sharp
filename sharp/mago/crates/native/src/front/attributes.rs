@@ -440,6 +440,9 @@ impl<'program> Front<'program, '_> {
                     _ => return None,
                 };
                 let values = values.into_iter().map(|value| self.value(tables, value, element));
+                if matches!(element, Concrete::Nullable(_)) {
+                    return None;
+                }
                 let list = mir::Expression::List(element.kind().element(), values.collect::<Option<_>>()?);
                 if wanted != Type::Mixed {
                     return Some(list);
