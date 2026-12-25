@@ -10,7 +10,8 @@ declare(strict_types=1);
  * valgrind's cachegrind counts them on Linux, whose hosted runners expose no hardware counter, and `/usr/bin/time -l`
  * on macOS. Lean's work, the cold compiles' proving, is what the heartbeats count.
  *
- * Usage: php benchmark/speed.php <sharp> [--project <folder> --edit <path> [--scenarios <list>]] [--baseline <file>] [--write <file>]
+ * Usage: php benchmark/speed.php <sharp> [--project <folder> --edit <path> [--scenarios <list>] [--refused <count>]]
+ *        [--baseline <file>] [--write <file>]
  *
  * <sharp> is the release build users run. It writes c2ks, c2kf and the law corpus with
  * benchmark/c2k.php into a temporary folder, has <sharp> compile the standard library package each one installed, as a
@@ -44,7 +45,9 @@ declare(strict_types=1);
  * thread, so no scheduling changes their work, and give the instructions they retire. The edit's run also gives its user plus
  * system CPU-seconds and its peak memory footprint, from the same `/usr/bin/time -l` on macOS, which --write writes as
  * cpu_s and peak_mib, and the edit targets of the speed loop read. --baseline compares with what the same project
- * wrote, by the thresholds above, the no-change compile's instructions as the edit's. Each run's wall time prints beside the counts,
+ * wrote, by the thresholds above, the no-change compile's instructions as the edit's. The run stops when the cold compile
+ * refuses more PHP# files than --refused names, the count of the project's own, 0 without it: a copy prepared wrong is
+ * another project, and its counts say nothing of this one. Each run's wall time prints beside the counts,
  * and nothing compares it. Then it appends a newline to the same file five times more, and after each runs
  * `sharp build` as a user does, on every thread with every extension host and its laws, on the warm cache: the median
  * of their wall times prints as the edit to feedback, which --write writes as wall_s.
@@ -91,7 +94,7 @@ $mago = array_shift($arguments);
 $options = [];
 while ($arguments !== []) {
     $option = array_shift($arguments);
-    if (!in_array($option, ['--project', '--edit', '--baseline', '--write', '--scenarios'], true) || $arguments === []) {
+    if (!in_array($option, ['--project', '--edit', '--baseline', '--write', '--scenarios', '--refused'], true) || $arguments === []) {
         $mago = null;
         break;
     }
@@ -104,9 +107,11 @@ if ($mago !== null && isset($options['--project']) && !isset($options['--edit'])
 $scenarios = isset($options['--scenarios']) ? explode(',', $options['--scenarios']) : SCENARIOS;
 if ($mago === null || !is_executable($mago) || (isset($options['--project']) && !is_dir($options['--project']))
     || (isset($options['--edit']) && !isset($options['--project']))
+    || (isset($options['--refused']) && (!isset($options['--project']) || !ctype_digit($options['--refused'])))
     || (isset($options['--scenarios'])
         && (!isset($options['--project']) || isset($options['--write']) || array_diff($scenarios, SCENARIOS) !== []))) {
-    fwrite(STDERR, "Usage: php {$argv[0]} <mago> [--project <folder> --edit <path> [--scenarios <list>]] [--baseline <file>] [--write <file>]\n"
+    fwrite(STDERR, "Usage: php {$argv[0]} <mago> [--project <folder> --edit <path> [--scenarios <list>] [--refused <count>]] "
+        . "[--baseline <file>] [--write <file>]\n"
         . "<list> is a comma-separated choice of " . implode(', ', SCENARIOS) . ", which only --project takes and --write refuses.\n");
     exit(2);
 }
@@ -126,7 +131,8 @@ foreach ([SIGTERM, SIGINT] as $signal) {
     pcntl_signal($signal, static fn () => exit(128 + $signal));
 }
 $measured = isset($options['--project'])
-    ? measure_project($mago, $options['--project'], $options['--edit'], $root, $scenarios)
+    ? measure_project($mago, $options['--project'], $options['--edit'], $root, $scenarios,
+        (int) ($options['--refused'] ?? 0))
     : measure_generated($mago, $root);
 
 $rises = isset($options['--baseline'])
@@ -258,7 +264,7 @@ function measure_generated(string $mago, string $root): array
  *
  * @param list<string> $scenarios
  */
-function measure_project(string $mago, string $folder, string $edit, string $root, array $scenarios): array
+function measure_project(string $mago, string $folder, string $edit, string $root, array $scenarios, int $refused): array
 {
     $key = preparation_key($mago);
     $project = working_copy($folder, $key);
@@ -272,7 +278,13 @@ function measure_project(string $mago, string $folder, string $edit, string $roo
     remove_tree("{$root}/cache");
 
     $started = microtime(true);
-    $log = run_mago($mago, ['build'], $project, $environment);
+    [$output, $log] = mago($mago, ['build'], $project, [], $environment);
+    $found = preg_match('/(\d+) PHP# files? (?:was|were) refused/', $output . $log, $summary) === 1 ? (int) $summary[1] : 0;
+    if ($found > $refused) {
+        fwrite(STDERR, "The cold compile of {$folder} refused {$found} PHP# files, and the project's own count is "
+            . "{$refused}, as --refused names it. The copy was prepared wrong, or the project has new errors.\n");
+        exit(1);
+    }
     $laws = laws($log);
     if ($laws === []) {
         fwrite(STDERR, "The cold compile of {$folder} logged no law:\n{$log}\n");
