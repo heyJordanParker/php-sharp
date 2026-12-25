@@ -2572,7 +2572,7 @@ impl<'program> Front<'program, '_> {
         Ok(methods)
     }
 
-    /// The accessor `name` of the indexer of the objects of `instance`, as a call, and what it takes and gives.
+    /// The method `name` of the objects of `instance`, such as an indexer's accessor, as a call, and what it takes and gives.
     fn accessor(
         &self,
         tables: &Tables,
@@ -5250,8 +5250,18 @@ impl<'program> Front<'program, '_> {
                             let held = Box::new(self.expression(body, value)?);
                             mir::Part::Value(mir::Expression::Conditional(held, written(b"true"), written(b"false")))
                         }
+                        // An object shows what its `toString()` gives.
+                        Type::Object => {
+                            let shown = self
+                                .class_of(body, value)
+                                .and_then(|instance| self.accessor(body.tables, &instance, b"toString"));
+                            let Some((shown, _, Some(Type::Text))) = shown else {
+                                return self.refuse(value, "An interpolated object with no `toString()`");
+                            };
+
+                            mir::Part::Value(shown.call(vec![self.expression(body, value)?]))
+                        }
                         Type::Float
-                        | Type::Object
                         | Type::Async
                         | Type::List(_)
                         | Type::Table { .. }
