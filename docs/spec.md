@@ -495,6 +495,12 @@ Checkout.maximum;
 
 **After an edit, `sharp test` runs the tests that can reach it** and says how many it skipped, and `sharp test --all` runs every one. A test is skipped when it passed and nothing it can run has changed since: the code its test method and class can reach, the services its modules give it, and each plain PHP file, each file of a linked package, sharp.toml, sharp.lock, composer.lock and the version of `sharp`. A test that failed, and one that reaches a real effect or plain PHP the project declares `uses any`, always runs, and `sharp test --filter` runs each test its name matches.
 
+**A rule is a law when the checker can prove it, and a test otherwise.** A law covers every value, runs in the build and needs no data (section 28). The checker refuses a `[Test]` it can prove, with the error `test-a-law-proves`, which writes the law to use in its place. A rule about a `float`, a text's content or a stored row is a test.
+
+- **A test that has to be skipped after an unrelated edit binds each effect it reaches to a fake,** as `singleton Clock = FakeClock;`, and names a library's effects in place of `uses any`. A test on a real database runs every time, so it holds only what the database itself decides, such as a constraint or row security.
+- **PHP# makes no database for a test.** The test module binds the real one, as `singleton Database = new SystemPostgresDatabase(…);`. Tests run at the same time in several processes, so each test makes rows of its own, or a database of its own when it writes what every test reads.
+- **`sharp test` starts one process for each processor of the computer.** `--threads 4` lowers it. Two checkouts of one app share none of PHP#'s files. They share the databases, caches and ports the app names, so an app with several checkouts takes those names from the checkout.
+
 Code a framework calls needs no other declaration. `sharp test` calls a test method marked `[Test]`, and Eloquent creates each model and calls its relations and accessors once `Model` carries the mark (section 29):
 
 <!-- example framework-test-method -->
