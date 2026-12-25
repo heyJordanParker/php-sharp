@@ -271,6 +271,8 @@ pub enum Statement {
     Start(Local),
     /// Runs the paused body the local holds to its next value, or to its end.
     Resume(Local),
+    /// Where the statement after it is written, which what that statement throws says.
+    Line(Site),
     Set(Local, Expression),
     /// Runs an expression for what it does, such as a call, and drops its value.
     Evaluate(Expression),
