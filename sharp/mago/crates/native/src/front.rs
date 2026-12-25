@@ -6939,15 +6939,29 @@ impl<'program> Front<'program, '_> {
         pattern: &Pattern<'_>,
     ) -> Result<mir::Expression, Unsupported> {
         let kind = self.type_of(body, value)?;
-        let Pattern::Type(TypePattern {
-            hint: Hint::Integer(_) | Hint::String(_),
-            fields: None,
-            properties: None,
-            variable,
-        }) = pattern
-        else {
+        let (negated, inner) = match pattern {
+            Pattern::Not(not) => (true, not.pattern),
+            other => (false, other),
+        };
+        if matches!(inner, Pattern::Value(Expression::Literal(Literal::Null(_))))
+            && (kind.is_maybe() || kind.is_counted() && self.may_be_null(body, value))
+        {
+            let test = mir::Expression::IsNull(Box::new(self.expression(body, value)?));
+
+            return Ok(if negated { mir::Expression::Unary(mir::Unary::Not, Box::new(test)) } else { test });
+        }
+        let Pattern::Type(TypePattern { hint, fields: None, properties: None, variable }) = pattern else {
             return self.refuse(expression, "An `is` of other than an `Any`");
         };
+        // A test of a `T?` for `T` is a test that it holds a value.
+        let scope: Vec<Vec<u8>> = body.arguments.iter().map(|(name, _)| name.clone()).collect();
+        let found = self.concrete(self.checked.types().expression_type(value), body.arguments);
+        let names_it = matches!(hint, Hint::Integer(_) | Hint::String(_))
+            || matches!(found, Some(Concrete::Nullable(held))
+                if self.written(hint, &scope)?.with(body.arguments).as_ref() == Some(&*held));
+        if !names_it {
+            return self.refuse(expression, "An `is` of other than an `Any`");
+        }
         if !kind.is_maybe() && !(kind.is_counted() && (builtin_of(value).is_some() || self.may_be_null(body, value))) {
             return self.refuse(expression, "An `is` of other than an `Any`");
         }
@@ -6958,7 +6972,14 @@ impl<'program> Front<'program, '_> {
         if let Some(variable) = variable {
             let name = variable.value.to_vec();
             if kind.is_maybe() {
-                let bound = body.declare(&name, Type::Int);
+                let bound = body.declare(
+                    &name,
+                    match kind {
+                        Type::MaybeFloat => Type::Float,
+                        Type::MaybeBool => Type::Bool,
+                        _ => Type::Int,
+                    },
+                );
                 let read = mir::Expression::Unwrap(Box::new(mir::Expression::Local(held)));
                 let bind = mir::Expression::Assign(bound, Box::new(read));
                 let bind = mir::Expression::Then(Box::new(bind), Box::new(mir::Expression::Bool(true)));
