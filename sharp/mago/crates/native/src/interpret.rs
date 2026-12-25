@@ -12,6 +12,7 @@ mod write;
 use std::io::Write;
 use std::rc::Rc;
 
+use sharp_runtime::classes::std_class;
 use sharp_runtime::compiled;
 use sharp_runtime::mixed::Array;
 use sharp_runtime::mixed::Mixed;
@@ -574,6 +575,10 @@ const FRAME: usize = 1 << 16;
 /// How `CallNamed` finds what it calls.
 #[derive(Debug, Clone, Copy)]
 enum By {
+    /// The property a value of any type holds under a name.
+    Property,
+    /// A write to it.
+    Set,
     Function,
     Static,
     /// A method of the object, the first value.
@@ -1008,6 +1013,11 @@ fn run_frames(
                             let mut given = given.into_iter();
                             let base = given.next().unwrap_or(Mixed::Null);
                             names::look(base, &given.collect::<Vec<_>>(), from)
+                        }
+                        (By::Property, [held, Mixed::String(name), ..]) => std_class::property(held, name),
+                        (By::Set, [held, Mixed::String(name), value]) => {
+                            std_class::set_property(held, name, value.clone());
+                            Mixed::Null
                         }
                         (By::Value, _) => {
                             let mut given = given.into_iter();
