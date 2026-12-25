@@ -6275,12 +6275,28 @@ impl<'program> Front<'program, '_> {
                 let (target, kind, read) = self.target(body, assignment.lhs)?;
                 // `??=` writes only where its target holds null, and gives what the target then holds.
                 if coalesces {
+                    // The read comes first, so the object of a property is worked out before it.
+                    let (first, target) = match target {
+                        Target::Local(local) => (None, Target::Local(local)),
+                        Target::Field(mir::Expression::Assign(kept, object), class, index) => {
+                            let target = Target::Field(mir::Expression::Local(kept), class, index);
+
+                            (Some(mir::Expression::Assign(kept, object)), target)
+                        }
+                        Target::Field(object @ mir::Expression::Local(_), class, index) => {
+                            (None, Target::Field(object, class, index))
+                        }
+                        _ => return self.refuse(expression, "A `??=` of other than a local or a property"),
+                    };
                     let value = self.expression_as(body, assignment.rhs, Some(kind))?;
-                    let held = mir::Expression::Conditional(
+                    let mut held = mir::Expression::Conditional(
                         Box::new(mir::Expression::IsNull(Box::new(read.clone()))),
                         Box::new(write(target, value)),
                         Box::new(read),
                     );
+                    if let Some(first) = first {
+                        held = mir::Expression::Then(Box::new(first), Box::new(held));
+                    }
 
                     return Ok(self.narrowed(body, expression, kind, held));
                 }
