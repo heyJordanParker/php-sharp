@@ -103,6 +103,7 @@ impl Front<'_> {
             members: &[],
             implements: Vec::new(),
             class: None,
+            anonymous: None,
             parent: None,
             enumeration: None,
             traits: Vec::new(),
