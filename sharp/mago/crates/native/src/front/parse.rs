@@ -21,6 +21,7 @@ use super::Front;
 use super::Instance;
 use super::Kind;
 use super::Tables;
+use super::Union;
 use super::Unsupported;
 use super::any::any_shape;
 use super::reflect::by_text;
@@ -553,6 +554,9 @@ impl Front<'_, '_> {
             return self.read_family(tables, errors, &variants, expected, written);
         }
         let template = tables.templates.get(&instance.class).ok_or(UNREAD)?;
+        if template.kind == Kind::Struct && template.backed {
+            return self.read_backed(tables, errors, instance, template, expected, written);
+        }
         let info = self.info(tables, instance).ok_or(UNREAD)?;
         let already = mir::Expression::IsOf(vec![info.id], Box::new(local(INPUT)));
         let same = mir::Expression::Unboxed(Type::Object, Box::new(local(INPUT)));
@@ -635,7 +639,10 @@ impl Front<'_, '_> {
                 None => template.fields.iter().find(|(field, _)| field == name).map(|(_, kind)| kind),
             };
             let kind = kind.and_then(|kind| kind.with(&[])).ok_or(UNREAD)?;
-            let reader = self.reader(tables, &kind, false)?;
+            let reader = match union_of(tables, template, name) {
+                Some(union) => self.union_reader(tables, union, kind.kind())?,
+                None => self.reader(tables, &kind, false)?,
+            };
             let held = written.local(kind.kind());
             let has = written.local(Type::Bool);
             let walk = written.local(Type::Object);
@@ -651,7 +658,11 @@ impl Front<'_, '_> {
             ];
             let default =
                 position.and_then(|position| template.reflected.as_ref()?.parameters.get(position)?.default.as_ref());
-            let nullable = *omits_null || matches!(kind, Concrete::Nullable(_) | Concrete::Value(Type::Mixed));
+            let nullable = *omits_null
+                || match union_of(tables, template, name) {
+                    Some(union) => union.nullable,
+                    None => matches!(kind, Concrete::Nullable(_) | Concrete::Value(Type::Mixed)),
+                };
             let otherwise = match default {
                 Some(default) => vec![mir::Statement::Set(held, default.value(kind.kind()).ok_or(UNREAD)?)],
                 None if position.is_none() && template.initialized.contains(name) => Vec::new(),
@@ -753,11 +764,140 @@ impl Front<'_, '_> {
         Ok(())
     }
 
+    /// The reader of a union, whose value is held as `kind`: the first member, in the order the field writes them,
+    /// that reads the value with no problem.
+    fn union_reader(&self, tables: &Tables, union: &Union, kind: Type) -> Result<mir::FunctionId, &'static str> {
+        const UNREAD: &str = "A `parse` of a union inside another type";
+
+        let name = format!("union {:?} {}", union.members, union.nullable);
+        if let Some(function) = tables.reflection(&name) {
+            return Ok(function);
+        }
+        let errors = self.errors(tables).ok_or(UNREAD)?;
+        let members = union.members.iter().map(|member| member.with(&[])).collect::<Option<Vec<_>>>();
+        let members = members.filter(|members| !members.is_empty()).ok_or(UNREAD)?;
+        let parameters = vec![Type::Mixed, Type::Text, Type::Object, Type::Object];
+        let mut written = Written { locals: parameters, body: Vec::new() };
+        if union.nullable {
+            let null = mir::Expression::IsNull(Box::new(local(INPUT)));
+            written.body.push(when(null, vec![give(mir::Expression::Null(kind))]));
+        }
+        let mut names = Vec::new();
+        for member in &members {
+            names.push(spelled(tables, member).ok_or(UNREAD)?);
+            let reader = self.reader(tables, member, false)?;
+            let problems = written.local(Type::Object);
+            let walk = written.local(Type::Object);
+            let held = written.local(member.kind());
+            let read = mir::Expression::Call(reader, vec![local(INPUT), local(PATH), local(problems), local(walk)]);
+            written.body.push(mir::Statement::Set(problems, errors.new_one()));
+            written.body.push(mir::Statement::Set(walk, errors.new_one()));
+            written.body.push(mir::Statement::Set(held, read));
+            let size = |holder| Box::new(mir::Expression::Size(Box::new(errors.fields(holder))));
+            let found = mir::Expression::Binary(mir::Binary::Add, Type::Int, size(problems), size(walk));
+            let value = match member.kind() {
+                Type::Mixed => local(held),
+                of if kind == Type::Mixed => mir::Expression::Boxed(of, Box::new(local(held))),
+                _ => local(held),
+            };
+            written.body.push(when(equal(Type::Int, found, number(0)), vec![give(value)]));
+        }
+        names.sort();
+        let mut expected = names.join("|");
+        if union.nullable {
+            expected = format!("({expected})?");
+        }
+        written.refuse(errors, &expected, nothing(kind));
+        let function = tables.number_function();
+        tables.keep_reflection(name, function);
+        tables.write_reflection("read", function, 4, written.locals, kind, written.body);
+
+        Ok(function)
+    }
+
+    /// Reads a backed struct: through its own `parse`, or from its value through its constructor, whose exception is
+    /// the problem.
+    fn read_backed(
+        &self,
+        tables: &Tables,
+        errors: Errors,
+        instance: &Instance,
+        template: &Declared,
+        expected: &str,
+        written: &mut Written,
+    ) -> Result<(), &'static str> {
+        const UNREAD: &str = "A `parse` of this backed struct";
+
+        let info = self.info(tables, instance).ok_or(UNREAD)?;
+        let already = mir::Expression::IsOf(vec![info.id], Box::new(local(INPUT)));
+        let same = mir::Expression::Unboxed(Type::Object, Box::new(local(INPUT)));
+        written.body.push(when(already, vec![give(same)]));
+        let none = || give(mir::Expression::Null(Type::Object));
+        if template.methods.iter().any(|method| method.name == b"parse" && method.is_static) {
+            let parse = self.method_of(tables, instance, b"parse", Vec::new()).ok_or(UNREAD)?;
+            let error = Instance { class: b"sharp\\parseerror".to_vec(), arguments: Vec::new() };
+            let case = |name: &[u8], field: &[u8]| {
+                let arguments = vec![Concrete::Object(instance.clone()), Concrete::Object(error.clone())];
+                let class = [b"sharp\\result\\".as_slice(), name].concat();
+                let info = self.info(tables, &Instance { class, arguments })?;
+                let slot = info.fields.get(field)?.0;
+
+                Some((info.id, slot))
+            };
+            let ((ok, value), (err, held)) =
+                (case(b"ok", b"value").ok_or(UNREAD)?, case(b"err", b"error").ok_or(UNREAD)?);
+            let message = self.method_of(tables, &error, b"message", Vec::new()).ok_or(UNREAD)?;
+            let result = written.local(Type::Object);
+            let call = mir::Expression::Call(parse.id, vec![local(INPUT)]);
+            written.body.push(mir::Statement::Set(result, call));
+            let boxed = mir::Expression::Boxed(Type::Object, Box::new(local(result)));
+            let fits = mir::Expression::IsOf(vec![ok], Box::new(boxed));
+            let read = mir::Expression::Field(Box::new(local(result)), ok, value);
+            written.body.push(when(fits, vec![give(read)]));
+            let failure = mir::Expression::Field(Box::new(local(result)), err, held);
+            let problem = mir::Expression::Call(message.id, vec![failure]);
+            written.body.push(errors.note(WALK, local(PATH), problem));
+            written.body.push(none());
+
+            return Ok(());
+        }
+        let taken = self.method_of(tables, instance, CONSTRUCTOR, Vec::new()).ok_or(UNREAD)?;
+        let kind = *taken.parameters.first().ok_or(UNREAD)?;
+        let mut refused = Written { locals: Vec::new(), body: Vec::new() };
+        refused.refuse(errors, expected, mir::Expression::Null(Type::Object));
+        let is = mir::Expression::IsKind(kind, Box::new(local(INPUT)));
+        written.body.push(mir::Statement::If { condition: is, then: Vec::new(), otherwise: refused.body });
+        let built = written.local(Type::Object);
+        let thrown = written.local(Type::Object);
+        let unboxed = mir::Expression::Unboxed(kind, Box::new(local(INPUT)));
+        let made = mir::Expression::New(info.id, taken.id, vec![unboxed]);
+        let message = mir::Expression::ExceptionMessage(Box::new(local(thrown)));
+        let caught = mir::Catch {
+            types: Vec::new(),
+            local: Some(thrown),
+            body: vec![errors.note(WALK, local(PATH), message), none()],
+        };
+        let body = vec![mir::Statement::Set(built, made)];
+        written.body.push(mir::Statement::Try { body, catches: vec![caught], finally: Vec::new() });
+        written.body.push(give(local(built)));
+
+        Ok(())
+    }
+
     /// The one call for a field that is a `Hashed` or a `Secret`.
     #[allow(clippy::unused_self)]
     fn read_sealed(&self) -> Result<(), &'static str> {
         Err("A `parse` of a `Hashed` or a `Secret`")
     }
+}
+
+/// The union the field of the class holds, which a class it extends may declare.
+fn union_of<'tables>(tables: &'tables Tables, template: &'tables Declared, field: &[u8]) -> Option<&'tables Union> {
+    template.unions.iter().find(|union| union.field == field).or_else(|| {
+        let base = tables.templates.get(template.base.as_ref()?)?;
+
+        union_of(tables, base, field)
+    })
 }
 
 /// The variants of the family `class`, in the order of their names.
