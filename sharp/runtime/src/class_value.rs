@@ -279,7 +279,27 @@ fn kind(value: &[u8]) -> &'static str {
     }
 }
 
-/// The class values a union, an intersection or a function type is made of, a function's result before its
+/// Each element of a tuple type: its type, and its name where it has one.
+fn tuple(value: &[u8]) -> Vec<(&[u8], Option<&[u8]>)> {
+    let inner = value.strip_prefix(b"[").and_then(|inner| inner.strip_suffix(b"]"));
+    let elements = inner.map(|inner| split(inner, b',')).unwrap_or_default();
+
+    elements
+        .into_iter()
+        .map(|element| {
+            let words = split(element, b' ');
+            match words.as_slice() {
+                // A type parameter's colon stands before its bound, which is no name.
+                [.., before, name] if *before != b":" => {
+                    (element[..element.len() - name.len()].trim_ascii(), Some(*name))
+                }
+                _ => (element, None),
+            }
+        })
+        .collect()
+}
+
+/// The class values a union, an intersection, a tuple or a function type is made of, a function's result before its
 /// parameters.
 fn parts(value: &[u8]) -> Vec<&[u8]> {
     if kind(value) == "TypeParameter" {
@@ -294,6 +314,7 @@ fn parts(value: &[u8]) -> Vec<&[u8]> {
     match kind(value) {
         "Union" => split(bare, b'|'),
         "Intersection" => split(bare, b'&'),
+        "Tuple" => tuple(bare).into_iter().map(|(element, _)| element).collect(),
         "Function" => {
             let inner = bare.strip_prefix(b"Function<").and_then(|inner| inner.strip_suffix(b")>"));
             // The parameters open at the last `(` that closes at the end.
@@ -375,6 +396,15 @@ pub extern "C" fn sharp_class_declaration(value: ManuallyDrop<Text>) -> Text {
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_class_written(value: ManuallyDrop<Text>) -> Text {
     Text::new(value.iter().map(|byte| if *byte == b'\\' { b'.' } else { *byte }).collect())
+}
+
+/// The name of the tuple's element at `index`, or none for one written without a name.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_class_tuple_name(value: ManuallyDrop<Text>, index: usize) -> Option<Text> {
+    let elements = tuple(without_null(&value));
+    let name = elements.get(index).and_then(|(_, name)| *name);
+
+    name.map(|name| Text::new(name.to_vec()))
 }
 
 /// Whether the type takes null.
