@@ -1149,12 +1149,13 @@ const FUNCTIONS: &[(&str, Function)] = &[
         Ok(written(string::metaphone(&bytes(at(a, 0)), most)))
     }),
     ("strtok(string $string, ?string $token=)", |a| {
-        let (text, delimiters) = match given(a, 1) {
-            Some(delimiters) => (Some(bytes(at(a, 0))), bytes(delimiters)),
-            None => (None, bytes(at(a, 0))),
+        let (text, delimiters) = match (given(a, 1), at(a, 0)) {
+            (Some(delimiters), Mixed::String(text)) => (Some(text.clone()), bytes(delimiters)),
+            (Some(delimiters), other) => (Some(Text::new(bytes(other))), bytes(delimiters)),
+            (None, delimiters) => (None, bytes(delimiters)),
         };
 
-        Ok(or_false(string::strtok(text.as_deref(), &delimiters, &mut names::warn).map(written)))
+        Ok(or_false(string::strtok(text, &delimiters, &mut names::warn).map(written)))
     }),
     ("escapeshellcmd(path $command)", |a| Ok(written(process::escapeshellcmd(&bytes(at(a, 0)))))),
     ("filegroup(string $filename)", |a| {

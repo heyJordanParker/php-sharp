@@ -16,6 +16,7 @@ use memchr::memrchr_iter;
 
 use crate::ValueError;
 use crate::Warn;
+use crate::value::Text;
 
 /// PHP's `strlen`.
 #[must_use]
@@ -326,8 +327,8 @@ pub fn str_ireplace_counting(search: &[&[u8]], replace: &[&[u8]], subject: &[u8]
     let mut text = Cow::Borrowed(subject);
     for (at, needle) in search.iter().enumerate().filter(|(_, needle)| !needle.is_empty()) {
         let replacement = replace.get(at).copied().unwrap_or_default();
-        let (lowered, needle) = (text.to_ascii_lowercase(), needle.to_ascii_lowercase());
-        let found = memmem::find_iter(&lowered, &needle);
+        let after = |from: usize| find_caseless(&text[from..], needle).map(|found| from + found);
+        let found = std::iter::successors(after(0), |&last| after(last + needle.len()));
         if let Some(replaced) = replaced(&text, found, needle.len(), replacement, count) {
             text = Cow::Owned(replaced);
         }
@@ -1677,14 +1678,14 @@ pub fn pathinfo(path: &[u8], flags: i64) -> Vec<(&'static [u8], &[u8])> {
 
 thread_local! {
     /// The string `strtok` cuts, and where its next token starts, or past its end once it has none.
-    static CUT: RefCell<Option<(Vec<u8>, usize)>> = const { RefCell::new(None) };
+    static CUT: RefCell<Option<(Text, usize)>> = const { RefCell::new(None) };
 }
 
 /// PHP's `strtok`, which starts on `text` or goes on with the string it started on.
-pub fn strtok(text: Option<&[u8]>, delimiters: &[u8], warn: &mut Warn<'_>) -> Option<Vec<u8>> {
+pub fn strtok(text: Option<Text>, delimiters: &[u8], warn: &mut Warn<'_>) -> Option<Vec<u8>> {
     CUT.with_borrow_mut(|cut| {
         if let Some(text) = text {
-            *cut = Some((text.to_vec(), 0));
+            *cut = Some((text, 0));
         }
         let Some((held, next)) = cut else {
             warn("strtok(): Both arguments must be provided when starting tokenization");
@@ -1693,16 +1694,25 @@ pub fn strtok(text: Option<&[u8]>, delimiters: &[u8], warn: &mut Warn<'_>) -> Op
         if *next >= held.len() {
             return None;
         }
-        let mut delimits = [false; 256];
-        for &byte in delimiters {
-            delimits[usize::from(byte)] = true;
-        }
         let rest = &held[*next..];
-        let Some(start) = rest.iter().position(|&byte| !delimits[usize::from(byte)]) else {
+        let (start, length) = match *delimiters {
+            [one] => {
+                let start = rest.iter().position(|&byte| byte != one);
+                (start, start.and_then(|start| memchr(one, &rest[start..])))
+            }
+            _ => {
+                let mut delimits = [false; 256];
+                for &byte in delimiters {
+                    delimits[usize::from(byte)] = true;
+                }
+                let start = rest.iter().position(|&byte| !delimits[usize::from(byte)]);
+                (start, start.and_then(|start| rest[start..].iter().position(|&byte| delimits[usize::from(byte)])))
+            }
+        };
+        let Some(start) = start else {
             *cut = None;
             return None;
         };
-        let length = rest[start..].iter().position(|&byte| delimits[usize::from(byte)]);
         let end = length.map_or(rest.len(), |length| start + length);
         let token = rest[start..end].to_vec();
         *next += end + 1;
@@ -1739,71 +1749,74 @@ pub fn metaphone(word: &[u8], most: usize) -> Vec<u8> {
     while raw(at) != 0 && (most == 0 || sounds.len() < most) {
         let letter = upper(at);
         let back = |by: usize| at.checked_sub(by).map_or(0, upper);
-        let (previous, next) = (back(1), upper(at + 1));
+        let previous = back(1);
+        if !letter.is_ascii_alphabetic() || letter == previous && letter != b'C' {
+            at += 1;
+            continue;
+        }
+        let next = upper(at + 1);
         let after = if raw(at + 1) == 0 { 0 } else { upper(at + 2) };
         let third = upper(at + 3);
         let mut skipped = 0;
-        if letter.is_ascii_alphabetic() && (letter != previous || letter == b'C') {
-            let sound = match letter {
-                b'B' => (previous != b'M').then_some(b'B'),
-                b'C' if softens(next) => {
-                    if next == b'I' && after == b'A' {
-                        Some(b'X')
-                    } else {
-                        (previous != b'S').then_some(b'S')
-                    }
-                }
-                b'C' if next == b'H' => {
-                    skipped = 1;
+        let sound = match letter {
+            b'B' => (previous != b'M').then_some(b'B'),
+            b'C' if softens(next) => {
+                if next == b'I' && after == b'A' {
                     Some(b'X')
+                } else {
+                    (previous != b'S').then_some(b'S')
                 }
-                b'C' | b'Q' => Some(b'K'),
-                b'D' if next == b'G' && softens(after) => {
+            }
+            b'C' if next == b'H' => {
+                skipped = 1;
+                Some(b'X')
+            }
+            b'C' | b'Q' => Some(b'K'),
+            b'D' if next == b'G' && softens(after) => {
+                skipped = 1;
+                Some(b'J')
+            }
+            b'D' => Some(b'T'),
+            b'G' if next == b'H' => {
+                if matches!(back(3), b'B' | b'D' | b'H') || back(4) == b'H' {
+                    None
+                } else {
                     skipped = 1;
-                    Some(b'J')
+                    Some(b'F')
                 }
-                b'D' => Some(b'T'),
-                b'G' if next == b'H' => {
-                    if matches!(back(3), b'B' | b'D' | b'H') || back(4) == b'H' {
-                        None
-                    } else {
-                        skipped = 1;
-                        Some(b'F')
-                    }
-                }
-                b'G' if next == b'N' => {
-                    let ends = !after.is_ascii_alphabetic() || after == b'E' && third == b'D';
-                    (!ends).then_some(b'K')
-                }
-                b'G' if softens(next) && previous != b'G' => Some(b'J'),
-                b'G' => Some(b'K'),
-                b'H' => (vowel(next) && !matches!(previous, b'C' | b'G' | b'P' | b'S' | b'T')).then_some(b'H'),
-                b'K' => (previous != b'C').then_some(b'K'),
-                b'P' => Some(if next == b'H' { b'F' } else { b'P' }),
-                b'S' if next == b'I' && matches!(after, b'O' | b'A') => Some(b'X'),
-                b'S' if next == b'H' => {
-                    skipped = 1;
-                    Some(b'X')
-                }
-                b'S' => Some(b'S'),
-                b'T' if next == b'I' && matches!(after, b'O' | b'A') => Some(b'X'),
-                b'T' if next == b'H' => {
-                    skipped = 1;
-                    Some(b'0')
-                }
-                b'T' => (!(next == b'C' && after == b'H')).then_some(b'T'),
-                b'V' => Some(b'F'),
-                b'W' | b'Y' => vowel(next).then_some(letter),
-                b'X' => {
-                    sounds.push(b'K');
-                    Some(b'S')
-                }
-                b'Z' => Some(b'S'),
-                b'F' | b'J' | b'L' | b'M' | b'N' | b'R' => Some(letter),
-                _ => None,
-            };
-            sounds.extend(sound);
-        }
+            }
+            b'G' if next == b'N' => {
+                let ends = !after.is_ascii_alphabetic() || after == b'E' && third == b'D';
+                (!ends).then_some(b'K')
+            }
+            b'G' if softens(next) && previous != b'G' => Some(b'J'),
+            b'G' => Some(b'K'),
+            b'H' => (vowel(next) && !matches!(previous, b'C' | b'G' | b'P' | b'S' | b'T')).then_some(b'H'),
+            b'K' => (previous != b'C').then_some(b'K'),
+            b'P' => Some(if next == b'H' { b'F' } else { b'P' }),
+            b'S' if next == b'I' && matches!(after, b'O' | b'A') => Some(b'X'),
+            b'S' if next == b'H' => {
+                skipped = 1;
+                Some(b'X')
+            }
+            b'S' => Some(b'S'),
+            b'T' if next == b'I' && matches!(after, b'O' | b'A') => Some(b'X'),
+            b'T' if next == b'H' => {
+                skipped = 1;
+                Some(b'0')
+            }
+            b'T' => (!(next == b'C' && after == b'H')).then_some(b'T'),
+            b'V' => Some(b'F'),
+            b'W' | b'Y' => vowel(next).then_some(letter),
+            b'X' => {
+                sounds.push(b'K');
+                Some(b'S')
+            }
+            b'Z' => Some(b'S'),
+            b'F' | b'J' | b'L' | b'M' | b'N' | b'R' => Some(letter),
+            _ => None,
+        };
+        sounds.extend(sound);
         at += 1 + skipped;
     }
 

@@ -307,8 +307,9 @@ fn main() {
         let named = file.as_os_str().as_encoded_bytes();
         case("glob", size, None, || sharp_runtime::file::glob(black_box(named), 0, &mut |_| {}));
         answered!("metaphone", size, |v| v, string::metaphone(black_box(data), 0));
+        let held = sharp_runtime::value::Text::new(data.to_vec());
         answered!("strtok", size, |v| v.unwrap_or_default(), {
-            string::strtok(Some(black_box(data)), b" ", &mut |_| {})
+            string::strtok(Some(black_box(&held).clone()), b" ", &mut |_| {})
         });
         answered!(
             "str_ireplace",
