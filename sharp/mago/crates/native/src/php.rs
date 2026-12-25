@@ -60,7 +60,6 @@ use crate::mir;
 use crate::mir::MixedOperator;
 use crate::mir::Type;
 
-mod assign;
 mod classes;
 mod closures;
 mod computed;

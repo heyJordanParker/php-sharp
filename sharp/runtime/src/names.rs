@@ -391,6 +391,7 @@ pub fn shape(object: &Reference) -> Option<Shape> {
     if let Some(properties) = std_class::properties(object) {
         return Some(dynamic_shape(&properties));
     }
+    let object = object.object();
     let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
     if let Some((_, class)) = names.interpreted_class(object) {
         let properties = class.slots.iter().enumerate().filter_map(|(at, slot)| {
@@ -414,52 +415,6 @@ pub fn shape(object: &Reference) -> Option<Shape> {
     });
 
     Some(Shape { class: class.name.clone(), properties: properties.collect() })
-}
-
-/// The value of the property of the name, where the object's class declares it.
-pub(crate) fn field(object: &Reference, name: &[u8]) -> Option<Mixed> {
-    let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
-    if let Some((_, class)) = names.interpreted_class(object) {
-        return object.field(class.slots.iter().position(|slot| slot.name == name)?);
-    }
-    let object = object.object();
-    let class = names.classes.get(names.tables.get(&table(object))?)?;
-    let field = class.fields.iter().find(|field| field.name == name)?;
-
-    Some(read(field.read, object))
-}
-
-/// Writes the property of the name, where the object's class is one the interpreter runs and declares it, and throws
-/// PHP's `TypeError` where its type does not take the value. Gives the value back where there is no such property.
-pub(crate) fn set_field(object: &Reference, name: &[u8], value: Mixed) -> Option<Mixed> {
-    let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
-    let found = names.interpreted_class(object).and_then(|(_, class)| {
-        let at = class.slots.iter().position(|slot| slot.name == name)?;
-
-        Some((at, class.slots[at].kind, class.name.clone()))
-    });
-    drop(names);
-    let Some((at, kind, class)) = found else {
-        return Some(value);
-    };
-    match kind.holds(value) {
-        // Dropping the old value may run code of the program, so no lock is held here.
-        Ok(value) => {
-            let _ = object.set_field(at, value);
-        }
-        Err(value) => {
-            let message = format!(
-                "Cannot assign {} to property {}::${} of type {}",
-                type_name(&value),
-                String::from_utf8_lossy(&class),
-                String::from_utf8_lossy(name),
-                kind.written()
-            );
-            assert!(raise(b"TypeError", &message), "{message}");
-        }
-    }
-
-    None
 }
 
 fn dynamic_shape(properties: &Array) -> Shape {

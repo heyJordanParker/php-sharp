@@ -253,15 +253,6 @@ impl Writer<'_> {
                 | "sharp_look"
                 | "sharp_property"
                 | "sharp_property_set"
-                | "sharp_property_isset"
-                | "sharp_property_unset"
-                | "sharp_to_array"
-                | "sharp_iteration_next"
-                | "sharp_iteration_key"
-                | "sharp_iteration_value"
-                | "sharp_std_class_new"
-                | "sharp_unpack"
-                | "sharp_iterable"
                 | "sharp_unset_path"
                 | "sharp_sited"
                 | "sharp_call_value"
@@ -968,15 +959,6 @@ impl Writer<'_> {
                 | "sharp_look"
                 | "sharp_property"
                 | "sharp_property_set"
-                | "sharp_property_isset"
-                | "sharp_property_unset"
-                | "sharp_to_array"
-                | "sharp_iteration_next"
-                | "sharp_iteration_key"
-                | "sharp_iteration_value"
-                | "sharp_std_class_new"
-                | "sharp_unpack"
-                | "sharp_iterable"
                 | "sharp_unset_path"
                 | "sharp_sited"
                 | "sharp_call_value"),
@@ -991,36 +973,13 @@ impl Writer<'_> {
                     "sharp_look" => By::Look,
                     "sharp_property" => By::Property,
                     "sharp_property_set" => By::Set,
-                    "sharp_property_isset" => By::Isset,
-                    "sharp_property_unset" => By::Remove,
-                    "sharp_to_array" => By::ToArray,
-                    "sharp_iteration_next" => By::Next,
-                    "sharp_iteration_key" => By::Key,
-                    "sharp_iteration_value" => By::EntryValue,
-                    "sharp_std_class_new" => By::StdClass,
-                    "sharp_unpack" => By::Unpack,
-                    "sharp_iterable" => By::Iterable,
                     "sharp_unset_path" => By::Unset,
                     "sharp_sited" => By::Sited,
                     "sharp_call_value" => By::Value,
                     _ => By::Function,
                 };
                 let parts = match by {
-                    By::Look
-                    | By::Property
-                    | By::Set
-                    | By::Isset
-                    | By::Remove
-                    | By::ToArray
-                    | By::Next
-                    | By::Key
-                    | By::EntryValue
-                    | By::StdClass
-                    | By::Unpack
-                    | By::Iterable
-                    | By::Unset
-                    | By::Sited
-                    | By::Value => 0,
+                    By::Look | By::Property | By::Set | By::Unset | By::Sited | By::Value => 0,
                     By::Static | By::Scoped => 2,
                     // The function's name, then the file and line of the call.
                     By::Function => 3,
