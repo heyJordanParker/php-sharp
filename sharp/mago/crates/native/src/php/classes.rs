@@ -105,7 +105,7 @@ impl Front<'_> {
     }
 
     /// The array a runtime function makes of a value of any type.
-    fn array_of(&self, symbol: &'static str, value: mir::Expression) -> mir::Expression {
+    fn runtime_array(&self, symbol: &'static str, value: mir::Expression) -> mir::Expression {
         let made = mir::Expression::Runtime(symbol, Type::Mixed, vec![value]);
         let mask = self.mask_of(Type::Array).unwrap_or_default();
 
@@ -123,14 +123,14 @@ impl Front<'_> {
         }
         let value = self.value_of(body, expression, Type::Mixed)?;
 
-        Ok(self.array_of("sharp_iterated", value))
+        Ok(self.runtime_array("sharp_iterated", value))
     }
 
     /// PHP's `(array)` cast.
     pub(super) fn array_cast(&mut self, body: &mut Body, operand: &Expression<'_>) -> Result<Value, Unsupported> {
         let value = self.value_of(body, operand, Type::Mixed)?;
 
-        Ok((self.array_of("sharp_to_array", value), Type::Array))
+        Ok((self.runtime_array("sharp_to_array", value), Type::Array))
     }
 
     /// The object and the name of a property that is found while the program runs.
