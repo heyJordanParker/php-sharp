@@ -166,7 +166,8 @@ fn scalars(kind: &Concrete) -> bool {
     match kind {
         Concrete::Value(Type::Int | Type::Float | Type::Bool | Type::Text | Type::Mixed) => true,
         Concrete::Nullable(held) => scalars(held),
-        Concrete::List(element) => scalars(element),
+        // A list of a `T?` holds each element as a value of any type, which is not read here yet.
+        Concrete::List(element) => !matches!(**element, Concrete::Nullable(_)) && scalars(element),
         Concrete::Map(key, value) => key.kind() == Type::Text && scalars(value),
         Concrete::Set(element) => matches!(**element, Concrete::Value(Type::Int | Type::Text)),
         _ => false,
