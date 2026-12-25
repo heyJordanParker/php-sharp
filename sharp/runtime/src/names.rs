@@ -219,6 +219,8 @@ struct Class {
     slots: Vec<Slot>,
     make: Option<Callable>,
     methods: HashMap<Vec<u8>, Method>,
+    /// Whether a method runs a hook of one of its properties.
+    hooked: bool,
     /// The constants, by their names, which PHP reads in their own case.
     constants: HashMap<Vec<u8>, Constant>,
     /// Whether the interpreter runs it, so its objects are no compiled ones.
@@ -387,6 +389,7 @@ pub fn declare_method(
     let callable = Callable { call, context };
     let method_held =
         Method { name: method.to_vec(), callable, instance, visibility, declared_by: declared_by.to_vec() };
+    held.hooked |= method.starts_with(b"$");
     held.methods.insert(folded(method), method_held);
 }
 
@@ -568,13 +571,42 @@ pub(crate) fn property_value(object: &Reference, name: &[u8]) -> Option<Mixed> {
 pub(crate) fn field(object: &Reference, name: &[u8]) -> Option<Mixed> {
     let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
     if let Some((_, class)) = names.interpreted_class(object) {
-        return object.field(class.slots.iter().position(|slot| slot.name == name)?);
+        let at = class.slots.iter().position(|slot| slot.name == name)?;
+        if class.hooked {
+            let (hook, held) = (class.hook(name, "get"), class.name.clone());
+            let written_only = class.hook(name, "virtual").is_some() && class.hook(name, "set").is_some();
+            drop(names);
+            if let Some(hook) = hook {
+                return Some(invoke_static(&held, &hook, vec![Mixed::Object(object.clone())], &held));
+            }
+            if written_only {
+                refuse_hooked(&held, name, "write-only");
+                return Some(Mixed::Null);
+            }
+        }
+        return object.field(at);
     }
     let object = object.object();
     let class = names.classes.get(names.tables.get(&table(object))?)?;
     let field = class.fields.iter().find(|field| field.name == name)?;
 
     Some(read(field.read, object))
+}
+
+impl Class {
+    /// The name of the method that runs the property's hook, where there is one.
+    fn hook(&self, property: &[u8], hook: &str) -> Option<Vec<u8>> {
+        let method = [b"$".as_slice(), property, b"::", hook.as_bytes()].concat();
+
+        self.methods.contains_key(&folded(&method)).then_some(method)
+    }
+}
+
+/// Throws PHP's `Error` for a property that only its other hook reaches.
+fn refuse_hooked(class: &[u8], name: &[u8], only: &str) {
+    let class = String::from_utf8_lossy(class);
+    let message = format!("Property {class}::${} is {only}", String::from_utf8_lossy(name));
+    assert!(raise(b"error", &message), "{message}");
 }
 
 /// Writes the property of the name, where the object's class is one the interpreter runs and declares it, and throws
@@ -584,12 +616,29 @@ pub(crate) fn set_field(object: &Reference, name: &[u8], value: Mixed) -> Option
     let found = names.interpreted_class(object).and_then(|(_, class)| {
         let at = class.slots.iter().position(|slot| slot.name == name)?;
 
-        Some((at, class.slots[at].kind, class.name.clone()))
+        let hooks = class.hooked.then(|| {
+            let read_only = class.hook(name, "virtual").is_some() && class.hook(name, "get").is_some();
+            (class.hook(name, "set"), read_only)
+        });
+
+        Some((at, class.slots[at].kind, class.name.clone(), hooks))
     });
     drop(names);
-    let Some((at, kind, class)) = found else {
+    let Some((at, kind, class, hooks)) = found else {
         return Some(value);
     };
+    match hooks {
+        Some((Some(hook), _)) => {
+            let passed = vec![Mixed::Object(object.clone()), value];
+            drop(invoke_static(&class, &hook, passed, &class));
+            return None;
+        }
+        Some((None, true)) => {
+            refuse_hooked(&class, name, "read-only");
+            return None;
+        }
+        _ => {}
+    }
     match kind.holds(value) {
         // Dropping the old value may run code of the program, so no lock is held here.
         Ok(value) => {
@@ -1299,9 +1348,10 @@ fn property_of(held: &Mixed, name: &Mixed, from: &[u8]) -> Mixed {
     let readable =
         |class: &Class, visibility| folded(from) == folded(&class.name) || matches!(visibility, Visibility::Public);
     if let Some((_, class)) = names.interpreted_class(object) {
-        let at = class.slots.iter().position(|slot| slot.name == **name && readable(class, slot.visibility));
+        let found = class.slots.iter().any(|slot| slot.name == **name && readable(class, slot.visibility));
+        drop(names);
 
-        return at.and_then(|at| object.field(at)).unwrap_or(Mixed::Null);
+        return found.then(|| field(object, name)).flatten().unwrap_or(Mixed::Null);
     }
     let object = object.object();
     let Some(class) = names.tables.get(&table(object)).and_then(|held| names.classes.get(held)) else {
