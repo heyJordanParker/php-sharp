@@ -128,7 +128,7 @@ public class Probe
         for (const path of ["r302", "r307"]) {
             await this.send(new HttpRequest(
                 HttpMethod.Post, `http://127.0.0.1:PORT/${path}`,
-                ["Authorization": "secret", "Content-Type": "text/plain"], "paid", allowAutoRedirect: true,
+                ["Authorization": "secret", "Content-Type": "text/plain"], "paid".toBytes(), allowAutoRedirect: true,
             ));
         }
         await this.send(new HttpRequest(HttpMethod.Get, "http://127.0.0.1:PORT/relative", allowAutoRedirect: true));
