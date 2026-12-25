@@ -4,6 +4,7 @@ use std::cell::Cell;
 use std::ffi::c_void;
 use std::panic::AssertUnwindSafe;
 use std::panic::catch_unwind;
+use std::sync::Once;
 use std::time::Duration;
 
 use crate::Scalar;
@@ -988,10 +989,13 @@ pub fn reads_caller(name: &[u8]) -> bool {
 
 /// Puts each function in the table of names, where a call by name finds it.
 pub fn declare() {
-    for (signature, function) in FUNCTIONS {
-        let row: &'static Row = Box::leak(Box::new(Row::read(signature, *function)));
-        names::declare_function(row.name.as_bytes(), run, std::ptr::from_ref(row).cast());
-    }
+    static DECLARED: Once = Once::new();
+    DECLARED.call_once(|| {
+        for (signature, function) in FUNCTIONS {
+            let row: &'static Row = Box::leak(Box::new(Row::read(signature, *function)));
+            names::declare_function(row.name.as_bytes(), run, std::ptr::from_ref(row).cast());
+        }
+    });
 }
 
 unsafe extern "C" fn run(context: *const c_void, arguments: *const Words, count: usize) -> Words {
