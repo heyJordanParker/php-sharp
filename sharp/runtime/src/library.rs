@@ -512,6 +512,10 @@ const FUNCTIONS: &[(&str, Function)] = &[
 
         Ok(or_false(opened.map(|opened| Mixed::Resource(Resource::new(opened)))))
     }),
+    // `STDIN`, `STDOUT` and `STDERR`, which a script reads as constants.
+    ("__stdin()", |_| Ok(or_false(Resource::standard(1).map(Mixed::Resource)))),
+    ("__stdout()", |_| Ok(or_false(Resource::standard(2).map(Mixed::Resource)))),
+    ("__stderr()", |_| Ok(or_false(Resource::standard(3).map(Mixed::Resource)))),
     ("tmpfile()", |_| Ok(or_false(stream::tmpfile().map(|opened| Mixed::Resource(Resource::new(opened)))))),
     ("is_resource(mixed $value)", |a| Ok(Mixed::Bool(resource::is_resource(at(a, 0))))),
     ("fclose($stream)", |a| {
