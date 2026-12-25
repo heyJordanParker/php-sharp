@@ -4,11 +4,11 @@
 
 use sha2::Digest;
 use sha2::Sha256;
+use sharp_runtime::Scalar;
 use sharp_runtime::bcmath;
 use sharp_runtime::filter;
 use sharp_runtime::number;
 use sharp_runtime::string;
-use sharp_runtime::Scalar;
 
 const PHP: [(&str, &str); 7] = [
     ("strtr", "6974ab6e98dac0d3542aaed684914d32ab07b3124d0167a9576d7e5c47331d6b"),
@@ -31,7 +31,9 @@ impl Inputs {
 
     /// Bytes from an alphabet of 16 half the time, so `strtr`'s pairs meet their bytes.
     fn bytes(&mut self, length: usize) -> Vec<u8> {
-        (0..length).map(|_| if self.below(2) == 0 { b'a' + self.below(16) as u8 } else { self.below(256) as u8 }).collect()
+        (0..length)
+            .map(|_| if self.below(2) == 0 { b'a' + self.below(16) as u8 } else { self.below(256) as u8 })
+            .collect()
     }
 
     fn spaced(&mut self) -> Vec<u8> {
@@ -115,10 +117,12 @@ fn byte_loops_answer_random_inputs_as_php_does() {
         answers[4].update(number::strval(Scalar::Int(value), &mut |_| {}));
         answers[4].update(b";");
         let count = inputs.below(9);
-        let pieces: Vec<Vec<u8>> = (0..count).map(|_| {
-            let length = inputs.below(12);
-            inputs.bytes(length)
-        }).collect();
+        let pieces: Vec<Vec<u8>> = (0..count)
+            .map(|_| {
+                let length = inputs.below(12);
+                inputs.bytes(length)
+            })
+            .collect();
         let pieces: Vec<&[u8]> = pieces.iter().map(Vec::as_slice).collect();
         let length = inputs.below(4);
         let joined = string::implode(&inputs.bytes(length), &pieces);
