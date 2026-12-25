@@ -119,6 +119,7 @@ fn main() {
     memory();
     handles();
     fibers();
+    globbing();
 }
 
 /// PHP's stack switches, Zend/asm, under names of their own, since a server links them beside PHP's engine.
@@ -184,6 +185,18 @@ fn memory() {
 fn handles() {
     println!("cargo::rerun-if-changed=src/handles.c");
     cc::Build::new().file("src/handles.c").compile("sharp_handles");
+}
+
+/// PHP's `glob`, main/php_glob.c, over the header of src/glob/include in place of the engine's. A system's `glob` takes
+/// other flags, so none is called.
+fn globbing() {
+    println!("cargo::rerun-if-changed=../../main/php_glob.c");
+    println!("cargo::rerun-if-changed=../../main/php_glob.h");
+    println!("cargo::rerun-if-changed=src/glob");
+    let mut build = cc::Build::new();
+    build.include("src/glob/include").warnings(false).flag("-include").flag("src/glob/include/engine.h");
+    build.define("php_glob", "sharp_php_glob").define("php_globfree", "sharp_php_globfree");
+    build.file("../../main/php_glob.c").compile("sharp_glob");
 }
 
 /// PHP's entity tables, ext/standard/html_tables.h, which src/html_tables.c reads for `html`.
