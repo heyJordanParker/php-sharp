@@ -163,7 +163,7 @@ impl<'program> Front<'program, '_> {
 
     /// Whether the value of any type `value` is of the type `kind`, and what it is read as, or none for a type whose
     /// test is not compiled.
-    fn taken(
+    pub(super) fn taken(
         &self,
         tables: &Tables,
         kind: &Concrete,
@@ -213,7 +213,7 @@ impl<'program> Front<'program, '_> {
 
     /// The name a message gives the value of any type `value`: a built-in type's, `true`, `false`, `null`, or an
     /// object's class.
-    fn value_name(&self, tables: &Tables, value: &mir::Expression) -> mir::Expression {
+    pub(super) fn value_name(&self, tables: &Tables, value: &mir::Expression) -> mir::Expression {
         let held = || Box::new(value.clone());
         let said = |words: &[u8]| Box::new(mir::Expression::Text(words.to_vec()));
         let mut name = mir::Expression::Text(b"array".to_vec());
