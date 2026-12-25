@@ -36,7 +36,7 @@ The same day, on that Proposal:
 
 > also I want a deeper exploration of this. A slightly better playwright can't be the only thing that we can improve & innovate with in 2026.
 
-- [explored.md](explored.md) has each idea, its test and its outcome.
+- [explored.md](explored.md) has each idea, its test and its outcome. [shaping.md](shaping.md) compares whose time a page lives on.
 
 ## Related requests
 
@@ -61,11 +61,11 @@ The build checks the code that drives a browser, as it checks the rest of the ap
 
 ## Solution
 
-`Sharp.Browser` opens pages in a headless Chrome, which its package brings. Each page is a visitor of its own, and lives on the app's own `Clock` and `Random`. Each call ends when the page is at rest, and Chrome skips the time in which the page only waits. So nobody writes a wait, and one clock and one seed give the same page each time.
+`Sharp.Browser` opens pages in a headless Chrome, which its package brings. Each page is a visitor of its own, and lives on the app's own `Clock` and `Random`. In a running app that is real time, and the calls wait as Playwright's do. In a test the clock is a `FakeClock`, and Chrome skips the time in which the page only waits.
 
 ## User's perspective
 
-- **They can** do each thing under `### Capabilities`, with no Node or Bun and no guessed wait.
+- **They can** do each thing under `### Capabilities`, with no Node or Bun.
 - **Stays:** an app without the package.
 - **They give up** about 520 MB in the image, and up to 100 MB of memory for each open page.
 
@@ -87,10 +87,11 @@ public async Bytes invoice(Order order)
 }
 ```
 
-A page that loads its parts late needs nothing more:
+A page that loads its parts late:
 
 ```csharp
-await page.goto(address);     // ends when the page is at rest
+await page.goto(address);                               // ends when the page has loaded
+await page.waitForLoadState(LoadState.NetworkIdle);     // no request for half a second
 return await page.screenshot(new ScreenshotOptions(fullPage: true));
 ```
 
@@ -119,12 +120,11 @@ UX.md: none.
 - **The app's threads share them.** Each Chrome writes its address and its count of visitors into a numbered folder that one thread can create. The address answers this machine alone.
 - **It never outlives the app.** Each ends when the pipe of `Process.start` closes, also after `kill -9`. The open pages of one that dies throw `BrowserClosedException`, and the next page starts it again.
 - **Each `newContext` is a visitor of its own** and starts from nothing. `newPage` on the browser makes both, and disposing the page ends both. No tab is used twice.
-- **Each call ends when the page is at rest,** and the app's `Clock` holds the page's time. `### API` says when that is.
-- **Its cost.** A visitor who opens an app of its own, searches, clicks and reads the answer takes 50 ms alone. 1,024 of them took 5.3 and 7.5 s, and 31.1 and 29.4 s with Playwright's 32 workers, in turn on one busy Linux machine. Ten pages of other companies all ended, after 0.6 to 14.6 s.
+- **The app's `Clock` decides the page's time.** `### API` says how.
+- **A new network of the machine loses no page.** Chrome then drops its open requests, as when a container starts. `goto` opens the address again.
+- **Its cost.** A new visitor takes 33 ms, and 83 ms in Playwright. 1,000 who open a page, type, click and read the answer take 3.1 s, and 6.8 s with Playwright's 32 workers.
 
 [measured.md](measured.md) holds every run, and why a copy of a running browser gains nothing.
-
-[explored.md](explored.md) holds seven things a browser of our own could do, each tried or measured. Four are kept, two of them here.
 
 The five questions:
 
@@ -155,7 +155,7 @@ A PHP# library of its own, published as `sharp/browser`, with its four Module fi
 +
 +- A PHP# developer can open an address or a view of the app in a real browser on the server. (not built)
 +- A PHP# developer can read what the page shows once its scripts ran. (not built)
-+- A PHP# developer can click, type, choose, scroll and upload in a page, with no wait to write. (not built)
++- A PHP# developer can click, type, choose, scroll and upload in a page, and each waits until the element is ready. (not built)
 +- A PHP# developer can take a screenshot of a page or one element. (not built)
 +- A PHP# developer can print a page as a PDF. (not built)
 +- A PHP# developer can run a script in a page and get its answer as a type the build knows. (not built)
@@ -163,8 +163,7 @@ A PHP# library of its own, published as `sharp/browser`, with its four Module fi
 +- A PHP# developer can open each page as a visitor of its own, with a device, a language, a time zone and a proxy. (not built)
 +- A PHP# developer can keep a visitor's sign-in and use it again. (not built)
 +- A PHP# developer can record what a page loaded, and open it again without the network. (not built)
-+- A PHP# developer can open, click and photograph a page with no wait to write, and none to sit through. (not built)
-+- A PHP# developer can open the same page twice and get the same page, on a test's clock and seed. (not built)
++- A PHP# developer can open a page on a test's clock and seed, with no wait to sit through and the same page each time. (not built)
 +- A PHP# developer can send Chrome any DevTools command. (not built)
 ```
 
@@ -177,8 +176,7 @@ Deviations:
 - PHP# speaks to Chrome itself, where a Node program does there. Only Chrome is driven, and its sandbox is on.
 - `Browser` stands for as many Chromes as the pages need. There the app calls `launch` for each.
 - A page is acted on through a `Locator` alone, as its docs advise. `evaluate<T>` checks the answer against `T`.
-- A call ends when the page is at rest, so `waitForLoadState` goes. There a call ends once its element was clicked.
-- A page reads the app's `Clock` and `Random`. Playwright's own clock reaches neither animations nor workers, and it leaves random numbers alone.
+- A page reads the app's `Clock` and `Random`, where Playwright has `page.clock` beside the app's. That one reaches neither animations nor workers.
 - Left out: its test runner, traces, videos and visible windows.
 
 ### API
@@ -194,7 +192,7 @@ Deviations:
 +                  screenshot, pdf, setViewportSize, frames, context, keyboard, mouse
 +                  evaluate<T>, addInitScript, exposeFunction, route
 +                  locator, getByRole, getByText, getByLabel, getByPlaceholder, getByTestId, frameLocator
-+                  waitForUrl, waitForFunction
++                  waitForLoadState, waitForUrl, waitForFunction
 +                  runAndWaitForResponse, runAndWaitForDownload, runAndWaitForPage
 +                  onRequest, onResponse, onRequestFailed, onConsole, onDialog, onDownload, onError
 +                  each on… gives a Listening, as Events.on does
@@ -208,19 +206,20 @@ Deviations:
 +Request, Response url, method, headers, body, status, frame, isNavigation, redirectedFrom, failure
 +Keyboard, Mouse   press, type, down, up │ move, click, wheel, down, up
 +CdpSession        Disposable: send<T>, on<T>
++LoadState         Load, DomContentLoaded, NetworkIdle
 +Download, Dialog, ConsoleMessage, Cookie, Role, Device, PdfOptions, ScreenshotOptions, PaperFormat
 +BrowserClosedException, BrowserSandboxException, PageCrashedException, NavigationException. A wait that ends throws TimeoutException
 ```
 
-A call that can change the page, such as `goto` or `click`, ends at the first of these:
+**On `SystemClock` a page lives in real time,** and each call ends when Playwright's does: `goto` once the page has loaded, `click` once its element was clicked. A tracker that never answers holds neither. The limits are Playwright's, 30 seconds each, and a wait that reaches one throws a `TimeoutException` that names it.
 
-- **The page has nothing left to do.** No request is open, no timer that runs once is due within a second, and no animation is on its way to its end. The page's time moves to each such timer and no further, and stands while a request is open. So a slow server changes nothing that the page shows.
+**On a `FakeClock` the page's time stands, and a call moves it.** The call moves the app's clock with it, and ends at the first of these:
+
+- **The page has nothing left to do.** No request is open, no timer that runs once is due within a second, and no animation is on its way to its end. The time moves to each such timer and no further, and stands while a request is open. So a slow machine changes nothing that the page shows.
 - **Nothing on it changed for a second of its time,** with no request open.
-- **30 seconds of its time have passed** for `goto`, and 5 for any other call, Playwright's own two limits. A page that moves without end stops there, and the call goes on with what it shows.
+- **30 seconds of its time have passed** for `goto`, and 5 for any other call.
 
-A timer that comes back, a drawing loop, a live stream and a worker's own requests hold no call, as Angular's `flush` leaves periodic timers alone. So a countdown beside a cart costs a click nothing. A request with no answer after 30 real seconds throws a `TimeoutException` that names it.
-
-**The app's `Clock` holds the time,** and a call's wait is a `sleep` on it. A `FakeClock` moves the app and the page together. On `SystemClock` the page's time runs ahead by what it skipped, and never waits for the app's.
+A timer that comes back, a drawing loop and a live stream hold no call, as Angular's `flush` leaves periodic timers alone. The app answers each request, so one without an answer after 30 real seconds throws a `TimeoutException` that names it. Chrome starts with its feature `DeferRendererTasksAfterInput` off, because it holds an answer back until the page's time moves.
 
 **On a `FakeRandom` a page's random numbers and ids come from it,** in workers too. On `SystemRandom` Chrome's own stay, since a stranger's page may make a key of them.
 
@@ -233,8 +232,6 @@ await page.getByRole(Role.Button, "Accept").click();
 const prices = await page.locator(".price").allInnerTexts();
 const image = await page.screenshot(new ScreenshotOptions(fullPage: true));
 ```
-
-`click` waits up to 30 seconds of the page's time until the button can be clicked. Then it throws a `TimeoutException` that names it.
 
 ### Depends on
 
@@ -269,11 +266,12 @@ Designs:
 - On Linux and macOS, the invoice of `## UX` is a PDF of one A4 page with the order's number, and the program under `### API` gives the prices and a full-page PNG.
 - An image from `sharp publish --container` prints the same PDF, with no Node or Bun in it. As root it throws the exception of `## UX`.
 - 1,000 visitors who open a page, type, click and read the answer take at most half of the time of Playwright's 32 workers, starts included. The program sets nothing.
-- The program saves the ten pages of [measured.md](measured.md) with `goto` and `screenshot` alone, ten times each, also while other work holds the machine at four times its processors. Each has the text it has after 15 real seconds.
+- `goto` and `screenshot` give each of the ten pages of [measured.md](measured.md), ten times, while containers start on the machine. A page with a request that never ends is given too.
+- On a `FakeClock`, 2,000 visits with a search and a click all read the app's answer, with 20 at once for each processor.
 - Every browser call of those 3,141 lines has its call in `Sharp.Browser`, shown as a list of both.
 
 ## Revisions
 
-- 8: a call waits for what the page still has to do, and no more, so a countdown holds nothing and a slow server is waited for. The times are of this rule.
-- 6, 7: a page lives on the app's clock and chance, and each call ends by itself.
+- 9: shaped again. A page lives in real time in an app, by Playwright's rules, and on a test's clock its time is moved. The lost answer has its cause and its fix.
+- 6 to 8: a page lives on the app's clock and chance. Refused: moving the time of a stranger's page.
 - 1 to 5: Chrome as a dependency of a package, sandboxed, started by the library. Refused in 3: a closed tab for the next visitor.

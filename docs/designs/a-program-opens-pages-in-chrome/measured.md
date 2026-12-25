@@ -141,7 +141,32 @@ Playwright, 1,024 by 32 workers     57, 52    31.1 s, 29.4 s
 
 Playwright's visit holds the search's 300 real ms, 9.6 s of each worker's time.
 
-**One fault of the prototype is open.** At a load of 138, 13 of 1,024 tests ended with a request the app had answered and Chrome never gave to the page. At a load of 37 to 95 none of 3,972 did. Its cause is not found, and `## Done when` holds the library to none.
+**After the two fixes of [shaping.md](shaping.md):**
+
+```text
+                                             load       real
+2,048, 128 at once on 6 of the processors    173        49 to 55 s, none failed
+1,024, 32 at once, 8 Chromes                 84 to 96   15.2 s, 13.5 s, 11.5 s, none failed
+Playwright, 1,024 by 32 workers              92         34.8 s
+a Mac of 12 processors, 200, 12 at once      140        20.8 s, none failed
+the same Mac, 20, one after the other        140        355 ms each
+```
+
+## Ten pages beside a real visit
+
+`prototype/same.mjs` reads a page's text on real visits after 4, 10 and 25 s, and under the rule of a test's page. Three visits each, and eight of Apple's:
+
+```text
+page                   real visit, letters        the rule of a test's page
+bbc.com/news           7,149 │ 7,352 │ 7,352      7,352
+github.com             9,274 │ 10,878 │ 10,878    10,895 or 10,878
+stripe.com             11,283 │ 11,364 │ 12,412   10,938 or 12,412
+apple.com/iphone       3,871 to 87,797 │ 87,694 │ 87,694   87,344 or 87,831, the first without the prices
+tailwindcss.com        6,264 │ 6,268 │ 6,268      6,264
+allbirds.com           1,464 │ 2,349 │ 2,349      2,349, and 2,855 on other visits, with the list of countries
+```
+
+A real visit reads another text at 4 s than at 25 s. allbirds.com also gives real visitors 2,349 or 2,855 letters, so the shop itself changes. The other four pages gave one text everywhere.
 
 ## Copies of a running browser
 
