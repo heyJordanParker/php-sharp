@@ -30052,3 +30052,25 @@ fn a_check_that_runs_code_of_the_app_is_refused() {
         [runs("Prices"), runs("Prices.round"), runs("Prices"), runs("Audience.Owner"), runs("typeof(Prices).fields")]
     );
 }
+
+/// A method a value doesn't have is refused when a loop writes the call's result back to the local it reads, as it is
+/// outside a loop.
+#[test]
+fn a_method_a_value_lacks_is_refused_when_a_loop_writes_its_result_back() {
+    for body in [
+        "let rest = 7;\n        let t = 0;\n        while (t < 2) {\n            rest = (rest / 2).floor();\n            t++;\n        }",
+        "let rest = 7;\n        let t = 0;\n        while (t < 2) {\n            rest = rest.floor();\n            t++;\n        }",
+        "int rest = 7;\n        let t = 0;\n        while (t < 2) {\n            rest = (rest / 2).floor();\n            t++;\n        }",
+        "let rest = 7;\n        let t = 0;\n        do {\n            rest = (rest / 2).floor();\n            t++;\n        } while (t < 2);",
+        "let rest = 7;\n        for (let t = 0; t < 2; t++) {\n            rest = (rest / 2).floor();\n        }",
+        "let rest = 7;\n        for (const step of [1, 2]) {\n            rest = (rest / step).floor();\n        }",
+    ] {
+        let code = format!(
+            "namespace Demo;\n\nclass Halver\n{{\n    public static void run()\n    {{\n        {body}\n    }}\n}}\n"
+        );
+        let found = reported(("src/Demo/Halver.sharp", code.leak()), &[]);
+
+        let refusal = "Method `floor` does not exist on `int`.";
+        assert!(!found.is_empty() && found.iter().all(|issue| issue.ends_with(refusal)), "{body}\n{found:#?}");
+    }
+}
