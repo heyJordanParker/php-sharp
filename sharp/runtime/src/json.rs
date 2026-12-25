@@ -1,5 +1,7 @@
 //! ext/json's `json_encode` and `json_decode`, with objects decoded as arrays.
 
+use std::cell::Cell;
+
 use crate::any::boxed;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
@@ -7,7 +9,9 @@ use crate::mixed::key_of;
 use crate::number;
 use crate::value::Key;
 use crate::value::Reference;
+use crate::value::Slot;
 use crate::value::Text;
+use crate::value::give_up;
 
 pub const HEX_TAG: u32 = 1;
 pub const HEX_AMP: u32 = 2;
@@ -84,6 +88,8 @@ pub(crate) struct Described {
     tag: Words,
     count: usize,
     fields: *const DescribedField,
+    /// The `jsonSerialize` of a class that implements `JsonSerializable`, or none.
+    writes: Option<Read>,
 }
 
 /// A field of [`Described`]: its key, its shape, as [`crate::any::boxed`] reads it, and where the object holds it.
@@ -93,6 +99,37 @@ struct DescribedField {
     shape: Words,
     offset: usize,
     omits_null: u64,
+    /// The function that gives the field's value, or none for one the object holds at `offset`.
+    read: Option<Read>,
+}
+
+/// A function of the program that takes a holder of an object, writes a value of any type, and gives what it threw.
+type Read = unsafe extern "C" fn(Reference, *mut Slot) -> Option<Reference>;
+
+thread_local! {
+    /// What a function of the program threw while the thread's last `Json.encode` called it.
+    static THROWN: Cell<Option<Reference>> = const { Cell::new(None) };
+}
+
+/// What a method that writes an object threw, or null.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_json_thrown() -> Option<Reference> {
+    THROWN.take()
+}
+
+/// What `read` gives for the object.
+fn run(read: Read, object: &Reference) -> Result<Mixed, JsonError> {
+    let mut slot = Slot::default();
+    // SAFETY: compiled code writes each such function for the objects of the class its description is of.
+    if let Some(thrown) = unsafe { read(object.clone(), &raw mut slot) } {
+        THROWN.set(Some(thrown));
+
+        return Err(JsonError::UnsupportedType);
+    }
+    let value = Mixed::of_slot(&slot);
+    give_up(slot);
+
+    Ok(value)
 }
 
 // SAFETY: each is a constant of the program, which every thread only reads.
@@ -156,15 +193,25 @@ impl Encoder {
         // SAFETY: compiled code writes `count` fields at `fields`, which are constants.
         let fields = unsafe { std::slice::from_raw_parts(class.fields, class.count) };
         let base = object.object().cast::<u8>();
+        if let Some(writes) = class.writes {
+            let given = run(writes, object)?;
+            // An object that gives itself writes its own fields.
+            if !matches!(&given, Mixed::Object(same) if same.object() == object.object()) {
+                return self.value(&given);
+            }
+        }
         let held = |field: &DescribedField| {
+            if let Some(read) = field.read {
+                return run(read, object);
+            }
             // SAFETY: the offset is of a slot the object has.
             let at = unsafe { base.add(field.offset) };
             // SAFETY: the slot holds a value of the field's shape.
-            unsafe { boxed(at, field.shape.get()) }
+            Ok(unsafe { boxed(at, field.shape.get()) })
         };
         if class.value != 0 {
             return match fields.first() {
-                Some(field) => self.value(&held(field)),
+                Some(field) => self.value(&held(field)?),
                 None => Err(JsonError::UnsupportedType),
             };
         }
@@ -179,7 +226,7 @@ impl Encoder {
             self.string(class.tag.get())?;
         }
         for field in fields {
-            let value = held(field);
+            let value = held(field)?;
             if field.omits_null != 0 && matches!(value, Mixed::Null) {
                 continue;
             }

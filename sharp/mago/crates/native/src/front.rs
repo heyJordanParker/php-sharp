@@ -492,6 +492,10 @@ struct Item<'program> {
 
 const NO_MEMBERS: &Sequence<'static, ClassLikeMember<'static>> = &Sequence::empty();
 
+/// The key of PHP's interface of a class that writes its own JSON, and of its method.
+const JSON_SERIALIZABLE: &[u8] = b"jsonserializable";
+const JSON_SERIALIZE: &[u8] = b"jsonSerialize";
+
 /// The field of a case of a backed machine that holds its value, which `Json.encode` writes.
 const VALUE: &[u8] = b"#value";
 
@@ -839,7 +843,8 @@ impl Tables {
                     return Err(unknown(&held.class));
                 }
             }
-            if let Some(base) = template.implements.iter().find(|(base, _)| !interfaces.contains_key(base)) {
+            let built_in = |base: &[u8]| base == JSON_SERIALIZABLE || interfaces.contains_key(base);
+            if let Some(base) = template.implements.iter().find(|(base, _)| !built_in(base)) {
                 return Err(format!(
                     "`{}` extends `{}`, and inheriting from a class is not compiled yet.",
                     String::from_utf8_lossy(&template.key),
@@ -855,16 +860,10 @@ impl Tables {
                 let held = |value: &Option<mir::CaseValue>| value.iter().chain(&template.value).cloned().collect();
                 template.cases.iter().map(|(_, value)| held(value)).collect()
             };
-            let json = template.json.as_ref().and_then(|json| {
-                json.with(|name| {
-                    let (slot, _) = info.fields.get(name)?;
-
-                    Some((*slot, any::any_shape(&held[*slot])?))
-                })
-            });
             let found = Concrete::Object(instance.clone());
             let mut layout = mir::Class {
-                json,
+                json: None,
+                writes: None,
                 value: type_of::type_text(&templates, &interfaces, &found),
                 name: template.name.clone(),
                 fields,
@@ -981,6 +980,7 @@ impl Tables {
                 next += usize::from(template.static_constructor);
                 statics_layouts.push(mir::Class {
                     json: None,
+                    writes: None,
                     value: None,
                     name: [template.name.as_slice(), b"::statics"].concat(),
                     fields: kinds,
@@ -993,6 +993,38 @@ impl Tables {
             }
             layouts.push(layout);
             classes.insert(instance, Arc::new(info));
+        }
+        // What `Json.encode` writes is read once every method has its signature, since a `get` body may be what it reads.
+        for (instance, info) in &classes {
+            let Some(template) = templates.get(&instance.class) else {
+                continue;
+            };
+            let mut reads = |name: &Vec<u8>| {
+                if let Some((slot, _)) = info.fields.get(name) {
+                    let held = template.fields.get(*slot)?.1.with(&info.arguments)?;
+
+                    return Some(mir::JsonRead::Slot(*slot, any::any_shape(&held)?));
+                }
+                let method = inheritance::implementation(&templates, &signatures, instance, name)?;
+                let declared = template.methods.iter().find(|held| held.name == *name)?;
+                let gives = declared.returns.as_ref()?.with(&info.arguments)?;
+                let function = mir::FunctionId(next);
+                next += 1;
+                equality_functions.push((function, json_read(&template.name, name, method.id, &gives)?));
+
+                Some(mir::JsonRead::Call(function))
+            };
+            let json = template.json.as_ref().and_then(|json| json.with(&mut reads));
+            let writes = closure(&interfaces, &template.implements, &info.arguments)
+                .iter()
+                .any(|interface| interface.class == JSON_SERIALIZABLE)
+                .then(|| reads(&JSON_SERIALIZE.to_vec()))
+                .flatten();
+            let layout = &mut layouts[info.id.0];
+            layout.json = json;
+            if let Some(mir::JsonRead::Call(function)) = writes {
+                layout.writes = Some(function);
+            }
         }
         for (class, slot, owner, name) in inherited {
             let method = inheritance::implementation(&templates, &signatures, &owner, &name);
@@ -1145,6 +1177,7 @@ impl Tables {
                 exception: None,
                 cyclic,
                 json: None,
+                writes: None,
                 value: None,
             };
             added.classes.push(class);
@@ -2068,6 +2101,26 @@ fn given_body<'signature>(
 }
 
 /// The read of a field as the property an interface states.
+/// The function that gives what `method` gives for its object, as a value of any type. None for a value `Any` can't
+/// hold.
+fn json_read(owner: &[u8], name: &[u8], method: mir::FunctionId, gives: &Concrete) -> Option<mir::Function> {
+    let call = mir::Expression::Call(method, vec![mir::Expression::Local(mir::Local(0))]);
+    let value = match gives {
+        Concrete::Value(Type::Mixed) => call,
+        gives => mir::Expression::Collected(any::any_shape(gives)?, Box::new(call)),
+    };
+
+    Some(mir::Function {
+        name: [owner, b"::", name, b"::json"].concat(),
+        parameters: 1,
+        locals: vec![Type::Object],
+        returns: Some(Type::Mixed),
+        asynchronous: false,
+        yields: None,
+        body: vec![mir::Statement::Return(Some(value))],
+    })
+}
+
 fn getter(class: mir::ClassId, name: &[u8], field: usize, returns: Type) -> mir::Function {
     let read = mir::Expression::Field(Box::new(mir::Expression::Local(mir::Local(0))), class, field);
 
@@ -3407,7 +3460,7 @@ impl<'program> Front<'program, '_> {
         let value = || mir::Json::Value(b"value".to_vec());
         match class.kind {
             Kind::Enum => return class.backing.map(|_| value()),
-            Kind::Struct if class.backing.is_some() => return holds_value(class).then(value),
+            Kind::Struct if class.backing.is_some() => return Some(value()),
             _ => {}
         }
         self.json_object(name, false)
@@ -6893,21 +6946,23 @@ impl<'program> Front<'program, '_> {
 
             // A value JSON can't hold throws, as on the engine.
             if builtin.symbol == "sharp_json_encode" {
-                // An object's description names its fields, and `Json.encode` reads such a property through its `get`.
-                let read_through = body.tables.templates.values().any(|template| {
-                    template.json.is_some() && template.fields.iter().any(|(name, _)| name.ends_with(b"#field"))
-                });
-                if read_through {
-                    return self.refuse(expression, "`Json.encode` in a program whose `get` body reads `field`");
-                }
                 let held = body.temporary(builtin.returns);
                 let why = mir::Expression::Runtime("sharp_json_error", Type::Text, Vec::new());
                 let thrown = mir::Expression::Exception(mir::Exception::Format, Box::new(why));
                 let written = mir::Expression::Assign(held, Box::new(called));
+                // What a method that writes an object threw is thrown on as it is.
+                let own = body.temporary(Type::Object);
+                let taken = mir::Expression::Runtime("sharp_json_thrown", Type::Object, Vec::new());
+                let none = mir::Expression::IsNull(Box::new(mir::Expression::Assign(own, Box::new(taken))));
+                let failed = mir::Expression::Conditional(
+                    Box::new(none),
+                    Box::new(mir::Expression::Throw(Box::new(thrown), builtin.returns)),
+                    Box::new(mir::Expression::Throw(Box::new(mir::Expression::Local(own)), builtin.returns)),
+                );
 
                 return Ok(mir::Expression::Conditional(
                     Box::new(mir::Expression::IsNull(Box::new(written))),
-                    Box::new(mir::Expression::Throw(Box::new(thrown), builtin.returns)),
+                    Box::new(failed),
                     Box::new(mir::Expression::Local(held)),
                 ));
             }
