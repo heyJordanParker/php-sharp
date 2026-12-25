@@ -1,5 +1,8 @@
 //! Writes each function of the middle form as the instructions the loop runs.
 
+use std::cell::OnceCell;
+
+use sharp_runtime::mixed::Mixed;
 use sharp_runtime::statics;
 use sharp_runtime::value::Text;
 
@@ -13,7 +16,9 @@ use crate::interpret::Register;
 use crate::interpret::Slot;
 use crate::interpret::Written;
 use crate::mir::Binary;
+use crate::mir::CaseValue;
 use crate::mir::Catch;
+use crate::mir::Class;
 use crate::mir::ClassId;
 use crate::mir::Expression;
 use crate::mir::Function;
@@ -26,6 +31,8 @@ use crate::mir::Program;
 use crate::mir::Statement;
 use crate::mir::Type;
 use crate::mir::Unary;
+
+use super::Case;
 
 /// The variables a text passes to what it runs, each by its name and its register.
 pub(super) type Scope = Vec<(Text, Register)>;
@@ -40,7 +47,31 @@ pub(super) fn program(program: &Program) -> Result<Written, String> {
     let methods =
         methods.map(|class| class.methods.iter().map(|held| held.map(|function| function.0 as u32)).collect());
 
-    Ok(Written { functions, declared: Vec::new(), methods: methods.collect(), texts, caught: Vec::new(), scopes })
+    let cases = program.classes.iter().map(cases).collect();
+    let methods = methods.collect();
+
+    Ok(Written { functions, declared: Vec::new(), methods, cases, texts, caught: Vec::new(), scopes })
+}
+
+/// What each field of each case starts as. A field the case gives no value, as each of a class's statics, starts as zero
+/// or null.
+fn cases(class: &Class) -> Vec<Case> {
+    let case = |values: &Vec<CaseValue>| {
+        let field = |(at, kind): (usize, &Type)| match values.get(at) {
+            Some(CaseValue::Int(value)) => Mixed::Int(*value),
+            Some(CaseValue::Text(text)) => Mixed::String(Text::new(text.clone())),
+            None => match kind {
+                Type::Int => Mixed::Int(0),
+                Type::Float => Mixed::Float(0.0),
+                Type::Bool => Mixed::Bool(false),
+                _ => Mixed::Null,
+            },
+        };
+
+        Case { fields: class.fields.iter().enumerate().map(field).collect(), object: OnceCell::new() }
+    };
+
+    class.cases.iter().map(case).collect()
 }
 
 /// The register of the values file each of a function's locals is, for one that holds a value of any type.
@@ -1300,6 +1331,13 @@ impl Writer<'_> {
                 self.call_named(std::iter::once(&**name), By::Object, arguments, to)?;
             }
             Expression::Allocate(class) => self.allocate(*class, to)?,
+            Expression::Case(class, index) => {
+                let case = advance(0, *index)?;
+                self.instructions.push(Instruction::Case { to, class: class.0 as u32, case });
+            }
+            Expression::Statics(class) => {
+                self.instructions.push(Instruction::Case { to, class: class.0 as u32, case: 0 });
+            }
             Expression::New(class, constructor, arguments) => {
                 // The object is made apart, since an argument may read the local it goes to.
                 let object = self.take(File::Value)?;
