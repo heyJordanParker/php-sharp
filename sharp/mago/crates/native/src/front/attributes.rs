@@ -484,7 +484,7 @@ fn class_text(tables: &Tables, class: &[u8]) -> Vec<u8> {
 
 /// The text of each class value an attribute of the class `class` answers to: its own, those of the classes it extends
 /// and implements, and `Object`.
-fn answers_to(tables: &Tables, class: &[u8]) -> Vec<Vec<u8>> {
+pub(super) fn answers_to(tables: &Tables, class: &[u8]) -> Vec<Vec<u8>> {
     let mut answers = vec![class_text(tables, class), b"Object".to_vec()];
     let mut waiting = vec![class.to_ascii_lowercase()];
     let declaration =
