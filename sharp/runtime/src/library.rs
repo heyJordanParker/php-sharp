@@ -12,6 +12,7 @@ use crate::console;
 use crate::cycles;
 use crate::file;
 use crate::format;
+use crate::handlers;
 use crate::hash;
 use crate::html;
 use crate::ini;
@@ -387,6 +388,23 @@ const FUNCTIONS: &[(&str, Function)] = &[
     }),
     ("time()", |_| Ok(Mixed::Int(clock::time()))),
     ("unlink(string $filename, $context=)", |a| Ok(Mixed::Bool(file::unlink(&bytes(at(a, 0)), &mut names::warn)))),
+    ("set_error_handler(?callable $callback, int $error_levels=)", |a| {
+        // `E_ALL`.
+        Ok(handlers::set_error_handler(at(a, 0).clone(), a.get(1).map_or(30719, int)))
+    }),
+    ("get_error_handler()", |_| Ok(handlers::get_error_handler())),
+    ("restore_error_handler()", |_| {
+        handlers::restore_error_handler();
+        Ok(Mixed::Bool(true))
+    }),
+    ("set_exception_handler(?callable $callback)", |a| Ok(handlers::set_exception_handler(at(a, 0).clone()))),
+    ("get_exception_handler()", |_| Ok(handlers::get_exception_handler())),
+    ("restore_exception_handler()", |_| {
+        handlers::restore_exception_handler();
+        Ok(Mixed::Bool(true))
+    }),
+    ("trigger_error(string $message, int $error_level=)", trigger_error),
+    ("user_error(string $message, int $error_level=)", trigger_error),
 ];
 
 /// The argument at the place, which a function reads only where the table says it is given.
@@ -602,6 +620,28 @@ fn called(callable: &Mixed, asked: impl FnOnce(&mut array::Callback<'_>) -> Mixe
     });
 
     thrown.map_or(Ok(answer), Err)
+}
+
+fn trigger_error(arguments: &[Mixed]) -> Given {
+    let level = arguments.get(1).map_or(handlers::E_USER_NOTICE, int);
+    match level {
+        handlers::E_USER_WARNING | handlers::E_USER_NOTICE | handlers::E_USER_DEPRECATED => {}
+        handlers::E_USER_ERROR => {
+            return Err((b"Error", "trigger_error() with E_USER_ERROR is not answered yet".to_owned()));
+        }
+        _ => {
+            let why = "trigger_error(): Argument #2 ($error_level) must be one of E_USER_ERROR, E_USER_WARNING, \
+                       E_USER_NOTICE, or E_USER_DEPRECATED";
+
+            return Err((b"ValueError", why.to_owned()));
+        }
+    }
+    names::raise_error(level, &String::from_utf8_lossy(&bytes(at(arguments, 0))));
+    if crate::throw::throwing() {
+        return Err((b"Error", String::new()));
+    }
+
+    Ok(Mixed::Bool(true))
 }
 
 /// Calls what PHP takes as a callable, and takes what it gives.
