@@ -1,7 +1,8 @@
 namespace Sharp.Analysis.Analyzer;
 
-// The last resort for a native analyzer issue no semantic provider can prevent. Mago sends every issue of a file to a
-// worker in one request, and the worker runs this hook on each, so the per-issue hook costs no round trip per issue.
+// The last resort for a native analyzer issue no semantic provider can prevent. Mago sends a worker the issues of a
+// file whose code `codes` lists in one request, and the worker runs this hook on each, so it costs no round trip per
+// issue.
 public interface IssueFilterHook
 {
     // The native analyzer issue codes this hook may filter, so mago sends no other issue to the extension.

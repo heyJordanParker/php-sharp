@@ -28,8 +28,6 @@ internal class WorkerProtocol
         return [kind, reader];
     }
 
-    // Reads the classes a class loads request asks after, each a lowercase class name.
-    // Answers whether the worker's class loads hold one of the classes asked after.
     // Each payload is keyed by the index of the extension whose reducer collected it.
     internal static List<Any?> writeCollectResponse(Map<int, string> payloadsByExtension)
     {

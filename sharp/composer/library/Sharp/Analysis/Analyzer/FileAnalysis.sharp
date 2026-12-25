@@ -88,8 +88,8 @@ public class FileAnalysis
         return spans.map(span => this.expressionTypes[`${span.start}:${span.end}`] ?? null);
     }
 
-    // The exact source mago analyzed in memory, with its whole syntax and resolved names. When the lifecycle batch did
-    // not hold it, the first read asks mago for it. It is never built again from the file system.
+    // The exact source mago analyzed in memory, with its whole syntax and resolved names. The first read asks mago for
+    // it, and it is never built from the file system.
     public SourceFile sourceFile() => this.loadedSourceFile.get(() => this.loadSourceFile());
 
     private SourceFile loadSourceFile()

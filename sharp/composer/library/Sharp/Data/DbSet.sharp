@@ -69,7 +69,8 @@ public final class DbSet<T : Object>
     public async int count() => await this.context.count(this.type, this.query);
 
     // One page of the set, as `Database.page` gives it: `index` counts from 1, and an `index` or `size` below 1 throws
-    // `ArgumentException`. The page replaces the set's `take` and `skip`.
+    // `ArgumentException`. The page's rows replace the set's `take` and `skip`,
+    // and its `total` counts the rows within them.
     public async Page<T> page(int index, int size)
     {
         if (index < 1) {

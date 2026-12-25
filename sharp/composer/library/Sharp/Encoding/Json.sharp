@@ -36,7 +36,7 @@ public static class Json
     // `parse` reads past a field it doesn't know, the schema leaves `additionalProperties` out. A family, spec section
     // 10, gives a `oneOf` of its variants, each variant's object requiring the family's tag key as a `const` of the
     // variant's `[Key]`. `[Description]` on the type or the field gives its `description`. A type that refers to itself
-    // throws `ArgumentException`.
+    // is a `$ref` to the place its schema is first written.
     [ParsesTypeArgument]
     public static JsonValue schema<T>() => JsonSchema.of(typeof(T));
 
@@ -47,7 +47,7 @@ public static class Json
     // The text is one line. An `indent` above 0 writes each nested value on its own line, `indent` spaces deeper than
     // its parent, with `": "` after a key and `[]` and `{}` for an empty value, so `indent: 4` writes PHP's
     // `JSON_PRETTY_PRINT`. A negative `indent` throws `ArgumentException`. By default `escapeHtml` writes `<`, `>`, `&`, `'`
-    // and `"` inside a string as `<`, `>`, `&`, `'` and `"`, so JSON put inside a `<script>`
+    // and `"` inside a string as `\u003C`, `\u003E`, `\u0026`, `\u0027` and `\u0022`, so JSON put inside a `<script>`
     // can't close it. `escapeHtml: false` writes them as themselves, `"` as `\"`.
     public static string encode(
         [EncodedAsJson]

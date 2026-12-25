@@ -24,8 +24,8 @@ internal class CodebaseReads
         this.reads[query] = known;
     }
 
-    // The reads' identity: the XXH128 of the reads in the order they were made, which two lists share when they hold the
-    // same reads in the same order.
+    // The reads' identity: the XXH128 of the reads, grouped by query and each query's in the order they were made,
+    // which two lists share when they hold the same reads in that order.
     internal string key()
     {
         const hash = global.hash_init("xxh128");

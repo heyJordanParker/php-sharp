@@ -3,8 +3,8 @@ namespace Sharp.System;
 import Sharp.Internal;
 import Sharp.Time.Duration;
 
-// This process, and real programs. A program runs from an argument list, so no shell reads it. Its output goes to
-// temporary files, so a program that writes a lot never waits on a full pipe.
+// This process, and real programs. A program runs from an argument list, so no shell reads it. `run` reads both
+// its outputs through pipes. `start` pipes its output and keeps its error output in a temporary file.
 public effect class SystemProcess : Process
 {
     public override never exit(ExitCode code)
@@ -109,7 +109,6 @@ public effect class SystemProcess : Process
             throw new IOException("Process: the program was waited for already");
         }
         const deadline = timeout is Duration limit ? SystemProcess.timestamp() + limit.nanoseconds : null;
-        // PHP reports the exit code once, to the first status read after the program ends, so the loop keeps that read.
         let status = global.proc_get_status(process);
         while (status.get("running") == true) {
             // Past the deadline, the whole process group the program leads ends, so no program it started is left.

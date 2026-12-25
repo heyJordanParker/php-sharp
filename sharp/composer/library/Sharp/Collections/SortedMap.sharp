@@ -76,7 +76,7 @@ public class SortedMap<TKey, TValue> : Iterable<[TKey, TValue]>
     public TResult sumOf<TResult : int|float>(Function<TResult(TValue)> selector) => this.sortedValues.sumOf(selector);
 
     // The value of the first key, or of the first key whose value the predicate matches, as a `Map`'s first. An empty
-    // map throws `ArgumentOutOfRangeException`.
+    // map throws `InvalidOperationException`.
     public TValue first(Function<bool(TValue)>? predicate = null)
     {
         if (predicate is Function<bool(TValue)> matches) {
@@ -90,7 +90,7 @@ public class SortedMap<TKey, TValue> : Iterable<[TKey, TValue]>
 
     public TValue? firstOrNull(Function<bool(TValue)> predicate) => this.sortedValues.firstOrNull(predicate);
 
-    // The value of the last key. An empty map throws `ArgumentOutOfRangeException`.
+    // The value of the last key. An empty map throws `InvalidOperationException`.
     public TValue last() =>
         this.sortedValues.isEmpty()
             ? throw new InvalidOperationException("The map is empty.")

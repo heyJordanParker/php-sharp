@@ -41,7 +41,7 @@ internal class TriviaStore
         return read;
     }
 
-    // The big-endian four-byte number at `offset` of comment `index`'s record.
+    // The big-endian four-byte number at `offset` of the records. `index` names the comment in the error.
     private int word(int index, int offset) =>
         global.unpack("N", this.records, offset) is [int value]
             ? value

@@ -4,7 +4,7 @@ namespace Sharp.Analysis;
 // mago asks for them when it logs at the DEBUG level, and logs each rule's time in the round.
 internal class RuleTimes
 {
-    // Nanoseconds by rule, then by file, "" for a call on the project.
+    // Nanoseconds by rule, then by file, "" for a call given no file, which mago files under the one it was working on.
     private Map<string, Map<string, int>> nanoseconds = [:];
 
     private int started = 0;
@@ -15,7 +15,7 @@ internal class RuleTimes
         this.started = global.hrtime(true) as int ?? 0;
     }
 
-    // Adds the time since `start()` to `method` of `rule`, on `file`, or on the project when there is none.
+    // Adds the time since `start()` to `method` of `rule`, on `file`. With none, mago names the file.
     internal void stop(Object rule, string method, string? file)
     {
         const took = (global.hrtime(true) as int ?? 0) - this.started;

@@ -42,7 +42,8 @@ public final class Commands
         return this;
     }
 
-    // The exit code of the command the program's arguments name, after the script's name, or of the listing.
+    // The exit code of the listing or of a refused command line. A named command that parses gives success here, and
+    // its handler's code is the program's once `main` returns.
     public ExitCode run()
     {
         const outcome = this.outcome;

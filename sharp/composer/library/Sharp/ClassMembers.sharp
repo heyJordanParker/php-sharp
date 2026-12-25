@@ -99,7 +99,7 @@ public static class ClassMembers
         new ReflectionClass(declaring).hasProperty(name) ? new ReflectionProperty(declaring, name) : null;
 
     // The one value a member of `type` gives for a type of the kind `kind`, its first part, or ArgumentOutOfRangeException with
-    // `message`, as `List.first()` throws when nothing matches.
+    // `message`.
     private static Class<Any?> part(Class<Any?> type, TypeKind kind, string message) =>
         type.kind() == kind
             ? ClassMembers.classValue(Internal.typeParts(type)[0])
@@ -261,7 +261,7 @@ public static class ClassMembers
         // spec section 29.
         public Result<T, ParseError> parse(Any? value) => Internal.parseAs(type, value, false);
 
-        // The stored form of `value` that `decode` reads back, lists, maps and scalars, spec section 10: what
+        // The stored form of `value` that `parse` reads back, lists, maps and scalars, spec section 10: what
         // `Json.encode` writes as text, each field `parse` reads under its key at any visibility, so a storage layer in
         // another namespace reads a class's `internal` ones. It throws the `FormatException` `Json.encode` throws.
         public Any? encode(T value) => Internal.storedValue(value);

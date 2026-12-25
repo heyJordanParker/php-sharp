@@ -10,8 +10,8 @@ extern Internal.mcpTools uses none;
 extern Internal.callTool uses none;
 extern Internal.reportException uses none;
 
-// An MCP server's answer to one request, spec section 29: JSON-RPC 2.0 over Streamable HTTP, stateless. `initialize`,
-// `tools/list` and `tools/call` read the table `mago compile` writes of each `[McpTool]` method of the tools' class, and
+// An MCP server's answer to one request, spec section 29: JSON-RPC 2.0 over Streamable HTTP, stateless. `tools/list`
+// and `tools/call` read the table `mago compile` writes of each `[McpTool]` method of the tools' class, and
 // `tools/call` calls the method directly and awaits it. A tool that gives a struct, or a `Result` of one, lists its
 // JSON Schema as its `outputSchema` and answers it as `structuredContent` too. A `Result.Err` and a throw answer an
 // error the agent reads. Its effects are those of the `routes.mcp` call that serves the tools.

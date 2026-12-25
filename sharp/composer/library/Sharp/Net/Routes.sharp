@@ -115,8 +115,8 @@ public final class Routes
     }
 
     // Runs `filter` when no route answered yet and the path starts with `prefix`, and writes the response it returns.
-    // Its `next` maps the group's routes, each a whole path under `prefix`, and returns the response of the one that
-    // matched, or the 404 or 405 of the group's path. A route whose pattern doesn't start with `prefix` throws
+    // `map` maps the group's routes, each a whole path under `prefix`. The filter's `next` returns the response of the
+    // one that matched, or the 404 or 405 of the group's path. A route whose pattern doesn't start with `prefix` throws
     // `ArgumentException`. A filter that returns without calling `next` has answered the request.
     public Routes group(
         string prefix,

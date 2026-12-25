@@ -27,8 +27,8 @@ public class SourceFile
     // The nodes the active rules target.
     public List<Node> targetNodes() => this.targetNodeIds.map(id => this.readNode(id));
 
-    // Every available node, or only those of `kind`. A linter snapshot holds only the subtrees the active rules select;
-    // an analyzer snapshot holds the whole tree.
+    // Every available node, or only those of `kind`. A linter snapshot, and the source of a node analysis hook, hold
+    // only the subtrees around their targets. `FileAnalysis.sourceFile` gives the whole tree.
     public List<Node> nodes(NodeKind? kind = null) => this.readNodes(kind);
 
     public Node node(int id) => this.readNode(id);

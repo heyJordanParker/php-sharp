@@ -1,7 +1,7 @@
 namespace Sharp.Analysis.Analyzer.Metadata;
 
-// The flags the analyzer sets on scanned metadata. `bits` holds all 64 of them, so bit 63 is the sign bit of `int`.
-// Each flag is named as the analyzer names it, the PHP# ones from `SHARP` on included.
+// The flags the analyzer sets on scanned metadata. `bits` holds 63 of them, bit 10 unused, so bit 63 is the sign bit of
+// `int`. Each flag is named as the analyzer names it, the PHP# ones from `SHARP` on included.
 public struct MetadataFlags
 {
     public const int ABSTRACT = 1;

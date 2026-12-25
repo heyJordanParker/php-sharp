@@ -104,7 +104,6 @@ internal class ClassLoads
         this.sent = this.sent + entries.count();
     }
 
-    // Whether the log holds one of `classes`, each a lowercase class name.
     // Whether the class-like the interpreter declared as `className` comes from a `.sharp` file.
     private static bool isSharp(string className)
     {

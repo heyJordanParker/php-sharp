@@ -30,7 +30,8 @@ public final class HttpResponseWriter
         this.header("set-cookie", HttpResponseWriter.line(name, global.rawurlencode(value), expiry, set));
     }
 
-    // Deletes the cookie the browser holds under `name`, path and domain: it writes it empty with `Max-Age=0`.
+    // Deletes the cookie the browser holds under `name`, path and domain: it writes `deleted` as its value, with
+    // `Max-Age=0`.
     public void deleteCookie(string name, CookieOptions? options = null)
     {
         HttpResponseWriter.refuseLineBreaks("cookie", name, "");

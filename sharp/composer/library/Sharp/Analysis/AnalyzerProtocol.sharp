@@ -1466,7 +1466,7 @@ internal class AnalyzerProtocol
         return answers;
     }
 
-    // Reads a codebase query response's kind and generation, which `what` names in the error when they don't match.
+    // Reads a codebase query response's kind and generation. `what` names the response in the generation error.
     private static ValueReader readCodebaseQueryHeader(List<Any?> payload, int generation, string what)
     {
         const [kind, reader] = AnalyzerProtocol.readRequest(payload);

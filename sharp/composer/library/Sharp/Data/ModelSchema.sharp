@@ -35,7 +35,7 @@ internal static class ModelSchema
         return tables;
     }
 
-    // The tables the operations `build` records make: its `createTable` and `createIndex` calls.
+    // The tables the operations `build` records make: its `createTable`, `createIndex` and `addForeignKey` calls.
     internal static List<ModelTable> read(Function<void(MigrationBuilder)> build)
     {
         const schema = new MigrationBuilder();

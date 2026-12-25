@@ -70,7 +70,7 @@ public class ZipArchive : Disposable
         }
     }
 
-    // Writes the changes to the file and closes the archive. A member called after it throws `ArgumentException`.
+    // Writes the changes to the file and closes the archive. A member called after it throws `ValueError`.
     public void dispose()
     {
         if (!this.archive.close()) {

@@ -146,7 +146,8 @@ internal static class MigrationSource
         return column.nullable ? `${name}?` : name;
     }
 
-    // The arguments after the type argument: the column's name, and what is not the default.
+    // The arguments after the type argument: the column's name, each option that is not the default, and a `Decimal`'s
+    // precision and scale.
     private static string columnArguments(ColumnDefinition column)
     {
         string text = `"${column.name}"`;
