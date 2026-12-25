@@ -1,5 +1,7 @@
 //! Each expected value is what PHP's function answers for the same input.
 
+use std::fmt::Write;
+
 mod any;
 mod array;
 mod base64;
