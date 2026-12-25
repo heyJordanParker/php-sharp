@@ -232,6 +232,74 @@ fn date_cases() {
     }
 }
 
+fn converters() {
+    for (size, count) in [("short", 1), ("long", 200)] {
+        let text = "Héllo, PHP# wörld! 世界 ".repeat(count);
+        let spaced = format!("{text}{text}");
+        case("iconv", size, None, || black_box(&text).encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<u8>>());
+        case("iconv_strlen", size, None, || black_box(&text).chars().count());
+        case("iconv_substr", size, None, || black_box(&text).chars().skip(7).take(8).collect::<String>());
+        case("mb_detect_encoding", size, None, || std::str::from_utf8(black_box(text.as_bytes())).map(|_| "UTF-8"));
+        case("mb_convert_case", size, None, || {
+            black_box(&text)
+                .split_inclusive(' ')
+                .map(|word| {
+                    let mut letters = word.chars();
+                    let first = letters.next().map(char::to_uppercase);
+                    first.into_iter().flatten().chain(letters.flat_map(char::to_lowercase)).collect::<String>()
+                })
+                .collect::<String>()
+        });
+        case("mb_ucfirst", size, None, || {
+            let mut letters = black_box(&text).chars();
+            let first = letters.next().map(char::to_uppercase);
+            first.into_iter().flatten().chain(letters).collect::<String>()
+        });
+        case("mb_strwidth", size, None, || {
+            black_box(&text).chars().map(|letter| if letter < '\u{1100}' { 1 } else { 2 }).sum::<usize>()
+        });
+        case("mb_strimwidth", size, None, || {
+            let cut: String = black_box(&text).chars().take(12 * count - 3).collect();
+            format!("{cut}...")
+        });
+        case("mb_strcut", size, None, || {
+            let bytes = black_box(spaced.as_bytes());
+            String::from_utf8_lossy(&bytes[1..17]).into_owned()
+        });
+        let query = "name=Caf%C3%A9+menu&tags[]=a&tags[]=b&page=2&".repeat(count.min(50));
+        case("parse_str", size, None, || {
+            black_box(&query)
+                .split('&')
+                .filter_map(|pair| pair.split_once('='))
+                .map(|(key, value)| (key.to_owned(), value.to_owned()))
+                .collect::<IndexMap<_, _>>()
+        });
+    }
+    for (size, count) in [("short", 8), ("long", 1000)] {
+        let digits = "7".repeat(count);
+        case("ctype_digit", size, None, || black_box(&digits).bytes().all(|byte| byte.is_ascii_digit()));
+    }
+    case("date", "short", None, || {
+        let time = chrono::DateTime::from_timestamp(black_box(1_798_113_600), 0).unwrap_or_default();
+        time.format(black_box("%Y-%m-%d %H:%M:%S")).to_string()
+    });
+    case("date_default_timezone_get", "short", None, || black_box("UTC").to_owned());
+    case("mb_internal_encoding", "short", None, || black_box("UTF-8"));
+    let last = std::cell::Cell::new(None::<u8>);
+    case("preg_last_error", "short", None, || black_box(&last).get());
+    case("preg_last_error_msg", "short", None, || black_box(&last).get().map_or("No error", |_| "Internal error"));
+    case("extension_loaded", "short", None, || {
+        ["ctype", "date", "json"].iter().any(|name| name.eq_ignore_ascii_case(black_box("ctype")))
+    });
+    case("getrusage", "short", None, || {
+        // SAFETY: an all zero `rusage` is valid.
+        let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
+        // SAFETY: `usage` is a `rusage` the call writes.
+        unsafe { libc::getrusage(libc::RUSAGE_SELF, &raw mut usage) };
+        usage.ru_maxrss
+    });
+}
+
 fn text_cases() {
     let record = "name,\"Hello, PHP#\",42".to_owned();
     let path = format!("/srv/{}app/report.tar.gz", "folder/".repeat(100));
@@ -292,6 +360,7 @@ fn main() {
     text_cases();
     date_cases();
     json_cases();
+    converters();
     let long = measure::long();
     let spaced = [&[b' '; 512][..], &long, &[b' '; 512][..]].concat();
     let commas = "abcdefgh,".repeat(1000);

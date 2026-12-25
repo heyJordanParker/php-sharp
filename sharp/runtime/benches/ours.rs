@@ -24,6 +24,7 @@ use sharp_runtime::filter;
 use sharp_runtime::format;
 use sharp_runtime::hash;
 use sharp_runtime::html;
+use sharp_runtime::iconv;
 use sharp_runtime::ini_file;
 use sharp_runtime::json;
 use sharp_runtime::math;
@@ -569,6 +570,7 @@ fn main() {
     sorts();
     web();
     multibyte();
+    converters();
     stored();
     classes();
 }
@@ -770,6 +772,21 @@ fn multibyte() {
         });
         case("mb_detect_encoding", size, None, || mb::mb_detect_encoding(black_box(&text), None, false, &mut |_| {}));
     }
+}
+
+/// ext/iconv on 18 and on 4 800 characters, and what reads back one setting or the last error.
+fn converters() {
+    for (size, count) in [("short", 1), ("long", 200)] {
+        let text = "Héllo, PHP# wörld! 世界 ".repeat(count).into_bytes();
+        answered!("iconv", size, |v| v.unwrap(), iconv::iconv(b"UTF-8", b"UTF-16LE", black_box(&text)));
+        case("iconv_strlen", size, None, || iconv::iconv_strlen(black_box(&text), b"UTF-8"));
+        case("iconv_substr", size, None, || iconv::iconv_substr(black_box(&text), 7, Some(8), b"UTF-8"));
+    }
+    case("date", "short", None, || date::date(black_box(b"Y-m-d H:i:s"), black_box(1_798_113_600)));
+    case("date_default_timezone_get", "short", None, date::default_zone);
+    case("mb_internal_encoding", "short", None, mb::mb_internal_encoding);
+    case("preg_last_error", "short", None, pcre::preg_last_error);
+    case("preg_last_error_msg", "short", None, || pcre::preg_last_error_msg(pcre::preg_last_error()));
 }
 
 fn classes() {
