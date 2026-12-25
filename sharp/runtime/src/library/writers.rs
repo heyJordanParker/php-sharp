@@ -445,6 +445,7 @@ fn preg_replace(arguments: &mut [Mixed]) -> Given {
 
 /// Replaces each match of `pattern` in `subject` by what `callback` answers of it.
 fn replaced_by(
+    function: &str,
     pattern: &[u8],
     callback: &Mixed,
     subject: &[u8],
@@ -453,7 +454,7 @@ fn replaced_by(
 ) -> Result<Option<Replaced>, Thrown> {
     let groups = if flags & UNMATCHED_AS_NULL != 0 { pcre::preg_groups(pattern).len() } else { 0 };
     let mut thrown = None;
-    let answer = pcre::preg_replace_callback(pattern, subject, limit, &mut names::warn, &mut |matched| {
+    let answer = pcre::preg_replace_callback(pattern, subject, limit, (function, &mut names::warn), &mut |matched| {
         let set = one_set(&matched, subject, groups, flags);
         match call(callback, vec![Mixed::Array(set)]) {
             Ok(replacement) => Some(bytes(&replacement)),
@@ -475,7 +476,9 @@ fn preg_replace_callback(arguments: &mut [Mixed]) -> Given {
     let flags = arguments.get(5).map_or(0, int);
 
     in_subjects(arguments, (2, 4), |subject| {
-        replaced_in_turn(subject, &patterns, |pattern, text| replaced_by(pattern, &callback, text, limit, flags))
+        replaced_in_turn(subject, &patterns, |pattern, text| {
+            replaced_by("preg_replace_callback", pattern, &callback, text, limit, flags)
+        })
     })
 }
 
@@ -494,7 +497,7 @@ fn preg_replace_callback_array(arguments: &mut [Mixed]) -> Given {
 
     in_subjects(arguments, (1, 3), |subject| {
         replaced_in_turn(subject, &pairs, |(pattern, callback), text| {
-            replaced_by(pattern, callback, text, limit, flags)
+            replaced_by("preg_replace_callback_array", pattern, callback, text, limit, flags)
         })
     })
 }
