@@ -4315,5 +4315,41 @@ true true
 OUTPUT
 echo "The native program's number methods ran as expected."
 
+# A literal whose values are of different types is held as a value of any type.
+cd "$project"
+"$sharp" new console mixed-app
+cd mixed-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Encoding.Json;
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    private string show(Any? value) => Json.encode(value);
+
+    public void main()
+    {
+        Any? pair = [1, "a"];
+        this.console.writeLine(Json.encode(pair));
+        this.console.writeLine(this.show(["tags": ["a"], "none": [:], "list": []]));
+        this.console.writeLine(this.show([1.5, true, null, [2: "b", 3: 4]]));
+        this.console.writeLine(this.show([]));
+    }
+}
+SHARP
+"$sharp" debug native "$project/mixed" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/mixed" > mixed.out
+diff - mixed.out <<'OUTPUT'
+[1,"a"]
+{"tags":["a"],"none":{},"list":[]}
+[1.5,true,null,{"2":"b","3":4}]
+[]
+OUTPUT
+echo "The native program's mixed literals ran as expected."
+
 cd "$root"
 "$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" sharp/bin/spec --native "$SHARP_RUNTIME_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES" "$sharp"
