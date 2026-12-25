@@ -1966,6 +1966,22 @@ fn a_compile_after_an_incremental_analysis_lowers_each_file_it_analyzed_from_tha
     assert_eq!(whole(&warm_compiled), whole(&compile(&mut analyzed_for_lowering(&edited), empty_stamp)));
 }
 
+/// An edit that reaches one of a file's two methods leaves the file's compiled bytes a first build's.
+#[test]
+fn a_compile_after_an_edit_that_reaches_one_method_of_a_file_compiles_it_as_a_first_build_does() {
+    let caller = "namespace App;\n\npublic class Till\n{\n    public int owed(Money money)\n    {\n        return money.amount();\n    }\n\n    public int fee()\n    {\n        return 2;\n    }\n}\n";
+    let money = MONEY.replace("amount()", "amount(int by = 0)");
+    let before = project(&[("app/Money.sharp", MONEY), ("app/Till.sharp", caller)]);
+    let edited = project(&[("app/Money.sharp", money.as_str()), ("app/Till.sharp", caller)]);
+    let mut warm = analyzed_for_lowering(&before);
+    warm.update_database(edited.read_only());
+    warm.analyze_incremental(None).expect("the warm path runs");
+
+    let warm_compiled = compile(&mut warm, empty_stamp);
+
+    assert_eq!(whole(&warm_compiled), whole(&compile(&mut analyzed_for_lowering(&edited), empty_stamp)));
+}
+
 /// The compiled files and the [`CompiledFiles`] of a compile of `service` that keeps each file `last` and
 /// `previous`, the compiled files of the last compile by name, hold whose key holds, and the name of each file whose
 /// compiled file it read. `intact` tells it which compiled files are the ones `previous` holds.
