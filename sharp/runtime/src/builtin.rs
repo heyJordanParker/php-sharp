@@ -472,6 +472,12 @@ mod text {
         network::inet_pton(&address).ok().flatten().map(Text::new)
     }
 
+    /// The address as text, or null where PHP gives `false`.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_inet_ntop(address: Taken) -> Option<Text> {
+        network::inet_ntop(&address).map(Text::new)
+    }
+
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_chr(value: i64) -> Text {
         Text::new(vec![quietly(|warn| string::chr(value, warn))])

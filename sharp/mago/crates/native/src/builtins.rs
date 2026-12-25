@@ -127,6 +127,7 @@ fn text(name: &[u8], arguments: usize) -> Option<Builtin> {
         b"sprintf" => ("sharp_sprintf", &[TEXT, Type::List(Element::Mixed)], TEXT, false),
         b"pack" => ("sharp_pack", &[TEXT, Type::List(Element::Mixed)], TEXT, false),
         b"inet_pton" => ("sharp_inet_pton", &[TEXT], TEXT, false),
+        b"inet_ntop" => ("sharp_inet_ntop", &[TEXT], TEXT, false),
         b"chr" => ("sharp_chr", &[INT], TEXT, false),
         b"mb_convert_encoding" if arguments == 3 => ("sharp_mb_convert_encoding", &[TEXT, TEXT, TEXT], TEXT, false),
         b"str_getcsv" => ("sharp_str_getcsv", &[TEXT, TEXT, TEXT, TEXT], TEXTS, false),
