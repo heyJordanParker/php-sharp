@@ -22,10 +22,7 @@ pub(super) fn is_std_class(name: &[u8]) -> bool {
 
 impl Front<'_> {
     /// `new` of a built-in class that no file declares in its place.
-    pub(super) fn built_in_new(
-        &mut self,
-        new: &Instantiation<'_>,
-    ) -> Result<Option<Value>, Unsupported> {
+    pub(super) fn built_in_new(&mut self, new: &Instantiation<'_>) -> Result<Option<Value>, Unsupported> {
         let Expression::Identifier(name) = new.class else {
             return Ok(None);
         };
