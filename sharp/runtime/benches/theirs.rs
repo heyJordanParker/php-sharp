@@ -6,6 +6,13 @@
 // Its inputs are literal arithmetic.
 #![allow(clippy::big_endian_bytes, clippy::float_arithmetic, clippy::modulo_arithmetic, clippy::trivial_regex)]
 
+use argon2::Algorithm;
+use argon2::Argon2;
+use argon2::Params;
+use argon2::PasswordHasher;
+use argon2::PasswordVerifier;
+use argon2::Version;
+use argon2::password_hash::phc::PasswordHash;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::fmt::Write;
@@ -350,6 +357,25 @@ fn main() {
         answered!("base64_decode", size, |v| v.unwrap(), STANDARD.decode(black_box(encoded.as_bytes())));
         answered!("hash", size, |v| v.into_bytes(), hex::encode(Sha256::digest(black_box(data))));
         answered!("hash_equals", size, |v| flag(v).to_vec(), bool::from(black_box(data).ct_eq(black_box(data))));
+        // The twin is the same crate with the same options, which a Rust developer would use.
+        let argon2 = Argon2::default();
+        let options = Params::new(64 * 1024, 4, 1, Some(32)).expect("the options are in range");
+        let writer = Argon2::new(Algorithm::Argon2id, Version::V0x13, options);
+        let hashed: PasswordHash =
+            writer.hash_password_with_salt(data, b"0123456789abcdef").expect("the input is hashed");
+        case("password_hash", size, None, || {
+            let mut salt = [0; 16];
+            getrandom::fill(&mut salt).expect("the system gives random bytes");
+            let hash: PasswordHash =
+                writer.hash_password_with_salt(black_box(data), &salt).expect("the input is hashed");
+            hash.to_string()
+        });
+        answered!(
+            "password_verify",
+            size,
+            |v| flag(v).to_vec(),
+            argon2.verify_password(black_box(data), &hashed).is_ok()
+        );
         answered!("strlen", size, |v| text(v), black_box(data).len());
         answered!("substr", size, |v| v.to_vec(), &black_box(data)[7..data.len() - 1]);
         answered!("str_starts_with", size, |v| flag(v).to_vec(), black_box(data).starts_with(b"Hello"));

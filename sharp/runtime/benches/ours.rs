@@ -199,6 +199,14 @@ fn main() {
         answered!("base64_decode", size, |v| v.unwrap(), base64::base64_decode(black_box(&encoded)));
         answered!("hash", size, |v| v.unwrap(), hash::hash(b"sha256", black_box(data)));
         answered!("hash_equals", size, |v| flag(v).to_vec(), hash::hash_equals(black_box(data), black_box(data)));
+        let hashed = hash::password_hash(data);
+        case("password_hash", size, None, || hash::password_hash(black_box(data)));
+        answered!(
+            "password_verify",
+            size,
+            |v| flag(v).to_vec(),
+            hash::password_verify(black_box(data), hashed.as_bytes())
+        );
         answered!("strlen", size, |v| text(v), string::strlen(black_box(data)));
         answered!("substr", size, |v| v.to_vec(), string::substr(black_box(data), 7, length));
         answered!("str_starts_with", size, |v| flag(v).to_vec(), string::str_starts_with(black_box(data), b"Hello"));
