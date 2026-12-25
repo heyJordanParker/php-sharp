@@ -5054,6 +5054,7 @@ impl<'program> Front<'program, '_> {
             })
         };
         let Some(shape) = shape else {
+            eprintln!("DBG {:?} {:?}", found, self.concrete(found, body.arguments));
             return self.refuse(value.value, "A claimed value that is an object");
         };
         let value = match shape.as_slice() {
