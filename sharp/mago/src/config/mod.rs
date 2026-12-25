@@ -275,6 +275,11 @@ pub struct Configuration {
     #[schemars(skip)]
     pub is_standard_library: bool,
 
+    /// Whether the run is `sharp publish`, whose compiled project is the same in every checkout of one source.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub publishing: bool,
+
     /// php-http's address and limits, which `mago compile` writes into each build it publishes as `server.json`.
     #[serde(default)]
     pub server: ServerConfiguration,
@@ -592,6 +597,7 @@ impl Configuration {
             project: Value::Null,
             is_sharp_toml_project: false,
             is_standard_library: false,
+            publishing: false,
             server: ServerConfiguration::default(),
             editor_url: None,
             cli_overrides: CliOverrides::default(),

@@ -683,7 +683,7 @@ impl HostsCompile {
             return Ok(false);
         }
 
-        let stamps = unit::Stamps::new(&self.root);
+        let stamps = stamps_of(&self.configuration, &self.root);
         let mut verdicts = Verdicts::new();
         let Locked { lock, held, exclusive, stale, record, recorded } =
             self.lock(file, &mut listing, &mut sources, &orchestrator, &stamps, &mut verdicts)?;
@@ -2004,7 +2004,9 @@ fn publish_server_settings(
     };
     generation.write(&path, &settings)?;
     generation.write(&list, &extensions.json)?;
-    generation.write(&scan_path, &extensions.scan)?;
+    if !configuration.publishing {
+        generation.write(&scan_path, &extensions.scan)?;
+    }
     let published = generation.publish(every_file.inputs, compiled_folder, every_file.checker, &every_file.library)?;
 
     Ok(published.is_some())
@@ -2148,6 +2150,13 @@ fn old_generations(compiled_folder: &Path) -> Result<Vec<PathBuf>, DatabaseError
 /// the hooks run only in these files, as they run only in the named files of `mago analyze <paths>`.
 fn is_lowered(file: &File) -> bool {
     file.file_type == FileType::Host && Dialect::of(file).is_sharp()
+}
+
+/// The run's table of the stamps of the inputs under `root`.
+fn stamps_of(configuration: &Configuration, root: &Path) -> unit::Stamps {
+    let stamps = unit::Stamps::new(root);
+
+    if configuration.publishing { stamps.untimed() } else { stamps }
 }
 
 /// Checks every PHP# file the analyzer loads, writes the compiled file of each accepted one, and deletes every other
@@ -2300,7 +2309,7 @@ pub(crate) fn restored_server(
     }
     let mut server =
         server_over(orchestrator.load_listed(workspace, &listing)?.into_static(), configuration, orchestrator)?;
-    let stamps = unit::Stamps::new(&root);
+    let stamps = stamps_of(configuration, &root);
     stamps.load(server.database().files());
     if let Some(record) = recorded.record
         && every_input_but_the_sources_is_current(&record, configuration, &root, &verdicts, &stamps)
@@ -2448,7 +2457,7 @@ fn keep_hosts_run(
     let root = workspace.canonicalize().map_err(|error| Error::CanonicalizingPath(workspace.to_path_buf(), error))?;
     let compiled_folder = root.join(unit::COMPILED_FOLDER);
     let _writing = mago_database::lock::exclusive(&compiled_folder.join(WRITE_LOCK))?;
-    let stamps = unit::Stamps::new(&root);
+    let stamps = stamps_of(configuration, &root);
     let mut paths = Vec::new();
     for path in &reads.paths {
         let name = source_name(&root, path);
@@ -2719,7 +2728,7 @@ fn compiled_unless_overtaken(
     // Read before the project, so the compile publishes only over a generation its read of the project came after.
     let from = sharp::generation_number(&unit::newest_generation(&compiled_folder));
     // The run's one table of its inputs' stamps, each taken the first time the run asks for it.
-    let stamps = unit::Stamps::new(&root);
+    let stamps = stamps_of(configuration, &root);
     let orchestrator = whole_workspace(configuration, color_choice, true)?;
     let autoloader = orchestrator.autoloader();
     let load = Phase::start("load");
@@ -3164,10 +3173,14 @@ fn compiled_unless_overtaken(
             let last_scan = read_in_generation(&current, &scan_path)?;
             let extensions = extension_list::extensions_json(&root, listing.folders(), last_scan.as_deref(), BUILD_ID)?;
             generation.write(&current.join(extension_list::EXTENSIONS), &extensions.json)?;
-            if last_scan.as_deref() == Some(extensions.scan.as_slice()) {
-                generation.keep(&scan_path)?;
-            } else {
-                generation.write(&scan_path, &extensions.scan)?;
+            // The scan records each file of vendor/ as this checkout holds it, for the next compile to read, so a
+            // publish holds none.
+            if !configuration.publishing {
+                if last_scan.as_deref() == Some(extensions.scan.as_slice()) {
+                    generation.keep(&scan_path)?;
+                } else {
+                    generation.write(&scan_path, &extensions.scan)?;
+                }
             }
             if !refused.is_empty() {
                 let report = current.join(REPORT);
