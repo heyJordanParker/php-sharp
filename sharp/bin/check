@@ -1115,6 +1115,45 @@ network_reads() {
   done
   [[ -z $refused ]]
 }
+# sharp/docker/run on macOS keeps a tree's Linux build output in a volume of its own at /src/sharp/build, which it hands
+# to the builder's user once, and removes the volume of a tree that is gone. On Linux it mounts the tree alone. It runs a
+# copy of the script with a stub docker, which logs each call, and a stub uname.
+docker_run_keeps_linux_builds_in_a_volume() {
+  local folder="$TMPDIR/docker-volume" tree volume first second
+  rm -rf "$folder"
+  tree="$folder/tree"
+  mkdir -p "$tree/sharp/docker/tools" "$folder/bin" "$folder/volumes"
+  cp "$root/sharp/docker/run" "$root/sharp/docker/Dockerfile" "$root/sharp/docker/closure.lean" "$tree/sharp/docker/"
+  cp "$root/sharp/docker/tools/Dockerfile" "$tree/sharp/docker/tools/"
+  printf '#!/bin/sh\n' > "$tree/sharp/docker/lean-imports"
+  chmod +x "$tree/sharp/docker/lean-imports"
+  # shellcheck disable=SC2016 # The script is the stub's, whose $ the shell must not expand.
+  printf '#!/bin/sh\necho "$*" >> %s/calls\ncase "$1 $2" in\n"volume inspect") test -e "%s/volumes/$3" ;;\n"volume create") touch "%s/volumes/$5" ;;\n"volume ls") echo "gone %s/no-tree"; echo "kept %s" ;;\nesac\n' \
+    "$folder" "$folder" "$folder" "$folder" "$tree" > "$folder/bin/docker"
+  # shellcheck disable=SC2016 # As above.
+  printf '#!/bin/sh\ncase $1 in -s) echo "$FAKE_SYSTEM" ;; *) echo arm64 ;; esac\n' > "$folder/bin/uname"
+  chmod +x "$folder/bin/docker" "$folder/bin/uname"
+  run_on() {
+    : > "$folder/calls"
+    PATH="$folder/bin:$PATH" FAKE_SYSTEM="$1" XDG_STATE_HOME="$folder/state" "$tree/sharp/docker/run" true 2> "$folder/said"
+    cat "$folder/calls"
+  }
+  first="$(run_on Darwin)"
+  volume="$(sed -n 's/^volume create .* //p' <<< "$first")"
+  second="$(run_on Darwin)"
+  if [[ -z $volume || $first != *"volume create --label php-sharp.tree=$tree $volume"* \
+    || $first != *"--volume $volume:/build "*" chown "* || $first != *"--volume $volume:/src/sharp/build "* \
+    || $first != *"volume rm gone"* || $first == *"volume rm kept"* \
+    || $second == *"volume create"* || $second == *chown* || $second != *"--volume $volume:/src/sharp/build "* ]]; then
+    printf 'docker_run_keeps_linux_builds_in_a_volume: on macOS, two runs made these calls:\n%s\n---\n%s\n' "$first" "$second" >&2
+    return 1
+  fi
+  first="$(run_on Linux)"
+  if [[ $first == *"volume ls"* || $first == *php-sharp-build-* ]]; then
+    printf 'docker_run_keeps_linux_builds_in_a_volume: on Linux, a run made these calls:\n%s\n' "$first" >&2
+    return 1
+  fi
+}
 # A docker run of an image the runner doesn't hold pulls it once, with no retry: land run 50579642509's ARCHIVE
 # (aarch64) failed on "context deadline exceeded" at ghcr.io's token endpoint, exit 125, and cancel-failed-run cancelled
 # the run. So each docker run of a remote image, a registry name or a variable that holds one, has a sharp/bin/network
@@ -1874,6 +1913,7 @@ gate_workflows() {
   step publish_package_makes_no_draft
   step network_reads
   step docker_run_pulls_first
+  step docker_run_keeps_linux_builds_in_a_volume
   step release_notes
   step release_notes_reads_a_long_history
   step land_patch_reaches_a_release_commit_beyond_a_shallow_fetch
@@ -2661,14 +2701,17 @@ sharp_kinds() {
 # MAGO_ENGINE in the environment names the engine that build linked, as BUILD_LINUX builds it first with --engine, so
 # build-mago links that one, where it would build the engine from nothing in a job that holds only its install.
 sharp_unit_header() {
-  local line
+  local line build_json
   sharp/docker/run env ${MAGO_ENGINE:+"MAGO_ENGINE=$MAGO_ENGINE"} sharp/bin/build-mago --quiet
+  # sharp/docker/run holds the build's files in a volume on macOS, so the container reads them.
+  # shellcheck disable=SC2016 # The container's own shell expands it.
+  build_json="$(sharp/docker/run sh -c 'cat "sharp/build/linux-$(uname -m)/mago/build.json"')"
   while read -r line; do
     if [[ $line == *'"reason":"build-script-executed"'* && $line == *mago-sharp-bridge* && $line =~ \"out_dir\":\"/src/([^\"]+)\" ]]; then
-      diff -u ext/sharp/sharp_unit.h "${BASH_REMATCH[1]}/sharp_unit.h"
+      sharp/docker/run cat "${BASH_REMATCH[1]}/sharp_unit.h" | diff -u ext/sharp/sharp_unit.h -
       return
     fi
-  done < "sharp/build/linux-$(sharp/docker/run uname -m)/mago/build.json"
+  done <<< "$build_json"
   echo "cargo reported no out_dir for mago-sharp-bridge." >&2
   return 1
 }
