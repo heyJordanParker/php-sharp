@@ -103,6 +103,8 @@ pub struct Context<'ctx, 'arena> {
     pub(crate) async_stored: Vec<crate::async_call::AsyncStored>,
     /// The calls whose `Async<T>` some code reads through a local.
     pub(crate) async_read_origins: HashSet<Span>,
+    /// Each `Async` refused where a value that is no `Async` is wanted, which no `await` would fix.
+    pub(crate) async_refused: HashSet<Span>,
     /// The values stored in a local as an `Async<T>` that `await` takes only in parentheses, by their spans.
     pub(crate) compound_async_origins: HashSet<Span>,
     /// Where each receiver whose `Async<T>` a fix awaits in parentheses starts.
@@ -160,6 +162,7 @@ impl<'ctx, 'arena> Context<'ctx, 'arena> {
             async_arm_reads: HashMap::default(),
             async_stored: Vec::new(),
             async_read_origins: HashSet::default(),
+            async_refused: HashSet::default(),
             compound_async_origins: HashSet::default(),
             awaited_receiver_starts: HashSet::default(),
             lambda_locals: mago_hash::HashMap::default(),
