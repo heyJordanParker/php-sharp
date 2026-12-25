@@ -154,6 +154,10 @@ Goes to: the shell.
 Sees: `sharp show Order.total` prints its file and line, its comment and its signature, then each use with its file, line and text, and exits 0. A class also prints its members. A namespace prints its types.
 Goes to: the shell.
 
+## See which methods are like one
+Sees: after the uses, `sharp show Order.total` prints "Like it:" and up to 5 methods, each with its share, name, file and line. With none like it, the part isn't there.
+Goes to: the shell.
+
 ## Look up a declaration with more than 50 uses
 Sees: `sharp show List` prints its members, then "5,507 uses in 812 files. List them with `sharp show List --uses`.", and exits 0.
 Goes to: the shell.
