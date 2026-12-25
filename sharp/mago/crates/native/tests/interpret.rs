@@ -4689,7 +4689,7 @@ fn a_variable_and_an_array_s_entry_hold_one_value() -> Result<(), Box<dyn std::e
 
 class Held
 {
-    private static function counted(): string
+    public static function counted(): array
     {
         $counts = [1, 2];
         $first = &$counts[0];
@@ -4702,7 +4702,7 @@ class Held
         $new = &$counts[7];
         $new = "seven";
 
-        return json_encode($counts) . " " . $total . " " . json_encode($copy);
+        return [$counts, $total, $copy];
     }
 
     public static function start(string $text): int
@@ -4713,14 +4713,14 @@ class Held
     }
 }
 "#;
-    let text = r#"echo Held::counted(), " ", filled(), "\n";
+    let text = r#"echo json_encode(Held::counted()), " ", filled(), "\n";
 function filled(): string { $slot = &$made["a"]; $slot = 3; return json_encode($made); }"#;
     let call = Expression::Call(FunctionId(1), vec![Expression::Text(text.as_bytes().to_vec())]);
     let (classes, mut functions) = mago_native::php::lower(&[("Held.php", source)], b"Held", b"start", 1)?;
     functions.insert(0, printing(call));
 
     let program = Program { classes, functions, main: FunctionId(0) };
-    assert_eq!(compiled(&program)?, "{\"0\":11,\"1\":7,\"7\":\"seven\"} 7 [11,2] {\"a\":3}\n0\n");
+    assert_eq!(compiled(&program)?, "[{\"0\":11,\"1\":7,\"7\":\"seven\"},7,[11,2]] {\"a\":3}\n0\n");
 
     Ok(())
 }
