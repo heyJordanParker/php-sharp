@@ -2586,8 +2586,9 @@ impl<'program> Front<'program, '_> {
         Err(self.unsupported(node.span().start.offset, construct))
     }
 
-    /// `await emit`: the event, then each method that listens to it, on a new object of its class, in the order the
-    /// default dispatcher runs them, by the class's full name and then by the method's place in it.
+    /// `await emit`: a dispatch of the event, which runs each method that listens to it, on a new object of its class,
+    /// in the order the default dispatcher runs them, by the class's full name and then by the method's place in it.
+    /// The dispatch runs at once, or waits in the hold of the open `Database.transaction`.
     fn emit(&self, body: &mut Body<'_>, emit: &Emit<'_>, written: &mut Vec<mir::Statement>) -> Result<(), Unsupported> {
         if emit.r#await.is_none() {
             return self.refuse(emit, "An `emit` with no `await`");
@@ -2602,8 +2603,7 @@ impl<'program> Front<'program, '_> {
         let Some((_, event)) = event.zip(name) else {
             return self.refuse(emit, "An `emit` of other than a value of an event's own type");
         };
-        let held = body.temporary(Type::Object);
-        written.push(mir::Statement::Set(held, self.expression(body, emit.value)?));
+        let value = self.expression(body, emit.value)?;
 
         let mut listeners = Vec::new();
         for ((class, _), row) in self.codebase.listener_rows() {
@@ -2625,6 +2625,7 @@ impl<'program> Front<'program, '_> {
             (left.as_bytes(), first.span.start.offset).cmp(&(right.as_bytes(), second.span.start.offset))
         });
 
+        let mut dispatch = Vec::new();
         for (class, row) in listeners {
             let instance = Instance { class: class.as_bytes().to_ascii_lowercase(), arguments: Vec::new() };
             let found = self.info(body.tables, &instance).and_then(|info| {
@@ -2641,14 +2642,36 @@ impl<'program> Front<'program, '_> {
             }
             let mut values = vec![mir::Expression::New(class, constructor.id, Vec::new())];
             if row.takes_event {
-                values.push(mir::Expression::Local(held));
+                values.push(mir::Expression::Local(mir::Local(0)));
             }
             let mut call = mir::Expression::Call(method.id, values);
             if let Some(gives) = method.gives {
                 call = mir::Expression::Await(Box::new(call), gives);
             }
-            written.push(mir::Statement::Evaluate(call));
+            dispatch.push(mir::Statement::Evaluate(call));
         }
+        let number = body.tables.number_function();
+        let function = mir::Function {
+            name: format!("emit${}", number.0).into_bytes(),
+            parameters: 1,
+            locals: vec![Type::Object],
+            returns: None,
+            asynchronous: true,
+            yields: None,
+            body: dispatch,
+        };
+        body.tables.write_function(number, function);
+
+        let pending = body.temporary(Type::Async);
+        written.push(mir::Statement::Set(pending, mir::Expression::Call(number, vec![value])));
+        let read = || mir::Expression::Local(pending);
+        let held = mir::Expression::Runtime("sharp_emit_held", Type::Bool, vec![read()]);
+        let run = mir::Expression::Await(Box::new(read()), None);
+        written.push(mir::Statement::If {
+            condition: mir::Expression::Unary(mir::Unary::Not, Box::new(held)),
+            then: vec![mir::Statement::Evaluate(run)],
+            otherwise: Vec::new(),
+        });
 
         Ok(())
     }
@@ -7998,8 +8021,8 @@ impl<'program> Front<'program, '_> {
         }
     }
 
-    /// What a call of a native of `Database.transaction` gives, or none for any other native. No compiled program has
-    /// an `emit` yet, so the natives that hold, release and drop what a transaction emits do nothing.
+    /// What a call of a native of `Database.transaction` gives, or none for any other native. The runtime keeps the
+    /// dispatches each open transaction holds.
     fn scope_native(
         &self,
         body: &mut Body<'_>,
@@ -8009,27 +8032,55 @@ impl<'program> Front<'program, '_> {
     ) -> Result<Option<mir::Expression>, Unsupported> {
         let tables = body.tables;
         let read = |local| mir::Expression::Local(mir::Local(local));
-        let nothing = |name: &str, asynchronous| {
+        let written = |name: &str, locals, returns, asynchronous, statements| {
             let number = tables.number_function();
             let function = mir::Function {
                 name: format!("{name}${}", number.0).into_bytes(),
-                parameters: 0,
-                locals: Vec::new(),
-                returns: None,
+                parameters: 1,
+                locals,
+                returns,
                 asynchronous,
                 yields: None,
-                body: Vec::new(),
+                body: statements,
             };
             tables.write_function(number, function);
 
-            mir::Expression::Call(number, Vec::new())
+            number
         };
 
         Ok(Some(match name {
-            // No compiled `emit` is held, so a hold needs no number of its own.
-            b"holdEmits" => mir::Expression::Int(0),
-            b"dropEmits" => nothing("dropEmits", false),
-            b"releaseEmits" => nothing("releaseEmits", true),
+            b"holdEmits" => mir::Expression::Runtime("sharp_emits_hold", Type::Int, Vec::new()),
+            b"dropEmits" => {
+                let hold = self.arguments(body, expression, arguments, &[Type::Int], None, &[])?;
+                let drop = mir::Expression::Runtime("sharp_emits_drop", Type::Bool, vec![read(0)]);
+                let statements = vec![mir::Statement::Evaluate(drop)];
+
+                mir::Expression::Call(written("dropEmits", vec![Type::Int], None, false, statements), hold)
+            }
+            // The dispatches leave the hold at this call, and the `Async` it gives runs each in turn.
+            b"releaseEmits" => {
+                let hold = self.arguments(body, expression, arguments, &[Type::Int], None, &[])?;
+                let dispatches = Type::List(Type::Async.element());
+                let list = || Box::new(read(0));
+                let index = || Box::new(read(1));
+                let count = Box::new(mir::Expression::Count(list()));
+                let one = Box::new(mir::Expression::Int(1));
+                let next = mir::Expression::Binary(mir::Binary::Add, Type::Int, index(), one);
+                let turn = mir::Expression::Await(Box::new(mir::Expression::Index(list(), index(), Type::Async)), None);
+                let each = mir::Statement::Loop {
+                    condition: mir::Expression::Binary(mir::Binary::Less, Type::Int, index(), count),
+                    body: vec![mir::Statement::Evaluate(turn)],
+                    step: vec![mir::Statement::Set(mir::Local(1), next)],
+                    test_first: true,
+                };
+                let start = mir::Statement::Set(mir::Local(1), mir::Expression::Int(0));
+                let run = written("dispatchHeld", vec![dispatches, Type::Int], None, true, vec![start, each]);
+                let released = mir::Expression::Runtime("sharp_emits_release", dispatches, vec![read(0)]);
+                let given = mir::Statement::Return(Some(mir::Expression::Call(run, vec![released])));
+                let release = written("releaseEmits", vec![Type::Int], Some(Type::Async), false, vec![given]);
+
+                mir::Expression::Call(release, hold)
+            }
             b"scopeValue" => {
                 let key = self.arguments(body, expression, arguments, &[Type::Text], None, &[])?;
 
