@@ -59,3 +59,14 @@ fn a_class_constant_is_reached_as_the_calling_class_reaches_it() {
     assert_eq!(from(b"Safe", b"Vault::SECRET"), None);
     assert_eq!(from(b"", b"Vault::SECRET"), None);
 }
+
+#[test]
+fn an_interface_and_a_trait_are_no_classes() {
+    names::declare_interface(b"Kinds\\Sized", &[]);
+    names::declare_trait(b"Kinds\\Counts");
+
+    assert!(names::is_interface(b"kinds\\sized"));
+    assert!(names::is_trait(b"Kinds\\Counts"));
+    assert!(!names::is_class(b"Kinds\\Sized"));
+    assert!(!names::is_class(b"Kinds\\Counts"));
+}
