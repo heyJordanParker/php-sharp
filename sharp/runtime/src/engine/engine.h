@@ -23,7 +23,7 @@ typedef struct stat zend_stat_t;
 #define php_sys_stat stat
 #define php_sys_lstat lstat
 #define zend_strnlen strnlen
-#define zend_mempcpy mempcpy
+#define zend_mempcpy __builtin_mempcpy
 #define ZEND_STRTOUL strtoul
 #define ZEND_SECURE_ZERO explicit_bzero
 
