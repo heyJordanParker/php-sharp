@@ -74,8 +74,8 @@ The agent makes `DbContext.columnOf` internal, calls it, and deletes its own. Th
 A block:
 
 ```text
-error[same-block]: these 14 lines of `Refunds.export` also stand in `Orders.export`.
-  app/Refunds/Refunds.sharp:58
+error[same-block]: these 12 lines of `Refunds.export` also stand in `Orders.export`.
+  app/Refunds.sharp:7
   = Help: Move them into one method, and call it from both places.
 ```
 
@@ -205,11 +205,13 @@ The five questions:
  - A PHP# developer can check a project.
  - A PHP# developer can see the line of code each error is about.
  - A PHP# developer can state what a method or a constructor takes.
- - A PHP# developer can have the build refuse each call that doesn't show it meets that condition.
-+- A PHP# developer can have the build refuse code that already stands in another method. (not built)
+-- A PHP# developer can have the build refuse each call that doesn't show it meets that condition.
++- A PHP# developer can trust that every call meets that condition.
++- A PHP# developer can trust that no code stands twice in a project. (not built)
  - A PHP# developer can have a project's laws proven.
  - A PHP# developer can see the smallest value tried that breaks a law. (not built)
- - A PHP# developer can have the build refuse a method that reads a table and then writes it outside a transaction. (not built)
+-- A PHP# developer can have the build refuse a method that reads a table and then writes it outside a transaction. (not built)
++- A PHP# developer can trust that no method reads a table and then writes it outside a transaction. (not built)
  - A PHP# developer can compile a project.
  - A PHP# developer can have a project checked and compiled again after each save.
  - A PHP# developer can format a project.
