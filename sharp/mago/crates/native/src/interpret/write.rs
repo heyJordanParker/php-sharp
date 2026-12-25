@@ -192,6 +192,15 @@ fn immediate(expression: &Expression) -> Option<i32> {
     }
 }
 
+/// Whether the condition is one comparison.
+fn compares(condition: &Expression) -> bool {
+    match condition {
+        Expression::At(_, inner) => compares(inner),
+        Expression::Binary(operator, Type::Int | Type::Bool, ..) => is_comparison(*operator),
+        _ => false,
+    }
+}
+
 /// The jump back to `top` that does what a loop's one test and the jump after it do.
 fn looping(test: &Instruction, top: u32) -> Option<Instruction> {
     Some(match *test {
@@ -719,12 +728,13 @@ impl Writer<'_> {
                 let test = self.instructions.len();
                 self.unless(condition, &mut out)?;
                 let back = self.here();
-                // One test of two `int`s jumps back itself.
-                if out == [test]
-                    && test + 1 == self.instructions.len()
-                    && let Some(turn) = self.instructions.get(test).and_then(|jump| looping(jump, top))
+                // One comparison jumps back itself. A condition of more than one has jumps to the instruction after it.
+                let last = self.instructions.len().saturating_sub(1);
+                if compares(condition)
+                    && out == [last]
+                    && let Some(turn) = self.instructions.get(last).and_then(|jump| looping(jump, top))
                 {
-                    self.instructions.truncate(test);
+                    self.instructions.truncate(last);
                     self.instructions.push(turn);
                     out.clear();
                 } else {
