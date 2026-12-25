@@ -36,6 +36,7 @@ harness = false
 budget = []
 
 [dependencies]
+argon2 = { workspace = true }
 base64-simd = "0.8"
 crc-fast = "1"
 foldhash = { workspace = true }
