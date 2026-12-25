@@ -113,7 +113,7 @@ public struct Date : string
         return era * 146_097 + yearOfEra * 365 + yearOfEra / 4 - yearOfEra / 100 + dayOfYear - 719_468;
     }
 
-    private static int daysInMonth(int year, int month) =>
+    public static int daysInMonth(int year, int month) =>
         month == 2
             ? (year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) ? 29 : 28)
             : (month == 4 || month == 6 || month == 9 || month == 11 ? 30 : 31);

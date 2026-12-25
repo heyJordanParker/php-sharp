@@ -16,7 +16,7 @@ internal class NodeStore
     internal NodeStore(
         private List<NodeKind> kinds { get; },
         private string records { get; },
-        private int nodeCount { get; },
+        internal int nodeCount { get; },
     ) {}
 
     internal Node node(int id) when id >= 0 && id < this.nodeCount
