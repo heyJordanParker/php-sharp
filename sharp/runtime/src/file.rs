@@ -118,6 +118,15 @@ pub fn file_get_contents(path: &[u8]) -> Option<Vec<u8>> {
     }
 }
 
+/// The bytes of the file `function` opens, or `None` once it has warned that it opened none.
+pub(crate) fn read_for(function: &str, path: &[u8], warn: &mut Warn<'_>) -> Option<Vec<u8>> {
+    let path = local(path);
+
+    std::fs::read(path)
+        .map_err(|error| warn(&told(function, path, &format!("Failed to open stream: {}", reason(&error)))))
+        .ok()
+}
+
 /// PHP's `FILE_APPEND`.
 pub const FILE_APPEND: i64 = 8;
 
