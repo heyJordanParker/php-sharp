@@ -66,7 +66,9 @@ if ($done === [] || count($done) >= count($tests)) {
         $failed === 0 || exit($failed);
     }
     for ($worker = 0; $worker < WORKERS; $worker++) {
-        is_dir("$build/$worker/$name") || mkdir("$build/$worker/$name", 0777, true);
+        // A test finds what the last round left beside it, so each round copies into an empty folder.
+        is_dir("$build/$worker/$name") && passthru('rm -rf ' . escapeshellarg("$build/$worker/$name"));
+        mkdir("$build/$worker/$name", 0777, true);
         passthru('cp -R ' . escapeshellarg("$folder/.") . ' ' . escapeshellarg("$build/$worker/$name"));
     }
     file_put_contents($report, '');
