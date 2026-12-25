@@ -27,12 +27,17 @@ pub(super) fn is_std_class(name: &[u8]) -> bool {
 pub(super) fn is_runtime_class(name: &[u8]) -> bool {
     let name = name.strip_prefix(b"\\").unwrap_or(name);
 
-    [b"ReflectionClass".as_slice(), b"WeakMap", b"WeakReference"].iter().any(|class| name.eq_ignore_ascii_case(class))
+    [b"Fiber".as_slice(), b"ReflectionClass", b"WeakMap", b"WeakReference"].iter().any(|class| name.eq_ignore_ascii_case(class))
+}
+
+/// Whether the argument is one value, written in its place.
+fn is_plain(argument: &Argument<'_>) -> bool {
+    matches!(argument, Argument::Positional(one) if one.ellipsis.is_none())
 }
 
 impl Front<'_> {
-    /// `WeakReference::create`, where no file declares the class in its place.
-    pub(super) fn weak_reference(
+    /// A static method of a built-in class, where no file declares the class in its place, which a call by name runs.
+    pub(super) fn built_in_static(
         &mut self,
         body: &mut Body,
         call: &StaticMethodCall<'_>,
@@ -45,23 +50,24 @@ impl Front<'_> {
             return Ok(None);
         };
         let named = full_name(unit, class);
-        let named = named.strip_prefix(b"\\").unwrap_or(named);
-        if self.script
-            || self.class_at(class).is_some()
-            || !named.eq_ignore_ascii_case(b"WeakReference")
-            || !method.value.eq_ignore_ascii_case(b"create")
-        {
+        if self.script || !is_runtime_class(named) || self.class_at(class).is_some() {
             return Ok(None);
         }
-        let [Argument::Positional(object)] = call.argument_list.arguments.as_slice() else {
-            return Err(self.unsupported("A `WeakReference::create` of anything but one object"));
-        };
-        let object = self.value_of(body, object.value, Type::Mixed)?;
-        // It calls `get` by name, and throws the program's `TypeError`.
-        self.named.insert(b"get".to_vec());
-        self.raises = true;
+        let written = call.argument_list.arguments.as_slice();
+        if !written.iter().all(is_plain) {
+            return Err(self.unsupported("A spread or named argument of a built-in class"));
+        }
+        // It calls by name, and throws the program's exception classes.
+        (self.runs_text, self.raises) = (true, true);
+        let mut name = named.strip_prefix(b"\\").unwrap_or(named).to_vec();
+        name.extend_from_slice(b"::");
+        name.extend_from_slice(method.value);
+        let mut passed = vec![super::boxed(Type::Text, mir::Expression::Text(name))];
+        for argument in written {
+            passed.push(self.value_of(body, argument.value(), Type::Mixed)?);
+        }
 
-        Ok(Some(mir::Expression::Runtime("sharp_weak_reference", Type::Mixed, vec![object])))
+        Ok(Some(mir::Expression::Runtime("sharp_call_value", Type::Mixed, passed)))
     }
 
     /// `new` of a built-in class that no file declares in its place.
@@ -87,9 +93,7 @@ impl Front<'_> {
             return Ok(None);
         }
         if runtime {
-            let plain =
-                |argument: &Argument<'_>| matches!(argument, Argument::Positional(one) if one.ellipsis.is_none());
-            if !written.iter().all(plain) {
+            if !written.iter().all(is_plain) {
                 return Err(self.unsupported("A spread or named argument of a built-in class"));
             }
             // It names any class, calls its methods by name, and throws the program's exception classes.

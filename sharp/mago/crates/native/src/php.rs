@@ -750,6 +750,13 @@ impl<'program> Front<'program> {
             if let Some(class) = classes.get_mut(lambda.class.0) {
                 class.name.clone_from(&lambda.name);
             }
+            // The table of names finds a compiled class's methods by the class their functions name.
+            let invoke = lambda.invoke.0.checked_sub(self.first).and_then(|place| functions.get_mut(place));
+            if !self.script
+                && let Some(invoke) = invoke
+            {
+                invoke.name = [lambda.name.as_slice(), b"::__invoke"].concat();
+            }
         }
         if self.runs_text {
             classes.extend(self.interfaces());
@@ -3015,7 +3022,7 @@ impl<'program> Front<'program> {
                 (Some(object), class, &call.method, &call.argument_list)
             }
             Expression::Call(Call::StaticMethod(call)) => {
-                if let Some(made) = self.weak_reference(body, call)? {
+                if let Some(made) = self.built_in_static(body, call)? {
                     return Ok((made, Some((Type::Mixed, None))));
                 }
                 let class = match call.class {

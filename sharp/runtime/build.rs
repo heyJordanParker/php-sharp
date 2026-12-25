@@ -118,6 +118,29 @@ fn main() {
     multibyte();
     memory();
     handles();
+    fibers();
+}
+
+/// PHP's stack switches, Zend/asm, under names of their own, since a server links them beside PHP's engine.
+fn fibers() {
+    let target = |name: &str| std::env::var(name).unwrap_or_default();
+    let format = if target("CARGO_CFG_TARGET_VENDOR") == "apple" { "macho" } else { "elf" };
+    let processor = match target("CARGO_CFG_TARGET_ARCH").as_str() {
+        "x86_64" => "x86_64_sysv",
+        "aarch64" => "arm64_aapcs",
+        _ => return,
+    };
+    let mut build = cc::Build::new();
+    for name in ["make", "jump"] {
+        let source = format!("../../Zend/asm/{name}_{processor}_{format}_gas.S");
+        println!("cargo::rerun-if-changed={source}");
+        let symbol = format!("{name}_fcontext");
+        // Mach-O writes a C name with `_` before it.
+        let written = if format == "macho" { format!("_{symbol}") } else { symbol };
+        let renamed = if format == "macho" { format!("_sharp_{name}_fcontext") } else { format!("sharp_{name}_fcontext") };
+        build.define(&written, renamed.as_str()).file(source);
+    }
+    build.compile("sharp_fibers");
 }
 
 /// The `memcpy`, `memmove`, `memset` and `memcmp` a program on musl links in place of musl's. A build on another C library

@@ -647,6 +647,94 @@ class Reads
 }
 
 #[test]
+fn a_fiber_stops_at_any_depth_and_goes_on_where_it_stopped() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br"<?php
+
+namespace App;
+
+class Steps
+{
+    public static function deep(int $step): string
+    {
+        $given = \Fiber::suspend($step);
+
+        return 'got ' . $given . ' ';
+    }
+
+    public static function run(int $turns): string
+    {
+        $seen = '';
+        $fiber = new \Fiber(function (string $name) use ($turns) {
+            $first = self::deep(1);
+            try {
+                \Fiber::suspend(2);
+            } catch (\RuntimeException $thrown) {
+                $first .= $thrown->getMessage() . ' ';
+            }
+
+            return $first . $name . ' ' . $turns;
+        });
+        $seen .= $fiber->isStarted() ? 'started ' : 'ready ';
+        $seen .= $fiber->start('n') . ' ';
+        $seen .= $fiber->isSuspended() ? 'suspended ' : 'running ';
+        $seen .= $fiber->resume('a') . ' ';
+        $fiber->throw(new \RuntimeException('boom'));
+        $seen .= $fiber->isTerminated() ? 'ended ' : 'live ';
+        $seen .= $fiber->getReturn() . ' ';
+        try {
+            $fiber->resume();
+        } catch (\FiberError $error) {
+            $seen .= $error->getMessage() . '; ';
+        }
+        try {
+            \Fiber::suspend();
+        } catch (\FiberError $error) {
+            $seen .= $error->getMessage() . '; ';
+        }
+        $failing = new \Fiber(function () {
+            throw new \RuntimeException('inside');
+        });
+        try {
+            $failing->start();
+        } catch (\RuntimeException $thrown) {
+            $seen .= $thrown->getMessage() . '; ';
+        }
+        for ($i = 0; $i < 100; $i++) {
+            $left = new \Fiber(function (int $at) {
+                \Fiber::suspend($at);
+
+                return $at;
+            });
+            $left->start($i);
+            $left->resume();
+            if ($i === 99) {
+                $seen .= $left->getReturn();
+            }
+        }
+
+        return $seen;
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(1)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) = mago_native::php::lower(&[("Steps.php", &source[..])], b"App\\Steps", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0) })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    // PHP 8.5's own answer.
+    assert_eq!(
+        String::from_utf8(output.stdout)?,
+        "ready 1 suspended 2 ended got a boom n 1 Cannot resume a fiber that is not suspended; Cannot suspend outside of a fiber; inside; 99\n"
+    );
+
+    Ok(())
+}
+
+#[test]
 fn a_weak_map_maps_objects_to_values_until_each_key_is_freed() -> Result<(), Box<dyn std::error::Error>> {
     let source = br"<?php
 
@@ -712,7 +800,9 @@ class Maps
         $seen .= (new \ReflectionClass($map))->getShortName();
         $object = new Key('a');
         $reference = \WeakReference::create($object);
-        $seen .= ' ' . $reference->get()->name . ' ';
+        $got = $reference->get();
+        $seen .= ' ' . $got->name . ' ';
+        $got = null;
         $seen .= \WeakReference::create($object) === $reference ? 'same' : 'other';
         $object = new Key('b');
         $seen .= $reference->get() === null ? ' gone' : ' held';

@@ -398,7 +398,6 @@ fn emit<'context>(
         "sharp_offset_push",
         "sharp_offset_unset",
         "sharp_offset_count",
-        "sharp_weak_reference",
         "sharp_call_value",
         "sharp_property_set",
         "sharp_unpack",
@@ -2687,7 +2686,6 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 // These throw, and their result has no place for what they threw.
                 if matches!(*symbol, "sharp_property_set" | "sharp_unpack" | "sharp_constant" | "sharp_define")
                     || symbol.starts_with("sharp_offset_")
-                    || *symbol == "sharp_weak_reference"
                 {
                     self.crossed()?;
                 }

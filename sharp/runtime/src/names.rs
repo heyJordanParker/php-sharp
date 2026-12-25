@@ -12,6 +12,7 @@ use std::sync::LazyLock;
 use std::sync::PoisonError;
 use std::sync::RwLock;
 
+use crate::classes::fiber;
 use crate::classes::reflection_class;
 use crate::classes::std_class;
 use crate::classes::weak_map;
@@ -246,6 +247,7 @@ pub(crate) struct BuiltIn {
 static NAMES: LazyLock<RwLock<Names>> = LazyLock::new(|| {
     let mut names = Names::default();
     names.declare_built_in(&reflection_class::CLASS);
+    names.declare_built_in(&fiber::CLASS);
     names.declare_built_in(&weak_map::CLASS);
     names.declare_built_in(&weak_reference::CLASS);
 
@@ -818,6 +820,13 @@ pub fn calling_at<R>(file: &[u8], line: i64, class: &[u8], called: &[u8], call: 
     let _outer = Outer(SITE.replace(Site { file, line, class, called }));
 
     call()
+}
+
+/// Runs a switch to another stack, whose calls leave this stack's site as it was.
+pub(crate) fn keeping_site<R>(switch: impl FnOnce() -> R) -> R {
+    let _outer = Outer(SITE.get());
+
+    switch()
 }
 
 /// Runs `used` with the class whose code makes the running call, and the class `static` means there.
