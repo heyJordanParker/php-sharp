@@ -2389,8 +2389,7 @@ land_lets_one_of_two_at_once_push() {
 # The note sharp/bin/check pre-land writes on a commit every step passed on, without the steps given.
 passed_note() {
   local name left
-  for name in rust_is_formatted sharp_files_are_formatted generated_files linux_runtime_clippy no_crate_version \
-    no_build_id_below_root workspace_hack; do
+  for name in "${pre_land_steps[@]}"; do
     for left in "$@"; do
       [[ $name != "$left" ]] || continue 2
     done
@@ -2443,7 +2442,7 @@ land_refuses_a_commit_with_no_note() {
     return 1
   fi
   not_pushed "$folder" unnoted
-  if [[ $printed != *"has no passed pre-land check for rust_is_formatted "*"Run sharp/bin/check pre-land on that commit, on the test host, and"*"fetch its note: git fetch <lane tree> +refs/notes/review:refs/notes/unnoted"* ]]; then
+  if [[ $printed != *"has no passed pre-land check for order_lists_name_no_numbered_symbol rust_is_formatted "*"Run sharp/bin/check pre-land on that commit, on the test host, and"*"fetch its note: git fetch <lane tree> +refs/notes/review:refs/notes/unnoted"* ]]; then
     echo "sharp/bin/land refused a commit with no note without saying how to write one: $printed" >&2
     return 1
   fi
@@ -2556,15 +2555,15 @@ land_refuses_a_commit_not_on_master() {
 # from the step it was stopped in when it runs again on that commit, and a new commit starts from the first step.
 pre_land_goes_on_after_a_stopped_run() {
   local folder="$TMPDIR/pre-land-stopped" printed
-  local all="rust_is_formatted sharp_files_are_formatted generated_files linux_runtime_clippy no_crate_version"
-  all+=" no_build_id_below_root workspace_hack "
+  local all="${pre_land_steps[*]} "
   land_fixture "$folder"
-  # Each step logs its name, and the fourth stops the whole run the first time.
+  # Each step logs its name, and linux_runtime_clippy stops the whole run the first time.
   stubbed_pre_land() {
     (
       root="$folder/tree"
       gate_passed=true
       run=$(exec sh -c 'echo $PPID')
+      order_lists_name_no_numbered_symbol() { echo order_lists_name_no_numbered_symbol >> "$folder/ran"; }
       rust_is_formatted() { echo rust_is_formatted >> "$folder/ran"; }
       sharp_files_are_formatted() { echo sharp_files_are_formatted >> "$folder/ran"; }
       generated_without_build_output() { echo generated_files >> "$folder/ran"; }
@@ -2582,7 +2581,7 @@ pre_land_goes_on_after_a_stopped_run() {
     )
   }
   printed="$(stubbed_pre_land)" || true
-  if [[ $(tr '\n' ' ' < "$folder/ran") != "rust_is_formatted sharp_files_are_formatted generated_files "* ]]; then
+  if [[ $(tr '\n' ' ' < "$folder/ran") != "order_lists_name_no_numbered_symbol rust_is_formatted "* ]]; then
     echo "The first run of pre-land ran $(tr '\n' ' ' < "$folder/ran"), and printed: $printed" >&2
     return 1
   fi
