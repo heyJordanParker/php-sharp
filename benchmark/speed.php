@@ -5,8 +5,8 @@ declare(strict_types=1);
 /*
  * Measures what proving and compiling cost, in counts that don't depend on the machine's load, and compares them with
  * a baseline: each law's Lean heartbeats, which Lean counts within a few thousand on every run of the same input, and
- * the instructions sharp's own process retires for a one-file edit, on one worker thread, so no scheduling changes its
- * work.
+ * the instructions sharp's own process retires for a one-file edit and for the first `sharp test` of 10,000 new tests,
+ * on one worker thread, so no scheduling changes its work.
  * valgrind's cachegrind counts them on Linux, whose hosted runners expose no hardware counter, and `/usr/bin/time -l`
  * on macOS. Lean's work, the cold compiles' proving, is what the heartbeats count.
  *
@@ -15,12 +15,14 @@ declare(strict_types=1);
  * <sharp> is the release build users run. It writes c2ks, c2kf and the law corpus with
  * benchmark/c2k.php into a temporary folder, has <sharp> compile the standard library package each one installed, as a
  * release compiles the one it ships, and compiles each from cold, then edits app/M66/Score.sharp of c2ks and of c2kf, whose host fails to load, in
- * place, which no law reaches, for a whole `sharp build`. With --write, it writes what it measured and the commit it
+ * place, which no law reaches, for a whole `sharp build`. It writes a console project of 10,000 tests no law proves, in
+ * 1,000 files, and counts `sharp test --no-run` of it from cold: everything its first `sharp test` does before a test
+ * runs. With --write, it writes what it measured and the commit it
  * measured as a baseline, which only the SPEED job writes, since instructions differ between machines. With
  * --baseline, it prints each rise it finds, and exits 0, since a rise opens an issue for the maintainer and holds no
  * change: any law of the baseline counting more than LAW_HEARTBEAT_NOISE heartbeats above its own or ending unproven
  * where the baseline proved it, the corpus counting more than CORPUS_GROWTH times its heartbeats, or, when the
- * baseline counted its instructions on this platform, the edit retiring more than INSTRUCTION_GROWTH times them or its
+ * baseline counted its instructions on this platform, a counted run retiring more than INSTRUCTION_GROWTH times them or the edit's
  * peak resident set passing MEMORY_GROWTH times the baseline's peak_rss_bytes. --write also writes each printed rise as
  * `rises`, as the SPEED job's step that opens the issue reads them. The edit's counted run sets HEAP_STATS, and the
  * `peak rss` of mimalloc's `process:` line is its peak_rss_bytes, which --write writes beside the instructions. Under
@@ -181,7 +183,8 @@ function rises(array $measured, array $baseline, bool $project): array
         printf("The baseline's instructions were counted on %s, so this run on %s compares none.\n", $before['platform'],
             $now['platform']);
     } else {
-        foreach (['no_change' => 'The no-change compile', 'edit' => 'The edit', 'refused_edit' => 'The edit of a project with refused files'] as $run => $named) {
+        foreach (['no_change' => 'The no-change compile', 'edit' => 'The edit', 'refused_edit' => 'The edit of a project with refused files',
+            'tests' => 'The first test run of 10,000 new tests'] as $run => $named) {
             if (isset($before[$run], $now[$run]) && $now[$run] > INSTRUCTION_GROWTH * $before[$run]) {
                 $rises[] = sprintf("%s retires %s instructions, %.3f times its %s.", $named, number_format($now[$run]),
                     $now[$run] / $before[$run], number_format($before[$run]));
@@ -244,12 +247,40 @@ function measure_generated(string $mago, string $root): array
         }
         printf("%s: %d laws, %.1f s\n", $kind, count($laws), microtime(true) - $started);
     }
+    $started = microtime(true);
+    $measured['instructions']['tests'] = count_tests($mago, $root, $environment);
+    printf("tests: %s instructions, %.1f s\n", number_format($measured['instructions']['tests']), microtime(true) - $started);
     printf("edit %s instructions, refused edit %s, %s peak RSS bytes, corpus %s thousand heartbeats\n",
         number_format($measured['instructions']['edit']), number_format($measured['instructions']['refused_edit']),
         number_format($measured['peak_rss_bytes'] ?? 0),
         number_format($measured['corpus_heartbeats']));
 
     return $measured;
+}
+
+/**
+ * The instructions sharp retires for the first `sharp test` of 10,000 passing tests, in 1,000 files, up to the first
+ * test: `--no-run` builds and checks them, and runs none, so it needs no engine.
+ *
+ * @param array<string, string> $environment
+ */
+function count_tests(string $mago, string $root, array $environment): int
+{
+    run_mago($mago, ['new', 'console', 'tested'], $root, $environment);
+    $project = "{$root}/tested";
+    foreach (range(1, 1000) as $file) {
+        $tests = '';
+        foreach (range(1, 10) as $test) {
+            // What a fake holds after a write is nothing a law proves.
+            $tests .= "    [Test]\n    public void writes{$test}()\n    {\n        const console = new FakeConsole();\n"
+                . "        console.write(\"{$test}\");\n        Expect.that(console.written == [\"{$test}\"]);\n    }\n";
+        }
+        file_put_contents("{$project}/tests/Written{$file}Tests.sharp", "namespace Tests;\n\n"
+            . "import Sharp.Testing.Expect;\nimport Sharp.Testing.FakeConsole;\nimport Sharp.Testing.Test;\n\n"
+            . "public class Written{$file}Tests\n{\n{$tests}}\n");
+    }
+
+    return counted($mago, ['--threads', '1', 'test', '--no-run'], $project, 'tests', HEAP_STATS + $environment)['instructions'];
 }
 
 /**
