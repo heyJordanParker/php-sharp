@@ -5,8 +5,10 @@ use std::collections::HashMap;
 
 use crate::constants;
 use crate::constants::Constant;
+use crate::handlers;
 use crate::mixed::Mixed;
 use crate::names;
+use crate::names::Visibility;
 use crate::resource::Resource;
 use crate::stream;
 use crate::value::Text;
@@ -40,6 +42,10 @@ pub fn define(name: &[u8], value: Mixed) -> bool {
 /// nothing has the name, and then gives null.
 #[must_use]
 pub fn read(name: &[u8]) -> Mixed {
+    if let Some((class, constant)) = of_class(name) {
+        return read_of_class(class, constant);
+    }
+
     find(name).unwrap_or_else(|| {
         let name = name.strip_prefix(b"\\").unwrap_or(name);
         thrown(b"Error", &format!("Undefined constant \"{}\"", String::from_utf8_lossy(name)));
@@ -51,6 +57,13 @@ pub fn read(name: &[u8]) -> Mixed {
 /// The value of the constant of the name, or none where nothing has it, as PHP's `defined` asks.
 #[must_use]
 pub fn find(name: &[u8]) -> Option<Mixed> {
+    if let Some((class, constant)) = of_class(name) {
+        handlers::load_class(class);
+
+        return names::class_constant(class, constant)
+            .filter(|found| found.visibility == Visibility::Public)
+            .map(|found| found.value);
+    }
     let key = key(name);
     // PHP reads these three in any case.
     for (word, value) in [("true", Mixed::Bool(true)), ("false", Mixed::Bool(false)), ("null", Mixed::Null)] {
@@ -63,6 +76,36 @@ pub fn find(name: &[u8]) -> Option<Mixed> {
         .with_borrow(|defined| defined.get(&key).cloned())
         .or_else(|| constants::constant(&key).map(value))
         .or_else(|| standard_stream(&key))
+}
+
+/// The class and the constant `Class::NAME` says.
+fn of_class(name: &[u8]) -> Option<(&[u8], &[u8])> {
+    let name = name.strip_prefix(b"\\").unwrap_or(name);
+    let place = name.windows(2).rposition(|pair| pair == b"::")?;
+
+    Some((&name[..place], &name[place + 2..]))
+}
+
+/// The value of a class's constant as code of no class reads it.
+fn read_of_class(class: &[u8], name: &[u8]) -> Mixed {
+    handlers::load_class(class);
+    if crate::throw::throwing() {
+        return Mixed::Null;
+    }
+    let said = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+    let why = match names::class_constant(class, name) {
+        Some(found) if found.visibility == Visibility::Public => return found.value,
+        Some(found) => {
+            let kept = if found.visibility == Visibility::Private { "private" } else { "protected" };
+
+            format!("Cannot access {kept} constant {}::{}", said(class), said(name))
+        }
+        None if names::has_class(class) => format!("Undefined constant {}::{}", said(class), said(name)),
+        None => format!("Class \"{}\" not found", said(class)),
+    };
+    thrown(b"Error", &why);
+
+    Mixed::Null
 }
 
 /// The name as the table holds it: with no leading `\`, and its namespace, which PHP reads in any case, in lower case.

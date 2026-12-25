@@ -172,6 +172,25 @@ struct Method {
     declared_by: Vec<u8>,
 }
 
+/// A class constant as it was declared. An enum case is one, as in PHP.
+struct Constant {
+    visibility: Visibility,
+    /// The class that declares it, as that class is named.
+    declared_by: Vec<u8>,
+    case: bool,
+    /// Gives the value, when it is asked for.
+    callable: Callable,
+}
+
+/// A class's constant as `class_constant` finds it.
+pub struct ClassConstant {
+    pub visibility: Visibility,
+    pub declared_by: Vec<u8>,
+    /// Whether it is an enum's case.
+    pub case: bool,
+    pub value: Mixed,
+}
+
 #[derive(Default)]
 struct Class {
     /// The name as the class declares it.
@@ -183,6 +202,10 @@ struct Class {
     slots: Vec<Slot>,
     make: Option<Callable>,
     methods: HashMap<Vec<u8>, Method>,
+    /// The constants, by their names, which PHP reads in their own case.
+    constants: HashMap<Vec<u8>, Constant>,
+    /// The interfaces it implements, or that it extends where it is one.
+    interfaces: Vec<Vec<u8>>,
     /// Whether the interpreter runs it, so its objects are no compiled ones.
     interpreted: bool,
 }
@@ -283,6 +306,53 @@ pub fn declare_fields(class: &[u8], fields: &[Field]) {
     });
     let mut names = NAMES.write().unwrap_or_else(PoisonError::into_inner);
     names.classes.entry(folded(class)).or_default().fields = declarations.collect();
+}
+
+/// Declares a constant or an enum case of a class, which `declared_by` declares.
+pub fn declare_constant(
+    class: &[u8],
+    name: &[u8],
+    visibility: Visibility,
+    declared_by: &[u8],
+    case: bool,
+    call: Call,
+    context: *const c_void,
+) {
+    let mut names = NAMES.write().unwrap_or_else(PoisonError::into_inner);
+    let held = names.classes.entry(folded(class)).or_default();
+    if held.name.is_empty() {
+        held.name = class.to_vec();
+    }
+    let callable = Callable { call, context };
+    let constant = Constant { visibility, declared_by: declared_by.to_vec(), case, callable };
+    held.constants.insert(name.to_vec(), constant);
+}
+
+/// Declares the interfaces a class implements, or an interface extends.
+pub fn declare_interfaces(class: &[u8], interfaces: &[&[u8]]) {
+    let mut names = NAMES.write().unwrap_or_else(PoisonError::into_inner);
+    let held = names.classes.entry(folded(class)).or_default();
+    if held.name.is_empty() {
+        held.name = class.to_vec();
+    }
+    held.interfaces = interfaces.iter().map(|interface| folded(interface)).collect();
+}
+
+/// The class's constant of the name: its own, or one it has from a parent or an interface, which a private one is not.
+#[must_use]
+pub fn class_constant(class: &[u8], name: &[u8]) -> Option<ClassConstant> {
+    let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
+    let (visibility, declared_by, case, callable) = {
+        let held = names.constant(&folded(class), name, true)?;
+
+        (held.visibility, held.declared_by.clone(), held.case, held.callable)
+    };
+    // The value may be what reads another name.
+    drop(names);
+    // SAFETY: what gives a constant's value gives one holder of it.
+    let value = unsafe { run(callable, &[]).take() };
+
+    Some(ClassConstant { visibility, declared_by, case, value })
 }
 
 /// The address of the table the object holds after its count.
@@ -426,6 +496,19 @@ impl Names {
         }
 
         true
+    }
+
+    /// The constant of the name that the class of the folded name `key` declares, or takes from above it.
+    fn constant(&self, key: &[u8], name: &[u8], own: bool) -> Option<&Constant> {
+        let class = self.classes.get(key)?;
+        if let Some(found) = class.constants.get(name)
+            && (own || found.visibility != Visibility::Private)
+        {
+            return Some(found);
+        }
+        let above = std::iter::once(&class.parent).filter(|parent| !parent.is_empty()).chain(&class.interfaces);
+
+        above.into_iter().find_map(|above| self.constant(above, name, false))
     }
 
     /// The highest class above `class` that has the method for classes below it, which a protected call is checked
@@ -1175,14 +1258,53 @@ pub extern "C" fn sharp_declare_method(
 ) {
     let (class, method) = (std::mem::ManuallyDrop::new(class), std::mem::ManuallyDrop::new(method));
 
-    let visibility = match shape & !INSTANCE {
-        1 => Visibility::Protected,
-        2 => Visibility::Private,
-        _ => Visibility::Public,
-    };
+    let visibility = visibility_of(shape & !INSTANCE);
     let (declared_by, instance) = (std::mem::ManuallyDrop::new(declared_by), shape & INSTANCE != 0);
 
     declare_method(&class, &method, call, context, visibility, &declared_by, instance);
+}
+
+/// The visibility a declaration's number says.
+fn visibility_of(number: u8) -> Visibility {
+    match number {
+        1 => Visibility::Protected,
+        2 => Visibility::Private,
+        _ => Visibility::Public,
+    }
+}
+
+/// The bit of `sharp_declare_constant`'s shape that says the constant is an enum's case.
+pub const CASE: u8 = 0x80;
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_declare_constant(
+    class: Text,
+    name: Text,
+    // The visibility's number, with the high bit set for an enum's case.
+    shape: u8,
+    declared_by: Text,
+    call: Call,
+    context: *const c_void,
+) {
+    let (class, name) = (std::mem::ManuallyDrop::new(class), std::mem::ManuallyDrop::new(name));
+    let declared_by = std::mem::ManuallyDrop::new(declared_by);
+
+    declare_constant(&class, &name, visibility_of(shape & !CASE), &declared_by, shape & CASE != 0, call, context);
+}
+
+/// # Safety
+///
+/// `interfaces` points at `count` names.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_declare_interfaces(class: Text, interfaces: *const Text, count: usize) {
+    let interfaces = if count == 0 {
+        &[]
+    } else {
+        // SAFETY: the caller's contract above.
+        unsafe { std::slice::from_raw_parts(interfaces, count) }
+    };
+    let interfaces: Vec<&[u8]> = interfaces.iter().map(|interface| &**interface).collect();
+    declare_interfaces(&std::mem::ManuallyDrop::new(class), &interfaces);
 }
 
 /// # Safety
