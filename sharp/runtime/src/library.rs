@@ -4,6 +4,7 @@ mod writers;
 
 use std::borrow::Cow;
 use std::cell::Cell;
+use std::cell::RefCell;
 use std::ffi::c_void;
 use std::panic::AssertUnwindSafe;
 use std::panic::catch_unwind;
@@ -299,6 +300,28 @@ const FUNCTIONS: &[(&str, Function)] = &[
     ("array_diff(array $array, array ...$arrays)", |a| {
         Ok(Mixed::Array(array::array_diff(&array_of(at(a, 0))?, &arrays(&a[1..])?, &mut names::warn)))
     }),
+    ("array_udiff(array $array, ...$rest)", |a| walked(a, array::Matched::Value, [true, false], array::array_udiff)),
+    ("array_diff_ukey(array $array, ...$rest)", |a| walked(a, array::Matched::Key, [false, true], array::array_udiff)),
+    ("array_diff_uassoc(array $array, ...$rest)", |a| {
+        walked(a, array::Matched::Entry, [false, true], array::array_udiff)
+    }),
+    ("array_udiff_uassoc(array $array, ...$rest)", |a| {
+        walked(a, array::Matched::Entry, [true, true], array::array_udiff)
+    }),
+    ("array_uintersect(array $array, ...$rest)", |a| {
+        walked(a, array::Matched::Value, [true, false], array::array_uintersect)
+    }),
+    ("array_intersect_ukey(array $array, ...$rest)", |a| {
+        walked(a, array::Matched::Key, [false, true], array::array_uintersect)
+    }),
+    ("array_intersect_uassoc(array $array, ...$rest)", |a| {
+        walked(a, array::Matched::Entry, [false, true], array::array_uintersect)
+    }),
+    ("array_uintersect_uassoc(array $array, ...$rest)", |a| {
+        walked(a, array::Matched::Entry, [true, true], array::array_uintersect)
+    }),
+    ("array_udiff_assoc(array $array, ...$rest)", |a| by_value(a, false)),
+    ("array_uintersect_assoc(array $array, ...$rest)", |a| by_value(a, true)),
     ("array_diff_key(array $array, array ...$arrays)", |a| {
         Ok(Mixed::Array(array::array_diff_key(&array_of(at(a, 0))?, &arrays(&a[1..])?)))
     }),
@@ -1215,9 +1238,19 @@ impl Row {
 const READ_CALLER: &[&str] = &[
     "array_all",
     "array_any",
+    "array_diff_uassoc",
+    "array_diff_ukey",
     "array_filter",
+    "array_intersect_uassoc",
+    "array_intersect_ukey",
     "array_map",
     "array_reduce",
+    "array_udiff",
+    "array_udiff_assoc",
+    "array_udiff_uassoc",
+    "array_uintersect",
+    "array_uintersect_assoc",
+    "array_uintersect_uassoc",
     "call_user_func",
     "call_user_func_array",
     "constant",
@@ -1438,6 +1471,56 @@ fn called(callable: &Mixed, asked: impl FnOnce(&mut array::Callback<'_>) -> Mixe
     });
 
     thrown.map_or(Ok(answer), Err)
+}
+
+type Walk = fn(array::Matched, &[Array], array::Compared<'_, '_, '_>) -> Array;
+
+/// A function that compares by the callbacks its last arguments are: the one of the values, then the one of the keys.
+fn walked(arguments: &[Mixed], matched: array::Matched, [values, keys]: [bool; 2], walk: Walk) -> Given {
+    let count = usize::from(values) + usize::from(keys);
+    let (held, callables) = arguments.split_at(arguments.len().saturating_sub(count));
+    if held.is_empty() || callables.len() < count {
+        return Err((b"ArgumentCountError", "At least an array and a callback are wanted".to_owned()));
+    }
+    let held = arrays(held)?;
+    let thrown = RefCell::new(None);
+    let asking = |callable: &Mixed| {
+        let (callable, thrown) = (callable.clone(), &thrown);
+        move |given: &[Mixed]| {
+            // No call follows one that threw.
+            if thrown.borrow().is_some() {
+                return Mixed::Null;
+            }
+            call(&callable, given.to_vec()).unwrap_or_else(|error| {
+                *thrown.borrow_mut() = Some(error);
+
+                Mixed::Null
+            })
+        }
+    };
+    let mut of_values = values.then(|| asking(&callables[0]));
+    let mut of_keys = keys.then(|| asking(&callables[count - 1]));
+    let kept = walk(
+        matched,
+        &held,
+        array::Compared {
+            values: of_values.as_mut().map(|callback| callback as &mut array::Callback<'_>),
+            keys: of_keys.as_mut().map(|callback| callback as &mut array::Callback<'_>),
+            warn: &mut names::warn,
+        },
+    );
+
+    thrown.take().map_or(Ok(Mixed::Array(kept)), Err)
+}
+
+/// `array_udiff_assoc` and `array_uintersect_assoc`.
+fn by_value(arguments: &[Mixed], everywhere: bool) -> Given {
+    let Some((callable, held)) = arguments.split_last().filter(|(_, held)| !held.is_empty()) else {
+        return Err((b"ArgumentCountError", "At least an array and a callback are wanted".to_owned()));
+    };
+    let held = arrays(held)?;
+
+    called(callable, |callback| Mixed::Array(array::array_udiff_assoc(&held[0], &held[1..], callback, everywhere)))
 }
 
 fn trigger_error(arguments: &[Mixed]) -> Given {

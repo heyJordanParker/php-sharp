@@ -894,6 +894,28 @@ fn main() {
             copy
         });
         case("ksort", size, None, || black_box(&ints).iter().copied().enumerate().collect::<IndexMap<_, _>>());
+        // Each sorts both arrays by the caller's comparison and walks them side by side, keeping what is in both or not.
+        for (name, shared) in [
+            ("array_udiff", false),
+            ("array_diff_ukey", false),
+            ("array_diff_uassoc", false),
+            ("array_udiff_uassoc", false),
+            ("array_uintersect", true),
+            ("array_intersect_ukey", true),
+            ("array_intersect_uassoc", true),
+            ("array_uintersect_uassoc", true),
+        ] {
+            case(name, size, None, || walked(black_box(&ints), black_box(&ints), shared));
+        }
+        for (name, shared) in [("array_udiff_assoc", false), ("array_uintersect_assoc", true)] {
+            case(name, size, None, || {
+                let other = black_box(&ints);
+                let kept = black_box(&ints).iter().zip(0usize..).filter(|&(value, at)| {
+                    other.get(at).is_some_and(|held| black_box(value.cmp(held)).is_eq()) == shared
+                });
+                kept.map(|(value, at)| (at, *value)).collect::<IndexMap<_, _>>()
+            });
+        }
         case("usort", size, None, || {
             let mut copy = black_box(&ints).clone();
             copy.sort_by(|one, two| black_box(one.cmp(two)));
@@ -901,6 +923,28 @@ fn main() {
         });
     }
     stored();
+}
+
+fn walked<T>(one: &[T], two: &[T], shared: bool) -> Vec<T>
+where
+    T: Ord + Copy,
+{
+    let sorted = |held: &[T]| {
+        let mut sorted = held.to_vec();
+        sorted.sort_by(|one, two| black_box(one.cmp(two)));
+        sorted
+    };
+    let (first, second) = (sorted(one), sorted(two));
+    let mut at = 0;
+    first
+        .into_iter()
+        .filter(|value| {
+            while second.get(at).is_some_and(|other| black_box(other.cmp(value)).is_lt()) {
+                at += 1;
+            }
+            second.get(at).is_some_and(|other| black_box(other.cmp(value)).is_eq()) == shared
+        })
+        .collect()
 }
 
 fn stored() {

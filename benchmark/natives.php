@@ -301,6 +301,13 @@ foreach (['short' => 3, 'long' => 1000] as $size => $entries) {
     $unsorted = array_map(static fn (int $n): int => ($n * 7919) % 10_007, $array);
     $given = ['unsorted' => $unsorted];
     run('ksort', $size, '$copy = $unsorted; ksort($copy)', $given);
+    $both = static fn ($one, $two) => $one <=> $two;
+    foreach (['array_udiff', 'array_udiff_assoc', 'array_diff_uassoc', 'array_diff_ukey', 'array_uintersect', 'array_uintersect_assoc', 'array_intersect_uassoc', 'array_intersect_ukey'] as $name) {
+        run($name, $size, "$name(\$unsorted, \$unsorted, \$both)", $given + ['both' => $both]);
+    }
+    foreach (['array_udiff_uassoc', 'array_uintersect_uassoc'] as $name) {
+        run($name, $size, "$name(\$unsorted, \$unsorted, \$both, \$both)", $given + ['both' => $both]);
+    }
     run('usort', $size, '$copy = $unsorted; usort($copy, static fn ($one, $two) => $one <=> $two)', $given);
     run('sort_ints', $size, '$copy = $unsorted; sort($copy)', $given);
     run('sort_strings', $size, '$copy = $strings; sort($copy)', ['strings' => array_map(static fn (int $n): string => "key$n", $unsorted)]);
