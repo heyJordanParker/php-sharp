@@ -298,7 +298,7 @@ fn type_written(hint: &Hint<'_>) -> Vec<u8> {
 /// Whether a declared type is held as a value of any type, which is checked where it is declared.
 fn is_checked(hint: &Hint<'_>) -> bool {
     if let Hint::Identifier(name) = hint {
-        return classes::is_std_class(name.value());
+        return classes::is_std_class(name.value()) || is_closure(name.value());
     }
     matches!(
         hint,
@@ -313,6 +313,10 @@ fn is_checked(hint: &Hint<'_>) -> bool {
             | Hint::Object(_)
             | Hint::Intersection(_)
     )
+}
+
+fn is_closure(name: &[u8]) -> bool {
+    name.strip_prefix(b"\\").unwrap_or(name).eq_ignore_ascii_case(b"Closure")
 }
 
 /// A value's type, and for an object the class it is, which is one of `Front::classes`.
@@ -753,6 +757,11 @@ impl<'program> Front<'program> {
                 }
             })
             .collect();
+        for lambda in &self.lambdas {
+            if let Some(class) = classes.get_mut(lambda.class.0) {
+                class.name.clone_from(&lambda.name);
+            }
+        }
         if self.runs_text {
             classes.extend(self.interfaces());
         }
@@ -808,6 +817,11 @@ impl<'program> Front<'program> {
                 taken.push((function, self.taken(held, method)?));
             }
             signatures.insert(declared, taken);
+        }
+        for lambda in &self.lambdas {
+            if let Some(used) = self.used.get(lambda.class.0) {
+                signatures.insert(used.declared, vec![(lambda.invoke, lambda.taken.clone())]);
+            }
         }
 
         Ok(signatures)
@@ -952,6 +966,7 @@ impl<'program> Front<'program> {
             Some(Hint::String(_)) => Type::Text,
             Some(Hint::Array(_)) => Type::Array,
             Some(Hint::Self_(_) | Hint::Static(_)) => return Ok((Type::Object, Some(self.class))),
+            Some(Hint::Identifier(name)) if is_closure(name.value()) => Type::Mixed,
             Some(Hint::Identifier(name)) => match self.class_at(name) {
                 Some(class) => return Ok((Type::Object, Some(class))),
                 None if classes::is_std_class(name.value()) => Type::Mixed,
@@ -2854,7 +2869,7 @@ impl<'program> Front<'program> {
             Expression::Yield(yielded) if self.script => self.yielded(body, yielded),
             // The key of `$a[k]` inside a string, where a name stands for its own text.
             Expression::Identifier(name) => Ok((mir::Expression::Text(name.value().to_vec()), Type::Text)),
-            Expression::Closure(_) | Expression::ArrowFunction(_) if self.script => self.lambda_value(body, expression),
+            Expression::Closure(_) | Expression::ArrowFunction(_) => self.lambda_value(body, expression),
             Expression::ConstantAccess(constant) => {
                 let name = constant.name.value();
                 let found = magic::constant(name.strip_prefix(b"\\").unwrap_or(name));
@@ -3165,11 +3180,8 @@ impl<'program> Front<'program> {
         call: &FunctionCall<'_>,
     ) -> Result<Value, Unsupported> {
         let Expression::Identifier(name) = call.function else {
-            if self.script {
-                let arguments = self.arguments(call.argument_list.arguments.as_slice())?;
-                return self.value_call(body, call.function, &arguments);
-            }
-            return self.refuse(expression, "A call of a computed function");
+            let arguments = self.arguments(call.argument_list.arguments.as_slice())?;
+            return self.value_call(body, call.function, &arguments);
         };
         let name = name.value().strip_prefix(b"\\").unwrap_or(name.value()).to_ascii_lowercase();
         let arguments = self.arguments(call.argument_list.arguments.as_slice())?;
@@ -3192,6 +3204,7 @@ impl<'program> Front<'program> {
             return self.over(body, expression, &arguments, over);
         }
         match (name.as_slice(), arguments.as_slice()) {
+            (b"call_user_func", [callee, passed @ ..]) => return self.value_call(body, callee, passed),
             (b"sqrt", [argument]) => {
                 let value = self.value_of(body, argument, Type::Float)?;
                 return Ok((mir::Expression::Unary(mir::Unary::SquareRoot, Box::new(value)), Type::Float));

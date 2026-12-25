@@ -231,13 +231,12 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
     for class in 0..top {
         front.declare_class(class, &mut made, &mut methods)?;
     }
-    let (mut classes, mut functions) = front.program(Vec::new())?;
+    let (classes, mut functions) = front.program(Vec::new())?;
     // Each closure's object is called by name, as `__invoke`.
-    for lambda::Lambda { class, invoke } in std::mem::take(&mut front.lambdas) {
-        let Some(held) = classes.get_mut(class.0) else {
+    for lambda::Lambda { class, invoke, .. } in std::mem::take(&mut front.lambdas) {
+        let Some(held) = classes.get(class.0) else {
             continue;
         };
-        held.name = lambda::numbered();
         made.push((class, None, Vec::new(), Vec::new()));
         let name = b"__invoke".to_vec();
         let declared_by = held.name.clone();
