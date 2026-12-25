@@ -393,6 +393,8 @@ const STRING: u64 = 16;
 const ARRAY: u64 = 32;
 const OBJECT: u64 = 64;
 const STRICT: u64 = 128;
+/// An object of `stdClass`, where `OBJECT` takes one of any class.
+const STD_CLASS: u64 = 256;
 
 /// PHP's check of a value against a declared type, which `mask` names, at a parameter, a return or a property.
 ///
@@ -492,7 +494,8 @@ pub fn read_as(value: Mixed, mask: u64) -> Result<Mixed, Mixed> {
         Mixed::Object(_) => OBJECT,
         Mixed::Resource(_) => 0,
     };
-    if takes(own) {
+    let std_class = takes(STD_CLASS) && matches!(&value, Mixed::Object(object) if object.properties().is_some());
+    if takes(own) || std_class {
         return Ok(value);
     }
     let weak = !takes(STRICT);
