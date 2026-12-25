@@ -5963,13 +5963,81 @@ OUTPUT
 echo "The native program's list bytes ran as expected."
 }
 
+# A `return`, a `continue` and a `break` after `??`, a loop's own condition included.
+leaving_program() {
+cd "$project"
+"$sharp" new console leaving-app
+cd leaving-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    private int calls = 0;
+
+    private bool? next()
+    {
+        this.calls += 1;
+        return this.calls % 3 == 0 ? null : this.calls < 7;
+    }
+
+    private int run()
+    {
+        let passes = 0;
+        while (this.next() ?? continue) { passes += 1; }
+        do { passes += 1; } while (this.next() ?? continue);
+        for (let i = 0; this.next() ?? continue; i++) { passes += 1; }
+        while (this.next() ?? break) { passes += 100; }
+        return passes;
+    }
+
+    private string? name(int id) => id % 2 == 0 ? null : `n${id}`;
+
+    private string first(int id)
+    {
+        const found = this.name(id) ?? return "none";
+        return found;
+    }
+
+    private void show(List<int> ids)
+    {
+        for (const id of ids) {
+            const held = `kept ${id}`;
+            const found = this.name(id) ?? continue;
+            this.console.writeLine(`${held} ${found}`);
+            this.console.writeLine(held + (this.name(id + 1) ?? break));
+        }
+        this.name(2) ?? return;
+        this.console.writeLine("not here");
+    }
+
+    public void main()
+    {
+        this.console.writeLine(`${this.run()} ${this.first(1)} ${this.first(2)}`);
+        this.show([1, 2, 3]);
+    }
+}
+SHARP
+"$sharp" debug native "$project/leaving" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/leaving" > leaving.out
+diff - leaving.out <<'OUTPUT'
+5 n1 none
+kept 1 n1
+OUTPUT
+echo "The native program's leaving on null ran as expected."
+}
+
 # Each program above is a project of its own, so they run at once, as many as sharp/bin/jobs prints. What each said
 # prints in the order above.
 jobs="$("$root/sharp/bin/jobs")"
 mkfifo "$project/slots"
 exec 9<> "$project/slots"
 for ((slot = 0; slot < jobs; slot++)); do echo >&9; done
-programs=(commands async cycles web inherit collections any transaction parse getters accessors values tuples backed union status power members json objects cases gstat named variants library indexer yield paused closing closed headers labels database unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit hashed defaultjson refusedjson bagequal unionfield functions enumfrom resultcalls nullable listbytes)
+programs=(commands async cycles web inherit collections any transaction parse getters accessors values tuples backed union status power members json objects cases gstat named variants library indexer yield paused closing closed headers labels database unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit hashed defaultjson refusedjson bagequal unionfield functions enumfrom resultcalls nullable listbytes leaving)
 running=()
 for program in "${programs[@]}"; do
   read -r -u 9
