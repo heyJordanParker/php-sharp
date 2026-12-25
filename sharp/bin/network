@@ -34,7 +34,9 @@ fi
 # whose own output isn't JSON, as jq's "parse error", fails at once. ghcr.io answered the pull of an image it holds with
 # "not found" after a read hung, on run 50998014147. Only an image named by its digest is tried again, since a tag that
 # is not found can be one nobody pushed.
-failures='i/o timeout|connection reset by peer|connection refused|TLS handshake timeout|unexpected EOF|: EOF$|Temporary failure in name resolution|no such host|net/http: request canceled|context deadline exceeded|stream error|502 Bad Gateway|503 Service Unavailable|504 Gateway Timeout|HTTP 5[0-9][0-9]|curl: \((6|7|18|28|35|52|55|56)\)|returned error: (403|429|5[0-9][0-9])|invalid character .{3,12} looking for beginning of value|@sha256:[0-9a-f]{64}: not found'
+# Node names a failed name lookup ENOTFOUND or EAI_AGAIN: upload-artifact ended run 51793451266 on "Unable to make
+# request: ENOTFOUND".
+failures='i/o timeout|connection reset by peer|connection refused|TLS handshake timeout|unexpected EOF|: EOF$|Temporary failure in name resolution|no such host|ENOTFOUND|EAI_AGAIN|net/http: request canceled|context deadline exceeded|stream error|502 Bad Gateway|503 Service Unavailable|504 Gateway Timeout|HTTP 5[0-9][0-9]|curl: \((6|7|18|28|35|52|55|56)\)|returned error: (403|429|5[0-9][0-9])|invalid character .{3,12} looking for beginning of value|@sha256:[0-9a-f]{64}: not found'
 log="$(mktemp)"
 output="$(mktemp)"
 trap 'rm -f "$log" "$output"' EXIT
