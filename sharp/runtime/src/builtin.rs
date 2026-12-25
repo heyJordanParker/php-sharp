@@ -157,6 +157,19 @@ mod text {
 
     /// The text `Json.encode` writes for `value`, or none when JSON can't hold it.
     ///
+    /// PHP's `<=>` of two values: -1, 0 or 1.
+    ///
+    /// # Safety
+    ///
+    /// Each points at a value of any type as compiled code holds it, which keeps its holder.
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn sharp_compare(first: *const Slot, second: *const Slot) -> i64 {
+        // SAFETY: the caller's contract above.
+        let (first, second) = unsafe { (Mixed::of_slot(&*first), Mixed::of_slot(&*second)) };
+
+        first.compare(&second) as i64
+    }
+
     /// # Safety
     ///
     /// `value` points at a value of any type as compiled code holds it, which keeps its holder.
