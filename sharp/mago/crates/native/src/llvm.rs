@@ -338,6 +338,7 @@ fn emit<'context>(
         global.set_constant(true);
         global.set_linkage(Linkage::Private);
         layout.table = global.as_pointer_value();
+        layout.late.clone_from(&class.late);
         // A case's object lives as long as the program, so its count starts where no release can end it.
         for values in &class.cases {
             let count = context.i64_type().const_int(1 << 62, false);
@@ -633,6 +634,8 @@ struct Layout<'context> {
     /// How many slots come before the first field.
     header: u32,
     fields: Vec<Type>,
+    /// The place of each `late` field, with what a read of it throws before its first write.
+    late: Vec<(usize, String)>,
     drop: FunctionValue<'context>,
     /// The function that visits what an object holds, or null for a class that takes part in no cycle.
     visit: PointerValue<'context>,
@@ -767,6 +770,7 @@ impl<'context, 'module> Counting<'context, 'module> {
             object,
             header: before,
             fields: fields.to_vec(),
+            late: Vec::new(),
             drop,
             visit,
             table: pointer.const_null(),
@@ -2213,6 +2217,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Expression::Field(object, class, index) => {
                 let (object, slot, kind) = self.field(object, *class, *index)?;
                 let value = self.builder.build_load(kind, slot, "")?;
+                self.written(object, value, *class, *index)?;
                 self.retain(value)?;
                 self.release(object)?;
                 value
@@ -2564,6 +2569,30 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let slot = self.slot(object.into_pointer_value(), class, index)?;
 
         Ok((object, slot, kind))
+    }
+
+    /// Throws when `value`, read from the field `index` of `object`, is that of a `late` field no code has written.
+    fn written(
+        &self,
+        object: BasicValueEnum<'context>,
+        value: BasicValueEnum<'context>,
+        class: ClassId,
+        index: usize,
+    ) -> Result<(), Failure> {
+        let classes = self.classes;
+        let Some((_, message)) = classes[class.0].late.iter().find(|(slot, _)| *slot == index) else {
+            return Ok(());
+        };
+        let unset = self.builder.build_is_null(value.into_pointer_value(), "")?;
+        let (throws, goes_on) = (self.block("unset"), self.block("written"));
+        self.builder.build_conditional_branch(unset, throws, goes_on)?;
+        self.builder.position_at_end(throws);
+        self.release(object)?;
+        let exception = self.thrown(Exception::InvalidOperation, self.literal(message.as_bytes()))?;
+        self.raise(exception)?;
+        self.builder.position_at_end(goes_on);
+
+        Ok(())
     }
 
     fn load(&self, local: usize) -> Result<BasicValueEnum<'context>, Failure> {
