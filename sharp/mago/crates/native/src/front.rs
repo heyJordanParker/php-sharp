@@ -584,6 +584,10 @@ pub struct Declared {
     json: Option<mir::Json<Vec<u8>>>,
     /// Each constant whose value is one of the platform's floats, which the checker gives no literal for.
     constants: Vec<(Vec<u8>, f64)>,
+    /// The stored properties that have an initial value, which `parse` keeps when the data leaves them out.
+    initialized: Vec<Vec<u8>>,
+    /// Whether an enum's cases are backed by a value `parse` reads.
+    backed: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -648,7 +652,7 @@ struct Added {
     /// The function that is the `==` of each enum with data that a comparison has asked for.
     enum_equalities: HashMap<Instance, mir::FunctionId>,
     /// The function of the program that reads each thing a class value's class says, by what it reads.
-    reflections: HashMap<&'static str, mir::FunctionId>,
+    reflections: HashMap<String, mir::FunctionId>,
 }
 
 #[derive(Debug)]
@@ -2827,6 +2831,8 @@ impl<'program> Front<'program, '_> {
             kind: Kind::Class,
             cases: Vec::new(),
             constants: Vec::new(),
+            initialized: Vec::new(),
+            backed: false,
             json: None,
             variant: None,
         })
@@ -3682,6 +3688,8 @@ impl<'program> Front<'program, '_> {
             value: None,
             cases,
             constants,
+            initialized: self.initialized(class),
+            backed: class.backing.is_some(),
             json: self.json_of(class),
             variant: self.variant_of(self.codebase.class_key(word(self.checked.names().get(class.name)))),
         })
@@ -3694,6 +3702,17 @@ impl<'program> Front<'program, '_> {
         let tag = self.codebase.variant_name(variant)?;
 
         Some((family.name.as_bytes().to_ascii_lowercase(), tag.to_vec()))
+    }
+
+    /// The stored properties of the class that `parse` reads and that have an initial value.
+    fn initialized(&self, class: Item<'program>) -> Vec<Vec<u8>> {
+        let name = self.codebase.class_key(word(self.checked.names().get(class.name)));
+        if !self.codebase.parses(name) {
+            return Vec::new();
+        }
+        let fields = self.codebase.struct_parse_fields(name).into_iter();
+
+        fields.filter(|field| field.has_default).map(|field| field.name.to_vec()).collect()
     }
 
     /// What `Json.encode` writes for an object of `class`: the fields its `parse` reads, spec section 10. None for a
@@ -3863,6 +3882,8 @@ impl<'program> Front<'program, '_> {
                 kind: Kind::Union,
                 cases,
                 constants: Vec::new(),
+                initialized: Vec::new(),
+                backed: false,
             });
         }
 
@@ -7205,6 +7226,9 @@ impl<'program> Front<'program, '_> {
                     arguments.arguments.as_slice()
             {
                 return self.default_value(body, declaring.value, position.value);
+            }
+            if self.names_internal(object) && name.value == b"parseAs" {
+                return self.parsed_as(body, expression, arguments);
             }
             let builtin = if names_global(object) {
                 builtins::function(name.value, arguments.arguments.len())
