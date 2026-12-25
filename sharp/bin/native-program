@@ -3799,6 +3799,14 @@ internal class Cursor : Disposable
     public void dispose() => this.console.writeLine("cursor closed");
 }
 SHARP
+cat > app/Wrapped.sharp <<'SHARP'
+namespace App;
+
+internal class Wrapped : IOException
+{
+    internal Wrapped(Throwable cause) : super("wrapped", cause) {}
+}
+SHARP
 cat > app/Home.sharp <<'SHARP'
 namespace App;
 
@@ -3945,6 +3953,22 @@ public class Commands
                 this.console.writeLine(argument.getMessage());
             }
         }
+        try {
+            try {
+                throw new ArgumentException("inner");
+            } catch (ArgumentException cause) {
+                throw new IOException("outer", cause);
+            }
+        } catch (IOException failure) {
+            const cause = failure.getPrevious() ?? failure;
+            const wrapped = new Wrapped(cause);
+            this.console.writeLine(`${failure.getMessage()} ${cause.getMessage()}`);
+            try {
+                throw wrapped;
+            } catch (Wrapped caught) {
+                this.console.writeLine(`${caught.getPrevious()?.getMessage() ?? "none"} ${cause.getPrevious() == null}`);
+            }
+        }
         List<Any?> first = [1, "two"];
         List<Any?> spread = [...first, 3, ...first];
         this.console.writeLine(`${spread.count()}`);
@@ -3956,7 +3980,7 @@ public class Commands
 SHARP
 "$sharp" debug native "$project/modules" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
 SHARP_HOME=/srv "$project/modules" > modules.out
-printf '%s\n' '1 1' '2 1 memory' 'memory label 2' /srv /srv SHARP_HOME gone / '1 true' 0 'sent 1 queued 2 memory' 'now 1 sent 3' 'true false' bad 5 tax discount \
+printf '%s\n' '1 1' '2 1 memory' 'memory label 2' /srv /srv SHARP_HOME gone / '1 true' 0 'sent 1 queued 2 memory' 'now 1 sent 3' 'true false' bad 'outer inner' 'inner true' 5 tax discount \
     'cursor closed' 'journal closed' | diff - modules.out
 SHARP_ENV=Production SHARP_HOME=/srv "$project/modules" > production.out
 grep -qx '2 1 disk' production.out
