@@ -4393,5 +4393,58 @@ now 1
 OUTPUT
 echo "The native program's priority queue ran as expected."
 
+# A template shows an object by what its `toString()` gives.
+cd "$project"
+"$sharp" new console shown-app
+cd shown-app
+cat > app/Sku.sharp <<'SHARP'
+namespace App;
+
+internal class Sku
+{
+    public Sku(private string code) { }
+    public string toString() => this.code;
+}
+SHARP
+cat > app/Label.sharp <<'SHARP'
+namespace App;
+
+internal abstract class Label
+{
+    internal abstract string toString();
+}
+SHARP
+cat > app/Price.sharp <<'SHARP'
+namespace App;
+
+internal class Price : Label
+{
+    internal override string toString() => "price";
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        const sku = new Sku("A-12");
+        Label label = new Price();
+        this.console.writeLine(`Sku: ${sku}, ${label}`);
+    }
+}
+SHARP
+"$sharp" debug native "$project/shown" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/shown" > shown.out
+diff - shown.out <<'OUTPUT'
+Sku: A-12, price
+OUTPUT
+echo "The native program's objects in templates ran as expected."
+
 cd "$root"
 "$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" sharp/bin/spec --native "$SHARP_RUNTIME_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES" "$sharp"
