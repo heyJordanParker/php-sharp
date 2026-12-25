@@ -18,6 +18,7 @@ use mago_syntax::cst::FunctionLikeParameterList;
 use mago_syntax::cst::Hint;
 use mago_syntax::cst::Instantiation;
 use mago_syntax::cst::Modifier;
+use mago_syntax::cst::Node;
 use mago_syntax::cst::Statement;
 use mago_syntax::cst::Try;
 use mago_syntax::cst::Variable;
@@ -723,7 +724,11 @@ impl Front<'_> {
         let mut statements = Vec::new();
         self.script_parameters(function.name.value, &mut body, &function.parameter_list, &mut statements)?;
         let parameters = body.locals.len();
-        body.checked = self.script_check_of(function.return_type_hint.as_ref().map(|hint| &hint.hint));
+        let mut written = function.body.statements.iter();
+        let generator = written.any(|statement| super::generator::yields(Node::Statement(statement)));
+        if !generator {
+            body.checked = self.script_check_of(function.return_type_hint.as_ref().map(|hint| &hint.hint));
+        }
         if let Some(hint) = &function.return_type_hint {
             body.told = super::told_return(function.name.value, &hint.hint);
             body.returned = self.script_classes(Some(&hint.hint))?;
@@ -733,6 +738,7 @@ impl Front<'_> {
         }
         let returned = function.return_type_hint.as_ref().map(|hint| &hint.hint);
         if let Some(hint) = returned
+            && !generator
             && !matches!(hint, Hint::Void(_))
             && !super::ends(&statements)
         {
