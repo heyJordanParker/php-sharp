@@ -574,6 +574,10 @@ impl Array {
                         cyclic = true;
                         std::mem::forget(object.clone());
                     }
+                    Mixed::Map(table) | Mixed::Set(table) => {
+                        cyclic = true;
+                        std::mem::forget(table.clone());
+                    }
                 }
             }
         }
