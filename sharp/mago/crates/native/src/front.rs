@@ -101,6 +101,7 @@ use crate::web;
 mod any;
 mod awaits;
 mod cycles;
+mod facts;
 mod inheritance;
 mod parse;
 mod type_of;
@@ -479,6 +480,7 @@ struct Item<'program> {
     members: &'program Sequence<'program, ClassLikeMember<'program>>,
     inheritance: Option<&'program Inheritance<'program>>,
     kind: Kind,
+    is_abstract: bool,
     /// The type an enum's header gives its cases' values.
     backing: Option<&'program Hint<'program>>,
     type_parameters: Option<&'program TypeParameterList<'program>>,
@@ -508,6 +510,8 @@ pub struct Declared {
     /// The exception type of `Sharp` the class extends.
     exception: Option<mir::Exception>,
     is_interface: bool,
+    /// Whether a class is declared `abstract`, as each interface is.
+    is_abstract: bool,
     kind: Kind,
     /// An enum's cases, each with the value of a backed one.
     cases: Vec<(Vec<u8>, Option<mir::CaseValue>)>,
@@ -566,6 +570,8 @@ pub struct Tables {
     first_added_function: usize,
     /// The lowercase name of the class whose `value` calls record what an example claims, for `sharp/bin/spec`.
     records: Option<Vec<u8>>,
+    /// What each class's declaration states, by its class value.
+    facts: Vec<mir::Facts>,
 }
 
 /// What lowering adds to a program: a class for each lambda's values and for each type of local a lambda changes, and a
@@ -793,6 +799,7 @@ impl Tables {
         ordered.sort_by_key(|(_, slot)| slot.index);
         // The slots a case of an enum with data fills with its enum's methods, once every method has its signature.
         let mut inherited: Vec<(usize, usize, Instance, Vec<u8>)> = Vec::new();
+        let facts = facts::records(&templates, &interfaces, instances.iter().chain(&implemented));
         for (index, instance) in instances.into_iter().enumerate() {
             let template = templates.get(&instance.class).ok_or_else(|| unknown(&instance.class))?;
             let id = mir::ClassId(index);
@@ -1080,6 +1087,7 @@ impl Tables {
             added: Mutex::default(),
             first_added_function: next,
             records,
+            facts,
         })
     }
 
@@ -1099,7 +1107,7 @@ impl Tables {
 
         let classes = self.layouts.iter().chain(&added.classes).cloned().collect();
 
-        mir::Program { classes, functions, main }
+        mir::Program { classes, functions, main, facts: self.facts.clone() }
     }
 
     /// Adds the class of a lambda's values, or of a changing local, which holds `fields`.
@@ -2273,6 +2281,7 @@ impl<'program> Front<'program, '_> {
                     members: &class.members,
                     inheritance: class.inheritance.as_ref(),
                     kind: Kind::Class,
+                    is_abstract: class.modifiers.iter().any(|modifier| matches!(modifier, Modifier::Abstract(_))),
                     backing: None,
                     type_parameters: class.type_parameters.as_ref(),
                 }),
@@ -2282,6 +2291,7 @@ impl<'program> Front<'program, '_> {
                         members: &r#enum.members,
                         inheritance: r#enum.inheritance.as_ref(),
                         kind: Kind::Enum,
+                        is_abstract: false,
                         backing: r#enum.backing_type_hint.as_ref().map(|backing| &backing.hint),
                         type_parameters: r#enum.type_parameters.as_ref(),
                     });
@@ -2292,6 +2302,7 @@ impl<'program> Front<'program, '_> {
                         members: &r#struct.members,
                         inheritance: r#struct.inheritance.as_ref(),
                         kind: Kind::Struct,
+                        is_abstract: false,
                         backing: r#struct.backing_type_hint.as_ref().map(|backing| &backing.hint),
                         type_parameters: r#struct.type_parameters.as_ref(),
                     });
@@ -2395,6 +2406,7 @@ impl<'program> Front<'program, '_> {
             computes_value: false,
             exception: None,
             is_interface: true,
+            is_abstract: true,
             kind: Kind::Class,
             cases: Vec::new(),
             constants: Vec::new(),
@@ -3228,6 +3240,7 @@ impl<'program> Front<'program, '_> {
             constructs,
             exception,
             is_interface: false,
+            is_abstract: class.is_abstract,
             kind: if union { Kind::Union } else { class.kind },
             computes_value,
             cases,
@@ -3358,6 +3371,7 @@ impl<'program> Front<'program, '_> {
                 },
                 exception: None,
                 is_interface: false,
+                is_abstract: false,
                 kind: Kind::Union,
                 cases,
                 constants: Vec::new(),
@@ -7094,6 +7108,13 @@ impl<'program> Front<'program, '_> {
             let value = self.expression(body, object)?;
 
             return Ok(mir::Expression::Runtime("sharp_class_name", Type::Text, vec![value]));
+        }
+        if target.as_deref() == Some(b"sharp\\classmembers")
+            && arguments.arguments.is_empty()
+            && let Some(object) = object
+            && let Some(fact) = self.class_fact(body, name.value, object)?
+        {
+            return Ok(fact);
         }
         if target.as_deref() == Some(b"sharp\\class")
             && let [Argument::Positional(value)] = arguments.arguments.as_slice()

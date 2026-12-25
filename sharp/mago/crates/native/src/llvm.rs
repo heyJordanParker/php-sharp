@@ -57,6 +57,7 @@ use crate::mir::Unary;
 mod any;
 mod coroutine;
 mod cycles;
+mod facts;
 mod layouts;
 mod parse;
 mod web;
@@ -314,6 +315,7 @@ fn emit<'context>(
     // part in no cycle, what `Json.encode` writes for it, or null, its class value, or null, then the method of each
     // interface slot.
     let literal = literal_table(context, module)?;
+    let facts = facts::write(context, module, literal, &program.facts);
     for (class, layout) in program.classes.iter().zip(&mut classes) {
         let json = match &class.json {
             Some(json) => any::described(context, module, layout, json)?,
@@ -374,6 +376,7 @@ fn emit<'context>(
             site: None,
             exception: &exception,
             literal,
+            facts,
             coroutine: None,
             served: settings.is_some(),
             closes,
@@ -797,6 +800,8 @@ struct Writer<'context, 'program, 'body> {
     exception: &'program ExceptionLayout<'context>,
     /// The table of a literal `string`'s object.
     literal: PointerValue<'context>,
+    /// The table of each class value's record.
+    facts: PointerValue<'context>,
     /// The coroutine of an `async` method.
     coroutine: Option<coroutine::Frame<'context>>,
     /// Whether a web program's request runs the function, which `request-timeout` ends.
@@ -2061,6 +2066,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Expression::Float(value) => self.context.f64_type().const_float(*value).into(),
             Expression::Bool(value) => self.context.bool_type().const_int(u64::from(*value), false).into(),
             Expression::Text(text) => self.literal(text).into(),
+            Expression::Facts => self.facts.into(),
             Expression::Join(parts) => self.join(parts)?,
             Expression::List(element, values) => self.list(*element, values)?,
             Expression::ListJoin(element, left, right) => self.list_join(*element, left, right)?,

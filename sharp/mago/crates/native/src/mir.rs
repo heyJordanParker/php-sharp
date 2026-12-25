@@ -8,6 +8,20 @@ pub struct Program {
     pub classes: Vec<Class>,
     pub functions: Vec<Function>,
     pub main: FunctionId,
+    /// What the declaration of each class states, in the order of the class values.
+    pub facts: Vec<Facts>,
+}
+
+/// What one class's declaration states.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Facts {
+    /// The text of the class value.
+    pub value: Vec<u8>,
+    /// A bit for each of abstract, interface, struct and enum.
+    pub flags: u64,
+    pub base: Option<Vec<u8>>,
+    pub backing: Option<Vec<u8>>,
+    pub interfaces: Vec<Vec<u8>>,
 }
 
 /// A function's place in [`Program::functions`].
@@ -366,6 +380,8 @@ pub enum Expression {
     Initialize(Box<Expression>, ClassId, Vec<(usize, Expression)>),
     /// The field of an object of the class, by its index.
     Field(Box<Expression>, ClassId, usize),
+    /// The table of [`Program::facts`].
+    Facts,
     /// The class value of the object, which its table holds.
     ClassOf(Box<Expression>),
     /// Sets the field, and gives the new value.
