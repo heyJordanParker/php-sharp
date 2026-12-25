@@ -914,6 +914,32 @@ impl<'program> Front<'program> {
         found
     }
 
+    /// PHP's `count` of an object of a `Countable` class, which its `count` method answers.
+    fn counted(
+        &mut self,
+        body: &Body,
+        node: &Expression<'_>,
+        object: mir::Expression,
+    ) -> Result<mir::Expression, Unsupported> {
+        let class = self.class_of(body, &object);
+        let countable = |class: &usize| {
+            let named = |at: &usize| self.classes[*at].implements.iter();
+            self.closure(*class).iter().flat_map(named).any(|name| name.eq_ignore_ascii_case(b"Countable"))
+        };
+        let Some(class) = class.filter(countable) else {
+            return self.refuse(node, "A count of an object that is not `Countable`");
+        };
+        let Some((held, method)) = self.method_of(class, b"count") else {
+            return self.refuse(node, "A call of a method the class does not declare");
+        };
+        if self.is_interface(held) || method.is_abstract() || self.overridden(class, b"count") {
+            let slot = self.slot_of(held, b"count");
+            return Ok(mir::Expression::Invoke(slot, Some(Type::Int), vec![object]));
+        }
+
+        Ok(mir::Expression::Call(self.function_of(held, b"count"), vec![object]))
+    }
+
     /// The method a class or interface has by the name, its own or one it inherits, and which declares it.
     fn method_of(&self, declared: usize, name: &[u8]) -> Option<(usize, &'program Method<'program>)> {
         self.closure(declared).into_iter().find_map(|at| {
@@ -2792,6 +2818,10 @@ impl<'program> Front<'program> {
                 return Ok((mir::Expression::TextLength(text), Type::Int));
             }
             (b"count", [array]) => {
+                let (value, found) = self.value(body, array)?;
+                if found == Type::Object {
+                    return Ok((self.counted(body, array, value)?, Type::Int));
+                }
                 let array = Box::new(self.value_of(body, array, Type::Array)?);
                 return Ok((mir::Expression::ArrayCount(array), Type::Int));
             }
