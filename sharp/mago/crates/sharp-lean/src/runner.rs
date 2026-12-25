@@ -188,20 +188,23 @@ fn progress(stderr: &[u8], check: usize) -> Option<String> {
     module.map(str::to_owned)
 }
 
-/// The error of a runner that failed, or that Mago stopped in a check's theorems or before its progress began. The
-/// debug log holds its standard error.
+/// The error of a runner that failed, or that Mago stopped in a check's theorems or before its progress began. A runner
+/// that failed gives its own error, the lines of its standard error that aren't progress. The debug log holds all of
+/// its standard error.
 fn failure(output: &Output, waited: bool) -> io::Error {
-    tracing::debug!(
-        "The law checker's runner exited with {}: {}",
-        output.status,
-        String::from_utf8_lossy(&output.stderr).trim()
-    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    tracing::debug!("The law checker's runner exited with {}: {}", output.status, stderr.trim());
+    let said: Vec<&str> =
+        stderr.lines().filter(|line| !line.starts_with("module ") && !line.starts_with("theorems ")).collect();
+    let said = said.join("\n");
     let failure = if waited {
         format!("did not finish within {} seconds", library::deadline().as_secs())
     } else if library::stopped(output.status) {
         format!("ran past {} processor seconds, the limit Mago runs under", library::processor_seconds())
-    } else {
+    } else if said.trim().is_empty() {
         format!("failed with {}", output.status)
+    } else {
+        return io::Error::other(format!("the law checker failed with {}:\n{}", output.status, said.trim()));
     };
 
     io::Error::other(format!("the law checker {failure}. Run sharp build with MAGO_LOG=debug to see why"))
@@ -581,6 +584,25 @@ mod tests {
         );
 
         Ok(())
+    }
+
+    /// A runner that failed says why in the error itself, with no line of its progress.
+    #[cfg(unix)]
+    #[test]
+    fn the_error_of_a_failed_runner_holds_what_it_said_and_none_of_its_progress() {
+        use std::os::unix::process::ExitStatusExt;
+        use std::process::ExitStatus;
+
+        let output = Output {
+            status: ExitStatus::from_raw(1 << 8),
+            stdout: Vec::new(),
+            stderr: b"module 0 Code.App\ntheorems 0\nuncaught exception: no such file\n".to_vec(),
+        };
+
+        assert_eq!(
+            failure(&output, false).to_string(),
+            "the law checker failed with exit status: 1:\nuncaught exception: no such file"
+        );
     }
 
     /// The real runner, under a processor-time limit of a few seconds, answers its checks on several threads: it proves
