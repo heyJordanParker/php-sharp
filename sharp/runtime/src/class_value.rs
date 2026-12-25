@@ -279,6 +279,12 @@ fn kind(value: &[u8]) -> &'static str {
 /// The class values a union, an intersection or a function type is made of, a function's result before its
 /// parameters.
 fn parts(value: &[u8]) -> Vec<&[u8]> {
+    if parameter(value).is_some() {
+        // Its bound follows the colon.
+        let end = value.windows(3).position(|bytes| bytes == b" : ");
+
+        return end.and_then(|end| value.get(end + 3..)).into_iter().collect();
+    }
     let bare = without_null(value);
     match kind(value) {
         "Union" => split(bare, b'|'),
@@ -349,6 +355,21 @@ pub extern "C" fn sharp_class_union_members(value: ManuallyDrop<Text>) -> List<T
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_class_intersection_members(value: ManuallyDrop<Text>) -> List<Text> {
     parts_of(&value, "Intersection", 0)
+}
+
+/// The class value of the type's declaration: without null and without type arguments.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_class_declaration(value: ManuallyDrop<Text>) -> Text {
+    let bare = if parameter(&value).is_some() { &value[..] } else { without_null(&value) };
+    let end = arguments_start(bare).unwrap_or(bare.len());
+
+    Text::new(bare[..end].to_vec())
+}
+
+/// The type as PHP# writes it, with `.` between the parts of each class's name.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_class_written(value: ManuallyDrop<Text>) -> Text {
+    Text::new(value.iter().map(|byte| if *byte == b'\\' { b'.' } else { *byte }).collect())
 }
 
 /// Whether the type takes null.
