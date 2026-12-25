@@ -5,6 +5,7 @@
 // Its inputs are literal arithmetic.
 #![allow(clippy::float_arithmetic, clippy::modulo_arithmetic)]
 
+use std::borrow::Cow;
 use std::ffi::OsStr;
 use std::hint::black_box;
 use std::os::unix::ffi::OsStrExt;
@@ -29,6 +30,7 @@ use sharp_runtime::mixed::Array;
 use sharp_runtime::mixed::Mixed;
 use sharp_runtime::mixed::key_of;
 use sharp_runtime::network;
+use sharp_runtime::normalizer;
 use sharp_runtime::number;
 use sharp_runtime::pack;
 use sharp_runtime::pcre;
@@ -582,23 +584,34 @@ fn multibyte() {
     for (size, count) in [("short", 1), ("long", 200)] {
         let text = "Héllo, PHP# wörld! 世界 ".repeat(count).into_bytes();
         let spaced = [b"  \t".as_slice(), &text, b" \n "].concat();
-        case("mb_strlen", size, None, || mb::mb_strlen(black_box(&text), None, &mut |_| {}));
-        case("mb_substr", size, None, || mb::mb_substr(black_box(&text), 7, Some(8), None, &mut |_| {}));
-        case("mb_strpos", size, None, || mb::mb_strpos(black_box(&text), "世界".as_bytes(), 0, None, &mut |_| {}));
+        // Compiled code holds each as a `string`, which keeps whether it is UTF-8, and names the encoding.
+        let (held, spaced) = (Text::new(text.clone()), Text::new(spaced));
+        let (world, php, one) =
+            (Text::new("世界".as_bytes().to_vec()), Text::new(b"PHP".to_vec()), Text::new("世".as_bytes().to_vec()));
+        let utf8 = Some(&b"UTF-8"[..]);
+        case("mb_strlen", size, None, || mb::mb_strlen(black_box(&held), utf8, &mut |_| {}));
+        case("mb_substr", size, None, || mb::mb_substr(black_box(&held), 7, Some(8), utf8, &mut |_| {}));
+        case("mb_strpos", size, None, || mb::mb_strpos(black_box(&held), &world, 0, utf8, &mut |_| {}));
         case("mb_stripos", size, None, || mb::mb_stripos(black_box(&text), "WÖRLD".as_bytes(), 0, None, &mut |_| {}));
-        case("mb_strrpos", size, None, || mb::mb_strrpos(black_box(&text), b"PHP", 0, None, &mut |_| {}));
+        case("mb_strrpos", size, None, || mb::mb_strrpos(black_box(&held), &php, 0, utf8, &mut |_| {}));
         case("mb_strstr", size, None, || mb::mb_strstr(black_box(&text), "世".as_bytes(), false, None, &mut |_| {}));
         case("mb_substr_count", size, None, || mb::mb_substr_count(black_box(&text), b"l", None, &mut |_| {}));
-        case("mb_str_split", size, None, || mb::mb_str_split(black_box(&text), 1, None, &mut |_| {}));
-        case("mb_strtoupper", size, None, || mb::mb_strtoupper(black_box(&text), None, &mut |_| {}));
-        case("mb_strtolower", size, None, || mb::mb_strtolower(black_box(&text), None, &mut |_| {}));
+        case("mb_str_split", size, None, || mb::mb_str_split(black_box(&held), 1, utf8, &mut |_| {}));
+        case("mb_strtoupper", size, None, || mb::mb_strtoupper(black_box(&held), utf8, &mut |_| {}));
+        case("mb_strtolower", size, None, || mb::mb_strtolower(black_box(&held), utf8, &mut |_| {}));
         case("mb_convert_case", size, None, || {
-            mb::mb_convert_case(black_box(&text), mb::MB_CASE_TITLE, None, &mut |_| {})
+            mb::mb_convert_case(black_box(&held), mb::MB_CASE_TITLE, utf8, &mut |_| {})
         });
-        case("mb_ucfirst", size, None, || mb::mb_ucfirst(black_box(&text), None, &mut |_| {}));
+        case("mb_ucfirst", size, None, || mb::mb_ucfirst(black_box(&held), utf8, &mut |_| {}));
         case("mb_trim", size, None, || mb::mb_trim(black_box(&spaced), None, None, &mut |_| {}));
+        case("mb_ltrim", size, None, || mb::mb_ltrim(black_box(&spaced), None, None, &mut |_| {}));
+        case("mb_rtrim", size, None, || mb::mb_rtrim(black_box(&spaced), None, None, &mut |_| {}));
+        case("mb_lcfirst", size, None, || mb::mb_lcfirst(black_box(&held), utf8, &mut |_| {}));
+        case("normalizer_normalize", size, None, || {
+            normalizer::normalizer_normalize(black_box(&text), normalizer::FORM_C).map(|held| held.map(Cow::into_owned))
+        });
         case("mb_str_pad", size, None, || {
-            mb::mb_str_pad(black_box(&text), 24 * count as i64, "·".as_bytes(), 1, None, &mut |_| {})
+            mb::mb_str_pad(black_box(&held), 24 * count as i64, "·".as_bytes(), 1, utf8, &mut |_| {})
         });
         case("mb_strwidth", size, None, || mb::mb_strwidth(black_box(&text), None, &mut |_| {}));
         case("mb_strimwidth", size, None, || {
@@ -608,7 +621,7 @@ fn multibyte() {
         let value = Mixed::text(&text);
         case("mb_check_encoding", size, None, || mb::mb_check_encoding(black_box(&value), None, &mut |_| {}));
         case("mb_scrub", size, None, || mb::mb_scrub(black_box(&text), None, &mut |_| {}));
-        case("mb_ord", size, None, || mb::mb_ord(black_box("世".as_bytes()), None, &mut |_| {}));
+        case("mb_ord", size, None, || mb::mb_ord(black_box(&one), utf8, &mut |_| {}));
         case("mb_chr", size, None, || mb::mb_chr(black_box(0x4E16), None, &mut |_| {}));
         let from = Mixed::text(b"UTF-8");
         case("mb_convert_encoding", size, None, || {

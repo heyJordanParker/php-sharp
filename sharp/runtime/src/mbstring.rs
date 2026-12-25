@@ -109,6 +109,7 @@ unsafe extern "C" {
         substitute: u32,
     ) -> *mut ZendString;
     fn sharp_mb_kind(encoding: &Encoding) -> c_int;
+    fn sharp_mb_case_utf8(mode: c_int, text: *const u8, length: usize, out: *mut u8) -> usize;
     fn sharp_mb_buf_new(size: usize, substitute: u32, mode: c_uint) -> *mut c_void;
     fn sharp_mb_buf_append(buffer: *mut c_void, bytes: *const u8, length: usize);
     fn sharp_mb_buf_finish(buffer: *mut c_void) -> *mut ZendString;
@@ -272,6 +273,7 @@ fn unknown(function: &str, argument: u32, parameter: &str, name: &[u8]) -> Value
 }
 
 /// The encoding an `$encoding` argument names, the internal one for null.
+#[inline]
 fn encoding_of(
     name: Option<&[u8]>,
     function: &str,
@@ -281,6 +283,11 @@ fn encoding_of(
     let Some(name) = name else {
         return Ok(settings().internal.unwrap_or_else(utf8));
     };
+    // The name every string method passes, which needs no search of libmbfl's table.
+    if name == b"UTF-8" {
+        WARNED.set(Warned { name: [0; 24], length: 0 });
+        return Ok(utf8());
+    }
 
     named(name, function, argument, "encoding", warn)
 }
@@ -351,8 +358,8 @@ where
     if encoding.width() != 0 {
         return text.len() / encoding.width();
     }
-    if as_utf8(chars, encoding).is_some() {
-        return code_points(text);
+    if let Some(valid) = valid_utf8(chars, encoding) {
+        return valid.chars().count();
     }
     let mut length = 0;
     encoding.decode(text, |codes, _| {
@@ -395,6 +402,27 @@ fn utf8_head<'text>(text: &'text [u8], characters: usize, encoding: &Encoding) -
         Err(error) if error.error_len().is_none() => as_utf8(&text[..error.valid_up_to()], encoding),
         Err(_) => None,
     }
+}
+
+/// The text of a valid UTF-8 string, where `encoding` is UTF-8 or one of its family.
+#[inline]
+fn valid_utf8<'text, T>(text: &'text T, encoding: &Encoding) -> Option<&'text str>
+where
+    T: Chars + ?Sized,
+{
+    if std::ptr::eq(encoding, utf8()) { text.utf8() } else { as_utf8(text, encoding) }
+}
+
+/// The characters `from..from + count` of valid UTF-8.
+fn cut(text: &str, from: usize, count: usize) -> &str {
+    let mut starts = text.char_indices().map(|(at, _)| at);
+    let Some(start) = starts.nth(from) else {
+        return "";
+    };
+    let end =
+        if count == usize::MAX { None } else { count.checked_sub(1).map_or(Some(start), |last| starts.nth(last)) };
+
+    &text[start..end.unwrap_or(text.len())]
 }
 
 /// `mb_get_substr`: `count` characters from the `from`th, and all that follow for `usize::MAX`.
@@ -451,13 +479,16 @@ fn substring_read(text: &[u8], mut from: usize, mut count: usize, encoding: &Enc
 /// # Errors
 ///
 /// Returns PHP's `ValueError` for an encoding PHP does not know, or a `start` or `length` of the smallest int.
-pub fn mb_substr(
-    text: &[u8],
+pub fn mb_substr<T>(
+    text: &T,
     start: i64,
     count: Option<i64>,
     encoding: Option<&[u8]>,
     warn: &mut Warn<'_>,
-) -> Result<Vec<u8>, ValueError> {
+) -> Result<Vec<u8>, ValueError>
+where
+    T: Chars + ?Sized,
+{
     let range = |argument: &str| {
         Err(ValueError(format!("mb_substr(): Argument {argument} must be between {} and {}", i64::MIN + 1, i64::MAX)))
     };
@@ -468,7 +499,12 @@ pub fn mb_substr(
         return range("#3 ($length)");
     }
     let encoding = encoding_of(encoding, "mb_substr", 4, warn)?;
-    let total = if start < 0 || count.is_some_and(|count| count < 0) { length(text, encoding) } else { 0 };
+    let valid = valid_utf8(text, encoding);
+    let total = match valid {
+        _ if start >= 0 && count.is_none_or(|count| count >= 0) => 0,
+        Some(valid) => valid.chars().count(),
+        None => length(text, encoding),
+    };
     let from = if start >= 0 { start as usize } else { total.saturating_sub(start.unsigned_abs() as usize) };
     let count = match count {
         None => usize::MAX,
@@ -476,7 +512,11 @@ pub fn mb_substr(
         Some(count) => total.saturating_sub(from).saturating_sub(count.unsigned_abs() as usize),
     };
 
-    Ok(substring(text, from, count, encoding))
+    if let Some(valid) = valid {
+        return Ok(cut(valid, from, count).as_bytes().to_vec());
+    }
+
+    Ok(substring(text.chars_bytes(), from, count, encoding))
 }
 
 /// What a search came to.
@@ -529,7 +569,7 @@ fn find(haystack: &[u8], needle: &[u8], encoding: &Encoding, offset: i64, revers
         return Found::Nowhere;
     }
     let found = if !reverse {
-        memmem::find(&haystack[start..], &needle).map(|at| start + at)
+        crate::string::find(&haystack[start..], &needle).map(|at| start + at)
     } else if offset >= 0 {
         memmem::rfind(&haystack[start..], &needle).map(|at| start + at)
     } else {
@@ -565,14 +605,18 @@ macro_rules! position_functions {
         /// # Errors
         ///
         /// Returns PHP's `ValueError` for an encoding PHP does not know, or an offset outside the haystack.
-        pub fn $name(
-            haystack: &[u8],
+        pub fn $name<T>(
+            haystack: &T,
             needle: &[u8],
             offset: i64,
             encoding: Option<&[u8]>,
             warn: &mut Warn<'_>,
-        ) -> Result<Option<i64>, ValueError> {
+        ) -> Result<Option<i64>, ValueError>
+        where
+            T: Chars + ?Sized,
+        {
             let encoding = encoding_of(encoding, stringify!($name), 4, warn)?;
+            let haystack = haystack.chars_bytes();
 
             position($search(haystack, needle, encoding, offset, $reverse), stringify!($name))
         }
@@ -764,12 +808,15 @@ fn push_part(parts: &mut Array, part: Option<Output>) {
 /// # Errors
 ///
 /// Returns PHP's `ValueError` for a mode that is no `MB_CASE_*`, or an encoding PHP does not know.
-pub fn mb_convert_case(
-    text: &[u8],
+pub fn mb_convert_case<T>(
+    text: &T,
     mode: i64,
     encoding: Option<&[u8]>,
     warn: &mut Warn<'_>,
-) -> Result<Vec<u8>, ValueError> {
+) -> Result<Vec<u8>, ValueError>
+where
+    T: Chars + ?Sized,
+{
     let encoding = encoding_of(encoding, "mb_convert_case", 3, warn)?;
     if !(0..CASE_MODES).contains(&mode) {
         return Err(ValueError(
@@ -780,13 +827,27 @@ pub fn mb_convert_case(
     Ok(cased(mode, text, encoding))
 }
 
-fn cased(mode: i64, text: &[u8], encoding: &Encoding) -> Vec<u8> {
-    // Valid UTF-8 of ASCII alone changes byte by byte.
-    if encoding.kind() & UTF8_ITSELF != 0 && text.is_ascii() {
-        match mode {
-            MB_CASE_UPPER | 4 => return text.to_ascii_uppercase(),
-            MB_CASE_LOWER | 5 | MB_CASE_FOLD | MB_CASE_FOLD_SIMPLE => return text.to_ascii_lowercase(),
-            _ => {}
+fn cased<T>(mode: i64, chars: &T, encoding: &Encoding) -> Vec<u8>
+where
+    T: Chars + ?Sized,
+{
+    let text = chars.chars_bytes();
+    if let Some(valid) = valid_utf8(chars, encoding) {
+        // ASCII changes byte by byte.
+        if valid.is_ascii() {
+            match mode {
+                MB_CASE_UPPER | 4 => return text.to_ascii_uppercase(),
+                MB_CASE_LOWER | 5 | MB_CASE_FOLD | MB_CASE_FOLD_SIMPLE => return text.to_ascii_lowercase(),
+                _ => {}
+            }
+        }
+        let mut changed = Vec::with_capacity(3 * text.len());
+        // SAFETY: the text is valid UTF-8, and the buffer holds 3 bytes for each of it.
+        let length = unsafe { sharp_mb_case_utf8(mode as c_int, text.as_ptr(), text.len(), changed.as_mut_ptr()) };
+        if length != usize::MAX {
+            // SAFETY: the function wrote `length` bytes.
+            unsafe { changed.set_len(length) };
+            return changed;
         }
     }
     let settings = settings();
@@ -799,7 +860,10 @@ fn cased(mode: i64, text: &[u8], encoding: &Encoding) -> Vec<u8> {
 /// # Errors
 ///
 /// Returns PHP's `ValueError` for an encoding PHP does not know.
-pub fn mb_strtoupper(text: &[u8], encoding: Option<&[u8]>, warn: &mut Warn<'_>) -> Result<Vec<u8>, ValueError> {
+pub fn mb_strtoupper<T>(text: &T, encoding: Option<&[u8]>, warn: &mut Warn<'_>) -> Result<Vec<u8>, ValueError>
+where
+    T: Chars + ?Sized,
+{
     Ok(cased(MB_CASE_UPPER, text, encoding_of(encoding, "mb_strtoupper", 2, warn)?))
 }
 
@@ -808,11 +872,34 @@ pub fn mb_strtoupper(text: &[u8], encoding: Option<&[u8]>, warn: &mut Warn<'_>) 
 /// # Errors
 ///
 /// Returns PHP's `ValueError` for an encoding PHP does not know.
-pub fn mb_strtolower(text: &[u8], encoding: Option<&[u8]>, warn: &mut Warn<'_>) -> Result<Vec<u8>, ValueError> {
+pub fn mb_strtolower<T>(text: &T, encoding: Option<&[u8]>, warn: &mut Warn<'_>) -> Result<Vec<u8>, ValueError>
+where
+    T: Chars + ?Sized,
+{
     Ok(cased(MB_CASE_LOWER, text, encoding_of(encoding, "mb_strtolower", 2, warn)?))
 }
 
-fn first_cased(mode: i64, text: &[u8], encoding: &Encoding) -> Vec<u8> {
+fn first_cased<T>(mode: i64, chars: &T, encoding: &Encoding) -> Vec<u8>
+where
+    T: Chars + ?Sized,
+{
+    let text = chars.chars_bytes();
+    if let Some(valid) = valid_utf8(chars, encoding) {
+        let Some(first) = valid.chars().next() else {
+            return Vec::new();
+        };
+        if first.is_ascii() {
+            let mut changed = text.to_vec();
+            if let Some(head) = changed.first_mut() {
+                *head = if mode == MB_CASE_LOWER { head.to_ascii_lowercase() } else { head.to_ascii_uppercase() };
+            }
+            return changed;
+        }
+        let (head, rest) = text.split_at(first.len_utf8());
+        let mut changed = cased(mode, head, encoding);
+        changed.extend_from_slice(rest);
+        return changed;
+    }
     let first = substring(text, 0, 1, encoding);
     let head = cased(mode, &first, encoding);
     if first == head {
@@ -827,7 +914,10 @@ fn first_cased(mode: i64, text: &[u8], encoding: &Encoding) -> Vec<u8> {
 /// # Errors
 ///
 /// Returns PHP's `ValueError` for an encoding PHP does not know.
-pub fn mb_ucfirst(text: &[u8], encoding: Option<&[u8]>, warn: &mut Warn<'_>) -> Result<Vec<u8>, ValueError> {
+pub fn mb_ucfirst<T>(text: &T, encoding: Option<&[u8]>, warn: &mut Warn<'_>) -> Result<Vec<u8>, ValueError>
+where
+    T: Chars + ?Sized,
+{
     Ok(first_cased(MB_CASE_TITLE, text, encoding_of(encoding, "mb_ucfirst", 2, warn)?))
 }
 
@@ -836,15 +926,12 @@ pub fn mb_ucfirst(text: &[u8], encoding: Option<&[u8]>, warn: &mut Warn<'_>) -> 
 /// # Errors
 ///
 /// Returns PHP's `ValueError` for an encoding PHP does not know.
-pub fn mb_lcfirst(text: &[u8], encoding: Option<&[u8]>, warn: &mut Warn<'_>) -> Result<Vec<u8>, ValueError> {
+pub fn mb_lcfirst<T>(text: &T, encoding: Option<&[u8]>, warn: &mut Warn<'_>) -> Result<Vec<u8>, ValueError>
+where
+    T: Chars + ?Sized,
+{
     Ok(first_cased(MB_CASE_LOWER, text, encoding_of(encoding, "mb_lcfirst", 2, warn)?))
 }
-
-/// The characters `mb_trim` takes off when it is given none.
-const TRIMMED: [u32; 27] = [
-    0x20, 0x0C, 0x0A, 0x0D, 0x09, 0x0B, 0x00, 0xA0, 0x1680, 0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x2006,
-    0x2007, 0x2008, 0x2009, 0x200A, 0x2028, 0x2029, 0x202F, 0x205F, 0x3000, 0x85, 0x180E,
-];
 
 /// `trim_each_wchar`: cuts the characters `trimmed` says from the start, the end or both.
 fn trim_each(text: &[u8], trimmed: impl Fn(u32) -> bool, mut start: bool, end: bool, encoding: &Encoding) -> Vec<u8> {
@@ -869,9 +956,37 @@ fn trim_each(text: &[u8], trimmed: impl Fn(u32) -> bool, mut start: bool, end: b
     substring(text, left, total.wrapping_sub(right + left), encoding)
 }
 
-fn trim(text: &[u8], characters: Option<&[u8]>, start: bool, end: bool, encoding: &Encoding) -> Vec<u8> {
+/// [`trim_each`] of valid UTF-8, which reads only what it takes off.
+fn trim_valid(text: &str, trimmed: impl Fn(char) -> bool, start: bool, end: bool) -> Vec<u8> {
+    let text = if start { text.trim_start_matches(&trimmed) } else { text };
+    let text = if end { text.trim_end_matches(&trimmed) } else { text };
+
+    text.as_bytes().to_vec()
+}
+
+#[inline]
+fn trim<T>(chars: &T, characters: Option<&[u8]>, start: bool, end: bool, encoding: &Encoding) -> Vec<u8>
+where
+    T: Chars + ?Sized,
+{
+    let text = chars.chars_bytes();
     let Some(characters) = characters else {
-        return trim_each(text, |code| TRIMMED.contains(&code), start, end, encoding);
+        // `TRIMMED`, as one test.
+        let default = |code| {
+            // Whitespace is below '!' or above '~' alone, so most characters take one test.
+            if code < 0x85 {
+                code <= 0x20 && matches!(code, 0x20 | 0x09..=0x0D | 0x00)
+            } else {
+                matches!(
+                    code,
+                    0x85 | 0xA0 | 0x1680 | 0x180E | 0x2000..=0x200A | 0x2028 | 0x2029 | 0x202F | 0x205F | 0x3000
+                )
+            }
+        };
+        return match valid_utf8(chars, encoding) {
+            Some(valid) => trim_valid(valid, |character| default(u32::from(character)), start, end),
+            None => trim_each(text, default, start, end, encoding),
+        };
     };
     let mut wanted = HashSet::new();
     let mut read = false;
@@ -886,7 +1001,10 @@ fn trim(text: &[u8], characters: Option<&[u8]>, start: bool, end: bool, encoding
         return text.to_vec();
     }
 
-    trim_each(text, |code| wanted.contains(&code), start, end, encoding)
+    match valid_utf8(chars, encoding) {
+        Some(valid) => trim_valid(valid, |character| wanted.contains(&u32::from(character)), start, end),
+        None => trim_each(text, |code| wanted.contains(&code), start, end, encoding),
+    }
 }
 
 macro_rules! trim_functions {
@@ -896,12 +1014,16 @@ macro_rules! trim_functions {
         /// # Errors
         ///
         /// Returns PHP's `ValueError` for an encoding PHP does not know.
-        pub fn $name(
-            text: &[u8],
+        #[inline]
+        pub fn $name<T>(
+            text: &T,
             characters: Option<&[u8]>,
             encoding: Option<&[u8]>,
             warn: &mut Warn<'_>,
-        ) -> Result<Vec<u8>, ValueError> {
+        ) -> Result<Vec<u8>, ValueError>
+        where
+            T: Chars + ?Sized,
+        {
             let encoding = encoding_of(encoding, stringify!($name), 3, warn)?;
 
             Ok(trim(text, characters, $start, $end, encoding))
@@ -913,6 +1035,19 @@ trim_functions! {
     mb_trim: true, true;
     mb_ltrim: true, false;
     mb_rtrim: false, true;
+}
+
+/// `bytes`, `times` over, at the end of `onto`, copying twice as much each time.
+fn repeat_onto(onto: &mut Vec<u8>, bytes: &[u8], times: usize) {
+    if times == 0 {
+        return;
+    }
+    let (start, whole) = (onto.len(), bytes.len() * times);
+    onto.extend_from_slice(bytes);
+    while onto.len() - start < whole {
+        let held = onto.len() - start;
+        onto.extend_from_within(start..start + held.min(whole - held));
+    }
 }
 
 /// PHP's `mb_str_pad`.
@@ -960,14 +1095,10 @@ where
     let rest_left = substring(pad, 0, left % pad_length, encoding);
     let rest_right = substring(pad, 0, right % pad_length, encoding);
     let mut padded = Vec::with_capacity(text.len() + (left / pad_length + right / pad_length + 2) * pad.len());
-    for _ in 0..left / pad_length {
-        padded.extend_from_slice(pad);
-    }
+    repeat_onto(&mut padded, pad, left / pad_length);
     padded.extend_from_slice(&rest_left);
     padded.extend_from_slice(text);
-    for _ in 0..right / pad_length {
-        padded.extend_from_slice(pad);
-    }
+    repeat_onto(&mut padded, pad, right / pad_length);
     padded.extend_from_slice(&rest_right);
 
     Ok(padded)
@@ -1189,11 +1320,19 @@ pub fn mb_strcut(
 /// # Errors
 ///
 /// Returns PHP's `ValueError` for an empty text, an encoding PHP does not know, or one of no code points.
-pub fn mb_ord(text: &[u8], encoding: Option<&[u8]>, warn: &mut Warn<'_>) -> Result<Option<i64>, ValueError> {
+#[inline]
+pub fn mb_ord<T>(chars: &T, encoding: Option<&[u8]>, warn: &mut Warn<'_>) -> Result<Option<i64>, ValueError>
+where
+    T: Chars + ?Sized,
+{
+    let text = chars.chars_bytes();
     if text.is_empty() {
         return Err(ValueError("mb_ord(): Argument #1 ($string) must not be empty".to_owned()));
     }
     let encoding = encoding_of(encoding, "mb_ord", 2, warn)?;
+    if let Some(first) = valid_utf8(chars, encoding).and_then(|valid| valid.chars().next()) {
+        return Ok(Some(i64::from(u32::from(first))));
+    }
     if encoding.kind() & NO_CODE_POINTS != 0 {
         return Err(ValueError(format!(
             "mb_ord() does not support the \"{}\" encoding",
