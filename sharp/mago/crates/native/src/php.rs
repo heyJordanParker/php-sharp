@@ -1945,7 +1945,10 @@ impl<'program> Front<'program> {
         each: &Foreach<'_>,
         written: &mut Vec<mir::Statement>,
     ) -> Result<(), Unsupported> {
-        let array = self.iterated(body, each.expression)?;
+        if self.loose_each(body, each, written)? {
+            return Ok(());
+        }
+        let array = self.value_of(body, each.expression, Type::Array)?;
         let held = body.temporary((Type::Array, None));
         written.push(mir::Statement::Set(held, array));
         let before = body.set.clone();

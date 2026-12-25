@@ -200,7 +200,9 @@ impl Writer<'_> {
                 | "sharp_property_isset"
                 | "sharp_property_unset"
                 | "sharp_to_array"
-                | "sharp_iterated"
+                | "sharp_iteration_next"
+                | "sharp_iteration_key"
+                | "sharp_iteration_value"
                 | "sharp_std_class_new"
                 | "sharp_unset_path"
                 | "sharp_sited"
@@ -830,7 +832,9 @@ impl Writer<'_> {
                 | "sharp_property_isset"
                 | "sharp_property_unset"
                 | "sharp_to_array"
-                | "sharp_iterated"
+                | "sharp_iteration_next"
+                | "sharp_iteration_key"
+                | "sharp_iteration_value"
                 | "sharp_std_class_new"
                 | "sharp_unset_path"
                 | "sharp_sited"
@@ -849,7 +853,9 @@ impl Writer<'_> {
                     "sharp_property_isset" => By::Isset,
                     "sharp_property_unset" => By::Remove,
                     "sharp_to_array" => By::ToArray,
-                    "sharp_iterated" => By::Iterated,
+                    "sharp_iteration_next" => By::Next,
+                    "sharp_iteration_key" => By::Key,
+                    "sharp_iteration_value" => By::EntryValue,
                     "sharp_std_class_new" => By::StdClass,
                     "sharp_unset_path" => By::Unset,
                     "sharp_sited" => By::Sited,
@@ -863,7 +869,9 @@ impl Writer<'_> {
                     | By::Isset
                     | By::Remove
                     | By::ToArray
-                    | By::Iterated
+                    | By::Next
+                    | By::Key
+                    | By::EntryValue
                     | By::StdClass
                     | By::Unset
                     | By::Sited
