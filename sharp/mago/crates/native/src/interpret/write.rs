@@ -859,11 +859,6 @@ impl Writer<'_> {
                 self.write_to(value, local)?;
                 self.copy(into, local.at);
             }
-            Expression::Around(before, value, after) => {
-                self.statements(before)?;
-                self.write_to(value, into)?;
-                self.statements(after)?;
-            }
             Expression::Replace(local, value) => {
                 let local = self.local(*local)?;
                 let new = Slot { file: local.file, at: self.take(local.file)? };
