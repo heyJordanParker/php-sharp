@@ -159,7 +159,13 @@ for ($round = 0; $round < MOST_ROUNDS; $round++) {
             exit(1);
         }
         foreach (explode("\n", trim($output)) as $printed) {
-            [$name, $size, $time, $answer] = explode("\t", $printed);
+            $fields = explode("\t", $printed);
+            if (count($fields) !== 4) {
+                // A side that prints anything else, such as a warning on every call, timed nothing to judge.
+                fwrite(STDERR, implode(' ', $command) . " printed a line that is no row: $printed\n");
+                exit(1);
+            }
+            [$name, $size, $time, $answer] = $fields;
             // A twin named with a `~` suffix, such as the `regex` crate's, is printed for information and judges nothing.
             if (str_contains($name, '~')) {
                 continue;
