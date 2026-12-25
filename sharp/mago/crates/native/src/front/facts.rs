@@ -199,11 +199,14 @@ pub(super) fn records<'instance>(
     interfaces: &Declarations,
     made: impl Iterator<Item = &'instance Instance>,
 ) -> Vec<mir::Facts> {
-    // A class value can name an interface, or a generic class's definition, which no object is made of.
-    let definitions = templates.iter().filter(|(_, template)| !template.type_parameters.is_empty());
+    // A class value can name an interface, or a generic class's definition, which no object is made of, and `withTag`
+    // gives a variant no code names.
+    let named = templates.iter().filter(|(_, template)| {
+        !template.type_parameters.is_empty() || template.variant.is_some() || template.value.is_some()
+    });
     let declared: Vec<Instance> = interfaces
         .keys()
-        .chain(definitions.map(|(key, _)| key))
+        .chain(named.map(|(key, _)| key))
         .map(|key| Instance { class: key.clone(), arguments: Vec::new() })
         .collect();
     let mut records = BTreeMap::new();
@@ -244,11 +247,7 @@ pub(super) fn records<'instance>(
 
             Some((owner.as_ref()?.class.clone(), tag))
         });
-        let family = variant.as_ref().and_then(|(family, _)| {
-            let family = Instance { class: family.clone(), arguments: Vec::new() };
-
-            type_text(templates, interfaces, &Concrete::Object(family))
-        });
+        let family = variant.as_ref().and_then(|(family, _)| extended(templates, interfaces, template, family));
         let tag = variant.map(|(_, tag)| tag);
         let record = mir::Facts {
             value: value.clone(),
@@ -283,6 +282,30 @@ fn base_of(templates: &Declarations, instance: &Instance) -> Option<Instance> {
 
         Some(Instance { class: base, arguments: Vec::new() })
     })
+}
+
+/// The text of the family `family` as the class `template` extends or implements it where each of its type parameters
+/// is `Any?`, which is what `withTag` of that family gives the class for.
+fn extended(
+    templates: &Declarations,
+    interfaces: &Declarations,
+    template: &Declared,
+    family: &[u8],
+) -> Option<Vec<u8>> {
+    let arguments = vec![Concrete::Value(Type::Mixed); template.type_parameters.len()];
+    let variant = Instance { class: template.key.clone(), arguments };
+    let mut above = base_of(templates, &variant);
+    while let Some(base) = above {
+        if base.class == family {
+            return type_text(templates, interfaces, &Concrete::Object(base));
+        }
+        above = base_of(templates, &base);
+    }
+    let named = listed(templates, interfaces, &variant)
+        .into_iter()
+        .find(|(_, named)| named.as_ref().is_some_and(|named| named.class == family));
+
+    named.map(|(text, _)| text)
 }
 
 /// An interface's text, and the interface, unless PHP declares it.

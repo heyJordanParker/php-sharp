@@ -120,8 +120,10 @@ pub unsafe extern "C" fn sharp_class_with_tag(
     let all = unsafe { std::slice::from_raw_parts(table.all, table.count) };
     let variant = all.iter().find(|facts| {
         let family = facts.family.as_deref().is_some_and(|family| family[..] == value[..]);
+        // A generic class goes by its name alone, not by the name of one of its instances.
+        let named = !facts.value.contains(&b'<');
 
-        family && facts.tag.as_deref().is_some_and(|held| held[..] == tag[..])
+        family && named && facts.tag.as_deref().is_some_and(|held| held[..] == tag[..])
     });
 
     variant.map(|facts| Text::clone(&facts.value))
