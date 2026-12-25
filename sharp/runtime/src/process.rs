@@ -110,3 +110,19 @@ pub fn usleep(microseconds: i64) -> Result<(), ValueError> {
 
     Ok(())
 }
+
+/// PHP's `setlocale`: the C library's, for the first of `locales` it takes, or what the category is set to for `0`.
+#[must_use]
+pub fn setlocale(category: i64, locales: &[Vec<u8>]) -> Option<Vec<u8>> {
+    let category = libc::c_int::try_from(category).ok()?;
+
+    locales.iter().find_map(|locale| {
+        let locale = std::ffi::CString::new(locale.as_slice()).ok()?;
+        let asked = if locale.as_bytes() == b"0" { std::ptr::null() } else { locale.as_ptr() };
+        // SAFETY: the locale is null or NUL-ended.
+        let set = unsafe { libc::setlocale(category, asked) };
+
+        // SAFETY: what the call gives is null or a NUL-ended string it owns, which is copied before the next call.
+        (!set.is_null()).then(|| unsafe { std::ffi::CStr::from_ptr(set) }.to_bytes().to_vec())
+    })
+}

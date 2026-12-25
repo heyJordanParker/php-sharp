@@ -1,5 +1,8 @@
 //! PHP's functions as a text calls them: by name, with values of any type.
 
+mod writers;
+
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::ffi::c_void;
 use std::panic::AssertUnwindSafe;
@@ -7,6 +10,7 @@ use std::panic::catch_unwind;
 use std::sync::Once;
 use std::time::Duration;
 
+use self::writers::Writer;
 use crate::Scalar;
 use crate::array;
 use crate::base64;
@@ -19,6 +23,7 @@ use crate::cycles;
 use crate::defined;
 use crate::file;
 use crate::format;
+use crate::format::FormatError;
 use crate::handlers;
 use crate::hash;
 use crate::html;
@@ -33,6 +38,7 @@ use crate::mixed::Array;
 use crate::mixed::Mixed;
 use crate::mixed::key_of;
 use crate::mixed::text_of;
+use crate::mt;
 use crate::names;
 use crate::names::Words;
 use crate::number;
@@ -109,7 +115,6 @@ const FUNCTIONS: &[(&str, Function)] = &[
     ("str_repeat(string $string, int $times)", |a| {
         string::str_repeat(&bytes(at(a, 0)), int(at(a, 1))).map(written).map_err(value_error)
     }),
-    ("str_replace(array|string $search, array|string $replace, string|array $subject, &$count=)", str_replace),
     ("implode(string|array $separator, ?array $array=)", implode),
     ("join(string|array $separator, ?array $array=)", implode),
     ("explode(string $separator, string $string, int $limit=)", |a| {
@@ -534,6 +539,58 @@ const FUNCTIONS: &[(&str, Function)] = &[
 
         Ok(or_false(streamed(a, "fgets", Stream::fgets)?.map(written)))
     }),
+    ("fseek($stream, int $offset, int $whence=)", |a| {
+        let (offset, whence) = (int(at(a, 1)), a.get(2).map_or(0, int));
+
+        Ok(Mixed::Int(if streamed(a, "fseek", |open| open.fseek(offset, whence))? { 0 } else { -1 }))
+    }),
+    ("ftell($stream)", |a| Ok(or_false(streamed(a, "ftell", Stream::ftell)?.map(Mixed::Int)))),
+    ("fgetc($stream)", |a| Ok(or_false(streamed(a, "fgetc", Stream::fgetc)?.map(written)))),
+    ("fpassthru($stream)", |a| {
+        let rest = streamed(a, "fpassthru", Stream::stream_get_contents)?;
+        console::write(|output| output.write_all(&rest));
+
+        Ok(Mixed::Int(rest.len() as i64))
+    }),
+    ("ftruncate($stream, int $size)", |a| {
+        let Ok(size) = u64::try_from(int(at(a, 1))) else {
+            let why = "ftruncate(): Argument #2 ($size) must be greater than or equal to 0";
+
+            return Err((b"ValueError", why.to_owned()));
+        };
+
+        Ok(Mixed::Bool(streamed(a, "ftruncate", |open| open.ftruncate(size))?))
+    }),
+    ("opendir(string $directory, $context=)", |a| {
+        let opened = stream::opendir(&bytes(at(a, 0)), &mut names::warn);
+
+        Ok(or_false(opened.map(|opened| Mixed::Resource(Resource::new(opened)))))
+    }),
+    ("readdir($dir_handle)", |a| Ok(or_false(streamed(a, "readdir", Stream::readdir)?.map(written)))),
+    ("rewinddir($dir_handle)", |a| {
+        streamed(a, "rewinddir", Stream::rewinddir)?;
+
+        Ok(Mixed::Null)
+    }),
+    ("closedir($dir_handle)", |a| {
+        streamed(a, "closedir", |_| ())?;
+        if let Mixed::Resource(open) = at(a, 0) {
+            open.close();
+        }
+
+        Ok(Mixed::Null)
+    }),
+    ("scandir(string $directory, int $sorting_order=, $context=)", |a| {
+        let path = bytes(at(a, 0));
+        if path.is_empty() {
+            let why = "scandir(): Argument #1 ($directory) must not be empty";
+
+            return Err((b"ValueError", why.to_owned()));
+        }
+        let names = stream::scandir(&path, a.get(1).map_or(0, int), &mut names::warn);
+
+        Ok(or_false(names.map(|names| Mixed::Array(Array::list(names.into_iter().map(written))))))
+    }),
     ("feof($stream)", |a| Ok(Mixed::Bool(streamed(a, "feof", |open| open.feof())?))),
     ("rewind($stream)", |a| Ok(Mixed::Bool(streamed(a, "rewind", Stream::rewind)?))),
     // What is written is the file's at once.
@@ -613,6 +670,16 @@ const FUNCTIONS: &[(&str, Function)] = &[
         let converted = math::base_convert(&bytes(at(a, 0)), int(at(a, 1)), int(at(a, 2)), &mut names::warn);
 
         converted.map(written).map_err(|error| (b"ValueError".as_slice(), error.message()))
+    }),
+    ("mt_srand(?int $seed=, int $mode=)", |a| {
+        mt::mt_srand(given(a, 0).map(int), a.get(1).map_or(0, int), &mut names::warn);
+
+        Ok(Mixed::Null)
+    }),
+    ("mt_rand(int $min=, int $max=)", |a| match a {
+        [] => Ok(Mixed::Int(mt::mt_rand())),
+        [min, max] => mt::mt_rand_between(int(min), int(max)).map(Mixed::Int).map_err(value_error),
+        _ => Err((b"ArgumentCountError", "mt_rand() expects exactly 2 arguments, 1 given".to_owned())),
     }),
     ("random_bytes(int $length)", |a| random::random_bytes(int(at(a, 0))).map(written).map_err(value_error)),
     ("random_int(int $min, int $max)", |a| {
@@ -747,7 +814,13 @@ const FUNCTIONS: &[(&str, Function)] = &[
     ("pack(string $format, mixed ...$values)", |a| {
         let values: Vec<Scalar<'_>> = a.iter().skip(1).map(borrowed).collect();
 
-        pack::pack(&bytes(at(a, 0)), &values, &mut names::warn).map(written).map_err(value_error)
+        pack::pack(&bytes(at(a, 0)), &values, &mut names::warn).map(written).map_err(refused_code)
+    }),
+    ("unpack(string $format, string $string, int $offset=)", |a| {
+        let offset = a.get(2).map_or(0, int);
+        let found = pack::unpack(&bytes(at(a, 0)), &bytes(at(a, 1)), offset, &mut names::warn).map_err(refused_code)?;
+
+        Ok(or_false(found.map(Mixed::Array)))
     }),
     ("tempnam(string $directory, string $prefix)", |a| {
         Ok(or_false(file::tempnam(&bytes(at(a, 0)), &bytes(at(a, 1))).map(written)))
@@ -885,6 +958,79 @@ const FUNCTIONS: &[(&str, Function)] = &[
 
         Ok(written(format!("{handle:016x}{:016x}", 0).into_bytes()))
     }),
+    ("filesize(string $filename)", |a| {
+        Ok(or_false(file::filesize(&bytes(at(a, 0)), &mut names::warn).map(Mixed::Int)))
+    }),
+    ("fileinode(string $filename)", |a| {
+        Ok(or_false(file::fileinode(&bytes(at(a, 0)), &mut names::warn).map(Mixed::Int)))
+    }),
+    ("filetype(string $filename)", |a| {
+        Ok(or_false(file::filetype(&bytes(at(a, 0)), &mut names::warn).map(|kind| Mixed::text(kind.as_bytes()))))
+    }),
+    ("symlink(string $target, string $link)", |a| {
+        Ok(Mixed::Bool(file::symlink(&bytes(at(a, 0)), &bytes(at(a, 1)), &mut names::warn)))
+    }),
+    ("link(string $target, string $link)", |a| {
+        Ok(Mixed::Bool(file::link(&bytes(at(a, 0)), &bytes(at(a, 1)), &mut names::warn)))
+    }),
+    ("readlink(string $path)", |a| Ok(or_false(file::readlink(&bytes(at(a, 0)), &mut names::warn).map(written)))),
+    ("rename(string $from, string $to, $context=)", |a| {
+        Ok(Mixed::Bool(file::rename(&bytes(at(a, 0)), &bytes(at(a, 1)), &mut names::warn)))
+    }),
+    ("chmod(string $filename, int $permissions)", |a| {
+        Ok(Mixed::Bool(file::chmod(&bytes(at(a, 0)), int(at(a, 1)), &mut names::warn)))
+    }),
+    ("touch(string $filename, ?int $mtime=, ?int $atime=)", |a| {
+        let (written, read) = (given(a, 1).map(int), given(a, 2).map(int));
+
+        Ok(Mixed::Bool(file::touch(&bytes(at(a, 0)), written, read, &mut names::warn)))
+    }),
+    // No `stat` is kept, so there is none to clear.
+    ("clearstatcache(bool $clear_realpath_cache=, string $filename=)", |_| Ok(Mixed::Null)),
+    ("vsprintf(string $format, array $values)", |a| Ok(written(vsprintf(a)?))),
+    ("vprintf(string $format, array $values)", |a| {
+        let text = vsprintf(a)?;
+        console::write(|output| output.write_all(&text));
+
+        Ok(Mixed::Int(text.len() as i64))
+    }),
+    ("chunk_split(string $string, int $length=, string $separator=)", |a| {
+        let length = a.get(1).map_or(76, int);
+        let end = optional(a, 2).unwrap_or_else(|| b"\r\n".to_vec());
+
+        string::chunk_split(&bytes(at(a, 0)), length, &end).map(written).map_err(value_error)
+    }),
+    ("strrchr(string $haystack, string $needle, bool $before_needle=)", |a| {
+        let (text, needle) = (bytes(at(a, 0)), bytes(at(a, 1)));
+        let found = string::strrchr(&text, &needle, a.get(2).is_some_and(Mixed::to_bool));
+
+        Ok(or_false(found.map(|part| written(part.to_vec()))))
+    }),
+    ("strripos(string $haystack, string $needle, int $offset=)", |a| {
+        if a.get(2).is_some_and(|offset| int(offset) != 0) {
+            return Err((b"Error", "strripos() with an offset is not answered yet".to_owned()));
+        }
+
+        Ok(or_false(string::strripos(&bytes(at(a, 0)), &bytes(at(a, 1))).map(Mixed::Int)))
+    }),
+    ("array_intersect_assoc(array $array, array ...$arrays)", |a| {
+        let others = a.iter().skip(1).map(array_of).collect::<Result<Vec<_>, _>>()?;
+        let kept = array::array_intersect_assoc(&array_of(at(a, 0))?, &others, &mut names::warn);
+
+        Ok(Mixed::Array(kept))
+    }),
+    ("setlocale(int $category, string|array|null $locales, string ...$rest)", |a| {
+        let mut locales = Vec::new();
+        for given in a.iter().skip(1) {
+            match given {
+                Mixed::Array(array) => locales.extend(array.iter().map(|(_, locale)| bytes(&locale))),
+                Mixed::Null => locales.push(b"0".to_vec()),
+                locale => locales.push(bytes(locale)),
+            }
+        }
+
+        Ok(or_false(process::setlocale(int(at(a, 0)), &locales).map(written)))
+    }),
 ];
 
 /// The argument at the place, which a function reads only where the table says it is given.
@@ -898,7 +1044,14 @@ struct Row {
     parameters: Vec<Parameter>,
     required: usize,
     most: usize,
-    function: Function,
+    function: Run,
+}
+
+/// Whether a row's function only reads its arguments.
+#[derive(Clone, Copy)]
+enum Run {
+    Reads(Function),
+    Writes(Writer),
 }
 
 struct Parameter {
@@ -909,7 +1062,23 @@ struct Parameter {
 }
 
 impl Row {
-    fn read(signature: &'static str, function: Function) -> Self {
+    /// Checks the arguments and calls the function, which leaves in them what it wrote.
+    fn answer(&self, given: &mut [Mixed]) -> Given {
+        self.check(given)?;
+        let called = || match self.function {
+            Run::Reads(function) => function(given),
+            Run::Writes(function) => function(given),
+        };
+
+        catch_unwind(AssertUnwindSafe(called)).unwrap_or_else(|payload| {
+            let name = self.name;
+            let why = payload.downcast_ref::<String>().cloned().unwrap_or_else(|| format!("{name}() stopped"));
+
+            Err((b"Error".as_slice(), why))
+        })
+    }
+
+    fn read(signature: &'static str, function: Run) -> Self {
         let (name, listed) = signature.split_once('(').unwrap_or((signature, ""));
         let listed = listed.strip_suffix(')').unwrap_or(listed);
         let (mut parameters, mut required, mut most) = (Vec::new(), 0, 0);
@@ -950,7 +1119,13 @@ impl Row {
             *argument = compiled::argument(value, parameter.mask).map_err(|value| {
                 let (position, held, written) = (place + 1, parameter.name, parameter.written);
                 let given = names::type_name(&value);
-                let why = format!("{name}(): Argument #{position} ({held}) must be of type {written}, {given} given");
+                // PHP names no variadic parameter.
+                let held = if self.most == usize::MAX && position >= self.parameters.len() {
+                    String::new()
+                } else {
+                    format!(" ({held})")
+                };
+                let why = format!("{name}(): Argument #{position}{held} must be of type {written}, {given} given");
 
                 (b"TypeError".as_slice(), why)
             })?;
@@ -987,21 +1162,82 @@ pub fn reads_caller(name: &[u8]) -> bool {
     READ_CALLER.iter().any(|held| held.as_bytes().eq_ignore_ascii_case(name))
 }
 
-/// Puts each function in the table of names, where a call by name finds it.
+/// What a text's call names a function by that writes its arguments, to be given what it wrote.
+const WRITING: &str = "&";
+
+/// Declares every function by its name. One that writes an argument is also declared by `&` and its name, which answers
+/// a list of what it gave and then each argument as it left it.
 pub fn declare() {
     static DECLARED: Once = Once::new();
     DECLARED.call_once(|| {
-        for (signature, function) in FUNCTIONS {
-            let row: &'static Row = Box::leak(Box::new(Row::read(signature, *function)));
-            names::declare_function(row.name.as_bytes(), run, std::ptr::from_ref(row).cast());
+        let reading = FUNCTIONS.iter().map(|(signature, function)| (*signature, Run::Reads(*function)));
+        let writing = writers::WRITERS.iter().map(|(signature, function)| (*signature, Run::Writes(*function)));
+        for (signature, function) in reading.chain(writing) {
+            let row: &'static Row = Box::leak(Box::new(Row::read(signature, function)));
+            let context = std::ptr::from_ref(row).cast();
+            names::declare_function(row.name.as_bytes(), run, context);
+            if matches!(function, Run::Writes(_)) {
+                names::declare_function([WRITING, row.name].concat().as_bytes(), run_writing, context);
+            }
         }
     });
 }
 
+/// Which arguments the function of the name writes, a bit for each place, and which of those it reads first.
+#[must_use]
+pub fn writes(name: &[u8]) -> (u32, u32) {
+    for (signature, _) in writers::WRITERS {
+        let Some((found, listed)) = signature.split_once('(') else {
+            continue;
+        };
+        if !found.as_bytes().eq_ignore_ascii_case(name) {
+            continue;
+        }
+        let (mut written, mut read) = (0, 0);
+        for (place, parameter) in listed.trim_end_matches(')').split(", ").enumerate() {
+            if parameter.contains('&') {
+                written |= 1 << place;
+                read |= u32::from(!parameter.ends_with('=')) << place;
+            }
+        }
+
+        return (written, read);
+    }
+
+    (0, 0)
+}
+
 unsafe extern "C" fn run(context: *const c_void, arguments: *const Words, count: usize) -> Words {
+    // SAFETY: the caller's contract.
+    let (row, mut given) = unsafe { taken(context, arguments, count) };
+
+    answered(row, row.answer(&mut given))
+}
+
+unsafe extern "C" fn run_writing(context: *const c_void, arguments: *const Words, count: usize) -> Words {
+    // SAFETY: the caller's contract.
+    let (row, mut given) = unsafe { taken(context, arguments, count) };
+    let returned = row.answer(&mut given).map(|value| {
+        let mut left = Array::list([value]);
+        for argument in given {
+            left.push(argument);
+        }
+
+        Mixed::Array(left)
+    });
+
+    answered(row, returned)
+}
+
+/// The row `declare` gave as the context, and the arguments the caller gives.
+///
+/// # Safety
+///
+/// `context` is a row `declare` gave, and `arguments` points at `count` values, one holder of each.
+unsafe fn taken(context: *const c_void, arguments: *const Words, count: usize) -> (&'static Row, Vec<Mixed>) {
     // SAFETY: `declare` gave the context, a row that lives as long as the program.
     let row = unsafe { &*context.cast::<Row>() };
-    let mut given: Vec<Mixed> = (0..count)
+    let given = (0..count)
         .map(|at| {
             // SAFETY: the caller gives `count` values.
             let argument = unsafe { arguments.add(at) };
@@ -1011,14 +1247,11 @@ unsafe extern "C" fn run(context: *const c_void, arguments: *const Words, count:
             unsafe { words.take() }
         })
         .collect();
-    let returned = row.check(&mut given).and_then(|()| {
-        catch_unwind(AssertUnwindSafe(|| (row.function)(&given))).unwrap_or_else(|payload| {
-            let name = row.name;
-            let why = payload.downcast_ref::<String>().cloned().unwrap_or_else(|| format!("{name}() stopped"));
 
-            Err((b"Error".as_slice(), why))
-        })
-    });
+    (row, given)
+}
+
+fn answered(row: &Row, returned: Given) -> Words {
     match returned {
         Ok(value) => Words::new(value),
         Err((class, why)) => {
@@ -1029,6 +1262,10 @@ unsafe extern "C" fn run(context: *const c_void, arguments: *const Words, count:
             Words::default()
         }
     }
+}
+
+fn refused_code(refused: pack::Refused) -> Refusal {
+    (b"ValueError", refused.0)
 }
 
 fn value_error(error: crate::ValueError) -> (&'static [u8], String) {
@@ -1160,7 +1397,9 @@ fn streamed<R>(
     function: &str,
     used: impl FnOnce(&mut Stream) -> R,
 ) -> Result<R, (&'static [u8], String)> {
-    let refused = |why: String| (b"TypeError".as_slice(), format!("{function}(): Argument #1 ($stream) must be {why}"));
+    let parameter = if function.ends_with("dir") { "dir_handle" } else { "stream" };
+    let refused =
+        |why: String| (b"TypeError".as_slice(), format!("{function}(): Argument #1 (${parameter}) must be {why}"));
     match at(arguments, 0) {
         Mixed::Resource(resource) => resource.with(used).ok_or_else(|| refused("an open stream resource".to_owned())),
         other => Err(refused(format!("of type resource, {} given", names::type_name(other)))),
@@ -1413,7 +1652,7 @@ fn call(callable: &Mixed, arguments: Vec<Mixed>) -> Given {
 
 fn array_map(arguments: &[Mixed]) -> Given {
     if arguments.len() > 2 {
-        return mapped_together(arguments);
+        return array_map_side_by_side(arguments);
     }
     let mut held = array_of(at(arguments, 1))?;
     if matches!(at(arguments, 0), Mixed::Null) {
@@ -1427,25 +1666,32 @@ fn array_map(arguments: &[Mixed]) -> Given {
     Ok(Mixed::Array(held))
 }
 
-/// `array_map` of more than one array: a list of what the callback gives for each place, `null` past an array's end.
-fn mapped_together(arguments: &[Mixed]) -> Given {
-    let (callback, arrays) = (at(arguments, 0), arguments.iter().skip(1));
-    let columns = arrays
-        .map(|array| Ok(array_of(array)?.iter().map(|(_, value)| value).collect::<Vec<_>>()))
-        .collect::<Result<Vec<_>, _>>()?;
-    let rows = columns.iter().map(Vec::len).max().unwrap_or(0);
-    let mapped = (0..rows)
-        .map(|place| {
-            let row = columns.iter().map(|column| column.get(place).cloned().unwrap_or(Mixed::Null));
-            if matches!(callback, Mixed::Null) {
-                return Ok(Mixed::Array(Array::list(row)));
-            }
+/// `array_map` of several arrays, whose entries it walks side by side. A shorter one gives `null` once it ends, the
+/// keys are numbered from 0, and with no callback each place is a list of the entries.
+fn array_map_side_by_side(arguments: &[Mixed]) -> Given {
+    let callback = at(arguments, 0);
+    let mut walked = Vec::with_capacity(arguments.len() - 1);
+    for (place, argument) in arguments.iter().enumerate().skip(1) {
+        let Mixed::Array(array) = argument else {
+            let (position, given) = (place + 1, names::type_name(argument));
+            let why = format!("array_map(): Argument #{position} must be of type array, {given} given");
 
-            call(callback, row.collect())
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+            return Err((b"TypeError", why));
+        };
+        walked.push(array.iter().map(|(_, value)| value).collect::<Vec<_>>());
+    }
+    let longest = walked.iter().map(Vec::len).max().unwrap_or(0);
+    let mut mapped = Array::new();
+    for place in 0..longest {
+        let entries: Vec<Mixed> =
+            walked.iter().map(|values| values.get(place).cloned().unwrap_or(Mixed::Null)).collect();
+        mapped.push(match callback {
+            Mixed::Null => Mixed::Array(Array::list(entries)),
+            callback => call(callback, entries)?,
+        });
+    }
 
-    Ok(Mixed::Array(Array::list(mapped)))
+    Ok(Mixed::Array(mapped))
 }
 
 fn var_dump(arguments: &[Mixed]) -> Given {
@@ -1468,14 +1714,72 @@ fn print_r(arguments: &[Mixed]) -> Given {
     unthrown(printed.map_or(Mixed::Bool(true), written))
 }
 
-fn sprintf(arguments: &[Mixed]) -> Result<Vec<u8>, (&'static [u8], String)> {
-    let format = bytes(at(arguments, 0));
-    let scalars = arguments[1..].iter().map(|value| {
-        value.scalar().ok_or_else(|| (b"TypeError".as_slice(), "sprintf() takes no such value".to_owned()))
-    });
-    let scalars = scalars.collect::<Result<Vec<_>, _>>()?;
+impl format::Argument for Mixed {
+    fn int(&self, warn: &mut crate::Warn<'_>) -> i64 {
+        self.scalar().map_or_else(|| int(self), |value| value.to_int(warn))
+    }
 
-    format::sprintf(&format, &scalars, &mut names::warn).map_err(value_error)
+    fn float(&self, _: &mut crate::Warn<'_>) -> f64 {
+        compiled::float_of(self)
+    }
+
+    fn text(&self, warn: &mut crate::Warn<'_>) -> Cow<'_, [u8]> {
+        match self {
+            Mixed::String(text) => Cow::Borrowed(text),
+            Mixed::Object(_) => Cow::Owned(object_text(self)),
+            other => Cow::Owned(text_of(other, warn)),
+        }
+    }
+
+    fn count(&self) -> Option<i64> {
+        match self {
+            Mixed::Int(value) => Some(*value),
+            _ => None,
+        }
+    }
+}
+
+/// What an object's `__toString` gives, or PHP's `Error` thrown and nothing.
+fn object_text(value: &Mixed) -> Vec<u8> {
+    let class = names::class_of(value, b"");
+    if names::has_method(&class, b"__toString") {
+        return bytes(&names::invoke_method(b"__toString", vec![value.clone()], &class));
+    }
+    let class = String::from_utf8_lossy(&class);
+    let _ = names::raise(b"Error", &format!("Object of class {class} could not be converted to string"));
+
+    Vec::new()
+}
+
+fn sprintf(arguments: &[Mixed]) -> Result<Vec<u8>, Refusal> {
+    formatted(arguments).map_err(|error| match error {
+        FormatError::TooFew(required) => {
+            let (required, given) = (required + 1, arguments.len());
+
+            (b"ArgumentCountError".as_slice(), format!("{required} arguments are required, {given} given"))
+        }
+        FormatError::Refused(why) => (b"ValueError".as_slice(), why.into_owned()),
+    })
+}
+
+fn formatted(arguments: &[Mixed]) -> Result<Vec<u8>, FormatError> {
+    let format = bytes(at(arguments, 0));
+    let values = arguments.get(1..).unwrap_or_default();
+
+    format::sprintf(&format, values, &mut names::warn)
+}
+
+fn vsprintf(arguments: &[Mixed]) -> Result<Vec<u8>, Refusal> {
+    let mut given = vec![at(arguments, 0).clone()];
+    given.extend(values(at(arguments, 1))?);
+    match formatted(&given) {
+        Err(FormatError::TooFew(required)) => {
+            let why = format!("The arguments array must contain {required} items, {} given", given.len() - 1);
+
+            Err((b"ValueError", why))
+        }
+        _ => sprintf(&given),
+    }
 }
 
 fn printf(arguments: &[Mixed]) -> Given {
@@ -1608,33 +1912,6 @@ fn get_class(arguments: &[Mixed]) -> Given {
     }
 
     Ok(written(names::written(&class)))
-}
-
-fn str_replace(arguments: &[Mixed]) -> Given {
-    let list = |value: &Mixed| match value {
-        Mixed::Array(array) => array.iter().map(|(_, value)| bytes(&value)).collect(),
-        other => vec![bytes(other)],
-    };
-    let search: Vec<Vec<u8>> = list(at(arguments, 0));
-    // One replacement replaces every search string.
-    let replace: Vec<Vec<u8>> = match at(arguments, 1) {
-        Mixed::Array(_) => list(at(arguments, 1)),
-        one => vec![bytes(one); search.len()],
-    };
-    let search: Vec<&[u8]> = search.iter().map(Vec::as_slice).collect();
-    let replace: Vec<&[u8]> = replace.iter().map(Vec::as_slice).collect();
-    let replaced = |subject: &Mixed| written(string::str_replace(&search, &replace, &bytes(subject)));
-
-    Ok(match at(arguments, 2) {
-        Mixed::Array(subjects) => {
-            let mut held = subjects.clone();
-            for (key, value) in subjects.iter() {
-                held.insert(key, replaced(&value));
-            }
-            Mixed::Array(held)
-        }
-        subject => replaced(subject),
-    })
 }
 
 fn implode(arguments: &[Mixed]) -> Given {

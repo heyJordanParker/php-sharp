@@ -2,8 +2,6 @@
 
 use memchr::memchr;
 
-use crate::ctype::is_space;
-
 /// PHP's `str_getcsv`: the fields of one record, `escape` being `None` for PHP's `""`. An empty record is one field
 /// that is `None`, as PHP answers `[null]`.
 #[must_use]
@@ -13,7 +11,7 @@ pub fn str_getcsv(text: &[u8], delimiter: u8, enclosure: u8, escape: Option<u8>)
     let mut at = 0;
     loop {
         if at < limit {
-            let skipped = text[at..].iter().take_while(|&&byte| byte != delimiter && is_space(byte)).count();
+            let skipped = text[at..].iter().take_while(|&&byte| byte != delimiter && space(byte)).count();
             if at + skipped < limit && text[at + skipped] == enclosure {
                 at += skipped;
             }
@@ -38,13 +36,65 @@ pub fn str_getcsv(text: &[u8], delimiter: u8, enclosure: u8, escape: Option<u8>)
     }
 }
 
-/// The bytes of the one line end `text` ends with.
+/// How many bytes `php_fgetcsv` cuts as the line end of `text`. PHP reads the text's characters in its UTF-8 locale,
+/// passes over each byte that is part of none, and cuts by the last two characters, whatever bytes follow them.
 fn line_end(text: &[u8]) -> usize {
-    match text {
-        [.., b'\r', b'\n'] => 2,
-        [.., b'\r' | b'\n'] => 1,
+    let last = match text {
+        [.., b'\r', b'\n'] => return 2,
+        // The last byte alone decides.
+        [.., last] if last.is_ascii() && *last != b'\n' => [0, *last],
+        _ => last_characters(text),
+    };
+    match last {
+        [b'\r', b'\n'] => 2,
+        [_, b'\r' | b'\n'] => 1,
         _ => 0,
     }
+}
+
+/// `isspace` in PHP's `C.UTF-8` on Linux, where no byte above 127 is one. Apple's counts 0x85 and 0xA0.
+fn space(byte: u8) -> bool {
+    matches!(byte, b' ' | 0x09..=0x0D)
+}
+
+/// The first byte of each of the last two characters of `text`.
+fn last_characters(text: &[u8]) -> [u8; 2] {
+    let mut last = [0, 0];
+    let mut rest = text;
+    while let Some(&first) = rest.first() {
+        let length = character_length(rest);
+        if length.is_some() {
+            last = [last[1], first];
+        }
+        rest = &rest[length.unwrap_or(1)..];
+    }
+
+    last
+}
+
+/// The length of the character `text` starts with, as PHP's `mblen` reads one in glibc's UTF-8 locale: a code point up
+/// to `0x7FFF_FFFF` in its shortest form, and no surrogate.
+fn character_length(text: &[u8]) -> Option<usize> {
+    let first = *text.first()?;
+    // The least second byte of a shortest form that starts with `first`.
+    let (length, least) = match first {
+        0x00..=0x7F => return Some(1),
+        0xC2..=0xDF => (2, 0x80),
+        0xE0 => (3, 0xA0),
+        0xE1..=0xEF => (3, 0x80),
+        0xF0 => (4, 0x90),
+        0xF1..=0xF7 => (4, 0x80),
+        0xF8 => (5, 0x88),
+        0xF9..=0xFB => (5, 0x80),
+        0xFC => (6, 0x84),
+        0xFD => (6, 0x80),
+        _ => return None,
+    };
+    let tail = text.get(1..length)?;
+    let surrogate = first == 0xED && tail.first().is_some_and(|&second| second >= 0xA0);
+    let continued = tail.iter().all(|&byte| byte & 0xC0 == 0x80);
+
+    (continued && !surrogate && tail.first().is_some_and(|&second| second >= least)).then_some(length)
 }
 
 /// The field that opens with an enclosure at `at`, leaving `at` on the delimiter after it, or at `limit`.

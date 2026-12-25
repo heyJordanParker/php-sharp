@@ -70,7 +70,7 @@ pub fn str_contains(text: &[u8], needle: &[u8]) -> bool {
 const TRIES: usize = 64;
 
 /// Where `needle` first starts in `text`: at the places its first byte is, which are few in most texts.
-fn find(text: &[u8], needle: &[u8]) -> Option<usize> {
+pub(crate) fn find(text: &[u8], needle: &[u8]) -> Option<usize> {
     let [first, .., last] = *needle else {
         return needle.first().map_or(Some(0), |&byte| memchr(byte, text));
     };
@@ -112,7 +112,10 @@ pub fn rtrim<'text>(text: &'text [u8], characters: Option<&[u8]>, warn: &mut War
 #[inline]
 pub fn trim<'text>(text: &'text [u8], characters: Option<&[u8]>, warn: &mut Warn<'_>) -> &'text [u8] {
     match characters {
-        None => cut_start(cut_end(text, is_space), is_space),
+        None => {
+            let text = if text.len() < 32 { text } else { without_space_runs(text) };
+            cut_start(cut_end(text, is_space), is_space)
+        }
         Some(characters) => {
             let mask = mask(characters, warn);
             let taken = |byte: u8| mask[usize::from(byte)];
@@ -122,20 +125,26 @@ pub fn trim<'text>(text: &'text [u8], characters: Option<&[u8]>, warn: &mut Warn
 }
 
 /// What `trim` takes away when it is given no characters.
-const SPACES: [bool; 256] = {
-    let mut spaces = [false; 256];
-    spaces[b' ' as usize] = true;
-    spaces[b'\n' as usize] = true;
-    spaces[b'\r' as usize] = true;
-    spaces[b'\t' as usize] = true;
-    spaces[0x0B] = true;
-    spaces[0] = true;
-
-    spaces
-};
-
+#[inline]
 fn is_space(byte: u8) -> bool {
-    SPACES[usize::from(byte)]
+    matches!(byte, b' ' | b'\n' | b'\r' | b'\t' | 0x0B | 0)
+}
+
+/// `text` without the whole groups of 32 spaces at its two ends, each of which the compiler reads in vectors.
+fn without_space_runs(mut text: &[u8]) -> &[u8] {
+    let spaces = |group: &[u8; 32]| group.iter().fold(true, |all, &byte| all & is_space(byte));
+    while let Some((rest, group)) = text.split_last_chunk()
+        && spaces(group)
+    {
+        text = rest;
+    }
+    while let Some((group, rest)) = text.split_first_chunk()
+        && spaces(group)
+    {
+        text = rest;
+    }
+
+    text
 }
 
 fn cut_start(text: &[u8], taken: impl Fn(u8) -> bool) -> &[u8] {
@@ -171,19 +180,7 @@ pub fn bin2hex(data: &[u8]) -> Vec<u8> {
 /// PHP's `implode` of strings.
 #[must_use]
 pub fn implode(separator: &[u8], pieces: &[&[u8]]) -> Vec<u8> {
-    let separators = pieces.len().saturating_sub(1) * separator.len();
-    let mut joined = Vec::with_capacity(pieces.iter().map(|piece| piece.len()).sum::<usize>() + separators);
-    for (at, piece) in pieces.iter().enumerate() {
-        if at > 0 {
-            match *separator {
-                [byte] => joined.push(byte),
-                _ => joined.extend_from_slice(separator),
-            }
-        }
-        joined.extend_from_slice(piece);
-    }
-
-    joined
+    pieces.join(separator)
 }
 
 /// PHP's `explode`: `text` cut at each `separator`. A positive `limit` is the most pieces there are, the last holding
@@ -316,12 +313,18 @@ fn rfind(text: &[u8], needle: &[u8], first: u8) -> Option<usize> {
 /// `replace` is shorter.
 #[must_use]
 pub fn str_replace(search: &[&[u8]], replace: &[&[u8]], subject: &[u8]) -> Vec<u8> {
+    str_replace_counting(search, replace, subject, &mut 0)
+}
+
+/// [`str_replace`], which adds to `count` each text it gave way.
+#[must_use]
+pub fn str_replace_counting(search: &[&[u8]], replace: &[&[u8]], subject: &[u8], count: &mut usize) -> Vec<u8> {
     let mut text = Cow::Borrowed(subject);
     for (at, needle) in search.iter().enumerate().filter(|(_, needle)| !needle.is_empty()) {
         let replacement = replace.get(at).copied().unwrap_or_default();
         let replaced = match **needle {
-            [byte] => replaced(&text, memchr_iter(byte, &text), 1, replacement),
-            _ => replaced(&text, memmem::find_iter(&text, needle), needle.len(), replacement),
+            [byte] => replaced(&text, memchr_iter(byte, &text), 1, replacement, count),
+            _ => replaced(&text, memmem::find_iter(&text, needle), needle.len(), replacement, count),
         };
         if let Some(replaced) = replaced {
             text = Cow::Owned(replaced);
@@ -337,8 +340,10 @@ fn replaced(
     found: impl Iterator<Item = usize> + Clone,
     length: usize,
     replacement: &[u8],
+    total: &mut usize,
 ) -> Option<Vec<u8>> {
     let count = found.clone().count();
+    *total += count;
     if count == 0 {
         return None;
     }
@@ -356,11 +361,20 @@ fn replaced(
 
 /// PHP's `strtr` of bytes: each byte of `from` gives way to the byte at its place in `to`, as far as both reach.
 #[must_use]
+#[inline(always)]
 pub fn strtr(text: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
     let pairs = from.len().min(to.len());
     let (from, to) = (&from[..pairs], &to[..pairs]);
-    if pairs <= COMPARED_PAIRS && text.len() >= 64 {
-        return strtr_compared(text, from, to);
+    match pairs {
+        1 => return strtr_compared::<1>(text, from, to),
+        2 => return strtr_compared::<2>(text, from, to),
+        3 => return strtr_compared::<3>(text, from, to),
+        4 => return strtr_compared::<4>(text, from, to),
+        5 => return strtr_compared::<5>(text, from, to),
+        6 => return strtr_compared::<6>(text, from, to),
+        7 => return strtr_compared::<7>(text, from, to),
+        8 => return strtr_compared::<8>(text, from, to),
+        _ => {}
     }
     let mut table: [u8; 256] = std::array::from_fn(|byte| byte as u8);
     for (&from, &to) in from.iter().zip(to) {
@@ -370,31 +384,54 @@ pub fn strtr(text: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
     text.iter().map(|&byte| table[usize::from(byte)]).collect()
 }
 
-/// The most pairs `strtr` compares with each byte, past which its table is faster.
-const COMPARED_PAIRS: usize = 8;
+/// `strtr` of up to 8 pairs, which compares a vector of bytes at a time with each, where a table takes one byte at a
+/// time.
+#[inline(always)]
+fn strtr_compared<const PAIRS: usize>(text: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
+    let pairs: [(u8, u8); PAIRS] = std::array::from_fn(|pair| (from[pair], to[pair]));
+    if text.len() < 64 {
+        return text
+            .iter()
+            .map(|&byte| pairs.iter().fold(byte, |changed, &(from, to)| if byte == from { to } else { changed }))
+            .collect();
+    }
+    #[cfg(target_arch = "x86_64")]
+    if std::arch::is_x86_feature_detected!("avx2") {
+        // SAFETY: the processor has AVX2.
+        return unsafe { strtr_avx2(text, pairs) };
+    }
 
-/// `strtr` of a few pairs, which compares 32 bytes at a time with each. The compiler does that in vectors on every
-/// processor, where a table takes one byte at a time.
-#[inline(never)]
-fn strtr_compared(text: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
-    let changed_byte =
-        |byte: u8| from.iter().zip(to).fold(byte, |changed, (&from, &to)| if byte == from { to } else { changed });
+    strtr_vectors(text, pairs)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+fn strtr_avx2<const PAIRS: usize>(text: &[u8], pairs: [(u8, u8); PAIRS]) -> Vec<u8> {
+    strtr_vectors(text, pairs)
+}
+
+/// `text` is 32 bytes long or longer. The last vector ends at its end, over bytes the one before wrote, and reads them
+/// from `text` again.
+#[inline(always)]
+fn strtr_vectors<const PAIRS: usize>(text: &[u8], pairs: [(u8, u8); PAIRS]) -> Vec<u8> {
     let mut changed = Vec::with_capacity(text.len());
-    let (written, tail) = changed.spare_capacity_mut()[..text.len()].as_chunks_mut::<32>();
-    let (blocks, rest) = text.as_chunks::<32>();
-    for (written, block) in written.iter_mut().zip(blocks) {
-        let mut bytes = *block;
-        for (&from, &to) in from.iter().zip(to) {
-            for (byte, &read) in bytes.iter_mut().zip(block) {
+    let spare = &mut changed.spare_capacity_mut()[..text.len()];
+    let last = text.len() - 32;
+    let mut next = 0;
+    while next < text.len() {
+        let at = next.min(last);
+        next += 32;
+        let mut block = [0; 32];
+        block.copy_from_slice(&text[at..at + 32]);
+        let mut bytes = block;
+        for (from, to) in pairs {
+            for (byte, &read) in bytes.iter_mut().zip(&block) {
                 *byte = if read == from { to } else { *byte };
             }
         }
-        *written = bytes.map(MaybeUninit::new);
+        spare[at..at + 32].copy_from_slice(&bytes.map(MaybeUninit::new));
     }
-    for (written, &byte) in tail.iter_mut().zip(rest) {
-        written.write(changed_byte(byte));
-    }
-    // SAFETY: the two loops wrote each of the first `text.len()` bytes.
+    // SAFETY: the vectors wrote each of the first `text.len()` bytes.
     unsafe { changed.set_len(text.len()) };
 
     changed
@@ -471,6 +508,7 @@ pub fn ltrim<'text>(text: &'text [u8], characters: Option<&[u8]>, warn: &mut War
 /// # Panics
 ///
 /// Panics when the answer is longer than memory can be, where PHP ends the program.
+#[inline]
 pub fn str_repeat(text: &[u8], times: i64) -> Result<Vec<u8>, ValueError> {
     let Ok(times) = usize::try_from(times) else {
         return Err(ValueError("str_repeat(): Argument #2 ($times) must be greater than or equal to 0"));
@@ -570,6 +608,42 @@ fn span(text: &[u8], characters: &[u8], wanted: bool) -> i64 {
     };
 
     at.unwrap_or(text.len()) as i64
+}
+
+/// PHP's `strripos` with no offset: [`strrpos`] with ASCII letters lowered.
+#[must_use]
+pub fn strripos(text: &[u8], needle: &[u8]) -> Option<i64> {
+    strrpos(&text.to_ascii_lowercase(), &needle.to_ascii_lowercase())
+}
+
+/// PHP's `strrchr`: `text` from where the first byte of `needle` last is, or the part before it.
+#[must_use]
+pub fn strrchr<'text>(text: &'text [u8], needle: &[u8], before_needle: bool) -> Option<&'text [u8]> {
+    // An empty needle looks for the zero byte, which ends a C string.
+    let byte = needle.first().copied().unwrap_or(0);
+
+    memrchr(byte, text).map(|at| if before_needle { &text[..at] } else { &text[at..] })
+}
+
+/// PHP's `chunk_split`: `text` with `end` after each `length` bytes and after what is left.
+///
+/// # Errors
+///
+/// Returns PHP's `ValueError` for a `length` below 1.
+pub fn chunk_split(text: &[u8], length: i64, end: &[u8]) -> Result<Vec<u8>, ValueError> {
+    let Some(length) = usize::try_from(length).ok().filter(|&length| length > 0) else {
+        return Err(ValueError("chunk_split(): Argument #2 ($length) must be greater than 0"));
+    };
+    if text.is_empty() {
+        return Ok(end.to_vec());
+    }
+    let mut written = Vec::with_capacity(text.len() + text.len().div_ceil(length) * end.len());
+    for chunk in text.chunks(length) {
+        written.extend_from_slice(chunk);
+        written.extend_from_slice(end);
+    }
+
+    Ok(written)
 }
 
 /// PHP's `stripos`: where `needle` first starts in `text`, at `offset` or after it, with ASCII letters lowered.
@@ -807,8 +881,59 @@ fn mask(characters: &[u8], warn: &mut Warn<'_>) -> [bool; 256] {
 /// PHP's `crc32`.
 #[must_use]
 pub fn crc32(text: &[u8]) -> i64 {
+    if text.len() < CRC_FOLDED {
+        return i64::from(crc32_of_short(text));
+    }
     // The answer is in the low 32 bits.
     i64::from(crc_fast::checksum(crc_fast::CrcAlgorithm::Crc32IsoHdlc, text) as u32)
+}
+
+/// From this length, folding with carry-less multiplication is faster than tables.
+const CRC_FOLDED: usize = 64;
+
+/// What each byte adds to a CRC-32 from each place of a group of 8.
+static CRC_TABLES: [[u32; 256]; 8] = {
+    let mut tables = [[0; 256]; 8];
+    let mut byte = 0;
+    while byte < 256 {
+        let mut crc = byte as u32;
+        let mut bit = 0;
+        while bit < 8 {
+            crc = (crc >> 1) ^ if crc & 1 == 1 { 0xEDB8_8320 } else { 0 };
+            bit += 1;
+        }
+        tables[0][byte] = crc;
+        byte += 1;
+    }
+    let mut place = 1;
+    while place < 8 {
+        let mut byte = 0;
+        while byte < 256 {
+            let before = tables[place - 1][byte];
+            tables[place][byte] = (before >> 8) ^ tables[0][(before & 0xFF) as usize];
+            byte += 1;
+        }
+        place += 1;
+    }
+
+    tables
+};
+
+#[allow(clippy::little_endian_bytes, reason = "the CRC reads its bytes in this order on every machine")]
+fn crc32_of_short(text: &[u8]) -> u32 {
+    let at = |place: usize, byte: u32| CRC_TABLES[place][(byte & 0xFF) as usize];
+    let (groups, rest) = text.as_chunks::<8>();
+    let mut crc = u32::MAX;
+    for &[a, b, c, d, e, f, g, h] in groups {
+        let low = crc ^ u32::from_le_bytes([a, b, c, d]);
+        crc = at(7, low) ^ at(6, low >> 8) ^ at(5, low >> 16) ^ at(4, low >> 24);
+        crc ^= at(3, e.into()) ^ at(2, f.into()) ^ at(1, g.into()) ^ at(0, h.into());
+    }
+    for &byte in rest {
+        crc = (crc >> 8) ^ at(0, crc ^ u32::from(byte));
+    }
+
+    !crc
 }
 
 /// PHP's `strip_tags`, `php_strip_tags_ex`. `allow` holds the tags to keep, as `<a><br>`.
@@ -1076,7 +1201,10 @@ pub fn str_pad(text: &[u8], length: i64, pad: &[u8], side: i64) -> Result<Vec<u8
             ));
         }
     };
-    let mut padded = Vec::with_capacity(text.len() + added);
+    let mut padded = Vec::new();
+    if padded.try_reserve_exact(text.len() + added).is_err() {
+        crate::throw::sharp_out_of_memory();
+    }
     let fill = |padded: &mut Vec<u8>, count: usize| {
         let end = padded.len() + count;
         while padded.len() + pad.len() <= end {

@@ -27,6 +27,9 @@ pub struct Stream {
     ended: bool,
     /// Whether it writes where `echo` does, so what `echo` holds goes first.
     echoed: bool,
+    /// The names `opendir` read, and the next `readdir` gives, of a directory's stream.
+    entries: std::vec::IntoIter<Vec<u8>>,
+    listed: Vec<Vec<u8>>,
 }
 
 /// PHP's `fopen` of a local file or of one of the `php://` streams of a command line, or `None` where it returns false.
@@ -88,6 +91,56 @@ pub fn tmpfile() -> Option<Stream> {
     removed.ok().map(|()| Stream::of(file))
 }
 
+/// The names in the directory, `.` and `..` among them, in the order the system gives them.
+fn entries(path: &[u8]) -> std::io::Result<Vec<Vec<u8>>> {
+    let read = std::fs::read_dir(crate::file::local(path))?;
+    let mut names = vec![b".".to_vec(), b"..".to_vec()];
+    for entry in read {
+        names.push(entry?.file_name().into_vec());
+    }
+
+    Ok(names)
+}
+
+/// PHP's `opendir`, or `None` where it returns false.
+#[must_use]
+pub fn opendir(path: &[u8], warn: &mut Warn<'_>) -> Option<Stream> {
+    let opened = entries(path).and_then(|listed| Ok((File::open(crate::file::local(path))?, listed)));
+    match opened {
+        Ok((file, listed)) => Some(Stream { entries: listed.clone().into_iter(), listed, ..Stream::of(file) }),
+        Err(error) => {
+            let (path, why) = (String::from_utf8_lossy(path), crate::file::reason(&error));
+            warn(&format!("opendir({path}): Failed to open directory: {why}"));
+
+            None
+        }
+    }
+}
+
+/// PHP's `scandir`: the names sorted by their bytes, the other way where `order` is 1, and as the system gives them
+/// where it is 2. `None` where it returns false.
+#[must_use]
+pub fn scandir(path: &[u8], order: i64, warn: &mut Warn<'_>) -> Option<Vec<Vec<u8>>> {
+    match entries(path) {
+        Ok(mut names) => {
+            match order {
+                0 => names.sort_unstable(),
+                1 => names.sort_unstable_by(|one, two| two.cmp(one)),
+                _ => {}
+            }
+
+            Some(names)
+        }
+        Err(error) => {
+            let (shown, why) = (String::from_utf8_lossy(path), crate::file::reason(&error));
+            warn(&format!("scandir({shown}): Failed to open directory: {why}"));
+            warn(&format!("scandir(): (errno {}): {why}", error.raw_os_error().unwrap_or(0)));
+
+            None
+        }
+    }
+}
+
 impl From<OwnedFd> for Stream {
     fn from(descriptor: OwnedFd) -> Self {
         Stream::of(File::from(descriptor))
@@ -96,7 +149,59 @@ impl From<OwnedFd> for Stream {
 
 impl Stream {
     fn of(file: File) -> Self {
-        Self { file, buffer: Vec::new(), at: 0, ended: false, echoed: false }
+        let (entries, listed) = (Vec::new().into_iter(), Vec::new());
+
+        Self { file, buffer: Vec::new(), at: 0, ended: false, echoed: false, entries, listed }
+    }
+
+    /// PHP's `fseek`, where `whence` is C's: whether the stream moved there.
+    pub fn fseek(&mut self, offset: i64, whence: i64) -> bool {
+        let to = match whence {
+            1 => {
+                let ahead = i64::try_from(self.buffer.len() - self.at).unwrap_or(0);
+
+                offset.checked_sub(ahead).map(SeekFrom::Current)
+            }
+            2 => Some(SeekFrom::End(offset)),
+            _ => u64::try_from(offset).ok().map(SeekFrom::Start),
+        };
+        let moved = to.is_some_and(|to| self.file.seek(to).is_ok());
+        if moved {
+            self.buffer.clear();
+            self.at = 0;
+            self.ended = false;
+        }
+
+        moved
+    }
+
+    /// PHP's `ftell`, or `None` where it returns false.
+    pub fn ftell(&mut self) -> Option<i64> {
+        let ahead = (self.buffer.len() - self.at) as u64;
+
+        self.file.stream_position().ok().and_then(|at| i64::try_from(at.saturating_sub(ahead)).ok())
+    }
+
+    /// PHP's `fgetc`, or `None` where it returns false.
+    pub fn fgetc(&mut self) -> Option<Vec<u8>> {
+        let read = self.fread(1);
+
+        (!read.is_empty()).then_some(read)
+    }
+
+    /// PHP's `ftruncate`, which keeps the place the stream is at.
+    pub fn ftruncate(&mut self, size: u64) -> bool {
+        self.file.set_len(size).is_ok()
+    }
+
+    /// PHP's `readdir`, or `None` once every name is given.
+    pub fn readdir(&mut self) -> Option<Vec<u8>> {
+        self.entries.next()
+    }
+
+    /// PHP's `rewinddir`.
+    pub fn rewinddir(&mut self) {
+        self.entries = self.listed.clone().into_iter();
     }
 
     /// Reads once into the buffer, and answers how many bytes came.
