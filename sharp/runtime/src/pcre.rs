@@ -775,6 +775,34 @@ impl Drop for Matcher {
     }
 }
 
+/// Makes the instructions written from `start` to `end` the ones the processor runs, as libgcc's `__clear_cache` does.
+/// PCRE2's JIT calls it, and a program linked to musl's libraries alone has no other.
+///
+/// # Safety
+///
+/// `start` to `end` is memory the program holds.
+#[cfg(all(target_arch = "aarch64", target_env = "musl"))]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn __clear_cache(start: usize, end: usize) {
+    let kinds: u64;
+    // SAFETY: a program reads the sizes of the cache's lines from this register.
+    unsafe { std::arch::asm!("mrs {}, ctr_el0", out(reg) kinds) };
+    let data = 4_usize << ((kinds >> 16) & 15);
+    let instructions = 4_usize << (kinds & 15);
+    for line in (start & !(data - 1)..end).step_by(data) {
+        // SAFETY: the line is in memory the program holds.
+        unsafe { std::arch::asm!("dc cvau, {}", in(reg) line) };
+    }
+    // SAFETY: the barrier changes no memory.
+    unsafe { std::arch::asm!("dsb ish") };
+    for line in (start & !(instructions - 1)..end).step_by(instructions) {
+        // SAFETY: as above.
+        unsafe { std::arch::asm!("ic ivau, {}", in(reg) line) };
+    }
+    // SAFETY: the barriers change no memory.
+    unsafe { std::arch::asm!("dsb ish", "isb") };
+}
+
 /// The parts of pcre2.h, for 8-bit code units, that this file uses.
 mod ffi {
     use std::ffi::c_int;
