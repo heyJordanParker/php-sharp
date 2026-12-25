@@ -86,6 +86,11 @@ ZEND_TLS sharp_pool_thread *current;
 /* Whether the thread runs an item, so a first use of a class's statics takes the caller's. */
 ZEND_TLS bool running_item;
 
+bool sharp_pool_thread_runs(void)
+{
+	return current != NULL;
+}
+
 /* Copies. */
 
 typedef struct {
