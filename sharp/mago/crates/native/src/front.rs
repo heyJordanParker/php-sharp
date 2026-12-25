@@ -559,6 +559,8 @@ pub struct Declared {
     cases: Vec<(Vec<u8>, Option<mir::CaseValue>)>,
     /// What the case of a backed machine that the class is holds in [`VALUE`].
     value: Option<mir::CaseValue>,
+    /// The family the class is a variant of, by its key, and the name it goes by in it.
+    variant: Option<(Vec<u8>, Vec<u8>)>,
     /// What `Json.encode` writes for an object, each field by its name.
     json: Option<mir::Json<Vec<u8>>>,
     /// Each constant whose value is one of the platform's floats, which the checker gives no literal for.
@@ -2791,6 +2793,7 @@ impl<'program> Front<'program, '_> {
             cases: Vec::new(),
             constants: Vec::new(),
             json: None,
+            variant: None,
         })
     }
 
@@ -3642,7 +3645,17 @@ impl<'program> Front<'program, '_> {
             cases,
             constants,
             json: self.json_of(class),
+            variant: self.variant_of(self.codebase.class_key(word(self.checked.names().get(class.name)))),
         })
+    }
+
+    /// The family the class `name` is a variant of, and the name it goes by in it, spec section 10.
+    fn variant_of(&self, name: mago_word::Word) -> Option<(Vec<u8>, Vec<u8>)> {
+        let variant = self.codebase.get_class_like(name)?;
+        let family = self.codebase.family_of(variant)?;
+        let tag = self.codebase.variant_name(variant)?;
+
+        Some((family.name.as_bytes().to_ascii_lowercase(), tag.to_vec()))
     }
 
     /// What `Json.encode` writes for an object of `class`: the fields its `parse` reads, spec section 10. None for a
@@ -3786,6 +3799,12 @@ impl<'program> Front<'program, '_> {
                 constructs: false,
                 computes_value: false,
                 value: value.clone(),
+                variant: {
+                    let of: &[u8] = self.checked.names().get(class.name);
+                    let name = [of, b"\\", case.item.name().value].concat();
+
+                    self.variant_of(self.codebase.class_key(word(&name)))
+                },
                 json: {
                     let of: &[u8] = self.checked.names().get(class.name);
                     let name = [of, b"\\", case.item.name().value].concat();
@@ -7621,10 +7640,15 @@ impl<'program> Front<'program, '_> {
 
             return Ok(mir::Expression::Runtime("sharp_class_name", Type::Text, vec![value]));
         }
+        let given = match arguments.arguments.as_slice() {
+            [] => Some(None),
+            [Argument::Positional(value)] => Some(Some(value.value)),
+            _ => None,
+        };
         if target.as_deref() == Some(b"sharp\\classmembers")
-            && arguments.arguments.is_empty()
+            && let Some(given) = given
             && let Some(object) = object
-            && let Some(fact) = self.class_fact(body, name.value, object)?
+            && let Some(fact) = self.class_fact(body, name.value, object, given)?
         {
             return Ok(fact);
         }
