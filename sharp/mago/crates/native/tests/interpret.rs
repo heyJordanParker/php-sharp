@@ -970,6 +970,33 @@ echo first(1), first(2), ' ', (new Counter)->next(), ' ', (new Counter)->next();
     Ok(())
 }
 
+/// The lines PHP 8.5 prints for the same code.
+#[test]
+fn a_script_s_variables_are_the_globals_its_functions_name() -> Result<(), Box<dyn std::error::Error>> {
+    let folder = tempfile::tempdir()?;
+    let main_file = folder.path().join("main.php");
+    std::fs::write(
+        &main_file,
+        b"<?php
+function add($x) { global $held, $count; $held[] = $x; $count += 1; if ($count < 2) add('b'); return $count; }
+$held = []; $count = 0;
+echo add('a'), ' ', $count, ' ', implode(',', $held), ' ';
+$held[] = 'c';
+function read() { global $held, $unset; return count($held) . (int) isset($unset); }
+echo read();
+$set = function ($x) { global $count; $count = $x; };
+$set(7); echo ' ', $count;
+",
+    )?;
+    let mut output = Vec::new();
+
+    mago_native::eval::include(&main_file, false, &mut output)?;
+
+    assert_eq!(String::from_utf8(output)?, "2 2 a,b 30 7");
+
+    Ok(())
+}
+
 /// Each call PHP 8.5 answers this way: who reaches a private and a protected method, and what `__call` takes.
 #[test]
 fn a_call_by_name_reaches_what_php_lets_the_caller_reach() -> Result<(), Box<dyn std::error::Error>> {

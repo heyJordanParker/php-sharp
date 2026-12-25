@@ -24,6 +24,7 @@ use sharp_runtime::names::Kind;
 use sharp_runtime::names::Slot;
 use sharp_runtime::names::Visibility;
 use sharp_runtime::names::Words;
+use sharp_runtime::statics;
 use sharp_runtime::throw;
 use sharp_runtime::value::Text;
 
@@ -243,7 +244,12 @@ thread_local! {
 ///
 /// Returns the first construct that is not interpreted yet, or what ended the file early.
 pub fn include(path: &Path, once: bool, output: &mut impl Write) -> Result<Option<Mixed>, Box<dyn std::error::Error>> {
-    included(path, once, |prepared| prepared.evaluate(output))
+    // The file is the script, whose top-level variables are its globals.
+    let before = statics::sharp_script_scope();
+    let ran = included(path, once, |prepared| prepared.evaluate(output));
+    let _ = statics::in_function(!before);
+
+    ran
 }
 
 fn included(

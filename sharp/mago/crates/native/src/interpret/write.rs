@@ -87,6 +87,8 @@ struct Writer<'program> {
     locals: Vec<Slot>,
     instructions: Vec<Instruction>,
     lines: Vec<(u32, u32, u32)>,
+    /// The registers that are globals, each with its name.
+    globals: Vec<(Text, Register)>,
     /// The first free register of each file, and the most ever taken.
     next: [Register; 2],
     most: [Register; 2],
@@ -111,6 +113,7 @@ fn code(
         locals,
         instructions: Vec::new(),
         lines: Vec::new(),
+        globals: Vec::new(),
         next,
         most: next,
         loops: Vec::new(),
@@ -121,6 +124,7 @@ fn code(
     // A `void` function's last statement is no `return`.
     let nothing = writer.take(File::Word)?;
     writer.instructions.push(Instruction::Constant { to: nothing, word: 0 });
+    writer.leave_globals(None);
     writer.instructions.push(Instruction::Return { value: nothing });
 
     let parameters = writer.locals.iter().copied().zip(function.locals.iter().copied()).take(function.parameters);
@@ -139,6 +143,7 @@ fn code(
         class,
         instructions,
         lines: writer.lines,
+        globals: writer.globals,
         parameters,
         returns: function.returns,
         values,
@@ -320,6 +325,42 @@ impl Writer<'_> {
         class.fields.get(at).copied().ok_or_else(|| "A field the class does not have".to_owned())
     }
 
+    /// Writes an instruction that runs other code, which finds the globals in their table.
+    fn call_out(&mut self, mut instruction: Instruction) -> Result<(), String> {
+        if self.globals.is_empty() {
+            self.instructions.push(instruction);
+            return Ok(());
+        }
+        // A result that goes into a global waits in a register of its own, or the `Load` would undo it.
+        let result = match &mut instruction {
+            Instruction::CallNamed { to, .. } => Some(to),
+            Instruction::Call { to, .. } | Instruction::Invoke { to, .. } if to.file == File::Value => Some(&mut to.at),
+            _ => None,
+        };
+        let held = match result.filter(|to| self.globals.iter().any(|(_, register)| register == *to)) {
+            Some(result) => {
+                let held = self.take(File::Value)?;
+                Some((std::mem::replace(result, held), held))
+            }
+            None => None,
+        };
+        self.instructions.push(Instruction::Publish { kept: NONE, leaving: false });
+        self.instructions.push(instruction);
+        self.instructions.push(Instruction::Load);
+        if let Some((to, from)) = held {
+            self.instructions.push(Instruction::CopyValue { to, from });
+        }
+
+        Ok(())
+    }
+
+    /// Gives the globals back before the function returns the value `kept`, which stays in its register.
+    fn leave_globals(&mut self, kept: Option<Register>) {
+        if !self.globals.is_empty() {
+            self.instructions.push(Instruction::Publish { kept: kept.unwrap_or(NONE), leaving: true });
+        }
+    }
+
     fn call_named<'call>(
         &mut self,
         named: impl Iterator<Item = &'call Expression>,
@@ -339,7 +380,7 @@ impl Writer<'_> {
             self.write_to(argument, Slot { file: File::Value, at })?;
         }
         let count = advance(0, arguments.len())?;
-        self.instructions.push(Instruction::CallNamed { to, name, by, first, count });
+        self.call_out(Instruction::CallNamed { to, name, by, first, count })?;
 
         Ok(())
     }
@@ -553,6 +594,17 @@ impl Writer<'_> {
 
     fn statement(&mut self, statement: &Statement) -> Result<(), String> {
         match statement {
+            Statement::Global(names) => {
+                for (name, local) in names {
+                    let held = self.local(*local)?;
+                    if held.file != File::Value {
+                        return Err("A global that is not a value".to_owned());
+                    }
+                    self.globals.push((Text::new(name.clone()), held.at));
+                }
+                // Before the first of them the frame has none, as at its start.
+                self.instructions.push(Instruction::Load);
+            }
             Statement::Line(site) => {
                 let file = self.text(site.file.as_bytes());
                 self.lines.push((self.instructions.len() as u32, file, site.line));
@@ -682,6 +734,7 @@ impl Writer<'_> {
                     self.leave(0)?;
                     at
                 };
+                self.leave_globals((file == File::Value).then_some(value));
                 self.instructions.push(match file {
                     File::Word => Instruction::Return { value },
                     File::Value => Instruction::ReturnValue { value },
@@ -691,6 +744,7 @@ impl Writer<'_> {
                 self.leave(0)?;
                 let value = self.take(File::Word)?;
                 self.instructions.push(Instruction::Constant { to: value, word: 0 });
+                self.leave_globals(None);
                 self.instructions.push(Instruction::Return { value });
             }
             Statement::Try { body, catches, finally } => self.attempt(body, catches, finally)?,
@@ -938,7 +992,7 @@ impl Writer<'_> {
                 let files = parameters.iter().map(|slot| slot.file);
                 let [words, values] = self.arguments(&files.zip(arguments).collect::<Vec<_>>())?;
                 let function = function.0 as u32;
-                self.instructions.push(Instruction::Call { function, words, values, to: into });
+                self.call_out(Instruction::Call { function, words, values, to: into })?;
             }
             Expression::Invoke(slot, _, arguments) => {
                 let mut files = Vec::with_capacity(arguments.len());
@@ -948,7 +1002,7 @@ impl Writer<'_> {
                 let [words, values] = self.arguments(&files)?;
                 // The object is the first argument, so the callee's first value.
                 let (slot, object) = (advance(0, *slot)?, values);
-                self.instructions.push(Instruction::Invoke { slot, object, words, values, to: into });
+                self.call_out(Instruction::Invoke { slot, object, words, values, to: into })?;
             }
             Expression::Runtime("sharp_yield", _, passed) => {
                 let (value, key) = passed.split_last().ok_or("A `yield` of nothing")?;
@@ -1115,7 +1169,7 @@ impl Writer<'_> {
                 let gives = callee.returns.map_or(Ok(File::Word), file)?;
                 let unused = Slot { file: gives, at: self.take(gives)? };
                 let function = constructor.0 as u32;
-                self.instructions.push(Instruction::Call { function, words, values, to: unused });
+                self.call_out(Instruction::Call { function, words, values, to: unused })?;
                 self.copy(into, object);
             }
             Expression::Field(object, class, at) => {

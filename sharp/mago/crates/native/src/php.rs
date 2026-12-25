@@ -1745,7 +1745,11 @@ impl<'program> Front<'program> {
         if !self.scoped {
             included::declare_shared(&mut body, block.statements.as_slice(), &mut statements);
         }
-        for statement in block.statements.iter() {
+        let mut rest = block.statements.as_slice();
+        if self.script {
+            rest = self.leading_globals(&mut body, rest, &mut statements)?;
+        }
+        for statement in rest {
             let before = statements.len();
             self.statement(&mut body, statement, &mut statements)?;
             for written in &statements[before..] {

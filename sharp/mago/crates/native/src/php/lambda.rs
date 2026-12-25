@@ -197,7 +197,8 @@ impl Front<'_> {
                 statements.push(mir::Statement::Return(Some(given)));
             }
             Expression::Closure(closure) => {
-                for statement in closure.body.statements.iter() {
+                let block = closure.body.statements.as_slice();
+                for statement in self.leading_globals(&mut inner, block, &mut statements)? {
                     self.statement(&mut inner, statement, &mut statements)?;
                 }
             }
