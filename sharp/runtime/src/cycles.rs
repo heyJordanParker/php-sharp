@@ -124,8 +124,13 @@ pub fn gc_collect_cycles() -> i64 {
     }
     COLLECTING.set(true);
     let started = Instant::now();
-    // SAFETY: each root is live, since an object that dies is forgotten.
-    let freed = unsafe { collect(&ROOTS.take(), true) } as i64;
+    // What has code to run first is kept for another pass, so passes go on until one frees.
+    let freed = loop {
+        // SAFETY: each root is live, since an object that dies is forgotten.
+        if let Some(freed) = unsafe { collect(&ROOTS.take(), true) } {
+            break freed as i64;
+        }
+    };
     COLLECTING.set(false);
     SPENT.set(SPENT.get() + started.elapsed());
     RUNS.set(RUNS.get() + 1);
@@ -228,14 +233,15 @@ pub extern "C" fn sharp_paused_end() {
     }
 }
 
-/// Frees what the roots reach and nothing else holds.
+/// Frees what the roots reach and nothing else holds, and gives how many. Where one of those is a waiting generator
+/// with an open `finally`, it runs that code with every holder given back, frees nothing, and gives `None`.
 ///
 /// When `closes`, garbage that has a `finally` to run is closed and looked at again, and otherwise it stays.
 ///
 /// # Safety
 ///
 /// Each of `roots` is a live object whose table can visit what it holds.
-unsafe fn collect(roots: &HashSet<NonNull<Header>>, closes: bool) -> usize {
+unsafe fn collect(roots: &HashSet<NonNull<Header>>, closes: bool) -> Option<usize> {
     let mut colors: HashMap<NonNull<Header>, Color> = HashMap::new();
     let mut pending: Vec<NonNull<Header>> = Vec::new();
     for &root in roots {
@@ -279,6 +285,24 @@ unsafe fn collect(roots: &HashSet<NonNull<Header>>, closes: bool) -> usize {
         colors.iter().filter(|(_, color)| **color == Color::White).map(|(object, _)| *object).collect()
     };
     let mut garbage = white(&colors);
+    // SAFETY: no object is freed yet.
+    let generators: Vec<_> = garbage.iter().filter_map(|&object| unsafe { value::closing(object) }).collect();
+    if !generators.is_empty() {
+        for &object in &garbage {
+            // SAFETY: as above.
+            for (_, child) in unsafe { children(object) } {
+                // SAFETY: as above.
+                unsafe { add_holders(child, 1) };
+            }
+        }
+        for &object in &garbage {
+            // SAFETY: as above, and it has a visit, or it would not be here.
+            unsafe { sharp_cycle_root(object) };
+        }
+        generators.iter().for_each(Reference::close);
+
+        return None;
+    }
     let closing: Vec<(NonNull<Header>, Close)> = PAUSED.with_borrow(|paused| {
         garbage.iter().filter_map(|object| paused.get(object).map(|(_, close)| (*object, *close))).collect()
     });
@@ -309,7 +333,7 @@ unsafe fn collect(roots: &HashSet<NonNull<Header>>, closes: bool) -> usize {
             unsafe { collect(&ROOTS.take(), false) };
             // A closed body often lets its cycle go by counting alone, so what was found is what the run freed, which
             // decides when the next run is.
-            return garbage.len();
+            return Some(garbage.len());
         }
     }
     // Freeing an object releases what it holds. What takes part in a cycle already lost that holder, so its slot takes
