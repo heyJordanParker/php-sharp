@@ -1,5 +1,9 @@
 //! Zend/zend_ini_scanner.l and zend_ini_parser.y, and `parse_ini_string`'s arrays of ext/standard/basic_functions.c.
 
+use memchr::memchr;
+use memchr::memchr2_iter;
+use memchr::memchr3;
+
 use crate::Warn;
 use crate::defined;
 use crate::ini;
@@ -706,7 +710,12 @@ impl<'text> Lexer<'text> {
         }
         let start = self.at;
         let mut end = start;
-        while end < self.text.len() {
+        loop {
+            let Some(found) = memchr3(b'"', b'$', b'\\', &self.text[end..]) else {
+                end = self.text.len();
+                break;
+            };
+            end += found;
             match self.text[end] {
                 b'"' => break,
                 b'$' if self.byte(end + 1) == b'{' => break,
@@ -730,6 +739,10 @@ impl<'text> Lexer<'text> {
 
     /// The text of a quoted string: `\\`, `\$` and `\"` are the second byte, and any other escape is left.
     fn unescaped(&mut self, written: &[u8]) -> Vec<u8> {
+        if memchr(b'\\', written).is_none() {
+            self.line += lines(written);
+            return written.to_vec();
+        }
         let mut text = Vec::with_capacity(written.len());
         let mut at = 0;
         while at < written.len() {
@@ -789,6 +802,13 @@ impl<'text> Lexer<'text> {
 
         self.token(Kind::VarName, trimmed(&self.text[start..end]))
     }
+}
+
+/// How many lines end in the text.
+fn lines(text: &[u8]) -> u32 {
+    let ends = memchr2_iter(b'\n', b'\r', text).filter(|&at| text[at] == b'\n' || text.get(at + 1) != Some(&b'\n'));
+
+    ends.count() as u32
 }
 
 /// Whether a name may hold the byte.
