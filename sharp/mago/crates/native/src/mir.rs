@@ -421,6 +421,9 @@ pub enum Expression {
     /// A `List`, `Map` or `Set` as a value of any type: the PHP array of the shape, as sharp/runtime's `sharp_box`
     /// reads it.
     Collected(Vec<u8>, Box<Expression>),
+    /// Reads a value of any type into the collection of the shape, as sharp/runtime's `sharp_parse` does, and gives
+    /// whether every part fit. The first local then holds the collection, and the second else the problems of each part.
+    Parsed(Vec<u8>, Box<Expression>, Local, Local),
     /// Whether a value of any type is a value of the type: a `bool`, an `int`, a `float` or a `string`.
     IsKind(Type, Box<Expression>),
     /// Whether a value of any type is an object of one of the classes.

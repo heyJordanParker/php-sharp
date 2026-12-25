@@ -38,6 +38,7 @@ pub mod mt;
 pub mod network;
 pub mod number;
 pub mod pack;
+pub mod parse;
 pub mod pcre;
 pub mod process;
 pub mod random;
