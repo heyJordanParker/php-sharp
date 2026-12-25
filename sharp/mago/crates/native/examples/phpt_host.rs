@@ -35,7 +35,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let program = Program { classes, functions, main: FunctionId(0) };
     let object = written.with_extension("o");
     mago_native::llvm::write_object(&program, &object)?;
-    let system = System::MacOs { sdk: env::var("SHARP_SYSTEM_LIBRARIES")?.into() };
+    let libraries: PathBuf = env::var("SHARP_SYSTEM_LIBRARIES")?.into();
+    let system = if cfg!(target_os = "macos") { System::MacOs { sdk: libraries } } else { System::Musl { libraries } };
     mago_native::link::link(&object, env::var("SHARP_EVAL_ARCHIVE")?.as_ref(), &system, &written)?;
 
     Ok(())
