@@ -1022,18 +1022,23 @@ fn run_frames(
                             let base = given.next().unwrap_or(Mixed::Null);
                             names::look(base, &given.collect::<Vec<_>>(), from)
                         }
-                        (By::Property, [held, Mixed::String(name), ..]) => std_class::property(held, name),
-                        (By::Set, [held, Mixed::String(name), value]) => {
-                            std_class::set_property(held, name, value.clone());
-                            Mixed::Null
+                        (By::Property | By::Set | By::Isset | By::Remove | By::ToArray | By::Iterated, _) => {
+                            match (by, given.as_slice()) {
+                                (By::Property, [held, Mixed::String(name)]) => std_class::property(held, name),
+                                (By::Set, [held, Mixed::String(name), value]) => {
+                                    std_class::set_property(held, name, value.clone());
+                                    Mixed::Null
+                                }
+                                (By::Isset, [held, Mixed::String(name)]) => Mixed::Bool(std_class::isset(held, name)),
+                                (By::Remove, [held, Mixed::String(name)]) => {
+                                    std_class::unset(held, name);
+                                    Mixed::Null
+                                }
+                                (By::ToArray, [value]) => Mixed::Array(std_class::to_array(value)),
+                                (By::Iterated, [value]) => std_class::iterated(value),
+                                _ => return Err(Fault::Form),
+                            }
                         }
-                        (By::Isset, [held, Mixed::String(name), ..]) => Mixed::Bool(std_class::isset(held, name)),
-                        (By::Remove, [held, Mixed::String(name), ..]) => {
-                            std_class::unset(held, name);
-                            Mixed::Null
-                        }
-                        (By::ToArray, [value, ..]) => Mixed::Array(std_class::to_array(value)),
-                        (By::Iterated, [value, ..]) => std_class::iterated(value),
                         (By::Value, _) => {
                             let mut given = given.into_iter();
                             let callee = given.next().unwrap_or(Mixed::Null);
