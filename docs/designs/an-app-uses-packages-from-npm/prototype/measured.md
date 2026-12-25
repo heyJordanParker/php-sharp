@@ -10,3 +10,7 @@ packing four frameworks   6 s of processor time, types included. `sharp restore`
 ```
 
 Each framework is packed by itself, so the plugins of two that both use `.tsx` never meet. On the server a request's first call takes an idle program, and another starts when none is idle.
+
+## Where a package can run
+
+`where-it-runs.mjs` over 22 packages, each packed twice with esbuild and read once with acorn and eslint-scope: 3.4 s of processor time in all, 0.16 s for a package, once for each version. It found the right place for 20. For exceljs and jspdf it says browser only, because one branch of each uses `window` with no `typeof` beside it.
