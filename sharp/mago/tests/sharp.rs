@@ -712,6 +712,17 @@ fn view_workspace() -> tempfile::TempDir {
 }
 
 /// Runs `sharp move name target` in a fresh [`view_workspace`], which builds after it, and gives that project.
+#[test]
+fn rename_takes_the_new_name_where_a_view_writes_the_old_one() {
+    let project = view_workspace();
+    let output = run(project.path(), "rename", &["Order.number", "code"]);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+
+    let row = std::fs::read_to_string(project.path().join("src/App/Shop/OrderRow.sharphtml")).unwrap();
+    assert!(row.contains("@this.order.code"), "{row}");
+    analyzes_clean(project.path());
+}
+
 fn moved_view_workspace(name: &str, target: &str) -> tempfile::TempDir {
     let directory = view_workspace();
     let output = run(directory.path(), "move", &[name, target]);
