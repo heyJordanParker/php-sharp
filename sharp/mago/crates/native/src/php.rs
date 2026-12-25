@@ -420,6 +420,8 @@ struct Body {
     unset: HashSet<usize>,
     /// Where a method that runs text holds its variables for it.
     scope: Option<scope::Scope>,
+    /// The expressions already in a local, by where they stand, which run once however often they are read.
+    held: HashMap<(u32, u32), (mir::Local, Type)>,
 }
 
 impl Body {
@@ -2429,6 +2431,9 @@ impl<'program> Front<'program> {
             {
                 return self.script_assign(body, expression, assignment.lhs, None, assignment.rhs);
             }
+            Expression::Assignment(assignment) if matches!(assignment.operator, AssignmentOperator::Coalesce(_)) => {
+                return self.coalesce_assigned(body, assignment.lhs, assignment.rhs);
+            }
             Expression::Assignment(assignment)
                 if matches!(assignment.operator, AssignmentOperator::Assign(_))
                     && matches!(assignment.lhs, Expression::Array(_) | Expression::List(_)) =>
@@ -2699,8 +2704,12 @@ impl<'program> Front<'program> {
     }
 
     fn value(&mut self, body: &mut Body, expression: &Expression<'_>) -> Result<Value, Unsupported> {
+        if let Some((local, kind)) = body.held.get(&assign::place_of(expression)) {
+            return Ok((mir::Expression::Local(*local), *kind));
+        }
         match expression {
             Expression::Parenthesized(inner) => self.value(body, inner.expression),
+            Expression::Assignment(assignment) => self.assigned(body, expression, assignment.lhs),
             Expression::Literal(Literal::Integer(integer)) => {
                 match integer.value.and_then(|value| i64::try_from(value).ok()) {
                     Some(value) => Ok((mir::Expression::Int(value), Type::Int)),
