@@ -5,6 +5,8 @@ use std::ffi::OsStr;
 use std::ffi::c_void;
 use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
+use std::panic::AssertUnwindSafe;
+use std::panic::catch_unwind;
 use std::path::Path;
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -226,9 +228,9 @@ unsafe extern "C" fn run_maker(context: *const c_void, arguments: *const Words, 
     // SAFETY: the caller gives `count` values, and one holder of each.
     let given = unsafe { taken(arguments, count) };
     let arguments = std::iter::once(object.clone()).chain(given).collect();
-    let constructed = maker.prepared.call(maker.constructor, arguments, &mut Console);
+    let constructed = guarded(|| Ok(maker.prepared.call(maker.constructor, arguments, &mut Console)?));
 
-    ended(constructed.map(|_| Words::new(object)).map_err(Into::into))
+    ended(constructed.map(|_| Words::new(object)))
 }
 
 /// The values a caller gives up.
@@ -254,9 +256,9 @@ unsafe extern "C" fn run_declared(context: *const c_void, arguments: *const Word
     let declared = unsafe { &*context.cast::<Declared>() };
     // SAFETY: the caller gives `count` values, and one holder of each.
     let arguments = unsafe { taken(arguments, count) };
-    let returned = declared.prepared.call(declared.function, arguments, &mut Console);
+    let returned = guarded(|| Ok(declared.prepared.call(declared.function, arguments, &mut Console)?));
 
-    ended(returned.map(Words::new).map_err(Into::into))
+    ended(returned.map(Words::new))
 }
 
 /// What an `eval` in compiled PHP calls. What the text prints goes where the program's own output goes.
@@ -272,7 +274,7 @@ unsafe extern "C" fn run_declared(context: *const c_void, arguments: *const Word
 ///
 /// # Panics
 ///
-/// Panics where the text is not interpreted yet, or ends early.
+/// Panics where the text fails and the program has no compiled class of what that throws.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sharp_eval(
     text: Text,
@@ -287,7 +289,7 @@ pub unsafe extern "C" fn sharp_eval(
     // SAFETY: the caller gives one holder of it.
     let this = unsafe { this.take() };
     let file = String::from_utf8_lossy(&file);
-    let returned = run_with(scope, |scope| run_in(&text, &file, scope, this, &class, &mut Console));
+    let returned = run_with(scope, |scope| guarded(|| run_in(&text, &file, scope, this, &class, &mut Console)));
 
     ended(returned.map(Words::new))
 }
@@ -301,7 +303,7 @@ pub unsafe extern "C" fn sharp_eval(
 ///
 /// # Panics
 ///
-/// Panics where the file is not interpreted yet, or ends early.
+/// As `sharp_eval`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sharp_include(
     path: Text,
@@ -326,7 +328,7 @@ pub unsafe extern "C" fn sharp_include(
 ///
 /// # Panics
 ///
-/// Panics for a file that is not there, and where `sharp_include` does.
+/// As `sharp_eval`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sharp_require(
     path: Text,
@@ -339,8 +341,10 @@ pub unsafe extern "C" fn sharp_require(
     drop(called);
     // SAFETY: the caller gives one holder of it.
     let this = unsafe { this.take() };
-    let returned = included_in(&path, once, scope, this, &class).map(|found| {
-        Words::new(found.unwrap_or_else(|| panic!("require: no file at {}", String::from_utf8_lossy(&path))))
+    let returned = included_in(&path, once, scope, this, &class).and_then(|found| {
+        let missing = || format!("require: no file at {}", String::from_utf8_lossy(&path));
+
+        Ok(Words::new(found.ok_or_else(missing)?))
     });
 
     ended(returned)
@@ -354,19 +358,44 @@ fn included_in(
     class: &[u8],
 ) -> Result<Option<Mixed>, Box<dyn std::error::Error>> {
     let path = Path::new(OsStr::from_bytes(path));
-    run_with(scope, |scope| included(path, once, |prepared| prepared.evaluate_in(scope, this, class, &mut Console)))
+    run_with(scope, |scope| {
+        guarded(|| included(path, once, |prepared| prepared.evaluate_in(scope, this, class, &mut Console)))
+    })
 }
 
-/// What compiled code gets from a text: its result, or nothing when it threw, which `sharp_thrown` then gives.
+/// What compiled code gets from a text: its result, or nothing when it threw, which `sharp_thrown` then gives. A text
+/// that is refused or fails throws too, so it ends the program only where no code catches that.
 fn ended(returned: Result<Words, Box<dyn std::error::Error>>) -> Words {
     returned.unwrap_or_else(|error| {
-        let unparsed = error.downcast_ref::<Unparsed>();
-        if throw::throwing() || unparsed.is_some_and(raise_unparsed) {
-            Words::default()
-        } else {
-            panic!("{error}")
-        }
+        let thrown = throw::throwing()
+            || match error.downcast_ref::<Unparsed>() {
+                Some(unparsed) => raise_unparsed(unparsed),
+                None => raise_failure(&error.to_string()),
+            };
+        assert!(thrown, "{error}");
+
+        Words::default()
     })
+}
+
+/// Runs a text, and gives what stopped it in the runtime as its error.
+fn guarded<T>(run: impl FnOnce() -> Result<T, Box<dyn std::error::Error>>) -> Result<T, Box<dyn std::error::Error>> {
+    catch_unwind(AssertUnwindSafe(run)).unwrap_or_else(|payload| {
+        let written = payload.downcast_ref::<String>().map(String::as_str);
+        let why = written.or_else(|| payload.downcast_ref::<&str>().copied());
+
+        Err(why.unwrap_or("The text stopped").into())
+    })
+}
+
+/// Throws what PHP throws for the failure to the compiled code that ran the text.
+fn raise_failure(why: &str) -> bool {
+    let type_error = why.strip_prefix("TypeError: ");
+    let operands = why.starts_with("Unsupported operand types") || why.starts_with("Illegal offset type");
+    match type_error {
+        Some(why) => names::raise(b"TypeError", why),
+        None => names::raise(if operands { b"TypeError" } else { b"Error" }, why),
+    }
 }
 
 /// Throws PHP's `ParseError` to the compiled code that ran the text.
