@@ -229,7 +229,7 @@ unsafe fn export(value: *const u8, shape: &[u8], indent: usize, out: &mut Vec<u8
             // SAFETY: a tuple is the pointer to its object.
             let object = unsafe { read::<*const u8>(value) };
             // The elements follow the object's header of two words, each at its own alignment.
-            let mut offset = 16_usize;
+            let mut offset = 16usize;
             let mut shapes = shapes;
             for index in 0..*count {
                 let (element, rest) = shapes.split_at(shape_length(shapes));
