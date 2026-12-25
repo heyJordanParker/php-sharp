@@ -109,25 +109,39 @@ A page with a live stream never has zero open requests, so its clock has to move
 
 ## A page at rest
 
-`prototype/finish.mjs`, the same ten pages, each finished once nothing changed for one second of its own time. Load 12 to 51. "Real" is wall time.
+`prototype/rest.mjs` is the rule of a call's end, `prototype/pages.mjs` runs it on the ten pages, and `tests-that-click/prototype/tests.mjs` on whole tests. Chrome 159, Linux x86-64, 32 processors.
+
+Ten pages, three visits each, ten visits at once, at a load of 138 to 265. The second call is one press of Tab:
 
 ```text
-page                      real, each run                    ends
-bbc.com/news              2.5 to 4.1 s                      at rest
-github.com, a repository  4.3, 4.5 s                        30 s of its time, it moves without end
-wikipedia.org, an article 0.7 s                             at rest
-stripe.com                5.0, 5.8 s                        30 s of its time, it moves without end
-apple.com/iphone          1.8 s                             at rest
-news.ycombinator.com      1.1 s, once 8.6 s                 at rest
-vercel.com                4.1 s                             at rest
-nytimes.com               1.2 s                             at rest, it refuses a headless Chrome
-tailwindcss.com           1.4, 2.4 s                        at rest, once 30 s of its time
-allbirds.com              6.5 to 12.2 s                     at rest, a request held for 3 real seconds given up
+page                      goto, real       ends at                       second call, real
+bbc.com/news              10.8 to 13.2 s   30 s of its time              1.3 s, 5 s of its time
+github.com, a repository  1.3 to 2.8 s     rest                          0.02 to 0.20 s
+wikipedia.org, an article 0.6 to 3.3 s     rest                          0.01 to 0.03 s
+stripe.com                1.1 to 2.9 s     rest                          0.01 to 0.03 s
+apple.com/iphone          1.0 to 5.6 s     rest                          0.01 to 0.02 s
+news.ycombinator.com      1.0 to 1.2 s     rest                          0.01 s
+vercel.com                10.2 to 14.4 s   30 s of its time              1.5 to 2.3 s
+nytimes.com               1.1 to 1.3 s     rest, it refuses headless     0.01 s
+tailwindcss.com           10.0 to 14.6 s   30 s of its time              1.4 to 2.4 s
+allbirds.com              4.1 to 5.0 s     rest, 2,349 or 2,855 letters  0.12 to 0.20 s
 ```
 
-github.com and stripe.com ran with half a second. With half a second, allbirds.com once ended at 1,496 of its 2,381 characters. With one second, 4 of 4 runs had all of them.
+Whole tests, each with an app, a visitor and a clock of its own, and Playwright doing the same visit as 32 programs with a Chrome each, in turn. Bun ran both:
 
-A live stream is a request that never ends, and so is a shop's open connection to its chat. A request without an end after 3 real seconds therefore no longer holds the page. The 3 is our own number: allbirds.com came to rest with it in each of 6 runs with one second, and never without it.
+```text
+                                    load      real
+30, one after the other             61        50 ms each
+1,024, 32 at once, 8 Chromes        57, 50    5.3 s, 7.5 s
+Playwright, 1,024 by 32 workers     57, 52    31.1 s, 29.4 s
+300 with a countdown and a drawing
+  loop on the page                  37 to 92  1.8 to 3.1 s, none failed
+10,000, 32 at once, 8 Chromes       89        not ended after 100 s
+```
+
+Playwright's visit holds the search's 300 real ms, 9.6 s of each worker's time.
+
+**One fault of the prototype is open.** At a load of 138, 13 of 1,024 tests ended with a request the app had answered and Chrome never gave to the page. At a load of 37 to 95 none of 3,972 did. Its cause is not found, and `## Done when` holds the library to none.
 
 ## Copies of a running browser
 

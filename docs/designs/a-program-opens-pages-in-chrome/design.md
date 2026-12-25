@@ -117,10 +117,10 @@ UX.md: none.
 
 - **A new visitor goes to the first Chrome with fewer than four.** When each has four, the library starts another, up to a quarter of the machine's processors, because one Chrome hands out all its work in one process. A Chrome after the first ends with its last visitor.
 - **The app's threads share them.** Each Chrome writes its address and its count of visitors into a numbered folder that one thread can create. The address answers this machine alone.
-- **It never outlives the app.** Each ends when the pipe of `Process.start` closes, so also after `kill -9`. The open pages of one that dies throw `BrowserClosedException`, and the next page starts it again.
+- **It never outlives the app.** Each ends when the pipe of `Process.start` closes, also after `kill -9`. The open pages of one that dies throw `BrowserClosedException`, and the next page starts it again.
 - **Each `newContext` is a visitor of its own** and starts from nothing. `newPage` on the browser makes both, and disposing the page ends both. No tab is used twice.
 - **Each call ends when the page is at rest,** and the app's `Clock` holds the page's time. `### API` says when that is.
-- **Its cost.** A visitor who types, clicks and reads the answer takes 33 ms, and 83 ms in Playwright. 1,000 of them take 3.1 s, and 6.8 s with Playwright's 32 workers, on Linux with 32 processors at a load of 14. Ten pages of other companies were finished after 0.7 to 12.2 s, and none lost text that a real visit of 15 s shows.
+- **Its cost.** A visitor who opens an app of its own, searches, clicks and reads the answer takes 50 ms alone. 1,024 of them took 5.3 and 7.5 s, and 31.1 and 29.4 s with Playwright's 32 workers, in turn on one busy Linux machine. Ten pages of other companies all ended, after 0.6 to 14.6 s.
 
 [measured.md](measured.md) holds every run, and why a copy of a running browser gains nothing.
 
@@ -214,10 +214,13 @@ Deviations:
 
 A call that can change the page, such as `goto` or `click`, ends at the first of these:
 
-- **For one second of the page's time nothing changed on it and no request was open.** Lighthouse calls a page quiet after the same second. An animation that ends is moved to its end, and a request open for 3 real seconds no longer counts, as [measured.md](measured.md) explains.
-- **30 seconds of its time have passed,** Playwright's own limit. A page that moves without end stops there after 4 to 6 real seconds, and the call goes on with what it shows.
+- **The page has nothing left to do.** No request is open, no timer that runs once is due within a second, and no animation is on its way to its end. The page's time moves to each such timer and no further, and stands while a request is open. So a slow server changes nothing that the page shows.
+- **Nothing on it changed for a second of its time,** with no request open.
+- **30 seconds of its time have passed** for `goto`, and 5 for any other call, Playwright's own two limits. A page that moves without end stops there, and the call goes on with what it shows.
 
-**The app's `Clock` alone holds the time,** and a call's wait is a `sleep` on it. A `FakeClock` moves the app and the page together, and both stand still between two calls. On `SystemClock` Chrome jumps over the idle part. The page is then at most 30 seconds ahead, and stands still until the app's clock is there too.
+A timer that comes back, a drawing loop, a live stream and a worker's own requests hold no call, as Angular's `flush` leaves periodic timers alone. So a countdown beside a cart costs a click nothing. A request with no answer after 30 real seconds throws a `TimeoutException` that names it.
+
+**The app's `Clock` holds the time,** and a call's wait is a `sleep` on it. A `FakeClock` moves the app and the page together. On `SystemClock` the page's time runs ahead by what it skipped, and never waits for the app's.
 
 **On a `FakeRandom` a page's random numbers and ids come from it,** in workers too. On `SystemRandom` Chrome's own stay, since a stranger's page may make a key of them.
 
@@ -266,11 +269,11 @@ Designs:
 - On Linux and macOS, the invoice of `## UX` is a PDF of one A4 page with the order's number, and the program under `### API` gives the prices and a full-page PNG.
 - An image from `sharp publish --container` prints the same PDF, with no Node or Bun in it. As root it throws the exception of `## UX`.
 - 1,000 visitors who open a page, type, click and read the answer take at most half of the time of Playwright's 32 workers, starts included. The program sets nothing.
-- The program saves the ten pages of [measured.md](measured.md) with `goto` and `screenshot` alone, ten times each. Each has the text it has after 15 real seconds.
+- The program saves the ten pages of [measured.md](measured.md) with `goto` and `screenshot` alone, ten times each, also while other work holds the machine at four times its processors. Each has the text it has after 15 real seconds.
 - Every browser call of those 3,141 lines has its call in `Sharp.Browser`, shown as a list of both.
 
 ## Revisions
 
-- 7: each call ends when the page is at rest, in place of a `runFor` with a guessed number. The app's clock alone holds the time. Each idea of the wider search stands with its outcome.
-- 6: a page lives on the app's clock and chance, and Playwright's own `Clock` goes.
+- 8: a call waits for what the page still has to do, and no more, so a countdown holds nothing and a slow server is waited for. The times are of this rule.
+- 6, 7: a page lives on the app's clock and chance, and each call ends by itself.
 - 1 to 5: Chrome as a dependency of a package, sandboxed, started by the library. Refused in 3: a closed tab for the next visitor.
