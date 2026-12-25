@@ -207,8 +207,18 @@ pub struct ClassConstant {
     pub value: Mixed,
 }
 
+/// What a declared name is: `class_exists` takes an enum for a class, and no interface or trait.
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum Declares {
+    #[default]
+    Class,
+    Interface,
+    Trait,
+}
+
 #[derive(Default)]
 struct Class {
+    declares: Declares,
     /// The name as the class declares it.
     name: Vec<u8>,
     /// The class it extends, or nothing.
@@ -224,6 +234,22 @@ struct Class {
     /// Whether the interpreter runs it, so its objects are no compiled ones.
     interpreted: bool,
 }
+
+/// PHP's interfaces, as each declares its name.
+const INTERFACES: [&str; 12] = [
+    "ArrayAccess",
+    "BackedEnum",
+    "Countable",
+    "DateTimeInterface",
+    "Iterator",
+    "IteratorAggregate",
+    "JsonSerializable",
+    "Serializable",
+    "Stringable",
+    "Throwable",
+    "Traversable",
+    "UnitEnum",
+];
 
 #[derive(Default)]
 struct Names {
@@ -426,6 +452,48 @@ pub fn declare_constant(
     let callable = Callable { call, context };
     let constant = Constant { visibility, declared_by: declared_by.to_vec(), case, callable };
     held.constants.insert(name.to_vec(), constant);
+}
+
+/// Declares an interface, and the ones it extends.
+pub fn declare_interface(name: &[u8], extends: &[Vec<u8>]) {
+    declare_as(name, Declares::Interface);
+    declare_interfaces(name, extends);
+}
+
+/// Declares a trait.
+pub fn declare_trait(name: &[u8]) {
+    declare_as(name, Declares::Trait);
+}
+
+fn declare_as(name: &[u8], declares: Declares) {
+    let mut names = NAMES.write().unwrap_or_else(PoisonError::into_inner);
+    let held = names.classes.entry(folded(name)).or_default();
+    held.name = name.to_vec();
+    held.declares = declares;
+}
+
+/// Whether a class or an enum of the name is declared, as `class_exists` asks.
+#[must_use]
+pub fn is_class(name: &[u8]) -> bool {
+    declares(name, Declares::Class)
+}
+
+/// Whether an interface of the name is declared.
+#[must_use]
+pub fn is_interface(name: &[u8]) -> bool {
+    declares(name, Declares::Interface)
+}
+
+/// Whether a trait of the name is declared.
+#[must_use]
+pub fn is_trait(name: &[u8]) -> bool {
+    declares(name, Declares::Trait)
+}
+
+fn declares(name: &[u8], wanted: Declares) -> bool {
+    let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
+
+    names.classes.get(&names.named(name)).is_some_and(|held| held.declares == wanted)
 }
 
 /// The class's constant of the name: its own, or one it has from a parent or an interface, which a private one is not.
@@ -673,37 +741,27 @@ impl Names {
         Some((key, self.classes.get(key)?))
     }
 
-    /// Whether the class is the ancestor or extends it. Both names are folded.
-    /// Whether `ancestor` is above the class of the folded name `class`, as its parent or its interface.
-    fn reaches(&self, class: &[u8], ancestor: &[u8]) -> bool {
-        self.classes.get(class).is_some_and(|held| {
-            std::iter::once(&held.parent).chain(&held.interfaces).filter(|above| !above.is_empty()).any(|above| {
-                let above = self.named(above);
-
-                above == ancestor || self.reaches(&above, ancestor)
-            })
-        })
-    }
-
-    /// Adds the interfaces of the class of the folded name, those of its parent first.
+    /// Adds what the class of the folded name is below, and what its parents are.
     fn gather(&self, class: &[u8], interfaces: &mut Vec<Vec<u8>>) {
         let Some(held) = self.classes.get(class) else {
             return;
         };
         if !held.parent.is_empty() {
-            self.gather(&self.named(&held.parent), interfaces);
+            self.gather(&held.parent, interfaces);
         }
-        for interface in &held.interfaces {
-            let interface = self.named(interface);
-            self.gather(&interface, interfaces);
-            if !interfaces.contains(&interface) {
-                interfaces.push(interface);
+        for above in &held.above {
+            if !interfaces.contains(above) {
+                interfaces.push(above.clone());
             }
         }
     }
 
     fn declared_name(&self, key: &[u8]) -> Vec<u8> {
-        self.classes.get(key).map_or_else(|| key.to_vec(), |class| class.name.clone())
+        let declared = self.classes.get(key).filter(|class| !class.name.is_empty()).map(|class| class.name.clone());
+        // PHP's own interfaces are declared by no program.
+        let own = || INTERFACES.iter().find(|name| name.as_bytes().eq_ignore_ascii_case(key));
+
+        declared.or_else(|| own().map(|name| name.as_bytes().to_vec())).unwrap_or_else(|| key.to_vec())
     }
 
     fn descends(&self, class: &[u8], ancestor: &[u8]) -> bool {
@@ -1238,7 +1296,7 @@ pub fn extends(class: &[u8], of: &[u8], itself: bool) -> bool {
     let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
     let (class, of) = (names.named(class), names.named(of));
 
-    if class == of { itself && names.classes.contains_key(&class) } else { names.reaches(&class, &of) }
+    if class == of { itself && names.classes.contains_key(&class) } else { names.descends(&class, &of) }
 }
 
 /// The classes above the class of the name, as each declares its name, the nearest first.
@@ -1261,6 +1319,12 @@ pub fn interfaces_of(class: &[u8]) -> Vec<Vec<u8>> {
     let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
     let mut interfaces = Vec::new();
     names.gather(&names.named(class), &mut interfaces);
+
+    let mut at = names.named(class);
+    while let Some(parent) = names.classes.get(&at).map(|held| &held.parent).filter(|parent| !parent.is_empty()) {
+        at = names.named(parent);
+        interfaces.retain(|interface| *interface != at);
+    }
 
     interfaces.iter().map(|interface| names.declared_name(interface)).collect()
 }
@@ -1806,7 +1870,7 @@ pub extern "C" fn sharp_declare_function(name: Text, call: Call, context: *const
 pub extern "C" fn sharp_declare_interfaces(name: Text, above: Text) {
     let (name, above) = (std::mem::ManuallyDrop::new(name), std::mem::ManuallyDrop::new(above));
 
-    declare_interfaces(&name, &parted(&above));
+    declare_interface(&name, &parted(&above));
 }
 
 fn parted(names: &[u8]) -> Vec<Vec<u8>> {
