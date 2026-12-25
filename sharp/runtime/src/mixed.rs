@@ -420,21 +420,36 @@ enum Store {
     Table(Keyed),
 }
 
+/// Most lists hold no counted value, and such a one is freed whole, with no step a value.
+impl Drop for Store {
+    fn drop(&mut self) {
+        if let Store::List(values) = self
+            && !any_counted(values)
+        {
+            // SAFETY: none of the values owns anything, so forgetting them leaks nothing.
+            unsafe { values.set_len(0) };
+        }
+    }
+}
+
 impl Body for Store {
     const TABLES: Option<&'static Tables> = Some(&ARRAYS);
 }
 
 pub(crate) static ARRAYS: Tables = Tables::of::<Store>(visit_store);
 
+/// Whether a value of `values` is counted, which this asks without a branch a value.
+fn any_counted(values: &[Mixed]) -> bool {
+    values.iter().fold(false, |counted, value| {
+        counted | !matches!(value, Mixed::Null | Mixed::Bool(_) | Mixed::Int(_) | Mixed::Float(_))
+    })
+}
+
 /// Gives each counted value of `values` the holder a copy of their bytes is, and says whether one of them is an array or
 /// an object.
 fn hold_again(values: &[Mixed]) -> bool {
     let mut cyclic = false;
-    // Most lists hold no counted value, which this asks without a branch a value.
-    let counted = values.iter().fold(false, |counted, value| {
-        counted | !matches!(value, Mixed::Null | Mixed::Bool(_) | Mixed::Int(_) | Mixed::Float(_))
-    });
-    if counted {
+    if any_counted(values) {
         for value in values {
             match value {
                 Mixed::Null | Mixed::Bool(_) | Mixed::Int(_) | Mixed::Float(_) => {}
@@ -574,6 +589,7 @@ impl Array {
     }
 
     /// What `value` is written into: an array that takes an array or an object can be in a cycle from then on.
+    #[inline]
     fn taking(&mut self, value: &Mixed) -> &mut Store {
         // The copy of a shared array comes first, so it is the copy that is colored.
         self.own();
@@ -729,6 +745,7 @@ impl Array {
         }
     }
 
+    #[inline]
     pub fn insert(&mut self, key: Key, value: Mixed) {
         let cyclic = can_cycle(&value);
         // The copy of a shared array comes first, so it is the copy that is colored.
@@ -838,6 +855,7 @@ impl Array {
     }
 
     /// PHP's `$array[] = $value`.
+    #[inline]
     pub fn push(&mut self, value: Mixed) {
         match self.taking(&value) {
             Store::List(values) => values.push(value),
