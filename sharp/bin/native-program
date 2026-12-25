@@ -8361,5 +8361,47 @@ count int false false true int
 OUTPUT
 echo "The native program's generic definition ran as expected."
 
+# A property of a named tuple type keeps the names in its class value, spec sections 25 and 30.
+cd "$project"
+"$sharp" new console tuple-names-app
+cd tuple-names-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        this.console.writeLine(typeof([string method, int count]).name());
+        this.console.writeLine(typeof([string, int?]).name());
+        this.console.writeLine(typeof(Holder).properties()[0].type.name());
+        this.console.writeLine(`${typeof(Holder).properties()[0].type == typeof([string method, int count])}`);
+        this.console.writeLine(`${typeof([string, int]) == typeof([string method, int count])}`);
+    }
+}
+SHARP
+cat > app/Holder.sharp <<'SHARP'
+namespace App;
+
+internal class Holder
+{
+    public [string method, int count] pair { get; set; } = ["get", 1];
+}
+SHARP
+"$sharp" debug native "$project/tuple-names" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/tuple-names" > tuple-names.out
+diff - tuple-names.out <<'OUTPUT'
+[string, int]
+[string, int?]
+[string method, int count]
+false
+true
+OUTPUT
+echo "The native program's tuple names ran as expected."
+
 cd "$root"
 "$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" sharp/bin/spec --native "$SHARP_RUNTIME_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES" "$sharp"
