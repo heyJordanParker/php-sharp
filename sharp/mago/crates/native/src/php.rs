@@ -75,6 +75,7 @@ pub use magic::EVALUATED;
 pub use script::Compiled;
 pub use script::Declaring;
 pub use script::Script;
+use script::Writes;
 pub use script::lower_file;
 pub use script::lower_script;
 pub use script::parse_error;
@@ -131,6 +132,7 @@ pub fn lower(
         closures: HashMap::default(),
         named: HashSet::default(),
         runs_text: false,
+        writes: |_| (0, 0),
         raises: false,
         foreign: HashSet::default(),
         caught: Vec::new(),
@@ -389,6 +391,8 @@ struct Front<'program> {
     named: HashSet<Vec<u8>>,
     /// Whether the program runs text, which calls any method by name.
     runs_text: bool,
+    /// Which arguments PHP's functions write, which a text asks the program it runs in.
+    writes: Writes,
     /// Whether the runtime throws one of PHP's exceptions, which it finds by its class's name.
     raises: bool,
     /// The classes of PHP's own that a text takes from the program that runs it.
@@ -606,37 +610,9 @@ fn builtin(name: &[u8], count: usize) -> Option<(&'static str, &'static [Type], 
     Some(found)
 }
 
-/// Whether PHP's function of the name writes a variable it is given.
+/// Whether PHP's function of the name writes a variable it is given, and is not answered yet.
 fn writes_argument(name: &[u8]) -> bool {
-    let written: &[&[u8]] = &[
-        b"array_multisort",
-        b"array_pop",
-        b"array_push",
-        b"array_shift",
-        b"array_splice",
-        b"array_unshift",
-        b"arsort",
-        b"asort",
-        b"compact",
-        b"each",
-        b"end",
-        b"extract",
-        b"krsort",
-        b"ksort",
-        b"natsort",
-        b"next",
-        b"preg_match",
-        b"preg_match_all",
-        b"prev",
-        b"reset",
-        b"rsort",
-        b"settype",
-        b"shuffle",
-        b"sort",
-        b"uasort",
-        b"uksort",
-        b"usort",
-    ];
+    let written: &[&[u8]] = &[b"array_multisort", b"compact", b"each", b"end", b"extract", b"next", b"prev", b"reset"];
 
     written.contains(&name)
 }
@@ -3053,9 +3029,13 @@ impl<'program> Front<'program> {
         if let Some(called) = self.script_call(body, expression, &name, &arguments)? {
             return Ok(called);
         }
-        // A script calls PHP's functions and the program's by their names, so none of them may write its argument.
+        // A script calls PHP's functions and the program's by their names.
         if self.script {
-            if writes_argument(&name) {
+            let (written, read) = (self.writes)(&name);
+            if written != 0 && arguments.len() > written.trailing_zeros() as usize {
+                return self.writing_call(body, expression, &name, &arguments, (written, read));
+            }
+            if written == 0 && writes_argument(&name) {
                 return self.refuse(expression, "A call of a function that writes its argument");
             }
             let line = self.line_of(expression).to_string();
@@ -3135,6 +3115,79 @@ impl<'program> Front<'program> {
         }
 
         Ok((mir::Expression::Given(symbol, returns, passed), returns))
+    }
+
+    /// A call of a function that writes a variable it is given, which answers a list of what it gives and then each
+    /// argument as it left it. An argument it only reads is worked out before any it writes is read, as PHP binds a
+    /// reference to the variable and not to its value.
+    fn writing_call(
+        &mut self,
+        body: &mut Body,
+        expression: &Expression<'_>,
+        name: &[u8],
+        arguments: &[&Expression<'_>],
+        (written, read): (u32, u32),
+    ) -> Result<Value, Unsupported> {
+        let writes = |place: usize| place < 32 && written & (1 << place) != 0;
+        // These take the array out of its variable while they change it, so it isn't copied on every call.
+        let takes: &[&[u8]] = &[b"array_pop", b"array_push", b"array_shift", b"array_splice", b"array_unshift"];
+        let line = self.line_of(expression).to_string();
+        let called = [b"&", name].concat();
+        let mut passed: Vec<_> = [&called, self.file.as_bytes(), line.as_bytes()]
+            .iter()
+            .map(|part| mir::Expression::Text(part.to_vec()))
+            .collect();
+        let mut before = Vec::new();
+        for (place, argument) in arguments.iter().enumerate() {
+            if writes(place) {
+                passed.push(mir::Expression::Null(Type::Mixed));
+                continue;
+            }
+            let held = body.temporary((Type::Mixed, None));
+            before.push(mir::Statement::Set(held, self.value_of(body, argument, Type::Mixed)?));
+            passed.push(mir::Expression::Local(held));
+        }
+        for (place, argument) in arguments.iter().enumerate() {
+            if !writes(place) {
+                continue;
+            }
+            if !matches!(argument, Expression::Variable(_) | Expression::Access(_) | Expression::ArrayAccess(_)) {
+                return self.refuse(expression, "An argument a function writes that is no variable");
+            }
+            if read & (1 << place) == 0 {
+                continue;
+            }
+            let mut value = self.value_of(body, argument, Type::Mixed)?;
+            if takes.contains(&name)
+                && let mir::Expression::Local(local) = value
+            {
+                let held = mir::Expression::Local(local);
+                let array = vec![held.clone(), mir::Expression::Int(ARRAY.cast_signed())];
+                let array = mir::Expression::Given("sharp_is_type", Type::Bool, array);
+                let moved = mir::Expression::Replace(local, Box::new(mir::Expression::Null(Type::Mixed)));
+                value = mir::Expression::Conditional(Box::new(array), Box::new(moved), Box::new(held));
+            }
+            if let Some(slot) = passed.get_mut(3 + place) {
+                *slot = value;
+            }
+        }
+        let left = body.temporary((Type::Mixed, None));
+        let call = mir::Expression::Runtime("sharp_call_function", Type::Mixed, passed);
+        before.push(mir::Statement::Set(left, call));
+        let entry = |at: usize| {
+            let array = mir::Expression::Cast(Type::Array, Box::new(mir::Expression::Local(left)));
+            let at = mir::Expression::Int(i64::try_from(at).unwrap_or(i64::MAX));
+
+            mir::Expression::ArrayGet(Box::new(array), Box::new(boxed(Type::Int, at)))
+        };
+        let mut after = Vec::new();
+        for (place, argument) in arguments.iter().enumerate() {
+            if writes(place) {
+                self.written_to(body, argument, entry(place + 1), &mut after)?;
+            }
+        }
+
+        Ok((mir::Expression::Around(before, Box::new(entry(0)), after), Type::Mixed))
     }
 
     /// The call that runs text: an interpreted script shares its scope itself, and a method hands its own over.

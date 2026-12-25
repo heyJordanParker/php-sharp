@@ -1,11 +1,14 @@
 //! PHP's functions as a text calls them: by name, with values of any type.
 
+mod writers;
+
 use std::cell::Cell;
 use std::ffi::c_void;
 use std::panic::AssertUnwindSafe;
 use std::panic::catch_unwind;
 use std::time::Duration;
 
+use self::writers::Writer;
 use crate::Scalar;
 use crate::array;
 use crate::base64;
@@ -32,6 +35,7 @@ use crate::mixed::Array;
 use crate::mixed::Mixed;
 use crate::mixed::key_of;
 use crate::mixed::text_of;
+use crate::mt;
 use crate::names;
 use crate::names::Words;
 use crate::number;
@@ -108,7 +112,6 @@ const FUNCTIONS: &[(&str, Function)] = &[
     ("str_repeat(string $string, int $times)", |a| {
         string::str_repeat(&bytes(at(a, 0)), int(at(a, 1))).map(written).map_err(value_error)
     }),
-    ("str_replace(array|string $search, array|string $replace, string|array $subject, &$count=)", str_replace),
     ("implode(string|array $separator, ?array $array=)", implode),
     ("join(string|array $separator, ?array $array=)", implode),
     ("explode(string $separator, string $string, int $limit=)", |a| {
@@ -613,6 +616,16 @@ const FUNCTIONS: &[(&str, Function)] = &[
 
         converted.map(written).map_err(|error| (b"ValueError".as_slice(), error.message()))
     }),
+    ("mt_srand(?int $seed=, int $mode=)", |a| {
+        mt::mt_srand(given(a, 0).map(int), a.get(1).map_or(0, int), &mut names::warn);
+
+        Ok(Mixed::Null)
+    }),
+    ("mt_rand(int $min=, int $max=)", |a| match a {
+        [] => Ok(Mixed::Int(mt::mt_rand())),
+        [min, max] => mt::mt_rand_between(int(min), int(max)).map(Mixed::Int).map_err(value_error),
+        _ => Err((b"ArgumentCountError", "mt_rand() expects exactly 2 arguments, 1 given".to_owned())),
+    }),
     ("random_bytes(int $length)", |a| random::random_bytes(int(at(a, 0))).map(written).map_err(value_error)),
     ("random_int(int $min, int $max)", |a| {
         random::random_int(int(at(a, 0)), int(at(a, 1))).map(Mixed::Int).map_err(value_error)
@@ -970,7 +983,14 @@ struct Row {
     parameters: Vec<Parameter>,
     required: usize,
     most: usize,
-    function: Function,
+    function: Run,
+}
+
+/// Whether a row's function only reads its arguments.
+#[derive(Clone, Copy)]
+enum Run {
+    Reads(Function),
+    Writes(Writer),
 }
 
 struct Parameter {
@@ -981,7 +1001,23 @@ struct Parameter {
 }
 
 impl Row {
-    fn read(signature: &'static str, function: Function) -> Self {
+    /// Checks the arguments and calls the function, which leaves in them what it wrote.
+    fn answer(&self, given: &mut [Mixed]) -> Given {
+        self.check(given)?;
+        let called = || match self.function {
+            Run::Reads(function) => function(given),
+            Run::Writes(function) => function(given),
+        };
+
+        catch_unwind(AssertUnwindSafe(called)).unwrap_or_else(|payload| {
+            let name = self.name;
+            let why = payload.downcast_ref::<String>().cloned().unwrap_or_else(|| format!("{name}() stopped"));
+
+            Err((b"Error".as_slice(), why))
+        })
+    }
+
+    fn read(signature: &'static str, function: Run) -> Self {
         let (name, listed) = signature.split_once('(').unwrap_or((signature, ""));
         let listed = listed.strip_suffix(')').unwrap_or(listed);
         let (mut parameters, mut required, mut most) = (Vec::new(), 0, 0);
@@ -1059,18 +1095,79 @@ pub fn reads_caller(name: &[u8]) -> bool {
     READ_CALLER.iter().any(|held| held.as_bytes().eq_ignore_ascii_case(name))
 }
 
-/// Puts each function in the table of names, where a call by name finds it.
+/// What a text's call names a function by that writes its arguments, to be given what it wrote.
+const WRITING: &str = "&";
+
+/// Declares every function by its name. One that writes an argument is also declared by `&` and its name, which answers
+/// a list of what it gave and then each argument as it left it.
 pub fn declare() {
-    for (signature, function) in FUNCTIONS {
-        let row: &'static Row = Box::leak(Box::new(Row::read(signature, *function)));
-        names::declare_function(row.name.as_bytes(), run, std::ptr::from_ref(row).cast());
+    let reading = FUNCTIONS.iter().map(|(signature, function)| (*signature, Run::Reads(*function)));
+    let writing = writers::WRITERS.iter().map(|(signature, function)| (*signature, Run::Writes(*function)));
+    for (signature, function) in reading.chain(writing) {
+        let row: &'static Row = Box::leak(Box::new(Row::read(signature, function)));
+        let context = std::ptr::from_ref(row).cast();
+        names::declare_function(row.name.as_bytes(), run, context);
+        if matches!(function, Run::Writes(_)) {
+            names::declare_function([WRITING, row.name].concat().as_bytes(), run_writing, context);
+        }
     }
 }
 
+/// Which arguments the function of the name writes, a bit for each place, and which of those it reads first.
+#[must_use]
+pub fn writes(name: &[u8]) -> (u32, u32) {
+    for (signature, _) in writers::WRITERS {
+        let Some((found, listed)) = signature.split_once('(') else {
+            continue;
+        };
+        if !found.as_bytes().eq_ignore_ascii_case(name) {
+            continue;
+        }
+        let (mut written, mut read) = (0, 0);
+        for (place, parameter) in listed.trim_end_matches(')').split(", ").enumerate() {
+            if parameter.contains('&') {
+                written |= 1 << place;
+                read |= u32::from(!parameter.ends_with('=')) << place;
+            }
+        }
+
+        return (written, read);
+    }
+
+    (0, 0)
+}
+
 unsafe extern "C" fn run(context: *const c_void, arguments: *const Words, count: usize) -> Words {
+    // SAFETY: the caller's contract.
+    let (row, mut given) = unsafe { taken(context, arguments, count) };
+
+    answered(row, row.answer(&mut given))
+}
+
+unsafe extern "C" fn run_writing(context: *const c_void, arguments: *const Words, count: usize) -> Words {
+    // SAFETY: the caller's contract.
+    let (row, mut given) = unsafe { taken(context, arguments, count) };
+    let returned = row.answer(&mut given).map(|value| {
+        let mut left = Array::list([value]);
+        for argument in given {
+            left.push(argument);
+        }
+
+        Mixed::Array(left)
+    });
+
+    answered(row, returned)
+}
+
+/// The row `declare` gave as the context, and the arguments the caller gives.
+///
+/// # Safety
+///
+/// `context` is a row `declare` gave, and `arguments` points at `count` values, one holder of each.
+unsafe fn taken(context: *const c_void, arguments: *const Words, count: usize) -> (&'static Row, Vec<Mixed>) {
     // SAFETY: `declare` gave the context, a row that lives as long as the program.
     let row = unsafe { &*context.cast::<Row>() };
-    let mut given: Vec<Mixed> = (0..count)
+    let given = (0..count)
         .map(|at| {
             // SAFETY: the caller gives `count` values.
             let argument = unsafe { arguments.add(at) };
@@ -1080,14 +1177,11 @@ unsafe extern "C" fn run(context: *const c_void, arguments: *const Words, count:
             unsafe { words.take() }
         })
         .collect();
-    let returned = row.check(&mut given).and_then(|()| {
-        catch_unwind(AssertUnwindSafe(|| (row.function)(&given))).unwrap_or_else(|payload| {
-            let name = row.name;
-            let why = payload.downcast_ref::<String>().cloned().unwrap_or_else(|| format!("{name}() stopped"));
 
-            Err((b"Error".as_slice(), why))
-        })
-    });
+    (row, given)
+}
+
+fn answered(row: &Row, returned: Given) -> Words {
     match returned {
         Ok(value) => Words::new(value),
         Err((class, why)) => {
@@ -1660,33 +1754,6 @@ fn get_class(arguments: &[Mixed]) -> Given {
     }
 
     Ok(written(names::written(&class)))
-}
-
-fn str_replace(arguments: &[Mixed]) -> Given {
-    let list = |value: &Mixed| match value {
-        Mixed::Array(array) => array.iter().map(|(_, value)| bytes(&value)).collect(),
-        other => vec![bytes(other)],
-    };
-    let search: Vec<Vec<u8>> = list(at(arguments, 0));
-    // One replacement replaces every search string.
-    let replace: Vec<Vec<u8>> = match at(arguments, 1) {
-        Mixed::Array(_) => list(at(arguments, 1)),
-        one => vec![bytes(one); search.len()],
-    };
-    let search: Vec<&[u8]> = search.iter().map(Vec::as_slice).collect();
-    let replace: Vec<&[u8]> = replace.iter().map(Vec::as_slice).collect();
-    let replaced = |subject: &Mixed| written(string::str_replace(&search, &replace, &bytes(subject)));
-
-    Ok(match at(arguments, 2) {
-        Mixed::Array(subjects) => {
-            let mut held = subjects.clone();
-            for (key, value) in subjects.iter() {
-                held.insert(key, replaced(&value));
-            }
-            Mixed::Array(held)
-        }
-        subject => replaced(subject),
-    })
 }
 
 fn implode(arguments: &[Mixed]) -> Given {

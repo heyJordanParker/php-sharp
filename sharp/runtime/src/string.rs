@@ -316,12 +316,18 @@ fn rfind(text: &[u8], needle: &[u8], first: u8) -> Option<usize> {
 /// `replace` is shorter.
 #[must_use]
 pub fn str_replace(search: &[&[u8]], replace: &[&[u8]], subject: &[u8]) -> Vec<u8> {
+    str_replace_counting(search, replace, subject, &mut 0)
+}
+
+/// [`str_replace`], which adds to `count` each text it gave way.
+#[must_use]
+pub fn str_replace_counting(search: &[&[u8]], replace: &[&[u8]], subject: &[u8], count: &mut usize) -> Vec<u8> {
     let mut text = Cow::Borrowed(subject);
     for (at, needle) in search.iter().enumerate().filter(|(_, needle)| !needle.is_empty()) {
         let replacement = replace.get(at).copied().unwrap_or_default();
         let replaced = match **needle {
-            [byte] => replaced(&text, memchr_iter(byte, &text), 1, replacement),
-            _ => replaced(&text, memmem::find_iter(&text, needle), needle.len(), replacement),
+            [byte] => replaced(&text, memchr_iter(byte, &text), 1, replacement, count),
+            _ => replaced(&text, memmem::find_iter(&text, needle), needle.len(), replacement, count),
         };
         if let Some(replaced) = replaced {
             text = Cow::Owned(replaced);
@@ -337,8 +343,10 @@ fn replaced(
     found: impl Iterator<Item = usize> + Clone,
     length: usize,
     replacement: &[u8],
+    total: &mut usize,
 ) -> Option<Vec<u8>> {
     let count = found.clone().count();
+    *total += count;
     if count == 0 {
         return None;
     }
