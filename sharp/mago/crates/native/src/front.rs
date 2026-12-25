@@ -6268,10 +6268,22 @@ impl<'program> Front<'program, '_> {
             }
             Expression::Assignment(assignment) => {
                 let operator = operator_of_assignment(&assignment.operator);
-                if operator.is_none() && !assignment.operator.is_assign() {
+                let coalesces = matches!(assignment.operator, AssignmentOperator::Coalesce(_));
+                if operator.is_none() && !coalesces && !assignment.operator.is_assign() {
                     return self.refuse(expression, "This assignment");
                 }
                 let (target, kind, read) = self.target(body, assignment.lhs)?;
+                // `??=` writes only where its target holds null, and gives what the target then holds.
+                if coalesces {
+                    let value = self.expression_as(body, assignment.rhs, Some(kind))?;
+                    let held = mir::Expression::Conditional(
+                        Box::new(mir::Expression::IsNull(Box::new(read.clone()))),
+                        Box::new(write(target, value)),
+                        Box::new(read),
+                    );
+
+                    return Ok(self.narrowed(body, expression, kind, held));
+                }
                 let value = match operator {
                     None => self.expression_as(body, assignment.rhs, Some(kind))?,
                     Some(operator) => {
