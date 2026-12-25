@@ -4729,7 +4729,7 @@ function filled(): string { $slot = &$made["a"]; $slot = 3; return json_encode($
 #[cfg(feature = "llvm")]
 #[test]
 fn a_property_with_no_type_is_null_until_it_is_set() -> Result<(), Box<dyn std::error::Error>> {
-    let source = br#"<?php
+    let source = br"<?php
 
 class Waits
 {
@@ -4753,7 +4753,7 @@ class Waits
         return 0;
     }
 }
-"#;
+";
     let text = r#"$waits = Waits::made(); echo serialize($waits), " "; var_dump($waits->later);
 class Lazy { public $none; public function set() { $this->none = 2; } } $lazy = new Lazy(); echo serialize($lazy), "\n";"#;
     let call = Expression::Call(FunctionId(1), vec![Expression::Text(text.as_bytes().to_vec())]);
