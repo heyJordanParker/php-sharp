@@ -70,13 +70,13 @@ impl Front<'_> {
             }
             _ => return None,
         };
-        let given = if over == Over::Map { 1 } else { 2 };
+        let most = if over == Over::Map { 1 } else { 2 };
         let taken = parameters.parameters.iter().all(|parameter| {
             parameter.ampersand.is_none()
                 && parameter.ellipsis.is_none()
                 && self.kind(parameter, parameter.hint.as_ref()).is_ok_and(|(kind, _)| kind != Type::Object)
         });
-        if parameters.parameters.len() > given || !taken {
+        if parameters.parameters.len() > most || !taken {
             return None;
         }
         let mut reads = Vec::new();
