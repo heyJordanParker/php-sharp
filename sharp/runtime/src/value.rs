@@ -18,6 +18,7 @@ use std::ops::Range;
 use std::ptr::NonNull;
 use std::sync::LazyLock;
 use std::sync::atomic::AtomicU64;
+use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 
 use crate::cycles::Each;
@@ -693,6 +694,18 @@ pub enum Key {
     Text(Text),
 }
 
+impl Key {
+    /// Whether the two are one int, or one `string` object.
+    #[inline]
+    fn is(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Key::Word(left), Key::Word(right)) => left == right,
+            (Key::Text(left), Key::Text(right)) => left.0.0 == right.0.0,
+            _ => false,
+        }
+    }
+}
+
 impl PartialEq for Key {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
@@ -1294,19 +1307,21 @@ impl Keyed {
         entries.listed[place].as_ref().map(|entry| &entry.value)
     }
 
-    /// [`Keyed::find`], which looks at `place` first and leaves the key's place there. Tables of one shape, as the rows
-    /// a query gives are, hold a key in the same place, and no hash is looked up there.
-    #[inline(always)]
-    pub(crate) fn find_near(&self, key: &Key, place: &mut usize) -> Option<&Slot> {
+    /// As `find`, looking first at the place `kept` holds from the last read, as `zend_std_read_property` does.
+    ///
+    /// The place only says where to look, so a read of another table, or of this one after it changed, stays right.
+    #[inline]
+    pub fn find_at(&self, key: &Key, kept: &AtomicUsize) -> Option<&Slot> {
         let entries = self.entries();
-        if let Some(Some(entry)) = entries.listed.get(*place)
-            && entry.key == *key
+        if let Some(Some(entry)) = entries.listed.get(kept.load(Ordering::Relaxed))
+            && (entry.key.is(key) || entry.hash == Entries::hash(key) && entry.key == *key)
         {
             return Some(&entry.value);
         }
-        *place = entries.place(Entries::hash(key), key)?;
+        let place = entries.place(Entries::hash(key), key)?;
+        kept.store(place, Ordering::Relaxed);
 
-        entries.listed[*place].as_ref().map(|entry| &entry.value)
+        entries.listed[place].as_ref().map(|entry| &entry.value)
     }
 
     /// The entries, in the order they were added.

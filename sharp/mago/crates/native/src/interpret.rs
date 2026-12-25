@@ -11,7 +11,7 @@ mod write;
 
 use std::cell::Cell;
 use std::io::Write;
-use std::rc::Rc;
+use std::sync::atomic::AtomicUsize;
 
 use sharp_runtime::classes::std_class;
 use sharp_runtime::compiled;
@@ -1207,13 +1207,15 @@ fn turns(
                         (By::Property | By::Set | By::Isset | By::Remove | By::ToArray, _) => {
                             match (by, given.as_slice()) {
                                 (By::Property, [held, Mixed::String(name), Mixed::String(file), Mixed::Int(line)]) => {
-                                    std_class::property(held, name, file, *line)
+                                    std_class::property(held, name, &AtomicUsize::new(0), file, || *line)
                                 }
                                 (By::Set, [held, Mixed::String(name), value]) => {
                                     std_class::set_property(held, name, value.clone());
                                     Mixed::Null
                                 }
-                                (By::Isset, [held, Mixed::String(name)]) => Mixed::Bool(std_class::isset(held, name)),
+                                (By::Isset, [held, Mixed::String(name)]) => {
+                                    Mixed::Bool(std_class::isset(held, name, &AtomicUsize::new(0)))
+                                }
                                 (By::Remove, [held, Mixed::String(name)]) => {
                                     std_class::unset(held, name);
                                     Mixed::Null
