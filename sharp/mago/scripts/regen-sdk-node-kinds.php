@@ -41,8 +41,6 @@ foreach ($names as $name) {
 
 $sharp =
     "namespace Sharp.Analysis.Syntax;\n\n"
-    . "// Stable names of concrete syntax tree nodes exposed to extensions, generated from the Rust `NodeKind` by\n"
-    . "// scripts/regen-sdk-node-kinds.php.\n"
     . "public enum NodeKind : string\n"
     . "{\n"
     . $cases
