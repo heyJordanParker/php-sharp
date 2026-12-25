@@ -5,18 +5,13 @@
 //! every other group's key is the one the last solve kept its answer under.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
 
 use mago_codex::metadata::CodebaseMetadata;
 use mago_hash::HashMap;
 use mago_hash::HashSet;
 use mago_span::Span;
 use mago_word::Word;
-use serde::Deserialize;
-use serde::Deserializer;
 use serde::Serialize;
-use serde::Serializer;
-use serde::de::Error;
 
 use super::Call;
 use super::Changed;
@@ -29,49 +24,39 @@ use super::built_by_sharp;
 /// What names a summary's content: the hash of the file's summaries that hold it, and its place among them.
 pub type SummaryName = ([u8; 32], u32);
 
-/// The answer of each group the last solve made, by the group's key.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct SolvedGroups(BTreeMap<[u8; 32], Arc<[Answer]>>);
+/// The answers a solve takes from, by each group's key.
+pub(super) type Previous = BTreeMap<[u8; 32], Vec<Answer>>;
+
+/// The answer of each group the last solve made, by the group's key. The same items and names stand in thousands of
+/// answers, so each is held once and an answer holds its place.
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
+pub struct SolvedGroups {
+    items: Table<Item>,
+    causes: Table<(Word, Word)>,
+    groups: Previous,
+}
+
+impl SolvedGroups {
+    /// Where a solve keeps its answers, and the answers it takes from: an answer moves from one to the other.
+    pub(super) fn into_solve(self) -> (Self, Previous) {
+        (Self { items: self.items, causes: self.causes, groups: BTreeMap::new() }, self.groups)
+    }
+}
 
 /// What one body of a group does, with what a caller's key holds of it.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub(super) struct Answer {
     full: Vec<Kept>,
     /// What it does as a body that builds `this`, when that differs.
     quiet: Option<Vec<Kept>>,
     full_hash: [u8; 32],
-    quiet_hash: [u8; 32],
+    quiet_hash: Option<[u8; 32]>,
 }
 
 /// An item with where it comes from, a callee named by the call of the body and which of its targets it is, since a
 /// body's place among all the bodies moves from one solve to the next.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct Kept {
-    item: Item,
-    span: Span,
-    cause: (Word, Word),
-    via: Option<(u32, u32, Item)>,
-}
-
-/// [`SolvedGroups`] as it is stored: the same items and names stand in thousands of answers, so each is written once
-/// and an answer holds its place.
-#[derive(Default, serde::Serialize, serde::Deserialize)]
-struct Stored {
-    items: Vec<Item>,
-    causes: Vec<(Word, Word)>,
-    groups: Vec<([u8; 32], Vec<StoredAnswer>)>,
-}
-
-#[derive(serde::Serialize, serde::Deserialize)]
-struct StoredAnswer {
-    full: Vec<StoredKept>,
-    quiet: Option<Vec<StoredKept>>,
-    full_hash: [u8; 32],
-    quiet_hash: Option<[u8; 32]>,
-}
-
-#[derive(serde::Serialize, serde::Deserialize)]
-struct StoredKept {
     item: u32,
     span: Span,
     cause: u32,
@@ -79,105 +64,44 @@ struct StoredKept {
 }
 
 /// The values written so far, each once.
-struct Table<T> {
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+#[serde(bound(deserialize = "T: Eq + std::hash::Hash + serde::Deserialize<'de>", serialize = "T: serde::Serialize"))]
+struct Table<T>
+where
+    T: Eq + std::hash::Hash,
+{
     values: Vec<T>,
+    /// Where each value stands, filled when the first one is written.
+    #[serde(skip)]
     places: HashMap<T, u32>,
+}
+
+impl<T> Default for Table<T>
+where
+    T: Eq + std::hash::Hash,
+{
+    fn default() -> Self {
+        Self { values: Vec::new(), places: HashMap::default() }
+    }
 }
 
 impl<T> Table<T>
 where
     T: Copy + Eq + std::hash::Hash,
 {
-    fn new() -> Self {
-        Self { values: Vec::new(), places: HashMap::default() }
-    }
-
     fn place(&mut self, value: T) -> u32 {
+        if self.places.len() < self.values.len() {
+            self.places = self.values.iter().copied().zip(0..).collect();
+        }
+
         *self.places.entry(value).or_insert_with(|| {
             self.values.push(value);
             u32::try_from(self.values.len() - 1).unwrap_or(u32::MAX)
         })
     }
-}
 
-impl Serialize for SolvedGroups {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        let mut items = Table::new();
-        let mut causes = Table::new();
-        let mut write = |kept: &[Kept]| -> Vec<StoredKept> {
-            kept.iter()
-                .map(|kept| StoredKept {
-                    item: items.place(kept.item),
-                    span: kept.span,
-                    cause: causes.place(kept.cause),
-                    via: kept.via.map(|(call, target, item)| (call, target, items.place(item))),
-                })
-                .collect()
-        };
-        let groups = self
-            .0
-            .iter()
-            .map(|(key, answers)| {
-                let answers = answers
-                    .iter()
-                    .map(|answer| StoredAnswer {
-                        full: write(&answer.full),
-                        quiet: answer.quiet.as_deref().map(&mut write),
-                        full_hash: answer.full_hash,
-                        quiet_hash: (answer.quiet_hash != answer.full_hash).then_some(answer.quiet_hash),
-                    })
-                    .collect();
-
-                (*key, answers)
-            })
-            .collect();
-
-        Stored { items: items.values, causes: causes.values, groups }.serialize(serializer)
-    }
-}
-
-impl<'de> Deserialize<'de> for SolvedGroups {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let stored = Stored::deserialize(deserializer)?;
-        let item = |place: u32| stored.items.get(place as usize).copied().ok_or_else(|| Error::custom("no such item"));
-        let read = |kept: Vec<StoredKept>| -> Result<Vec<Kept>, D::Error> {
-            kept.into_iter()
-                .map(|kept| {
-                    Ok(Kept {
-                        item: item(kept.item)?,
-                        span: kept.span,
-                        cause: *stored.causes.get(kept.cause as usize).ok_or_else(|| Error::custom("no such cause"))?,
-                        via: match kept.via {
-                            Some((call, target, place)) => Some((call, target, item(place)?)),
-                            None => None,
-                        },
-                    })
-                })
-                .collect()
-        };
-        let mut groups = BTreeMap::new();
-        for (key, answers) in stored.groups {
-            let answers = answers
-                .into_iter()
-                .map(|answer| {
-                    Ok(Answer {
-                        full: read(answer.full)?,
-                        quiet: answer.quiet.map(&read).transpose()?,
-                        full_hash: answer.full_hash,
-                        quiet_hash: answer.quiet_hash.unwrap_or(answer.full_hash),
-                    })
-                })
-                .collect::<Result<_, D::Error>>()?;
-            groups.insert(key, answers);
-        }
-
-        Ok(Self(groups))
+    fn get(&self, place: u32) -> Option<T> {
+        self.values.get(place as usize).copied()
     }
 }
 
@@ -267,7 +191,7 @@ impl Solve<'_> {
     }
 
     /// `solved`, the items of `body`, as a later solve takes them.
-    fn keep(&self, body: usize, solved: &[(Item, Origin)]) -> Vec<Kept> {
+    fn keep(&self, next: &mut SolvedGroups, body: usize, solved: &[(Item, Origin)]) -> Vec<Kept> {
         solved
             .iter()
             .map(|(item, origin)| {
@@ -278,48 +202,55 @@ impl Solve<'_> {
                         (made.span == origin.span)
                             .then(|| u32::try_from(call).ok().zip(u32::try_from(target).ok()))
                             .flatten()
-                            .map(|(call, target)| (call, target, callee_item))
+                            .map(|(call, target)| (call, target, next.items.place(callee_item)))
                     })
                 });
 
-                Kept { item: *item, span: origin.span, cause: origin.cause, via }
+                Kept { item: next.items.place(*item), span: origin.span, cause: next.causes.place(origin.cause), via }
             })
             .collect()
     }
 
-    fn taken(&self, body: usize, kept: &[Kept]) -> Vec<(Item, Origin)> {
+    /// The items `kept` of `body`, or `None` when the tables don't hold what it names.
+    fn taken(&self, tables: &SolvedGroups, body: usize, kept: &[Kept]) -> Option<Vec<(Item, Origin)>> {
         kept.iter()
             .map(|kept| {
                 let via = kept.via.and_then(|(call, target, callee_item)| {
                     let source = *self.targets[body].get(call as usize)?.get(target as usize)?;
 
-                    Some((source, callee_item))
+                    Some((source, tables.items.get(callee_item)?))
                 });
+                let origin = Origin { span: kept.span, cause: tables.causes.get(kept.cause)?, via };
 
-                (kept.item, Origin { span: kept.span, cause: kept.cause, via })
+                Some((tables.items.get(kept.item)?, origin))
             })
             .collect()
     }
 
-    /// Takes the answer `previous` kept under `key` for the group `part`, into `solved`, and gives whether it held one.
+    /// Moves the answer `previous` holds under `key` for the group `part` into `next` and its items into `solved`, and
+    /// gives whether it held one.
     pub(super) fn take(
         &self,
-        previous: &SolvedGroups,
+        previous: &mut Previous,
         next: &mut SolvedGroups,
         key: [u8; 32],
         part: &[usize],
         solved: &mut Solved,
     ) -> bool {
-        let Some(answers) = previous.0.get(&key).filter(|answers| answers.len() == part.len()) else {
+        let Some(answers) = previous.remove(&key).filter(|answers| answers.len() == part.len()) else {
             return false;
         };
-        for (&body, answer) in part.iter().zip(answers.iter()) {
-            solved.full[body] = self.taken(body, &answer.full);
-            solved.quiet[body] = self.taken(body, answer.quiet.as_deref().unwrap_or(&answer.full));
+        for (&body, answer) in part.iter().zip(&answers) {
+            let quiet = answer.quiet.as_deref().unwrap_or(&answer.full);
+            let Some((full, quiet)) = self.taken(next, body, &answer.full).zip(self.taken(next, body, quiet)) else {
+                return false;
+            };
+            solved.full[body] = full;
+            solved.quiet[body] = quiet;
             solved.full_hashes[body] = answer.full_hash;
-            solved.quiet_hashes[body] = answer.quiet_hash;
+            solved.quiet_hashes[body] = answer.quiet_hash.unwrap_or(answer.full_hash);
         }
-        next.0.insert(key, Arc::clone(answers));
+        next.groups.insert(key, answers);
 
         true
     }
@@ -329,16 +260,16 @@ impl Solve<'_> {
         let answers = part
             .iter()
             .map(|&body| {
-                let full = self.keep(body, &solved.full[body]);
-                let quiet = Some(self.keep(body, &solved.quiet[body])).filter(|quiet| *quiet != full);
+                let full = self.keep(next, body, &solved.full[body]);
+                let quiet = Some(self.keep(next, body, &solved.quiet[body])).filter(|quiet| *quiet != full);
                 let full_hash = answer_hash(&solved.full[body]);
                 let quiet_hash = answer_hash(&solved.quiet[body]);
                 solved.full_hashes[body] = full_hash;
                 solved.quiet_hashes[body] = quiet_hash;
 
-                Answer { full, quiet, full_hash, quiet_hash }
+                Answer { full, quiet, full_hash, quiet_hash: Some(quiet_hash).filter(|hash| *hash != full_hash) }
             })
             .collect();
-        next.0.insert(key, answers);
+        next.groups.insert(key, answers);
     }
 }

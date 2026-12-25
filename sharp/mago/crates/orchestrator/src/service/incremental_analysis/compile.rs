@@ -3038,7 +3038,7 @@ impl IncrementalAnalysisService {
                     &summaries,
                     &names,
                     self.library.as_deref().map(|library| -> &dyn LibrarySummaries { library }),
-                    &previous,
+                    previous,
                 );
                 // Held as the bytes the store writes, a tenth of what the answers take decoded.
                 *held = super::encode(&next).ok().map(Arc::from);
