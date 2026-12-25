@@ -1,7 +1,8 @@
-//! PHP's error and exception handlers and its autoloaders, which a program sets while it runs.
+//! PHP's error and exception handlers and its autoloaders and shutdown functions, which a program sets while it runs.
 
 use std::cell::Cell;
 use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::io::Write as _;
 
 use crate::console;
@@ -20,6 +21,8 @@ thread_local! {
     static ERRORS: RefCell<Vec<(Mixed, i64)>> = const { RefCell::new(Vec::new()) };
     /// Each exception handler set, the one in use last.
     static EXCEPTIONS: RefCell<Vec<Mixed>> = const { RefCell::new(Vec::new()) };
+    /// What `register_shutdown_function` was given that has yet to run, each with its arguments.
+    static SHUTDOWN: RefCell<VecDeque<(Mixed, Vec<Mixed>)>> = const { RefCell::new(VecDeque::new()) };
     /// What `spl_autoload_register` was given, in the order PHP asks them.
     static LOADERS: RefCell<Vec<Mixed>> = const { RefCell::new(Vec::new()) };
     /// The classes being loaded, none of which PHP loads again meanwhile.
@@ -118,11 +121,7 @@ pub(crate) fn uncaught(exception: impl FnOnce() -> Mixed) {
     if crate::throw::throwing() {
         return;
     }
-    while let Some(held) = console::ob_get_clean() {
-        console::write(|output| output.write_all(&held));
-    }
-    // With standard output closed, there is nothing to tell it.
-    let _ = std::io::stdout().flush();
+    sharp_shutdown();
     #[expect(clippy::exit, reason = "PHP ends the program once the handler of an uncaught exception returns")]
     std::process::exit(0);
 }
@@ -186,4 +185,27 @@ pub fn load_class(name: &[u8]) {
         }
     }
     LOADING.with_borrow_mut(Vec::pop);
+}
+
+/// PHP's `register_shutdown_function`.
+pub fn register_shutdown(function: Mixed, arguments: Vec<Mixed>) {
+    SHUTDOWN.with_borrow_mut(|functions| functions.push_back((function, arguments)));
+}
+
+/// Ends a program as PHP does: it runs the shutdown functions in the order they were registered, those one of them
+/// registers too, and then writes what the output buffers still hold.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_shutdown() {
+    while let Some((function, arguments)) = SHUTDOWN.with_borrow_mut(VecDeque::pop_front) {
+        drop(names::call_value(&function, arguments));
+        // One that throws ends the run of them, as an exception no code catches.
+        if crate::throw::throwing() {
+            break;
+        }
+    }
+    while let Some(held) = console::ob_get_clean() {
+        console::write(|output| output.write_all(&held));
+    }
+    // With standard output closed, there is nothing to tell it.
+    let _ = std::io::stdout().flush();
 }
