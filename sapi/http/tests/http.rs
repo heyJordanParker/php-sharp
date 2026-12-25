@@ -1767,6 +1767,54 @@ const BOOT_WITH_CONSTANTS: &str = "<?php\n\nnamespace App;\n\nfinal class Boot\n
                                     for ($i = 0; $i < 60; $i++) {\n            \
                                     require_once __DIR__ . \"/constants/c$i.php\";\n        }\n\n        return 1;\n    }\n}\n";
 
+/// A server keeps in opcache's file cache the handler each script it compiles names, and `php-http run` loads the same
+/// folder, so it runs the script with that handler too: here one that reads `$_SERVER`, which crashed it with a
+/// segmentation fault.
+#[test]
+fn run_runs_a_script_the_server_saved_in_opcache_s_file_cache() {
+    let index = "namespace App;\n\nimport Sharp.Net.HttpContext;\n\nextern Name uses any;\n\npublic class Web\n{\n    \
+                 public void main(HttpContext context)\n    {\n        context.response.write(Name.of());\n    }\n}\n";
+    let name = "<?php\n\nnamespace App;\n\nfinal class Name\n{\n    public static function of(): string\n    {\n        \
+                return $_SERVER['REQUEST_METHOD'] ?? 'no request';\n    }\n}\n";
+    let project = Project::new("file-cache-run", &[("app/Name.php", name), ("app/Web.sharp", index)]);
+    project.write(
+        "vendor/autoload.php",
+        "<?php\n\nrequire_once dirname(__DIR__) . '/app/Name.php';\n\
+         require_once __DIR__ . '/composer/autoload_real.php';\n\
+         require_once __DIR__ . '/heyjordanparker/php-sharp-composer/autoload.php';\n",
+    );
+    project.write("script.php", "<?php\n\nrequire __DIR__ . '/app/Name.php';\n\necho App\\Name::of();\n");
+    let ini = project.root.join("ini");
+    let cache = project.root.join("cache");
+    std::fs::create_dir_all(&cache).expect("the file cache folder");
+    project.write(
+        "ini/opcache.ini",
+        &format!(
+            "opcache.enable_cli=1\nopcache.file_cache={}\nopcache.file_update_protection=0\nopcache.jit=disable\n",
+            cache.display()
+        ),
+    );
+    let variables = [("PHP_INI_SCAN_DIR", ini.to_str().expect("a UTF-8 path"))];
+    let server = Server::serving(&project.root.join("app/Web.sharp"), &variables);
+    let served = server.get("/", &[]).body;
+    let logged = server.stderr.lock().expect("the stderr buffer").clone();
+    drop(server);
+
+    let ran = Command::new(std::env::var("PHP_HTTP").expect("PHP_HTTP names the php-http binary under test"))
+        .arg("run")
+        .arg(project.root.join("script.php"))
+        .envs(variables)
+        .output()
+        .expect("php-http runs");
+
+    assert_eq!(served, "GET", "{logged}");
+    assert_eq!(
+        (ran.status.code(), String::from_utf8_lossy(&ran.stdout).into_owned()),
+        (Some(0), "no request".to_owned()),
+        "{ran:?}"
+    );
+}
+
 /// Every worker compiles the same plain PHP files at start, which declare constants, while opcache's file cache stores
 /// them. A compile that declares a constant interns its name twice, and a worker that stored the name between the two
 /// lookups made the compile free a name it still registered, so the start corrupted the heap. 200 starts of 60 such
