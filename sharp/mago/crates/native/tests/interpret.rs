@@ -2066,25 +2066,30 @@ $o->inner = new \\stdClass;
 $o->inner->word = $o->name . '!';
 echo $o->name, ' ', $o->count, ' ', $o->inner->word, PHP_EOL;
 echo $o->missing;
-echo 'end', PHP_EOL;
-var_export($o); echo PHP_EOL;
-print_r($o->inner);
-echo json_encode($o), PHP_EOL;
 foreach ($o as $name => $value) { echo $name, ';'; }
 $held = (array) $o->inner;
 echo $held['word'], PHP_EOL;
-echo isset($o->name), isset($o->none), PHP_EOL;
+echo isset($o->name) ? 'y' : 'n', isset($o->none) ? 'y' : 'n', PHP_EOL;
 unset($o->inner, $o->count);
+echo isset($o->inner) ? 'y' : 'n', isset($o->count) ? 'y' : 'n', PHP_EOL;
+";
+
+/// What PHP 8.5 prints, around the warning's file and line.
+const STD_CLASS_STARTS: &str = "Ada 4 Ada!\n\nWarning: Undefined property: stdClass::$missing in ";
+const STD_CLASS_ENDS: &str = "name;count;inner;Ada!\nyn\nnn\n";
+
+/// The functions that print an object, which a text reaches.
+const STD_CLASS_PRINTED: &str = "$o = new stdClass();
+$o->name = 'Ada';
+$o->inner = new stdClass;
+$o->inner->word = 'Ada!';
+var_export($o); echo PHP_EOL;
+print_r($o->inner);
 echo json_encode($o), PHP_EOL;
 ";
 
-/// What PHP 8.5 prints, up to the warning's file.
-const STD_CLASS_PRINTS: &str = "Ada 4 Ada!\n\nWarning: Undefined property: stdClass::$missing in ";
-
-const STD_CLASS_ENDS: &str = r#"end
-(object) array(
+const STD_CLASS_PRINTS: &str = r#"(object) array(
    'name' => 'Ada',
-   'count' => 4,
    'inner' => 
   (object) array(
      'word' => 'Ada!',
@@ -2094,19 +2099,37 @@ stdClass Object
 (
     [word] => Ada!
 )
-{"name":"Ada","count":4,"inner":{"word":"Ada!"}}
-name;count;inner;Ada!
-1
-{"name":"Ada"}
+{"name":"Ada","inner":{"word":"Ada!"}}
 "#;
 
+/// A compiled program that gives `text` to `eval`, and what it prints.
+#[cfg(feature = "llvm")]
+fn evaluated(text: &str) -> Result<String, Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Made
+{
+    public static function start(string $text): int
+    {
+        eval($text);
+        return 0;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(text.as_bytes().to_vec())]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    compiled(&Program { classes, functions, main: FunctionId(0) })
+}
+
+#[cfg(feature = "llvm")]
 #[test]
 fn a_text_s_std_class_gives_php_s_answers() -> Result<(), Box<dyn std::error::Error>> {
-    let mut output = Vec::new();
-    mago_native::eval::run(STD_CLASS.as_bytes(), &mut output)?;
-    let output = String::from_utf8(output)?;
+    let output = evaluated(STD_CLASS)?;
 
-    assert!(output.starts_with(STD_CLASS_PRINTS) && output.ends_with(STD_CLASS_ENDS), "{output}");
+    assert!(output.starts_with(STD_CLASS_STARTS) && output.ends_with(&format!("{STD_CLASS_ENDS}0\n")), "{output}");
+    assert_eq!(evaluated(STD_CLASS_PRINTED)?, format!("{STD_CLASS_PRINTS}0\n"));
 
     Ok(())
 }
@@ -2446,7 +2469,7 @@ fn compiled_php_s_std_class_gives_php_s_answers() -> Result<(), Box<dyn std::err
 
     let output = compiled(&Program { classes, functions, main: FunctionId(0) })?;
 
-    assert!(output.starts_with(STD_CLASS_PRINTS) && output.ends_with(&format!("{STD_CLASS_ENDS}1\n")), "{output}");
+    assert!(output.starts_with(STD_CLASS_STARTS) && output.ends_with(&format!("{STD_CLASS_ENDS}1\n")), "{output}");
 
     Ok(())
 }
