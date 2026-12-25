@@ -197,6 +197,17 @@ impl Named {
         if !cases.is_empty() {
             self.made.insert(b"sharp\\enumcase".to_vec());
         }
+        let constructors = Node::Program(program).filter_map(|node| match node {
+            Node::MethodCall(call) if members => match &call.method {
+                ClassLikeMemberSelector::Identifier(name) if name.value == b"constructor" => Some(()),
+                _ => None,
+            },
+            _ => None,
+        });
+        if !constructors.is_empty() {
+            let classes: [&[u8]; 3] = [b"sharp\\constructor", b"sharp\\parameter", b"sharp\\visibility"];
+            self.made.extend(classes.map(<[u8]>::to_vec));
+        }
         // A call of an extension's method names no class, so each method call takes the classes of `string`'s and
         // `List`'s.
         let calls = Node::Program(program).filter_map(|node| matches!(node, Node::MethodCall(_)).then_some(()));
