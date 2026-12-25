@@ -189,8 +189,12 @@ fn value_function(tables: &Tables) -> mir::FunctionId {
         let Some(declared) = declaration(tables, &instance.class) else {
             continue;
         };
+        let extended = tables.templates.values().any(|other| other.base.as_ref() == Some(&declared.key));
+        let related = declared.base.is_some() || extended;
         let values = declared.reflected_constants.iter().map(|constant| {
             let value = constant.value.as_ref().and_then(|(kind, value)| match value {
+                // A class above or below this one may reach its protected constant from a file of its own.
+                Value::Hidden("protected") if related => None,
                 Value::Hidden(hidden) => {
                     let message = format!("Cannot access {hidden} constant ");
                     let message = [message.as_bytes(), &text, b"::", &constant.name].concat();
