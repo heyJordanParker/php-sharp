@@ -230,7 +230,9 @@ impl Writer<'_> {
             Expression::Local(local) | Expression::Assign(local, _) | Expression::Replace(local, _) => {
                 self.local(*local)?.file
             }
-            Expression::Then(_, value) | Expression::At(_, value) => self.file_of(value)?,
+            Expression::Then(_, value) | Expression::At(_, value) | Expression::Around(_, value, _) => {
+                self.file_of(value)?
+            }
             Expression::Conditional(_, then, _) => self.file_of(then)?,
             Expression::Cast(kind, _) => file(*kind)?,
             Expression::Call(function, _) => {
@@ -786,6 +788,11 @@ impl Writer<'_> {
                 let local = self.local(*local)?;
                 self.write_to(value, local)?;
                 self.copy(into, local.at);
+            }
+            Expression::Around(before, value, after) => {
+                self.statements(before)?;
+                self.write_to(value, into)?;
+                self.statements(after)?;
             }
             Expression::Replace(local, value) => {
                 let local = self.local(*local)?;
