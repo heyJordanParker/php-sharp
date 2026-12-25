@@ -5593,36 +5593,20 @@ public class CountTests
 SHARP
 "$sharp" debug native "$project/tested" --tests --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
 printf '["Tests\\\\CommandsTests::greets","Tests\\\\CountTests::holds","Tests\\\\CountTests::fails","Tests\\\\CountTests::breaks","Tests\\\\CountTests::compares"]' > list.json
-local share
+local share separator=$'\x1e'
 for share in "0 1" "1 2"; do
   SHARP_TEST_LIST=list.json "$project/tested" run $share
 done > tested.out
 diff - tested.out <<OUTPUT
-
-{"cases":[{"at":0,"label":"greets()","test":"Tests\\\\CommandsTests::greets"},{"at":1,"label":"breaks()","test":"Tests\\\\CountTests::breaks"},{"at":2,"label":"compares()","test":"Tests\\\\CountTests::compares"},{"at":3,"label":"fails()","test":"Tests\\\\CountTests::fails"},{"at":4,"label":"holds()","test":"Tests\\\\CountTests::holds"}]}
-{"at":0,"starts":"greets()"}
-
-{"at":0,"failure":null}
-{"at":1,"starts":"breaks()"}
-
-{"at":1,"failure":"$PWD/tests/CountTests.sharp:24: Sharp\\\\InvalidOperationException: no \\"count\\""}
-{"at":2,"starts":"compares()"}
-
-{"at":2,"failure":"$PWD/tests/CountTests.sharp:30: (this.next() + this.next() → 3) == 4"}
-{"at":3,"starts":"fails()"}
-
-{"at":3,"failure":"$PWD/tests/CountTests.sharp:17: Expectation failed"}
-{"at":4,"starts":"holds()"}
-
-{"at":4,"failure":null}
-
-{"cases":[{"at":1,"label":"breaks()","test":"Tests\\\\CountTests::breaks"},{"at":3,"label":"fails()","test":"Tests\\\\CountTests::fails"}]}
-{"at":1,"starts":"breaks()"}
-
-{"at":1,"failure":"$PWD/tests/CountTests.sharp:24: Sharp\\\\InvalidOperationException: no \\"count\\""}
-{"at":3,"starts":"fails()"}
-
-{"at":3,"failure":"$PWD/tests/CountTests.sharp:17: Expectation failed"}
+${separator}{"cases":[{"at":0,"label":"greets()","test":"Tests\\\\CommandsTests::greets"},{"at":1,"label":"breaks()","test":"Tests\\\\CountTests::breaks"},{"at":2,"label":"compares()","test":"Tests\\\\CountTests::compares"},{"at":3,"label":"fails()","test":"Tests\\\\CountTests::fails"},{"at":4,"label":"holds()","test":"Tests\\\\CountTests::holds"}]}
+${separator}{"at":0,"failure":null}
+${separator}{"at":1,"failure":"$PWD/tests/CountTests.sharp:24: Sharp\\\\InvalidOperationException: no \\"count\\""}
+${separator}{"at":2,"failure":"$PWD/tests/CountTests.sharp:30: (this.next() + this.next() → 3) == 4"}
+${separator}{"at":3,"failure":"$PWD/tests/CountTests.sharp:17: Expectation failed"}
+${separator}{"at":4,"failure":null}
+${separator}{"cases":[{"at":1,"label":"breaks()","test":"Tests\\\\CountTests::breaks"},{"at":3,"label":"fails()","test":"Tests\\\\CountTests::fails"}]}
+${separator}{"at":1,"failure":"$PWD/tests/CountTests.sharp:24: Sharp\\\\InvalidOperationException: no \\"count\\""}
+${separator}{"at":3,"failure":"$PWD/tests/CountTests.sharp:17: Expectation failed"}
 OUTPUT
 echo "The native test program's lines ran as expected."
 }

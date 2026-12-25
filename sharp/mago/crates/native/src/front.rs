@@ -2894,7 +2894,7 @@ fn test_run(container: &mut Container<'_>, tested: &[TestMethod]) -> Result<mir:
             catches: vec![mir::Catch { types: Vec::new(), local: Some(thrown), body: vec![failed] }],
             finally: Vec::new(),
         };
-        let condition = mir::Expression::Runtime("sharp_test_starts", Type::Bool, vec![name]);
+        let condition = mir::Expression::Runtime("sharp_test_runs", Type::Bool, vec![name]);
         body.push(mir::Statement::If { condition, then: vec![ran], otherwise: Vec::new() });
     }
     body.push(mir::Statement::Return(None));
