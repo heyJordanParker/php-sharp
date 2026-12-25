@@ -109,6 +109,7 @@ mod create;
 mod cycles;
 mod facts;
 mod inheritance;
+mod keys;
 mod members;
 mod methods;
 mod parse;
@@ -420,8 +421,16 @@ impl Concrete {
             Concrete::Value(kind) => *kind,
             Concrete::Object(_) => Type::Object,
             Concrete::List(element) => Type::List(element.kind().element()),
-            Concrete::Map(key, value) => Type::Table { text: key.kind() == Type::Text, values: value.kind().element() },
-            Concrete::Set(element) => Type::Table { text: element.kind() == Type::Text, values: mir::Element::Word },
+            Concrete::Map(key, value) => {
+                let text = key.kind() == Type::Text || keys::separator(key).is_some();
+
+                Type::Table { text, values: value.kind().element() }
+            }
+            Concrete::Set(element) => {
+                let text = element.kind() == Type::Text || keys::separator(element).is_some();
+
+                Type::Table { text, values: mir::Element::Word }
+            }
             Concrete::Function(returns, parameters) => {
                 let parameters = parameters.iter().map(Concrete::kind).collect();
 
@@ -5435,6 +5444,9 @@ impl<'program> Front<'program, '_> {
 
             return Ok(());
         }
+        if self.keyed_by_members(body, each.expression) {
+            return self.refuse(each.expression, "A read of the keys of a `Map` or a `Set` of members");
+        }
         let table = self.table_of(body, each.expression)?;
         let read = |local| Box::new(mir::Expression::Local(local));
         body.scopes.push(HashMap::default());
@@ -5589,6 +5601,9 @@ impl<'program> Front<'program, '_> {
             Concrete::Set(element) => (element, None),
             _ => return Ok(None),
         };
+        if keys::separator(key).is_some() {
+            return Ok(Some((Type::Text, value)));
+        }
         // A key is one word compared as it is, or a `string` by its bytes: an enum's case is its one object.
         let keys = match key.as_ref() {
             Concrete::Value(Type::Int | Type::Text) => true,
@@ -6233,6 +6248,12 @@ impl<'program> Front<'program, '_> {
         expression: &Expression<'_>,
         kind: Option<Type>,
     ) -> Result<mir::Expression, Unsupported> {
+        // Where a `string` is expected, only a `Map` or a `Set` takes a member, as its key.
+        if kind == Some(Type::Text)
+            && let Some(key) = self.member_key(body, expression)?
+        {
+            return Ok(key);
+        }
         // A lambda takes and gives what the place it lands in states.
         if let Some(kind @ Type::Function(_)) = kind {
             if matches!(expression.unparenthesized(), Expression::ArrowFunction(_) | Expression::Closure(_)) {
@@ -7890,6 +7911,11 @@ impl<'program> Front<'program, '_> {
             );
             if value == Some(Type::Mixed) && !member {
                 return self.refuse(expression, "This method of a `Map` of `Any?`");
+            }
+            if self.keyed_by_members(body, object)
+                && (!member && !matches!(name.value, b"add" | b"contains") || name.value == b"keys")
+            {
+                return self.refuse(expression, "This method of a `Map` or a `Set` of members");
             }
             let changes = matches!(name.value, b"set" | b"add" | b"remove" | b"getOrPut");
             if changes {

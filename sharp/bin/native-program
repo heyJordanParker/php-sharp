@@ -7722,5 +7722,77 @@ true
 OUTPUT
 echo "The native program's assignable class values ran as expected."
 
+# A `Method` or a `Property` as a key of a `Map` or a `Set`, spec section 25.
+cd "$project"
+"$sharp" new console member-keys-app
+cd member-keys-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.Method;
+import Sharp.Property;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        this.console.writeLine(`${typeof(Ledger).methods()[0] == typeof(Ledger).methods()[0]}`);
+        Map<Method, List<string>> uses = [typeof(Ledger).methods()[0]: ["audit"]];
+        this.console.writeLine(`${(uses[typeof(Ledger).methods()[0]] ?? []).count()}`);
+        this.console.writeLine(`${(uses[typeof(Ledger).methods()[1]] ?? []).count()} ${uses.count()}`);
+        uses.set(typeof(Ledger).methods()[1], ["a", "b"]);
+        uses[typeof(Ledger).methods()[0]] = ["c", "d", "e"];
+        this.console.writeLine(`${uses.has(typeof(Ledger).methods()[1])} ${uses.count()}`);
+        this.console.writeLine(`${(uses.get(typeof(Ledger).methods()[0]) ?? []).count()}`);
+        uses.remove(typeof(Ledger).methods()[0]);
+        this.console.writeLine(`${uses.has(typeof(Ledger).methods()[0])} ${uses.count()}`);
+        Map<Property, int> reads = [typeof(Ledger).properties()[0]: 1];
+        this.console.writeLine(`${reads[typeof(Ledger).properties()[0]] ?? 0}`);
+        this.console.writeLine(`${reads[typeof(Other).properties()[0]] ?? 0}`);
+        Set<Method> seen = [typeof(Ledger).methods()[0]];
+        seen.add(typeof(Ledger).methods()[0]);
+        seen.add(typeof(Ledger).methods()[1]);
+        this.console.writeLine(`${seen.count()} ${seen.contains(typeof(Ledger).methods()[1])}`);
+    }
+}
+SHARP
+cat > app/Ledger.sharp <<'SHARP'
+namespace App;
+
+internal class Ledger
+{
+    public int total { get; set; } = 0;
+
+    public int add(int amount) => this.total + amount;
+
+    public int less(int amount) => this.total - amount;
+}
+SHARP
+cat > app/Other.sharp <<'SHARP'
+namespace App;
+
+internal class Other
+{
+    public int total { get; set; } = 0;
+}
+SHARP
+"$sharp" debug native "$project/member-keys" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/member-keys" > member-keys.out
+diff - member-keys.out <<'OUTPUT'
+true
+1
+0 1
+true 2
+3
+false 1
+1
+0
+2 true
+OUTPUT
+echo "The native program's member keys ran as expected."
+
 cd "$root"
 "$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" sharp/bin/spec --native "$SHARP_RUNTIME_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES" "$sharp"
