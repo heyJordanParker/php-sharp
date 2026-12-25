@@ -28,6 +28,10 @@ use crate::mir::Type;
 const CONSTRUCTORS: &str = "constructor";
 const DEFAULT_VALUE: &str = "defaultValue";
 
+/// Each method of a class by its name, with the name of each of its parameters and its default, where it has one, and
+/// none inside for one that is not compiled.
+type Defaults<'tables> = Vec<(&'tables [u8], Vec<(&'tables Vec<u8>, Option<Option<&'tables Fallback>>)>)>;
+
 /// What a `Constructor` says of the constructor a class declares.
 #[derive(Debug, Clone)]
 pub(super) struct Reflected {
@@ -122,61 +126,81 @@ impl<'program> Front<'program, '_> {
         Ok(mir::Expression::Call(function, vec![class, named, index]))
     }
 
-    /// The function that gives the default of a parameter from the class that declares it and its position.
+    /// The function that gives the default of a parameter from the class that declares it, its method and its position.
     fn defaults_function(&self, tables: &Tables, node: &Expression<'program>) -> Result<mir::FunctionId, Unsupported> {
         let [held, of, at] = [0, 1, 2].map(mir::Local);
-        // A default is read of a `Parameter`, so what no class below matches is a parameter with none.
-        let missing = |name: &[u8]| {
+        let thrown = |exception: mir::Exception, message: Vec<u8>| {
+            let message = Box::new(mir::Expression::Text(message));
+
+            mir::Expression::Throw(Box::new(mir::Expression::Exception(exception, message)), Type::Mixed)
+        };
+        // A default is read of a `Parameter`, so what no method below matches is a parameter with none.
+        let missing = |parameter: &[u8], method: &[u8]| {
             let message = [
                 b"`defaultValue` reads a parameter that has a default, and `".as_slice(),
-                name,
-                b"` of `__construct` has none.",
-            ]
-            .concat();
-            let message = Box::new(mir::Expression::Text(message));
-            let error = mir::Expression::Exception(mir::Exception::ArgumentOutOfRange, message);
+                parameter,
+                b"` of `",
+                method,
+                b"` has none.",
+            ];
 
-            mir::Expression::Throw(Box::new(error), Type::Mixed)
+            thrown(mir::Exception::ArgumentOutOfRange, message.concat())
         };
         let mut arms = Vec::new();
         for (key, template) in &tables.templates {
-            let Some(reflected) = template.reflected.as_ref().filter(|reflected| reflected.declaring == *key) else {
-                continue;
-            };
             let class = Concrete::Object(Instance { class: key.clone(), arguments: Vec::new() });
             let Some(text) = type_text(&tables.templates, &tables.interfaces, &class) else {
                 continue;
             };
-            let mut found = missing(b"");
-            for (taken, position) in reflected.parameters.iter().zip(0..) {
-                let value = match &taken.default {
-                    Some(default) => boxed_default(default),
-                    None => Some(missing(&taken.name)),
-                };
-                let Some(value) = value else {
-                    return self.refuse(node, "This default value as an `Any`");
-                };
-                let same = mir::Expression::Binary(
+            let constructor =
+                template.reflected.as_ref().filter(|reflected| reflected.declaring == *key).map(|reflected| {
+                    let taken = reflected.parameters.iter();
+                    let defaults = taken.map(|taken| (&taken.name, taken.default.as_ref().map(Some))).collect();
+
+                    (CONSTRUCTOR, defaults)
+                });
+            let declared = template.reflected_methods.iter().map(|method| {
+                let taken = method.parameters.iter();
+                let defaults = taken.map(|taken| (&taken.name, taken.default.as_ref().map(Option::as_ref))).collect();
+
+                (method.name.as_slice(), defaults)
+            });
+            let methods: Defaults<'_> = constructor.into_iter().chain(declared).collect();
+            let mut of_class = missing(b"", b"");
+            for (method, parameters) in methods {
+                let mut found = missing(b"", method);
+                for ((name, default), position) in parameters.into_iter().zip(0..) {
+                    let value = match default {
+                        Some(Some(default)) => match boxed_default(default) {
+                            Some(value) => value,
+                            None => return self.refuse(node, "This default value as an `Any`"),
+                        },
+                        Some(None) => {
+                            let message = [b"`defaultValue` of `".as_slice(), name, b"` is not compiled yet."];
+
+                            thrown(mir::Exception::Error, message.concat())
+                        }
+                        None => missing(name, method),
+                    };
+                    let same = mir::Expression::Binary(
+                        mir::Binary::Equal,
+                        Type::Int,
+                        Box::new(mir::Expression::Local(at)),
+                        Box::new(mir::Expression::Int(position)),
+                    );
+                    found = mir::Expression::Conditional(Box::new(same), Box::new(value), Box::new(found));
+                }
+                let named = mir::Expression::Binary(
                     mir::Binary::Equal,
-                    Type::Int,
-                    Box::new(mir::Expression::Local(at)),
-                    Box::new(mir::Expression::Int(position)),
+                    Type::Text,
+                    Box::new(mir::Expression::Local(of)),
+                    Box::new(mir::Expression::Text(method.to_vec())),
                 );
-                found = mir::Expression::Conditional(Box::new(same), Box::new(value), Box::new(found));
+                of_class = mir::Expression::Conditional(Box::new(named), Box::new(found), Box::new(of_class));
             }
-            arms.push((text, found));
+            arms.push((text, of_class));
         }
-        let constructed = mir::Expression::Binary(
-            mir::Binary::Equal,
-            Type::Text,
-            Box::new(mir::Expression::Local(of)),
-            Box::new(mir::Expression::Text(CONSTRUCTOR.to_vec())),
-        );
-        let message = b"`defaultValue` of a method's parameter is not compiled yet.".to_vec();
-        let error = mir::Expression::Exception(mir::Exception::Error, Box::new(mir::Expression::Text(message)));
-        let other = mir::Expression::Throw(Box::new(error), Type::Mixed);
-        let found = by_text(arms, held, &missing(b""));
-        let found = mir::Expression::Conditional(Box::new(constructed), Box::new(found), Box::new(other));
+        let found = by_text(arms, held, &missing(b"", b""));
         let locals = vec![Type::Text, Type::Text, Type::Int];
 
         Ok(tables.reflecting(DEFAULT_VALUE, 3, locals, Type::Mixed, found))
