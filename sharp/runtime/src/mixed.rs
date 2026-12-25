@@ -752,26 +752,24 @@ impl Array {
         match (self.own(), key) {
             // The next entry of a list, which every loop that fills one writes.
             (Store::List(values), Key::Word(word)) if word.cast_unsigned() == values.len() as u64 => values.push(value),
-            (_, key) => self.put_elsewhere(key, value),
+            (Store::Table(table), key) => {
+                table.put(key, value.into_slot());
+            }
+            (Store::List(_), key) => self.put_elsewhere(key, value),
         }
         self.colour(cyclic);
     }
 
-    /// [`Array::insert`] of a key that is not the list's next one, out of line, so the loop that fills a list is small.
+    /// [`Array::insert`] into a list of a key that is not its next one, out of line, so the loop that fills one is small.
     #[inline(never)]
     fn put_elsewhere(&mut self, key: Key, value: Mixed) {
-        match self.own() {
-            Store::Table(table) => {
-                table.put(key, value.into_slot());
+        match (self.own(), key) {
+            (Store::List(values), Key::Word(word)) if usize::try_from(word).is_ok_and(|at| at < values.len()) => {
+                drop(std::mem::replace(&mut values[word as usize], value));
             }
-            Store::List(values) => match key {
-                Key::Word(word) if usize::try_from(word).is_ok_and(|at| at < values.len()) => {
-                    drop(std::mem::replace(&mut values[word as usize], value));
-                }
-                key => {
-                    self.table().put(key, value.into_slot());
-                }
-            },
+            (_, key) => {
+                self.table().put(key, value.into_slot());
+            }
         }
     }
 
