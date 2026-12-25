@@ -101,6 +101,7 @@ use crate::mir::Type;
 use crate::web;
 
 mod any;
+mod assignable;
 mod attributes;
 mod awaits;
 mod constants;
@@ -7659,6 +7660,12 @@ impl<'program> Front<'program, '_> {
                 ] = arguments.arguments.as_slice()
             {
                 return self.value_written(body, [receiver.value, class.value, member.value, value.value]);
+            }
+            if self.names_internal(object)
+                && name.value == b"isAssignable"
+                && let [Argument::Positional(given), Argument::Positional(wanted)] = arguments.arguments.as_slice()
+            {
+                return self.assignable(body, given.value, wanted.value);
             }
             if self.names_internal(object) && name.value == b"parseAs" {
                 return self.parsed_as(body, expression, arguments);
