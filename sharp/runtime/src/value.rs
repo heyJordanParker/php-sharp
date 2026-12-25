@@ -3,6 +3,7 @@
 //! Each is one pointer to a counted object that starts with the header compiled code writes, so a call copies no text and
 //! no list, and counts its holders as compiled code does. A function takes each as a holder of its own, and gives one back.
 
+use std::any::Any;
 use std::any::TypeId;
 use std::cell::Cell;
 use std::ffi::c_void;
@@ -24,6 +25,7 @@ use crate::cycles::sharp_cycle_root;
 use crate::layout::Layout;
 use crate::mixed::ARRAYS;
 use crate::mixed::Mixed;
+use crate::mixed::counted_slot;
 
 /// The start of every object, as compiled code lays it out.
 #[repr(C)]
@@ -978,7 +980,58 @@ impl Drop for Fields {
     }
 }
 
+/// What an object of a class the interpreter runs holds in place of fields, such as a generator's registers.
+pub trait Kept: Any {
+    /// Calls `seen` on each value it holds, which the cycle collector follows.
+    fn values(&mut self, seen: &mut dyn FnMut(&mut Mixed));
+}
+
+/// An object that keeps what it holds itself, which is out of it while its own code runs.
+struct Own {
+    declared: u32,
+    kept: Cell<Option<Box<dyn Kept>>>,
+}
+
+static OWN: Table = Table { free: Object::<Own>::free, visit: Some(visit_own) };
+
+unsafe extern "C" fn visit_own(object: NonNull<Header>, each: Each, context: *mut c_void) {
+    // SAFETY: only an object of `Own` has this visit in its table, and only the collector reads it now.
+    let own = unsafe { &mut object.cast::<Object<Own>>().as_mut().body };
+    if let Some(kept) = own.kept.get_mut() {
+        kept.values(&mut |value| {
+            if let Some(slot) = counted_slot(value) {
+                // SAFETY: the slot is one of the object's own.
+                unsafe { each(slot, context) };
+            }
+        });
+    }
+}
+
+impl Body for Own {
+    const VISIT: Option<Visit> = Some(visit_own);
+}
+
 impl Reference {
+    /// A new object that keeps `kept`. `declared` is what the table of names knows its class by.
+    #[must_use]
+    pub fn keeping(declared: u32, kept: Box<dyn Kept>) -> Self {
+        let header = Header { holders: Cell::new(1), table: Cell::new(&OWN) };
+        let object = Object { header, body: Own { declared, kept: Cell::new(Some(kept)) } };
+
+        Self(NonNull::from(Box::leak(Box::new(object))).cast())
+    }
+
+    fn own_body(&self) -> Option<&Own> {
+        // SAFETY: only an object of `Own` has this table.
+        std::ptr::eq(self.header().table.get(), &raw const OWN).then(|| unsafe { self.body::<Own>() })
+    }
+
+    /// What an object `keeping` made keeps, which its own code takes out while it runs.
+    #[must_use]
+    pub fn kept(&self) -> Option<&Cell<Option<Box<dyn Kept>>>> {
+        self.own_body().map(|own| &own.kept)
+    }
+
     /// A new object of the class, whose fields are null. `declared` is what the table of names knows the class by.
     #[must_use]
     pub fn instance(class: u32, declared: u32, fields: usize) -> Self {
@@ -1048,10 +1101,10 @@ impl Reference {
         self.fields().map(|fields| fields.class)
     }
 
-    /// What the table of names knows the class of an object `instance` made by.
+    /// What the table of names knows the class of an object `instance` or `keeping` made by.
     #[must_use]
     pub fn declared(&self) -> Option<u32> {
-        self.fields().map(|fields| fields.declared)
+        self.fields().map(|fields| fields.declared).or_else(|| self.own_body().map(|own| own.declared))
     }
 
     /// The field of an object `instance` made.
