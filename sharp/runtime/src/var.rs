@@ -261,8 +261,22 @@ fn store_header(class: &[u8], count: usize, written: &mut Vec<u8>) {
     written.extend_from_slice(b":{");
 }
 
-/// Writes `i:`, the int and `;` as one copy, since a list's every entry writes its key so.
+/// Writes `i:`, the int and `;` as one copy, since a list's every entry writes its key so. An int under 1,000 makes
+/// a copy of a fixed size, written with no call.
 fn store_int(value: i64, written: &mut Vec<u8>) {
+    let digit = |of: u16| b'0' + (of % 10) as u8;
+    match u16::try_from(value) {
+        Ok(value @ ..10) => return written.extend_from_slice(&[b'i', b':', digit(value), b';']),
+        Ok(value @ 10..100) => {
+            return written.extend_from_slice(&[b'i', b':', digit(value / 10), digit(value), b';']);
+        }
+        Ok(value @ 100..1000) => {
+            let text = [b'i', b':', digit(value / 100), digit(value / 10), digit(value), b';'];
+
+            return written.extend_from_slice(&text);
+        }
+        _ => {}
+    }
     let mut digits = itoa::Buffer::new();
     let digits = digits.format(value).as_bytes();
     let mut text = [0; 24];
@@ -274,9 +288,18 @@ fn store_int(value: i64, written: &mut Vec<u8>) {
 }
 
 fn store_text(text: &[u8], written: &mut Vec<u8>) {
-    written.extend_from_slice(b"s:");
-    written.extend_from_slice(itoa::Buffer::new().format(text.len()).as_bytes());
-    written.extend_from_slice(b":\"");
+    // A length under 100 makes a head of a fixed size, written with no call to copy it.
+    match u8::try_from(text.len()) {
+        Ok(length @ ..10) => written.extend_from_slice(&[b's', b':', b'0' + length, b':', b'"']),
+        Ok(length @ 10..100) => {
+            written.extend_from_slice(&[b's', b':', b'0' + length / 10, b'0' + length % 10, b':', b'"']);
+        }
+        _ => {
+            written.extend_from_slice(b"s:");
+            written.extend_from_slice(itoa::Buffer::new().format(text.len()).as_bytes());
+            written.extend_from_slice(b":\"");
+        }
+    }
     written.extend_from_slice(text);
     written.extend_from_slice(b"\";");
 }
