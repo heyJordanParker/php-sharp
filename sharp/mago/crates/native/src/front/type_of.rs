@@ -122,6 +122,10 @@ fn spelled(templates: &Declarations, interfaces: &Declarations, class: &[u8]) ->
     match templates.get(&key).or_else(|| interfaces.get(&key)) {
         // A declaration keeps its name as PHP# writes it, with `.` between its parts.
         Some(declared) => declared.name.iter().map(|byte| if *byte == b'.' { b'\\' } else { *byte }).collect(),
+        // A collection named alone is the built-in type, which has no namespace.
+        None if matches!(key.as_slice(), b"sharp\\list" | b"sharp\\map" | b"sharp\\set") => {
+            class[b"sharp\\".len()..].to_vec()
+        }
         None => class.to_vec(),
     }
 }
