@@ -21,6 +21,9 @@ pub struct Facts {
     pub flags: u64,
     pub base: Option<Vec<u8>>,
     pub backing: Option<Vec<u8>>,
+    /// The family the class is a variant of, and the name it goes by in it.
+    pub family: Option<Vec<u8>>,
+    pub tag: Option<Vec<u8>>,
     pub interfaces: Vec<Vec<u8>>,
 }
 
