@@ -1252,8 +1252,8 @@ ZEND_FUNCTION(Sharp_Internal_expire)
 }
 
 /* The values a call chain carries, spec section 34: each `scoped` call holds its keys and values under the generator it
- * gives, and `scopeValue` reads the nearest one up the chain of generators that wait on the running one, so a call
- * awaited inside a transaction's body sees the transaction, and a call another chain makes does not. */
+ * gives, and `scopeValue` reads the nearest one up the chain of generators that wait on the running one, on into the
+ * task that waits for its task, so each call a transaction's body makes sees the transaction, and no other call does. */
 ZEND_TLS HashTable *sharp_scopes;
 
 /* Drops the scopes of calls that ended, which also frees the call each scope held. */
@@ -1363,6 +1363,9 @@ ZEND_FUNCTION(Sharp_Internal_scopeValue)
 		caller = caller->prev_execute_data;
 	}
 	zval *found = caller == NULL ? NULL : sharp_scope_find((zend_generator *) caller->return_value, key, 0);
+	for (sharp_task *task = sharp_task_running(); found == NULL && task != NULL && task->parent != NULL; task = task->parent) {
+		found = sharp_scope_find(zend_generator_get_current((zend_generator *) Z_OBJ(task->parent->async)), key, 0);
+	}
 	for (sharp_blocking *blocking = sharp_blockings; found == NULL && blocking != NULL; blocking = blocking->outer) {
 		if (blocking->generator != NULL) {
 			found = sharp_scope_find(blocking->generator, key, 0);
