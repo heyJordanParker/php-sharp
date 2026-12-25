@@ -133,6 +133,12 @@ pub fn in_function(value: bool) -> bool {
     IN_FUNCTION.replace(value)
 }
 
+/// Whether the text that runs has a function's variables.
+#[must_use]
+pub fn runs_in_function() -> bool {
+    IN_FUNCTION.get()
+}
+
 /// What a program calls before it runs a PHP script, whose top-level variables are then its globals. It gives whether
 /// it was said already.
 #[unsafe(no_mangle)]
