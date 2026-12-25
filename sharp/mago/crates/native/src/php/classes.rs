@@ -140,8 +140,15 @@ impl Front<'_> {
             let at = super::boxed(Type::Int, at);
             mir::Expression::Runtime(symbol, Type::Mixed, vec![mir::Expression::Local(held), at])
         };
-        let next =
-            |from: mir::Expression| mir::Expression::Cast(Type::Int, Box::new(entry("sharp_iteration_next", from)));
+        let file = mir::Expression::Text(self.file.as_bytes().to_vec());
+        let line = super::boxed(Type::Int, mir::Expression::Int(i64::from(self.line_of(each.expression))));
+        // Only the first step can warn, and it names the line of the `foreach`.
+        let next = |from: mir::Expression| {
+            let from = super::boxed(Type::Int, from);
+            let passed = vec![mir::Expression::Local(held), from, file.clone(), line.clone()];
+            let found = mir::Expression::Runtime("sharp_iteration_next", Type::Mixed, passed);
+            mir::Expression::Cast(Type::Int, Box::new(found))
+        };
         written.push(mir::Statement::Set(at, next(mir::Expression::Int(0))));
         let before = body.set.clone();
         let (key, value) = match &each.target {
