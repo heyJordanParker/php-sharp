@@ -1978,6 +1978,53 @@ try { array_map([new Order(), 'double'], [1]); } catch (Error $e) { echo 'refuse
     Ok(())
 }
 
+/// PHP 8.5 prints these.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_callback_kept_for_later_is_reached_as_the_class_that_gave_it() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Made
+{
+    public static function run(string $view): int
+    {
+        require $view;
+        return 0;
+    }
+}
+";
+    let text = "<?php
+class App {
+    public function boot() {
+        spl_autoload_register([$this, 'load']);
+        register_shutdown_function('self::bye');
+    }
+    private function load($name) { echo 'load:', $name, ';'; }
+    private static function bye() { echo 'bye', \"\\n\"; }
+}
+class Other {
+    public static function ask() {
+        echo class_exists('Missing') ? 'yes' : 'no', ';';
+        echo \"\\n\";
+    }
+}
+(new App())->boot();
+Other::ask();
+";
+    let folder = tempfile::tempdir()?;
+    let view = folder.path().join("view.php");
+    std::fs::write(&view, text)?;
+    let path = view.as_os_str().as_encoded_bytes().to_vec();
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(path)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"run", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    assert_eq!(compiled(&program)?, "load:Missing;no;\n0\nbye\n");
+
+    Ok(())
+}
+
 /// PHP 8.5 prints this line.
 #[cfg(feature = "llvm")]
 #[test]
