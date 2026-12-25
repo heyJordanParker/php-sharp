@@ -6,6 +6,7 @@
 
 #![expect(clippy::float_arithmetic, reason = "these are the running program's own `float`s")]
 
+mod callable;
 mod generator;
 mod operators;
 mod write;
@@ -740,6 +741,8 @@ const FRAME: usize = 1 << 16;
 /// How `CallNamed` finds what it calls.
 #[derive(Debug, Clone, Copy)]
 enum By {
+    /// The closure of what `(...)` follows.
+    Callable,
     /// The property a value of any type holds under a name.
     Property,
     /// A write to it.
@@ -1554,6 +1557,7 @@ fn turns(
                             given.iter().for_each(std_class::unpack);
                             Mixed::Null
                         }
+                        (By::Callable, _) => called!(callable::made(given)),
                         (By::Value, _) => {
                             let mut given = given.into_iter();
                             let callee = given.next().unwrap_or(Mixed::Null);
