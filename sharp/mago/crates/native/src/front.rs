@@ -2511,13 +2511,15 @@ impl<'program> Front<'program, '_> {
             instance.arguments.is_empty()
                 && body.tables.templates.get(&instance.class).is_some_and(|template| template.kind == Kind::Class)
         });
-        let Some(event) = event else {
+        // The codebase keys a PHP# class by its name as written.
+        let written_type = self.checked.types().expression_type(emit.value);
+        let name = written_type.and_then(|found| found.get_single_named_object()).map(|named| named.name);
+        let Some((_, event)) = event.zip(name) else {
             return self.refuse(emit, "An `emit` of other than a value of an event's own type");
         };
         let held = body.temporary(Type::Object);
         written.push(mir::Statement::Set(held, self.expression(body, emit.value)?));
 
-        let event = word(&event.class);
         let mut listeners = Vec::new();
         for ((class, _), row) in self.codebase.listener_rows() {
             let mut hears = false;
@@ -2538,27 +2540,6 @@ impl<'program> Front<'program, '_> {
             (left.as_bytes(), first.span.start.offset).cmp(&(right.as_bytes(), second.span.start.offset))
         });
 
-        eprintln!(
-            "error: DEBUG {:?} {:?}",
-            listeners.iter().map(|(class, _)| *class).collect::<Vec<_>>(),
-            self.codebase
-                .listener_rows()
-                .iter()
-                .map(|((class, _), row)| {
-                    (
-                        self.codebase.get_class_like(self.codebase.class_key(*class)).is_some(),
-                        row.listens
-                            .iter()
-                            .map(|listed| {
-                                listed.get_single_named_object().map(|listed| {
-                                    (listed.name, self.codebase.is_instance_of(event, listed.name))
-                                })
-                            })
-                            .collect::<Vec<_>>(),
-                    )
-                })
-                .collect::<Vec<_>>()
-        );
         for (class, row) in listeners {
             let instance = Instance { class: class.as_bytes().to_ascii_lowercase(), arguments: Vec::new() };
             let found = self.info(body.tables, &instance).and_then(|info| {
