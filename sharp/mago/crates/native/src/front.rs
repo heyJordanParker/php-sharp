@@ -1054,7 +1054,6 @@ impl Tables {
             return Err("A static in a web app is not compiled yet.".to_owned());
         }
         layouts.append(&mut statics_layouts);
-        // A struct has an `==` once every struct it holds has one.
         let mut equalities: HashMap<Instance, mir::FunctionId> = HashMap::default();
         // A declared `==` replaces the one a struct gets, and gives a class or an enum its own.
         for instance in classes.keys() {
@@ -1073,50 +1072,6 @@ impl Tables {
                 equality_functions.push((function, value_equality(getter.id, getter.returns, name)));
             }
         }
-        let mut found = true;
-        while found {
-            found = false;
-            for (instance, class, name, fields) in &structs {
-                if equalities.contains_key(instance) {
-                    continue;
-                }
-                let compared = fields
-                    .iter()
-                    .map(|field| match field {
-                        Concrete::Value(kind) => Some((*kind, None)),
-                        Concrete::Async(_) | Concrete::Iterable(_) | Concrete::Tuple(_) => None,
-                        // A collection's `==` compares its elements, which is not compiled yet.
-                        Concrete::List(_) | Concrete::Map(..) | Concrete::Set(_) | Concrete::Function(..) => None,
-                        Concrete::Nullable(held) => match held.as_ref() {
-                            Concrete::Value(kind) => Some((kind.maybe(), None)),
-                            Concrete::Object(held)
-                                if !equalities.contains_key(held)
-                                    && templates.get(&held.class).is_some_and(|held| held.kind == Kind::Enum) =>
-                            {
-                                Some((Type::Object, None))
-                            }
-                            // A struct's `==` takes no null yet.
-                            _ => None,
-                        },
-                        Concrete::Object(held)
-                            if !equalities.contains_key(held)
-                                && templates.get(&held.class).is_some_and(|held| held.kind == Kind::Enum) =>
-                        {
-                            Some((Type::Object, None))
-                        }
-                        Concrete::Object(held) => equalities.get(held).map(|function| (Type::Object, Some(*function))),
-                    })
-                    .collect::<Option<Vec<_>>>();
-                let Some(compared) = compared else {
-                    continue;
-                };
-                let function = mir::FunctionId(next);
-                next += 1;
-                equalities.insert(instance.clone(), function);
-                equality_functions.push((function, equality(*class, name, &compared)));
-                found = true;
-            }
-        }
         let Some(start) = start else {
             return Err(format!("{entry} declares no `main` method that gives an `int` or nothing."));
         };
@@ -1124,7 +1079,7 @@ impl Tables {
 
         let records = records.map(|class| class.replace('.', "\\").to_ascii_lowercase().into_bytes());
 
-        Ok(Self {
+        let mut tables = Self {
             templates,
             classes,
             layouts,
@@ -1138,7 +1093,114 @@ impl Tables {
             first_added_function: next,
             records,
             facts,
-        })
+        };
+        tables.add_struct_equalities(&structs);
+
+        Ok(tables)
+    }
+
+    /// Gives each struct the program holds its `==`, once every value it holds has one.
+    fn add_struct_equalities(&mut self, structs: &[(Instance, mir::ClassId, Vec<u8>, Vec<Concrete>)]) {
+        let mut known: HashSet<Instance> = self.equalities.keys().cloned().collect();
+        let mut ready = Vec::new();
+        let mut found = true;
+        while found {
+            found = false;
+            for (instance, class, name, fields) in structs {
+                if !known.contains(instance) && fields.iter().all(|field| self.struct_compares(field, &known)) {
+                    known.insert(instance.clone());
+                    ready.push((instance, *class, name, fields));
+                    found = true;
+                }
+            }
+        }
+        // Each has its number before any is written, since an enum with data that one holds may hold another.
+        for (instance, ..) in &ready {
+            let number = self.number_function();
+            self.equalities.insert((*instance).clone(), number);
+        }
+        for (instance, class, name, fields) in ready {
+            let compared = fields
+                .iter()
+                .map(|field| match field {
+                    Concrete::Value(kind) => Some((*kind, None)),
+                    Concrete::Nullable(held) => match held.as_ref() {
+                        Concrete::Value(kind) => Some((kind.maybe(), None)),
+                        _ => Some((Type::Object, None)),
+                    },
+                    Concrete::Object(held) => match self.equalities.get(held) {
+                        Some(function) => Some((Type::Object, Some(*function))),
+                        None if self.templates.get(&held.class)?.kind == Kind::Union => {
+                            Some((Type::Object, Some(self.enum_equality(held)?)))
+                        }
+                        None => Some((Type::Object, None)),
+                    },
+                    _ => None,
+                })
+                .collect::<Option<Vec<_>>>();
+            if let (Some(compared), Some(number)) = (compared, self.equalities.get(instance)) {
+                self.write_function(*number, equality(class, name, &compared));
+            }
+        }
+    }
+
+    /// Whether a struct's `==` compares the field, where `known` holds what already has an `==`.
+    fn struct_compares(&self, field: &Concrete, known: &HashSet<Instance>) -> bool {
+        let plain_case = |held: &Instance| {
+            !known.contains(held) && self.templates.get(&held.class).is_some_and(|held| held.kind == Kind::Enum)
+        };
+
+        match field {
+            Concrete::Value(_) => true,
+            // A struct's `==` takes no null of an object yet, but the case of an enum is compared as it is.
+            Concrete::Nullable(held) => match held.as_ref() {
+                Concrete::Value(_) => true,
+                Concrete::Object(held) => plain_case(held),
+                _ => false,
+            },
+            Concrete::Object(held) => {
+                known.contains(held) || plain_case(held) || self.cases_compare(field, known, &mut Vec::new())
+            }
+            // A collection's `==` compares its elements, which a struct's does not yet.
+            _ => false,
+        }
+    }
+
+    /// Whether [`Tables::equal`] compares two values of the type, where `seen` holds the enums with data being asked.
+    fn cases_compare(&self, field: &Concrete, known: &HashSet<Instance>, seen: &mut Vec<Instance>) -> bool {
+        match field {
+            Concrete::Value(kind) => matches!(kind, Type::Int | Type::Float | Type::Bool | Type::Text),
+            Concrete::Nullable(held) | Concrete::List(held) => self.cases_compare(held, known, seen),
+            Concrete::Set(element) => matches!(element.kind(), Type::Int | Type::Text),
+            Concrete::Tuple(elements) => elements.iter().all(|element| self.cases_compare(element, known, seen)),
+            Concrete::Object(held) => {
+                if known.contains(held) {
+                    return true;
+                }
+                let held = enum_of(&self.templates, held).unwrap_or_else(|| held.clone());
+                match self.templates.get(&held.class).map(|template| template.kind) {
+                    Some(Kind::Enum) => true,
+                    Some(Kind::Union) if seen.contains(&held) => true,
+                    Some(Kind::Union) => {
+                        seen.push(held.clone());
+                        case_classes(&self.templates, &held).iter().all(|(_, case)| {
+                            let (Some(template), Some(info)) =
+                                (self.templates.get(&case.class), self.classes.get(case))
+                            else {
+                                return true;
+                            };
+                            template.fields.iter().skip(TAG + 1).all(|(_, written)| {
+                                written
+                                    .with(&info.arguments)
+                                    .is_some_and(|field| self.cases_compare(&field, known, seen))
+                            })
+                        })
+                    }
+                    _ => false,
+                }
+            }
+            _ => false,
+        }
     }
 
     /// The program of the functions [`lower`] wrote for each file.
