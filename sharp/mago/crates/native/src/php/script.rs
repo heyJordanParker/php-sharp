@@ -13,10 +13,13 @@ use mago_syntax::cst::ClassConstantAccess;
 use mago_syntax::cst::ClassLikeConstantSelector;
 use mago_syntax::cst::ClassLikeMember;
 use mago_syntax::cst::ClassLikeMemberSelector;
+use mago_syntax::cst::EnumCase;
+use mago_syntax::cst::EnumCaseItem;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::FunctionLikeParameterList;
 use mago_syntax::cst::Hint;
 use mago_syntax::cst::Instantiation;
+use mago_syntax::cst::Literal;
 use mago_syntax::cst::Modifier;
 use mago_syntax::cst::Node;
 use mago_syntax::cst::Statement;
@@ -284,6 +287,44 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
 }
 
 impl Front<'_> {
+    /// Each case's object holding its `name`, and its `value` where every case writes one out, or none for a class that
+    /// is no enum.
+    pub(super) fn case_fields(&self, declared: usize) -> Option<CaseFields> {
+        let cases = self.cases_of(declared);
+        if cases.is_empty() {
+            return None;
+        }
+        let value = |case: &EnumCase<'_>| match &case.item {
+            EnumCaseItem::Backed(item) => match item.value {
+                Expression::Literal(Literal::String(text)) => {
+                    text.value.map(|text| (mir::Type::Text, mir::CaseValue::Text(text.to_vec())))
+                }
+                Expression::Literal(Literal::Integer(number)) => number
+                    .value
+                    .and_then(|number| i64::try_from(number).ok())
+                    .map(|number| (mir::Type::Int, mir::CaseValue::Int(number))),
+                _ => None,
+            },
+            _ => None,
+        };
+        let values: Option<Vec<_>> = cases.iter().map(|case| value(case)).collect();
+        let property = |name: &[u8]| (name.to_vec(), 0, self.classes[declared].full.to_vec());
+        let mut fields = vec![mir::Type::Text];
+        let mut properties = vec![property(b"name")];
+        if let Some((kind, _)) = values.as_ref().and_then(|values| values.first()) {
+            fields.push(*kind);
+            properties.push(property(b"value"));
+        }
+        let held = cases.iter().enumerate().map(|(index, case)| {
+            let name = mir::CaseValue::Text(case.item.name().value.to_vec());
+            let value = values.as_ref().and_then(|values| values.get(index)).map(|(_, value)| value.clone());
+
+            std::iter::once(name).chain(value).collect()
+        });
+
+        Some((fields, held.collect(), properties))
+    }
+
     /// Writes what each method of a class the text declares runs.
     fn declare_class(
         &mut self,
@@ -920,6 +961,9 @@ pub(super) fn scripted(
         body: statements,
     }
 }
+
+/// What the objects of an enum's cases are laid out as, their values and their properties.
+type CaseFields = (Vec<mir::Type>, Vec<Vec<mir::CaseValue>>, Vec<(Vec<u8>, u8, Vec<u8>)>);
 
 /// Adds the classes the type names, and gives whether it takes no other object.
 fn named_classes<'program>(
