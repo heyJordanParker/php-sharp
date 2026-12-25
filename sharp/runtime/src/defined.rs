@@ -8,6 +8,7 @@ use crate::constants::Constant;
 use crate::handlers;
 use crate::mixed::Mixed;
 use crate::names;
+use crate::names::ClassConstant;
 use crate::names::Visibility;
 use crate::resource::Resource;
 use crate::stream;
@@ -58,11 +59,11 @@ pub fn read(name: &[u8]) -> Mixed {
 #[must_use]
 pub fn find(name: &[u8]) -> Option<Mixed> {
     if let Some((class, constant)) = of_class(name) {
-        handlers::load_class(class);
+        let class = names::scoped(class);
+        handlers::load_class(&class);
+        let found = names::class_constant(&class, constant)?;
 
-        return names::class_constant(class, constant)
-            .filter(|found| found.visibility == Visibility::Public)
-            .map(|found| found.value);
+        return reached(&found).then_some(found.value);
     }
     let key = key(name);
     // PHP reads these three in any case.
@@ -86,15 +87,23 @@ fn of_class(name: &[u8]) -> Option<(&[u8], &[u8])> {
     Some((&name[..place], &name[place + 2..]))
 }
 
-/// The value of a class's constant as code of no class reads it.
+/// Whether the code that makes the running call reads the constant.
+fn reached(constant: &ClassConstant) -> bool {
+    let from = names::caller(|class, _| class.to_vec());
+
+    names::reaches(constant.visibility, &constant.declared_by, &from)
+}
+
+/// The value of a class's constant as the running call reads it.
 fn read_of_class(class: &[u8], name: &[u8]) -> Mixed {
+    let class = &names::scoped(class);
     handlers::load_class(class);
     if crate::throw::throwing() {
         return Mixed::Null;
     }
     let said = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
     let why = match names::class_constant(class, name) {
-        Some(found) if found.visibility == Visibility::Public => return found.value,
+        Some(found) if reached(&found) => return found.value,
         Some(found) => {
             let kept = if found.visibility == Visibility::Private { "private" } else { "protected" };
 
