@@ -197,6 +197,9 @@ foreach (['short' => 'D, d M Y H:i:s \\G\\M\\T', 'long' => str_repeat('D, d M Y 
 foreach (['short' => $short, 'long' => $long] as $size => $data) {
     $path = "/tmp/sharp-runtime-bench-$size-" . PART;
     $given = ['path' => $path, 'data' => $data];
+    // A run of only some rows still reads and removes these.
+    file_put_contents($path, $data);
+    file_put_contents("$path.copy", $data);
     run('file_put_contents', $size, 'file_put_contents($path, $data)', $given, $same);
     run('file_get_contents', $size, 'file_get_contents($path)', $given, $same);
     run('file_exists', $size, 'clearstatcache() ?? file_exists($path)', $given, $flag);
