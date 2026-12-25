@@ -943,6 +943,14 @@ impl Drop for Entries {
 /// The least tag of a PHP value that is a counted object, which a `mixed` slot holds in its second word.
 pub(crate) const COUNTED_TAG: u64 = 4;
 
+/// Makes another holder of what a slot of a value of any type holds, for a copy of its two words.
+#[inline]
+pub(crate) fn hold(value: Slot) {
+    if counts(false, true, value) {
+        retain(value);
+    }
+}
+
 /// Releases the holder a slot of a value of any type is.
 pub(crate) fn give_up(value: Slot) {
     if counts(false, true, value) {
