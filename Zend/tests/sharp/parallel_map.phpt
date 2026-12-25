@@ -12,7 +12,7 @@ opcache.enable_cli=1
 opcache.file_update_protection=0
 --FILE--
 <?php
-require __DIR__ . '/onThreads.inc';
+require __DIR__ . '/ParallelList/onThreads.inc';
 
 $numbers = range(1, 2000);
 $work = static function (int $n): array {
