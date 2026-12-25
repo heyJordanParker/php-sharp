@@ -997,6 +997,13 @@ pub(crate) fn is_below(class: &[u8], above: &[u8]) -> bool {
     class != above && names.descends(&class, &above)
 }
 
+/// Whether the class is declared and nothing makes its objects, as for an abstract one.
+pub(crate) fn has_no_maker(class: &[u8]) -> bool {
+    let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
+
+    names.classes.get(&names.named(class)).is_some_and(|held| held.make.is_none())
+}
+
 /// Whether the class declares a constructor that only its own code may call.
 pub(crate) fn constructor_is_hidden(class: &[u8]) -> bool {
     let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
