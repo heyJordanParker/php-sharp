@@ -367,20 +367,9 @@ fn emit<'context>(
     // is called by name. `main` declares the names before anything else, since not every platform runs a list of
     // constructors.
     let mut names_declared = None;
-    let by_name = [
-        "sharp_eval",
-        "sharp_include",
-        "sharp_require",
-        "sharp_call_method",
-        "sharp_call_value",
-        "sharp_property_set",
-        "sharp_unpack",
-    ];
-    let checks_classes = ["sharp_check_classes", "sharp_instance_of_named"].iter().any(|name| {
-        let held = module.get_function(name);
-        held.is_some_and(|held| held.as_global_value().as_pointer_value().get_first_use().is_some())
-    });
-    if checks_classes || by_name.iter().any(|name| module.get_function(name).is_some()) {
+    let by_name =
+        ["sharp_eval", "sharp_include", "sharp_require", "sharp_call_method", "sharp_property_set", "sharp_unpack"];
+    if by_name.iter().any(|name| module.get_function(name).is_some()) {
         let constructor = module.add_function("declare.names", nothing.fn_type(&[], false), Some(Linkage::Internal));
         let builder = context.create_builder();
         builder.position_at_end(context.append_basic_block(constructor, "entry"));
@@ -2468,7 +2457,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                     self.release(argument)?;
                 }
                 // These throw, and their result has no place for what they threw.
-                if matches!(*symbol, "sharp_property_set" | "sharp_unpack" | "sharp_constant" | "sharp_define") {
+                if matches!(*symbol, "sharp_property_set" | "sharp_unpack") {
                     self.crossed()?;
                 }
                 return Ok(call.try_as_basic_value().basic());
