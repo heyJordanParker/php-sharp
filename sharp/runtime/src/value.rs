@@ -1290,6 +1290,12 @@ pub extern "C" fn sharp_table_keys(table: ManuallyDrop<Keyed>, text: bool) -> Re
     List::new(keys.collect::<Vec<_>>()).0
 }
 
+/// Whether two `Set`s hold the same elements, in any order.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_set_equals(one: ManuallyDrop<Keyed>, two: ManuallyDrop<Keyed>) -> bool {
+    one.len() == two.len() && one.iter().all(|(key, _)| two.find(key).is_some())
+}
+
 /// The `List` of the values, in the order their keys were added, each of `size` bytes: 1 for a `bool`, else 8.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_table_values(table: ManuallyDrop<Keyed>, size: usize) -> Reference {
