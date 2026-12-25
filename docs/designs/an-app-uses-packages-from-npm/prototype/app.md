@@ -5,6 +5,8 @@ It extends the order desk of `a-page-runs-php-sharp-in-the-browser`. On an order
 ```toml
 # sharp.toml
 [dependencies]
+"@stripe/react-stripe-js" = { npm = "^8" }
+"@stripe/stripe-js" = { npm = "^10" }
 react-day-picker = { npm = "^9" }
 "@astrojs/react" = { npm = "^7" }
 date-fns = { npm = "^4" }
@@ -99,6 +101,55 @@ frontend = { path = "frontend" }
         );
     }
 ```
+
+## A card field, inside the component it needs
+
+Stripe's docs nest `<CardElement>` in `<Elements>`, and hand the button what it pays with through `<ElementsConsumer>`. A view does the same, and no file of the shop's is in between:
+
+```sharphtml
+@* app/Orders/PayOrder.sharphtml *@
+@import Stripe.ReactStripeJs.CardElement;
+@import Stripe.ReactStripeJs.Elements;
+@import Stripe.ReactStripeJs.ElementsConsumer;
+@import Stripe.StripeJs;
+
+<Elements stripe=@StripeJs.loadStripe(this.key)>
+  <CardElement />
+  <ElementsConsumer>
+    @(paying => new PayButton(stripe: paying.stripe, elements: paying.elements, secret: this.secret))
+  </ElementsConsumer>
+</Elements>
+
+@code {
+    [Parameter] public string key { get; init; }
+    [Parameter] public string secret { get; init; }
+}
+```
+
+```sharphtml
+@* app/Orders/PayButton.sharphtml *@
+@import App.Components.Button;
+@import Stripe.StripeJs.Stripe;
+@import Stripe.StripeJs.StripeCardElement;
+@import Stripe.StripeJs.StripeElements;
+
+<Button @onclick=@this.pay>Pay</Button>
+
+@code {
+    [Parameter] public Stripe? stripe { get; init; }
+    [Parameter] public StripeElements? elements { get; init; }
+    [Parameter] public string secret { get; init; }
+
+    private async void pay()
+    {
+        if (this.stripe is Stripe stripe && this.elements?.getElement("card") is StripeCardElement card) {
+            await stripe.confirmCardPayment(this.secret, ["payment_method": ["card": card]]);
+        }
+    }
+}
+```
+
+The three tags become one React component when the app is built, so `<CardElement>` finds its `<Elements>`. `PayButton` is PHP#, and runs in the element that React keeps for it.
 
 ## A helper library, as functions
 
