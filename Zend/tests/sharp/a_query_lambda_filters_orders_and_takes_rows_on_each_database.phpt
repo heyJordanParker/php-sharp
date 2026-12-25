@@ -36,6 +36,17 @@ $root = container_project('query-lambda', query_files(<<<'SHARP'
             await this.data.users.filter(user => user.email.endsWith(domain)).firstOrNull();
 
         public async Page<User> page(int index, int size) => await this.data.users.sortedBy(user => user.createdAt).page(index, size);
+
+        public async List<User> takingTwice() => await this.data.users.sortedBy(user => user.id).take(1).take(4).toList();
+
+        public async List<User> skippingTwice() => await this.data.users.sortedBy(user => user.id).skip(1).skip(2).toList();
+
+        public async List<User> skippingTaken() => await this.data.users.sortedBy(user => user.id).take(4).skip(2).toList();
+
+        public async int countingPast() => await this.data.users.take(2).skip(3).count();
+
+        public async List<User> sortedTwice() =>
+            await this.data.users.sortedByDescending(user => user.createdAt).sortedBy(user => user.id).toList();
     }
     SHARP));
 
@@ -70,6 +81,11 @@ foreach (query_connections() as $driver => $connect) {
     }
     $page = BlockOn::run($queries->page(2, 2));
     $lines[] = "page 2 of size 2: {$emails($page->items)}, total $page->total, pages {$page->totalPages()}";
+    $lines[] = 'take 1 then 4: ' . $emails(BlockOn::run($queries->takingTwice()));
+    $lines[] = 'skip 1 then 2: ' . $emails(BlockOn::run($queries->skippingTwice()));
+    $lines[] = 'take 4 then skip 2: ' . $emails(BlockOn::run($queries->skippingTaken()));
+    $lines[] = 'take 2 then skip 3: ' . BlockOn::run($queries->countingPast());
+    $lines[] = 'the last sort leads: ' . $emails(BlockOn::run($queries->sortedTwice()));
     $reports[$driver] = $lines;
 }
 foreach (reset($reports) as $line) {
@@ -91,3 +107,8 @@ first at y.com: b@y.com
 firstOrNull at z.com: NULL
 first at z.com throws Sharp\InvalidOperationException
 page 2 of size 2: c@x.com, d@x.com, total 5, pages 3
+take 1 then 4: a@x.com
+skip 1 then 2: d@x.com, e@y.com
+take 4 then skip 2: c@x.com, d@x.com
+take 2 then skip 3: 0
+the last sort leads: a@x.com, b@y.com, c@x.com, d@x.com, e@y.com
