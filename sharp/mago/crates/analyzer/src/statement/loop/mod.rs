@@ -70,6 +70,7 @@ use crate::context::scope::loop_scope::LoopScope;
 use crate::context::scope::var_has_root;
 use crate::context::utils::inherit_branch_context_properties;
 use crate::error::AnalysisError;
+use crate::expression::call::record_language_call;
 use crate::expression::is_refused_type;
 use crate::formula::get_formula;
 use crate::formula::negate_or_synthesize;
@@ -1762,6 +1763,14 @@ fn analyze_iterator<'ctx, 'ast, 'arena>(
                         always_enters_loop = false;
 
                         if let Some((k, v)) = get_iterable_parameters(iterator_atomic, context.codebase) {
+                            record_language_call(
+                                context.codebase,
+                                artifacts,
+                                &block_context.scope,
+                                &TUnion::from_atomic(iterator_atomic.clone()),
+                                "elements",
+                                foreach.foreach.span,
+                            );
                             // A PHP# loop reads each element, as plain PHP's `[a, b]` unpacks it too.
                             if context.dialect.is_sharp() {
                                 sharp_loop_parts(false, foreach.target.key().is_some(), k, v)
