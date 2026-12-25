@@ -118,8 +118,38 @@ pub enum RoundingMode {
 
 /// PHP's `round` of a float.
 #[must_use]
-#[expect(clippy::float_arithmetic, reason = "PHP's rounding is float arithmetic")]
+#[inline]
 pub fn round(value: f64, places: i64, mode: RoundingMode) -> f64 {
+    let half = matches!(
+        mode,
+        RoundingMode::HalfAwayFromZero
+            | RoundingMode::HalfTowardsZero
+            | RoundingMode::HalfEven
+            | RoundingMode::HalfOdd
+    );
+
+    half.then(|| round_clear(value, places)).flatten().unwrap_or_else(|| round_checked(value, places, mode))
+}
+
+/// PHP's answer for a value clearly on one side of the half its rounding checks, which is the whole number next to the
+/// scaled value, whatever its checks find near a whole one: none for a value too near a half to say so.
+#[inline]
+#[expect(clippy::float_arithmetic, reason = "PHP's rounding is float arithmetic")]
+fn round_clear(value: f64, places: i64) -> Option<f64> {
+    // Past it, a float holds no part of a whole number, so adding and taking it away rounds to the nearest one.
+    const SHIFT: f64 = 4_503_599_627_370_496.0;
+    let exponent = *POWERS_OF_TEN.get(usize::try_from(places).ok()?)?;
+    let size = (value * exponent).abs();
+    let whole = (size + SHIFT) - SHIFT;
+    // Several times what one rounding of the scaled value can be off by.
+    let margin = size * 1e-15;
+    let clear = size < 1e14 && (size - whole).abs() < 0.5 - margin;
+
+    clear.then(|| whole.copysign(value) / exponent)
+}
+
+#[expect(clippy::float_arithmetic, reason = "PHP's rounding is float arithmetic")]
+fn round_checked(value: f64, places: i64, mode: RoundingMode) -> f64 {
     if !value.is_finite() || value == 0.0 || (places == 0 && value.to_bits() == value.trunc().to_bits()) {
         return value;
     }
@@ -210,6 +240,36 @@ impl BaseError {
 /// The int `text` writes in `base`, or the float it writes past the largest int, skipping every other character.
 #[inline]
 fn read_base(text: &[u8], base: u32, warn: &mut Warn<'_>) -> Scalar<'static> {
+    // Up to 15 digits of a base up to 16 fit an int, so a text of digits alone needs no check but its bytes'.
+    if base <= 16 && text.len() <= 15 {
+        let read = text.iter().try_fold(0i64, |int, &byte| {
+            let digit = u32::from(HEX_DIGITS[usize::from(byte)]);
+
+            (digit < base).then(|| int.wrapping_mul(i64::from(base)).wrapping_add(i64::from(digit)))
+        });
+        if let Some(int) = read {
+            return Scalar::Int(int);
+        }
+    }
+
+    read_base_checked(text, base, warn)
+}
+
+/// Each byte's value as a digit of a base up to 16, and 16 for a byte that is none.
+const HEX_DIGITS: [u8; 256] = {
+    let mut digits = [16; 256];
+    let mut value = 0;
+    while value < 16 {
+        let digit = b"0123456789abcdef"[value as usize];
+        digits[digit as usize] = value;
+        digits[digit.to_ascii_uppercase() as usize] = value;
+        value += 1;
+    }
+    digits
+};
+
+/// Any text, read as PHP reads it: with spaces around it, a prefix, bytes that are no digit, and a number past an int.
+fn read_base_checked(text: &[u8], base: u32, warn: &mut Warn<'_>) -> Scalar<'static> {
     let start = text.iter().position(|&byte| !is_space(byte)).unwrap_or(text.len());
     let end = text.iter().rposition(|&byte| !is_space(byte)).map_or(start, |last| last + 1);
     let mut digits = &text[start..end];
@@ -261,6 +321,7 @@ fn read_float(int: i64, digit: u32, base: u32, digits: impl Iterator<Item = Opti
 
 /// PHP's `hexdec`.
 #[must_use]
+#[inline]
 pub fn hexdec(text: &[u8], warn: &mut Warn<'_>) -> Scalar<'static> {
     read_base(text, 16, warn)
 }
