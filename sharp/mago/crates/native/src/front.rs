@@ -8008,7 +8008,7 @@ impl<'program> Front<'program, '_> {
                     return self.refuse(expression, "This call of `Internal.scoped`");
                 };
                 let gives = gives.as_deref().map(Concrete::kind);
-                let parameters = vec![Type::Text, Type::Bool, Type::Async];
+                let parameters = vec![Type::Text, Type::Mixed, Type::Async];
                 let values = self.arguments(body, expression, arguments, &parameters, None, &[])?;
                 let awaited = mir::Expression::Await(Box::new(read(2)), gives);
                 let ran = match gives {
