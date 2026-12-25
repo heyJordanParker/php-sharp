@@ -287,7 +287,10 @@ fn stream_cases() {
 }
 
 /// `text` with `cased` applied to its first character.
-fn first_cased<Cased: Iterator<Item = char>>(text: &str, cased: impl Fn(char) -> Cased) -> String {
+fn first_cased<Cased>(text: &str, cased: impl Fn(char) -> Cased) -> String
+where
+    Cased: Iterator<Item = char>,
+{
     let mut rest = text.chars();
     let mut first: String = rest.next().map(cased).into_iter().flatten().collect();
     first.push_str(rest.as_str());
