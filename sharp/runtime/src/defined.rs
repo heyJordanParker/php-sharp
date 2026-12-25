@@ -3,20 +3,63 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
+use crate::compiled;
 use crate::constants;
 use crate::constants::Constant;
 use crate::handlers;
 use crate::mixed::Mixed;
+use crate::mixed::borrowed;
 use crate::names;
 use crate::names::ClassConstant;
 use crate::names::Visibility;
+use crate::names::Words;
 use crate::resource::Resource;
 use crate::stream;
+use crate::value::Slot;
 use crate::value::Text;
 
 thread_local! {
     /// What the program defined, and the standard streams it has read.
     static DEFINED: RefCell<HashMap<Vec<u8>, Mixed>> = RefCell::default();
+}
+
+/// `define` as compiled PHP calls it.
+///
+/// # Safety
+///
+/// `name` and `value` each point at one value.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_define(name: *const Slot, value: *const Slot) -> Words {
+    // SAFETY: the caller's contract above.
+    let (name, value) = (borrowed(unsafe { &*name }), borrowed(unsafe { &*value }));
+
+    Words::new(Mixed::Bool(define(&compiled::text(&name), (*value).clone())))
+}
+
+/// `constant`, and what a bare name reads, as compiled PHP calls it.
+///
+/// # Safety
+///
+/// `name` points at one value.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_constant(name: *const Slot) -> Words {
+    // SAFETY: the caller's contract above.
+    let name = borrowed(unsafe { &*name });
+
+    Words::new(read(&compiled::text(&name)))
+}
+
+/// `defined` as compiled PHP calls it.
+///
+/// # Safety
+///
+/// `name` points at one value.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_constant_defined(name: *const Slot) -> Words {
+    // SAFETY: the caller's contract above.
+    let name = borrowed(unsafe { &*name });
+
+    Words::new(Mixed::Bool(find(&compiled::text(&name)).is_some()))
 }
 
 /// PHP's `define`: whether the name was free, which a warning says it was not. It throws PHP's `ValueError` for the
