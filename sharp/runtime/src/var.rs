@@ -1,6 +1,7 @@
 //! ext/standard/var.c.
 
 use crate::classes::std_class;
+use crate::classes::std_class;
 use crate::console;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
@@ -170,8 +171,17 @@ pub fn print_r(value: &Mixed, returned: bool) -> Option<Vec<u8>> {
 
 /// `zend_print_zval_r_to_buf`: an array's entries stand between brackets, `indent` spaces in.
 fn print(value: &Mixed, indent: usize, written: &mut Vec<u8>) {
+    let properties = match value {
+        Mixed::Object(object) => std_class::properties(object),
+        _ => None,
+    };
+    let mut header: &[u8] = b"Array\n";
     let array = match value {
         Mixed::Array(array) => array,
+        Mixed::Object(_) if let Some(properties) = &properties => {
+            header = b"stdClass Object\n";
+            properties
+        }
         // The two commonest are written where they are, with no text made of them first.
         Mixed::String(text) => return written.extend_from_slice(text),
         Mixed::Int(int) => return written.extend_from_slice(itoa::Buffer::new().format(*int).as_bytes()),
@@ -180,7 +190,7 @@ fn print(value: &Mixed, indent: usize, written: &mut Vec<u8>) {
     };
     // Room for a short key and value an entry, asked before the first write, so a short array's text is allocated once.
     written.reserve(16 + array.len() * (indent + 24));
-    written.extend_from_slice(b"Array\n");
+    written.extend_from_slice(header);
     spaces(written, indent);
     written.extend_from_slice(b"(\n");
     for (key, value) in array.entries() {
