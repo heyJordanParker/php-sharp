@@ -698,12 +698,18 @@ pub struct Words {
 
 thread_local! {
     /// The values the running call chain carries, spec section 34, the nearest last. A thread runs one chain at a time.
-    static SCOPES: RefCell<Vec<(Vec<u8>, bool)>> = const { RefCell::new(Vec::new()) };
+    static SCOPES: RefCell<Vec<(Vec<u8>, Mixed)>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Holds `value` under `key` until `sharp_scope_leave`.
+///
+/// # Safety
+///
+/// `value` points at the two words of an `Any`.
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_scope_enter(key: ManuallyDrop<Text>, value: bool) -> bool {
+pub unsafe extern "C" fn sharp_scope_enter(key: ManuallyDrop<Text>, value: *const Slot) -> bool {
+    // SAFETY: the caller's contract above.
+    let value = Mixed::of_slot(unsafe { &*value });
     SCOPES.with_borrow_mut(|scopes| scopes.push((key.to_vec(), value)));
 
     true
@@ -719,9 +725,9 @@ pub extern "C" fn sharp_scope_leave() -> bool {
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_scope_value(key: ManuallyDrop<Text>) -> Words {
     let held = SCOPES.with_borrow(|scopes| {
-        scopes.iter().rev().find(|(name, _)| name.as_slice() == &key[..]).map(|&(_, value)| value)
+        scopes.iter().rev().find(|(name, _)| name.as_slice() == &key[..]).map(|(_, value)| value.clone())
     });
-    let [word, tag] = held.map_or(Mixed::Null, Mixed::Bool).into_slot();
+    let [word, tag] = held.unwrap_or(Mixed::Null).into_slot();
 
     Words { word, tag }
 }
