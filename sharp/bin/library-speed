@@ -7,12 +7,18 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 build=sharp/build/library-speed
 
+# A native program links musl, so ours is built as one is, and Rust's twin as a Rust program is by default.
 # shellcheck disable=SC2016 # The container's own shell expands it.
 SHARP_IMAGE=build "$root/sharp/docker/run" timeout 900 sh -c 'cd sharp/mago &&
-  export CARGO_TARGET_DIR=/src/'"$build"' &&
-  cargo bench --locked -p sharp-runtime --bench ours --bench theirs --no-run &&
-  for bench in ours theirs; do
-    cp "$(ls -t "$CARGO_TARGET_DIR/release/deps/$bench"-* | grep -v "\.d$" | head -1)" "$CARGO_TARGET_DIR/$bench"
+  triple="$(uname -m)-unknown-linux-musl" &&
+  channel="$(sed -n "s/^channel = \"\(.*\)\"$/\1/p" /src/rust-toolchain.toml)" &&
+  export CARGO_TARGET_DIR=/src/'"$build"' RUSTUP_HOME=/src/sharp/build/rustup "CC_$(echo "$triple" | tr - _)=gcc" &&
+  /src/sharp/bin/network rustup toolchain install "$channel" --profile minimal --component clippy --target "$triple" &&
+  cargo bench --locked -p sharp-runtime --bench ours --target "$triple" --no-run &&
+  cargo bench --locked -p sharp-runtime --bench theirs --no-run &&
+  for made in "$triple/release ours" "release theirs"; do
+    set -- $made
+    cp "$(ls -t "$CARGO_TARGET_DIR/$1/deps/$2"-* | grep -v "\.d$" | head -1)" "$CARGO_TARGET_DIR/$2"
   done'
 
 # CI names the copy base-images.yml keeps in PHP_IMAGE, as it names Debian's in BASE_IMAGE.
