@@ -497,28 +497,42 @@ pub(crate) struct ReflectedProperty {
     pub(crate) visibility: Visibility,
 }
 
+/// The properties reflection lists for the class: its own first, then each parent's, none of them a parent's private
+/// one.
+pub(crate) fn properties_declared(class: &[u8]) -> Vec<ReflectedProperty> {
+    let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
+    let key = folded(class);
+    let Some(held) = names.classes.get(&key) else {
+        return Vec::new();
+    };
+    let fields = held.fields.iter().map(|field| (&field.name, &field.declared_by, field.visibility));
+    let slots = held.slots.iter().map(|slot| (&slot.name, &slot.declared_by, slot.visibility));
+    let all: Vec<_> = fields.chain(slots).collect();
+    let mut listed = Vec::new();
+    let mut at = key.clone();
+    loop {
+        for &(name, declared_by, visibility) in &all {
+            if folded(declared_by) == at && (at == key || visibility != Visibility::Private) {
+                let (name, declared_by) = (name.clone(), declared_by.clone());
+                listed.push(ReflectedProperty { name, declared_by, visibility });
+            }
+        }
+        match names.classes.get(&at) {
+            Some(held) if !held.parent.is_empty() => at.clone_from(&held.parent),
+            _ => return listed,
+        }
+    }
+}
+
 /// How the property of the name was declared by the class, or how the object holds it where no class declares it.
 pub(crate) fn property_declared(class: &[u8], object: Option<&Reference>, name: &[u8]) -> Option<ReflectedProperty> {
-    let held = |declared_by: &[u8], visibility| ReflectedProperty {
-        name: name.to_vec(),
-        declared_by: declared_by.to_vec(),
-        visibility,
-    };
-    let declared = {
-        let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
-        names.classes.get(&folded(class)).and_then(|class| {
-            let fields = class.fields.iter().map(|field| (&field.name, &field.declared_by, field.visibility));
-            let slots = class.slots.iter().map(|slot| (&slot.name, &slot.declared_by, slot.visibility));
-            let found = fields.chain(slots).find(|found| found.0 == name);
-
-            found.map(|(_, declared_by, visibility)| held(declared_by, visibility))
-        })
-    };
+    let declared = properties_declared(class).into_iter().find(|property| property.name == name);
     if declared.is_some() {
         return declared;
     }
+    property_value(object?, name)?;
 
-    property_value(object?, name).map(|_| held(class, Visibility::Public))
+    Some(ReflectedProperty { name: name.to_vec(), declared_by: class.to_vec(), visibility: Visibility::Public })
 }
 
 /// The value the object holds as the property of the name, whether its class declares it or it was added.
