@@ -1042,16 +1042,53 @@ impl Tables {
                 Some(mir::JsonRead::Call(function))
             };
             let json = template.json.as_ref().and_then(|json| json.with(&mut reads));
-            let writes = closure(&interfaces, &template.implements, &info.arguments)
-                .iter()
-                .any(|interface| interface.class == JSON_SERIALIZABLE)
-                .then(|| reads(&JSON_SERIALIZE.to_vec()))
-                .flatten();
+            let implemented = closure(&interfaces, &template.implements, &info.arguments);
+            let serializes =
+                !template.is_abstract && implemented.iter().any(|interface| interface.class == JSON_SERIALIZABLE);
+            // A class that writes itself never writes its fields instead, so a `jsonSerialize` the build can't call
+            // is refused.
+            let writes = if serializes {
+                let own =
+                    inheritance::implementation(&templates, &signatures, instance, JSON_SERIALIZE).and_then(|method| {
+                        let declared = template.methods.iter().find(|held| held.name == JSON_SERIALIZE)?;
+
+                        Some((method.id, declared.returns.as_ref()?.with(&info.arguments)?))
+                    });
+                // Else the body an interface gives.
+                let given = || {
+                    let method = given_body(&interfaces, &signatures, &implemented, JSON_SERIALIZE)?;
+                    implemented.iter().find_map(|interface| {
+                        let held = signatures.get(&(interface.clone(), JSON_SERIALIZE.to_vec(), Vec::new()))?;
+                        let declared = interfaces.get(&interface.class).filter(|_| held.id == method.id)?;
+                        let arguments = bound(&declared.type_parameters, &interface.arguments)?;
+                        let body = declared.methods.iter().find(|held| held.name == JSON_SERIALIZE)?;
+
+                        Some((method.id, body.returns.as_ref()?.with(&arguments)?))
+                    })
+                };
+                let name = String::from_utf8_lossy(&template.key);
+                let Some((method, gives)) = own.or_else(given) else {
+                    return Err(format!("`{name}`'s `jsonSerialize` is not compiled yet."));
+                };
+                let Some(written) = json_read(&template.name, JSON_SERIALIZE, method, &gives) else {
+                    let gives = type_of::type_text(&templates, &interfaces, &gives)
+                        .map_or_else(|| "this type".to_owned(), |text| String::from_utf8_lossy(&text).into_owned());
+
+                    return Err(format!(
+                        "`{name}`'s `jsonSerialize` returns `{gives}`, which `Json.encode` does not write yet."
+                    ));
+                };
+                let function = mir::FunctionId(next);
+                next += 1;
+                equality_functions.push((function, written));
+
+                Some(function)
+            } else {
+                None
+            };
             let layout = &mut layouts[info.id.0];
             layout.json = json;
-            if let Some(mir::JsonRead::Call(function)) = writes {
-                layout.writes = Some(function);
-            }
+            layout.writes = writes;
         }
         for (class, slot, owner, name) in inherited {
             let method = inheritance::implementation(&templates, &signatures, &owner, &name);
@@ -2189,7 +2226,6 @@ fn given_body<'signature>(
     signatures.get(&((*most).clone(), name.to_vec(), Vec::new()))
 }
 
-/// The read of a field as the property an interface states.
 /// The function that gives what `method` gives for its object, as a value of any type. None for a value `Any` can't
 /// hold.
 fn json_read(owner: &[u8], name: &[u8], method: mir::FunctionId, gives: &Concrete) -> Option<mir::Function> {
@@ -2210,6 +2246,7 @@ fn json_read(owner: &[u8], name: &[u8], method: mir::FunctionId, gives: &Concret
     })
 }
 
+/// The read of a field as the property an interface states.
 fn getter(class: mir::ClassId, name: &[u8], field: usize, returns: Type) -> mir::Function {
     let read = mir::Expression::Field(Box::new(mir::Expression::Local(mir::Local(0))), class, field);
 
