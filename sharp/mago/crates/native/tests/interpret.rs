@@ -4133,3 +4133,49 @@ class Made
 
     Ok(())
 }
+
+/// PHP 8.5 prints these lines.
+#[cfg(feature = "llvm")]
+#[test]
+fn compiled_php_hands_a_callback_the_loop_cannot_take_to_the_librarys_function()
+-> Result<(), Box<dyn std::error::Error>> {
+    let source = br#"<?php
+
+class Walks
+{
+    private static function double(int $x): int
+    {
+        return $x * 2;
+    }
+
+    public static function start(int $n): int
+    {
+        $numbers = [1, $n, 3];
+        $twice = fn (int $x): int => $x * 2;
+        $said = implode(",", array_map($twice, $numbers));
+        $said = $said . " " . implode(",", array_map('strrev', ['ab', 'cd']));
+        $said = $said . " " . implode(",", array_map(function (int $x): int {
+            $next = $x + 1;
+
+            return $next;
+        }, $numbers));
+        $said = $said . " " . implode(",", array_map(fn (int $a, int $b): int => $a + $b, $numbers, $numbers));
+        $said = $said . " " . implode(",", array_filter($numbers, fn (int $key): bool => $key > 0, ARRAY_FILTER_USE_KEY));
+        $said = $said . " " . implode(",", array_filter([0, 1, null, 2]));
+        $said = $said . (array_any($numbers, $twice) ? " any" : " none");
+        $said = $said . (array_all($numbers, $twice) ? " all" : " some") . "\n";
+        eval('echo $said;');
+
+        return 0;
+    }
+}
+"#;
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(2)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Walks.php", source)], b"Walks", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    assert_eq!(compiled(&program)?, "2,4,6 ba,dc 2,3,4 2,4,6 2,3 1,2 any all\n0\n");
+
+    Ok(())
+}
