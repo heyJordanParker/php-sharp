@@ -626,6 +626,9 @@ static void sharp_task_fork(sharp_scheduler *scheduler, sharp_task *task, HashTa
 	task->at_most = (size_t) (Z_LVAL_P(at_most) > 0 ? Z_LVAL_P(at_most) : 0);
 	zval_ptr_dtor(&task->results);
 	array_init_size(&task->results, (uint32_t) count);
+	if (task->children != NULL) {
+		efree(task->children);
+	}
 	task->children = safe_emalloc(count, sizeof(sharp_task *), 0);
 	size_t slot = 0;
 	ZEND_HASH_FOREACH_VAL(Z_ARRVAL_P(calls), call) {
