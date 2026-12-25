@@ -3805,7 +3805,16 @@ impl<'program, 'check> Front<'program, 'check> {
                     Some(value) => Fallback::Text(value.to_vec()),
                     None => return self.refuse(parameter, "This default value"),
                 },
-                Expression::Array(array) if array.elements.is_empty() && array.colon.is_none() => Fallback::EmptyList,
+                Expression::Array(array) if array.elements.is_empty() => Fallback::EmptyList,
+                Expression::Access(Access::Property(access)) => match (access.object, &access.property) {
+                    (Expression::ConstantAccess(name), ClassLikeMemberSelector::Identifier(case))
+                        if matches!(self.checked.names().binding(&name.name), Some(Binding::Class)) =>
+                    {
+                        let class = self.checked.names().get(&name.name).to_ascii_lowercase();
+                        Fallback::Case(class, case.value.to_vec())
+                    }
+                    _ => return self.refuse(parameter, "A default value other than a written one"),
+                },
                 _ => return self.refuse(parameter, "A default value other than a written one"),
             });
         }
@@ -8000,7 +8009,9 @@ impl<'program, 'check> Front<'program, 'check> {
                 let required = parameters.len().saturating_sub(optional.len());
                 for index in (positional..parameters.len()).filter(|index| !named.contains(index)) {
                     let fallback = index.checked_sub(required).and_then(|at| optional.get(at));
-                    let Some(value) = fallback.and_then(|fallback| fallback.value(parameters[index])) else {
+                    let Some(value) =
+                        fallback.and_then(|fallback| fallback.value(parameters[index], &body.tables.classes))
+                    else {
                         return self.refuse(expression, "A call that leaves out an argument of this default value");
                     };
                     let object = mir::Expression::Boxed(Type::Object, Box::new(mir::Expression::Local(held)));
@@ -8066,11 +8077,12 @@ impl<'program, 'check> Front<'program, 'check> {
             });
         }
         let mut values = Vec::with_capacity(parameters.len());
+        let tables = body.tables;
         for (index, value) in filled.into_iter().enumerate() {
             let fallback = || {
                 let fallback = optional.get(index.checked_sub(required)?)?;
 
-                fallback.value(parameters[index])
+                fallback.value(parameters[index], &tables.classes)
             };
             let Some(value) = value.or_else(fallback) else {
                 return self.refuse(expression, "A call that leaves out an argument of this default value");
@@ -8230,12 +8242,18 @@ enum Fallback {
     Float(f64),
     Text(Vec<u8>),
     EmptyList,
+    /// The case of the enum, a lowercase name.
+    Case(Vec<u8>, Vec<u8>),
 }
 
 impl Fallback {
     /// The value in a parameter of the type, or none for one it does not stand in as written.
-    fn value(&self, kind: Type) -> Option<mir::Expression> {
+    fn value(&self, kind: Type, classes: &HashMap<Instance, Arc<ClassInfo>>) -> Option<mir::Expression> {
         let written = match (self, kind) {
+            (Fallback::Case(class, case), Type::Object) => {
+                let class = classes.get(&Instance { class: class.clone(), arguments: Vec::new() })?;
+                mir::Expression::Case(class.id, *class.cases.get(case)?)
+            }
             (Fallback::Null, _) => return Some(mir::Expression::Null(kind)),
             (Fallback::Bool(value), Type::Bool | Type::MaybeBool) => mir::Expression::Bool(*value),
             (Fallback::Int(value), Type::Int | Type::MaybeInt) => mir::Expression::Int(*value),
@@ -8245,6 +8263,10 @@ impl Fallback {
             (Fallback::Float(value), Type::Float | Type::MaybeFloat) => mir::Expression::Float(*value),
             (Fallback::Text(value), Type::Text) => mir::Expression::Text(value.clone()),
             (Fallback::EmptyList, Type::List(element)) => mir::Expression::List(element, Vec::new()),
+            (Fallback::EmptyList, Type::Table { text, values }) => {
+                let key = if text { Type::Text } else { Type::Int };
+                mir::Expression::Table { key, values, entries: Vec::new() }
+            }
             _ => return None,
         };
 
