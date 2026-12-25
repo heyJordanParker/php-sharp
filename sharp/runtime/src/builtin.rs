@@ -436,6 +436,13 @@ mod text {
         Text::new(quietly(|warn| pack::pack(&format, &scalars(&values), warn)).unwrap_or_default())
     }
 
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_pack_ints(format: Taken, values: ManuallyDrop<List<i64>>) -> Text {
+        let values: Vec<Scalar<'_>> = values.iter().map(|&value| Scalar::Int(value)).collect();
+
+        Text::new(quietly(|warn| pack::pack(&format, &values, warn)).unwrap_or_default())
+    }
+
     fn scalars(values: &[Mixed]) -> Vec<Scalar<'_>> {
         values
             .iter()

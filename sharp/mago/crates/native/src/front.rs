@@ -7609,7 +7609,19 @@ impl<'program> Front<'program, '_> {
             {
                 builtin = builtins::INT_ABS;
             }
-            let variadic = matches!(builtin.symbol, "sharp_sprintf" | "sharp_pack").then_some(Type::Mixed);
+            let mut variadic = matches!(builtin.symbol, "sharp_sprintf" | "sharp_pack").then_some(Type::Mixed);
+            // `pack` of a spread `List<int>` takes the list as it is.
+            if builtin.symbol == "sharp_pack"
+                && let Some(Argument::Positional(spread)) = arguments.arguments.iter().nth(1)
+                && spread.ellipsis.is_some()
+                && matches!(
+                    self.concrete(self.checked.types().expression_type(spread.value), body.arguments),
+                    Some(Concrete::List(element)) if matches!(*element, Concrete::Value(Type::Int))
+                )
+            {
+                builtin = builtins::PACK_INTS;
+                variadic = Some(Type::Int);
+            }
             let mut values = self.arguments(body, expression, arguments, builtin.parameters, variadic, &[])?;
 
             // A `Hashed` hashes and checks its value's stored text, which `Json.encode` writes by default.

@@ -26,6 +26,14 @@ impl Builtin {
 pub(crate) const INT_ABS: Builtin =
     Builtin { symbol: "sharp_abs_int", parameters: &[Type::Int], returns: Type::Int, missing: false };
 
+/// PHP's `pack` of the values a `List<int>` holds.
+pub(crate) const PACK_INTS: Builtin = Builtin {
+    symbol: "sharp_pack_ints",
+    parameters: &[Type::Text, Type::List(Element::Word)],
+    returns: Type::Text,
+    missing: false,
+};
+
 /// The function `name`, for a call with `arguments` arguments.
 pub(crate) fn function(name: &[u8], arguments: usize) -> Option<Builtin> {
     if let Some(builtin) = text(name, arguments) {
