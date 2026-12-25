@@ -1637,7 +1637,6 @@ zend_get_class_constant_ex
 get_default_content_type
 ZEND_COALESCE_SPEC_VAR_HANDLER
 http_worker_singleton_failed
-OUTLINED_FUNCTION_27
 add_pi.isra.0
 try_remove_definition
 zend_exception_restore
@@ -1897,7 +1896,6 @@ zend_const_expr_to_zval_in
 zend_delayed_compile_prop
 zim_Random_Randomizer___construct
 ZEND_VERIFY_RETURN_TYPE_SPEC_CV_UNUSED_HANDLER
-OUTLINED_FUNCTION_74
 zend_ssa_remove_nops.isra.0
 sccp_visit_phi
 zend_may_throw_ex
