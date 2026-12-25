@@ -5678,6 +5678,78 @@ module
     singleton Dns = NoDns;
     singleton Journal = Journal;
     scoped Cursor = Cursor;
+    singleton Mailer = Mailer;
+    singleton Mailer for Receipt = QueueMailer;
+    transient Receipt = Receipt;
+    singleton List<Rule> = [TaxRule, DiscountRule];
+}
+SHARP
+cat > app/Module.Production.sharp <<'SHARP'
+namespace App;
+
+module : App
+{
+    singleton Store = DiskStore;
+}
+SHARP
+cat > app/DiskStore.sharp <<'SHARP'
+namespace App;
+
+internal effect class DiskStore : Store
+{
+    internal override string name() => "disk";
+}
+SHARP
+cat > app/Mailer.sharp <<'SHARP'
+namespace App;
+
+internal class Mailer
+{
+    internal virtual string send() => "sent";
+}
+SHARP
+cat > app/QueueMailer.sharp <<'SHARP'
+namespace App;
+
+internal class QueueMailer : Mailer
+{
+    internal override string send() => "queued";
+}
+SHARP
+cat > app/Receipt.sharp <<'SHARP'
+namespace App;
+
+internal class Receipt
+{
+    public Receipt(
+        private Mailer mailer,
+    ) {}
+
+    internal string send() => this.mailer.send();
+}
+SHARP
+cat > app/Rule.sharp <<'SHARP'
+namespace App;
+
+internal interface Rule
+{
+    string name();
+}
+SHARP
+cat > app/TaxRule.sharp <<'SHARP'
+namespace App;
+
+internal class TaxRule : Rule
+{
+    public string name() => "tax";
+}
+SHARP
+cat > app/DiscountRule.sharp <<'SHARP'
+namespace App;
+
+internal class DiscountRule : Rule
+{
+    public string name() => "discount";
 }
 SHARP
 cat > app/NoDns.sharp <<'SHARP'
@@ -5834,6 +5906,10 @@ public class Commands
         private Environment environment,
         private Dns dns,
         private Cursor cursor,
+        private Mailer mailer,
+        private Receipt receipt,
+        private List<Rule> rules,
+        private Store store,
     ) {}
 
     public async void main()
@@ -5852,12 +5928,21 @@ public class Commands
         this.console.writeLine(`${this.environment.arguments().count()} ${this.environment.machineName().length() > 0}`);
         let found = await this.dns.addresses("localhost");
         this.console.writeLine(`${found.count()}`);
+        this.console.writeLine(`${this.mailer.send()} ${this.receipt.send()} ${this.store.name()}`);
+        for (let i = 0; i < this.rules.count(); i++) {
+            this.console.writeLine(this.rules[i].name());
+        }
     }
 }
 SHARP
 "$sharp" debug native "$project/modules" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
 SHARP_HOME=/srv "$project/modules" > modules.out
-printf '%s\n' '1 1' '2 1 memory' 'memory label 2' /srv /srv SHARP_HOME gone / '1 true' 0 'cursor closed' 'journal closed' | diff - modules.out
+printf '%s\n' '1 1' '2 1 memory' 'memory label 2' /srv /srv SHARP_HOME gone / '1 true' 0 'sent queued memory' tax discount \
+    'cursor closed' 'journal closed' | diff - modules.out
+SHARP_ENV=Production SHARP_HOME=/srv "$project/modules" > production.out
+grep -qx '2 1 disk' production.out
+grep -qx 'disk label 2' production.out
+grep -qx 'sent queued disk' production.out
 echo "The native program's module bindings ran as expected."
 
 cd "$root"
