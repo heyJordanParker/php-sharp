@@ -55,9 +55,15 @@ if git cat-file -e origin/master:sharp/bin/spec 2> /dev/null; then
 fi
 # BUILD_LINUX's step that verifies the generated files, and MAGO_CHECKS' format and workspace-hack checks, fail a land
 # run minutes after its jobs started. sharp/bin/check pre-land runs those checks on the test host, and writes its note on
-# the commit it passed, which the builder fetches into the thread's own ref.
-if ! git notes --ref="$thread" show HEAD 2> /dev/null | grep -qxF 'Verified+1: sharp/bin/check pre-land'; then
-  echo "$(git rev-parse --short HEAD) has no passed pre-land check. Run sharp/bin/check pre-land on that commit, on the test host, and" >&2
+# the commit each of them passed on, which the builder fetches into the thread's own ref.
+steps=$(sharp/bin/check --pre-land-steps)
+note=$(git notes --ref="$thread" show HEAD 2> /dev/null || true)
+missing=
+for step in $steps; do
+  grep -qxF "Verified+1: sharp/bin/check pre-land $step" <<< "$note" || missing+=" $step"
+done
+if [[ -n $missing ]]; then
+  echo "$(git rev-parse --short HEAD) has no passed pre-land check for$missing. Run sharp/bin/check pre-land on that commit, on the test host, and" >&2
   echo "fetch its note: git fetch <lane tree> +refs/notes/review:refs/notes/$thread" >&2
   exit 1
 fi

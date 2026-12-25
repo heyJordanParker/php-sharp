@@ -8,6 +8,8 @@ set -euo pipefail
 # BUILD_LINUX the generated files, BUILD_RELEASE the release sharp, WORKFLOWS the workflows, and MAGO_CHECKS and
 # PLAIN_PHP theirs.
 #
+# With --pre-land-steps, it prints the names of pre-land's steps, each of which sharp/bin/land wants a note for.
+#
 # With --release, it prints what release.yml's VERSION job writes to $GITHUB_OUTPUT about the release the checked-out
 # commit publishes: the version; tagged, the commit when tag v<version> already names it, empty until PUBLISH creates
 # it; missing, each part of the release not published yet; and bump, whether any is.
@@ -16,12 +18,20 @@ set -euo pipefail
 usage() {
   echo "usage: sharp/bin/check [seconds | workflows | spec-guard | build-release | mago-checks | linux | upstream | generated | mago-tests | plain-php | speed | text-order | pre-land]..." >&2
   echo "       sharp/bin/check --release" >&2
+  echo "       sharp/bin/check --pre-land-steps" >&2
   echo "       sharp/bin/check --speed-baseline <folder> <commit>" >&2
   echo "       sharp/bin/check ci-cost --landed" >&2
   exit 2
 }
 
 root="$(cd "$(dirname "$0")/../.." && pwd)"
+# The steps of pre-land, fastest first, see gate_pre_land.
+pre_land_steps=(rust_is_formatted sharp_files_are_formatted generated_files linux_runtime_clippy no_crate_version
+  no_build_id_below_root workspace_hack)
+if [[ ${1:-} == --pre-land-steps ]]; then
+  printf '%s\n' "${pre_land_steps[@]}"
+  exit 0
+fi
 # Each run leaves its line in the build record, with each gate's under it, see sharp/bin/record.
 [[ ${SHARP_RECORDED:-} == sharp/bin/check ]] || exec "$root/sharp/bin/record" sharp/bin/check -- "$0" "$@"
 
@@ -2018,7 +2028,11 @@ land_in() {
   (cd "$folder/tree" && PATH="$folder/bin:$PATH" GIT_AUTHOR_NAME=check GIT_AUTHOR_EMAIL=check@example.com \
     GIT_COMMITTER_NAME=check GIT_COMMITTER_EMAIL=check@example.com sharp/bin/land "$thread" "$title" 2>&1)
 }
-# sharp/bin/check pre-land, on a commit whose Rust cargo fmt would change, writes no note, so sharp/bin/land refuses it,
+# Whether the fixture's commit holds the note of one step of pre-land.
+step_noted() {
+  git -C "$1/tree" notes --ref=review show HEAD 2> /dev/null | grep -qx "Verified+1: sharp/bin/check pre-land $2"
+}
+# sharp/bin/check pre-land, on a commit whose Rust cargo fmt would change, writes no note for that step, so sharp/bin/land refuses it,
 # and names the command that formats the tree.
 pre_land_refuses_unformatted_rust() {
   local folder="$TMPDIR/land-format" printed
@@ -2026,7 +2040,7 @@ pre_land_refuses_unformatted_rust() {
   printf 'pub fn two( ) -> i32 { 2 }\n' >> "$folder/tree/sharp/mago/src/lib.rs"
   git -C "$folder/tree" commit -q -am "chore: an unformatted function"
   printed="$(pre_land_in "$folder")"
-  if git -C "$folder/tree" notes --ref=review list HEAD > /dev/null 2>&1; then
+  if step_noted "$folder" rust_is_formatted; then
     echo "sharp/bin/check pre-land noted a commit whose Rust isn't formatted, and printed: $printed" >&2
     return 1
   fi
@@ -2147,7 +2161,7 @@ land_lets_one_of_two_at_once_push() {
   land_fixture "$folder"
   cp -R "$folder/tree" "$folder/second"
   git -C "$folder/second" commit -q --allow-empty -m "chore: second"
-  git -C "$folder/second" notes --ref=second add --message "Verified+1: sharp/bin/check pre-land"
+  git -C "$folder/second" notes --ref=second add --message "$(passed_note)"
   git -C "$folder/tree" commit -q --allow-empty -m "chore: first"
   note_passed "$folder" first
   git -C "$folder/tree" config core.hooksPath "$folder/tree/.git/hooks"
@@ -2177,9 +2191,20 @@ land_lets_one_of_two_at_once_push() {
     return 1
   fi
 }
-# Writes the note sharp/bin/check pre-land writes on the fixture's commit, where its land of <thread> reads it.
+# The note sharp/bin/check pre-land writes on a commit every step passed on, without the steps given.
+passed_note() {
+  local name left
+  for name in rust_is_formatted sharp_files_are_formatted generated_files linux_runtime_clippy no_crate_version \
+    no_build_id_below_root workspace_hack; do
+    for left in "$@"; do
+      [[ $name != "$left" ]] || continue 2
+    done
+    echo "Verified+1: sharp/bin/check pre-land $name"
+  done
+}
+# Writes that note on the fixture's commit, where its land of <thread> reads it.
 note_passed() {
-  git -C "$1/tree" notes --ref="$2" add --force --message "Verified+1: sharp/bin/check pre-land"
+  git -C "$1/tree" notes --ref="$2" add --force --message "$(passed_note)"
 }
 # Fails when the fixture's origin holds land/<thread>.
 not_pushed() {
@@ -2202,8 +2227,18 @@ land_refuses_a_commit_with_no_note() {
     return 1
   fi
   not_pushed "$folder" unnoted
-  if [[ $printed != *"has no passed pre-land check. Run sharp/bin/check pre-land on that commit, on the test host, and"*"fetch its note: git fetch <lane tree> +refs/notes/review:refs/notes/unnoted"* ]]; then
+  if [[ $printed != *"has no passed pre-land check for rust_is_formatted "*"Run sharp/bin/check pre-land on that commit, on the test host, and"*"fetch its note: git fetch <lane tree> +refs/notes/review:refs/notes/unnoted"* ]]; then
     echo "sharp/bin/land refused a commit with no note without saying how to write one: $printed" >&2
+    return 1
+  fi
+  git -C "$folder/tree" notes --ref=partly add --force --message "$(passed_note workspace_hack)"
+  if printed="$(land_in "$folder" partly "chore: two")"; then
+    echo "sharp/bin/land landed a commit without one step's note, and printed: $printed" >&2
+    return 1
+  fi
+  not_pushed "$folder" partly
+  if [[ $printed != *"has no passed pre-land check for workspace_hack. "* ]]; then
+    echo "sharp/bin/land didn't name the one step that hasn't passed: $printed" >&2
     return 1
   fi
   git -C "$folder/tree" commit -q --allow-empty -m "feat: two"
@@ -2245,7 +2280,7 @@ land_reads_its_own_threads_note() {
     git -C "$folder/tree" commit -q -m "chore: $lane"
     git clone -q --branch "$lane" "$folder/tree" "$folder/$lane"
     git -C "$folder/$lane" -c user.name=check -c user.email=check@example.com notes --ref=review add \
-      --message "Verified+1: sharp/bin/check pre-land"
+      --message "$(passed_note)"
     git -C "$folder/tree" fetch -q "$folder/$lane" "+refs/notes/review:refs/notes/$lane"
   done
   for lane in engine speed; do
@@ -2301,6 +2336,58 @@ land_refuses_a_commit_not_on_master() {
     return 1
   fi
 }
+# A run of sharp/bin/check pre-land stopped after some of its steps, as a time limit stops it on a loaded host, goes on
+# from the step it was stopped in when it runs again on that commit, and a new commit starts from the first step.
+pre_land_goes_on_after_a_stopped_run() {
+  local folder="$TMPDIR/pre-land-stopped" printed
+  local all="rust_is_formatted sharp_files_are_formatted generated_files linux_runtime_clippy no_crate_version"
+  all+=" no_build_id_below_root workspace_hack "
+  land_fixture "$folder"
+  # Each step logs its name, and the fourth stops the whole run the first time.
+  stubbed_pre_land() {
+    (
+      root="$folder/tree"
+      gate_passed=true
+      run=$(exec sh -c 'echo $PPID')
+      rust_is_formatted() { echo rust_is_formatted >> "$folder/ran"; }
+      sharp_files_are_formatted() { echo sharp_files_are_formatted >> "$folder/ran"; }
+      generated_without_build_output() { echo generated_files >> "$folder/ran"; }
+      linux_runtime_clippy() {
+        if [[ ! -f $folder/stopped ]]; then
+          touch "$folder/stopped"
+          kill "$run"
+        fi
+        echo linux_runtime_clippy >> "$folder/ran"
+      }
+      no_crate_version() { echo no_crate_version >> "$folder/ran"; }
+      no_build_id_below_root() { echo no_build_id_below_root >> "$folder/ran"; }
+      workspace_hack() { echo workspace_hack >> "$folder/ran"; }
+      gate_pre_land 2>&1
+    )
+  }
+  printed="$(stubbed_pre_land)" || true
+  if [[ $(tr '\n' ' ' < "$folder/ran") != "rust_is_formatted sharp_files_are_formatted generated_files "* ]]; then
+    echo "The first run of pre-land ran $(tr '\n' ' ' < "$folder/ran"), and printed: $printed" >&2
+    return 1
+  fi
+  : > "$folder/ran"
+  printed="$(stubbed_pre_land)"
+  if [[ $(tr '\n' ' ' < "$folder/ran") != "linux_runtime_clippy no_crate_version no_build_id_below_root workspace_hack " ]]; then
+    echo "pre-land after a stopped run ran $(tr '\n' ' ' < "$folder/ran"), and printed: $printed" >&2
+    return 1
+  fi
+  if [[ $printed != *"Left out rust_is_formatted"*"Left out generated_files"* ]]; then
+    echo "pre-land didn't say which steps it left out: $printed" >&2
+    return 1
+  fi
+  git -C "$folder/tree" commit -q --allow-empty -m "chore: a new commit"
+  : > "$folder/ran"
+  printed="$(stubbed_pre_land)"
+  if [[ $(tr '\n' ' ' < "$folder/ran") != "$all" ]]; then
+    echo "pre-land on a new commit ran $(tr '\n' ' ' < "$folder/ran"), and printed: $printed" >&2
+    return 1
+  fi
+}
 # sharp/bin/check pre-land writes its note on the commit it checked, and none when a step failed or when the tree held
 # anything else while it ran: a changed file, a new one, or another commit.
 pre_land_notes_only_the_commit_it_checked() {
@@ -2313,7 +2400,7 @@ pre_land_notes_only_the_commit_it_checked() {
   workspace_hack() { :; }
   linux_runtime_clippy() { :; }
   gate_pre_land
-  if [[ $(git -C "$root" notes --ref=review show HEAD) != "Verified+1: sharp/bin/check pre-land" ]]; then
+  if [[ $(git -C "$root" notes --ref=review show HEAD | sed '/^$/d') != "$(passed_note)" ]]; then
     echo "sharp/bin/check pre-land passed on a clean tree and wrote no note." >&2
     return 1
   fi
@@ -2324,14 +2411,25 @@ pre_land_notes_only_the_commit_it_checked() {
     eval "workspace_hack() { $change; }"
     gate_passed=true
     gate_pre_land 2> /dev/null
-    if git -C "$root" notes --ref=review list "$checked" > /dev/null 2>&1; then
+    if git -C "$root" notes --ref=review show "$checked" 2> /dev/null | grep -q ' workspace_hack$'; then
       echo "sharp/bin/check pre-land wrote a note though '$change' ran during it." >&2
       return 1
     fi
     git -C "$root" add -A
   done
+  git -C "$root" commit -q --allow-empty -m "chore: a stale generated file"
+  generated_without_build_output() {
+    step false
+    step true
+  }
+  gate_passed=true
+  gate_pre_land > /dev/null 2>&1
+  if step_noted "$folder" generated_files || ! step_noted "$folder" rust_is_formatted; then
+    echo "sharp/bin/check pre-land didn't leave out only the note of the generated files, one of which failed." >&2
+    return 1
+  fi
 }
-# sharp/bin/check pre-land writes no note on a commit with a .sharp file the latest release's `sharp format` would change,
+# sharp/bin/check pre-land writes no note for its .sharp step on a commit with a .sharp file the latest release's `sharp format` would change,
 # and names the file and the command that formats it. It downloads that release once per version, and a commit with no
 # .sharp change runs no formatter.
 pre_land_refuses_unformatted_sharp() {
@@ -2342,7 +2440,7 @@ pre_land_refuses_unformatted_sharp() {
   git -C "$folder/tree" add note.txt
   git -C "$folder/tree" commit -q -m "docs: a note"
   printed="$(pre_land_in "$folder")"
-  if ! git -C "$folder/tree" notes --ref=review list HEAD > /dev/null 2>&1; then
+  if ! step_noted "$folder" sharp_files_are_formatted; then
     echo "sharp/bin/check pre-land refused a commit with no .sharp file: $printed" >&2
     return 1
   fi
@@ -2358,7 +2456,7 @@ pre_land_refuses_unformatted_sharp() {
   git -C "$folder/tree" add app/One.sharp
   git -C "$folder/tree" commit -q -m "chore: an unformatted file"
   printed="$(pre_land_in "$folder")"
-  if git -C "$folder/tree" notes --ref=review list HEAD > /dev/null 2>&1; then
+  if step_noted "$folder" sharp_files_are_formatted; then
     echo "sharp/bin/check pre-land noted a commit whose .sharp file isn't formatted, and printed: $printed" >&2
     return 1
   fi
@@ -2369,7 +2467,7 @@ pre_land_refuses_unformatted_sharp() {
   printf 'formatted\n' > "$folder/tree/app/One.sharp"
   git -C "$folder/tree" commit -q -am "chore: a formatted file"
   printed="$(pre_land_in "$folder")"
-  if ! git -C "$folder/tree" notes --ref=review list HEAD > /dev/null 2>&1; then
+  if ! step_noted "$folder" sharp_files_are_formatted; then
     echo "sharp/bin/check pre-land refused a commit whose .sharp file is formatted: $printed" >&2
     return 1
   fi
@@ -2413,6 +2511,7 @@ gate_mago_checks() {
   step land_refuses_a_commit_not_on_master
   step pre_land_notes_only_the_commit_it_checked
   step pre_land_refuses_unformatted_sharp
+  step pre_land_goes_on_after_a_stopped_run
   # No clippy runs here: sharp/bin/build-mago's test build, which BUILD_LINUX runs, lints every workspace crate as it
   # compiles, so CI compiles the workspace once for its tests and its lints (#1758).
   # The release sharp sharp/bin/check build-release builds into the target folder, and CI's MAGO_CHECKS downloads the
@@ -2636,31 +2735,47 @@ sharp_files_are_formatted() {
 linux_runtime_clippy() {
   sharp/docker/run sharp/bin/build-mago --crate sharp-runtime
 }
-# What a builder runs on a commit before sharp/bin/land takes it, as rust-lang's x.py runs tidy before a push: a land
-# whose formatting, generated files, lockfiles or workspace-hack crate differ from what their generators write, or whose
-# sharp-runtime Linux's clippy refuses, fails the same step of the land run minutes after every job started. A pass is
-# kept as Gerrit's review notes keep a vote, a Git note on the commit in refs/notes/review, which the land fetches. It is
-# true of that commit alone, so it is written only when the tree was that commit at the start and at the end.
-gate_pre_land() {
-  local started
-  started="$(clean_commit)"
-  step rust_is_formatted
-  step sharp_files_are_formatted
+# generated_without_build_output as one step of pre-land: it fails when a step inside it failed.
+generated_files() {
   generated_without_build_output
-  step linux_runtime_clippy
-  cd "$root/sharp/mago"
-  # The two steps of mago-checks that only read text.
-  step no_crate_version
-  step no_build_id_below_root
-  step workspace_hack
+  $gate_passed
+}
+# Runs a step of pre-land, and notes its pass on the commit in refs/notes/review, which the land fetches, as Gerrit keeps
+# one vote for each label. A step the commit already has a note for is left out, so a run stopped by a time limit on a
+# loaded host goes on from where it was stopped. A note is true of that commit alone, so it is written only when the
+# tree was that commit at the start and at the end of the step.
+noted_step() {
+  local started vote="Verified+1: sharp/bin/check pre-land $1" passed=$gate_passed
+  started="$(clean_commit)"
+  if [[ -n $started ]] && git -C "$root" notes --ref=review show "$started" 2> /dev/null | grep -qxF "$vote"; then
+    echo "Left out $1, which passed on this commit before."
+    return
+  fi
+  gate_passed=true
+  step "$1"
   if ! $gate_passed; then
     return
   fi
+  gate_passed=$passed
   if [[ -z $started || $(clean_commit) != "$started" ]]; then
-    echo "No note is written: the tree held more than one commit's files while the check ran. Commit, and run it again." >&2
+    echo "No note is written for $1: the tree held more than one commit's files while it ran. Commit, and run it again." >&2
     return
   fi
-  git -C "$root" notes --ref=review add --force --message "Verified+1: sharp/bin/check pre-land" "$started"
+  git -C "$root" notes --ref=review append --message "$vote" "$started"
+}
+# What a builder runs on a commit before sharp/bin/land takes it, as rust-lang's x.py runs tidy before a push: a land
+# whose formatting, generated files, lockfiles or workspace-hack crate differ from what their generators write, or whose
+# sharp-runtime Linux's clippy refuses, fails the same step of the land run minutes after every job started.
+gate_pre_land() {
+  local name
+  for name in "${pre_land_steps[@]}"; do
+    cd "$root"
+    # The three of mago-checks that read sharp/mago.
+    case $name in
+      no_crate_version | no_build_id_below_root | workspace_hack) cd sharp/mago ;;
+    esac
+    noted_step "$name"
+  done
 }
 
 # sharp/mago's workspace tests, in the sharp/docker image, as sharp.yml's MAGO jobs and BUILD_LINUX run them in three slices.
