@@ -108,21 +108,23 @@ impl<'program> Front<'program, '_> {
         &self,
         body: &mut Body<'_>,
         declaring: &Expression<'program>,
+        method: &Expression<'program>,
         position: &Expression<'program>,
     ) -> Result<mir::Expression, Unsupported> {
         let class = self.expression(body, declaring)?;
+        let named = self.expression(body, method)?;
         let index = self.expression(body, position)?;
         let function = match body.tables.reflection(DEFAULT_VALUE) {
             Some(function) => function,
             None => self.defaults_function(body.tables, declaring)?,
         };
 
-        Ok(mir::Expression::Call(function, vec![class, index]))
+        Ok(mir::Expression::Call(function, vec![class, named, index]))
     }
 
     /// The function that gives the default of a parameter from the class that declares it and its position.
     fn defaults_function(&self, tables: &Tables, node: &Expression<'program>) -> Result<mir::FunctionId, Unsupported> {
-        let [held, at] = [0, 1].map(mir::Local);
+        let [held, of, at] = [0, 1, 2].map(mir::Local);
         // A default is read of a `Parameter`, so what no class below matches is a parameter with none.
         let missing = |name: &[u8]| {
             let message = [
@@ -164,10 +166,20 @@ impl<'program> Front<'program, '_> {
             }
             arms.push((text, found));
         }
+        let constructed = mir::Expression::Binary(
+            mir::Binary::Equal,
+            Type::Text,
+            Box::new(mir::Expression::Local(of)),
+            Box::new(mir::Expression::Text(CONSTRUCTOR.to_vec())),
+        );
+        let message = b"`defaultValue` of a method's parameter is not compiled yet.".to_vec();
+        let error = mir::Expression::Exception(mir::Exception::Error, Box::new(mir::Expression::Text(message)));
+        let other = mir::Expression::Throw(Box::new(error), Type::Mixed);
         let found = by_text(arms, held, &missing(b""));
-        let locals = vec![Type::Text, Type::Int];
+        let found = mir::Expression::Conditional(Box::new(constructed), Box::new(found), Box::new(other));
+        let locals = vec![Type::Text, Type::Text, Type::Int];
 
-        Ok(tables.reflecting(DEFAULT_VALUE, 2, locals, Type::Mixed, found))
+        Ok(tables.reflecting(DEFAULT_VALUE, 3, locals, Type::Mixed, found))
     }
 
     /// The `Constructor` of the class the value of `object` names, or null for a class with none. The classes it can
