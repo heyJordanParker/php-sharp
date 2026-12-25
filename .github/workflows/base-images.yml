@@ -84,7 +84,7 @@ jobs:
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     permissions:
-      contents: read
+      contents: write
       packages: write
     steps:
       - name: git checkout
@@ -104,6 +104,11 @@ jobs:
           sharp/bin/network bash -c 'docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$TOKEN"'
       - name: Build sharp/docker's images from the copies, and push each ghcr.io lacks
         run: sharp/docker/publish
+      - name: Delete the branch sharp/bin/land asked for, once its images are published
+        if: startsWith(github.ref, 'refs/heads/image/')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: sharp/bin/network gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/heads/$GITHUB_REF_NAME"
   # The runtime Dockerfile pins its base as ${REGISTRY}/name:tag@sha256:digest, and the pin moves to the digest of today's
   # copy. Each source serves the same index digest, so the public default and CI's ghcr.io copy are one
   # image. GITHUB_TOKEN can't push a change to .github/workflows, so sharp.yml's pins of the BuildKit copies, whose
@@ -115,7 +120,8 @@ jobs:
   # runs. A pushed branch never moves, so a pull request already open from it keeps the head its CI ran on.
   PIN:
     needs: MIRROR
-    if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+    # master's pins only: a run sharp/bin/land asks for publishes one commit's images from an image/** branch.
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && github.ref == 'refs/heads/master' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write

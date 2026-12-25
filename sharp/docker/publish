@@ -16,16 +16,21 @@ set -euo pipefail
 # layers of 7a75041b were 1,466.9 MB as gzip and 959.2 MB as zstd -19 --long=27, which decompressed in 4.96 s where gzip
 # took 5.43. The tools push is a build of its own, which takes the folder's build and compressed layers from the
 # builder: one build with both outputs wrote an index.json that names an image index the folder lacks.
+root="$(cd "$(dirname "$0")/../.." && pwd)"
+registry=ghcr.io/heyjordanparker
+hash="$(cat "$root/sharp/docker/tools/Dockerfile" "$root/sharp/docker/Dockerfile" | git -C "$root" hash-object --stdin)"
+tools_tag="$registry/php-sharp-tools:$(git -C "$root" hash-object "$root/sharp/docker/tools/Dockerfile")"
+# sharp/docker/publish --names prints the tags this tree's run needs, which sharp/bin/land looks up in the registry.
+if [[ ${1:-} == --names ]]; then
+  printf '%s\n' "${tools_tag#"$registry"/}" "php-sharp-linux:$hash" "php-sharp-linux-test:$hash"
+  exit 0
+fi
 # The host's CPU ticks at the start, as .github/actions/usage counts a job's: the image build's CPU-seconds are the ticks
 # since, so sharp/bin/check's ci_cost leaves them out of the run's CPU as it leaves out the build's seconds.
 cpu_ticks() {
   awk '/^cpu /{print $2 + $3 + $4 + $7 + $8}' /proc/stat
 }
 cpu_started="$(cpu_ticks)"
-root="$(cd "$(dirname "$0")/../.." && pwd)"
-registry=ghcr.io/heyjordanparker
-hash="$(cat "$root/sharp/docker/tools/Dockerfile" "$root/sharp/docker/Dockerfile" | git -C "$root" hash-object --stdin)"
-tools_tag="$registry/php-sharp-tools:$(git -C "$root" hash-object "$root/sharp/docker/tools/Dockerfile")"
 
 # Whether this run builds an image whose tag ghcr.io already holds: only base-images.yml's daily and dispatched runs do.
 missing() {
