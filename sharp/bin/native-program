@@ -4296,6 +4296,12 @@ public class Commands
         const float price = -2.5;
         this.console.writeLine(`${owed.floorDiv(2)} ${owed.mod(2)}`);
         this.console.writeLine(`${price.floor() == -3.0} ${price.ceil() == -2.0}`);
+        this.console.writeLine(`${owed.abs()} ${price.abs() == 2.5}`);
+        try {
+            this.console.writeLine(`${Int.MIN.abs()}`);
+        } catch (OverflowException failure) {
+            this.console.writeLine(failure.getMessage());
+        }
     }
 }
 SHARP
@@ -4304,6 +4310,8 @@ SHARP
 diff - numbers.out <<'OUTPUT'
 -4 1
 true true
+7 true
+`abs` of the smallest int is larger than the largest int.
 OUTPUT
 echo "The native program's number methods ran as expected."
 
