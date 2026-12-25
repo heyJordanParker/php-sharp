@@ -4754,14 +4754,14 @@ class Waits
     }
 }
 "#;
-    let text = r#"$waits = Waits::made(); echo json_encode($waits), " "; var_dump($waits->later);
-class Lazy { public $none; public function set() { $this->none = 2; } } $lazy = new Lazy(); echo json_encode($lazy), "\n";"#;
+    let text = r#"$waits = Waits::made(); echo serialize($waits), " "; var_dump($waits->later);
+class Lazy { public $none; public function set() { $this->none = 2; } } $lazy = new Lazy(); echo serialize($lazy), "\n";"#;
     let call = Expression::Call(FunctionId(1), vec![Expression::Text(text.as_bytes().to_vec())]);
     let (classes, mut functions) = mago_native::php::lower(&[("Waits.php", source)], b"Waits", b"start", 1)?;
     functions.insert(0, printing(call));
 
     let program = Program { classes, functions, main: FunctionId(0) };
-    assert_eq!(compiled(&program)?, "{\"later\":null,\"first\":1,\"second\":null} NULL\n{\"none\":null}\n0\n");
+    assert_eq!(compiled(&program)?, "O:5:\"Waits\":3:{s:5:\"later\";N;s:5:\"first\";i:1;s:6:\"second\";N;} NULL\nO:4:\"Lazy\":1:{s:4:\"none\";N;}\n0\n");
 
     Ok(())
 }
