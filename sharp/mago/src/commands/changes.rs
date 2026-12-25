@@ -8,8 +8,6 @@ use std::ffi::OsString;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::atomic::AtomicI32;
-use std::sync::atomic::Ordering;
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -25,8 +23,9 @@ use mago_database::error::IOAction;
 use mago_database::loader::Status;
 use mago_database::membership::CanonicalFolders;
 use mago_database::membership::WorkspaceMatcher;
-use mago_database::process;
 use mago_database::watcher::start_watcher;
+use mago_extension_api::ForegroundProcess;
+use mago_extension_api::exit_successfully_on_stop;
 use mago_sharp_bridge::unit;
 
 use crate::commands::compile::read_by_the_last_build;
@@ -43,22 +42,6 @@ const POLL_INTERVAL: Duration = Duration::from_secs(1);
 const SETTLE: Duration = Duration::from_millis(30);
 
 const SETTINGS: [&str; 2] = ["composer.json", "sharp.toml"];
-
-static BUILDING: AtomicI32 = AtomicI32::new(0);
-
-pub(crate) static RUNNING: AtomicI32 = AtomicI32::new(0);
-
-extern "C" fn end(_signal: libc::c_int) {
-    for process in [&BUILDING, &RUNNING] {
-        let id = process.load(Ordering::SeqCst);
-        if id > 0 {
-            // SAFETY: `kill` is async-signal-safe.
-            unsafe { libc::kill(id, libc::SIGTERM) };
-        }
-    }
-    // SAFETY: `_exit` is async-signal-safe.
-    unsafe { libc::_exit(0) };
-}
 
 fn watch(
     sender: &mpsc::Sender<notify::Result<notify::Event>>,
@@ -116,10 +99,7 @@ impl Changes {
             std::iter::once(&root).chain(&neighbors).map(|folder| (folder.clone(), RecursiveMode::Recursive)).collect();
         let project_watch = watch(&sender, &watched)?;
 
-        for signal in [libc::SIGTERM, libc::SIGINT] {
-            // SAFETY: `end` only calls async-signal-safe functions.
-            unsafe { libc::signal(signal, end as extern "C" fn(libc::c_int) as libc::sighandler_t) };
-        }
+        exit_successfully_on_stop();
 
         Ok(Self {
             also: also.iter().map(|folder| root.join(folder)).collect(),
@@ -154,10 +134,7 @@ impl Changes {
         if rest.first().is_some_and(|command| command == "build") {
             command.args(rest.iter().skip(1).filter(|argument| *argument != "--watch"));
         }
-        let mut child = process::spawn(&mut command).map_err(run)?;
-        BUILDING.store(i32::try_from(child.id()).unwrap_or(0), Ordering::SeqCst);
-        let status = child.wait();
-        BUILDING.store(0, Ordering::SeqCst);
+        let status = ForegroundProcess::spawn(&mut command).map_err(run)?.wait();
 
         Ok(status.map_err(run)?.success())
     }

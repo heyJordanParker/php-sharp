@@ -1,17 +1,23 @@
-//! A process Mago starts in a process group of its own, so Mago can end it with every process it started.
+//! How Mago ends the processes it started when a signal ends Mago.
 //!
-//! Such a process is the `docker compose` process a `docker compose exec` wrapper starts on the host, or each `lean` a
-//! `lake` starts. The group
-//! is not Mago's own, so a terminal's Ctrl-C reaches it only through `forward`, which ends every such group on each
-//! signal that ends Mago, as the signal ended them while they ran in Mago's group. Groups exist on macOS and Linux, the
-//! platforms PHP# runs on.
+//! Mago starts some in a process group of their own, so it can end each with every process it started, as the
+//! `docker compose` process a `docker compose exec` wrapper starts on the host, or each `lean` a `lake` starts. The
+//! group is not Mago's own, so a terminal's Ctrl-C reaches it only through `forward`, which ends every such group on
+//! each signal that ends Mago, as the signal ended them while they ran in Mago's group.
+//!
+//! Mago starts the others, as the app `sharp watch` starts, in its own group, so they can read the terminal. They hear a
+//! terminal's signal themselves, but not one sent to Mago alone, so `forward` sends each SIGTERM. Groups exist on macOS
+//! and Linux, the platforms PHP# runs on.
 
 use std::io;
 use std::process::Child;
 use std::process::ChildStdin;
 use std::process::Command;
+use std::process::ExitStatus;
 #[cfg(unix)]
 use std::sync::Once;
+#[cfg(unix)]
+use std::sync::atomic::AtomicBool;
 #[cfg(unix)]
 use std::sync::atomic::AtomicI32;
 #[cfg(unix)]
@@ -65,28 +71,10 @@ impl ProcessGroup {
         #[cfg(unix)]
         {
             std::os::unix::process::CommandExt::process_group(command, 0);
-            forward_signals();
-            let slot = Slot::take();
-            // A signal that arrived before the slot held `STARTING` waited for no group, so it is ending Mago. Starting
-            // a process now would only leave one behind.
-            let signal = PENDING.load(Ordering::SeqCst);
-            if signal != 0 {
-                slot.group.store(0, Ordering::SeqCst);
-                forward(signal);
-                return Err(io::Error::other("a signal is ending Mago"));
-            }
-            let spawned = process::spawn(command);
-            // `forward` writes `PENDING` before it reads the slots, and this thread writes its slot before it reads
-            // `PENDING`, so at least one of them ends the group for a signal that arrived during the spawn.
-            let group = spawned.as_ref().ok().and_then(|child| libc::pid_t::try_from(child.id()).ok()).unwrap_or(0);
-            slot.group.store(group, Ordering::SeqCst);
-            let signal = PENDING.load(Ordering::SeqCst);
-            if signal != 0 {
-                forward(signal);
-            }
+            let (leader, slot) = spawn_into_slot(command, |id| -id)?;
 
             Ok(Self {
-                leader: spawned?,
+                leader,
                 slot,
                 #[cfg(target_os = "macos")]
                 outlived: None,
@@ -229,8 +217,107 @@ impl Drop for ProcessGroup {
                 _ => self.leader.wait().map(drop),
             };
         }
-        self.slot.group.store(0, Ordering::SeqCst);
+        self.slot.target.store(0, Ordering::SeqCst);
     }
+}
+
+/// A child process in Mago's own process group, which on a terminal's foreground group can read what the user types.
+///
+/// Dropping it kills and reaps the process, unless Mago already waited for it.
+#[derive(Debug)]
+pub struct ForegroundProcess {
+    child: Child,
+    /// The slot that holds the process's id for `forward`, until Mago waits for the process.
+    #[cfg(unix)]
+    slot: Option<&'static Slot>,
+}
+
+impl ForegroundProcess {
+    /// Starts `command` in Mago's process group. A signal that ends Mago sends the process SIGTERM.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the process cannot be started, or if a signal is ending Mago.
+    pub fn spawn(command: &mut Command) -> io::Result<Self> {
+        #[cfg(unix)]
+        {
+            let (child, slot) = spawn_into_slot(command, |id| id)?;
+
+            Ok(Self { child, slot: Some(slot) })
+        }
+        #[cfg(not(unix))]
+        {
+            Ok(Self { child: process::spawn(command)? })
+        }
+    }
+
+    /// Waits for the process to exit, after which a signal that ends Mago no longer reaches it.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error waiting for the process returns.
+    pub fn wait(&mut self) -> io::Result<ExitStatus> {
+        let status = self.child.wait()?;
+        #[cfg(unix)]
+        if let Some(slot) = self.slot.take() {
+            slot.target.store(0, Ordering::SeqCst);
+        }
+
+        Ok(status)
+    }
+}
+
+impl Drop for ForegroundProcess {
+    fn drop(&mut self) {
+        // The slot is freed before the wait, after which the process's id may name another.
+        #[cfg(unix)]
+        if let Some(slot) = self.slot.take() {
+            slot.target.store(0, Ordering::SeqCst);
+        }
+        // Both do nothing for a process Mago already waited for.
+        let _killed = self.child.kill();
+        let _waited = self.child.wait();
+    }
+}
+
+/// Makes each signal that ends Mago end every process it started, and SIGINT and SIGTERM end Mago with exit code 0, as
+/// `dotnet watch` ends on them, for a command that runs until it is stopped.
+pub fn exit_successfully_on_stop() {
+    #[cfg(unix)]
+    {
+        EXITS_SUCCESSFULLY.store(true, Ordering::SeqCst);
+        forward_signals();
+    }
+}
+
+/// Starts `command`, and holds in a slot what `target` names for `forward` to signal, from its process id: the id
+/// itself, or its negation for the group it leads.
+#[cfg(unix)]
+fn spawn_into_slot(
+    command: &mut Command,
+    target: impl Fn(libc::pid_t) -> libc::pid_t,
+) -> io::Result<(Child, &'static Slot)> {
+    forward_signals();
+    let slot = Slot::take();
+    // A signal that arrived before the slot held `STARTING` waited for no process, so it is ending Mago. Starting one
+    // now would only leave it behind.
+    let signal = PENDING.load(Ordering::SeqCst);
+    if signal != 0 {
+        slot.target.store(0, Ordering::SeqCst);
+        forward(signal);
+        return Err(io::Error::other("a signal is ending Mago"));
+    }
+    let spawned = process::spawn(command);
+    // `forward` writes `PENDING` before it reads the slots, and this thread writes its slot before it reads `PENDING`,
+    // so at least one of them signals the process for a signal that arrived during the spawn.
+    let started = spawned.as_ref().ok().and_then(|child| libc::pid_t::try_from(child.id()).ok()).map_or(0, target);
+    slot.target.store(started, Ordering::SeqCst);
+    let signal = PENDING.load(Ordering::SeqCst);
+    if signal != 0 {
+        forward(signal);
+    }
+
+    Ok((spawned?, slot))
 }
 
 /// Sends `SIGKILL` to the group `group`, and whether a process of it still ran: `killpg` succeeds while one does, and
@@ -290,25 +377,26 @@ pub fn block_sigpipe(stdin: &ChildStdin) {
     let _ = stdin;
 }
 
-/// What a slot holds while its group's leader starts, before its id is known.
+/// What a slot holds while its process starts, before its id is known.
 #[cfg(unix)]
 const STARTING: libc::pid_t = -1;
 
-/// One process group `forward` ends: its id, `STARTING`, or 0 while no group holds the slot.
+/// One process `forward` ends: its id, the negated id of the group it leads, `STARTING`, or 0 while no process holds the
+/// slot.
 #[cfg(unix)]
 #[derive(Debug)]
 struct Slot {
-    group: AtomicI32,
+    target: AtomicI32,
     /// The slot added before this one.
     next: Option<&'static Slot>,
 }
 
 /// The slot added last. A slot is never freed, only reused, so `forward` can walk the slots whenever a signal arrives,
-/// and there are as many as the most groups Mago ran at once.
+/// and there are as many as the most processes Mago ran at once.
 #[cfg(unix)]
 static SLOTS: AtomicPtr<Slot> = AtomicPtr::new(std::ptr::null_mut());
 
-/// The signal `forward` received, which `ProcessGroup::spawn` passes back to it once the group it started is known: a
+/// The signal `forward` received, which `ProcessGroup::spawn` passes back to it once the process it started is known: a
 /// signal can reach any of Mago's threads while one of them spawns.
 #[cfg(unix)]
 static PENDING: AtomicI32 = AtomicI32::new(0);
@@ -321,17 +409,17 @@ impl Slot {
         unsafe { SLOTS.load(Ordering::SeqCst).as_ref() }
     }
 
-    /// A free slot, which then holds `STARTING`, or a new one when every slot holds a group.
+    /// A free slot, which then holds `STARTING`, or a new one when every slot holds a process.
     fn take() -> &'static Self {
         let mut slot = Self::last();
         while let Some(free) = slot {
-            if free.group.compare_exchange(0, STARTING, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
+            if free.target.compare_exchange(0, STARTING, Ordering::SeqCst, Ordering::SeqCst).is_ok() {
                 return free;
             }
             slot = free.next;
         }
 
-        let added = Box::into_raw(Box::new(Self { group: AtomicI32::new(STARTING), next: None }));
+        let added = Box::into_raw(Box::new(Self { target: AtomicI32::new(STARTING), next: None }));
         let mut last = SLOTS.load(Ordering::SeqCst);
         loop {
             // SAFETY: `last` is null or a slot this function leaked, which is never freed.
@@ -347,7 +435,11 @@ impl Slot {
     }
 }
 
-/// On each signal that ends Mago from a terminal or `kill`, which Mago does not ignore, ends every group a slot holds,
+/// The signals `exit_successfully_on_stop` makes end Mago with exit code 0.
+#[cfg(unix)]
+static EXITS_SUCCESSFULLY: AtomicBool = AtomicBool::new(false);
+
+/// On each signal that ends Mago from a terminal or `kill`, which Mago does not ignore, ends every process a slot holds,
 /// then ends Mago with it as before.
 #[cfg(unix)]
 fn forward_signals() {
@@ -376,28 +468,35 @@ fn forward_signals() {
 }
 
 /// Ends every group a slot holds with `SIGKILL`, as `ProcessGroup::end` does, so no process of them dumps a core on
-/// `SIGQUIT`, then raises `signal` again, which `SA_RESETHAND` made end Mago. While a group starts, it records `signal`
-/// in `PENDING` and leaves the raise to the spawning thread, which sends `signal` on once the group is known.
+/// `SIGQUIT`, and sends each process of Mago's own group SIGTERM, so it can still shut down. It then raises `signal`
+/// again, which `SA_RESETHAND` made end Mago, or exits with code 0 after `exit_successfully_on_stop`. While a process
+/// starts, it records `signal` in `PENDING` and leaves the end to the spawning thread, which sends `signal` on once the
+/// process is known.
 #[cfg(unix)]
 extern "C" fn forward(signal: libc::c_int) {
     PENDING.store(signal, Ordering::SeqCst);
     let mut starting = false;
     let mut slot = Slot::last();
     while let Some(held) = slot {
-        match held.group.load(Ordering::SeqCst) {
+        match held.target.load(Ordering::SeqCst) {
             0 => {}
             STARTING => starting = true,
-            group => {
+            target => {
                 // SAFETY: `kill` is async-signal-safe.
-                unsafe { libc::kill(-group, libc::SIGKILL) };
+                unsafe { libc::kill(target, if target < 0 { libc::SIGKILL } else { libc::SIGTERM }) };
             }
         }
         slot = held.next;
     }
-    if !starting {
-        // SAFETY: `raise` is async-signal-safe.
-        unsafe { libc::raise(signal) };
+    if starting {
+        return;
     }
+    if EXITS_SUCCESSFULLY.load(Ordering::SeqCst) && (signal == libc::SIGINT || signal == libc::SIGTERM) {
+        // SAFETY: `_exit` is async-signal-safe.
+        unsafe { libc::_exit(0) };
+    }
+    // SAFETY: `raise` is async-signal-safe.
+    unsafe { libc::raise(signal) };
 }
 
 #[cfg(all(test, target_os = "macos"))]
