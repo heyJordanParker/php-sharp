@@ -1874,9 +1874,9 @@ fn json_decode(arguments: &[Mixed]) -> Given {
 fn json_validate(arguments: &[Mixed]) -> Given {
     let flags = json_flags(arguments, 2, "json_validate", 0)?;
     let depth = json_depth(arguments, 1, "json_validate")?;
-    let checked = json::json_decode(&bytes(at(arguments, 0)), depth);
+    let checked = json::checked(&bytes(at(arguments, 0)), depth);
 
-    json_given(checked.map(|_| Mixed::Bool(true)), flags, Mixed::Bool(false))
+    json_given(checked.map(|()| Mixed::Bool(true)), flags, Mixed::Bool(false))
 }
 
 /// Whether a valid JSON document holds an object.
