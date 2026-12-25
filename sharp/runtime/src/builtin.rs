@@ -239,7 +239,9 @@ mod text {
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn sharp_any_equals(one: *const Slot, two: *const Slot) -> bool {
         // SAFETY: the caller's contract above.
-        let (one, two) = unsafe { (Mixed::of_slot(&*one), Mixed::of_slot(&*two)) };
+        let one = Mixed::of_slot(unsafe { &*one });
+        // SAFETY: the same.
+        let two = Mixed::of_slot(unsafe { &*two });
 
         one.same_value(&two)
     }
