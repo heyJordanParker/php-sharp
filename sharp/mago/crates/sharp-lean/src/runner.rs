@@ -416,8 +416,6 @@ mod tests {
     use crate::read_ahead;
 
     /// The variable that names the library a test built to `stopping`, which that test runs.
-    const LIBRARY: &str = "SHARP_LEAN_TEST_LIBRARY";
-
     /// The runtime library, built for these tests in a folder of the system's temporary folder, once per library source
     /// and Lean version as Mago builds it, with the Lean a law runs on.
     fn library() -> io::Result<PathBuf> {
@@ -601,48 +599,20 @@ mod tests {
         Ok(())
     }
 
-    /// The real runner, under a processor-time limit of a few seconds, answers its checks on several threads: it proves
-    /// the laws of two checks while a third runs forever in its module, so Mago stops it. The checks it answered keep
-    /// their answers, and the next runner answers the rest on one thread, stops in that module again, and refuses its
-    /// check through it, which joins the stopped modules. The test runs `stopping` in a process of its own, since the
-    /// limit is the one Mago runs under.
+    /// The real runner answers its checks on several threads: it proves the laws of two checks while a third ends it in
+    /// its module, with the exit status of a process its processor-time limit stopped, 128 and `SIGXCPU`. The checks it
+    /// answered keep their answers, and the next runner answers the rest on one thread, stops in that module again, and
+    /// refuses its check through it, which joins the stopped modules. The module ends the runner itself, so no time, on
+    /// the wall or the processor, orders the checks.
     #[cfg(unix)]
     #[test]
     fn a_runner_stopped_in_one_check_keeps_the_others_and_the_next_refuses_the_module_that_stopped_it() -> io::Result<()>
     {
-        use std::os::unix::process::CommandExt;
-
         let library = library()?;
-        let mut stopping = std::process::Command::new(std::env::current_exe()?);
-        stopping.args(["--exact", "runner::tests::stopping", "--ignored", "--test-threads=1"]).env(LIBRARY, &library);
-        // SAFETY: `getrlimit` and `setrlimit` are async-signal-safe, and the closure allocates nothing.
-        unsafe { stopping.pre_exec(|| library::limit_processor_time(4)) };
-
-        let output = mago_database::process::output(&mut stopping)?;
-
-        assert!(
-            output.status.success(),
-            "{}{}",
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
-
-        Ok(())
-    }
-
-    #[cfg(unix)]
-    #[test]
-    #[ignore = "a_runner_stopped_in_one_check_keeps_the_others_and_the_next_refuses_the_module_that_stopped_it runs it under a processor-time limit"]
-    fn stopping() -> io::Result<()> {
-        let library = PathBuf::from(std::env::var_os(LIBRARY).ok_or_else(|| io::Error::other("no library to use"))?);
         let modules = [
             module("Code.App.Fine", "import Sharp.Lean.Law\n\ndef App.Fine.one : Nat := 1\n"),
             module("Code.App.Also", "import Sharp.Lean.Law\n\ndef App.Also.two : Nat := 2\n"),
-            module(
-                "Code.App.Spin",
-                "import Sharp.Lean.Law\n\npartial def App.Spin.spin (n : Nat) : Nat := App.Spin.spin (n + 1)\n\n#eval App.Spin.spin 0\n",
-            ),
+            module("Code.App.Spin", "import Sharp.Lean.Law\n\n#eval (IO.Process.exit 152 : IO Unit)\n"),
         ];
         let proving = |module: &str, statement: &'static str, text: &'static str| Check {
             modules: vec![module.to_owned()],
