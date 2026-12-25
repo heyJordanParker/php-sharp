@@ -2523,15 +2523,8 @@ impl<'program> Front<'program> {
             Expression::Instantiation(new) => self.instantiation(body, expression, new),
             Expression::ConstantAccess(constant) => {
                 let name = constant.name.value();
-                match name.strip_prefix(b"\\").unwrap_or(name) {
-                    b"PHP_EOL" => Ok((mir::Expression::Text(b"\n".to_vec()), Type::Text)),
-                    b"DIRECTORY_SEPARATOR" => Ok((mir::Expression::Text(b"/".to_vec()), Type::Text)),
-                    b"PATH_SEPARATOR" => Ok((mir::Expression::Text(b":".to_vec()), Type::Text)),
-                    b"PHP_INT_MAX" => Ok((mir::Expression::Int(i64::MAX), Type::Int)),
-                    b"PHP_INT_MIN" => Ok((mir::Expression::Int(i64::MIN), Type::Int)),
-                    b"PHP_INT_SIZE" => Ok((mir::Expression::Int(8), Type::Int)),
-                    _ => self.refuse(expression, "A constant of this name"),
-                }
+                let found = magic::constant(name.strip_prefix(b"\\").unwrap_or(name));
+                found.map_or_else(|| self.refuse(expression, "A constant of this name"), Ok)
             }
             Expression::Access(Access::ClassConstant(access)) => match self.scope_class(access) {
                 Some(named) => Ok((named, Type::Mixed)),
