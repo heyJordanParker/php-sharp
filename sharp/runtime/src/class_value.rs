@@ -4,7 +4,103 @@
 
 use std::mem::ManuallyDrop;
 
+use crate::value::List;
 use crate::value::Text;
+
+/// What one class's declaration states, as compiled code writes it.
+#[repr(C)]
+pub struct Facts {
+    value: ManuallyDrop<Text>,
+    flags: u64,
+    base: Option<ManuallyDrop<Text>>,
+    backing: Option<ManuallyDrop<Text>>,
+    interfaces: *const ManuallyDrop<Text>,
+    count: usize,
+}
+
+/// The program's records in the order of their class values, behind the two words of an object no release ends.
+#[repr(C)]
+pub struct Records {
+    holders: i64,
+    table: usize,
+    count: usize,
+    all: *const Facts,
+}
+
+/// The record of the class value, or for a generic type it has none of, the record of its definition.
+///
+/// # Safety
+///
+/// `records` is the table compiled code writes.
+unsafe fn find<'records>(records: *const Records, value: &[u8]) -> Option<&'records Facts> {
+    // SAFETY: the table holds `count` records, which live as long as the program.
+    let table = unsafe { &*records };
+    // SAFETY: as above.
+    let all = unsafe { std::slice::from_raw_parts(table.all, table.count) };
+    let of = |value: &[u8]| {
+        let found = all.binary_search_by(|facts| facts.value[..].cmp(value)).ok()?;
+
+        all.get(found)
+    };
+
+    of(value).or_else(|| of(&value[..arguments_of_a_class(value)?]))
+}
+
+/// Whether the class has the flag.
+///
+/// # Safety
+///
+/// `records` is the table compiled code writes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_class_has(records: *const Records, value: ManuallyDrop<Text>, flag: i64) -> bool {
+    // SAFETY: the caller's.
+    let found = unsafe { find(records, &value) };
+
+    found.is_some_and(|facts| facts.flags & flag.cast_unsigned() != 0)
+}
+
+/// The class value of the class the class extends.
+///
+/// # Safety
+///
+/// `records` is the table compiled code writes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_class_base(records: *const Records, value: ManuallyDrop<Text>) -> Option<Text> {
+    // SAFETY: the caller's.
+    let found = unsafe { find(records, &value) };
+
+    found.and_then(|facts| facts.base.as_deref().cloned())
+}
+
+/// The class value of the type an enum's cases are backed by.
+///
+/// # Safety
+///
+/// `records` is the table compiled code writes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_class_backing(records: *const Records, value: ManuallyDrop<Text>) -> Option<Text> {
+    // SAFETY: the caller's.
+    let found = unsafe { find(records, &value) };
+
+    found.and_then(|facts| facts.backing.as_deref().cloned())
+}
+
+/// The class values of the interfaces the class implements.
+///
+/// # Safety
+///
+/// `records` is the table compiled code writes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_class_interfaces(records: *const Records, value: ManuallyDrop<Text>) -> List<Text> {
+    // SAFETY: the caller's.
+    let found = unsafe { find(records, &value) };
+    let interfaces = found.map_or(&[][..], |facts| {
+        // SAFETY: a record holds `count` interfaces.
+        unsafe { std::slice::from_raw_parts(facts.interfaces, facts.count) }
+    });
+
+    List::new(interfaces.iter().map(|interface| Text::clone(interface)).collect())
+}
 
 /// What `name()` gives: the text with PHP#'s dots, and a generic class without its type arguments, as PHP's engine
 /// names it.
