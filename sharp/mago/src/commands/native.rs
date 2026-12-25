@@ -345,6 +345,10 @@ fn compile_library(database: &mut Database<'_>, tests: bool) {
     for file in database.files().filter(|file| is_compiled(file, tests)) {
         named.read(&file, true);
     }
+    if tests {
+        // A check of a comparison calls `Expectations`, which no code writes, and it writes each value with `Json`.
+        named.called.extend([b"sharp\\internal\\expectations".to_vec(), b"sharp\\encoding\\json".to_vec()]);
+    }
     // A library class the program compiles brings the classes it makes and names after `:`.
     let mut read = BTreeSet::new();
     let mut binds = false;

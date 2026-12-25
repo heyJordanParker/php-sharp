@@ -139,6 +139,9 @@ const TEST: &[u8] = b"Sharp\\Testing\\Test";
 /// The class of the checks of a test.
 const EXPECT: &[u8] = b"Sharp\\Testing\\Expect";
 
+/// The class that fails a check of a comparison with each value.
+const EXPECTATIONS: &[u8] = b"sharp\\internal\\expectations";
+
 /// The name of the method `operator ==` runs as.
 const EQUALITY: &[u8] = b"op_Equality";
 
@@ -3151,6 +3154,8 @@ struct Body<'tables> {
     yields: Option<Type>,
     /// The name of the field `field` reads and writes, in an accessor.
     field: Option<Vec<u8>>,
+    /// The operands of the check being lowered, each already held by a local.
+    captured: Vec<(Span, mir::Local)>,
 }
 
 impl Body<'_> {
@@ -4946,6 +4951,7 @@ impl<'program, 'check> Front<'program, 'check> {
             scopes: vec![HashMap::default()],
             loops: Vec::new(),
             cells: HashMap::default(),
+            captured: Vec::new(),
             returns: Some(Type::Object),
             yields: None,
             field: None,
@@ -5011,6 +5017,7 @@ impl<'program, 'check> Front<'program, 'check> {
                 scopes: vec![HashMap::default()],
                 loops: Vec::new(),
                 cells: HashMap::default(),
+                captured: Vec::new(),
                 returns: None,
                 yields: None,
                 field: None,
@@ -5098,6 +5105,7 @@ impl<'program, 'check> Front<'program, 'check> {
             scopes: vec![HashMap::default()],
             loops: Vec::new(),
             cells: HashMap::default(),
+            captured: Vec::new(),
             // A body with `yield` gives its values as it goes, and returns none.
             returns: if signature.yields.is_some() { None } else { signature.gives.unwrap_or(signature.returns) },
             yields: signature.yields,
@@ -6613,6 +6621,9 @@ impl<'program, 'check> Front<'program, 'check> {
     }
 
     fn expression(&self, body: &mut Body<'_>, expression: &Expression<'_>) -> Result<mir::Expression, Unsupported> {
+        if let Some(&(_, held)) = body.captured.iter().find(|(span, _)| *span == expression.span()) {
+            return Ok(mir::Expression::Local(held));
+        }
         let written = self.unsited(body, expression)?;
         // The operators are what can throw.
         Ok(match expression {
@@ -6623,11 +6634,9 @@ impl<'program, 'check> Front<'program, 'check> {
             | Expression::Instantiation(_)
             | Expression::ArrayAccess(_) => self.at(expression, written),
             _ if self.checks(expression) => {
-                if self.compares(expression) {
-                    return self.refuse(expression, "A comparison in a check");
-                }
+                let check = self.comparison_check(body, expression)?.unwrap_or(written);
 
-                self.checking(expression, written)
+                self.checking(expression, check)
             }
             _ => written,
         })
@@ -6651,16 +6660,66 @@ impl<'program, 'check> Front<'program, 'check> {
         !self.checked.file().is_standard_library && self.checked.names().get(name).eq_ignore_ascii_case(EXPECT)
     }
 
-    /// Whether the check is of a comparison, whose failure PHP# reports with each value.
-    fn compares(&self, expression: &Expression<'_>) -> bool {
+    /// `Expect.that(left == right)` of a comparison, as the engine compiles it: `Expectations.compared`, which takes each
+    /// operand's source and value, so a failure prints them. Each operand is evaluated once, and a literal passes no
+    /// source. None for any other check.
+    fn comparison_check(
+        &self,
+        body: &mut Body<'_>,
+        expression: &Expression<'_>,
+    ) -> Result<Option<mir::Expression>, Unsupported> {
         let Expression::Call(Call::Method(call)) = expression else {
-            return false;
+            return Ok(None);
         };
-        let given = call.argument_list.arguments.first();
+        let Some(Argument::Positional(argument)) = call.argument_list.arguments.first() else {
+            return Ok(None);
+        };
+        let Expression::Binary(binary) = argument.value.unparenthesized() else {
+            return Ok(None);
+        };
+        if !binary.operator.is_comparison() {
+            return Ok(None);
+        }
+        let expectations = Instance { class: EXPECTATIONS.to_vec(), arguments: Vec::new() };
+        let compared = (expectations, b"compared".to_vec(), Vec::new());
+        let Some(compared) = body.tables.signatures.get(&compared).map(|signature| signature.id) else {
+            return self.refuse(expression, "A comparison in a check");
+        };
+        let contents = self.checked.file().contents();
+        let text = |span: Span| {
+            let range = span.start.offset as usize..span.end.offset as usize;
 
-        given.is_some_and(|argument| {
-            matches!(argument.value().unparenthesized(), Expression::Binary(binary) if binary.operator.is_comparison())
-        })
+            mir::Expression::Text(contents.get(range).unwrap_or_default().to_vec())
+        };
+        let mut assigned = Vec::new();
+        for side in [binary.lhs, binary.rhs] {
+            if matches!(side.unparenthesized(), Expression::Literal(_)) {
+                continue;
+            }
+            let kind = self.type_of(body, side)?;
+            let value = self.expression(body, side)?;
+            let held = body.temporary(kind);
+            assigned.push(mir::Expression::Assign(held, Box::new(value)));
+            body.captured.push((side.span(), held));
+        }
+        let mut arguments = vec![self.expression(body, argument.value)?];
+        for (position, side) in [binary.lhs, binary.rhs].into_iter().enumerate() {
+            if position == 1 {
+                arguments.push(text(binary.operator.span()));
+            }
+            arguments.push(if matches!(side.unparenthesized(), Expression::Literal(_)) {
+                mir::Expression::Text(Vec::new())
+            } else {
+                text(side.span())
+            });
+            arguments.push(self.expression_as(body, side, Some(Type::Mixed))?);
+        }
+        body.captured.clear();
+        let call = mir::Expression::Call(compared, arguments);
+
+        Ok(Some(
+            assigned.into_iter().rev().fold(call, |then, first| mir::Expression::Then(Box::new(first), Box::new(then))),
+        ))
     }
 
     /// The check, after the test program keeps its line, which a failure of it reports.
@@ -8938,6 +8997,7 @@ impl<'program, 'check> Front<'program, 'check> {
             locals: Vec::new(),
             scopes: vec![HashMap::default()],
             cells: HashMap::default(),
+            captured: Vec::new(),
             returns: Some(Type::Object),
             yields: None,
             field: None,
@@ -9043,6 +9103,7 @@ impl<'program, 'check> Front<'program, 'check> {
             scopes: vec![HashMap::default()],
             loops: Vec::new(),
             cells: HashMap::default(),
+            captured: Vec::new(),
             returns,
             yields: None,
             // A lambda holds no `field` of its accessor yet, so one that writes it is refused.

@@ -5568,6 +5568,21 @@ public class CommandsTests
     }
 
     [Test]
+    public void compares()
+    {
+        Expect.that(this.next() + this.next() == 4);
+    }
+
+    private int count = 0;
+
+    private int next()
+    {
+        this.count += 1;
+
+        return this.count;
+    }
+
+    [Test]
     public void skipped()
     {
         Expect.that(this.truth(false));
@@ -5577,27 +5592,34 @@ public class CommandsTests
 }
 SHARP
 "$sharp" debug native "$project/tested" --tests --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
-printf '["Tests\\\\CommandsTests::holds","Tests\\\\CommandsTests::fails","Tests\\\\CommandsTests::breaks"]' > list.json
+printf '["Tests\\\\CommandsTests::holds","Tests\\\\CommandsTests::fails","Tests\\\\CommandsTests::breaks","Tests\\\\CommandsTests::compares"]' > list.json
+local share
 for share in "0 1" "1 2"; do
   SHARP_TEST_LIST=list.json "$project/tested" run $share
 done > tested.out
 diff - tested.out <<OUTPUT
 
-{"cases":[{"at":0,"label":"breaks()","test":"Tests\\\\CommandsTests::breaks"},{"at":1,"label":"fails()","test":"Tests\\\\CommandsTests::fails"},{"at":2,"label":"holds()","test":"Tests\\\\CommandsTests::holds"}]}
+{"cases":[{"at":0,"label":"breaks()","test":"Tests\\\\CommandsTests::breaks"},{"at":1,"label":"compares()","test":"Tests\\\\CommandsTests::compares"},{"at":2,"label":"fails()","test":"Tests\\\\CommandsTests::fails"},{"at":3,"label":"holds()","test":"Tests\\\\CommandsTests::holds"}]}
 {"at":0,"starts":"breaks()"}
 
 {"at":0,"failure":"$PWD/tests/CommandsTests.sharp:24: Sharp\\\\InvalidOperationException: no \\"count\\""}
-{"at":1,"starts":"fails()"}
+{"at":1,"starts":"compares()"}
 
-{"at":1,"failure":"$PWD/tests/CommandsTests.sharp:17: Expectation failed"}
-{"at":2,"starts":"holds()"}
+{"at":1,"failure":"$PWD/tests/CommandsTests.sharp:30: (this.next() + this.next() → 3) == 4"}
+{"at":2,"starts":"fails()"}
 
-{"at":2,"failure":null}
+{"at":2,"failure":"$PWD/tests/CommandsTests.sharp:17: Expectation failed"}
+{"at":3,"starts":"holds()"}
 
-{"cases":[{"at":1,"label":"fails()","test":"Tests\\\\CommandsTests::fails"}]}
-{"at":1,"starts":"fails()"}
+{"at":3,"failure":null}
 
-{"at":1,"failure":"$PWD/tests/CommandsTests.sharp:17: Expectation failed"}
+{"cases":[{"at":1,"label":"compares()","test":"Tests\\\\CommandsTests::compares"},{"at":3,"label":"holds()","test":"Tests\\\\CommandsTests::holds"}]}
+{"at":1,"starts":"compares()"}
+
+{"at":1,"failure":"$PWD/tests/CommandsTests.sharp:30: (this.next() + this.next() → 3) == 4"}
+{"at":3,"starts":"holds()"}
+
+{"at":3,"failure":null}
 OUTPUT
 echo "The native test program's lines ran as expected."
 }
