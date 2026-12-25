@@ -1,13 +1,14 @@
 //! Spec section 28's smaller value, one rule for the analyzer and the checker.
 //!
 //! The analyzer refuses a law's call of itself that passes none, and the checker measures a law's or a method's
-//! recursion by it: a list's rest from a list pattern, or an int one step towards a bound a condition on the path
-//! tested. The bound is an int literal, tested with `<`, `<=`, `>` or `>=`, or another int parameter the call passes
+//! recursion by it: a list's rest from a list pattern that no code assigns, or an int one step towards a bound a
+//! condition on the path tested. The bound is an int literal, tested with `<`, `<=`, `>` or `>=`, or another int parameter the call passes
 //! on unchanged, tested with `<` or `>`. Both walk a body's paths as a [`Path`], which each `if`, `?:`, `&&`, `||` and
 //! `match` arm on the way extends.
 
 use mago_names::ResolvedNames;
 use mago_names::binding::Binding;
+use mago_names::binding::Local;
 use mago_span::HasSpan;
 use mago_span::Span;
 use mago_syntax::cst::BinaryOperator;
@@ -313,14 +314,14 @@ impl<'names, 'arena> Path<'names, 'arena> {
 
     /// The place and the shape of the parameter `expression` reads.
     fn shaped(&self, expression: &Expression<'_>) -> Option<(usize, Shape)> {
-        let declared = self.declared(expression)?;
+        let declared = self.local(expression)?.declaration.start.offset;
         let place = self.parameters.iter().position(|(offset, _)| *offset == declared)?;
 
         Some((place, self.parameters[place].1))
     }
 
-    /// Where the local that `expression`, a bare name, reads is declared, or `None` when it reads no local.
-    fn declared(&self, expression: &Expression<'_>) -> Option<u32> {
+    /// The local that `expression`, a bare name, reads, or `None` when it reads none.
+    fn local(&self, expression: &Expression<'_>) -> Option<Local> {
         let Expression::ConstantAccess(name) = expression.unparenthesized() else {
             return None;
         };
@@ -328,16 +329,28 @@ impl<'names, 'arena> Path<'names, 'arena> {
             return None;
         };
 
-        Some(local.declaration.start.offset)
+        Some(local)
     }
 
     fn int_parameter(&self, expression: &Expression<'_>) -> Option<usize> {
         self.parameter(expression).and_then(|(place, int)| int.then_some(place))
     }
 
-    /// The place of the list parameter whose rest, from a list pattern on the path, `expression` reads.
+    /// The place of the list parameter whose rest, from a list pattern on the path, `expression` reads, when no code
+    /// assigns the rest, which then still holds it.
     fn rest_of(&self, expression: &Expression<'_>) -> Option<usize> {
-        let declared = self.declared(expression)?;
+        let local = self.local(expression)?;
+        if self.names.is_assigned(&local) {
+            return None;
+        }
+
+        self.rest_bound(&local)
+    }
+
+    /// The place of the list parameter whose rest a list pattern on the path binds `local` to.
+    #[must_use]
+    pub fn rest_bound(&self, local: &Local) -> Option<usize> {
+        let declared = local.declaration.start.offset;
 
         self.rests.iter().rev().find(|(rest, _)| rest.start.offset == declared).map(|(_, parameter)| *parameter)
     }

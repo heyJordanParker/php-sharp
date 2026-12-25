@@ -4144,6 +4144,39 @@ fn a_law_reaching_a_mutual_recursion_that_does_not_get_smaller_is_refused() {
     );
 }
 
+/// A list pattern's rest that code assigns again is no longer the rest of the list, so a call on it passes no smaller
+/// value, and the refusal names the assignment.
+#[test]
+fn a_law_reaching_a_recursion_on_an_assigned_rest_is_refused_and_names_the_assignment() {
+    let cases = [
+        ("            rest = items;\n", "rest = items"),
+        ("            rest = [1, 2];\n", "rest = [1, 2]"),
+        ("            rest = [...rest, first];\n", "rest = [...rest, first]"),
+        ("            if (first > 0) {\n                rest = items;\n            }\n", "rest = items"),
+    ];
+    let in_if = cases.map(|(assigns, assignment)| {
+        let method = format!(
+            "        if (items is [int first, ...List<int> rest]) {{\n{assigns}            return Shape.sum(rest) + first;\n        }}\n        return 0;\n"
+        );
+
+        (method, assignment)
+    });
+    let in_match = (
+        "        match (items) {\n            [int first, ...List<int> rest] => {\n                rest = items;\n                return Shape.sum(rest) + first;\n            },\n            default => {\n                return 0;\n            },\n        }\n".to_owned(),
+        "rest = items",
+    );
+    for (method, assignment) in in_if.into_iter().chain([in_match]) {
+        assert_unmodeled(
+            &format!(
+                "namespace App.Shared;\n\npublic class Shape\n{{\n    public static int sum(List<int> items)\n    {{\n{method}    }}\n\n    law summed(List<int> items) => Shape.sum(items) == 0;\n}}\n"
+            ),
+            &format!(
+                "Law summed reaches a recursion that does not get smaller in Shape.sum. `{assignment}` assigns `rest` again, so it is no longer the rest of the list. Pass the rest as the list pattern binds it, and give a new value a local of its own."
+            ),
+        );
+    }
+}
+
 /// A class whose property holds the class itself, in no `List`, `Map` or nullable, is a Lean structure that holds
 /// itself, which Lean refuses.
 #[test]
