@@ -25,12 +25,14 @@ fn every_holder_of_a_shared_value_reads_what_any_of_them_wrote() {
 #[test]
 fn a_shared_value_s_word_and_tag_follow_the_header() {
     let shared = Shared::new(Mixed::Int(7));
-    // SAFETY: a `Shared` is the one pointer to its object, whose header the two words follow.
-    let words = unsafe {
-        let object = std::mem::transmute_copy::<Shared, *const u64>(&shared);
-
-        [object.add(2).read(), object.add(3).read()]
-    };
+    // SAFETY: a `Shared` is the one pointer to its object.
+    let object = unsafe { std::mem::transmute_copy::<Shared, *const u64>(&shared) };
+    let words = [2, 3].map(|place| {
+        // SAFETY: the header's two words and then the value's two are the object's.
+        let word = unsafe { object.add(place) };
+        // SAFETY: as above.
+        unsafe { word.read() }
+    });
 
     assert_eq!(words, [7, 2]);
 }
