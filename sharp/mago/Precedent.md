@@ -15,3 +15,5 @@
 - A project's own checks: Roslyn's analyzers. An analyzer gets the program as the compiler read it, an attribute's arguments included, and never runs the program's code.
 - How an error reads: the Rust compiler. The message, the file and line, the line of code with a mark under each part, then the note and the help. An agent gets what a person gets.
 - Questions about the code: gopls. A name is written as the code writes it, `go_symbol_references` gives each use with its line, and `go_package_api` gives what a package offers.
+- Code that stands twice: SonarQube. Its rule S4144 for two methods with one code, and its duplicated block, 100 tokens in a row over at least 10 lines.
+- Methods that are alike: Aroma, Facebook's code search.
