@@ -35,12 +35,22 @@ pub struct Status {
     pub exitcode: i64,
 }
 
-/// PHP's `proc_open` of `command`, its standard error written to `errors`, with `create_process_group` as `group`.
+/// PHP's `shell_exec`: what the command writes to standard output, or none with a warning.
 ///
-/// Returns `None`, with PHP's warning, where the program can't start.
-/// PHP's `shell_exec`: what `/bin/sh` writes to standard output running the command, or none with a warning where it
-/// doesn't start. The command reads the program's standard input and writes to its standard error.
+/// `/bin/sh` runs it, and it reads the program's standard input and writes to its standard error.
 pub fn shell_exec(command: &[u8], warn: &mut Warn<'_>) -> Option<Vec<u8>> {
+    shell("shell_exec", command, warn).map(|ran| ran.output)
+}
+
+/// What a command `/bin/sh` ran left: what it wrote to standard output, and its exit code.
+#[derive(Debug)]
+pub struct Ran {
+    pub output: Vec<u8>,
+    pub code: i64,
+}
+
+/// Runs `command` as `function` does, or answers none once it has warned that the shell didn't start.
+pub fn shell(function: &str, command: &[u8], warn: &mut Warn<'_>) -> Option<Ran> {
     // What the command writes to standard error goes after what `echo` wrote. With standard output closed, there is
     // nothing to tell it.
     let _ = std::io::stdout().flush();
@@ -52,14 +62,17 @@ pub fn shell_exec(command: &[u8], warn: &mut Warn<'_>) -> Option<Vec<u8>> {
         .output();
 
     let Ok(output) = shell else {
-        warn(&format!("shell_exec(): Unable to execute '{}'", String::from_utf8_lossy(command)));
+        warn(&format!("{function}(): Unable to execute '{}'", String::from_utf8_lossy(command)));
 
         return None;
     };
 
-    Some(output.stdout)
+    Some(Ran { code: code(output.status), output: output.stdout })
 }
 
+/// PHP's `proc_open` of `command`, its standard error written to `errors`, with `create_process_group` as `group`.
+///
+/// Returns `None`, with PHP's warning, where the program can't start.
 #[must_use]
 pub fn proc_open(command: &[&[u8]], errors: &Stream, group: bool, warn: &mut Warn<'_>) -> Option<Opened> {
     // As PHP does, a program that writes to a closed pipe gets an error, and not a signal.
