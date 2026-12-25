@@ -80,3 +80,20 @@ fn a_checked_string_answers_the_same_again_and_stays_the_same_key() {
     array.insert(Key::Text(broken), Mixed::Int(2));
     assert!(array.get(&Key::Text(Text::new(b"a\xFF".to_vec()))).is_some());
 }
+
+#[test]
+fn iconv_answers_as_on_glibc() {
+    use sharp_runtime::iconv::Failed;
+    use sharp_runtime::iconv::iconv;
+    use sharp_runtime::iconv::iconv_substr;
+
+    let converted = |to: &str, text: &str| iconv(b"UTF-8", to.as_bytes(), text.as_bytes());
+    assert_eq!(converted("UTF-16", "a"), Ok(b"\xff\xfea\0".to_vec()));
+    assert_eq!(converted("ASCII", "a\u{e9}"), Err(Failed::Illegal));
+    assert_eq!(converted("ASCII//IGNORE", "a\u{e9}b"), Ok(b"ab".to_vec()));
+    assert_eq!(converted("ASCII//TRANSLIT", "\u{e9}\u{df}\u{201c}\u{1f600}"), Ok(b"ess\"?".to_vec()));
+    assert_eq!(iconv(b"UTF-8", b"UTF-8//IGNORE", b"\xc3\xc3\xc3\xb8aa"), Ok(b"\xc3\xb8aa".to_vec()));
+    assert_eq!(iconv(b"UTF-8", b"UTF-8//IGNORE", b"aa\xc3"), Err(Failed::Incomplete));
+    assert_eq!(converted("nothing", "a"), Err(Failed::Encoding));
+    assert_eq!(iconv_substr("h\u{e9}llo".as_bytes(), -4, Some(2), b"UTF-8"), Ok("\u{e9}l".as_bytes().to_vec()));
+}
