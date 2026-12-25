@@ -1597,21 +1597,6 @@ impl Keyed {
         Some(&entries.listed[*place].value)
     }
 
-    /// [`Keyed::find`], which looks at `place` first and leaves the key's place there. Tables of one shape, as the rows
-    /// a query gives are, hold a key in the same place, and no hash is looked up there.
-    #[inline(always)]
-    pub(crate) fn find_near(&self, key: &Key, place: &mut usize) -> Option<&Slot> {
-        let entries = self.entries();
-        if let Some(Some(entry)) = entries.listed.get(*place)
-            && entry.key == *key
-        {
-            return Some(&entry.value);
-        }
-        *place = entries.place(Entries::hash(key), key)?;
-
-        entries.listed[*place].as_ref().map(|entry| &entry.value)
-    }
-
     /// The entries, in the order they were added.
     pub(crate) fn iter(&self) -> impl Iterator<Item = (KeyRef<'_>, &Slot)> {
         self.entries().listed.iter().filter_map(Entry::pair)
@@ -1663,39 +1648,12 @@ impl Keyed {
         }
     }
 
-    /// Fills an empty table with entries whose keys all differ, at their whole size, so no key is looked up. The table
-    /// takes the keys and the values.
-    pub(crate) fn fill(&mut self, entries: impl ExactSizeIterator<Item = (Key, Slot)>) {
-        let mut cyclic = false;
-        let table = self.own();
-        debug_assert!(table.listed.is_empty(), "only an empty table is filled");
-        let room = entries.len().next_power_of_two().max(LEAST);
-        table.heads = vec![END; room];
-        table.listed.reserve_exact(room);
-        for (key, value) in entries {
-            // Past the tag of a `string` come an array and an object.
-            cyclic |= value[1] > COUNTED_TAG;
-            if let Key::Word(word) = key {
-                table.next = table.next.max(word.saturating_add(1));
-            }
-            let hash = Entries::hash(&key);
-            let chain = table.chain(hash);
-            let place = table.listed.len() as u32;
-            table.listed.push(Some(Entry { hash, key, value, next: table.heads[chain] }));
-            table.heads[chain] = place;
-        }
-        table.length = table.listed.len();
-        if table.mixed && cyclic {
-            self.0.colour_as(&ENTRIES);
-        }
-    }
-
-    /// Adds or replaces the key's value, and gives whether the key is new.
     /// A table that holds an array, an object or a shared value can be in a cycle from then on.
     pub(crate) fn colour(&self) {
         self.0.colour_as(&ENTRIES);
     }
 
+    /// Adds or replaces the key's value, and gives whether the key is new.
     pub fn put(&mut self, key: Key, value: Slot) -> bool {
         let entries = self.own();
         // Past the tag of a `string` come an array and an object.
