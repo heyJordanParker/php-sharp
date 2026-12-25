@@ -52,3 +52,30 @@ fn print_r_writes_each_value_as_php_does() {
     assert_eq!(print_r(&Mixed::Int(-3), false), None);
     assert_eq!(ob_get_clean(), Some(b"-3".to_vec()));
 }
+
+#[test]
+fn unserialize_reads_and_refuses_as_php_does() {
+    let mut warned = Vec::new();
+    let mut read = |text: &str| {
+        let value = sharp_runtime::var::unserialize(text.as_bytes(), &mut |message| warned.push(message.to_owned()));
+        value.map(|value| String::from_utf8_lossy(&sharp_runtime::var::serialize(&value)).into_owned())
+    };
+
+    for held in ["N;", "b:1;", "i:-7;", "d:1.5;", "s:3:\"a;b\";", "a:2:{i:0;s:1:\"x\";s:1:\"k\";a:0:{}}"] {
+        assert_eq!(read(held), Ok(held.to_owned()));
+    }
+    for refused in ["s:13:\"abc\";", "a:10:{}", "a:1:{d:1;i:1;}", ""] {
+        assert_eq!(read(refused), Ok("b:0;".to_owned()));
+    }
+    let why = "unserialize() of an object or a reference is not answered yet";
+    assert_eq!(read("O:8:\"stdClass\":0:{}"), Err(why));
+    assert_eq!(
+        warned,
+        [
+            "unserialize(): Error at offset 2 of 11 bytes",
+            "unserialize(): Error at offset 6 of 7 bytes",
+            "unserialize(): Error at offset 9 of 14 bytes",
+            "unserialize(): Error at offset 0 of 0 bytes",
+        ]
+    );
+}
