@@ -118,6 +118,7 @@ mod facts;
 mod inheritance;
 mod invokers;
 mod keys;
+mod lists;
 mod members;
 mod methods;
 mod parse;
@@ -9306,7 +9307,7 @@ impl<'program, 'check> Front<'program, 'check> {
                     | b"clear"
                     | b"removeAll"
             );
-            if element == Type::Mixed && !kept {
+            if element == Type::Mixed && !kept && !lists::MEMBERS.contains(&name.value) {
                 return self.refuse(expression, "This method of a `List` of `Any?`");
             }
             let null_safe = receiver.is_some();
@@ -9315,6 +9316,10 @@ impl<'program, 'check> Front<'program, 'check> {
                 None => self.expression(body, object)?,
             });
             let (values, swapped) = self.in_parameter_order(expression, arguments)?;
+            if element == Type::Mixed && lists::MEMBERS.contains(&name.value) {
+                let name = name.value;
+                return self.nullable_list_member(body, expression, name, object, *list, &values, swapped, null_safe);
+            }
             let mut values = values.into_iter();
             let count = mir::Expression::Count;
             let zero = Box::new(mir::Expression::Int(0));
