@@ -51,15 +51,10 @@ export SHARP_WEB_ARCHIVE="$web_runtime"
 "$root/sharp/bin/build-mago" --crate mago-native --features mago-native/llvm,mago-native/interpret --test interpret
 sharp="$build/mago-native/debug/sharp"
 
-# A web program links sharp/runtime/web, which holds the HTTP server.
-MACOSX_DEPLOYMENT_TARGET=12.0 RUSTFLAGS="--cfg tokio_unstable" cargo build --locked --manifest-path "$root/sharp/runtime/web/Cargo.toml" \
-  --target-dir "$build/native-web" ${runtime_target[@]+"${runtime_target[@]}"}
-web_runtime="${runtime/\/native\//\/native-web\/}"
-web_runtime="${web_runtime/libsharp_runtime.a/libsharp_web.a}"
-
 project="$(mktemp -d)"
 trap 'rm -rf "$project"' EXIT
 cd "$project"
+commands() {
 "$sharp" new console cli
 cd cli
 # The template's main returns an ExitCode, a struct, which the native compiler doesn't compile yet.
@@ -966,7 +961,9 @@ if [[ $status != 101 ]]; then
   exit 1
 fi
 echo "The native program's numbers, control flow, methods and exceptions ran as expected."
+}
 
+tasks() {
 # A project of its own: the classes above are dead code once the commands change.
 cd "$project"
 "$sharp" new console tasks-app
@@ -1077,7 +1074,9 @@ shelf
 done
 OUTPUT
 echo "The native program's async methods ran as expected."
+}
 
+cycles() {
 # Objects that only hold each other, a million times: through a field, a List, a Map, a lambda and an `Async` that
 # never runs. One ring stays held.
 cd "$project"
@@ -1224,7 +1223,9 @@ if ((memory > 32)); then
   exit 1
 fi
 echo "The native program's 1,000,000 cycles held $memory MB."
+}
 
+web() {
 mkdir -p "$project/web/app"
 cd "$project/web"
 printf '[workspace]\nname = "app/web"\nversion = "0.1.0"\nnamespace = "App"\n' > sharp.toml
@@ -1242,10 +1243,10 @@ public class Web
 }
 SHARP
 "$sharp" debug native "$project/server" --runtime "$web_runtime" --system "$SHARP_SYSTEM_LIBRARIES"
-mkfifo "$project/listening"
-"$project/server" --listen 127.0.0.1:0 > "$project/listening" &
+mkfifo listening
+"$project/server" --listen 127.0.0.1:0 > listening &
 server=$!
-read -r -t 30 _ _ _ address < "$project/listening"
+read -r -t 30 _ _ _ address < listening
 output="$("$root/sharp/bin/network" curl --silent --show-error --max-time 10 "$address")"
 kill "$server"
 wait "$server"
@@ -1254,7 +1255,9 @@ if [[ $output != "Hello from web." ]]; then
   exit 1
 fi
 echo "The native web program answered: $output"
+}
 
+timeouts() {
 # A request past request-timeout answers 504, and neither a catch nor a finally sees it end. The first program spends the
 # request in calls and the second in a loop. The second request shows the same thread serves and times the next one.
 mkdir -p "$project/timeout/app"
@@ -1289,11 +1292,11 @@ public class Web
 }
 SHARP
   "$sharp" debug native "$project/timed" --runtime "$web_runtime" --system "$SHARP_SYSTEM_LIBRARIES"
-  rm -f "$project/listening"
-  mkfifo "$project/listening"
-  "$project/timed" --listen 127.0.0.1:0 > "$project/listening" 2> "$project/timed.log" &
+  rm -f listening
+  mkfifo listening
+  "$project/timed" --listen 127.0.0.1:0 > listening 2> "$project/timed.log" &
   server=$!
-  exec 3< "$project/listening"
+  exec 3< listening
   read -r -t 30 _ _ _ address <&3
   for _ in first second; do
     output="$("$root/sharp/bin/network" curl --silent --show-error --max-time 10 --write-out ' %{http_code}' "$address" || true)"
@@ -1314,7 +1317,9 @@ SHARP
   fi
 done
 echo "The native web program ended each request at its timeout."
+}
 
+budgets() {
 # A request that takes the process past heap-hard-limit answers 500, and neither a catch nor a finally sees it end. The
 # first program holds a list of its own objects, and the second a list of text. Each request after it starts over, as
 # the last program shows: its two requests each hold under the limit, and twice that passes it.
@@ -1355,11 +1360,11 @@ public class Web
 }
 SHARP
   "$sharp" debug native "$project/held" --runtime "$web_runtime" --system "$SHARP_SYSTEM_LIBRARIES"
-  rm -f "$project/listening"
-  mkfifo "$project/listening"
-  "$project/held" --listen 127.0.0.1:0 > "$project/listening" 2> "$project/held.log" &
+  rm -f listening
+  mkfifo listening
+  "$project/held" --listen 127.0.0.1:0 > listening 2> "$project/held.log" &
   server=$!
-  exec 3< "$project/listening"
+  exec 3< listening
   read -r -t 30 _ _ _ address <&3
   expected="held 200"
   if [[ $status == 500 ]]; then
@@ -1386,7 +1391,9 @@ SHARP
   fi
 done
 echo "The native web program ended each request past its memory budget."
+}
 
+inherited() {
 # A class that extends a class: its fields, constructors, overrides, `super` and a type argument's statics.
 cd "$project"
 "$sharp" new console inherit-app
@@ -1566,7 +1573,9 @@ maker size fancy maker maker size
 2
 OUTPUT
 echo "The native program's inherited classes ran as expected."
+}
 
+any_values() {
 # An `Any` holds a value of each type, releases the one it held, and reads as null or not.
 cd "$project"
 "$sharp" new console any-app
@@ -1716,7 +1725,9 @@ if ((memory > 32)); then
   exit 1
 fi
 echo "The native program's values of any type held $memory MB."
+}
 
+transactions() {
 # A generic `async` method of an abstract class, run with an `async` lambda that has a block and with one that has not,
 # as `Database.transaction` is.
 cd "$project"
@@ -1798,7 +1809,9 @@ commit
 commit
 OUTPUT
 echo "The native program's transactions ran as expected."
+}
 
+class_values() {
 # A class value is its class, so two are equal when they name the same one.
 cd "$project"
 "$sharp" new console values-app
@@ -1840,7 +1853,9 @@ if [[ $output != "true false" ]]; then
   exit 1
 fi
 echo "The native program's class values ran as expected."
+}
 
+tuples() {
 # A tuple is a local, a parameter, a result, a field and an element of a `List` or a `Map`, and comes apart.
 cd "$project"
 "$sharp" new console tuples-app
@@ -1975,7 +1990,9 @@ true false false true
 48 unpacked
 OUTPUT
 echo "The native program's tuples ran as expected."
+}
 
+backed_structs() {
 # Structs backed by a built-in type: one that holds its value and one that computes it, each equal by the value alone.
 cd "$project"
 "$sharp" new console backed-app
@@ -2052,7 +2069,9 @@ same
 refused
 OUTPUT
 echo "The native program's backed structs ran as expected."
+}
 
+data_enums() {
 # An enum with data that names an interface, whose cases run its methods through the interface's slots.
 cd "$project"
 "$sharp" new console union-app
@@ -2121,7 +2140,9 @@ diff - union.out <<'OUTPUT'
 3: no card
 OUTPUT
 echo "The native program's enums with data and interfaces ran as expected."
+}
 
+string_enums() {
 # An enum backed by `string`, whose cases hold their values from the start.
 cd "$project"
 "$sharp" new console status-app
@@ -2163,7 +2184,9 @@ active paused paused!
 same
 OUTPUT
 echo "The native program's string backed enums ran as expected."
+}
 
+powers() {
 # `**` of two `int`s, which throws past an `int` and for a negative power.
 cd "$project"
 "$sharp" new console power-app
@@ -2214,7 +2237,9 @@ overflow
 overflow
 OUTPUT
 echo "The native program's powers ran as expected."
+}
 
+members() {
 # The methods of `string` and `List`, which the standard library writes in PHP#, and a program's own extension.
 mkdir -p "$project/members/app"
 cd "$project/members"
@@ -2334,7 +2359,9 @@ true true true false
 6
 OUTPUT
 echo "The native program's members ran as expected."
+}
 
+json() {
 # `Json.encode` of each kind of value a native program holds in an `Any`, and what it throws.
 mkdir -p "$project/json/app"
 cd "$project/json"
@@ -2398,6 +2425,24 @@ null
 Json.encode: indent is -1, and it must be 0 or more
 OUTPUT
 echo "The native program's JSON ran as expected."
+}
+
+# Each function above builds and runs a project of its own, so they run side by side.
+sections=(commands tasks cycles web timeouts budgets inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers members json)
+pids=()
+for section in "${sections[@]}"; do
+  "$section" > "$project/$section.output" 2>&1 &
+  pids+=($!)
+done
+failed=()
+for i in "${!sections[@]}"; do
+  wait "${pids[i]}" || failed+=("${sections[i]}")
+  cat "$project/${sections[i]}.output"
+done
+if ((${#failed[@]})); then
+  printf 'Failed: %s\n' "${failed[@]}" >&2
+  exit 1
+fi
 
 cd "$root"
 "$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" sharp/bin/spec --native "$SHARP_RUNTIME_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES" "$sharp"
