@@ -14,6 +14,7 @@ use std::marker::PhantomData;
 use std::mem::ManuallyDrop;
 use std::mem::offset_of;
 use std::ops::Deref;
+use std::ops::DerefMut;
 use std::ops::Range;
 use std::ptr::NonNull;
 use std::sync::LazyLock;
@@ -457,9 +458,11 @@ pub extern "C" fn sharp_text_compare(left: ManuallyDrop<Text>, right: ManuallyDr
     left.cmp(right) as i64
 }
 
-/// What a `List` object holds, the parts of a `Vec`, which compiled code reads its elements and its length from.
+/// The parts of a `Vec` at fixed places, which compiled code reads the elements and the length from: what a `List`
+/// object holds, the values of an array that is a list, and the entries of a table.
+#[derive(Debug)]
 #[repr(C)]
-struct Elements<T> {
+pub(crate) struct Elements<T> {
     start: NonNull<T>,
     length: usize,
     capacity: usize,
@@ -477,12 +480,70 @@ pub const LIST: Layout = Layout {
 };
 
 impl<T> Elements<T> {
-    fn new(elements: Vec<T>) -> Self {
+    pub(crate) fn new(elements: Vec<T>) -> Self {
         let mut elements = ManuallyDrop::new(elements);
         // SAFETY: a `Vec`'s pointer is never null.
         let start = unsafe { NonNull::new_unchecked(elements.as_mut_ptr()) };
 
         Self { start, length: elements.len(), capacity: elements.capacity() }
+    }
+
+    /// The elements there is room for.
+    pub(crate) fn capacity(&self) -> usize {
+        self.capacity
+    }
+
+    /// Changes the elements as a `Vec`'s.
+    pub(crate) fn change<R>(&mut self, change: impl FnOnce(&mut Vec<T>) -> R) -> R {
+        // SAFETY: the parts are a `Vec`'s, which go back into `self` once it has changed. `change` unwinds only out of a
+        // process that ends, as no runtime function returns from a panic.
+        let mut held = unsafe { Vec::from_raw_parts(self.start.as_ptr(), self.length, self.capacity) };
+        let given = change(&mut held);
+        std::mem::forget(std::mem::replace(self, Self::new(held)));
+
+        given
+    }
+
+    /// Adds `element` at the end.
+    #[inline]
+    pub(crate) fn push(&mut self, element: T) {
+        if self.length == self.capacity {
+            self.change(|held| held.reserve(1));
+        }
+        // SAFETY: there is room for one more past the `length` elements.
+        let end = unsafe { self.start.add(self.length) };
+        // SAFETY: the place is in the room, and holds no element.
+        unsafe { end.write(element) };
+        self.length += 1;
+    }
+
+    /// Forgets every element, so a drop frees their room with no step an element. The caller knows none has one to drop.
+    pub(crate) fn forget(&mut self) {
+        self.length = 0;
+    }
+}
+
+impl<T> Deref for Elements<T> {
+    type Target = [T];
+
+    #[inline]
+    fn deref(&self) -> &[T] {
+        // SAFETY: `start` points at `length` elements.
+        unsafe { std::slice::from_raw_parts(self.start.as_ptr(), self.length) }
+    }
+}
+
+impl<T> DerefMut for Elements<T> {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut [T] {
+        // SAFETY: as above, and `self` is held alone.
+        unsafe { std::slice::from_raw_parts_mut(self.start.as_ptr(), self.length) }
+    }
+}
+
+impl<T: Clone> Clone for Elements<T> {
+    fn clone(&self) -> Self {
+        Self::new(self.to_vec())
     }
 }
 
@@ -542,10 +603,7 @@ impl<T: 'static> List<T> {
     where
         T: Clone,
     {
-        let elements = self.own();
-        // SAFETY: `start` points at `length` elements, which this holder alone reads.
-        let held = unsafe { std::slice::from_raw_parts_mut(elements.start.as_ptr(), elements.length) };
-        held[index] = element;
+        self.own()[index] = element;
     }
 
     /// What the object holds, once no other holder reads it: a list with other holders becomes a copy first.
@@ -573,13 +631,7 @@ impl<T: 'static> List<T> {
     where
         T: Clone,
     {
-        let elements = self.own();
-        // SAFETY: the parts are a `Vec`'s, and go back into the object once it has changed.
-        let mut held = unsafe { Vec::from_raw_parts(elements.start.as_ptr(), elements.length, elements.capacity) };
-        let given = change(&mut held);
-        std::mem::forget(std::mem::replace(elements, Elements::new(held)));
-
-        given
+        self.own().change(change)
     }
 }
 
@@ -593,11 +645,11 @@ impl<T: 'static> Deref for List<T> {
     type Target = [T];
 
     fn deref(&self) -> &[T] {
-        // SAFETY: a `List<T>` refers to an object whose body is `Elements<T>`.
+        // SAFETY: a `List<T>` refers to an object whose body is `Elements<T>`, whose elements change only while one holder
+        // writes them.
         let elements: &Elements<T> = unsafe { self.0.body() };
 
-        // SAFETY: `start` points at `length` elements, which change only while one holder writes them.
-        unsafe { std::slice::from_raw_parts(elements.start.as_ptr(), elements.length) }
+        elements
     }
 }
 
@@ -868,7 +920,7 @@ const LEAST: usize = 8;
 struct Entries {
     /// How many entries there are, which compiled code reads.
     length: usize,
-    listed: Vec<Entry>,
+    listed: Elements<Entry>,
     /// The place in `listed` of the first entry of each chain of hashes that end the same way, a power of two of them,
     /// and none until the first entry.
     heads: Vec<u32>,
@@ -950,11 +1002,11 @@ impl Entries {
     #[cold]
     fn make_room(&mut self) {
         if self.listed.len() > self.length + (self.length >> 5) {
-            self.listed.retain(|entry| !entry.is_gone());
+            self.listed.change(|listed| listed.retain(|entry| !entry.is_gone()));
         } else {
             let room = (self.heads.len() * 2).max(LEAST);
             self.heads.resize(room, END);
-            self.listed.reserve_exact(room - self.listed.len());
+            self.listed.change(|listed| listed.reserve_exact(room - listed.len()));
         }
         self.heads.fill(END);
         let mask = self.heads.len() - 1;
@@ -1001,7 +1053,7 @@ impl Entries {
             }
         }
         while self.listed.last().is_some_and(Entry::is_gone) {
-            self.listed.pop();
+            self.listed.change(Vec::pop);
         }
     }
 }
@@ -1353,7 +1405,7 @@ impl Keyed {
     pub fn new(counted: bool) -> Self {
         Self(Reference::new(Entries {
             length: 0,
-            listed: Vec::new(),
+            listed: Elements::new(Vec::new()),
             heads: Vec::new(),
             counted,
             mixed: false,
@@ -1466,7 +1518,7 @@ impl Keyed {
             debug_assert!(table.listed.is_empty(), "only an empty table has no chain to build again");
             let room = entries.next_power_of_two().max(LEAST);
             table.heads = vec![END; room];
-            table.listed.reserve_exact(room);
+            table.listed.change(|listed| listed.reserve_exact(room));
         }
     }
 
@@ -1486,7 +1538,7 @@ impl Keyed {
         debug_assert!(table.listed.is_empty(), "only an empty table is filled");
         let room = entries.len().next_power_of_two().max(LEAST);
         table.heads = vec![END; room];
-        table.listed.reserve_exact(room);
+        table.listed.change(|listed| listed.reserve_exact(room));
         for (key, value) in entries {
             // Past the tag of a `string` come an array and an object.
             cyclic |= value[1] > COUNTED_TAG;
