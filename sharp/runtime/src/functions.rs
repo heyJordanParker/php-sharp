@@ -113,7 +113,7 @@ pub extern "C" fn sharp_ltrim(subject: Text) -> Text {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_rtrim(subject: Text) -> Text {
+pub extern "C" fn sharp_php_rtrim(subject: Text) -> Text {
     text(string::rtrim(&subject, None, &mut |_| {}))
 }
 
@@ -226,7 +226,7 @@ pub extern "C" fn sharp_sprintf(written: Text, arguments: Array) -> Text {
     let scalars: Vec<_> =
         values.iter().map(|value| value.scalar().unwrap_or_else(|| panic!("sprintf() takes no such value"))).collect();
 
-    Text::new(format::sprintf(&written, &scalars, &mut |_| {}).unwrap_or_else(|error| panic!("{}", error.0)))
+    Text::new(format::sprintf(&written, &scalars, &mut |_| {}).unwrap_or_else(|error| panic!("{error:?}")))
 }
 
 #[unsafe(no_mangle)]
@@ -391,7 +391,7 @@ pub extern "C" fn sharp_strpos_from(subject: Text, needle: Text, offset: i64) ->
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_strtr(subject: Text, from: Text, to: Text) -> Text {
+pub extern "C" fn sharp_php_strtr(subject: Text, from: Text, to: Text) -> Text {
     Text::new(string::strtr(&subject, &from, &to))
 }
 

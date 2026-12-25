@@ -4,6 +4,7 @@ use mago_allocator::LocalArena;
 use mago_database::file::FileId;
 use mago_hash::HashMap;
 use mago_hash::HashSet;
+use mago_names::ResolvedNames;
 use mago_names::resolver::NameResolver;
 use mago_span::HasSpan;
 use mago_syntax::cst::Access;
@@ -17,6 +18,7 @@ use mago_syntax::cst::FunctionLikeParameterList;
 use mago_syntax::cst::Hint;
 use mago_syntax::cst::Instantiation;
 use mago_syntax::cst::Modifier;
+use mago_syntax::cst::Node;
 use mago_syntax::cst::Statement;
 use mago_syntax::cst::Try;
 use mago_syntax::cst::Variable;
@@ -102,7 +104,15 @@ pub fn parse_error(file: &str, source: &[u8]) -> Option<(String, i64)> {
 }
 
 /// Whether the program that runs a text has a class of the name that the text can make objects of.
-pub type Compiled = fn(&[u8]) -> bool;
+#[derive(Clone, Copy)]
+pub struct Compiled {
+    /// Whether the program compiled a class of the name.
+    pub class: fn(&[u8]) -> bool,
+    /// Which arguments PHP's function of the name writes, a bit for each place, and which of those it reads first.
+    pub writes: Writes,
+}
+
+pub type Writes = fn(&[u8]) -> (u32, u32);
 
 /// A method of a class a text declares.
 pub struct Declaring {
@@ -176,7 +186,7 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
         traits: Vec::new(),
     });
 
-    let built_in = classes.iter().enumerate().filter(|(_, held)| held.file == BUILT_IN && compiled(held.full));
+    let built_in = classes.iter().enumerate().filter(|(_, held)| held.file == BUILT_IN && (compiled.class)(held.full));
     let foreign = built_in.map(|(at, _)| at).collect();
     let mut front = Front {
         file: name,
@@ -204,6 +214,7 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
         named: HashSet::default(),
         runs_text: false,
         raises: false,
+        writes: compiled.writes,
         foreign,
         caught: Vec::new(),
         lambdas: Vec::new(),
@@ -669,20 +680,41 @@ impl Front<'_> {
         Ok((mir::Expression::Runtime(symbol, mir::Type::Mixed, passed), mir::Type::Mixed))
     }
 
+    /// The names of the classes an object of the declared type may be of, joined by `|`, or nothing where the type
+    /// takes any object or none.
+    fn script_classes(&self, hint: Option<&Hint<'_>>) -> Result<Vec<u8>, Unsupported> {
+        let unit = self.classes[self.text].unit;
+        let Some(names) = self.names.get(unit) else {
+            return Err(self.unsupported("A file that does not parse"));
+        };
+        let mut classes = Vec::new();
+
+        Ok(if hint.is_some_and(|hint| named_classes(names, hint, &mut classes)) {
+            classes.join(&b'|')
+        } else {
+            Vec::new()
+        })
+    }
+
     /// Writes the parameters of a script's function, each checked against the type it declares.
     pub(super) fn script_parameters(
-        &self,
+        &mut self,
+        of: &[u8],
         body: &mut Body,
         list: &FunctionLikeParameterList<'_>,
         statements: &mut Vec<mir::Statement>,
     ) -> Result<(), Unsupported> {
-        for parameter in list.parameters.iter() {
+        for (position, parameter) in list.parameters.iter().enumerate() {
             if parameter.ampersand.is_some() || parameter.ellipsis.is_some() {
                 return self.refuse(parameter, "A parameter by reference or variadic");
             }
             let local = self.store(body, parameter, parameter.variable.name, (mir::Type::Mixed, None))?;
-            if let Some(mask) = self.check_of(parameter.hint.as_ref()) {
-                let checked = mir::Expression::Checked(mask, Box::new(mir::Expression::Local(local)));
+            if let Some(mask) = self.script_check_of(parameter.hint.as_ref()) {
+                let told = super::told_argument(of, parameter, position);
+                let classes = self.script_classes(parameter.hint.as_ref())?;
+                self.raises = true;
+                let value = Box::new(mir::Expression::Local(local));
+                let checked = mir::Expression::Checked(mask, value, told, classes);
                 statements.push(mir::Statement::Set(local, checked));
             }
         }
@@ -699,11 +731,27 @@ impl Front<'_> {
         };
         let mut body = Body { returns: Some((mir::Type::Mixed, None)), ..Body::default() };
         let mut statements = Vec::new();
-        self.script_parameters(&mut body, &function.parameter_list, &mut statements)?;
+        self.script_parameters(function.name.value, &mut body, &function.parameter_list, &mut statements)?;
         let parameters = body.locals.len();
-        body.checked = self.check_of(function.return_type_hint.as_ref().map(|hint| &hint.hint));
+        let mut written = function.body.statements.iter();
+        let generator = written.any(|statement| super::generator::yields(Node::Statement(statement)));
+        if !generator {
+            body.checked = self.script_check_of(function.return_type_hint.as_ref().map(|hint| &hint.hint));
+        }
+        if let Some(hint) = &function.return_type_hint {
+            body.told = super::told_return(function.name.value, &hint.hint);
+            body.returned = self.script_classes(Some(&hint.hint))?;
+        }
         for statement in function.body.statements.iter() {
             self.statement(&mut body, statement, &mut statements)?;
+        }
+        let returned = function.return_type_hint.as_ref().map(|hint| &hint.hint);
+        if let Some(hint) = returned
+            && !generator
+            && !matches!(hint, Hint::Void(_))
+            && !super::ends(&statements)
+        {
+            statements.push(self.fallen_off(name, Some(hint)));
         }
         Ok(scripted(name, parameters, body, statements, mir::Expression::Null(mir::Type::Mixed)))
     }
@@ -733,5 +781,29 @@ pub(super) fn scripted(
         locals: body.locals,
         returns: Some(mir::Type::Mixed),
         body: statements,
+    }
+}
+
+/// Adds the classes the type names, and gives whether it takes no other object.
+fn named_classes<'program>(
+    names: &ResolvedNames<'program>,
+    hint: &Hint<'program>,
+    found: &mut Vec<&'program [u8]>,
+) -> bool {
+    match hint {
+        Hint::Parenthesized(inner) => named_classes(names, inner.hint, found),
+        Hint::Nullable(inner) => named_classes(names, inner.hint, found),
+        Hint::Union(union) => named_classes(names, union.left, found) && named_classes(names, union.right, found),
+        Hint::Identifier(name) => {
+            found.push(super::full_name(names, name));
+            true
+        }
+        Hint::Object(_)
+        | Hint::Iterable(_)
+        | Hint::Callable(_)
+        | Hint::Intersection(_)
+        | Hint::Self_(_)
+        | Hint::Static(_) => false,
+        _ => true,
     }
 }

@@ -6,9 +6,11 @@
 
 #![expect(clippy::float_arithmetic, reason = "these are the running program's own `float`s")]
 
+mod generator;
 mod write;
 
 use std::io::Write;
+use std::rc::Rc;
 use std::sync::atomic::AtomicUsize;
 
 use sharp_runtime::classes::std_class;
@@ -50,7 +52,7 @@ pub fn evaluate(program: &Program, output: &mut impl Write) -> Result<Mixed, Str
 
 /// A program's instructions, which run again and again.
 pub struct Prepared {
-    written: Written,
+    written: Rc<Written>,
     main: usize,
     /// The variables of a text's top-level statements, and the register of the values file each is.
     variables: Vec<(Vec<u8>, Register)>,
@@ -63,12 +65,15 @@ impl Prepared {
     ///
     /// Returns the first construct that is not interpreted yet.
     pub fn new(program: &Program) -> Result<Self, String> {
-        Ok(Self { written: write::program(program)?, main: program.main.0, variables: Vec::new() })
+        Ok(Self { written: Rc::new(write::program(program)?), main: program.main.0, variables: Vec::new() })
     }
 
     /// Says which classes the `catch`es of a text name.
     pub(crate) fn catches(&mut self, classes: Vec<Vec<u8>>) {
-        self.written.caught = classes;
+        // The instructions are its own until they first run.
+        if let Some(written) = Rc::get_mut(&mut self.written) {
+            written.caught = classes;
+        }
     }
 
     /// Says which local of the first function each variable of a text is.
@@ -130,7 +135,9 @@ impl Prepared {
 
     /// Says what the table of names knows each class by, which its objects then say.
     pub(crate) fn declared_as(&mut self, declared: Vec<u32>) {
-        self.written.declared = declared;
+        if let Some(written) = Rc::get_mut(&mut self.written) {
+            written.declared = declared;
+        }
     }
 
     /// Runs one of the program's functions with these arguments, and gives what it returns.
@@ -409,11 +416,14 @@ enum Instruction {
         to: Register,
         from: Register,
         name: u32,
+        told: u32,
     },
     Check {
         mask: u16,
         to: Register,
         from: Register,
+        told: u32,
+        classes: u32,
     },
     Null {
         to: Register,
@@ -471,6 +481,15 @@ enum Instruction {
         exception: Register,
         name: u32,
         to: u32,
+    },
+    /// `$held->name` where the name is written out, with the line its warning names. It reads the object where it is,
+    /// with no holder of its own.
+    Property {
+        to: Register,
+        held: Register,
+        name: u32,
+        file: u32,
+        line: u32,
     },
     /// Reads a variable of a text, which is null where it is unset.
     Defined {
@@ -546,6 +565,22 @@ enum Instruction {
         site: u32,
         to: u32,
     },
+    /// Stops a generator's function, which gives the key and the value, and writes what `send` gives to `to`.
+    Yield {
+        to: Register,
+        key: Register,
+        value: Register,
+        /// Where the function goes on when its generator is dropped here, or `u32::MAX` where no `finally` is open.
+        dropped: u32,
+    },
+    /// Gives each entry of `from` as a `yield` does, and then writes what `from` returns to `to`.
+    YieldFrom {
+        to: Register,
+        from: Register,
+        sent: Register,
+        position: Register,
+        dropped: u32,
+    },
 }
 
 /// How many words a register can name.
@@ -569,6 +604,8 @@ enum By {
     StdClass,
     /// The `...` before an argument no parameter takes.
     Unpack,
+    /// What a `foreach` of a text runs over, which warns where the value is nothing it runs over.
+    Iterable,
     Function,
     Static,
     /// A method of the object, the first value.
@@ -596,6 +633,9 @@ struct Code {
     parameters: Vec<(Slot, Type)>,
     returns: Option<Type>,
     values: usize,
+    words: usize,
+    /// Whether it holds a `yield`, so a call of it gives a generator.
+    generator: bool,
 }
 
 struct Written {
@@ -660,7 +700,7 @@ struct Frame {
 /// Runs a function, with the registers of `scope` as its caller holds them, which `scope` holds afterwards as the
 /// function left them.
 fn execute(
-    written: &Written,
+    written: &Rc<Written>,
     main: usize,
     arguments: Vec<Mixed>,
     scope: &mut [(Register, Mixed)],
@@ -669,11 +709,15 @@ fn execute(
     output: &mut impl Write,
 ) -> Result<Mixed, Fault> {
     let code = written.functions.get(main).ok_or(Fault::Form)?;
+    if code.generator {
+        return Ok(generator::made(written, main, arguments));
+    }
     let mut values = vec![Mixed::Null; code.values];
     for (register, value) in scope.iter() {
         *values.get_mut(usize::from(*register)).ok_or(Fault::Form)? = value.clone();
     }
-    let returned = run_frames(written, main, arguments, &mut values, runs, output);
+    let mut words = vec![0i64; FRAME];
+    let returned = run_frames(written, main, arguments, &mut values, &mut words, None, runs, output);
     for (register, value) in scope {
         *value =
             values.get_mut(usize::from(*register)).map_or(Mixed::Null, |held| std::mem::replace(held, Mixed::Null));
@@ -683,10 +727,13 @@ fn execute(
 }
 
 fn run_frames(
-    written: &Written,
+    written: &Rc<Written>,
     main: usize,
     arguments: Vec<Mixed>,
     values: &mut Vec<Mixed>,
+    words: &mut Vec<i64>,
+    // What a generator's function takes and leaves, which only the first function's `yield` uses.
+    mut suspension: Option<&mut generator::Suspension>,
     // The class the first function's code is in, when it is a text a method runs, and that method's object.
     (class, this): (&[u8], &Mixed),
     output: &mut impl Write,
@@ -695,14 +742,15 @@ fn run_frames(
     let mut code = written.functions.get(function).ok_or(Fault::Form)?;
     let mut at = 0;
     let (mut base, mut value_base) = (0, 0);
-    let mut words = vec![0i64; FRAME];
     let mut frames: Vec<Frame> = Vec::new();
     let mut tries: Vec<Handler> = Vec::new();
     // The exception a `try` takes, which its register holds once the window is that function's again.
     let mut held: Option<(Register, Mixed)> = None;
     let returns = code.returns;
     let mut arguments = arguments.into_iter();
-    for &(slot, kind) in &code.parameters {
+    // A generator that goes on holds its parameters in its registers already.
+    let parameters = if suspension.as_ref().is_some_and(|held| held.at > 0) { &[] } else { code.parameters.as_slice() };
+    for &(slot, kind) in parameters {
         let given = arguments.next().unwrap_or(Mixed::Null);
         let at = usize::from(slot.at);
         match kind {
@@ -710,6 +758,24 @@ fn run_frames(
             Type::Float => *words.get_mut(at).ok_or(Fault::Form)? = bits(compiled::float_of(&given)),
             Type::Bool => *words.get_mut(at).ok_or(Fault::Form)? = i64::from(given.to_bool()),
             _ => *values.get_mut(at).ok_or(Fault::Form)? = given,
+        }
+    }
+    if let Some(resumed) = suspension.as_deref_mut() {
+        at = resumed.at;
+        let open = resumed.tries.drain(..);
+        tries.extend(open.map(|(at, exception)| Handler { depth: 0, at, exception }));
+        // What is thrown into a `yield from` goes to the generator it walks.
+        let delegating = matches!(
+            code.instructions.get(at),
+            Some(&Instruction::YieldFrom { from, .. })
+                if values.get(usize::from(from)).is_some_and(generator::is_in)
+        );
+        if let Some(exception) = resumed.thrown.take_if(|_| !delegating) {
+            let Some(handler) = tries.pop() else {
+                return Err(if names::throw(exception) { Fault::Thrown } else { Fault::Uncatchable });
+            };
+            at = handler.at;
+            held = Some((handler.exception, exception));
         }
     }
     let mut line = Vec::new();
@@ -738,6 +804,22 @@ fn run_frames(
             }
             macro_rules! enter {
                 ($callee:expr, $first:expr, $first_value:expr, $to:expr) => {{
+                    let entered = written.functions.get($callee as usize).ok_or(Fault::Form)?;
+                    if entered.generator {
+                        let (first, first_value) = ($first as usize, $first_value as usize);
+                        let arguments = entered.parameters.iter().map(|&(slot, kind)| {
+                            let at = usize::from(slot.at);
+                            match kind {
+                                Type::Int => Mixed::Int(w[first + at]),
+                                Type::Float => Mixed::Float(float(w[first + at])),
+                                Type::Bool => Mixed::Bool(w[first + at] != 0),
+                                _ => v[first_value + at].clone(),
+                            }
+                        });
+                        let arguments = arguments.collect();
+                        v[$to.at as usize] = generator::made(written, $callee as usize, arguments);
+                        continue;
+                    }
                     frames.push(Frame { function, at, words: base, values: value_base, to: $to });
                     function = $callee as usize;
                     code = written.functions.get(function).ok_or(Fault::Form)?;
@@ -769,6 +851,55 @@ fn run_frames(
                     held = Some((handler.exception, exception));
                     continue 'functions;
                 }};
+            }
+            // What a call the runtime runs gives, unless it threw.
+            macro_rules! called {
+                ($result:expr) => {{
+                    let returned = $result;
+                    if throw::throwing() {
+                        // With no `try` open the exception stays on its way out.
+                        if tries.is_empty() {
+                            return Err(Fault::Thrown);
+                        }
+                        // It is taken here, so a call a `finally` makes sees none on its way out.
+                        if let Some(exception) = names::thrown() {
+                            throw!(exception);
+                        }
+                    }
+                    returned
+                }};
+            }
+            // Leaves the generator's function here, to go on at `$resume`.
+            macro_rules! pause {
+                ($key:expr, $value:expr, $into:expr, $resume:expr, $delegated:expr, $dropped:expr) => {{
+                    if !frames.is_empty() {
+                        return Err(Fault::Form);
+                    }
+                    let paused = suspension.as_deref_mut().ok_or(Fault::Form)?;
+                    paused.at = $resume;
+                    paused.tries = tries.iter().map(|handler| (handler.at, handler.exception)).collect();
+                    paused.paused = Some(generator::Paused {
+                        key: $key,
+                        value: $value,
+                        into: $into,
+                        delegated: $delegated,
+                        dropped: $dropped,
+                    });
+                    return Ok(Mixed::Null);
+                }};
+            }
+            // What running a generator gives, unless it threw.
+            macro_rules! ran {
+                ($result:expr) => {
+                    match $result {
+                        Ok(value) => value,
+                        Err(Fault::Thrown) => {
+                            called!(());
+                            return Err(Fault::Thrown);
+                        }
+                        Err(fault) => return Err(fault),
+                    }
+                };
             }
             // PHP throws an error for a zero divisor, where the program has its class compiled.
             macro_rules! divided {
@@ -898,7 +1029,9 @@ fn run_frames(
                     object_of(&value!(object))?.set_field(usize::from(field), value).ok_or(Fault::Form)?;
                 }
                 Instruction::CallNamed { to, name, by, first, count } => {
-                    let given = v[first as usize..][..count as usize].to_vec();
+                    // The call takes its arguments, so no register holds an object past it.
+                    let passed = &mut v[first as usize..][..count as usize];
+                    let given: Vec<_> = passed.iter_mut().map(|held| std::mem::replace(held, Mixed::Null)).collect();
                     let texts = &written.texts[name as usize..];
                     let from = if frames.is_empty() && code.class.is_empty() { class } else { code.class.as_slice() };
                     // `self`, `static` and `parent` name a class by the code that runs.
@@ -934,7 +1067,7 @@ fn run_frames(
                             let base = given.next().unwrap_or(Mixed::Null);
                             names::look(base, &given.collect::<Vec<_>>(), from)
                         }
-                        (By::Property | By::Set | By::Isset | By::Remove | By::ToArray, _) => {
+                        (By::Property | By::Set | By::Isset | By::Remove | By::ToArray | By::Iterable, _) => {
                             match (by, given.as_slice()) {
                                 (By::Property, [held, Mixed::String(name), Mixed::String(file), Mixed::Int(line)]) => {
                                     std_class::property(held, name, &AtomicUsize::new(0), file, || *line)
@@ -951,6 +1084,9 @@ fn run_frames(
                                     Mixed::Null
                                 }
                                 (By::ToArray, [value]) => Mixed::Array(std_class::to_array(value)),
+                                (By::Iterable, [value, Mixed::String(file), Mixed::Int(line)]) => {
+                                    std_class::iterable(value, file, *line)
+                                }
                                 _ => return Err(Fault::Form),
                             }
                         }
@@ -981,22 +1117,12 @@ fn run_frames(
                         (By::Function, [held, file, line, ..]) => {
                             let line =
                                 str::from_utf8(line).ok().and_then(|line| line.parse().ok()).ok_or(Fault::Form)?;
-                            names::calling_at(file, line, || names::invoke_function(held, given))
+                            names::calling_at(file, line, from, from, || names::invoke_function(held, given))
                         }
                         (By::Object, [held, ..]) => names::invoke_method(held, given, from),
                         _ => return Err(Fault::Form),
                     };
-                    if throw::throwing() {
-                        // With no `try` open the exception stays on its way out.
-                        if tries.is_empty() {
-                            return Err(Fault::Thrown);
-                        }
-                        // It is taken here, so a call a `finally` makes sees none on its way out.
-                        if let Some(exception) = names::thrown() {
-                            throw!(exception);
-                        }
-                    }
-                    value!(to) = returned;
+                    value!(to) = called!(returned);
                 }
                 Instruction::Unset { to } => value!(to) = unset(),
                 Instruction::Throw { from } => throw!(value!(from).clone()),
@@ -1011,6 +1137,13 @@ fn run_frames(
                     if names::is_a(&value!(exception), class) {
                         at = to as usize;
                     }
+                }
+                Instruction::Property { to, held, name, file, line } => {
+                    let held = &value!(held);
+                    let held = if is_unset(held) { &Mixed::Null } else { held };
+                    let (name, file) = (&written.texts[name as usize], &written.texts[file as usize]);
+                    let found = std_class::property(held, name, file, i64::from(line));
+                    value!(to) = called!(found);
                 }
                 Instruction::Defined { to, from } => {
                     value!(to) = if is_unset(&value!(from)) { Mixed::Null } else { value!(from).clone() };
@@ -1087,12 +1220,40 @@ fn run_frames(
                     }
                     value!(to) = compiled::operator(u64::from(operator), &value!(left), &value!(right));
                 }
-                Instruction::Check { mask, to, from } => {
-                    value!(to) = compiled::check(value!(from).clone(), u64::from(mask));
+                Instruction::Check { mask, to, from, told, classes } => {
+                    let classes = written.texts.get(classes as usize).ok_or(Fault::Form)?;
+                    let held = value!(from).clone();
+                    let other = matches!(held, Mixed::Object(_))
+                        && !classes.is_empty()
+                        && classes
+                            .split(|byte| *byte == b'|')
+                            .all(|class| names::knows(class) && !names::is_a(&held, class));
+                    let read = if other { Err(held) } else { compiled::read_as(held, u64::from(mask)) };
+                    match read {
+                        Ok(read) => value!(to) = read,
+                        Err(held) => {
+                            let told = written.texts.get(told as usize).ok_or(Fault::Form)?;
+                            let why = compiled::refusal(&held, told);
+                            let Some(error) = names::made(b"TypeError", &why) else {
+                                return Err(Fault::Form);
+                            };
+                            throw!(error);
+                        }
+                    }
                 }
-                Instruction::Instance { to, from, name } => {
+                Instruction::Instance { to, from, name, told } => {
                     let class = written.texts.get(name as usize).ok_or(Fault::Form)?;
-                    value!(to) = compiled::instance(value!(from).clone(), class);
+                    let told = written.texts.get(told as usize).ok_or(Fault::Form)?;
+                    let held = value!(from).clone();
+                    if names::is_a(&held, class) {
+                        value!(to) = held;
+                    } else {
+                        let why = compiled::refusal(&held, told);
+                        let Some(error) = names::made(b"TypeError", &why) else {
+                            return Err(Fault::Form);
+                        };
+                        throw!(error);
+                    }
                 }
                 Instruction::Null { to } => value!(to) = Mixed::Null,
                 Instruction::Echo { from } => {
@@ -1149,6 +1310,94 @@ fn run_frames(
                     }
                 }
                 Instruction::Count { to, array } => word!(to) = array_of(&value!(array))?.len() as i64,
+                Instruction::Yield { to, key, value, dropped } => {
+                    let key = (key != NONE).then(|| value!(key).clone());
+                    pause!(key, value!(value).clone(), to, at, false, dropped);
+                }
+                Instruction::YieldFrom { to, from, sent, position, dropped } => {
+                    let resume = at - 1;
+                    let first = word!(position) == 0;
+                    match &value!(from) {
+                        Mixed::Object(object) if generator::is_one(object) => {
+                            let inner = object.clone();
+                            word!(position) = 1;
+                            if !first {
+                                let thrown = suspension.as_deref_mut().and_then(|held| held.thrown.take());
+                                let sent = value!(sent).clone();
+                                ran!(generator::delegate(&inner, sent, thrown));
+                            }
+                            if let Some((key, held)) = ran!(generator::current(&inner)) {
+                                pause!(Some(key), held, sent, resume, true, dropped);
+                            }
+                            value!(to) = ran!(generator::returned(&inner));
+                        }
+                        Mixed::Object(object) => {
+                            let inner = Mixed::Object(object.clone());
+                            let own = code.class.as_slice();
+                            let call = |name: &[u8]| names::invoke_method(name, vec![inner.clone()], own);
+                            let step: &[u8] = if first { b"rewind" } else { b"next" };
+                            word!(position) = 1;
+                            called!(call(step));
+                            if called!(call(b"valid")).to_bool() {
+                                let key = called!(call(b"key"));
+                                pause!(Some(key), called!(call(b"current")), sent, resume, true, dropped);
+                            }
+                            value!(to) = Mixed::Null;
+                        }
+                        _ => match array_of(&value!(from))?.entry_from(word!(position) as usize) {
+                            Some((next, key, held)) => {
+                                word!(position) = next as i64;
+                                pause!(Some(compiled::key_value(&key)), held, sent, resume, true, dropped);
+                            }
+                            None => value!(to) = Mixed::Null,
+                        },
+                    }
+                }
+                Instruction::Next { array, position, key, value, to, .. } if std_class::is_one(&value!(array)) => {
+                    let subject = value!(array).clone();
+                    match std_class::walk(&subject, word!(position) as usize, key != NONE, b"", 0) {
+                        Some((next, found, held)) => {
+                            if let Some(found) = found {
+                                value!(key) = compiled::key_value(&found);
+                            }
+                            value!(value) = held;
+                            word!(position) = next as i64;
+                        }
+                        None => at = to as usize,
+                    }
+                }
+                Instruction::Next { array, position, key, value, to: done, .. } if generator::is_in(&value!(array)) => {
+                    let walked = object_of(&value!(array))?.clone();
+                    let first = word!(position) == 0;
+                    word!(position) = 1;
+                    match ran!(generator::step(&walked, first)) {
+                        Some((found, held)) => {
+                            value!(value) = held;
+                            if key != NONE {
+                                value!(key) = found;
+                            }
+                        }
+                        None => at = done as usize,
+                    }
+                }
+                Instruction::Next { array, position, key, value, to: done, .. }
+                    if matches!(value!(array), Mixed::Object(_)) =>
+                {
+                    let subject = value!(array).clone();
+                    let own = code.class.as_slice();
+                    let call = |name: &[u8]| names::invoke_method(name, vec![subject.clone()], own);
+                    let step: &[u8] = if word!(position) == 0 { b"rewind" } else { b"next" };
+                    word!(position) = 1;
+                    called!(call(step));
+                    if called!(call(b"valid")).to_bool() {
+                        value!(value) = called!(call(b"current"));
+                        if key != NONE {
+                            value!(key) = called!(call(b"key"));
+                        }
+                    } else {
+                        at = done as usize;
+                    }
+                }
                 Instruction::Next { array, position, key, value, site, to } => {
                     let from = word!(position) as usize;
                     let found = if site != u32::MAX {

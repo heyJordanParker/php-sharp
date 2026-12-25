@@ -34,6 +34,7 @@ use mago_syntax::cst::Expression;
 use mago_syntax::cst::Foreach;
 use mago_syntax::cst::ForeachTarget;
 use mago_syntax::cst::FunctionCall;
+use mago_syntax::cst::FunctionLikeParameter;
 use mago_syntax::cst::Hint;
 use mago_syntax::cst::Identifier;
 use mago_syntax::cst::IfBody;
@@ -59,8 +60,11 @@ use crate::mir;
 use crate::mir::MixedOperator;
 use crate::mir::Type;
 
+mod assign;
 mod classes;
 mod closures;
+mod generator;
+mod interpolation;
 mod lambda;
 mod magic;
 mod scope;
@@ -71,6 +75,7 @@ pub use magic::EVALUATED;
 pub use script::Compiled;
 pub use script::Declaring;
 pub use script::Script;
+use script::Writes;
 pub use script::lower_file;
 pub use script::lower_script;
 pub use script::parse_error;
@@ -127,6 +132,7 @@ pub fn lower(
         closures: HashMap::default(),
         named: HashSet::default(),
         runs_text: false,
+        writes: |_| (0, 0),
         raises: false,
         foreign: HashSet::default(),
         caught: Vec::new(),
@@ -324,6 +330,8 @@ struct Field<'program> {
     declared_by: &'program [u8],
     /// The check a write runs, for a property held as a value of any type.
     check: Option<u64>,
+    /// Its type as PHP's messages write it.
+    written: Vec<u8>,
 }
 
 /// What a call by name takes for each method function of each used class.
@@ -383,6 +391,8 @@ struct Front<'program> {
     named: HashSet<Vec<u8>>,
     /// Whether the program runs text, which calls any method by name.
     runs_text: bool,
+    /// Which arguments PHP's functions write, which a text asks the program it runs in.
+    writes: Writes,
     /// Whether the runtime throws one of PHP's exceptions, which it finds by its class's name.
     raises: bool,
     /// The classes of PHP's own that a text takes from the program that runs it.
@@ -405,6 +415,10 @@ struct Body {
     returns: Option<Kind>,
     /// The check the function's result runs, when it is held as a value of any type.
     checked: Option<u64>,
+    /// What a `TypeError` says of the value the body returns.
+    told: Vec<u8>,
+    /// The classes a script's returned object may be of.
+    returned: Vec<u8>,
     /// The properties a constructor has not set yet, which PHP throws for reading.
     unset: HashSet<usize>,
     /// Where a method that runs text holds its variables for it.
@@ -469,12 +483,22 @@ fn ends(statements: &[mir::Statement]) -> bool {
     }
 }
 
-fn checked(mask: Option<u64>, value: mir::Expression) -> mir::Expression {
-    match mask {
-        Some(mask) => mir::Expression::Checked(mask, Box::new(value)),
-        None => value,
-    }
+/// What a `TypeError` says of the value a function returns, with a zero byte where the given type goes.
+fn told_return(of: &[u8], hint: &Hint<'_>) -> Vec<u8> {
+    [of, b"(): Return value must be of type ", &type_written(hint), b", \0 returned"].concat()
 }
+
+/// What a `TypeError` says of the argument at the position, with a zero byte where the given type goes.
+fn told_argument(of: &[u8], parameter: &FunctionLikeParameter<'_>, position: usize) -> Vec<u8> {
+    let number = (position + 1).to_string();
+    let written = parameter.hint.as_ref().map_or_else(Vec::new, type_written);
+    let name = parameter.variable.name;
+
+    [of, b"(): Argument #", number.as_bytes(), b" (", name, b") must be of type ", &written, b", \0 given"].concat()
+}
+
+/// What a `TypeError` says of a check PHP gives no message of its own here.
+const UNTOLD: &[u8] = b"A value of type \0 where another type is taken";
 
 /// A value of the type as one of any type.
 fn boxed(kind: Type, value: mir::Expression) -> mir::Expression {
@@ -512,7 +536,7 @@ fn builtin(name: &[u8], count: usize) -> Option<(&'static str, &'static [Type], 
         (b"ucfirst", 1) => ("sharp_php_ucfirst", &[Text], Text),
         (b"trim", 1) => ("sharp_trim", &[Text], Text),
         (b"ltrim", 1) => ("sharp_ltrim", &[Text], Text),
-        (b"rtrim", 1) => ("sharp_rtrim", &[Text], Text),
+        (b"rtrim", 1) => ("sharp_php_rtrim", &[Text], Text),
         (b"trim", 2) => ("sharp_trim_of", &[Text, Text], Text),
         (b"ltrim", 2) => ("sharp_ltrim_of", &[Text, Text], Text),
         (b"rtrim", 2) => ("sharp_rtrim_of", &[Text, Text], Text),
@@ -541,7 +565,7 @@ fn builtin(name: &[u8], count: usize) -> Option<(&'static str, &'static [Type], 
         (b"preg_replace", 3) => ("sharp_preg_replace", &[Text, Text, Text], Mixed),
         (b"explode", 3) => ("sharp_explode_of", &[Text, Text, Int], Array),
         (b"strpos", 3) => ("sharp_strpos_from", &[Text, Text, Int], Mixed),
-        (b"strtr", 3) => ("sharp_strtr", &[Text, Text, Text], Text),
+        (b"strtr", 3) => ("sharp_php_strtr", &[Text, Text, Text], Text),
         (b"dirname", 1) => ("sharp_dirname", &[Text], Text),
         (b"dirname", 2) => ("sharp_dirname_of", &[Text, Int], Text),
         (b"basename", 1) => ("sharp_basename", &[Text], Text),
@@ -586,37 +610,9 @@ fn builtin(name: &[u8], count: usize) -> Option<(&'static str, &'static [Type], 
     Some(found)
 }
 
-/// Whether PHP's function of the name writes a variable it is given.
+/// Whether PHP's function of the name writes a variable it is given, and is not answered yet.
 fn writes_argument(name: &[u8]) -> bool {
-    let written: &[&[u8]] = &[
-        b"array_multisort",
-        b"array_pop",
-        b"array_push",
-        b"array_shift",
-        b"array_splice",
-        b"array_unshift",
-        b"arsort",
-        b"asort",
-        b"compact",
-        b"each",
-        b"end",
-        b"extract",
-        b"krsort",
-        b"ksort",
-        b"natsort",
-        b"next",
-        b"preg_match",
-        b"preg_match_all",
-        b"prev",
-        b"reset",
-        b"rsort",
-        b"settype",
-        b"shuffle",
-        b"sort",
-        b"uasort",
-        b"uksort",
-        b"usort",
-    ];
+    let written: &[&[u8]] = &[b"array_multisort", b"compact", b"each", b"end", b"extract", b"next", b"prev", b"reset"];
 
     written.contains(&name)
 }
@@ -748,7 +744,7 @@ impl<'program> Front<'program> {
     /// What each method of each used class takes of a call by name, in a program that calls by name.
     fn signatures(&mut self) -> Result<Signatures, Unsupported> {
         let mut signatures = HashMap::default();
-        if self.script || (self.named.is_empty() && !self.runs_text) {
+        if self.script || (self.named.is_empty() && !self.runs_text && !self.raises) {
             return Ok(signatures);
         }
         for place in 0..self.used.len() {
@@ -792,7 +788,7 @@ impl<'program> Front<'program> {
             .map(|(parameter, kind)| {
                 let hint = parameter.hint.as_ref();
                 let default = match &parameter.default_value {
-                    Some(default) => Some(self.value_as(&mut Body::default(), default.value, kind)?),
+                    Some(default) => Some(self.value_as(&mut Body::default(), default.value, kind, UNTOLD)?),
                     None => None,
                 };
 
@@ -939,6 +935,11 @@ impl<'program> Front<'program> {
         mask(hint).map(|mask| mask | self.classes[self.text].strict)
     }
 
+    /// The check of a declared type in a script, where every value is one of any type, so a plain type is checked too.
+    fn script_check_of(&self, hint: Option<&Hint<'_>>) -> Option<u64> {
+        hint.and_then(mask).map(|mask| mask | self.classes[self.text].strict)
+    }
+
     /// The class it extends, which a file must declare.
     fn parent_of(&self, declared: usize) -> Result<Option<usize>, Unsupported> {
         match self.classes[declared].parent {
@@ -969,8 +970,40 @@ impl<'program> Front<'program> {
         found
     }
 
+    /// The check of a value against the declared types `mask` names, whose `TypeError` says `told`.
+    fn check(&mut self, mask: u64, value: mir::Expression, told: &[u8]) -> mir::Expression {
+        self.raises = true;
+
+        mir::Expression::Checked(mask, Box::new(value), told.to_vec(), Vec::new())
+    }
+
+    /// The value, checked where its place has a check.
+    fn checked(&mut self, mask: Option<u64>, value: mir::Expression, told: &[u8]) -> mir::Expression {
+        match mask {
+            Some(mask) => self.check(mask, value, told),
+            None => value,
+        }
+    }
+
+    /// What ends a body that returns a value and reaches its end: `null` where it declares no type, and PHP's
+    /// `TypeError` where it declares one, by a check no value passes.
+    fn fallen_off(&mut self, of: &[u8], hint: Option<&Hint<'_>>) -> mir::Statement {
+        let Some(hint) = hint else {
+            return mir::Statement::Return(Some(mir::Expression::Null(Type::Mixed)));
+        };
+        let told = [of, b"(): Return value must be of type ", &type_written(hint), b", none returned"].concat();
+        let thrown = self.check(0, mir::Expression::Null(Type::Mixed), &told);
+
+        mir::Statement::Evaluate(thrown)
+    }
+
+    /// A method as PHP's messages write it, `Class::method`.
+    fn method_written(&self, class: usize, method: &Method<'_>) -> Vec<u8> {
+        [self.classes[class].full, b"::", method.name.value].concat()
+    }
+
     /// The value of any type as an object of the class, which PHP checks while the program runs.
-    fn instance(&mut self, wanted: usize, value: mir::Expression) -> Result<mir::Expression, Unsupported> {
+    fn instance(&mut self, wanted: usize, value: mir::Expression, told: &[u8]) -> Result<mir::Expression, Unsupported> {
         let mut ids = Vec::new();
         for declared in 0..self.classes.len() {
             let made = !self.is_interface(declared) && self.classes[declared].enumeration.is_none();
@@ -979,7 +1012,10 @@ impl<'program> Front<'program> {
             }
         }
 
-        Ok(mir::Expression::Instance(Box::new(value), ids, self.classes[wanted].full.to_vec()))
+        self.raises = true;
+        let name = self.classes[wanted].full.to_vec();
+
+        Ok(mir::Expression::Instance(Box::new(value), ids, name, told.to_vec()))
     }
 
     /// PHP's `count` of an object of a `Countable` class, which its `count` method answers.
@@ -1206,7 +1242,16 @@ impl<'program> Front<'program> {
                     }
                     _ => return self.refuse(member, "A static property that starts as other than a number or null"),
                 };
-                let field = Rc::new(Field { name, kind, default, public, private: !public, declared_by, check: None });
+                let field = Rc::new(Field {
+                    name,
+                    kind,
+                    default,
+                    public,
+                    private: !public,
+                    declared_by,
+                    check: None,
+                    written: Vec::new(),
+                });
                 fields.push((start, field));
             }
         }
@@ -1400,8 +1445,18 @@ impl<'program> Front<'program> {
                         let name = name.strip_prefix(b"$").unwrap_or(name);
                         let public = public(property.modifiers.as_slice());
                         let check = self.check_of(property.hint.as_ref());
+                        let written = property.hint.as_ref().map_or_else(Vec::new, type_written);
                         let private = private(property.modifiers.as_slice());
-                        properties.push(Rc::new(Field { name, kind, default, public, private, declared_by, check }));
+                        properties.push(Rc::new(Field {
+                            name,
+                            kind,
+                            default,
+                            public,
+                            private,
+                            declared_by,
+                            check,
+                            written,
+                        }));
                     }
                 }
                 ClassLikeMember::Property(_) => return self.refuse(member, "A property with hooks"),
@@ -1415,6 +1470,7 @@ impl<'program> Front<'program> {
                         let name = name.strip_prefix(b"$").unwrap_or(name);
                         let public = public(parameter.modifiers.as_slice());
                         let check = self.check_of(parameter.hint.as_ref());
+                        let written = parameter.hint.as_ref().map_or_else(Vec::new, type_written);
                         let private = private(parameter.modifiers.as_slice());
                         properties.push(Rc::new(Field {
                             name,
@@ -1424,6 +1480,7 @@ impl<'program> Front<'program> {
                             private,
                             declared_by,
                             check,
+                            written,
                         }));
                     }
                 }
@@ -1487,14 +1544,25 @@ impl<'program> Front<'program> {
             body.set.insert(b"$this".to_vec());
         }
         let mut statements = Vec::new();
-        for (parameter, kind) in method.parameter_list.parameters.iter().zip(&kinds) {
+        for (position, (parameter, kind)) in method.parameter_list.parameters.iter().zip(&kinds).enumerate() {
             let local = self.store(&mut body, parameter, parameter.variable.name, *kind)?;
             if let Some(mask) = self.check_of(parameter.hint.as_ref()) {
-                let checked = mir::Expression::Checked(mask, Box::new(mir::Expression::Local(local)));
+                let of = self.method_written(class, method);
+                let told = told_argument(&of, parameter, position);
+                let checked = self.check(mask, mir::Expression::Local(local), &told);
                 statements.push(mir::Statement::Set(local, checked));
             }
         }
         body.checked = self.check_of(method.return_type_hint.as_ref().map(|hint| &hint.hint));
+        if let Some(hint) = &method.return_type_hint {
+            body.told = told_return(&self.method_written(class, method), &hint.hint);
+        }
+        let generator = self.script && generator::yields(Node::Method(method));
+        let returns = if generator { Some((Type::Mixed, None)) } else { returns };
+        if generator {
+            // The type the method declares is the generator's, and its `return` gives what `getReturn` does.
+            (body.returns, body.checked) = (returns, None);
+        }
         if constructor {
             self.promote(&mut body, method, &mut statements)?;
         }
@@ -1516,8 +1584,12 @@ impl<'program> Front<'program> {
                 }
             }
         }
+        if generator && !ends(&statements) {
+            statements.push(mir::Statement::Return(Some(mir::Expression::Null(Type::Mixed))));
+        }
         if body.returns.is_some() && !ends(&statements) {
-            return self.refuse(method, "A method whose last statement is no `return`");
+            let of = self.method_written(class, method);
+            statements.push(self.fallen_off(&of, method.return_type_hint.as_ref().map(|hint| &hint.hint)));
         }
         if !body.unset.is_empty() {
             return Err(self.unsupported("A property the constructor may leave unset"));
@@ -1575,8 +1647,8 @@ impl<'program> Front<'program> {
                 }
                 continue;
             };
-            let value = self.value_as(&mut Body::default(), default, property.kind)?;
-            let value = Box::new(checked(property.check, value));
+            let value = self.value_as(&mut Body::default(), default, property.kind, UNTOLD)?;
+            let value = Box::new(self.checked(property.check, value, UNTOLD));
             let object = Box::new(mir::Expression::Local(this));
             statements.push(mir::Statement::Evaluate(mir::Expression::SetField(object, id, index, value)));
         }
@@ -1714,8 +1786,13 @@ impl<'program> Front<'program> {
                 }
                 let value = match (r#return.value, body.returns) {
                     (Some(value), Some(kind)) => {
-                        let value = self.value_as(body, value, kind)?;
-                        Some(checked(body.checked, value))
+                        let told = body.told.clone();
+                        let value = self.value_as(body, value, kind, &told)?;
+                        let mut value = self.checked(body.checked, value, &told);
+                        if let mir::Expression::Checked(.., classes) = &mut value {
+                            classes.clone_from(&body.returned);
+                        }
+                        Some(value)
                     }
                     (None, None) => None,
                     (None, Some((Type::Mixed, _))) if self.script => Some(mir::Expression::Null(Type::Mixed)),
@@ -1948,10 +2025,15 @@ impl<'program> Front<'program> {
         each: &Foreach<'_>,
         written: &mut Vec<mir::Statement>,
     ) -> Result<(), Unsupported> {
-        // A value of any type is walked where it is, so the loop sees what an object gains.
-        let loose = self.loose(body, each.expression);
-        let kind = if loose { Type::Mixed } else { Type::Array };
-        let array = self.value_of(body, each.expression, kind)?;
+        // A value of any type of compiled PHP is walked where it is, so the loop sees what an object gains. A text's
+        // subject may be a generator or an object, which the interpreter walks itself.
+        let loose = !self.script && self.loose(body, each.expression);
+        let kind = if self.script || loose { Type::Mixed } else { Type::Array };
+        let array = if self.script {
+            self.iterable(body, each.expression)?
+        } else {
+            self.value_of(body, each.expression, kind)?
+        };
         let held = body.temporary((kind, None));
         written.push(mir::Statement::Set(held, array));
         let site = loose.then(|| (self.file.as_bytes().to_vec(), self.line_of(each.expression)));
@@ -1960,18 +2042,17 @@ impl<'program> Front<'program> {
             ForeachTarget::Value(target) => (None, target.value),
             ForeachTarget::KeyValue(target) => (Some(target.key), target.value),
         };
-        let mut element = |front: &Self, target: &Expression<'_>| {
-            let Expression::Variable(Variable::Direct(variable)) = target else {
-                return front.refuse(target, "A `foreach` into anything but a variable");
-            };
-
-            front.store(body, target, variable.name, (Type::Mixed, None))
-        };
-        let key = key.map(|key| element(self, key)).transpose()?;
-        let value = element(self, value)?;
-        let turn = self.statements(body, each.body.statements())?;
+        let mut first = Vec::new();
+        // PHP writes the value's target before the key's.
+        let value = self.element(body, value, &mut first)?;
+        let key = key.map(|key| self.element(body, key, &mut first)).transpose()?;
+        let turn = [first, self.statements(body, each.body.statements())?].concat();
         body.set = before;
         written.push(mir::Statement::ForEach { array: held, site, key, value, body: turn });
+        if self.script {
+            // A generator the loop walked goes with the loop, which runs its `finally`.
+            written.push(mir::Statement::Set(held, mir::Expression::Null(Type::Mixed)));
+        }
 
         Ok(())
     }
@@ -2039,7 +2120,7 @@ impl<'program> Front<'program> {
         match expression {
             mir::Expression::Local(local) => body.classes.get(local.0).copied().flatten(),
             mir::Expression::Field(_, class, index) => self.used.get(class.0)?.properties.get(*index)?.kind.1,
-            mir::Expression::Instance(_, _, name) => self.class_named(name),
+            mir::Expression::Instance(_, _, name, _) => self.class_named(name),
             mir::Expression::New(class, ..) | mir::Expression::Case(class, _) => Some(self.used.get(class.0)?.declared),
             mir::Expression::Invoke(slot, ..) => {
                 let (interface, name) = self.slots.get(*slot)?.clone();
@@ -2196,6 +2277,9 @@ impl<'program> Front<'program> {
             Expression::Instantiation(new) => {
                 return Ok(mir::Statement::Evaluate(self.instantiation(body, expression, new)?.0));
             }
+            Expression::Yield(yielded) if self.script => {
+                return Ok(mir::Statement::Evaluate(self.yielded(body, yielded)?.0));
+            }
             Expression::Construct(Construct::Print(print)) if self.script => {
                 let text = self.text_of(body, print.value)?;
                 return Ok(echoed(text));
@@ -2213,6 +2297,12 @@ impl<'program> Front<'program> {
                 if self.script && matches!(assignment.operator, AssignmentOperator::Coalesce(_)) =>
             {
                 return self.script_assign(body, expression, assignment.lhs, None, assignment.rhs);
+            }
+            Expression::Assignment(assignment)
+                if matches!(assignment.operator, AssignmentOperator::Assign(_))
+                    && matches!(assignment.lhs, Expression::Array(_) | Expression::List(_)) =>
+            {
+                return self.destructuring(body, assignment.lhs, assignment.rhs);
             }
             Expression::Assignment(assignment) => {
                 let operator = match assignment.operator {
@@ -2290,8 +2380,19 @@ impl<'program> Front<'program> {
             }
             Expression::Access(access) => {
                 let (object, class, index, property) = self.property(body, access)?;
+                let class_written = self.classes.iter().find(|held| held.full == property.declared_by);
+                let class_written = class_written.map_or_else(Vec::new, |held| held.full.to_vec());
+                let told = [
+                    b"Cannot assign \0 to property ".as_slice(),
+                    &class_written,
+                    b"::$",
+                    property.name,
+                    b" of type ",
+                    &property.written,
+                ]
+                .concat();
                 let value = match (operator, value) {
-                    (None, Some(value)) => self.value_as(body, value, property.kind)?,
+                    (None, Some(value)) => self.value_as(body, value, property.kind, &told)?,
                     (Some(operator), value) => {
                         if !matches!(object, mir::Expression::Local(_) | mir::Expression::Statics(_))
                             || body.unset.contains(&index)
@@ -2312,7 +2413,7 @@ impl<'program> Front<'program> {
                     (None, None) => return self.refuse(expression, "This assignment"),
                 };
 
-                let value = Box::new(checked(property.check, value));
+                let value = Box::new(self.checked(property.check, value, &told));
 
                 Ok(mir::Statement::Evaluate(mir::Expression::SetField(Box::new(object), class, index, value)))
             }
@@ -2341,13 +2442,24 @@ impl<'program> Front<'program> {
         expression: &Expression<'_>,
         kind: Type,
     ) -> Result<mir::Expression, Unsupported> {
+        self.value_told(body, expression, kind, UNTOLD)
+    }
+
+    /// `value_of`, whose check says `told` where it fails.
+    fn value_told(
+        &mut self,
+        body: &mut Body,
+        expression: &Expression<'_>,
+        kind: Type,
+        told: &[u8],
+    ) -> Result<mir::Expression, Unsupported> {
         match self.value(body, expression)? {
             (value, found) if found == kind => Ok(value),
             (value, Type::Int) if kind == Type::Float => Ok(mir::Expression::IntToFloat(Box::new(value))),
             (value, found) if kind == Type::Mixed => Ok(boxed(found, value)),
             (value, found) => match self.mask_of(kind).filter(|_| found != Type::Object) {
                 Some(mask) => {
-                    let checked = mir::Expression::Checked(mask, Box::new(boxed(found, value)));
+                    let checked = self.check(mask, boxed(found, value), told);
                     Ok(mir::Expression::Cast(kind, Box::new(checked)))
                 }
                 None => self.refuse(expression, "A value of another type than its place"),
@@ -2370,14 +2482,15 @@ impl<'program> Front<'program> {
         body: &mut Body,
         expression: &Expression<'_>,
         (kind, class): Kind,
+        told: &[u8],
     ) -> Result<mir::Expression, Unsupported> {
         let value = match (kind, class) {
             (Type::Object, Some(wanted)) => match self.value(body, expression)? {
-                (value, Type::Mixed) => return self.instance(wanted, value),
+                (value, Type::Mixed) => return self.instance(wanted, value, told),
                 (value, Type::Object) => value,
                 _ => return self.refuse(expression, "A value of another type than its place"),
             },
-            _ => self.value_of(body, expression, kind)?,
+            _ => self.value_told(body, expression, kind, told)?,
         };
         if let Some(wanted) = class
             && self.class_of(body, &value).is_none_or(|found| !self.closure(found).contains(&wanted))
@@ -2587,6 +2700,10 @@ impl<'program> Front<'program> {
                 (_, None) => self.refuse(expression, "A value of a method that gives none"),
             },
             Expression::Instantiation(new) => self.instantiation(body, expression, new),
+            Expression::CompositeString(string) => self.interpolated(body, expression, string),
+            Expression::Yield(yielded) if self.script => self.yielded(body, yielded),
+            // The key of `$a[k]` inside a string, where a name stands for its own text.
+            Expression::Identifier(name) => Ok((mir::Expression::Text(name.value().to_vec()), Type::Text)),
             Expression::Closure(_) | Expression::ArrowFunction(_) if self.script => self.lambda_value(body, expression),
             Expression::ConstantAccess(constant) => {
                 let name = constant.name.value();
@@ -2824,7 +2941,14 @@ impl<'program> Front<'program> {
         let mut values = arguments
             .into_iter()
             .zip(parameters)
-            .map(|(argument, kind)| self.value_as(body, argument, *kind))
+            .enumerate()
+            .map(|(position, (argument, kind))| {
+                let told = method.and_then(|(class, method)| {
+                    let parameter = method.parameter_list.parameters.iter().nth(position)?;
+                    Some(told_argument(&self.method_written(class, method), parameter, position))
+                });
+                self.value_as(body, argument, *kind, told.as_deref().unwrap_or(UNTOLD))
+            })
             .collect::<Result<Vec<_>, _>>()?;
         for (position, kind) in parameters.iter().enumerate().skip(given) {
             let found = method.and_then(|(class, method)| {
@@ -2838,7 +2962,7 @@ impl<'program> Front<'program> {
             let name = method.map_or(&[][..], |(_, method)| method.name.value);
             let text = self.declaring(class, name).map_or(class, |(text, _)| text);
             let outer = self.enter((class, text));
-            let value = self.value_as(&mut Body::default(), default, *kind);
+            let value = self.value_as(&mut Body::default(), default, *kind, UNTOLD);
             self.enter(outer);
             values.push(value?);
         }
@@ -2905,9 +3029,13 @@ impl<'program> Front<'program> {
         if let Some(called) = self.script_call(body, expression, &name, &arguments)? {
             return Ok(called);
         }
-        // A script calls PHP's functions and the program's by their names, so none of them may write its argument.
+        // A script calls PHP's functions and the program's by their names.
         if self.script {
-            if writes_argument(&name) {
+            let (written, read) = (self.writes)(&name);
+            if written != 0 && arguments.len() > written.trailing_zeros() as usize {
+                return self.writing_call(body, expression, &name, &arguments, (written, read));
+            }
+            if written == 0 && writes_argument(&name) {
                 return self.refuse(expression, "A call of a function that writes its argument");
             }
             let line = self.line_of(expression).to_string();
@@ -2987,6 +3115,79 @@ impl<'program> Front<'program> {
         }
 
         Ok((mir::Expression::Given(symbol, returns, passed), returns))
+    }
+
+    /// A call of a function that writes a variable it is given, which answers a list of what it gives and then each
+    /// argument as it left it. An argument it only reads is worked out before any it writes is read, as PHP binds a
+    /// reference to the variable and not to its value.
+    fn writing_call(
+        &mut self,
+        body: &mut Body,
+        expression: &Expression<'_>,
+        name: &[u8],
+        arguments: &[&Expression<'_>],
+        (written, read): (u32, u32),
+    ) -> Result<Value, Unsupported> {
+        let writes = |place: usize| place < 32 && written & (1 << place) != 0;
+        // These take the array out of its variable while they change it, so it isn't copied on every call.
+        let takes: &[&[u8]] = &[b"array_pop", b"array_push", b"array_shift", b"array_splice", b"array_unshift"];
+        let line = self.line_of(expression).to_string();
+        let called = [b"&", name].concat();
+        let mut passed: Vec<_> = [&called, self.file.as_bytes(), line.as_bytes()]
+            .iter()
+            .map(|part| mir::Expression::Text(part.to_vec()))
+            .collect();
+        let mut before = Vec::new();
+        for (place, argument) in arguments.iter().enumerate() {
+            if writes(place) {
+                passed.push(mir::Expression::Null(Type::Mixed));
+                continue;
+            }
+            let held = body.temporary((Type::Mixed, None));
+            before.push(mir::Statement::Set(held, self.value_of(body, argument, Type::Mixed)?));
+            passed.push(mir::Expression::Local(held));
+        }
+        for (place, argument) in arguments.iter().enumerate() {
+            if !writes(place) {
+                continue;
+            }
+            if !matches!(argument, Expression::Variable(_) | Expression::Access(_) | Expression::ArrayAccess(_)) {
+                return self.refuse(expression, "An argument a function writes that is no variable");
+            }
+            if read & (1 << place) == 0 {
+                continue;
+            }
+            let mut value = self.value_of(body, argument, Type::Mixed)?;
+            if takes.contains(&name)
+                && let mir::Expression::Local(local) = value
+            {
+                let held = mir::Expression::Local(local);
+                let array = vec![held.clone(), mir::Expression::Int(ARRAY.cast_signed())];
+                let array = mir::Expression::Given("sharp_is_type", Type::Bool, array);
+                let moved = mir::Expression::Replace(local, Box::new(mir::Expression::Null(Type::Mixed)));
+                value = mir::Expression::Conditional(Box::new(array), Box::new(moved), Box::new(held));
+            }
+            if let Some(slot) = passed.get_mut(3 + place) {
+                *slot = value;
+            }
+        }
+        let left = body.temporary((Type::Mixed, None));
+        let call = mir::Expression::Runtime("sharp_call_function", Type::Mixed, passed);
+        before.push(mir::Statement::Set(left, call));
+        let entry = |at: usize| {
+            let array = mir::Expression::Cast(Type::Array, Box::new(mir::Expression::Local(left)));
+            let at = mir::Expression::Int(i64::try_from(at).unwrap_or(i64::MAX));
+
+            mir::Expression::ArrayGet(Box::new(array), Box::new(boxed(Type::Int, at)))
+        };
+        let mut after = Vec::new();
+        for (place, argument) in arguments.iter().enumerate() {
+            if writes(place) {
+                self.written_to(body, argument, entry(place + 1), &mut after)?;
+            }
+        }
+
+        Ok((mir::Expression::Around(before, Box::new(entry(0)), after), Type::Mixed))
     }
 
     /// The call that runs text: an interpreted script shares its scope itself, and a method hands its own over.

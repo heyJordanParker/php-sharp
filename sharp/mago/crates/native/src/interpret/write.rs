@@ -116,7 +116,12 @@ fn code(program: &Program, function: &Function, texts: &mut Vec<Text>) -> Result
     let at = function.name.windows(2).position(|pair| pair == b"::");
     let class = at.map_or_else(Vec::new, |at| function.name[..at].to_vec());
 
-    Ok(Code { class, instructions: writer.instructions, parameters, returns: function.returns, values })
+    let words = usize::from(writer.most[File::Word as usize]);
+    let instructions = writer.instructions;
+    let generator =
+        instructions.iter().any(|one| matches!(one, Instruction::Yield { .. } | Instruction::YieldFrom { .. }));
+
+    Ok(Code { class, instructions, parameters, returns: function.returns, values, words, generator })
 }
 
 /// Whether working the expression out writes a local.
@@ -202,9 +207,12 @@ impl Writer<'_> {
                 | "sharp_to_array"
                 | "sharp_std_class_new"
                 | "sharp_unpack"
+                | "sharp_iterable"
                 | "sharp_unset_path"
                 | "sharp_sited"
-                | "sharp_call_value",
+                | "sharp_call_value"
+                | "sharp_yield"
+                | "sharp_yield_from",
                 ..,
             )
             | Expression::Named(..)
@@ -218,7 +226,9 @@ impl Writer<'_> {
             Expression::Local(local) | Expression::Assign(local, _) | Expression::Replace(local, _) => {
                 self.local(*local)?.file
             }
-            Expression::Then(_, value) | Expression::At(_, value) => self.file_of(value)?,
+            Expression::Then(_, value) | Expression::At(_, value) | Expression::Around(_, value, _) => {
+                self.file_of(value)?
+            }
             Expression::Conditional(_, then, _) => self.file_of(then)?,
             Expression::Cast(kind, _) => file(*kind)?,
             Expression::Call(function, _) => {
@@ -375,6 +385,26 @@ impl Writer<'_> {
             self.statements(finally)?;
         }
         self.guards = open;
+
+        Ok(())
+    }
+
+    /// Writes what dropping a generator at the `yield` of the instruction `yielded` runs: each open `finally`, as a
+    /// `return` there does.
+    fn closed(&mut self, yielded: usize, to: Register) -> Result<(), String> {
+        if self.guards.iter().all(Vec::is_empty) {
+            return Ok(());
+        }
+        let over = self.jump(Instruction::Jump { to: 0 });
+        let here = self.here();
+        if let Some(Instruction::Yield { dropped, .. } | Instruction::YieldFrom { dropped, .. }) =
+            self.instructions.get_mut(yielded)
+        {
+            *dropped = here;
+        }
+        self.leave(0)?;
+        self.instructions.push(Instruction::ReturnValue { value: to });
+        self.land(&[over], self.here());
 
         Ok(())
     }
@@ -770,6 +800,14 @@ impl Writer<'_> {
                 self.copy(into, local.at);
                 self.copy(local, new.at);
             }
+            Expression::Around(before, value, after) => {
+                self.statements(before)?;
+                // Held apart, since a statement after may write the local the value goes to.
+                let held = Slot { file: into.file, at: self.take(into.file)? };
+                self.write_to(value, held)?;
+                self.statements(after)?;
+                self.copy(into, held.at);
+            }
             Expression::Then(first, second) => {
                 let file = self.file_of(first)?;
                 let unused = Slot { file, at: self.take(file)? };
@@ -826,6 +864,51 @@ impl Writer<'_> {
                 let (slot, object) = (advance(0, *slot)?, values);
                 self.instructions.push(Instruction::Invoke { slot, object, words, values, to: into });
             }
+            Expression::Runtime("sharp_yield", _, passed) => {
+                let (value, key) = passed.split_last().ok_or("A `yield` of nothing")?;
+                let held = self.take(File::Value)?;
+                self.write_to(value, Slot { file: File::Value, at: held })?;
+                let key = match key.first() {
+                    Some(key) => {
+                        let at = self.take(File::Value)?;
+                        self.write_to(key, Slot { file: File::Value, at })?;
+                        at
+                    }
+                    None => NONE,
+                };
+                let at = self.instructions.len();
+                self.instructions.push(Instruction::Yield { to, key, value: held, dropped: u32::MAX });
+                self.closed(at, to)?;
+            }
+            Expression::Runtime("sharp_yield_from", _, passed) => {
+                let from = passed.first().ok_or("A `yield from` of nothing")?;
+                let held = self.take(File::Value)?;
+                self.write_to(from, Slot { file: File::Value, at: held })?;
+                let sent = self.take(File::Value)?;
+                let position = self.take(File::Word)?;
+                self.instructions.push(Instruction::Constant { to: position, word: 0 });
+                let at = self.instructions.len();
+                self.instructions.push(Instruction::YieldFrom { to, from: held, sent, position, dropped: u32::MAX });
+                self.closed(at, to)?;
+            }
+            Expression::Runtime("sharp_property", _, passed)
+                if let [object, Expression::Text(name), Expression::Text(file), Expression::Boxed(_, line)] =
+                    passed.as_slice()
+                    && let Expression::Int(line) = **line =>
+            {
+                // A script's variable is read where it is, since the read looks for itself whether it is set.
+                let variable = match object {
+                    Expression::Runtime("sharp_defined", _, read) => match read.as_slice() {
+                        [local @ Expression::Local(_)] => local,
+                        _ => object,
+                    },
+                    _ => object,
+                };
+                let held = self.operand(variable)?;
+                let (name, file) = (self.text(name), self.text(file));
+                let line = u32::try_from(line).map_err(|_| "A line past the last one")?;
+                self.instructions.push(Instruction::Property { to, held, name, file, line });
+            }
             Expression::Runtime(
                 symbol @ ("sharp_call_function"
                 | "sharp_call_static"
@@ -840,6 +923,7 @@ impl Writer<'_> {
                 | "sharp_to_array"
                 | "sharp_std_class_new"
                 | "sharp_unpack"
+                | "sharp_iterable"
                 | "sharp_unset_path"
                 | "sharp_sited"
                 | "sharp_call_value"),
@@ -859,6 +943,7 @@ impl Writer<'_> {
                     "sharp_to_array" => By::ToArray,
                     "sharp_std_class_new" => By::StdClass,
                     "sharp_unpack" => By::Unpack,
+                    "sharp_iterable" => By::Iterable,
                     "sharp_unset_path" => By::Unset,
                     "sharp_sited" => By::Sited,
                     "sharp_call_value" => By::Value,
@@ -873,6 +958,7 @@ impl Writer<'_> {
                     | By::ToArray
                     | By::StdClass
                     | By::Unpack
+                    | By::Iterable
                     | By::Unset
                     | By::Sited
                     | By::Value => 0,
@@ -987,15 +1073,16 @@ impl Writer<'_> {
                 let right = self.operand(right)?;
                 self.instructions.push(Instruction::Operator { operator, to, left, right });
             }
-            Expression::Instance(value, _, class) => {
+            Expression::Instance(value, _, class, told) => {
                 let from = self.operand(value)?;
-                let name = self.text(class);
-                self.instructions.push(Instruction::Instance { to, from, name });
+                let (name, told) = (self.text(class), self.text(told));
+                self.instructions.push(Instruction::Instance { to, from, name, told });
             }
-            Expression::Checked(types, value) => {
+            Expression::Checked(types, value, told, classes) => {
                 let types = u16::try_from(*types).map_err(|_| "A check of more types than PHP has")?;
                 let from = self.operand(value)?;
-                self.instructions.push(Instruction::Check { mask: types, to, from });
+                let (told, classes) = (self.text(told), self.text(classes));
+                self.instructions.push(Instruction::Check { mask: types, to, from, told, classes });
             }
             Expression::ArrayOf(items) => {
                 // The array is built apart, since a value may read the local it goes to.

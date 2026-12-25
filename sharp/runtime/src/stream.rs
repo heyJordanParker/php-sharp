@@ -2,14 +2,17 @@
 //! stream.
 
 use std::fs::File;
+use std::fs::OpenOptions;
 use std::io::Read;
 use std::io::Seek;
 use std::io::SeekFrom;
 use std::io::Write;
+use std::os::fd::AsFd;
 use std::os::fd::AsRawFd;
 use std::os::fd::OwnedFd;
-use std::os::unix::ffi::OsStrExt;
 use std::os::unix::ffi::OsStringExt;
+
+use crate::Warn;
 
 /// The bytes PHP reads from a file at a time.
 const CHUNK: usize = 8192;
@@ -22,12 +25,52 @@ pub struct Stream {
     /// Where the unread bytes of `buffer` start.
     at: usize,
     ended: bool,
+    /// Whether it writes where `echo` does, so what `echo` holds goes first.
+    echoed: bool,
+    /// The names `opendir` read, and the next `readdir` gives, of a directory's stream.
+    entries: std::vec::IntoIter<Vec<u8>>,
+    listed: Vec<Vec<u8>>,
 }
 
-/// PHP's `fopen` in mode `r`, or `None` where it returns false.
+/// PHP's `fopen` of a local file or of one of the `php://` streams of a command line, or `None` where it returns false.
 #[must_use]
-pub fn fopen(path: &[u8]) -> Option<Stream> {
-    File::open(std::ffi::OsStr::from_bytes(path)).ok().map(Stream::of)
+pub fn fopen(path: &[u8], mode: &[u8], warn: &mut Warn<'_>) -> Option<Stream> {
+    let said = |why: &str| format!("fopen({}): Failed to open stream: {why}", String::from_utf8_lossy(path));
+    let mut options = OpenOptions::new();
+    let both = mode.contains(&b'+');
+    match mode.first() {
+        Some(b'r') => options.read(true).write(both),
+        Some(b'w') => options.write(true).create(true).truncate(true).read(both),
+        Some(b'a') => options.append(true).create(true).read(both),
+        Some(b'x') => options.write(true).create_new(true).read(both),
+        Some(b'c') => options.write(true).create(true).truncate(false).read(both),
+        _ => {
+            warn(&said(&format!("`{}' is not a valid mode for fopen", String::from_utf8_lossy(mode))));
+
+            return None;
+        }
+    };
+    let standard = |descriptor: std::io::Result<OwnedFd>| descriptor.map(File::from);
+    let opened = match path {
+        b"php://memory" | b"php://temp" => return tmpfile(),
+        b"php://stdin" => standard(std::io::stdin().as_fd().try_clone_to_owned()),
+        b"php://stdout" => standard(std::io::stdout().as_fd().try_clone_to_owned()),
+        b"php://stderr" => standard(std::io::stderr().as_fd().try_clone_to_owned()),
+        _ => options.open(crate::file::local(path)),
+    };
+
+    match opened {
+        Ok(file) => {
+            let echoed = matches!(path, b"php://stdout" | b"php://stderr");
+
+            Some(Stream { echoed, ..Stream::of(file) })
+        }
+        Err(error) => {
+            warn(&said(&crate::file::reason(&error)));
+
+            None
+        }
+    }
 }
 
 /// PHP's `tmpfile`: a new file, open to write and read, which is gone once closed.
@@ -48,6 +91,56 @@ pub fn tmpfile() -> Option<Stream> {
     removed.ok().map(|()| Stream::of(file))
 }
 
+/// The names in the directory, `.` and `..` among them, in the order the system gives them.
+fn entries(path: &[u8]) -> std::io::Result<Vec<Vec<u8>>> {
+    let read = std::fs::read_dir(crate::file::local(path))?;
+    let mut names = vec![b".".to_vec(), b"..".to_vec()];
+    for entry in read {
+        names.push(entry?.file_name().into_vec());
+    }
+
+    Ok(names)
+}
+
+/// PHP's `opendir`, or `None` where it returns false.
+#[must_use]
+pub fn opendir(path: &[u8], warn: &mut Warn<'_>) -> Option<Stream> {
+    let opened = entries(path).and_then(|listed| Ok((File::open(crate::file::local(path))?, listed)));
+    match opened {
+        Ok((file, listed)) => Some(Stream { entries: listed.clone().into_iter(), listed, ..Stream::of(file) }),
+        Err(error) => {
+            let (path, why) = (String::from_utf8_lossy(path), crate::file::reason(&error));
+            warn(&format!("opendir({path}): Failed to open directory: {why}"));
+
+            None
+        }
+    }
+}
+
+/// PHP's `scandir`: the names sorted by their bytes, the other way where `order` is 1, and as the system gives them
+/// where it is 2. `None` where it returns false.
+#[must_use]
+pub fn scandir(path: &[u8], order: i64, warn: &mut Warn<'_>) -> Option<Vec<Vec<u8>>> {
+    match entries(path) {
+        Ok(mut names) => {
+            match order {
+                0 => names.sort_unstable(),
+                1 => names.sort_unstable_by(|one, two| two.cmp(one)),
+                _ => {}
+            }
+
+            Some(names)
+        }
+        Err(error) => {
+            let (shown, why) = (String::from_utf8_lossy(path), crate::file::reason(&error));
+            warn(&format!("scandir({shown}): Failed to open directory: {why}"));
+            warn(&format!("scandir(): (errno {}): {why}", error.raw_os_error().unwrap_or(0)));
+
+            None
+        }
+    }
+}
+
 impl From<OwnedFd> for Stream {
     fn from(descriptor: OwnedFd) -> Self {
         Stream::of(File::from(descriptor))
@@ -56,7 +149,59 @@ impl From<OwnedFd> for Stream {
 
 impl Stream {
     fn of(file: File) -> Self {
-        Self { file, buffer: Vec::new(), at: 0, ended: false }
+        let (entries, listed) = (Vec::new().into_iter(), Vec::new());
+
+        Self { file, buffer: Vec::new(), at: 0, ended: false, echoed: false, entries, listed }
+    }
+
+    /// PHP's `fseek`, where `whence` is C's: whether the stream moved there.
+    pub fn fseek(&mut self, offset: i64, whence: i64) -> bool {
+        let to = match whence {
+            1 => {
+                let ahead = i64::try_from(self.buffer.len() - self.at).unwrap_or(0);
+
+                offset.checked_sub(ahead).map(SeekFrom::Current)
+            }
+            2 => Some(SeekFrom::End(offset)),
+            _ => u64::try_from(offset).ok().map(SeekFrom::Start),
+        };
+        let moved = to.is_some_and(|to| self.file.seek(to).is_ok());
+        if moved {
+            self.buffer.clear();
+            self.at = 0;
+            self.ended = false;
+        }
+
+        moved
+    }
+
+    /// PHP's `ftell`, or `None` where it returns false.
+    pub fn ftell(&mut self) -> Option<i64> {
+        let ahead = (self.buffer.len() - self.at) as u64;
+
+        self.file.stream_position().ok().and_then(|at| i64::try_from(at.saturating_sub(ahead)).ok())
+    }
+
+    /// PHP's `fgetc`, or `None` where it returns false.
+    pub fn fgetc(&mut self) -> Option<Vec<u8>> {
+        let read = self.fread(1);
+
+        (!read.is_empty()).then_some(read)
+    }
+
+    /// PHP's `ftruncate`, which keeps the place the stream is at.
+    pub fn ftruncate(&mut self, size: u64) -> bool {
+        self.file.set_len(size).is_ok()
+    }
+
+    /// PHP's `readdir`, or `None` once every name is given.
+    pub fn readdir(&mut self) -> Option<Vec<u8>> {
+        self.entries.next()
+    }
+
+    /// PHP's `rewinddir`.
+    pub fn rewinddir(&mut self) {
+        self.entries = self.listed.clone().into_iter();
     }
 
     /// Reads once into the buffer, and answers how many bytes came.
@@ -126,12 +271,31 @@ impl Stream {
 
     /// PHP's `fwrite`: the bytes written, or `None` where it returns false.
     pub fn fwrite(&mut self, bytes: &[u8]) -> Option<i64> {
+        self.write(bytes).ok()
+    }
+
+    /// The bytes written, or why the system refused them.
+    pub(crate) fn write(&mut self, bytes: &[u8]) -> std::io::Result<i64> {
+        if self.echoed {
+            // With standard output closed, the write below says what failed.
+            let _ = std::io::stdout().flush();
+        }
+        // What was read ahead is not yet read, so the write goes where the program is.
+        let ahead = self.buffer.len() - self.at;
+        if ahead > 0 {
+            let back = i64::try_from(ahead).unwrap_or(0);
+            // A pipe has no place to go back to.
+            if self.file.seek(SeekFrom::Current(-back)).is_ok() {
+                self.buffer.clear();
+                self.at = 0;
+            }
+        }
         loop {
             match self.file.write(bytes) {
-                Ok(written) => return i64::try_from(written).ok(),
+                Ok(written) => return Ok(i64::try_from(written).unwrap_or(i64::MAX)),
                 Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return Some(0),
-                Err(_) => return None,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return Ok(0),
+                Err(error) => return Err(error),
             }
         }
     }

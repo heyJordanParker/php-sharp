@@ -42,6 +42,26 @@ pub fn putenv(assignment: &[u8]) -> Result<bool, ValueError> {
     Ok(changed == 0)
 }
 
+/// PHP's `escapeshellarg` of an argument with no NUL: the argument in single quotes, which a shell reads as it is.
+///
+/// A byte that is no part of a UTF-8 character is left out, as PHP leaves it out under its command line's locale.
+#[must_use]
+pub fn escapeshellarg(argument: &[u8]) -> Vec<u8> {
+    let mut quoted = vec![b'\''];
+    for chunk in argument.utf8_chunks() {
+        for byte in chunk.valid().bytes() {
+            if byte == b'\'' {
+                quoted.extend_from_slice(b"'\\''");
+            } else {
+                quoted.push(byte);
+            }
+        }
+    }
+    quoted.push(b'\'');
+
+    quoted
+}
+
 /// PHP's `getmypid`.
 #[must_use]
 pub fn getmypid() -> i64 {
@@ -89,4 +109,20 @@ pub fn usleep(microseconds: i64) -> Result<(), ValueError> {
     std::thread::sleep(Duration::from_micros(microseconds));
 
     Ok(())
+}
+
+/// PHP's `setlocale`: the C library's, for the first of `locales` it takes, or what the category is set to for `0`.
+#[must_use]
+pub fn setlocale(category: i64, locales: &[Vec<u8>]) -> Option<Vec<u8>> {
+    let category = libc::c_int::try_from(category).ok()?;
+
+    locales.iter().find_map(|locale| {
+        let locale = std::ffi::CString::new(locale.as_slice()).ok()?;
+        let asked = if locale.as_bytes() == b"0" { std::ptr::null() } else { locale.as_ptr() };
+        // SAFETY: the locale is null or NUL-ended.
+        let set = unsafe { libc::setlocale(category, asked) };
+
+        // SAFETY: what the call gives is null or a NUL-ended string it owns, which is copied before the next call.
+        (!set.is_null()).then(|| unsafe { std::ffi::CStr::from_ptr(set) }.to_bytes().to_vec())
+    })
 }

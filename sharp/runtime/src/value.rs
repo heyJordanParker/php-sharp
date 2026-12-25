@@ -3,8 +3,11 @@
 //! Each is one pointer to a counted object that starts with the header compiled code writes, so a call copies no text and
 //! no list, and counts its holders as compiled code does. A function takes each as a holder of its own, and gives one back.
 
+use std::any::Any;
 use std::any::TypeId;
 use std::cell::Cell;
+use std::cell::OnceCell;
+use std::cell::RefCell;
 use std::ffi::c_void;
 use std::hash::BuildHasher;
 use std::marker::PhantomData;
@@ -15,7 +18,6 @@ use std::ops::Range;
 use std::ptr::NonNull;
 use std::sync::LazyLock;
 use std::sync::atomic::AtomicU64;
-use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 
 use crate::cycles::Each;
@@ -25,6 +27,7 @@ use crate::cycles::sharp_cycle_root;
 use crate::layout::Layout;
 use crate::mixed::ARRAYS;
 use crate::mixed::Mixed;
+use crate::mixed::counted_slot;
 
 /// The start of every object, as compiled code lays it out.
 #[repr(C)]
@@ -352,6 +355,19 @@ impl Text {
         Self(Reference::new(Bytes { start: NonNull::from(buffer).cast(), length, of: None, hash: AtomicU64::new(0) }))
     }
 
+    /// What `wrap` makes of the text of each byte, which each thread makes once and then shares, as PHP interns its
+    /// `ZSTR_CHAR`.
+    pub(crate) fn of_each_byte<T>(bytes: impl Iterator<Item = u8>, wrap: impl Fn(Self) -> T) -> Vec<T> {
+        thread_local! {
+            static MADE: [OnceCell<Text>; 256] = const { [const { OnceCell::new() }; 256] };
+        }
+
+        // The thread's table is found once for them all.
+        MADE.with(|made| {
+            bytes.map(|byte| wrap(made[usize::from(byte)].get_or_init(|| Self::new(vec![byte])).clone())).collect()
+        })
+    }
+
     /// The bytes of `range`, which share this text's buffer.
     ///
     /// # Panics
@@ -677,18 +693,6 @@ pub enum Key {
     Text(Text),
 }
 
-impl Key {
-    /// Whether the two are one int, or one `string` object.
-    #[inline]
-    fn is(&self, other: &Self) -> bool {
-        match (self, other) {
-            (Key::Word(left), Key::Word(right)) => left == right,
-            (Key::Text(left), Key::Text(right)) => left.0.0 == right.0.0,
-            _ => false,
-        }
-    }
-}
-
 impl PartialEq for Key {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
@@ -956,11 +960,33 @@ fn release(value: Slot) {
     drop(ManuallyDrop::into_inner(held(value)));
 }
 
+/// The numbers PHP gives its objects: 1 and up, and the last one an object gave back is the next one taken.
+struct Handles {
+    last: Cell<u32>,
+    free: RefCell<Vec<u32>>,
+}
+
+thread_local! {
+    static HANDLES: Handles = const { Handles { last: Cell::new(0), free: RefCell::new(Vec::new()) } };
+}
+
+fn take_handle() -> u32 {
+    HANDLES.with(|handles| {
+        handles.free.borrow_mut().pop().unwrap_or_else(|| {
+            handles.last.set(handles.last.get() + 1);
+
+            handles.last.get()
+        })
+    })
+}
+
 /// What an object of a class the interpreter runs holds: its class, and one value of any type for each field.
 struct Fields {
     class: u32,
     /// What the table of names knows the class by.
     declared: u32,
+    /// PHP's number of the object, 0 for one that has none.
+    handle: u32,
     values: Vec<Cell<Slot>>,
 }
 
@@ -988,16 +1014,107 @@ impl Drop for Fields {
         for value in self.values.iter().map(Cell::get).filter(|value| counts(false, true, *value)) {
             release(value);
         }
+        // After its values, so an object it alone held gives its number back first, as PHP frees one.
+        if self.handle != 0 {
+            HANDLES.with(|handles| handles.free.borrow_mut().push(self.handle));
+        }
     }
 }
 
+/// What an object of a class the interpreter runs holds in place of fields, such as a generator's registers.
+pub trait Kept: Any {
+    /// Calls `seen` on each value it holds, which the cycle collector follows.
+    fn values(&mut self, seen: &mut dyn FnMut(&mut Mixed));
+
+    /// Whether code of its own has yet to run before it is freed, such as a generator's open `finally`.
+    fn closes(&self) -> bool;
+
+    /// Runs that code, once.
+    fn close(&mut self);
+}
+
+/// An object that keeps what it holds itself, which is out of it while its own code runs.
+struct Own {
+    declared: u32,
+    kept: Cell<Option<Box<dyn Kept>>>,
+}
+
+static OWN: Table = Table { free: Object::<Own>::free, visit: Some(visit_own) };
+
+unsafe extern "C" fn visit_own(object: NonNull<Header>, each: Each, context: *mut c_void) {
+    // SAFETY: only an object of `Own` has this visit in its table, and only the collector reads it now.
+    let own = unsafe { &mut object.cast::<Object<Own>>().as_mut().body };
+    if let Some(kept) = own.kept.get_mut() {
+        kept.values(&mut |value| {
+            if let Some(slot) = counted_slot(value) {
+                // SAFETY: the slot is one of the object's own.
+                unsafe { each(slot, context) };
+            }
+        });
+    }
+}
+
+/// A holder of the object, where it has code to run before it is freed.
+///
+/// # Safety
+///
+/// `object` is live, and nothing else reads it now.
+pub(crate) unsafe fn closing(object: NonNull<Header>) -> Option<Reference> {
+    // SAFETY: the caller's contract above.
+    let table = unsafe { &object.as_ref().table };
+    if !std::ptr::eq(table.get(), &raw const OWN) {
+        return None;
+    }
+    // SAFETY: only an object of `Own` has this table.
+    let own = unsafe { &mut object.cast::<Object<Own>>().as_mut().body };
+    let closes = own.kept.get_mut().as_ref().is_some_and(|kept| kept.closes());
+
+    closes.then(|| Reference::clone(&std::mem::ManuallyDrop::new(Reference(object))))
+}
+
+impl Body for Own {
+    const VISIT: Option<Visit> = Some(visit_own);
+}
+
 impl Reference {
+    /// A new object that keeps `kept`. `declared` is what the table of names knows its class by.
+    #[must_use]
+    pub fn keeping(declared: u32, kept: Box<dyn Kept>) -> Self {
+        let header = Header { holders: Cell::new(1), table: Cell::new(&OWN) };
+        let object = Object { header, body: Own { declared, kept: Cell::new(Some(kept)) } };
+
+        Self(NonNull::from(Box::leak(Box::new(object))).cast())
+    }
+
+    fn own_body(&self) -> Option<&Own> {
+        // SAFETY: only an object of `Own` has this table.
+        std::ptr::eq(self.header().table.get(), &raw const OWN).then(|| unsafe { self.body::<Own>() })
+    }
+
+    /// What an object `keeping` made keeps, which its own code takes out while it runs.
+    #[must_use]
+    pub fn kept(&self) -> Option<&Cell<Option<Box<dyn Kept>>>> {
+        self.own_body().map(|own| &own.kept)
+    }
+
+    /// Runs what `keeping`'s object has to run before it is freed.
+    pub(crate) fn close(&self) {
+        if let Some(cell) = self.kept()
+            && let Some(mut kept) = cell.take()
+        {
+            kept.close();
+            cell.set(Some(kept));
+        }
+    }
+
     /// A new object of the class, whose fields are null. `declared` is what the table of names knows the class by.
     #[must_use]
     pub fn instance(class: u32, declared: u32, fields: usize) -> Self {
         let header = Header { holders: Cell::new(1), table: Cell::new(&FIELDS) };
         let values = std::iter::repeat_with(|| Cell::new(Mixed::Null.into_slot())).take(fields).collect();
-        let object = Object { header, body: Fields { class, declared, values } };
+        // The class no program has, `u32::MAX`, marks an unset variable, which is no object of PHP's.
+        let handle = if class == u32::MAX { 0 } else { take_handle() };
+        let object = Object { header, body: Fields { class, declared, handle, values } };
 
         Self(NonNull::from(Box::leak(Box::new(object))).cast())
     }
@@ -1006,7 +1123,7 @@ impl Reference {
     pub(crate) fn dynamic() -> Self {
         let header = Header { holders: Cell::new(1), table: Cell::new(&DYNAMIC) };
         let values = vec![Cell::new(Mixed::Array(crate::mixed::Array::new()).into_slot())];
-        let object = Object { header, body: Fields { class: 0, declared: 0, values } };
+        let object = Object { header, body: Fields { class: 0, declared: 0, handle: take_handle(), values } };
 
         Self(NonNull::from(Box::leak(Box::new(object))).cast())
     }
@@ -1050,6 +1167,19 @@ impl Reference {
         true
     }
 
+    /// PHP's number of an object `instance` or `dynamic` made.
+    pub(crate) fn handle(&self) -> Option<u32> {
+        let dynamic = std::ptr::eq(self.header().table.get(), &raw const DYNAMIC);
+        let fields = if dynamic {
+            // SAFETY: only an object of `Fields` has this table.
+            Some(unsafe { self.body::<Fields>() })
+        } else {
+            self.fields()
+        };
+
+        fields.map(|fields| fields.handle).filter(|&handle| handle != 0)
+    }
+
     fn fields(&self) -> Option<&Fields> {
         // SAFETY: only an object of `Fields` has this table.
         std::ptr::eq(self.header().table.get(), &raw const FIELDS).then(|| unsafe { self.body::<Fields>() })
@@ -1061,10 +1191,10 @@ impl Reference {
         self.fields().map(|fields| fields.class)
     }
 
-    /// What the table of names knows the class of an object `instance` made by.
+    /// What the table of names knows the class of an object `instance` or `keeping` made by.
     #[must_use]
     pub fn declared(&self) -> Option<u32> {
-        self.fields().map(|fields| fields.declared)
+        self.fields().map(|fields| fields.declared).or_else(|| self.own_body().map(|own| own.declared))
     }
 
     /// The field of an object `instance` made.
@@ -1177,21 +1307,19 @@ impl Keyed {
         entries.listed[place].as_ref().map(|entry| &entry.value)
     }
 
-    /// As `find`, looking first at the place `kept` holds from the last read, as `zend_std_read_property` does.
-    ///
-    /// The place only says where to look, so a read of another table, or of this one after it changed, stays right.
-    #[inline]
-    pub fn find_at(&self, key: &Key, kept: &AtomicUsize) -> Option<&Slot> {
+    /// [`Keyed::find`], which looks at `place` first and leaves the key's place there. Tables of one shape, as the rows
+    /// a query gives are, hold a key in the same place, and no hash is looked up there.
+    #[inline(always)]
+    pub(crate) fn find_near(&self, key: &Key, place: &mut usize) -> Option<&Slot> {
         let entries = self.entries();
-        if let Some(Some(entry)) = entries.listed.get(kept.load(Ordering::Relaxed))
-            && (entry.key.is(key) || entry.hash == Entries::hash(key) && entry.key == *key)
+        if let Some(Some(entry)) = entries.listed.get(*place)
+            && entry.key == *key
         {
             return Some(&entry.value);
         }
-        let place = entries.place(Entries::hash(key), key)?;
-        kept.store(place, Ordering::Relaxed);
+        *place = entries.place(Entries::hash(key), key)?;
 
-        entries.listed[place].as_ref().map(|entry| &entry.value)
+        entries.listed[*place].as_ref().map(|entry| &entry.value)
     }
 
     /// The entries, in the order they were added.
@@ -1205,6 +1333,33 @@ impl Keyed {
         let place = entries.place(Entries::hash(key), key)?;
 
         entries.listed[place].as_mut().map(|entry| &mut entry.value)
+    }
+
+    /// Fills an empty table with entries whose keys all differ, at their whole size, so no key is looked up. The table
+    /// takes the keys and the values.
+    pub(crate) fn fill(&mut self, entries: impl ExactSizeIterator<Item = (Key, Slot)>) {
+        let mut cyclic = false;
+        let table = self.own();
+        debug_assert!(table.listed.is_empty(), "only an empty table is filled");
+        let room = entries.len().next_power_of_two().max(LEAST);
+        table.heads = vec![END; room];
+        table.listed.reserve_exact(room);
+        for (key, value) in entries {
+            // Past the tag of a `string` come an array and an object.
+            cyclic |= value[1] > COUNTED_TAG;
+            if let Key::Word(word) = key {
+                table.next = table.next.max(word.saturating_add(1));
+            }
+            let hash = Entries::hash(&key);
+            let chain = table.chain(hash);
+            let place = table.listed.len() as u32;
+            table.listed.push(Some(Entry { hash, key, value, next: table.heads[chain] }));
+            table.heads[chain] = place;
+        }
+        table.length = table.listed.len();
+        if table.mixed && cyclic {
+            self.0.colour_as(&ENTRIES);
+        }
     }
 
     /// Adds or replaces the key's value, and gives whether the key is new.

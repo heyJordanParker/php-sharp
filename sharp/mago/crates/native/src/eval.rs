@@ -21,14 +21,18 @@ use sharp_runtime::library;
 use sharp_runtime::mixed::Array;
 use sharp_runtime::mixed::Mixed;
 use sharp_runtime::names;
+use sharp_runtime::names::Kind;
+use sharp_runtime::names::Slot;
 use sharp_runtime::names::Visibility;
 use sharp_runtime::names::Words;
 use sharp_runtime::throw;
 use sharp_runtime::value::Text;
 
 use crate::interpret::Prepared;
+use crate::mir;
 use crate::mir::FunctionId;
 use crate::mir::Program;
+use crate::mir::Type;
 use crate::php;
 use crate::php::Declaring;
 use crate::php::Script;
@@ -81,15 +85,18 @@ impl std::fmt::Display for Unparsed {
 
 impl std::error::Error for Unparsed {}
 
+/// What a text's lowering asks the program it runs in.
+const COMPILED: php::Compiled = php::Compiled { class: names::makes, writes: library::writes };
+
 fn lowered_script(file: &str, text: &[u8]) -> Result<Script, Box<dyn std::error::Error>> {
-    php::lower_script(file, text, names::makes).map_err(|refused| {
+    php::lower_script(file, text, COMPILED).map_err(|refused| {
         let source = [b"<?php ", text].concat();
         unparsed(file, &source).map_or_else(|| refused.into(), Into::into)
     })
 }
 
 fn lowered_file(file: &str, source: &[u8]) -> Result<Script, Box<dyn std::error::Error>> {
-    php::lower_file(file, source, names::makes)
+    php::lower_file(file, source, COMPILED)
         .map_err(|refused| unparsed(file, source).map_or_else(|| refused.into(), Into::into))
 }
 
@@ -97,6 +104,33 @@ fn unparsed(file: &str, source: &[u8]) -> Option<Unparsed> {
     let (message, line) = php::parse_error(file, source)?;
 
     Some(Unparsed { message, file: file.to_owned(), line })
+}
+
+fn slots(class: &mir::Class) -> Vec<Slot> {
+    let slot = |((name, visibility, declared_by), kind): (&(Vec<u8>, u8, Vec<u8>), &Type)| Slot {
+        name: name.clone(),
+        visibility: visibility_of(*visibility),
+        declared_by: declared_by.clone(),
+        kind: match kind {
+            Type::Mixed => Kind::Any,
+            Type::Bool => Kind::Bool,
+            Type::Int => Kind::Int,
+            Type::Float => Kind::Float,
+            Type::Text => Kind::String,
+            Type::Array => Kind::Array,
+            _ => Kind::Object,
+        },
+    };
+
+    class.properties.iter().zip(&class.fields).map(slot).collect()
+}
+
+fn visibility_of(number: u8) -> Visibility {
+    match number {
+        1 => Visibility::Protected,
+        2 => Visibility::Private,
+        _ => Visibility::Public,
+    }
 }
 
 fn prepare(script: Script) -> Result<Rc<Prepared>, String> {
@@ -111,6 +145,7 @@ fn prepare(script: Script) -> Result<Rc<Prepared>, String> {
     for (class, _, parent) in &made {
         if let (Some(identity), Some(held)) = (identities.get_mut(class.0), program.classes.get(class.0)) {
             *identity = names::declare_interpreted(&held.name, parent);
+            names::declare_slots(&held.name, slots(held));
         }
     }
     prepared.declared_as(identities);
@@ -135,11 +170,7 @@ fn prepare(script: Script) -> Result<Rc<Prepared>, String> {
             continue;
         };
         let declared = Declared { prepared: Rc::clone(&prepared), function: function.0 };
-        let visibility = match visibility {
-            1 => Visibility::Protected,
-            2 => Visibility::Private,
-            _ => Visibility::Public,
-        };
+        let visibility = visibility_of(visibility);
         names::declare_method(&held.name, &name, run_declared, kept(declared), visibility, &declared_by, instance);
     }
 
@@ -241,7 +272,7 @@ unsafe extern "C" fn run_maker(context: *const c_void, arguments: *const Words, 
 /// # Safety
 ///
 /// `arguments` points at `count` values, and the caller gives one holder of each.
-unsafe fn taken(arguments: *const Words, count: usize) -> Vec<Mixed> {
+pub(crate) unsafe fn taken(arguments: *const Words, count: usize) -> Vec<Mixed> {
     (0..count)
         .map(|at| {
             // SAFETY: the caller gives `count` values.
@@ -368,7 +399,7 @@ fn included_in(
 
 /// What compiled code gets from a text: its result, or nothing when it threw, which `sharp_thrown` then gives. A text
 /// that is refused or fails throws too, so it ends the program only where no code catches that.
-fn ended(returned: Result<Words, Box<dyn std::error::Error>>) -> Words {
+pub(crate) fn ended(returned: Result<Words, Box<dyn std::error::Error>>) -> Words {
     returned.unwrap_or_else(|error| {
         let thrown = throw::throwing()
             || match error.downcast_ref::<Unparsed>() {
@@ -382,7 +413,9 @@ fn ended(returned: Result<Words, Box<dyn std::error::Error>>) -> Words {
 }
 
 /// Runs a text, and gives what stopped it in the runtime as its error.
-fn guarded<T>(run: impl FnOnce() -> Result<T, Box<dyn std::error::Error>>) -> Result<T, Box<dyn std::error::Error>> {
+pub(crate) fn guarded<T>(
+    run: impl FnOnce() -> Result<T, Box<dyn std::error::Error>>,
+) -> Result<T, Box<dyn std::error::Error>> {
     catch_unwind(AssertUnwindSafe(run)).unwrap_or_else(|payload| {
         let written = payload.downcast_ref::<String>().map(String::as_str);
         let why = written.or_else(|| payload.downcast_ref::<&str>().copied());
@@ -426,7 +459,7 @@ fn run_with<T>(scope: *mut Words, run: impl FnOnce(&mut Array) -> T) -> T {
 }
 
 /// Standard output, or the innermost output buffer the program has started.
-struct Console;
+pub(crate) struct Console;
 
 impl Write for Console {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
