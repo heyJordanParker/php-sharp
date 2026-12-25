@@ -1359,17 +1359,10 @@ static zval *sharp_scope_find(zend_generator *waited, zend_string *key, int dept
 	return NULL;
 }
 
-/* `Sharp\Internal\scopeValue(string $key): mixed`: what the nearest `scoped` call up the chain of the generator that calls
- * it holds under `$key`, null when none does. A method that is no generator, as `DbSet.add`, reads what the generator
- * that called it holds. */
-ZEND_FUNCTION(Sharp_Internal_scopeValue)
+/* What the nearest `scoped` call up the chain of the generator that runs `execute_data`'s caller holds under `key`,
+ * NULL when none does. A caller that is no generator, as `DbSet.add`, reads what the generator that called it holds. */
+zval *sharp_scope_value(zend_execute_data *execute_data, zend_string *key)
 {
-	zend_string *key;
-
-	ZEND_PARSE_PARAMETERS_START(1, 1)
-		Z_PARAM_STR(key)
-	ZEND_PARSE_PARAMETERS_END();
-
 	zend_execute_data *caller = execute_data->prev_execute_data;
 	while (caller != NULL && (caller->func == NULL || !(caller->func->common.fn_flags & ZEND_ACC_GENERATOR))) {
 		caller = caller->prev_execute_data;
@@ -1383,6 +1376,21 @@ ZEND_FUNCTION(Sharp_Internal_scopeValue)
 			found = sharp_scope_find(blocking->generator, key, 0);
 		}
 	}
+
+	return found;
+}
+
+/* `Sharp\Internal\scopeValue(string $key): mixed`: what `sharp_scope_value` finds for the code that calls it, null when
+ * it finds nothing. */
+ZEND_FUNCTION(Sharp_Internal_scopeValue)
+{
+	zend_string *key;
+
+	ZEND_PARSE_PARAMETERS_START(1, 1)
+		Z_PARAM_STR(key)
+	ZEND_PARSE_PARAMETERS_END();
+
+	zval *found = sharp_scope_value(execute_data, key);
 	if (found == NULL) {
 		RETURN_NULL();
 	}
