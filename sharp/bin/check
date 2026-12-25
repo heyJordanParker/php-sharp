@@ -1169,6 +1169,25 @@ docker_run_runs_in_place_inside_its_image() {
     return 1
   fi
 }
+# sharp/bin/jobs gives an x86_64 Linux machine every core, and every other 6 or its fewer, unless CARGO_BUILD_JOBS says.
+# It runs with a stub uname and getconf.
+jobs_suit_the_machine() {
+  local folder="$TMPDIR/jobs" said
+  rm -rf "$folder"
+  mkdir -p "$folder"
+  printf '#!/bin/sh\necho "$FAKE_MACHINE"\n' > "$folder/uname"
+  printf '#!/bin/sh\necho "$FAKE_CORES"\n' > "$folder/getconf"
+  chmod +x "$folder/uname" "$folder/getconf"
+  jobs_on() {
+    PATH="$folder:$PATH" FAKE_MACHINE="$1" FAKE_CORES="$2" CARGO_BUILD_JOBS="${3:-}" "$root/sharp/bin/jobs"
+  }
+  said="$(jobs_on 'Linux x86_64' 32) $(jobs_on 'Linux x86_64' 4) $(jobs_on 'Linux aarch64' 20)"
+  said+=" $(jobs_on 'Darwin arm64' 20) $(jobs_on 'Darwin arm64' 3) $(jobs_on 'Linux x86_64' 32 8)"
+  if [[ $said != '32 4 6 6 3 8' ]]; then
+    echo "jobs_suit_the_machine: sharp/bin/jobs printed $said, not 32 4 6 6 3 8." >&2
+    return 1
+  fi
+}
 # A docker run of an image the runner doesn't hold pulls it once, with no retry: land run 50579642509's ARCHIVE
 # (aarch64) failed on "context deadline exceeded" at ghcr.io's token endpoint, exit 125, and cancel-failed-run cancelled
 # the run. So each docker run of a remote image, a registry name or a variable that holds one, has a sharp/bin/network
@@ -1930,6 +1949,7 @@ gate_workflows() {
   step docker_run_pulls_first
   step docker_run_keeps_linux_builds_in_a_volume
   step docker_run_runs_in_place_inside_its_image
+  step jobs_suit_the_machine
   step release_notes
   step release_notes_reads_a_long_history
   step land_patch_reaches_a_release_commit_beyond_a_shallow_fetch
