@@ -173,6 +173,18 @@ impl Named {
             _ => None,
         });
         self.extended.extend(heritage.into_iter().flatten());
+        // A call's type argument, as of `Json.parse<JsonValue>`, names a class the call makes.
+        let lists = Node::Program(program).filter_map(|node| match node {
+            Node::MethodCall(call) if members => call.type_arguments.as_ref(),
+            _ => None,
+        });
+        for list in lists {
+            let hints = Node::TypeArgumentList(list).filter_map(|node| match node {
+                Node::Hint(Hint::Identifier(name)) => Some(names.get(name).to_ascii_lowercase()),
+                _ => None,
+            });
+            self.made.extend(hints);
+        }
         // A call of an extension's method names no class, so each method call takes the classes of `string`'s and
         // `List`'s.
         let calls = Node::Program(program).filter_map(|node| matches!(node, Node::MethodCall(_)).then_some(()));
