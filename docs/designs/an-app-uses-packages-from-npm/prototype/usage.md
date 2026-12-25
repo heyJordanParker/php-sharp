@@ -12,10 +12,12 @@ written, because it is a choice
   which names a file uses                import ReactDayPicker.DayPicker;
   the type of an answer nobody can read  rules.parse<PartnerOrder>(row)
   a day or a moment                      Date or Instant, for a JavaScript Date
+  a package that runs on a server,       sharp.toml: exceljs = { npm = "^4", server = true }
+  though its code names the page
 
 worked out, because there is one right answer, and shown by `sharp list package <name>`
   the names and types                    from the package's TypeScript types
-  where a package can run                browser, server or both, tried once by `sharp restore`
+  where a package can run                browser, server or both, read from its code by `sharp restore`
   how it is packed                       from the package that draws it
 ```
 
@@ -49,8 +51,9 @@ a handler of another     `onSelect` of `DayPicker` gives a `Date?`, and `pick` t
 type
 a server package in      `pg` needs Node's `fs`, so it runs on the server only, and `OrdersPage` runs in
 a page                   the browser. Call it in a method that a route maps.
-a browser package on     `leaflet` needs `window`, so it runs in the browser only, and `Invoices` runs on
-the server               the server. Call it in a page.
+a browser package on     `chart.js` uses `document`, so it runs in the browser only, and `Invoices` runs on
+the server               the server. Call it in a page. If its docs say it runs on a server, add
+                         `server = true` to its line in sharp.toml.
 a secret in a page       `Payments.charge` reads a `Secret`, and `PayPage` runs in the browser. Map it, as
                          `.post(PayPaths.charge, this.payments.charge)`.
 a component that         No package in sharp.toml draws `DayPicker`. Run
@@ -59,8 +62,6 @@ a type nobody knows      `parse` gives a type that PHP# can't write. Name it, as
 a day or a moment        `created` is a JavaScript `Date`. Say `Date` for a day or `Instant` for a moment.
 a script from a CDN      The page loads from unpkg.com, which [browser] servers lacks. Add the package with
                          `sharp add package leaflet --npm`.
-JavaScript in public/    Nothing checks `public/map.js`. Move it into a folder with a package.json, and list
-                         that folder in sharp.toml.
 ```
 
 Two can only show while the app runs, and each names its place:
@@ -78,16 +79,18 @@ a test reaches a real    `Payments` reached api.stripe.com through `stripe` in a
 server                   the test's module.
 ```
 
-## Where a package can run was tried on 24
+One thing is never checked: a `<script>` that somebody else wrote, pasted into the `<head>`, such as a chat widget's. It runs as its author wrote it, and reaches only the listed servers.
 
-`sharp restore` packs a package for the browser and loads it in Bun, once for each version:
+## Where 22 packages can run
+
+`where-it-runs.mjs` packs each one and reads the result. It runs none of them:
 
 ```text
-both           react-day-picker, react, react-dom, date-fns, zod, mapbox-gl, @stripe/stripe-js,
-               @stripe/react-stripe-js, stripe, dayjs, marked, chart.js, recharts, lodash-es, svelte, exceljs,
-               canvas-confetti, jspdf
-server only    pg, nodemailer, sharp, playwright: each names a part of Node that a browser lacks
-browser only   leaflet needs `window`, bits-ui needs Svelte's compiler
+both           react, react-dom, date-fns, zod, @stripe/react-stripe-js, stripe, dayjs, marked, lodash-es, svelte
+browser only   chart.js, canvas-confetti, recharts, react-day-picker, @stripe/stripe-js, leaflet, mapbox-gl: each
+               uses a name that only a page has. bits-ui: its files need Svelte's compiler
+server only    pg, nodemailer: each names a part of Node that a browser lacks
+wrong          exceljs, jspdf: read as browser only, and both also run on a server. Their line says `server = true`
 ```
 
-A package that loads on the server and draws later, as mapbox-gl, takes an `Element`. Only a page has one.
+chart.js and canvas-confetti load without a page and fail once called. Loading them, as revision 12 did, said "both".
