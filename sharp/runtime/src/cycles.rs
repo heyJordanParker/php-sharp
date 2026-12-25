@@ -121,6 +121,12 @@ pub fn gc_collect_cycles() -> i64 {
     freed
 }
 
+/// Whether a collection runs, which leaves no value of a freed cycle to read.
+#[must_use]
+pub fn collecting() -> bool {
+    COLLECTING.get()
+}
+
 /// PHP's `gc_enable`.
 pub fn gc_enable() {
     DISABLED.set(false);

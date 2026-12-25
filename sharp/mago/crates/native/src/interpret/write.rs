@@ -389,6 +389,26 @@ impl Writer<'_> {
         Ok(())
     }
 
+    /// Writes what dropping a generator at the `yield` of the instruction `yielded` runs: each open `finally`, as a
+    /// `return` there does.
+    fn closed(&mut self, yielded: usize, to: Register) -> Result<(), String> {
+        if self.guards.iter().all(Vec::is_empty) {
+            return Ok(());
+        }
+        let over = self.jump(Instruction::Jump { to: 0 });
+        let here = self.here();
+        if let Some(Instruction::Yield { dropped, .. } | Instruction::YieldFrom { dropped, .. }) =
+            self.instructions.get_mut(yielded)
+        {
+            *dropped = here;
+        }
+        self.leave(0)?;
+        self.instructions.push(Instruction::ReturnValue { value: to });
+        self.land(&[over], self.here());
+
+        Ok(())
+    }
+
     fn attempt(&mut self, body: &[Statement], catches: &[Catch], finally: &[Statement]) -> Result<(), String> {
         // A `finally` is a `try` around the rest, which runs it on each way out.
         let around = if finally.is_empty() {
@@ -840,7 +860,9 @@ impl Writer<'_> {
                     }
                     None => NONE,
                 };
-                self.instructions.push(Instruction::Yield { to, key, value: held });
+                let at = self.instructions.len();
+                self.instructions.push(Instruction::Yield { to, key, value: held, dropped: u32::MAX });
+                self.closed(at, to)?;
             }
             Expression::Runtime("sharp_yield_from", _, passed) => {
                 let from = passed.first().ok_or("A `yield from` of nothing")?;
@@ -849,7 +871,15 @@ impl Writer<'_> {
                 let sent = self.take(File::Value)?;
                 let position = self.take(File::Word)?;
                 self.instructions.push(Instruction::Constant { to: position, word: 0 });
-                self.instructions.push(Instruction::YieldFrom { to, from: held, sent, position });
+                let at = self.instructions.len();
+                self.instructions.push(Instruction::YieldFrom {
+                    to,
+                    from: held,
+                    sent,
+                    position,
+                    dropped: u32::MAX,
+                });
+                self.closed(at, to)?;
             }
             Expression::Runtime(
                 symbol @ ("sharp_call_function"

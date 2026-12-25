@@ -436,28 +436,32 @@ fn can_cycle(value: &Mixed) -> bool {
 
 /// Visits each array and object a list holds, or the table that holds the entries.
 unsafe extern "C" fn visit_store(object: NonNull<Header>, each: Each, context: *mut c_void) {
-    let slot = |held: &mut Reference| std::ptr::from_mut(held).cast::<*mut Header>();
     // SAFETY: only an `Array` has this visit in its table, and only the collector reads it now.
     match unsafe { value::body_of::<Store>(object) } {
         Store::List(values) => {
-            for value in values {
-                let held = match value {
-                    Mixed::Array(array) => slot(&mut array.0),
-                    Mixed::Object(object) => slot(object),
-                    Mixed::Map(table) | Mixed::Set(table) => std::ptr::from_mut(table).cast(),
-                    Mixed::Null
-                    | Mixed::Bool(_)
-                    | Mixed::Int(_)
-                    | Mixed::Float(_)
-                    | Mixed::String(_)
-                    | Mixed::Resource(_) => continue,
-                };
-                // SAFETY: a `Reference` is one pointer, and the slot is one of the list's own.
-                unsafe { each(held, context) };
+            for slot in values.iter_mut().filter_map(counted_slot) {
+                // SAFETY: the slot is one of the list's own.
+                unsafe { each(slot, context) };
             }
         }
         // SAFETY: as above, with the table's one pointer.
         Store::Table(table) => unsafe { each(std::ptr::from_mut(table).cast(), context) },
+    }
+}
+
+/// The slot of the value that holds an object the collector can follow, which is one pointer.
+pub(crate) fn counted_slot(value: &mut Mixed) -> Option<*mut *mut Header> {
+    let slot = |held: &mut Reference| std::ptr::from_mut(held).cast::<*mut Header>();
+    match value {
+        Mixed::Array(array) => Some(slot(&mut array.0)),
+        Mixed::Object(object) => Some(slot(object)),
+        Mixed::Map(table) | Mixed::Set(table) => Some(std::ptr::from_mut(table).cast()),
+        Mixed::Null
+        | Mixed::Bool(_)
+        | Mixed::Int(_)
+        | Mixed::Float(_)
+        | Mixed::String(_)
+        | Mixed::Resource(_) => None,
     }
 }
 
