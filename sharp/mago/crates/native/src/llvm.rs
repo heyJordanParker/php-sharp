@@ -2468,7 +2468,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                     self.release(argument)?;
                 }
                 // These throw, and their result has no place for what they threw.
-                if matches!(*symbol, "sharp_property_set" | "sharp_unpack") {
+                if matches!(*symbol, "sharp_property_set" | "sharp_unpack" | "sharp_constant" | "sharp_define") {
                     self.crossed()?;
                 }
                 return Ok(call.try_as_basic_value().basic());
