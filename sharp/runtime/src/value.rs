@@ -7,7 +7,6 @@ use std::any::Any;
 use std::any::TypeId;
 use std::cell::Cell;
 use std::cell::OnceCell;
-use std::cell::RefCell;
 use std::ffi::c_void;
 use std::hash::BuildHasher;
 use std::marker::PhantomData;
@@ -43,11 +42,13 @@ pub(crate) struct Table {
     pub(crate) free: unsafe extern "C" fn(NonNull<Header>),
     /// None for an object that takes part in no cycle.
     pub(crate) visit: Option<Visit>,
+    /// 1 where each object holds its `Number` after its header, and 0 where none has one.
+    pub(crate) numbered: usize,
 }
 
 impl Table {
     /// The table of the object that stands where a freed cycle held another.
-    pub(crate) const NOTHING: Self = Self { free: Self::keep, visit: None };
+    pub(crate) const NOTHING: Self = Self { free: Self::keep, visit: None, numbered: 0 };
 
     unsafe extern "C" fn keep(_: NonNull<Header>) {}
 }
@@ -60,7 +61,7 @@ pub const HEADER: Layout = Layout {
 
 pub const TABLE: Layout = Layout {
     name: "table",
-    offsets: &[offset_of!(Table, free), offset_of!(Table, visit)],
+    offsets: &[offset_of!(Table, free), offset_of!(Table, visit), offset_of!(Table, numbered)],
     size: Some(size_of::<Table>()),
 };
 
@@ -81,9 +82,9 @@ impl Tables {
         T: Body,
     {
         Self {
-            green: Table { free: Object::<T>::drop_box, visit: None },
-            colored: Table { free: Object::<T>::free, visit: Some(visit) },
-            buffered: Table { free: Object::<T>::free, visit: None },
+            green: Table { free: Object::<T>::drop_box, visit: None, numbered: 0 },
+            colored: Table { free: Object::<T>::free, visit: Some(visit), numbered: 0 },
+            buffered: Table { free: Object::<T>::free, visit: None, numbered: 0 },
         }
     }
 
@@ -126,7 +127,7 @@ struct Object<T> {
 }
 
 impl<T: Body> Object<T> {
-    const TABLE: &'static Table = &Table { free: Self::free, visit: T::VISIT };
+    const TABLE: &'static Table = &Table { free: Self::free, visit: T::VISIT, numbered: 0 };
 
     unsafe extern "C" fn free(object: NonNull<Header>) {
         if T::VISIT.is_some() || T::TABLES.is_some() {
@@ -960,40 +961,98 @@ fn release(value: Slot) {
     drop(ManuallyDrop::into_inner(held(value)));
 }
 
-/// The numbers PHP gives its objects: 1 and up, and the last one an object gave back is the next one taken.
+/// This thread's numbers of its objects, as `handles.c` lays them out and compiled code reads them.
+#[repr(C)]
 struct Handles {
-    last: Cell<u32>,
-    free: RefCell<Vec<u32>>,
+    last: u32,
+    count: u32,
+    room: u32,
+    back: *mut u32,
 }
 
-thread_local! {
-    static HANDLES: Handles = const { Handles { last: Cell::new(0), free: RefCell::new(Vec::new()) } };
+pub const HANDLES: Layout = Layout {
+    name: "handles",
+    offsets: &[
+        offset_of!(Handles, last),
+        offset_of!(Handles, count),
+        offset_of!(Handles, room),
+        offset_of!(Handles, back),
+    ],
+    size: Some(size_of::<Handles>()),
+};
+
+unsafe extern "C" {
+    safe fn sharp_handles_here() -> *mut Handles;
+    safe fn sharp_handles_grow();
 }
 
-fn take_handle() -> u32 {
-    HANDLES.with(|handles| {
-        handles.free.borrow_mut().pop().unwrap_or_else(|| {
-            handles.last.set(handles.last.get() + 1);
+/// The word of a numbered object, right after its header: PHP's number of it, or 0 before it takes one, then its flags.
+#[repr(C)]
+struct Number {
+    handle: Cell<u32>,
+    flags: Cell<u32>,
+}
 
-            handles.last.get()
-        })
-    })
+impl Number {
+    fn take() -> Self {
+        // SAFETY: the list is this thread's own, and no other reference to it lives.
+        let handles = unsafe { &mut *sharp_handles_here() };
+        let handle = if handles.count == 0 {
+            handles.last += 1;
+
+            handles.last
+        } else {
+            handles.count -= 1;
+            // SAFETY: `back` holds `count` numbers that were given.
+            let slot = unsafe { handles.back.add(handles.count as usize) };
+            // SAFETY: the slot holds the number.
+            unsafe { slot.read() }
+        };
+
+        Self { handle: Cell::new(handle), flags: Cell::new(0) }
+    }
+
+    const fn none() -> Self {
+        Self { handle: Cell::new(0), flags: Cell::new(0) }
+    }
+
+    /// Gives the number back, once the object dropped what it held, so an object it alone held gives its own first, as
+    /// PHP frees one.
+    fn give(&self) {
+        let handle = self.handle.replace(0);
+        if handle == 0 {
+            return;
+        }
+        let list = sharp_handles_here();
+        // SAFETY: the list is this thread's own, and no other reference to it lives.
+        let handles = unsafe { &*list };
+        if handles.count == handles.room {
+            sharp_handles_grow();
+        }
+        // SAFETY: as above, and `grow`, which writes the list, has returned.
+        let handles = unsafe { &mut *list };
+        // SAFETY: `back` has room for one more than it holds.
+        let slot = unsafe { handles.back.add(handles.count as usize) };
+        // SAFETY: the slot is inside `back`.
+        unsafe { slot.write(handle) };
+        handles.count += 1;
+    }
 }
 
 /// What an object of a class the interpreter runs holds: its class, and one value of any type for each field.
+#[repr(C)]
 struct Fields {
+    number: Number,
     class: u32,
     /// What the table of names knows the class by.
     declared: u32,
-    /// PHP's number of the object, 0 for one that has none.
-    handle: u32,
     values: Vec<Cell<Slot>>,
 }
 
 /// An object of `Fields` whose one field is the array of the properties the program gave it.
-static DYNAMIC: Table = Table { free: Object::<Fields>::free, visit: Some(visit_fields) };
+static DYNAMIC: Table = Table { free: Object::<Fields>::free, visit: Some(visit_fields), numbered: 1 };
 
-static FIELDS: Table = Table { free: Object::<Fields>::free, visit: Some(visit_fields) };
+static FIELDS: Table = Table { free: Object::<Fields>::free, visit: Some(visit_fields), numbered: 1 };
 
 /// Visits each field that holds a counted value.
 unsafe extern "C" fn visit_fields(object: NonNull<Header>, each: Each, context: *mut c_void) {
@@ -1014,10 +1073,7 @@ impl Drop for Fields {
         for value in self.values.iter().map(Cell::get).filter(|value| counts(false, true, *value)) {
             release(value);
         }
-        // After its values, so an object it alone held gives its number back first, as PHP frees one.
-        if self.handle != 0 {
-            HANDLES.with(|handles| handles.free.borrow_mut().push(self.handle));
-        }
+        self.number.give();
     }
 }
 
@@ -1034,12 +1090,21 @@ pub trait Kept: Any {
 }
 
 /// An object that keeps what it holds itself, which is out of it while its own code runs.
+#[repr(C)]
 struct Own {
+    number: Number,
     declared: u32,
     kept: Cell<Option<Box<dyn Kept>>>,
 }
 
-static OWN: Table = Table { free: Object::<Own>::free, visit: Some(visit_own) };
+impl Drop for Own {
+    fn drop(&mut self) {
+        drop(self.kept.take());
+        self.number.give();
+    }
+}
+
+static OWN: Table = Table { free: Object::<Own>::free, visit: Some(visit_own), numbered: 1 };
 
 unsafe extern "C" fn visit_own(object: NonNull<Header>, each: Each, context: *mut c_void) {
     // SAFETY: only an object of `Own` has this visit in its table, and only the collector reads it now.
@@ -1081,7 +1146,8 @@ impl Reference {
     #[must_use]
     pub fn keeping(declared: u32, kept: Box<dyn Kept>) -> Self {
         let header = Header { holders: Cell::new(1), table: Cell::new(&OWN) };
-        let object = Object { header, body: Own { declared, kept: Cell::new(Some(kept)) } };
+        let body = Own { number: Number::take(), declared, kept: Cell::new(Some(kept)) };
+        let object = Object { header, body };
 
         Self(NonNull::from(Box::leak(Box::new(object))).cast())
     }
@@ -1113,8 +1179,8 @@ impl Reference {
         let header = Header { holders: Cell::new(1), table: Cell::new(&FIELDS) };
         let values = std::iter::repeat_with(|| Cell::new(Mixed::Null.into_slot())).take(fields).collect();
         // The class no program has, `u32::MAX`, marks an unset variable, which is no object of PHP's.
-        let handle = if class == u32::MAX { 0 } else { take_handle() };
-        let object = Object { header, body: Fields { class, declared, handle, values } };
+        let number = if class == u32::MAX { Number::none() } else { Number::take() };
+        let object = Object { header, body: Fields { number, class, declared, values } };
 
         Self(NonNull::from(Box::leak(Box::new(object))).cast())
     }
@@ -1123,7 +1189,7 @@ impl Reference {
     pub(crate) fn dynamic() -> Self {
         let header = Header { holders: Cell::new(1), table: Cell::new(&DYNAMIC) };
         let values = vec![Cell::new(Mixed::Array(crate::mixed::Array::new()).into_slot())];
-        let object = Object { header, body: Fields { class: 0, declared: 0, handle: take_handle(), values } };
+        let object = Object { header, body: Fields { number: Number::take(), class: 0, declared: 0, values } };
 
         Self(NonNull::from(Box::leak(Box::new(object))).cast())
     }
@@ -1167,17 +1233,15 @@ impl Reference {
         true
     }
 
-    /// PHP's number of an object `instance` or `dynamic` made.
+    /// PHP's number of an object of a numbered table that has taken one.
     pub(crate) fn handle(&self) -> Option<u32> {
-        let dynamic = std::ptr::eq(self.header().table.get(), &raw const DYNAMIC);
-        let fields = if dynamic {
-            // SAFETY: only an object of `Fields` has this table.
-            Some(unsafe { self.body::<Fields>() })
-        } else {
-            self.fields()
-        };
+        if self.header().table.get().numbered == 0 {
+            return None;
+        }
+        // SAFETY: a numbered object holds its `Number` right after its header.
+        let number = unsafe { self.body::<Number>() }.handle.get();
 
-        fields.map(|fields| fields.handle).filter(|&handle| handle != 0)
+        (number != 0).then_some(number)
     }
 
     fn fields(&self) -> Option<&Fields> {
