@@ -60,6 +60,9 @@ pub(super) const SYSTEM: &[(&str, Function)] = &[
 
         Ok(Mixed::Bool(streamed(a, "stream_set_blocking", |open| open.stream_set_blocking(blocking))?))
     }),
+    ("stream_get_meta_data($stream)", |a| {
+        Ok(Mixed::Array(streamed(a, "stream_get_meta_data", |open| open.stream_get_meta_data())?))
+    }),
     ("stream_isatty(mixed $stream)", |a| Ok(Mixed::Bool(streamed(a, "stream_isatty", |open| open.isatty())?))),
     ("stream_is_local(mixed $stream)", |a| {
         let local = match at(a, 0) {
