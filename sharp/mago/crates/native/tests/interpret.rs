@@ -1641,6 +1641,48 @@ echo PHP_EOL;
     Ok(())
 }
 
+/// PHP 8.5 writes the buffer its script leaves open once the shutdown functions have written into it.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_program_that_ends_runs_its_shutdown_functions() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Made
+{
+    public static function run(string $view): int
+    {
+        require $view;
+        return 0;
+    }
+}
+";
+    let text = "<?php
+function last($word) {
+    echo $word, ';';
+}
+function first() {
+    echo 'first;';
+    register_shutdown_function('last', 'added');
+}
+register_shutdown_function('first');
+register_shutdown_function('last', 'second');
+ob_start();
+echo 'held;';
+";
+    let folder = tempfile::tempdir()?;
+    let view = folder.path().join("view.php");
+    std::fs::write(&view, text)?;
+    let path = view.as_os_str().as_encoded_bytes().to_vec();
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(path)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"run", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    assert_eq!(compiled(&program)?, "held;0\nfirst;second;added;");
+
+    Ok(())
+}
+
 /// PHP 8.5 prints this line.
 #[cfg(feature = "llvm")]
 #[test]
