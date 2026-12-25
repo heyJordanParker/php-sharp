@@ -24,7 +24,7 @@ This section holds for every step of /build. Build, test and measure on the test
 - Never start a subagent. Never write a memory file, a rule or a change to PHP#'s process: one it seems to need goes to the orchestrator.
 - Stop only a process you started, by the PID you recorded, never by a name or a pattern another lane's build can match.
 - Never use `git reset`, `git restore`, `git clean` or `git checkout` to undo work, nor `git read-tree --reset`, which does the same. A branch takes master's newer commits only by the rebase in "Commit and push".
-- Delete only with `/usr/bin/trash <literal path>`, which moves it to the Trash on both machines. Never `rm`, `/bin/rm`, `git worktree remove`, `cargo clean` or any command that deletes outright. The maintainer empties the Trash.
+- Delete your own files in `/tmp` with `rm -r <literal path>`, on both machines, which frees the disk at once. Move every other file to the Trash with `/usr/bin/trash <literal path>`, which the maintainer empties. Never `git worktree remove`, `cargo clean` or any other command that deletes outright.
 
 ## Build and measure
 
@@ -34,7 +34,7 @@ When your worktree can't build the failing test within 3 minutes, the red is the
 
 Before you push, each PHP# fixture or test program you write compiles with only the errors its test expects, under the Mac `mago` the newest `heyjordanparker/php-sharp-composer` release installs in a scratch project on the test host.
 
-The frozen project a thread names is run, never read: a run reads only mago's output and the timings, and each round's clone and cache folder go to the Trash the moment that round's measures are logged. No file, test, commit or comment names the consumer project, or a class, law or file mago prints from its copy: count them.
+The frozen project a thread names is run, never read: a run reads only mago's output and the timings, and each round's clone and cache folder are deleted the moment that round's measures are logged. No file, test, commit or comment names the consumer project, or a class, law or file mago prints from its copy: count them.
 
 IF the change is for speed:
 ### Try it, measure it, and keep it only with a gain
