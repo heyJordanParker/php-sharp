@@ -89,6 +89,14 @@ pub extern "C" fn sharp_offset_set(slot: &mut Slot, key_word: u64, key_tag: u64,
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn sharp_object_offset_set(object: &Slot, key_slot: &Slot, value: &Slot) -> Words {
+    let (held, at, value) = (borrowed(object), borrowed(key_slot), borrowed(value));
+    drop(call(&held, b"offsetSet", &[&at, &value]));
+
+    Words::new(Mixed::Null)
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn sharp_offset_push(slot: &mut Slot, value_word: u64, value_tag: u64) {
     let value = borrowed(&[value_word, value_tag]);
     changed(slot, |held| match held {
