@@ -137,8 +137,12 @@ mod text {
     use std::cell::Cell;
     use std::mem::ManuallyDrop;
 
+    use crate::Scalar;
     use crate::Warn;
+    use crate::base64;
     use crate::csv;
+    use crate::filter;
+    use crate::format;
     use crate::hash;
     use crate::json;
     use crate::mbstring;
@@ -383,6 +387,53 @@ mod text {
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_str_repeat(text: Taken, times: i64) -> Text {
         Text::new(string::str_repeat(&text, times).unwrap_or_default())
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_trim(text: Taken) -> Text {
+        Text::new(quietly(|warn| string::trim(&text, None, warn).to_vec()))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_strtr(text: Taken, from: Taken, to: Taken) -> Text {
+        Text::new(string::strtr(&text, &from, &to))
+    }
+
+    /// The bytes, or null where PHP gives `false`. The standard library reads strictly, so no other mode is.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_base64_decode(text: Taken, strict: bool) -> Option<Text> {
+        strict.then(|| base64::base64_decode(&text)).flatten().map(Text::new)
+    }
+
+    /// PHP's `filter_var` with `FILTER_VALIDATE_IP`, `_EMAIL` or `_URL`: the text, or null where it gives `false`.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_filter_var(text: Taken, filter: i64) -> Option<Text> {
+        let valid = match filter {
+            273 => filter::url(&text),
+            274 => filter::email(&text),
+            275 => filter::ip(&text),
+            _ => false,
+        };
+
+        valid.then(|| Text::clone(&text))
+    }
+
+    /// PHP's `sprintf` of values that are no array and no object.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_sprintf(format: Taken, values: ManuallyDrop<List<Slot>>) -> Text {
+        let values: Vec<Mixed> = values.iter().map(Mixed::of_slot).collect();
+        let values: Vec<Scalar<'_>> = values
+            .iter()
+            .map(|value| match value {
+                Mixed::Bool(value) => Scalar::Bool(*value),
+                Mixed::Int(value) => Scalar::Int(*value),
+                Mixed::Float(value) => Scalar::Float(*value),
+                Mixed::String(value) => Scalar::String(value),
+                _ => Scalar::Null,
+            })
+            .collect();
+
+        Text::new(quietly(|warn| format::sprintf(&format, &values, warn)).unwrap_or_default())
     }
 
     #[unsafe(no_mangle)]
