@@ -2,6 +2,8 @@
 //! `filter_var`'s hostname check answer 70,000 random inputs, long enough for their vector paths where they have one, as PHP 8.5 does.
 //! `byte_loops.php` makes the same inputs and prints each digest.
 
+use std::fmt::Write;
+
 use sha2::Digest;
 use sha2::Sha256;
 use sharp_runtime::Scalar;
@@ -31,15 +33,15 @@ impl Inputs {
 
     /// Bytes from an alphabet of 16 half the time, so `strtr`'s pairs meet their bytes.
     fn bytes(&mut self, length: usize) -> Vec<u8> {
-        (0..length)
-            .map(|_| if self.below(2) == 0 { b'a' + self.below(16) as u8 } else { self.below(256) as u8 })
+        std::iter::repeat_with(|| if self.below(2) == 0 { b'a' + self.below(16) as u8 } else { self.below(256) as u8 })
+            .take(length)
             .collect()
     }
 
     fn spaced(&mut self) -> Vec<u8> {
         let run = |inputs: &mut Self| {
             let length = if inputs.below(4) == 0 { inputs.below(120) } else { inputs.below(4) };
-            (0..length).map(|_| b" \n\r\t\x0B\0"[inputs.below(6)]).collect::<Vec<u8>>()
+            std::iter::repeat_with(|| b" \n\r\t\x0B\0"[inputs.below(6)]).take(length).collect::<Vec<u8>>()
         };
         let start = run(self);
         let length = self.below(8);
@@ -111,18 +113,21 @@ fn byte_loops_answer_random_inputs_as_php_does() {
         let first = inputs.number();
         let second = inputs.number();
         let scale = inputs.below(5) as i64;
-        answers[3].update(format!("i{};", bcmath::bccomp(&first, &second, scale).unwrap()));
+        let Ok(compared) = bcmath::bccomp(&first, &second, scale) else {
+            panic!("bccomp of two numbers");
+        };
+        answers[3].update(format!("i{compared};"));
         let magnitude = (inputs.below(0x0001_0000) as i64) << inputs.below(48);
         let value = if inputs.below(2) == 0 { magnitude } else { -magnitude };
         answers[4].update(number::strval(Scalar::Int(value), &mut |_| {}));
         answers[4].update(b";");
         let count = inputs.below(9);
-        let pieces: Vec<Vec<u8>> = (0..count)
-            .map(|_| {
-                let length = inputs.below(12);
-                inputs.bytes(length)
-            })
-            .collect();
+        let pieces: Vec<Vec<u8>> = std::iter::repeat_with(|| {
+            let length = inputs.below(12);
+            inputs.bytes(length)
+        })
+        .take(count)
+        .collect();
         let pieces: Vec<&[u8]> = pieces.iter().map(Vec::as_slice).collect();
         let length = inputs.below(4);
         let joined = string::implode(&inputs.bytes(length), &pieces);
@@ -130,7 +135,14 @@ fn byte_loops_answer_random_inputs_as_php_does() {
         answers[5].update(joined);
         answers[6].update(format!("i{};", u8::from(filter::hostname(&inputs.name()))));
     }
-    let digests = answers.map(|answer| answer.finalize().iter().map(|byte| format!("{byte:02x}")).collect::<String>());
+    let digests = answers.map(|answer| {
+        answer.finalize().iter().fold(String::new(), |mut hex, byte| {
+            let Ok(()) = write!(hex, "{byte:02x}") else {
+                panic!("a string takes every write");
+            };
+            hex
+        })
+    });
 
     assert_eq!(digests, PHP.map(|(_, digest)| digest.to_owned()));
 }
