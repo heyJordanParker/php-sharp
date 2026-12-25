@@ -403,6 +403,11 @@ enum Instruction {
         left: Register,
         right: Register,
     },
+    Instance {
+        to: Register,
+        from: Register,
+        class: Box<[u8]>,
+    },
     Check {
         mask: u16,
         to: Register,
@@ -1026,6 +1031,11 @@ fn run_frames(
                 }
                 Instruction::Check { mask, to, from } => {
                     value!(to) = compiled::check(value!(from).clone(), u64::from(mask));
+                }
+                Instruction::Instance { to, from, ref class } => {
+                    let held = value!(from).clone();
+                    assert!(names::is_a(&held, class), "TypeError: a value of a type its place does not take");
+                    value!(to) = held;
                 }
                 Instruction::Null { to } => value!(to) = Mixed::Null,
                 Instruction::Echo { from } => {

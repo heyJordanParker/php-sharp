@@ -914,6 +914,19 @@ impl<'program> Front<'program> {
         found
     }
 
+    /// The value of any type as an object of the class, which PHP checks while the program runs.
+    fn instance(&mut self, wanted: usize, value: mir::Expression) -> Result<mir::Expression, Unsupported> {
+        let mut ids = Vec::new();
+        for declared in 0..self.classes.len() {
+            let made = !self.is_interface(declared) && self.classes[declared].enumeration.is_none();
+            if made && self.closure(declared).contains(&wanted) {
+                ids.push(self.use_class(declared)?);
+            }
+        }
+
+        Ok(mir::Expression::Instance(Box::new(value), ids, self.classes[wanted].full.to_vec()))
+    }
+
     /// PHP's `count` of an object of a `Countable` class, which its `count` method answers.
     fn counted(
         &mut self,
@@ -1953,6 +1966,7 @@ impl<'program> Front<'program> {
         match expression {
             mir::Expression::Local(local) => body.classes.get(local.0).copied().flatten(),
             mir::Expression::Field(_, class, index) => self.used.get(class.0)?.properties.get(*index)?.kind.1,
+            mir::Expression::Instance(_, _, name) => self.class_named(name),
             mir::Expression::New(class, ..) | mir::Expression::Case(class, _) => Some(self.used.get(class.0)?.declared),
             mir::Expression::Invoke(slot, ..) => {
                 let (interface, name) = self.slots.get(*slot)?.clone();
@@ -2281,7 +2295,14 @@ impl<'program> Front<'program> {
         expression: &Expression<'_>,
         (kind, class): Kind,
     ) -> Result<mir::Expression, Unsupported> {
-        let value = self.value_of(body, expression, kind)?;
+        let value = match (kind, class) {
+            (Type::Object, Some(wanted)) => match self.value(body, expression)? {
+                (value, Type::Mixed) => return self.instance(wanted, value),
+                (value, Type::Object) => value,
+                _ => return self.refuse(expression, "A value of another type than its place"),
+            },
+            _ => self.value_of(body, expression, kind)?,
+        };
         if let Some(wanted) = class
             && self.class_of(body, &value).is_none_or(|found| !self.closure(found).contains(&wanted))
         {
