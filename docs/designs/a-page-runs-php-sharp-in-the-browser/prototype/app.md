@@ -166,7 +166,9 @@ public class Web
                 .post(OrderPaths.pay, this.desk.pay)
                 .socket(OrderPaths.scan, this.table.scan)
                 .mcp(OrderPaths.mcp, this.desk)
-                .openapi(OrderPaths.openapi));
+                .openapi(OrderPaths.openapi)
+                .graphql(OrderPaths.graphql)
+                .grpc());
     }
 }
 ```
@@ -271,6 +273,7 @@ public static class OrderPaths
     public static RoutePath<ScannerRoute> scan { get; } = new RoutePath<ScannerRoute>("/desk/scan");
     public static RoutePath<McpRoute> mcp { get; } = new RoutePath<McpRoute>("/mcp");
     public static RoutePath<OpenApiRoute> openapi { get; } = new RoutePath<OpenApiRoute>("/openapi.json");
+    public static RoutePath<GraphqlRoute> graphql { get; } = new RoutePath<GraphqlRoute>("/graphql");
     public static RoutePath<OrderRoute> found { get; } = new RoutePath<OrderRoute>("/desk/orders/{id}");
     public static RoutePath<NewOrder> add { get; } = new RoutePath<NewOrder>("/desk/orders");
     public static RoutePath<OrderRoute> pay { get; } = new RoutePath<OrderRoute>("/desk/orders/{id}/pay");
@@ -279,7 +282,7 @@ public static class OrderPaths
 }
 ```
 
-`OrdersRoute`, `OrderRoute`, `PackRoute`, `HelpRoute` and `SignInRoute` are the structs of the five pages' addresses. `ScannerRoute`, `McpRoute` and `OpenApiRoute` are empty ones. `OrderSearch` holds `string text`, `Scan` holds `int order`, and `Scanned` holds `int order` and `bool mine`.
+`OrdersRoute`, `OrderRoute`, `PackRoute`, `HelpRoute` and `SignInRoute` are the structs of the five pages' addresses. `ScannerRoute`, `McpRoute`, `OpenApiRoute` and `GraphqlRoute` are empty ones. `OrderSearch` holds `string text`, `Scan` holds `int order`, and `Scanned` holds `int order` and `bool mine`.
 
 ## A page that stays as it is today
 
@@ -643,6 +646,22 @@ public class OrdersPageTests
         await page.link("Ada").click();
         Expect.that(await page.text("1200 cents, paid").isVisible());
         Expect.that(await page.text("1 picked").isVisible());
+    }
+
+    // Proven for every width from a small phone to a large screen, with each name the test makes up.
+    [Test]
+    public async void theListFitsEveryScreen(CustomerName customer)
+    {
+        const page = await new TestBrowser<Web>().open("/");
+
+        await page.field("Your name").fill("Mia");
+        await page.button("Sign in").click();
+        await page.button("Add an order").click();
+        await page.field("Customer").fill(customer.value);
+        await page.field("Amount in cents").fill("1200");
+        await page.button("Add").click();
+
+        Expect.that(await page.fits());
     }
 }
 ```
