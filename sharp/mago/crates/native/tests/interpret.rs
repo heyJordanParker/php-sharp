@@ -1831,6 +1831,65 @@ try { json_validate('1', 0); } catch (ValueError $e) { echo $e->getMessage(), \"
     Ok(())
 }
 
+/// PHP 8.5 prints these.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_text_defines_and_reads_constants_as_php_does() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Made
+{
+    public static function run(string $view): int
+    {
+        require $view;
+        return 0;
+    }
+}
+";
+    let text = "<?php
+echo define('A', 1) ? 'yes' : 'no', ';';
+echo define('A', 2) ? 'yes' : 'no', ';', constant('A'), constant('\\\\A');
+echo defined('A') ? 'd' : 'u', defined('a') ? 'd' : 'u', defined('\\\\A') ? 'd' : 'u', ';';
+define('Ns\\\\Sub\\\\Name', 'n');
+echo constant('ns\\\\sub\\\\Name'), defined('NS\\\\SUB\\\\Name') ? 'd' : 'u', defined('Ns\\\\Sub\\\\name') ? 'd' : 'u', ';';
+var_export([constant('true'), constant('NULL'), constant('PHP_INT_SIZE')]);
+echo defined('False') ? 'd' : 'u', defined('null') ? 'd' : 'u', \"\\n\";
+echo define('TRUE', 0) ? 'yes' : 'no', define('E_ALL', 0) ? 'yes' : 'no', \"\\n\";
+try { constant('Missing'); } catch (Error $e) { echo $e->getMessage(), \"\\n\"; }
+try { constant('\\\\Missing\\\\One'); } catch (Error $e) { echo $e->getMessage(), \"\\n\"; }
+try { define('X::Y', 1); } catch (ValueError $e) { echo $e->getMessage(), \"\\n\"; }
+echo define('B', 1, true) ? 'yes' : 'no', defined('b') ? 'd' : 'u', ';';
+define('C', [1, 2]);
+echo count(constant('C')), ';', define('', 1) ? 'yes' : 'no', defined('') ? 'd' : 'u', constant(''), ';';
+echo fwrite(constant('STDOUT'), 'out;'), ';', is_resource(constant('STDERR')) ? 'r' : 'n', ';';
+echo PHP_VERSION_ID > 80500 ? 'new' : 'old', ';', PREG_PATTERN_ORDER, ';', IMAGETYPE_PNG, ';', PHP_OS_FAMILY === constant('PHP_OS_FAMILY') ? 'same' : 'other', \"\\n\";
+";
+    let folder = tempfile::tempdir()?;
+    let view = folder.path().join("view.php");
+    std::fs::write(&view, text)?;
+    let path = view.as_os_str().as_encoded_bytes().to_vec();
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(path)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"run", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    let view = view.canonicalize()?.display().to_string();
+    let said = concat!(
+        "yes;\nWarning: Constant A already defined, this will be an error in PHP 9 in {view} on line 3\n",
+        "no;11dud;ndu;array (\n  0 => true,\n  1 => NULL,\n  2 => 8,\n)dd\n",
+        "\nWarning: Constant TRUE already defined, this will be an error in PHP 9 in {view} on line 9\n",
+        "no\nWarning: Constant E_ALL already defined, this will be an error in PHP 9 in {view} on line 9\nno\n",
+        "Undefined constant \"Missing\"\nUndefined constant \"Missing\\One\"\n",
+        "define(): Argument #1 ($constant_name) cannot be a class constant\n",
+        "\nWarning: define(): Argument #3 ($case_insensitive) is ignored since declaration of case-insensitive ",
+        "constants is no longer supported in {view} on line 13\n",
+        "yesu;2;yesd1;out;4;r;new;1;3;same\n0\n",
+    );
+    assert_eq!(compiled(&program)?, said.replace("{view}", &view));
+
+    Ok(())
+}
+
 /// PHP 8.5 prints this line.
 #[cfg(feature = "llvm")]
 #[test]
