@@ -50,6 +50,7 @@ use mago_codex::metadata::r#extern::extern_namespace_classes;
 use mago_codex::metadata::flags::MetadataFlags;
 use mago_codex::reference::SymbolReferences;
 use mago_codex::scanner::scan_program;
+use mago_codex::signature_builder::build_file_signature;
 use mago_codex::ttype::TType;
 use mago_codex::ttype::get_int;
 use mago_codex::ttype::union::TUnion;
@@ -463,6 +464,7 @@ fn scan_package<'database, 'arena>(
             let names = NameResolver::new(arena).resolve(program);
             assert_compiles(file, program, &names);
             metadata.extend(scan_program(arena, file, program, &names, settings().version));
+            metadata.set_file_signature(file.id, build_file_signature(program, &names));
 
             (file, program, names)
         })
@@ -30033,5 +30035,156 @@ fn a_check_that_runs_code_of_the_app_is_refused() {
     assert_eq!(
         refused,
         [runs("Prices"), runs("Prices.round"), runs("Prices"), runs("Audience.Owner"), runs("typeof(Prices).fields")]
+    );
+}
+
+/// The errors of code that stands twice in a project of `files`, as [`project_errors`] gives them. A file under `tests/`
+/// is in a test folder and one under `library/` is an installed package's, so neither is read.
+fn repeated(files: &[(&'static str, &'static str)]) -> Vec<String> {
+    let mut read: Vec<&str> = files
+        .iter()
+        .map(|file| file.0)
+        .filter(|name| !name.starts_with("tests/") && !name.starts_with("library/"))
+        .collect();
+    read.sort_unstable();
+    let read: Vec<FileId> = read.iter().map(|name| FileId::new(name.as_bytes())).collect();
+
+    project_errors(
+        files,
+        |codebase, _| mago_analyzer::repeated_code(codebase, &read),
+        |issue| format!("{} | {}", issue.message, issue.help.as_deref().unwrap_or_default()),
+    )
+}
+
+/// The file `name` of the namespace `App.Shop` holding `declarations`.
+fn shop(name: &'static str, declarations: &str) -> (&'static str, &'static str) {
+    (name, Box::leak(format!("namespace App.Shop;\n\n{declarations}").into_boxed_str()))
+}
+
+/// The class `name` whose one method `head` holds `lines`, each on a line of its own.
+fn method_of(name: &str, head: &str, lines: &[String]) -> String {
+    let body = lines.join("\n        ");
+
+    format!("public class {name}\n{{\n    public {head}\n    {{\n        {body}\n    }}\n}}\n")
+}
+
+/// Sixteen statements of six tokens each.
+fn sums() -> Vec<String> {
+    (1..=16).map(|number| format!("total = total + {number};")).collect()
+}
+
+/// A class `name` whose method runs `first`, then `shared`, then `last`.
+fn run_of(name: &str, first: &str, shared: &[String], last: &str) -> String {
+    let mut lines = vec![first.to_string()];
+    lines.extend_from_slice(shared);
+    lines.push(last.to_string());
+
+    method_of(name, "int total(int seed)", &lines)
+}
+
+#[test]
+fn a_method_with_another_ones_code_is_refused_whatever_its_parameters_are_named() {
+    let context = shop(
+        "src/App/Shop/DbContext.sharp",
+        "public class DbContext\n{\n    private string columnOf(string property) => property.trim().lowercase() + property.uppercase();\n}\n",
+    );
+    let schema = shop(
+        "src/App/Shop/ModelSchema.sharp",
+        "public class ModelSchema\n{\n    public string columnName(string field)\n        => field.trim().lowercase() + field.uppercase(); // a note\n}\n",
+    );
+
+    assert_eq!(
+        repeated(&[schema, context]),
+        [
+            "src/App/Shop/ModelSchema.sharp 5:19 `ModelSchema.columnName` has the same code as `DbContext.columnOf`. | Keep one of them, and call it from both places. `DbContext.columnOf` is private, so declare it `internal`, or move it to a class that both use."
+        ]
+    );
+}
+
+#[test]
+fn a_method_that_differs_or_has_to_be_there_is_not_refused() {
+    let code = "(string text) => text.trim().lowercase() + text.uppercase();";
+    let other_type = shop(
+        "src/App/Shop/Other.sharp",
+        "public class Other\n{\n    public string of(string? text) => text.trim().lowercase() + text.uppercase();\n}\n",
+    );
+    let first = shop(
+        "src/App/Shop/First.sharp",
+        Box::leak(format!("public class First\n{{\n    public string of{code}\n}}\n").into_boxed_str()),
+    );
+    // Each reads its own member.
+    let clock = shop(
+        "src/App/Shop/Clock.sharp",
+        "public class Clock\n{\n    private int now = 0;\n\n    public void advance(int seconds) { this.now = this.now + seconds + seconds; }\n}\n",
+    );
+    let limits = shop(
+        "src/App/Shop/Limits.sharp",
+        "public class Limits\n{\n    private int now = 0;\n\n    public void advance(int seconds) { this.now = this.now + seconds + seconds; }\n}\n",
+    );
+    let feed = shop("src/App/Shop/Feed.sharp", "public interface Feed\n{\n    string of(string text);\n}\n");
+    let http = shop(
+        "src/App/Shop/Http.sharp",
+        Box::leak(format!("public class Http : Feed\n{{\n    public string of{code}\n}}\n").into_boxed_str()),
+    );
+    let short = shop(
+        "src/App/Shop/Short.sharp",
+        "public class Short\n{\n    public string one(string text) => text.trim();\n\n    public string two(string text) => text.trim();\n}\n",
+    );
+    let test = shop(
+        "tests/Shop/FirstTest.sharp",
+        Box::leak(format!("public class FirstTest\n{{\n    public string of{code}\n}}\n").into_boxed_str()),
+    );
+    let package = shop(
+        "library/Copy.sharp",
+        Box::leak(format!("public class Copy\n{{\n    public string of{code}\n}}\n").into_boxed_str()),
+    );
+
+    assert_eq!(repeated(&[first, other_type, clock, limits, feed, http, short, test, package]), Vec::<String>::new());
+}
+
+#[test]
+fn a_block_of_a_hundred_tokens_that_another_method_holds_is_refused_once() {
+    // Sixteen statements of six tokens, and one of four.
+    let mut shared = sums();
+    shared.push("total += 7;".to_string());
+    let orders = shop("src/App/Shop/Orders.sharp", &run_of("Orders", "int total = seed;", &shared, "return total;"));
+    let refunds =
+        shop("src/App/Shop/Refunds.sharp", &run_of("Refunds", "int total = seed * 2;", &shared, "throw total;"));
+
+    assert_eq!(
+        repeated(&[orders, refunds]),
+        [
+            "src/App/Shop/Refunds.sharp 8:9 these 17 lines of `Refunds.total` also stand in `Orders.total`. | Move them into one method, and call it from both places."
+        ]
+    );
+}
+
+#[test]
+fn a_block_of_ninety_nine_tokens_or_under_ten_lines_is_not_refused() {
+    let mut shared = sums();
+    shared.push("total++;".to_string());
+    let orders = shop("src/App/Shop/Orders.sharp", &run_of("Orders", "int total = seed;", &shared, "return total;"));
+    let refunds =
+        shop("src/App/Shop/Refunds.sharp", &run_of("Refunds", "int total = seed * 2;", &shared, "throw total;"));
+    assert_eq!(repeated(&[orders, refunds]), Vec::<String>::new());
+
+    let lines: Vec<String> = sums().chunks(2).map(|pair| pair.join(" ")).collect();
+    let narrow = shop("src/App/Shop/Narrow.sharp", &run_of("Narrow", "int total = seed;", &lines, "return total;"));
+    let wide = shop("src/App/Shop/Wide.sharp", &run_of("Wide", "int total = seed * 2;", &lines, "throw total;"));
+    assert_eq!(repeated(&[narrow, wide]), Vec::<String>::new());
+}
+
+#[test]
+fn two_long_equal_methods_are_one_same_method_error() {
+    let mut shared = sums();
+    shared.extend(sums());
+    let orders = shop("src/App/Shop/Orders.sharp", &run_of("Orders", "int total = seed;", &shared, "return total;"));
+    let refunds = shop("src/App/Shop/Refunds.sharp", &run_of("Refunds", "int total = seed;", &shared, "return total;"));
+
+    assert_eq!(
+        repeated(&[orders, refunds]),
+        [
+            "src/App/Shop/Refunds.sharp 5:16 `Refunds.total` has the same code as `Orders.total`. | Keep one of them, and call it from both places."
+        ]
     );
 }

@@ -25,6 +25,7 @@ use mago_word::ascii_lowercase_constant_name_word;
 use mago_word::ascii_lowercase_word;
 use mago_word::word;
 
+use crate::method_code::FileTokens;
 use crate::signature::DefSignatureNode;
 use crate::signature::FileSignature;
 
@@ -44,6 +45,7 @@ pub fn build_file_signature<'arena>(
     resolved_names: &'arena ResolvedNames<'arena>,
 ) -> FileSignature {
     let mut builder = SignatureBuilder::new(resolved_names, program.trivia.nodes, program.dialect.is_sharp());
+    builder.tokens = program.dialect.is_sharp().then(|| FileTokens::new(program.file_id, program.source_text));
     builder.walk_program(program, &mut ());
 
     let hash = program.fingerprint(resolved_names, &builder.fingerprint_options);
@@ -60,6 +62,8 @@ struct SignatureBuilder<'arena> {
     ast_nodes: Vec<DefSignatureNode>,
     /// Whether the file is a `.sharp` one, whose class-likes the codebase keys by their exact names, spec section 24.
     sharp: bool,
+    /// The tokens of a `.sharp` file, which its methods' code is read from.
+    tokens: Option<FileTokens<'arena>>,
 }
 
 impl<'arena> SignatureBuilder<'arena> {
@@ -74,6 +78,7 @@ impl<'arena> SignatureBuilder<'arena> {
             class_stack: Vec::new(),
             ast_nodes: Vec::new(),
             sharp,
+            tokens: None,
         }
     }
 
@@ -215,10 +220,13 @@ impl<'ast, 'arena> MutWalker<'ast, 'arena, ()> for SignatureBuilder<'arena> {
         let hash = method.fingerprint(self.resolved_names, &self.fingerprint_options);
         let signature_hash = method.fingerprint(self.resolved_names, &self.sig_only_options);
 
-        let node = self.create_node(name, true, false, true, hash, signature_hash);
+        let mut node = self.create_node(name, true, false, true, hash, signature_hash);
 
         // Add method to the current class if we're inside one
         if let Some(class_node) = self.class_stack.last_mut() {
+            let class = class_node.name.as_bytes();
+            let code = self.tokens.as_ref().and_then(|tokens| tokens.method(method, class, self.resolved_names));
+            node.code = code.map(Box::new);
             class_node.children.push(node);
         }
     }
