@@ -21,7 +21,7 @@ internal class NodeStore
         private int nodeCount { get; },
     ) {}
 
-    internal Node node(int id)
+    internal Node node(int id) when id >= 0 && id < this.nodeCount
     {
         if (id < 0 || id >= this.nodeCount) {
             throw new ArgumentOutOfRangeException("id", `The source snapshot has no node with identifier ${id}.`);

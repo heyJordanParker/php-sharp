@@ -14,7 +14,8 @@ public effect abstract class RateLimits
     // key's first request, else the time until that window ends. A `permitCount` of 0 spends nothing, so it asks
     // whether the key has a permit left, as a form that shows "try again in N minutes" asks before it counts an attempt.
     // A negative `permitCount`, or one above `permits`, throws `ArgumentException`.
-    public abstract Duration? take(string key, int permits, Duration window, int permitCount = 1);
+    public abstract Duration? take(string key, int permits, Duration window, int permitCount = 1)
+        when permitCount >= 0 && permitCount <= permits;
 
     // Throws `ArgumentException` for a `permitCount` below 0 or above `permits`, which each `take` checks first.
     protected static void checkPermitCount(int permits, int permitCount)

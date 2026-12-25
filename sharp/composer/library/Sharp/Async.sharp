@@ -18,7 +18,7 @@ public final class Async<T>
 
     // The same, with at most `atOnce` of the calls running together: the next starts as one ends. An `atOnce` below 1
     // throws `ArgumentException`.
-    public static async List<T> parallelAtMost(int atOnce, Async<T> ...calls)
+    public static async List<T> parallelAtMost(int atOnce, Async<T> ...calls) when atOnce >= 1
     {
         if (atOnce < 1) {
             throw new ArgumentException(`Async.parallelAtMost: atOnce is ${atOnce}, and it must be 1 or more`);

@@ -118,7 +118,7 @@ public static class ListMembers
         }
 
         // Each run of `size` elements in a row, in order, so none for a size past the length.
-        public List<List<T>> windowed(int size)
+        public List<List<T>> windowed(int size) when size >= 1
         {
             if (size < 1) {
                 throw new ArgumentException("`windowed` takes a size of 1 or more, and it is smaller.");
@@ -188,6 +188,7 @@ public static class ListMembers
         public List<T> distinct() => global.array_values(global.array_unique(items, global.SORT_REGULAR));
 
         public List<T> slice(int start, int? end = null)
+            when start >= 0 && start <= (end ?? items.count()) && (end ?? items.count()) <= items.count()
         {
             const stop = end ?? items.count();
             if (start < 0 || stop < start || stop > items.count()) {
@@ -199,7 +200,7 @@ public static class ListMembers
             return global.array_slice(items, start, stop - start);
         }
 
-        public List<List<T>> chunked(int size) =>
+        public List<List<T>> chunked(int size) when size >= 1 =>
             size < 1
                 ? throw new ArgumentException("`chunked` takes a size of 1 or more, and it is smaller.")
                 : global.array_chunk(items, size);

@@ -13,9 +13,10 @@ public effect abstract class Clock
     // The time since a `timestamp()`.
     public abstract Duration elapsedSince(int start);
 
-    public abstract async void sleep(Duration duration);
+    public abstract async void sleep(Duration duration) when duration.nanoseconds >= 0;
 
     // Runs `call` and gives its result, or `Err(TimedOut)` when `limit` passes first. The call stops at its next
     // `await` and its `finally` blocks and `dispose` run, with each `await` in them, before `timeout` returns.
-    public abstract async Result<T, TimedOut> timeout<T>(Duration limit, Async<T> call);
+    public abstract async Result<T, TimedOut> timeout<T>(Duration limit, Async<T> call)
+        when limit.nanoseconds >= 0;
 }

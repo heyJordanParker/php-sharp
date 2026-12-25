@@ -29,6 +29,7 @@ public static class StringMembers
         public bool isNotEmpty() => global.strlen(text) != 0;
 
         public string substring(int start, int? end = null)
+            when start >= 0 && start <= (end ?? text.length()) && (end ?? text.length()) <= text.length()
         {
             const stop = end ?? text.length();
             if (start < 0 || stop < start || stop > text.length()) {
@@ -43,7 +44,8 @@ public static class StringMembers
         // Each member that takes `ignoreCase` compares the two texts with each character folded by Unicode's simple case
         // folding, one character at a time, so a folded text keeps its length and an index into it is an index into the
         // text.
-        public int? indexOf(string other, int from = 0, bool ignoreCase = false) =>
+        public int? indexOf(string other, int from = 0, bool ignoreCase = false)
+            when from >= 0 && from <= text.length() =>
             from < 0 || from > text.length()
                 ? throw new ArgumentOutOfRangeException(
                     "from",
@@ -137,14 +139,14 @@ public static class StringMembers
 
         public string decapitalized() => global.mb_lcfirst(text, "UTF-8");
 
-        public string repeat(int times) =>
+        public string repeat(int times) when times >= 0 =>
             times < 0
                 ? throw new ArgumentException("`repeat` takes a count of 0 or more, and it is negative.")
                 : global.str_repeat(text, times);
 
         // Every occurrence, or the first `limit` of them. Empty text to replace occurs before each character and after
         // the last, so `"ab".replace("", "-")` is `"-a-b-"`.
-        public string replace(string old, string @new, int? limit = null)
+        public string replace(string old, string @new, int? limit = null) when limit == null || limit >= 0
         {
             if (limit is int count) {
                 if (count < 0) {
@@ -173,7 +175,7 @@ public static class StringMembers
 
         // A limit of 0 gives every part, and a positive one at most that many, the last holding the rest. An empty
         // delimiter matches before each character and after the last, so `"ab".split("")` is `["", "a", "b", ""]`.
-        public List<string> split(string delimiter, int limit = 0)
+        public List<string> split(string delimiter, int limit = 0) when limit >= 0
         {
             if (limit < 0) {
                 throw new ArgumentException("`split` takes a limit of 0 or more, and it is negative.");

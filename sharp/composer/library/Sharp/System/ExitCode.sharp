@@ -12,7 +12,7 @@ public struct ExitCode
     // Throws `ArgumentException` for a code outside 0 to 255, which no process status holds.
     public ExitCode(
         public int code { get; },
-    ) {
+    ) when code >= 0 && code <= 255 {
         if (code < 0 || code > 255) {
             throw new ArgumentException(`ExitCode: the code ${code} is not from 0 to 255`);
         }

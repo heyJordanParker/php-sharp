@@ -227,7 +227,7 @@ public class Codebase
         List<string> withAnyAttribute = [],
         int fields = MethodFields.ALL,
         bool declaredOnly = false,
-    ) {
+    ) when fields >= 0 && (fields & ~MethodFields.ALL) == 0 {
         if ((className != null && className.isEmpty()) || (descendantsOf != null && descendantsOf.isEmpty())) {
             throw new ArgumentException("A method search class name cannot be empty.");
         }

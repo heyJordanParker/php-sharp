@@ -9,7 +9,7 @@ public effect abstract class Random
     // 0.0 ≤ n < 1.0.
     public abstract float nextFloat();
 
-    public abstract Bytes nextBytes(int length);
+    public abstract Bytes nextBytes(int length) when length >= 1;
 
     // A new list in random order.
     public abstract List<T> shuffle<T>(List<T> items);
@@ -30,7 +30,7 @@ public effect abstract class Random
     }
 
     // `length` characters, each one of `choices` and each of them as likely as the next.
-    public string getString(string choices, int length)
+    public string getString(string choices, int length) when length >= 0
     {
         if (choices == "") {
             throw new ArgumentException("Random.getString: `choices` is empty");

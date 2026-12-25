@@ -11,7 +11,9 @@ public struct TimeOfDay : string
         public int minute { get; },
         public int second { get; } = 0,
         public int nanosecond { get; } = 0,
-    ) {
+    ) when hour >= 0 && hour <= 23 && minute >= 0 && minute <= 59 && second >= 0 && second <= 59
+        && nanosecond >= 0 && nanosecond <= 999_999_999
+    {
         if (
             hour < 0
             || hour > 23

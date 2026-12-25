@@ -8,7 +8,7 @@ public static class Int
 
     // The int `text` writes in `radix`, from 2 to 36, with the letters a to z, in either case, for the digits past 9,
     // or an `Err` that says why the text writes none. A radix outside 2 to 36 throws ArgumentException.
-    public static Result<int, ParseError> parse(string text, int radix = 10)
+    public static Result<int, ParseError> parse(string text, int radix = 10) when radix >= 2 && radix <= 36
     {
         Int.checkRadix(radix, "Int.parse");
         if (Int.read(text, radix) is int number) {
