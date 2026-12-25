@@ -50,7 +50,7 @@ impl Front<'_> {
     }
 
     /// Writes a value of any type to the target.
-    fn written_to(
+    pub(super) fn written_to(
         &mut self,
         body: &mut Body,
         target: &Expression<'_>,
