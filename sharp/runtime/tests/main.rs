@@ -19,6 +19,7 @@ mod format;
 mod hash;
 mod html;
 mod ini;
+mod ini_file;
 mod json;
 mod layout;
 mod math;
