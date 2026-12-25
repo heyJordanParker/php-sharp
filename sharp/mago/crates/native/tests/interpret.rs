@@ -2212,6 +2212,47 @@ try { serialize(function () {}); } catch (Exception $e) { echo $e->getMessage(),
     Ok(())
 }
 
+/// PHP 8.5 prints these.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_text_links_moves_and_splits_as_php_does() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Made
+{
+    public static function run(string $view): int
+    {
+        require $view;
+        return 0;
+    }
+}
+";
+    let text = "<?php
+$d = sys_get_temp_dir() . \"/zc-fs-\" . getmypid(); mkdir($d); chdir($d);
+var_export([file_put_contents(\"a\", \"hello\"), filesize(\"a\"), symlink(\"a\", \"s\"), readlink(\"s\"), link(\"a\", \"h\"), rename(\"h\", \"r\"), touch(\"t\"), touch(\"a\", 1000000000), filemtime(\"a\"), chmod(\"a\", 0600), fileperms(\"a\") % 512, clearstatcache(), filetype(\"a\"), filetype(\"s\"), filetype(\".\"), fileinode(\"a\") === fileinode(\"r\")]); echo \"\\n\";
+var_dump(filesize(\"no\"), symlink(\"a\", \"s\"), readlink(\"no\"), link(\"no\", \"x\"), rename(\"no\", \"x\"), chmod(\"no\", 0600), touch(\"no/such\"), filetype(\"no\"));
+vprintf(\"%s-%d\\n\", [\"a\", 5]); echo vsprintf(\"%s%s\", [\"c\", \"b\"]), \";\", chunk_split(\"abcd\", 3, \"|\"), \";\", strrchr(\"a/b/c\", \"/\"), var_export(strrchr(\"abc\", \"x\"), true), \";\", strripos(\"abcABC\", \"B\"), var_export(strripos(\"abc\", \"z\"), true), \"\\n\";
+var_export(array_intersect_assoc([\"a\" => \"g\", \"b\" => \"x\", 0 => \"y\"], [\"a\" => \"g\", 0 => \"z\"])); echo \"\\n\";
+echo setlocale(LC_ALL, \"C\"), \";\", setlocale(LC_CTYPE, 0), \";\", \"\\n\";
+foreach ([\"a\", \"s\", \"r\", \"t\"] as $f) { unlink($f); } chdir(\"/\"); rmdir($d);
+try { chunk_split(\"a\", 0); } catch (ValueError $e) { echo $e->getMessage(), \"\\n\"; }
+";
+    let folder = tempfile::tempdir()?;
+    let view = folder.path().join("view.php");
+    std::fs::write(&view, text)?;
+    let path = view.as_os_str().as_encoded_bytes().to_vec();
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(path)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"run", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    let view = view.canonicalize()?.display().to_string();
+    let said = "array (\n  0 => 5,\n  1 => 5,\n  2 => true,\n  3 => 'a',\n  4 => true,\n  5 => true,\n  6 => true,\n  7 => true,\n  8 => 1000000000,\n  9 => true,\n  10 => 384,\n  11 => NULL,\n  12 => 'file',\n  13 => 'link',\n  14 => 'dir',\n  15 => true,\n)\n\nWarning: filesize(): stat failed for no in {view} on line 4\n\nWarning: symlink(): File exists in {view} on line 4\n\nWarning: readlink(): No such file or directory in {view} on line 4\n\nWarning: link(): No such file or directory in {view} on line 4\n\nWarning: rename(no,x): No such file or directory in {view} on line 4\n\nWarning: chmod(): No such file or directory in {view} on line 4\n\nWarning: touch(): Unable to create file no/such because No such file or directory in {view} on line 4\n\nWarning: filetype(): Lstat failed for no in {view} on line 4\nbool(false)\nbool(false)\nbool(false)\nbool(false)\nbool(false)\nbool(false)\nbool(false)\nbool(false)\na-5\ncb;abc|d|;/cfalse;4false\narray (\n  'a' => 'g',\n)\nC;C;\nchunk_split(): Argument #2 ($length) must be greater than 0\n0\n";
+    assert_eq!(compiled(&program)?, said.replace("{view}", &view));
+
+    Ok(())
+}
+
 /// PHP 8.5 prints this line.
 #[cfg(feature = "llvm")]
 #[test]
