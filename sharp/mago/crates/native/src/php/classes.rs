@@ -28,7 +28,9 @@ pub(super) fn is_runtime_class(name: &[u8]) -> bool {
     let name = name.strip_prefix(b"\\").unwrap_or(name);
 
     [
-        b"Fiber".as_slice(),
+        b"ArrayIterator".as_slice(),
+        b"ArrayObject",
+        b"Fiber",
         b"ReflectionClass",
         b"ReflectionFunction",
         b"ReflectionMethod",

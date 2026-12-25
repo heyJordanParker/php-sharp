@@ -4,6 +4,7 @@
 use std::mem::ManuallyDrop;
 use std::sync::atomic::AtomicUsize;
 
+use super::array_object;
 use crate::compiled::key_value;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
@@ -142,7 +143,11 @@ pub fn walk(subject: &Mixed, from: usize, keyed: bool, file: &[u8], line: i64) -
     match subject {
         Mixed::Array(array) => entry(array),
         Mixed::Object(object) => {
-            object.with_properties(entry).unwrap_or_else(|| panic!("a `foreach` over a declared class"))
+            object.with_properties(entry).unwrap_or_else(|| {
+                let array = array_object::array_of(object);
+
+                entry(&array.unwrap_or_else(|| panic!("a `foreach` over a declared class")))
+            })
         }
         _ => {
             warn_not_iterable(subject, file, line);
