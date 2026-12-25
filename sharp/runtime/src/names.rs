@@ -704,6 +704,7 @@ pub fn call_function(name: &[u8], arguments: &[Words]) -> Words {
 ///
 /// Panics where no class has the name, or it has no such method the caller reaches, nor `__callStatic`.
 pub fn call_static(class: &[u8], method: &[u8], arguments: &[Words], from: &[u8]) -> Words {
+    handlers::load_class(class);
     let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
     let found = names.method(&folded(class), method, from, b"__callstatic");
     drop(names);
@@ -715,12 +716,19 @@ pub fn call_static(class: &[u8], method: &[u8], arguments: &[Words], from: &[u8]
     }
 }
 
+/// Whether a class of the name is declared.
+#[must_use]
+pub fn has_class(name: &[u8]) -> bool {
+    NAMES.read().unwrap_or_else(PoisonError::into_inner).classes.contains_key(&folded(name))
+}
+
 /// Makes an object of the class.
 ///
 /// # Panics
 ///
 /// Panics where no class has the name.
 pub fn new(class: &[u8], arguments: &[Words]) -> Words {
+    handlers::load_class(class);
     let found =
         NAMES.read().unwrap_or_else(PoisonError::into_inner).classes.get(&folded(class)).and_then(|class| class.make);
 
