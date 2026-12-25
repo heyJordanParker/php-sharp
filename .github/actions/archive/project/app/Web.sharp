@@ -8,4 +8,6 @@ public class Web
     {
         context.response.write("Served by php-http");
     }
+
+    law equalsItself(int n) => n == n;
 }

@@ -4,21 +4,6 @@ ARG BASE_IMAGE=public.ecr.aws/docker/library/debian:trixie
 # sharp/docker/publish replaces with --build-context tools=…, the image it builds in the same run.
 FROM php-sharp-tools AS tools
 
-# The files of the tools image's Lean a law proof reads: the .olean, .olean.private, .olean.server, .ir and .ir.sig
-# files of each module the law checker's imports reach, which closure.lean lists from LEAN_IMPORTS, the import lines
-# sharp/docker/lean-imports prints. On #1811 that was 9,295 files, 1,477.3 MB, and no law proof read a file outside it.
-# A proof runs none of the toolchain's programs, so the test target keeps no other file. lean runs here from the
-# toolchain's bin, since the lean on PATH is elan's, which names no default toolchain.
-FROM ${BASE_IMAGE} AS lean
-ARG LEAN_IMPORTS
-COPY --from=tools /opt/elan/ /opt/elan/
-COPY closure.lean /tmp/closure.lean
-RUN test -n "$LEAN_IMPORTS" \
-    && printf '%s\n' "$LEAN_IMPORTS" | sed -n 's/^import //p' | grep -v '^Sharp\.' > /tmp/modules \
-    && PATH="$(echo /opt/elan/toolchains/*)/bin:$PATH" lean --run /tmp/closure.lean $(cat /tmp/modules) > /tmp/closure \
-    && LC_ALL=C sort /tmp/closure > /tmp/keep \
-    && find /opt/elan ! -type d | LC_ALL=C sort | LC_ALL=C comm -23 - /tmp/keep | tr '\n' '\0' | xargs -0 rm -f
-
 FROM ${BASE_IMAGE} AS base
 
 # What every job runs: the test jobs, the build jobs and SPEED. Composer runs on Debian's php-cli, so php-bcmath and
@@ -31,7 +16,7 @@ FROM ${BASE_IMAGE} AS base
 # of the frozen project, which each lane counts in this image (#2114). jq reads the saved run sharp/bin/check workflows
 # compares in its step ci_cost_package_builds (#2199). gcc, as cc, and libc6-dev compile and link the C file the
 # bridge's unit test checks the generated header with. This layer comes first and changes least, so the test image's
-# layers are the Debian base, this one, then the Lean modules.
+# layers are the Debian base, then this one.
 RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       ca-certificates \
@@ -62,11 +47,9 @@ RUN apt-get update \
       zstd \
  && rm -rf /var/lib/apt/lists/*
 
-# The image the Linux test jobs run in: the base layer and the Lean modules a law proof reads, in ELAN_HOME, where sharp
-# finds them. It has no C++ compiler, no cmake, no library headers, no Rust and no Go, which only the build jobs run.
+# The image the Linux test jobs run in: the base layer alone. It has no C++ compiler, no cmake, no library headers, no
+# Rust, no Go and no Lean, which only the build jobs run.
 FROM base AS test
-ENV ELAN_HOME=/opt/elan
-COPY --from=lean /opt/elan/ /opt/elan/
 
 # The image the build jobs run in.
 FROM base AS build

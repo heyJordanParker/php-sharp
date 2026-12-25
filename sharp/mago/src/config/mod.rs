@@ -113,11 +113,11 @@ pub fn process_environment() -> Environment {
     environment
 }
 
-/// The variables of the process that name the home folder and the folders of mago's cache and elan's toolchains, alone,
-/// so a test finds the Lean and the extension SDK the machine installed and reads no `MAGO_*` override.
+/// The variables of the process that name the home folder and the folder of mago's cache, alone, so a test finds the
+/// extension SDK the machine installed and reads no `MAGO_*` override.
 #[cfg(test)]
 pub(crate) fn test_environment() -> Environment {
-    const KEPT: [&str; 4] = ["HOME", "XDG_CACHE_HOME", "LOCALAPPDATA", "ELAN_HOME"];
+    const KEPT: [&str; 3] = ["HOME", "XDG_CACHE_HOME", "LOCALAPPDATA"];
 
     process_environment().into_iter().filter(|(name, _)| KEPT.iter().any(|kept| name == kept)).collect()
 }

@@ -8,8 +8,9 @@ set -euo pipefail
 # app/Web.sharp. It builds the standard library with the install's sharp and packages it as a release does, in a folder
 # it then deletes, since a release's users have no folder their library was built in, restores the project's packages
 # with the install's bundled Composer, builds the project with its extension host, as .github/actions/archive/host
-# checks, loads every class of the library with the project's load.php, from the package and from the copy beside sharp,
-# starts the install's php-http on it and requests / with the install's php, which
+# checks, which proves app/Web.sharp's law with the law checker sharp carries, on a machine with no Lean,
+# loads every class of the library with the project's load.php, from the package and from the copy beside
+# sharp, starts the install's php-http on it and requests / with the install's php, which
 # must answer 200 and the text app/Web.sharp writes.
 if (($# != 4)); then
   echo "usage: .github/actions/archive/check <install> <repository> <library> <project>" >&2
