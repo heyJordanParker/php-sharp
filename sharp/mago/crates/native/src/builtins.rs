@@ -119,6 +119,7 @@ fn text(name: &[u8], arguments: usize) -> Option<Builtin> {
         b"json_encode" if arguments == 2 => ("sharp_json_encode_flags", &[Type::Mixed, INT], TEXT, false),
         b"trim" if arguments == 1 => ("sharp_trim", &[TEXT], TEXT, false),
         b"rtrim" if arguments == 2 => ("sharp_rtrim", &[TEXT, TEXT], TEXT, false),
+        b"addcslashes" => ("sharp_addcslashes", &[TEXT, TEXT], TEXT, false),
         b"strtr" if arguments == 3 => ("sharp_strtr", &[TEXT, TEXT, TEXT], TEXT, false),
         b"base64_decode" if arguments == 2 => ("sharp_base64_decode", &[TEXT, Type::Bool], TEXT, false),
         b"filter_var" if arguments == 2 => ("sharp_filter_var", &[TEXT, INT], TEXT, false),

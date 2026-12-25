@@ -402,6 +402,11 @@ mod text {
     }
 
     #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_addcslashes(text: Taken, characters: Taken) -> Text {
+        Text::new(quietly(|warn| string::addcslashes(&text, &characters, warn)))
+    }
+
+    #[unsafe(no_mangle)]
     pub extern "C" fn sharp_strtr(text: Taken, from: Taken, to: Taken) -> Text {
         Text::new(string::strtr(&text, &from, &to))
     }
