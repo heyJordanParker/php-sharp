@@ -192,6 +192,23 @@ fn immediate(expression: &Expression) -> Option<i32> {
     }
 }
 
+/// The jump back to `top` that does what a loop's one test and the jump after it do.
+fn looping(test: &Instruction, top: u32) -> Option<Instruction> {
+    Some(match *test {
+        Instruction::JumpUnlessLess { left, right, .. } => Instruction::LoopIfLess { left, right, to: top },
+        Instruction::JumpUnlessLessOrEqual { left, right, .. } => {
+            Instruction::LoopIfLessOrEqual { left, right, to: top }
+        }
+        Instruction::JumpUnlessLessImmediate { left, right, .. } => {
+            Instruction::LoopIfLessImmediate { left, right, to: top }
+        }
+        Instruction::JumpUnlessLessOrEqualImmediate { left, right, .. } => {
+            Instruction::LoopIfLessOrEqualImmediate { left, right, to: top }
+        }
+        _ => return None,
+    })
+}
+
 /// The expression under the sites that say where it is written.
 fn beneath(expression: &Expression) -> &Expression {
     match expression {
@@ -702,7 +719,17 @@ impl Writer<'_> {
                 let test = self.instructions.len();
                 self.unless(condition, &mut out)?;
                 let back = self.here();
-                self.instructions.push(Instruction::Jump { to: top });
+                // One test of two `int`s jumps back itself.
+                if out == [test]
+                    && test + 1 == self.instructions.len()
+                    && let Some(turn) = self.instructions.get(test).and_then(|jump| looping(jump, top))
+                {
+                    self.instructions.truncate(test);
+                    self.instructions.push(turn);
+                    out.clear();
+                } else {
+                    self.instructions.push(Instruction::Jump { to: top });
+                }
                 // Two `int`s that pass the test go back at once.
                 if let Some(Instruction::JumpInts { yes, .. } | Instruction::JumpIntsImmediate { yes, .. }) =
                     self.instructions.get_mut(test)
@@ -1398,6 +1425,15 @@ impl Writer<'_> {
         right: &Expression,
         to: Register,
     ) -> Result<(), String> {
+        if kind == Type::Int
+            && operator == Binary::Subtract
+            && let Some(left) = immediate(left)
+        {
+            let right = self.operand(right)?;
+            self.instructions.push(Instruction::SubtractFromImmediate { to, left, right });
+
+            return Ok(());
+        }
         if matches!(kind, Type::Int | Type::Bool)
             && let Some(right) = immediate(right)
         {

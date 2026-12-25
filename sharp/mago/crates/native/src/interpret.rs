@@ -273,6 +273,33 @@ enum Instruction {
         right: i32,
     },
     /// The remainder by a constant that is not 0.
+    /// A number written in the text, less an `int`.
+    SubtractFromImmediate {
+        to: Register,
+        left: i32,
+        right: Register,
+    },
+    /// The test at a loop's bottom, which jumps back to `to` while it holds.
+    LoopIfLess {
+        left: Register,
+        right: Register,
+        to: u32,
+    },
+    LoopIfLessOrEqual {
+        left: Register,
+        right: Register,
+        to: u32,
+    },
+    LoopIfLessImmediate {
+        left: Register,
+        right: i32,
+        to: u32,
+    },
+    LoopIfLessOrEqualImmediate {
+        left: Register,
+        right: i32,
+        to: u32,
+    },
     RemainderImmediate {
         to: Register,
         left: Register,
@@ -1254,6 +1281,17 @@ fn turns(
                     }
                 }};
             }
+            macro_rules! loop_if {
+                ($holds:expr, $to:expr) => {{
+                    let holds: bool = $holds;
+                    if holds {
+                        if ending::asked() {
+                            return Err(Fault::Ended);
+                        }
+                        at = $to as usize;
+                    }
+                }};
+            }
             match *instruction {
                 Instruction::Constant { to, word } => word!(to) = word,
                 Instruction::Text { to, text } => {
@@ -1282,6 +1320,17 @@ fn turns(
                 }
                 Instruction::SubtractImmediate { to, left, right } => {
                     word!(to) = word!(left).checked_sub(i64::from(right)).ok_or(Fault::Overflow)?;
+                }
+                Instruction::SubtractFromImmediate { to, left, right } => {
+                    word!(to) = i64::from(left).checked_sub(word!(right)).ok_or(Fault::Overflow)?;
+                }
+                Instruction::LoopIfLess { left, right, to } => loop_if!(word!(left) < word!(right), to),
+                Instruction::LoopIfLessOrEqual { left, right, to } => loop_if!(word!(left) <= word!(right), to),
+                Instruction::LoopIfLessImmediate { left, right, to } => {
+                    loop_if!(word!(left) < i64::from(right), to);
+                }
+                Instruction::LoopIfLessOrEqualImmediate { left, right, to } => {
+                    loop_if!(word!(left) <= i64::from(right), to);
                 }
                 Instruction::MultiplyImmediate { to, left, right } => {
                     word!(to) = word!(left).checked_mul(i64::from(right)).ok_or(Fault::Overflow)?;
