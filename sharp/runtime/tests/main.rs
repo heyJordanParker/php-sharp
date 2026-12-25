@@ -32,6 +32,7 @@ mod output;
 mod pack;
 mod pcre;
 mod process;
+mod random;
 mod resource;
 mod scope;
 mod stream;

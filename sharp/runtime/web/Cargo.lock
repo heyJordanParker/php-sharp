@@ -1108,6 +1108,7 @@ dependencies = [
  "md-5",
  "memchr",
  "mimalloc",
+ "rand 0.9.5",
  "ryu",
  "sha2",
  "unicode-normalization",

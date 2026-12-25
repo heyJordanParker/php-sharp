@@ -1,15 +1,16 @@
 //! A PHP value of any type and PHP's array, with Zend/zend_operators.c's comparisons.
 
-use std::mem::offset_of;
 use std::cmp::Ordering;
 use std::ffi::c_void;
 use std::mem::ManuallyDrop;
+use std::mem::offset_of;
 use std::ptr::NonNull;
 use std::sync::atomic::AtomicUsize;
 
 use crate::Scalar;
 use crate::Warn;
 use crate::cycles::Each;
+use crate::layout::Layout;
 use crate::number;
 use crate::resource::Resource;
 use crate::value;
@@ -19,7 +20,6 @@ use crate::value::Elements;
 use crate::value::Entry;
 use crate::value::Header;
 use crate::value::Key;
-use crate::layout::Layout;
 use crate::value::Keyed;
 use crate::value::Object;
 use crate::value::Reference;

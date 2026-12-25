@@ -1,4 +1,10 @@
-//! ext/random's `random_bytes`, from the system's secure source.
+//! ext/random's `random_bytes`, from the system's secure source, and `random_int`, from the `rand` crate's secure
+//! generator, which each thread seeds from it.
+
+use std::sync::Once;
+
+use rand::Rng;
+use rand::rngs::ThreadRng;
 
 use crate::ValueError;
 
@@ -27,28 +33,37 @@ pub fn random_bytes(length: i64) -> Result<Vec<u8>, ValueError> {
 /// # Errors
 ///
 /// Returns PHP's `ValueError` when `min` is above `max`.
+#[inline]
 pub fn random_int(min: i64, max: i64) -> Result<i64, ValueError> {
     if min > max {
         return Err(ValueError("random_int(): Argument #1 ($min) must be less than or equal to argument #2 ($max)"));
     }
-    let span = max.wrapping_sub(min).cast_unsigned();
-    let drawn = || {
-        let mut bytes = [0; 8];
-        fill(&mut bytes);
 
-        bytes.iter().fold(0, |value, &byte| (value << 8) | u64::from(byte))
-    };
-    let Some(count) = span.checked_add(1) else {
-        return Ok(drawn().cast_signed());
-    };
-    // The draws past the last whole run of `count` would favor the low ints.
-    let limit = u64::MAX - (u64::MAX - span) % count;
-    let mut value = drawn();
-    while value > limit {
-        value = drawn();
-    }
+    let mut generator = generator();
+    // Bounds that fit 32 bits draw half the bits.
+    Ok(match (i32::try_from(min), i32::try_from(max)) {
+        (Ok(min), Ok(max)) => i64::from(generator.random_range(min..=max)),
+        _ => generator.random_range(min..=max),
+    })
+}
 
-    Ok(min.wrapping_add((value % count).cast_signed()))
+/// This thread's generator, which a process that forks seeds anew before its child goes on, so the two never draw the
+/// same numbers.
+#[inline]
+fn generator() -> ThreadRng {
+    static WATCHED: Once = Once::new();
+    WATCHED.call_once(|| {
+        // SAFETY: the handler is a function, which lives as long as the program.
+        let failed = unsafe { libc::pthread_atfork(None, None, Some(reseed)) };
+        assert!(failed == 0, "the system took no handler for a fork");
+    });
+
+    rand::rng()
+}
+
+/// Runs in the child of a fork, where the thread that forked is the only one.
+extern "C" fn reseed() {
+    assert!(rand::rng().reseed().is_ok(), "the system gave no random bytes");
 }
 
 #[cfg(target_vendor = "apple")]
