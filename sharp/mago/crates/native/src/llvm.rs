@@ -625,7 +625,7 @@ fn signature<'context>(
 }
 
 /// The exception object, as sharp/runtime reads it: the count and table of every object, its type, the type's name,
-/// its message, a `string` it holds, its file and its line.
+/// its message, a `string` it holds, its file, its line, and the exception that caused it, which it holds too.
 #[derive(Clone, Copy)]
 struct ExceptionLayout<'context> {
     object: StructType<'context>,
@@ -638,6 +638,7 @@ impl<'context> ExceptionLayout<'context> {
     const MESSAGE: u32 = 5;
     const FILE: u32 = 6;
     const LINE: u32 = 7;
+    const PREVIOUS: u32 = 8;
 
     fn new(
         context: &'context Context,
@@ -655,13 +656,17 @@ impl<'context> ExceptionLayout<'context> {
         let slot = builder.build_struct_gep(object, held, Self::MESSAGE, "")?;
         let message = builder.build_load(pointer, slot, "")?;
         builder.build_call(counting.release, &[message.into()], "")?;
+        let slot = builder.build_struct_gep(object, held, Self::PREVIOUS, "")?;
+        let previous = builder.build_load(pointer, slot, "")?;
+        builder.build_call(counting.release, &[previous.into()], "")?;
+        builder.build_call(counting.forget, &[held.into()], "")?;
         counting.give_number(&builder, object, held)?;
         builder.build_call(counting.free, &[held.into()], "")?;
         builder.build_return(None)?;
+        let visit = counting.visit("exception", object, Self::PREVIOUS, &[Type::Object])?;
         let word = context.i64_type().const_int(numbered.into(), false).const_to_pointer(pointer);
         let drop_entry = drop.as_global_value().as_pointer_value();
-        let entries =
-            pointer.const_array(&[drop_entry, pointer.const_null(), word, pointer.const_null(), pointer.const_null()]);
+        let entries = pointer.const_array(&[drop_entry, visit, word, pointer.const_null(), pointer.const_null()]);
         let table = module.add_global(entries.get_type(), None, "table");
         table.set_initializer(&entries);
         table.set_constant(true);
@@ -862,9 +867,9 @@ impl<'context> Arrays<'context> {
 /// An object starts with its count and its class's table, whose first function frees it, then holds one slot for each field.
 const HEADER: u32 = 2;
 
-/// An exception object goes on with its type's tag, the type's name, its message, its file and its line, before the
-/// fields of a class that extends it.
-const EXCEPTION_HEADER: u32 = 8;
+/// An exception object goes on with its type's tag, the type's name, its message, its file, its line and its cause,
+/// before the fields of a class that extends it.
+const EXCEPTION_HEADER: u32 = 9;
 /// The slot of an object's number and flags, which every exception and every object of a PHP class has.
 const NUMBER: u32 = 2;
 
@@ -1017,14 +1022,21 @@ impl<'context, 'module> Counting<'context, 'module> {
         let builder = self.context.create_builder();
         builder.position_at_end(self.context.append_basic_block(drop, "entry"));
         let held = drop.get_nth_param(0).ok_or(Failure::new("a drop takes no object"))?.into_pointer_value();
-        let message = (before == EXCEPTION_HEADER).then_some((ExceptionLayout::MESSAGE, Type::Text));
-        let visit = if cyclic {
+        let exception = before == EXCEPTION_HEADER;
+        // An exception's cause can lead back to it, so its visit starts at the cause, the slot before its fields.
+        let visit = if exception {
+            builder.build_call(self.forget, &[held.into()], "")?;
+            let visited: Vec<Type> = std::iter::once(Type::Object).chain(fields.iter().copied()).collect();
+            self.visit(name, object, ExceptionLayout::PREVIOUS, &visited)?
+        } else if cyclic {
             builder.build_call(self.forget, &[held.into()], "")?;
             self.visit(name, object, before, fields)?
         } else {
             pointer.const_null()
         };
-        for (index, kind) in message.into_iter().chain((before..).zip(fields.iter().copied())) {
+        let own = [(ExceptionLayout::MESSAGE, Type::Text), (ExceptionLayout::PREVIOUS, Type::Object)];
+        let own = own.into_iter().filter(|_| exception);
+        for (index, kind) in own.chain((before..).zip(fields.iter().copied())) {
             if kind == Type::Mixed {
                 self.release_any(&builder, object, held, index)?;
             } else if kind.is_counted() {
@@ -2348,6 +2360,11 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         Ok(self.builder.build_struct_gep(self.exception.object, object, ExceptionLayout::MESSAGE, "")?)
     }
 
+    /// The slot of an exception object that holds the exception that caused it, or null.
+    fn previous_slot(&self, object: PointerValue<'context>) -> Result<PointerValue<'context>, Failure> {
+        Ok(self.builder.build_struct_gep(self.exception.object, object, ExceptionLayout::PREVIOUS, "")?)
+    }
+
     /// Writes an exception's tag, its type's name, and the file and line of the site being written.
     fn describe(&self, object: PointerValue<'context>, tag: u64, name: &[u8]) -> Result<(), Failure> {
         let integer = self.context.i64_type();
@@ -2359,6 +2376,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         self.write_text(object, ExceptionLayout::FILE, file.as_bytes())?;
         let slot = self.builder.build_struct_gep(layout, object, ExceptionLayout::LINE, "")?;
         self.builder.build_store(slot, integer.const_int(u64::from(line), false))?;
+        let slot = self.previous_slot(object)?;
+        self.builder.build_store(slot, self.context.ptr_type(AddressSpace::default()).const_null())?;
 
         Ok(())
     }
@@ -2556,6 +2575,25 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                     .ok_or(Failure::new("an exception's class has no name"))?;
                 self.release(exception)?;
                 name
+            }
+            Expression::Caused(exception, cause) => {
+                let exception = self.value(exception)?;
+                let mark = self.kept.len();
+                self.keep(exception);
+                let cause = self.value(cause)?;
+                self.kept.truncate(mark);
+                let slot = self.previous_slot(exception.into_pointer_value())?;
+                self.store(slot, cause)?;
+                exception
+            }
+            Expression::ExceptionPrevious(exception) => {
+                let exception = self.value(exception)?;
+                let slot = self.previous_slot(exception.into_pointer_value())?;
+                let pointer = self.context.ptr_type(AddressSpace::default());
+                let previous = self.builder.build_load(pointer, slot, "")?;
+                self.retain(previous)?;
+                self.release(exception)?;
+                previous
             }
             Expression::ExceptionMessage(exception) => {
                 let exception = self.value(exception)?;
