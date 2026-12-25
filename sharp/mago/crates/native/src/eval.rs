@@ -175,15 +175,26 @@ fn visibility_of(number: u8) -> Visibility {
 
 fn prepare(script: Script) -> Result<Rc<Prepared>, String> {
     library::declare();
-    let Script { classes, functions, declared, made, interfaces, methods, variables, caught, later, later_functions } =
-        script;
+    let Script {
+        classes,
+        functions,
+        declared,
+        made,
+        interfaces,
+        traits,
+        methods,
+        variables,
+        caught,
+        later,
+        later_functions,
+    } = script;
     let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
     let mut prepared = Prepared::new(&program)?;
     prepared.binds(&program, variables)?;
     prepared.catches(caught);
     let mut identities = vec![u32::MAX; program.classes.len()];
     for (name, above) in &interfaces {
-        names::declare_interfaces(name, above);
+        names::declare_interface(name, above);
     }
     let (then, made): (Vec<_>, Vec<_>) = made.into_iter().partition(|one| later.contains(&one.0));
     let (then_methods, methods): (Vec<_>, Vec<_>) = methods.into_iter().partition(|one| later.contains(&one.class));
@@ -199,6 +210,9 @@ fn prepare(script: Script) -> Result<Rc<Prepared>, String> {
         }
     }
     prepared.declared_as(identities);
+    for name in &traits {
+        names::declare_trait(name);
+    }
     let prepared = Rc::new(prepared);
     declare(&prepared, declared);
     declare_classes(&prepared, &program, made, methods);
