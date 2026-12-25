@@ -203,6 +203,40 @@ fn analyze_refuses_a_public_member_nothing_outside_its_namespace_uses() {
     assert!(!library.contains("too-wide-member"), "{library}");
 }
 
+/// Spec sections 10, 12 and 18: a member the compiler gives a type, such as a backed struct's `value` and `parse`, is
+/// nobody's to narrow, so a project that uses the type and none of those members builds.
+#[test]
+fn a_build_asks_nothing_of_the_members_the_compiler_gives_a_type() {
+    let directory = tempfile::tempdir().expect("temporary workspace");
+    let mut new = Command::new(env!("CARGO_BIN_EXE_sharp"));
+    new.args(["--no-version-check", "new", "web", "shop"]).current_dir(directory.path());
+    assert!(process::status(&mut new).expect("sharp runs").success());
+    let root = directory.path().join("shop");
+    let cents = "public struct Cents : int\n{\n    public int twice() => this.value * 2;\n}\n";
+    let label = "public struct Label : string\n{\n    public string text() => this.value;\n}\n";
+    let ratio = "public struct Ratio : float\n{\n    public float half() => this.value / 2.0;\n}\n";
+    let flag = "public struct Flag : bool\n{\n    public bool negated() => !this.value;\n}\n";
+    let size = "public enum Size\n{\n    case Small;\n    case Large;\n}\n";
+    let bag = "public class Bag : Iterable<int>\n{\n    public Iterable<int> elements() => [1, 2];\n}\n";
+    let types = [("Cents", cents), ("Label", label), ("Ratio", ratio), ("Flag", flag), ("Size", size), ("Bag", bag)];
+    for (name, declaration) in types {
+        write(&root, &format!("app/Shop/{name}.sharp"), &format!("namespace App.Shop;\n\n{declaration}"));
+    }
+    let imports: String = types.iter().map(|(name, _)| format!("import App.Shop.{name};\n")).collect();
+    let title = "static class Report\n{\n    internal static string title(Size size)\n    {\n        let sum = new Cents(7).twice();\n        for (const n of new Bag().elements()) { sum += n; }\n        if (sum > 3 || size == Size.Large || new Flag(true).negated() || new Ratio(1.5).half() > 1.0) {\n            return \"shop\";\n        }\n\n        return new Label(\"shop\").text();\n    }\n}\n";
+    write(&root, "app/Home/Report.sharp", &format!("namespace App.Home;\n\n{imports}\n{title}"));
+    let routes = std::fs::read_to_string(root.join("app/Home/HomeRoutes.sharp")).expect("the routes");
+    let routes = routes
+        .replace("title: \"shop\"", "title: Report.title(Size.Small)")
+        .replace("import Sharp.Net.HttpContext;", "import App.Shop.Size;\nimport Sharp.Net.HttpContext;");
+    write(&root, "app/Home/HomeRoutes.sharp", &routes);
+
+    let output = run(&root, "build", &["--reporting-format", "emacs"]);
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{stdout}{}", String::from_utf8_lossy(&output.stderr));
+}
+
 /// Spec section 5: a plain PHP attribute class a Composer package installs, marked `#[\Sharp\DynamicallyAccessed]`,
 /// says its framework reaches the member it marks, as one in the project does, so its `[Listen]` method counts as used.
 #[test]
