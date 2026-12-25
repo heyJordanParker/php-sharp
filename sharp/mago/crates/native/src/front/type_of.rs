@@ -43,20 +43,27 @@ impl<'program> Front<'_, 'program> {
         {
             return Ok(mir::Expression::ClassOf(Box::new(mir::Expression::Local(*this))));
         }
+        // The text the checker's type has is the one every build writes, but for a type parameter's, whose argument
+        // is known only here.
+        let checked = self.checked.types().tested_type(&type_of.r#type).and_then(class_value);
         // A union of built-in types holds a value of any type, so its text is read from how it is written.
         if matches!(type_of.r#type, Hint::Union(_)) {
             let Some(text) = self.union_text(body, &type_of.r#type, &scope)? else {
                 return self.refuse(expression, "A `typeof` of this union");
             };
 
-            return Ok(mir::Expression::Text(text));
+            return Ok(mir::Expression::Text(checked.unwrap_or(text)));
         }
-        let written = self.written(&type_of.r#type, &scope)?;
+        let written = match self.written(&type_of.r#type, &scope) {
+            Ok(written) => Some(written),
+            Err(unsupported) if checked.is_none() => return Err(unsupported),
+            Err(_) => None,
+        };
         // A class value's text is its class's, and a `string`'s is not kept apart from it.
-        let found = match written {
+        let found = written.and_then(|written| match written {
             Written::Value(Type::Text) if !matches!(type_of.r#type, Hint::String(_)) => None,
             written => written.with(body.arguments),
-        };
+        });
         // A generic class that only a `typeof` names is made too, so the program holds its class's record.
         if let Some(Concrete::Object(instance)) = &found
             && !instance.arguments.is_empty()
@@ -67,12 +74,18 @@ impl<'program> Front<'_, 'program> {
                 self.info(tables, instance);
             }
         }
-        let Some(text) = found.as_ref().and_then(|found| type_text(&tables.templates, &tables.interfaces, found))
-        else {
+        let read = || found.as_ref().and_then(|found| type_text(&tables.templates, &tables.interfaces, found));
+        let Some(text) = checked.or_else(read) else {
             return self.refuse(expression, "A `typeof` of this type");
         };
 
         Ok(mir::Expression::Text(text))
+    }
+
+    /// The text of the class value of the type the declaration's type `hint` writes, or none for one that names a type
+    /// parameter.
+    pub(super) fn hint_text(&self, hint: &Hint<'program>) -> Option<Vec<u8>> {
+        self.checked.types().declared_text(hint).and_then(class_value)
     }
 
     /// The members of the union `hint`, in the order PHP# names them, or none where a member has no text here.
@@ -124,6 +137,15 @@ impl<'program> Front<'_, 'program> {
     }
 }
 
+/// The checker's PHP# text `written` as a class value holds it, a class by its name as PHP writes it, or none for one
+/// that names a type parameter.
+fn class_value(written: String) -> Option<Vec<u8>> {
+    let parameter = written.contains(['$', '#']);
+    let held = written.into_bytes().into_iter().map(|byte| if byte == b'.' { b'\\' } else { byte });
+
+    (!parameter).then(|| held.collect())
+}
+
 /// The name PHP writes for the class or interface `class`, in its declared case, from any spelling of it.
 fn spelled(templates: &Declarations, interfaces: &Declarations, class: &[u8]) -> Vec<u8> {
     let key = class.to_ascii_lowercase();
@@ -152,7 +174,7 @@ pub(super) fn type_text(templates: &Declarations, interfaces: &Declarations, fou
         Concrete::Value(Type::Float) => Some(b"float".to_vec()),
         Concrete::Value(Type::Bool) => Some(b"bool".to_vec()),
         Concrete::Value(Type::Text) => Some(b"string".to_vec()),
-        Concrete::Value(Type::Mixed) => Some(b"Any".to_vec()),
+        Concrete::Value(Type::Mixed) => Some(b"Any?".to_vec()),
         Concrete::Object(instance) => {
             let name = spelled(templates, interfaces, &instance.class);
             if instance.arguments.is_empty() {
@@ -164,6 +186,8 @@ pub(super) fn type_text(templates: &Declarations, interfaces: &Declarations, fou
         Concrete::List(element) => wrapped(b"List", &[element]),
         Concrete::Set(element) => wrapped(b"Set", &[element]),
         Concrete::Map(key, value) => wrapped(b"Map", &[key, value]),
+        // `Any?` is nullable already.
+        Concrete::Nullable(held) if matches!(**held, Concrete::Value(Type::Mixed)) => text(held),
         Concrete::Nullable(held) => Some([text(held)?.as_slice(), b"?"].concat()),
         Concrete::Function(returns, parameters) => {
             let returns = match returns {
