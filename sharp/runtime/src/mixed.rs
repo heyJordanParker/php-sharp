@@ -662,7 +662,13 @@ impl Array {
     pub fn get_at(&self, key: &Key, kept: &AtomicUsize) -> Option<Mixed> {
         match self.store() {
             Store::List(_) => self.get(key),
-            Store::Table(table) => table.find_at(key, kept).map(Mixed::of_slot),
+            Store::Table(table) => {
+                let mut place = kept.load(std::sync::atomic::Ordering::Relaxed);
+                let found = table.find_near(key, &mut place).map(Mixed::of_slot);
+                kept.store(place, std::sync::atomic::Ordering::Relaxed);
+
+                found
+            }
         }
     }
 
@@ -672,7 +678,13 @@ impl Array {
     pub fn is_set_at(&self, key: &Key, kept: &AtomicUsize) -> bool {
         match self.store() {
             Store::List(_) => self.is_set(key),
-            Store::Table(table) => table.find_at(key, kept).is_some_and(|slot| slot[1] != NULL),
+            Store::Table(table) => {
+                let mut place = kept.load(std::sync::atomic::Ordering::Relaxed);
+                let set = table.find_near(key, &mut place).is_some_and(|slot| slot[1] != NULL);
+                kept.store(place, std::sync::atomic::Ordering::Relaxed);
+
+                set
+            }
         }
     }
 
