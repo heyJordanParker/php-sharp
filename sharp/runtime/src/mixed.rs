@@ -749,6 +749,17 @@ impl Array {
     pub fn insert(&mut self, key: Key, value: Mixed) {
         let cyclic = can_cycle(&value);
         // The copy of a shared array comes first, so it is the copy that is colored.
+        match (self.own(), key) {
+            // The next entry of a list, which every loop that fills one writes.
+            (Store::List(values), Key::Word(word)) if word.cast_unsigned() == values.len() as u64 => values.push(value),
+            (_, key) => self.put_elsewhere(key, value),
+        }
+        self.colour(cyclic);
+    }
+
+    /// [`Array::insert`] of a key that is not the list's next one, out of line, so the loop that fills a list is small.
+    #[inline(never)]
+    fn put_elsewhere(&mut self, key: Key, value: Mixed) {
         match self.own() {
             Store::Table(table) => {
                 table.put(key, value.into_slot());
@@ -757,13 +768,11 @@ impl Array {
                 Key::Word(word) if usize::try_from(word).is_ok_and(|at| at < values.len()) => {
                     drop(std::mem::replace(&mut values[word as usize], value));
                 }
-                Key::Word(word) if usize::try_from(word).is_ok_and(|at| at == values.len()) => values.push(value),
                 key => {
                     self.table().put(key, value.into_slot());
                 }
             },
         }
-        self.colour(cyclic);
     }
 
     /// Writes what `change` makes of the key's value, none when the array lacks the key, looking the key up once.
