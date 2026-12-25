@@ -48,6 +48,16 @@ internal class SourceFileCodec
         );
     }
 
+    // Reads the fields the linter's and the analyzer's describe requests share.
+    internal static [PHPVersion, List<NodeKind>] readDescribeRequest(ValueReader reader)
+    {
+        const version = new PHPVersion(reader.readU32());
+        const kinds = SourceFileCodec.readNodeKinds(reader);
+        reader.finish();
+
+        return [version, kinds];
+    }
+
     // Reads the node kinds mago names, which are the cases of `NodeKind` in order, since both come from one build.
     internal static List<NodeKind> readNodeKinds(ValueReader reader)
     {
