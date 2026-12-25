@@ -729,6 +729,35 @@ fn a_constant_is_declared_and_read_by_its_bare_name() -> Result<(), Box<dyn std:
     Ok(())
 }
 
+/// The lines PHP 8.5 prints for the same code.
+#[test]
+fn a_text_includes_files_and_evals_with_its_own_variables() -> Result<(), Box<dyn std::error::Error>> {
+    let folder = tempfile::tempdir()?;
+    let set = folder.path().join("set.php");
+    std::fs::write(&set, b"<?php $later = $given . '!'; $given = 'changed'; return 'set';")?;
+    let code = format!(
+        "<?php
+function load($path, $given) {{ $back = require $path; return $back . ' ' . $later . ' ' . $given; }}
+$given = 'ada';
+$back = include '{set}';
+echo $back, ' ', $later, ' ', $given, ' ';
+echo load('{set}', 'bo'), ' ';
+$count = 2;
+echo eval('$count++; return $count * 2;'), ' ', $count, ' ';
+",
+        set = set.display()
+    );
+    let main_file = folder.path().join("main.php");
+    std::fs::write(&main_file, code)?;
+    let mut output = Vec::new();
+
+    mago_native::eval::include(&main_file, false, &mut output)?;
+
+    assert_eq!(String::from_utf8(output)?, "set ada! changed set bo! changed 6 3 ");
+
+    Ok(())
+}
+
 /// Each call PHP 8.5 answers this way: who reaches a private and a protected method, and what `__call` takes.
 #[test]
 fn a_call_by_name_reaches_what_php_lets_the_caller_reach() -> Result<(), Box<dyn std::error::Error>> {
