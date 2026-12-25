@@ -1242,6 +1242,7 @@ namespace App {
             $seen .= ';' . count($old) . count($list) . ($list instanceof \ArrayAccess ? ' access' : '')
                 . ($list instanceof \Countable ? ' countable' : '')
                 . ($list instanceof \IteratorAggregate ? ' aggregate' : '');
+            $seen .= ';' . serialize($list) . serialize(new \ArrayIterator([3]));
 
             return $seen;
         }
@@ -1260,7 +1261,7 @@ namespace App {
     // PHP 8.5's own answer.
     assert_eq!(
         String::from_utf8(output.stdout)?,
-        "a=11,b=22,c=,a1b2c;3;yny;3;20;20,30,n;20 30 n 40 ;41 access countable aggregate\n"
+        "a=11,b=22,c=,a1b2c;3;yny;3;20;20,30,n;20 30 n 40 ;41 access countable aggregate;O:11:\"ArrayObject\":4:{i:0;i:0;i:1;a:1:{i:0;i:5;}i:2;a:0:{}i:3;N;}O:13:\"ArrayIterator\":4:{i:0;i:0;i:1;a:1:{i:0;i:3;}i:2;a:0:{}i:3;N;}\n"
     );
 
     Ok(())
@@ -1419,6 +1420,7 @@ namespace App {
             } catch (\RuntimeException $frozen) {
                 $seen .= $frozen->getMessage();
             }
+            $seen .= ';' . serialize($list) . serialize($stack);
 
             return $seen;
         }
@@ -1440,7 +1442,7 @@ namespace App {
         String::from_utf8(output.stdout)?,
         "2c1b0ac2b1a0;0a1b2ca0b1c2;caca;ca22;0X1y2zX0y1z2;X2nyn list countable traversable;\
          Can't pop from an empty datastructure;Can't peek at an empty datastructure;\
-         SplDoublyLinkedList::offsetGet(): Argument #1 ($index) is out of range;3n22z1z0yz1y0z1;50b0c0;72d1b0a0;Iterators' LIFO/FIFO modes for SplStack/SplQueue objects are frozen\n"
+         SplDoublyLinkedList::offsetGet(): Argument #1 ($index) is out of range;3n22z1z0yz1y0z1;50b0c0;72d1b0a0;Iterators' LIFO/FIFO modes for SplStack/SplQueue objects are frozen;O:19:\"SplDoublyLinkedList\":3:{i:0;i:2;i:1;a:2:{i:0;s:1:\"y\";i:1;s:1:\"z\";}i:2;a:0:{}}O:8:\"SplStack\":3:{i:0;i:7;i:1;a:0:{}i:2;a:0:{}}\n"
     );
 
     Ok(())
@@ -1508,6 +1510,7 @@ namespace App {
             $storage->addAll($other);
             $seen .= $storage->removeAllExcept($other) . $storage->current()->name;
             $seen .= $storage->addAll($storage) . $storage->removeAll($storage);
+            $seen .= ';' . serialize($other);
 
             return $seen;
         }
@@ -1525,7 +1528,7 @@ namespace App {
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     // PHP 8.5's own answer.
-    assert_eq!(String::from_utf8(output.stdout)?, "0a3,1b2,2c,0a31b22c;33yyy;2setset access iterator;Object not found;3threetwo10a2b20\n");
+    assert_eq!(String::from_utf8(output.stdout)?, "0a3,1b2,2c,0a31b22c;33yyy;2setset access iterator;Object not found;3threetwo10a2b20;O:16:\"SplObjectStorage\":2:{i:0;a:4:{i:0;O:8:\"App\\Node\":1:{s:4:\"name\";s:1:\"b\";}i:1;s:3:\"two\";i:2;O:8:\"App\\Node\":1:{s:4:\"name\";s:1:\"c\";}i:3;s:5:\"three\";}i:1;a:0:{}}\n");
 
     Ok(())
 }
