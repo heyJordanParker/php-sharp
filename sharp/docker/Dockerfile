@@ -60,7 +60,7 @@ FROM base AS build
 # it finds one. gh publishes each library package sharp/bin/build-mago builds, as BUILD_LINUX's staging runs do (#1568).
 # elan and rustup install the toolchains below. linux-perf's perf samples where a run spends its CPU, with the software
 # cpu-clock event, since the VM a test host runs Docker in exposes no hardware counter, and strace -f -e futex counts
-# where a run's threads wait (#3081).
+# where a run's threads wait (#3081). nodejs runs the upload retry sharp/bin/check workflows tries with a fake upload.
 RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       autoconf \
@@ -70,6 +70,7 @@ RUN apt-get update \
       elan \
       gh \
       linux-perf \
+      nodejs \
       pkg-config \
       re2c \
       rustup \
