@@ -254,6 +254,7 @@ sha2 = "0.11"
 memchr = "2.7.4"
 stacker = "0.1.25"
 dialoguer = "0.12.0"
+unicode-normalization = "0.1.26"
 unicode-width = { version = "0.2.0", default-features = false }
 itertools = "0.14.0"
 indexmap = { version = "2.8.0", features = ["serde"] }
