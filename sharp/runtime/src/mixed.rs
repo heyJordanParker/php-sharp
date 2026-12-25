@@ -1,6 +1,5 @@
 //! A PHP value of any type and PHP's array, with Zend/zend_operators.c's comparisons.
 
-use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::ffi::c_void;
 use std::mem::ManuallyDrop;
@@ -965,18 +964,18 @@ impl Array {
     }
 
     /// The entries, in the order they were added, each read in place.
-    pub(crate) fn entries(&self) -> impl Iterator<Item = (Cow<'_, Key>, ManuallyDrop<Mixed>)> {
+    pub(crate) fn entries(&self) -> impl Iterator<Item = (ManuallyDrop<Key>, ManuallyDrop<Mixed>)> {
         let (list, table) = match self.store() {
             Store::List(values) => (Some(values), None),
             Store::Table(table) => (None, Some(table)),
         };
         let listed = list.into_iter().flatten().zip(0..).map(|(value, at)| {
             // SAFETY: the copy is never dropped, so the list stays the value's one holder.
-            (Cow::Owned(Key::Word(at)), ManuallyDrop::new(unsafe { std::ptr::read(value) }))
+            (ManuallyDrop::new(Key::Word(at)), ManuallyDrop::new(unsafe { std::ptr::read(value) }))
         });
         let slots = table.into_iter().flat_map(Keyed::iter);
 
-        listed.chain(slots.map(|(key, slot)| (Cow::Borrowed(key), borrowed(slot))))
+        listed.chain(slots.map(|(key, slot)| (key.held(), borrowed(slot))))
     }
 
     pub(crate) fn listed(&self) -> Option<&[Mixed]> {
@@ -1006,7 +1005,7 @@ impl Array {
     pub fn iter(&self) -> Iter<'_> {
         match self.store() {
             Store::List(values) => Iter(Walk::List(values.iter().enumerate())),
-            Store::Table(table) => Iter(Walk::Table(table.places())),
+            Store::Table(table) => Iter(Walk::Table(table.listed().iter())),
         }
     }
 }
@@ -1026,7 +1025,7 @@ pub struct Iter<'array>(Walk<'array>);
 
 enum Walk<'array> {
     List(std::iter::Enumerate<std::slice::Iter<'array, Mixed>>),
-    Table(std::slice::Iter<'array, Option<Entry>>),
+    Table(std::slice::Iter<'array, Entry>),
 }
 
 impl Iterator for Iter<'_> {
@@ -1036,11 +1035,7 @@ impl Iterator for Iter<'_> {
     fn next(&mut self) -> Option<(Key, Mixed)> {
         match &mut self.0 {
             Walk::List(values) => values.next().map(|(at, value)| (Key::Word(at as i64), value.clone())),
-            Walk::Table(places) => places.find_map(Option::as_ref).map(|entry| {
-                let (key, slot) = entry.pair();
-
-                (key.clone(), Mixed::of_slot(slot))
-            }),
+            Walk::Table(entries) => entries.find_map(Entry::pair).map(|(key, slot)| (Key::clone(&key), Mixed::of_slot(slot))),
         }
     }
 }
