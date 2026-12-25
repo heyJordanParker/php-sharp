@@ -1155,7 +1155,7 @@ docker_run_keeps_linux_builds_in_a_volume() {
   fi
 }
 # A docker run of an image the runner doesn't hold pulls it once, with no retry: land run 50579642509's ARCHIVE
-# (aarch64) failed on "context deadline exceeded" at ghcr.io's token endpoint, exit 125, and cancel-failed-run cancelled
+# (aarch64) failed on "context deadline exceeded" at ghcr.io's token endpoint, exit 125, and the run was cancelled
 # the run. So each docker run of a remote image, a registry name or a variable that holds one, has a sharp/bin/network
 # docker pull of the same image earlier in its job, or its composite action, which finds the image local when the run
 # starts. A for loop's variable stands for each value it loops over, and a literal with no registry is a local image.
@@ -2110,7 +2110,7 @@ land_fixture() {
   # The release pre-land downloads is a fake archive whose sharp refuses a .sharp file that holds UNFORMATTED, and every
   # call of curl is logged, so a test counts the downloads.
   printf '#!/bin/sh\nfor file in "$@"; do case $file in *.sharp) grep -q UNFORMATTED "$file" && echo "would change $file" >&2 && exit 1 ;; esac; done\nexit 0\n' > "$folder/bin/fake-sharp"
-  printf '#!/bin/sh\necho "$*" >> "$(dirname "$0")/gh.log"\ncase "$*" in\n  *branch=*) [ ! -x "$(dirname "$0")/during" ] || "$(dirname "$0")/during" ;;\n  *actions/workflows*) [ ! -f "$(dirname "$0")/runs" ] || cat "$(dirname "$0")/runs" ;;\n  *) printf "v0.1.0\\n" ;;\nesac\n' > "$folder/bin/gh"
+  printf '#!/bin/sh\necho "$*" >> "$(dirname "$0")/gh.log"\ncase "$*" in\n  *branch=*) [ ! -x "$(dirname "$0")/during" ] || "$(dirname "$0")/during" ;;\n  *actions/workflows*) [ ! -f "$(dirname "$0")/runs" ] || cat "$(dirname "$0")/runs" ;;\n  */jobs*) [ ! -f "$(dirname "$0")/failed-jobs" ] || cat "$(dirname "$0")/failed-jobs" ;;\n  *) printf "v0.1.0\\n" ;;\nesac\n' > "$folder/bin/gh"
   printf '#!/bin/sh\necho "$*" >> "$(dirname "$0")/curl.log"\nbin=$(cd "$(dirname "$0")" && pwd)\nwhile [ $# -gt 0 ]; do case $1 in -o) out=$2 ;; https:*) url=$1 ;; esac; shift; done\ncase $url in\n  */releases/latest) printf "https://github.com/heyJordanParker/php-sharp/releases/tag/v0.1.0" ;;\n  *)\n    dir=$(dirname "$out")\n    name=$(basename "$out" .tar.gz)\n    mkdir -p "$dir/$name/bin"\n    cp "$bin/fake-sharp" "$dir/$name/bin/sharp"\n    chmod +x "$dir/$name/bin/sharp"\n    tar -czf "$out" -C "$dir" "$name"\n    rm -rf "$dir/$name" ;;\nesac\n' > "$folder/bin/curl"
   chmod +x "$folder/bin/gh" "$folder/bin/curl"
 }
@@ -2218,6 +2218,23 @@ CASES
     echo "sharp/bin/land-free refused on a thread's second run on this master: $printed" >&2
     failed=1
   fi
+  # A second run that passed keeps the others out, as a first one does: the thread is about to push it.
+  printf '8 %s land/other completed success %s\n7 %s land/other completed failure %s\n' \
+    "$head" "$((now - 60))" "$head" "$((now - 600))" > "$folder/bin/runs"
+  status=0
+  printed="$(cd "$folder/tree" && PATH="$folder/bin:$PATH" __SHARP_TEST_NOW=$now sharp/bin/land-free mine 2>&1)" || status=$?
+  if ((status != 1)) || [[ $printed != *"Run 8 checks land/other on master "* ]]; then
+    echo "sharp/bin/land-free exited $status, not 1, on a thread's second run that passed a minute ago, and printed: $printed" >&2
+    failed=1
+  fi
+  # A run that goes on after one of its jobs failed can't land, so it keeps nobody out.
+  printf '7 %s land/other in_progress null %s\n' "$head" "$now" > "$folder/bin/runs"
+  echo MAC_TESTS > "$folder/bin/failed-jobs"
+  if ! printed="$(cd "$folder/tree" && PATH="$folder/bin:$PATH" __SHARP_TEST_NOW=$now sharp/bin/land-free mine 2>&1)"; then
+    echo "sharp/bin/land-free refused on a running run with a failed job: $printed" >&2
+    failed=1
+  fi
+  rm "$folder/bin/failed-jobs"
   # GitHub lists a push's run some seconds after the push, so a land head with no run listed yet is ahead too.
   : > "$folder/bin/runs"
   local seconds
@@ -2783,11 +2800,11 @@ clean_commit() {
   [[ -n $(git -C "$root" status --porcelain) ]] || git -C "$root" rev-parse HEAD
 }
 
-# MAGO_CHECKS' format check cancels a land run whose Rust isn't formatted after its Mac and Linux jobs started (#3103).
+# MAGO_CHECKS' format check fails a land run whose Rust isn't formatted after its Mac and Linux jobs started (#3103).
 rust_is_formatted() {
   cd "$root/sharp/mago"
   if ! cargo fmt --all -- --check --files-with-diff >&2; then
-    echo "sharp/mago's Rust isn't formatted, so MAGO_CHECKS would cancel the land run. Run (cd sharp/mago && cargo fmt --all), commit, and run sharp/bin/check pre-land again." >&2
+    echo "sharp/mago's Rust isn't formatted, so MAGO_CHECKS would fail the land run. Run (cd sharp/mago && cargo fmt --all), commit, and run sharp/bin/check pre-land again." >&2
     return 1
   fi
 }
