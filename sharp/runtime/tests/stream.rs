@@ -34,8 +34,10 @@ fn fgets_reads_lines_longer_than_a_chunk() {
 
 #[test]
 fn fopen_answers_none_for_a_file_that_is_not_there() {
-    assert!(fopen(b"/no/such/file").is_none());
-    assert!(fopen(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml").as_bytes()).is_some());
+    let mut said = Vec::new();
+    assert!(fopen(b"/no/such/file", b"r", &mut |message| said.push(message.to_owned())).is_none());
+    assert!(fopen(concat!(env!("CARGO_MANIFEST_DIR"), "/Cargo.toml").as_bytes(), b"r", &mut |_| {}).is_some());
+    assert_eq!(said, ["fopen(/no/such/file): Failed to open stream: No such file or directory"]);
 }
 
 #[test]
