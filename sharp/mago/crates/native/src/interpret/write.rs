@@ -953,11 +953,11 @@ impl Writer<'_> {
                 let (name, told) = (self.text(class), self.text(told));
                 self.instructions.push(Instruction::Instance { to, from, name, told });
             }
-            Expression::Checked(types, value, told) => {
+            Expression::Checked(types, value, told, classes) => {
                 let types = u16::try_from(*types).map_err(|_| "A check of more types than PHP has")?;
                 let from = self.operand(value)?;
-                let told = self.text(told);
-                self.instructions.push(Instruction::Check { mask: types, to, from, told });
+                let (told, classes) = (self.text(told), self.text(classes));
+                self.instructions.push(Instruction::Check { mask: types, to, from, told, classes });
             }
             Expression::ArrayOf(items) => {
                 // The array is built apart, since a value may read the local it goes to.

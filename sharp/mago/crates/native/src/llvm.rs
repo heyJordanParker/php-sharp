@@ -1422,8 +1422,6 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         Ok([start.into(), length.into()])
     }
 
-    /// What a runtime function that gives a value gives.
-    /// Throws here what a call by name threw, which its result has no place for.
     /// Raises what a check that `refused` threw. A check that holds leaves a pending exception where it is.
     fn crossed_when(&self, refused: IntValue<'context>) -> Result<(), Failure> {
         let (threw, goes_on) = (self.block("refused"), self.block("held"));
@@ -1436,6 +1434,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         Ok(())
     }
 
+    /// Throws here what a call by name threw, which its result has no place for.
     fn crossed(&self) -> Result<(), Failure> {
         let function = self.module.get_function("sharp_thrown").unwrap_or_else(|| {
             let signature = self.context.ptr_type(AddressSpace::default()).fn_type(&[], false);
@@ -1452,6 +1451,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         Ok(())
     }
 
+    /// What a runtime function that gives a value gives.
     fn called(
         &self,
         function: FunctionValue<'context>,
@@ -2143,7 +2143,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Expression::Boxed(kind, value) => self.boxed(*kind, value)?,
             Expression::Cast(kind, value) => self.cast(*kind, value)?,
             Expression::Mixed(operator, one, two) => self.mixed_operator(*operator, one, two)?,
-            Expression::Checked(mask, value, told) => self.type_checked(*mask, value, told)?,
+            Expression::Checked(mask, value, told, _) => self.type_checked(*mask, value, told)?,
             Expression::Instance(value, classes, _, told) => self.instance(value, classes, told)?,
             Expression::Join(parts) => self.join(parts)?,
             Expression::List(element, values) => self.list(*element, values)?,

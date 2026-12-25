@@ -4,6 +4,7 @@ use mago_allocator::LocalArena;
 use mago_database::file::FileId;
 use mago_hash::HashMap;
 use mago_hash::HashSet;
+use mago_names::ResolvedNames;
 use mago_names::resolver::NameResolver;
 use mago_span::HasSpan;
 use mago_syntax::cst::Access;
@@ -204,7 +205,6 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
         named: HashSet::default(),
         runs_text: false,
         checks: false,
-        told: super::UNTOLD.to_vec(),
         foreign,
         caught: Vec::new(),
         lambdas: Vec::new(),
@@ -670,6 +670,22 @@ impl Front<'_> {
         Ok((mir::Expression::Runtime(symbol, mir::Type::Mixed, passed), mir::Type::Mixed))
     }
 
+    /// The names of the classes an object of the declared type may be of, joined by `|`, or nothing where the type
+    /// takes any object or none.
+    fn script_classes(&self, hint: Option<&Hint<'_>>) -> Result<Vec<u8>, Unsupported> {
+        let unit = self.classes[self.text].unit;
+        let Some(names) = self.names.get(unit) else {
+            return Err(self.unsupported("A file that does not parse"));
+        };
+        let mut classes = Vec::new();
+
+        Ok(if hint.is_some_and(|hint| named_classes(names, hint, &mut classes)) {
+            classes.join(&b'|')
+        } else {
+            Vec::new()
+        })
+    }
+
     /// Writes the parameters of a script's function, each checked against the type it declares.
     pub(super) fn script_parameters(
         &mut self,
@@ -684,8 +700,11 @@ impl Front<'_> {
             }
             let local = self.store(body, parameter, parameter.variable.name, (mir::Type::Mixed, None))?;
             if let Some(mask) = self.script_check_of(parameter.hint.as_ref()) {
-                self.told = super::told_argument(of, parameter, position);
-                let checked = self.check(mask, mir::Expression::Local(local));
+                let told = super::told_argument(of, parameter, position);
+                let classes = self.script_classes(parameter.hint.as_ref())?;
+                self.checks = true;
+                let value = Box::new(mir::Expression::Local(local));
+                let checked = mir::Expression::Checked(mask, value, told, classes);
                 statements.push(mir::Statement::Set(local, checked));
             }
         }
@@ -707,6 +726,7 @@ impl Front<'_> {
         body.checked = self.script_check_of(function.return_type_hint.as_ref().map(|hint| &hint.hint));
         if let Some(hint) = &function.return_type_hint {
             body.told = super::told_return(function.name.value, &hint.hint);
+            body.returned = self.script_classes(Some(&hint.hint))?;
         }
         for statement in function.body.statements.iter() {
             self.statement(&mut body, statement, &mut statements)?;
@@ -746,5 +766,29 @@ pub(super) fn scripted(
         locals: body.locals,
         returns: Some(mir::Type::Mixed),
         body: statements,
+    }
+}
+
+/// Adds the classes the type names, and gives whether it takes no other object.
+fn named_classes<'program>(
+    names: &ResolvedNames<'program>,
+    hint: &Hint<'program>,
+    found: &mut Vec<&'program [u8]>,
+) -> bool {
+    match hint {
+        Hint::Parenthesized(inner) => named_classes(names, inner.hint, found),
+        Hint::Nullable(inner) => named_classes(names, inner.hint, found),
+        Hint::Union(union) => named_classes(names, union.left, found) && named_classes(names, union.right, found),
+        Hint::Identifier(name) => {
+            found.push(super::full_name(names, name));
+            true
+        }
+        Hint::Object(_)
+        | Hint::Iterable(_)
+        | Hint::Callable(_)
+        | Hint::Intersection(_)
+        | Hint::Self_(_)
+        | Hint::Static(_) => false,
+        _ => true,
     }
 }
