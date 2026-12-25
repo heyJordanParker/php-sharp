@@ -7111,6 +7111,14 @@ impl<'program> Front<'program, '_> {
         }
         let target =
             self.checked.types().call_target(expression).map(|target| target.class.as_bytes().to_ascii_lowercase());
+        if target.as_deref() == Some(b"sharp\\classmembers")
+            && name.value == b"name"
+            && let Some(object) = object
+        {
+            let value = self.expression(body, object)?;
+
+            return Ok(mir::Expression::Runtime("sharp_class_name", Type::Text, vec![value]));
+        }
         if target.as_deref() == Some(b"sharp\\class")
             && let [Argument::Positional(value)] = arguments.arguments.as_slice()
         {
