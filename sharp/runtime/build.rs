@@ -122,6 +122,34 @@ fn main() {
     globbing();
     crypts();
     hashes();
+    dates();
+}
+
+/// ext/date's timelib, the files ext/date/config0.m4 names, and what php_date.c asks of it, src/engine/date.c.
+fn dates() {
+    let folder = "../../ext/date/lib";
+    println!("cargo::rerun-if-changed={folder}");
+    let mut build = cc::Build::new();
+    build.include(folder).warnings(false).flag("-fwrapv");
+    for name in ["HAVE_STDINT_H", "HAVE_STDIO_H", "HAVE_STDLIB_H", "HAVE_STRING_H", "HAVE_UNISTD_H"] {
+        build.define(name, "1");
+    }
+    let sources = [
+        "astro",
+        "dow",
+        "parse_date",
+        "parse_tz",
+        "parse_posix",
+        "timelib",
+        "tm2unixtime",
+        "unixtime2tm",
+        "parse_iso_intervals",
+        "interval",
+    ];
+    for source in sources {
+        build.file(format!("{folder}/{source}.c"));
+    }
+    build.file("src/engine/date.c").compile("sharp_date");
 }
 
 /// The files of ext/hash that hold its algorithms, but for those hash.c, its PHP functions, is in.
