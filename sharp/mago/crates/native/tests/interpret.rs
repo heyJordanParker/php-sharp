@@ -2011,3 +2011,48 @@ $held = new Held(); echo $held->reads(), PHP_EOL;";
 
     Ok(())
 }
+
+/// PHP 8.5 prints these lines.
+#[cfg(feature = "llvm")]
+#[test]
+fn compiled_php_runs_the_switch_of_a_package() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Made
+{
+    private static function said(int $n): int
+    {
+        $said = 0;
+        switch ($n) {
+            case 1:
+                $said += 1;
+            case 2:
+                $said += 10;
+                break;
+            default:
+                $said += 100;
+            case 3:
+                $said += 1000;
+        }
+        return $said;
+    }
+
+    public static function start(string $text): int
+    {
+        $all = self::said(1) . ' ' . self::said(2) . ' ' . self::said(3) . ' ' . self::said(4);
+        eval($text);
+        return 0;
+    }
+}
+";
+    let text = "echo $all, ' '; foreach (['a', 'b'] as $x) {
+switch ($x) { case 'a': echo 1; continue; default: echo 2; } } echo PHP_EOL;";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(text.as_bytes().to_vec())]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    assert_eq!(compiled(&program)?, "11 10 1000 1100 12\n0\n");
+
+    Ok(())
+}
