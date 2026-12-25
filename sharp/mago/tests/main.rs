@@ -14,6 +14,7 @@ mod external_analyzer_wire;
 mod external_linter;
 mod external_worker_reduction;
 mod outline;
+mod rename;
 mod scoped_check;
 mod server_engine;
 mod sharp;

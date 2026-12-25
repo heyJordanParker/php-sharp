@@ -48,17 +48,17 @@ pub struct ShowCommand {
 }
 
 /// A declaration the project, its packages or the standard library makes.
-struct Declaration {
+pub(crate) struct Declaration {
     /// The full name, as PHP# writes it, as `App.Shop.Order.total`.
-    name: String,
-    what: What,
-    span: Span,
-    line_of: Span,
+    pub(crate) name: String,
+    pub(crate) what: What,
+    pub(crate) span: Span,
+    pub(crate) line_of: Span,
 }
 
 /// What a declaration is, as a use of it names it.
 #[derive(Clone, Copy)]
-enum What {
+pub(crate) enum What {
     /// A function or method, which a call's target names.
     Callee(FunctionLikeIdentifier),
     /// A property, a constant or an enum case of the class `class`.
@@ -75,11 +75,14 @@ const BUILT_IN_TYPES: [&str; 8] = ["List", "Map", "Set", "Iterable", "string", "
 const STUB_SIGNATURE: &str = "PHP#: `";
 
 /// One place that uses a declaration.
-struct Use {
-    path: String,
-    line: u32,
-    within: String,
-    text: String,
+pub(crate) struct Use {
+    pub(crate) path: String,
+    pub(crate) line: u32,
+    pub(crate) within: String,
+    pub(crate) text: String,
+    pub(crate) file: FileId,
+    /// The offset in the PHP# the parser read of a byte of the name, its first or its last.
+    pub(crate) at: u32,
 }
 
 impl ShowCommand {
@@ -99,15 +102,7 @@ impl ShowCommand {
         let (mut shown, subject) = if BUILT_IN_TYPES.contains(&name) {
             (built_in_members(&server, name)?, built_in_class(&server, name))
         } else {
-            let last = name.rsplit('.').next().unwrap_or_default().as_bytes();
-            let mut found: Vec<Declaration> = declarations(&server, move |short, _| short == last)
-                .filter(|declaration| match built_in(name) {
-                    Some(_) => declaration.name == name,
-                    None => ends_in(&declaration.name, name),
-                })
-                .collect();
-            found.sort_by(|a, b| a.name.cmp(&b.name));
-            without_constructors(&mut found);
+            let mut found = named(&server, name);
 
             match found.len() {
                 1 => {
@@ -186,6 +181,21 @@ impl ShowCommand {
     }
 }
 
+/// Each declaration `name` is the full name of or an ending of, in order of their full names.
+pub(crate) fn named(server: &Server, name: &str) -> Vec<Declaration> {
+    let last = name.rsplit('.').next().unwrap_or_default().as_bytes();
+    let mut found: Vec<Declaration> = declarations(server, move |short, _| short == last)
+        .filter(|declaration| match built_in(name) {
+            Some(_) => declaration.name == name,
+            None => ends_in(&declaration.name, name),
+        })
+        .collect();
+    found.sort_by(|a, b| a.name.cmp(&b.name));
+    without_constructors(&mut found);
+
+    found
+}
+
 /// The built-in type `name` is, or is a member of.
 fn built_in(name: &str) -> Option<&'static str> {
     let first = name.split('.').next()?;
@@ -224,7 +234,7 @@ fn built_in_members(server: &Server, name: &str) -> Result<String, Error> {
 }
 
 /// Removes each constructor whose class is found too, since the two are one answer.
-fn without_constructors(found: &mut Vec<Declaration>) {
+pub(crate) fn without_constructors(found: &mut Vec<Declaration>) {
     let classes: HashSet<String> = found
         .iter()
         .filter(|declaration| matches!(declaration.what, What::Class(_)))
@@ -242,7 +252,7 @@ fn without_constructors(found: &mut Vec<Declaration>) {
 }
 
 /// `count` of a thing, as `1 use` or `5,507 uses`.
-fn counted(count: usize, one: &str, several: &str) -> String {
+pub(crate) fn counted(count: usize, one: &str, several: &str) -> String {
     let digits = count.to_string();
     let mut written = String::new();
     for (at, digit) in digits.chars().enumerate() {
@@ -256,7 +266,7 @@ fn counted(count: usize, one: &str, several: &str) -> String {
 }
 
 /// The names as a sentence lists them: `A, B and C`.
-fn listed(names: &[String]) -> String {
+pub(crate) fn listed(names: &[String]) -> String {
     match names.split_last() {
         Some((last, [])) => last.clone(),
         Some((last, first)) => format!("{} and {last}", first.join(", ")),
@@ -265,7 +275,7 @@ fn listed(names: &[String]) -> String {
 }
 
 /// The three names whose last part is nearest the last part of `name`, among those near enough to be a slip of it.
-fn nearest(names: impl Iterator<Item = String>, name: &str) -> String {
+pub(crate) fn nearest(names: impl Iterator<Item = String>, name: &str) -> String {
     let short = |name: &str| name.rsplit('.').next().unwrap_or_default().to_ascii_lowercase();
     let wanted = short(name);
     let most = (wanted.len() / 3).max(2);
@@ -300,12 +310,12 @@ fn distance(from: &str, to: &str) -> usize {
 }
 
 /// Whether `name` is `full` or an ending of it that starts after a `.`.
-fn ends_in(full: &str, name: &str) -> bool {
+pub(crate) fn ends_in(full: &str, name: &str) -> bool {
     full.strip_suffix(name).is_some_and(|before| before.is_empty() || before.ends_with('.'))
 }
 
 /// A name of the codebase as PHP# writes it.
-fn dotted(name: &[u8]) -> String {
+pub(crate) fn dotted(name: &[u8]) -> String {
     String::from_utf8_lossy(name).replace('\\', ".")
 }
 
@@ -667,16 +677,16 @@ fn within(server: &Server, file_id: FileId, offset: u32) -> String {
 }
 
 /// The places of the project that use a declaration, and those that may.
-struct Found {
-    uses: Vec<Use>,
+pub(crate) struct Found {
+    pub(crate) uses: Vec<Use>,
     /// Places that name the member on a value whose type is unknown.
-    unknown: Vec<Use>,
+    pub(crate) unknown: Vec<Use>,
     /// Places that write the name in a file that doesn't parse.
-    unparsed: Vec<Use>,
+    pub(crate) unparsed: Vec<Use>,
 }
 
 /// The declaring class of a method and the classes it overrides or implements it from, and those that override it.
-fn family(server: &Server, what: What) -> HashSet<Word> {
+pub(crate) fn family(server: &Server, what: What) -> HashSet<Word> {
     let mut family = HashSet::default();
     let What::Callee(FunctionLikeIdentifier::Method(declaring, method)) = what else {
         return family;
@@ -721,11 +731,13 @@ fn used_at(server: &Server, file: &File, offset: u32) -> Use {
         line: line + 1,
         within: within(server, file.id, offset),
         text,
+        file: file.id,
+        at: offset,
     }
 }
 
 /// Where `contents` writes `word` on its own.
-fn words<'a>(contents: &'a [u8], word: &'a [u8]) -> impl Iterator<Item = u32> + 'a {
+pub(crate) fn words<'a>(contents: &'a [u8], word: &'a [u8]) -> impl Iterator<Item = u32> + 'a {
     let is_part = |byte: Option<&u8>| byte.is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b'_');
 
     contents.windows(word.len().max(1)).enumerate().filter_map(move |(at, window)| {
@@ -738,7 +750,7 @@ fn words<'a>(contents: &'a [u8], word: &'a [u8]) -> impl Iterator<Item = u32> + 
 }
 
 /// Every place of the project that uses `declaration`, or may, in order of its path and line.
-fn uses(server: &Server, declaration: &Declaration) -> Found {
+pub(crate) fn uses(server: &Server, declaration: &Declaration) -> Found {
     let short = declaration.name.rsplit('.').next().unwrap_or_default();
     let family = family(server, declaration.what);
     let files = server.database().files().filter(|file| file.file_type == FileType::Host).collect::<Vec<_>>();
