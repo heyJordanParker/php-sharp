@@ -172,7 +172,9 @@ pub unsafe extern "C" fn sharp_property(
     line: *const Slot,
 ) -> names::Words {
     // SAFETY: the caller's contract above.
-    let (object, line) = unsafe { (borrowed(&*object), borrowed(&*line)) };
+    let object = borrowed(unsafe { &*object });
+    // SAFETY: as above.
+    let line = borrowed(unsafe { &*line });
 
     names::Words::new(names::calling_at(&file, crate::compiled::int(&line), || property(&object, &name)))
 }
@@ -187,7 +189,9 @@ pub unsafe extern "C" fn sharp_property_set(
     value: *const Slot,
 ) -> names::Words {
     // SAFETY: the caller's contract above.
-    let (object, value) = unsafe { (borrowed(&*object), borrowed(&*value)) };
+    let object = borrowed(unsafe { &*object });
+    // SAFETY: as above.
+    let value = borrowed(unsafe { &*value });
     set_property(&object, &name, Mixed::clone(&value));
 
     names::Words::default()
@@ -233,7 +237,9 @@ pub unsafe extern "C" fn sharp_to_array(value: *const Slot) -> names::Words {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sharp_iteration_next(subject: *const Slot, at: *const Slot) -> names::Words {
     // SAFETY: the caller's contract above.
-    let (subject, at) = unsafe { (borrowed(&*subject), borrowed(&*at)) };
+    let subject = borrowed(unsafe { &*subject });
+    // SAFETY: as above.
+    let at = borrowed(unsafe { &*at });
     let at = crate::compiled::int(&at);
 
     names::Words::new(Mixed::Int(next(&subject, at)))
@@ -245,7 +251,9 @@ pub unsafe extern "C" fn sharp_iteration_next(subject: *const Slot, at: *const S
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sharp_iteration_key(subject: *const Slot, at: *const Slot) -> names::Words {
     // SAFETY: the caller's contract above.
-    let (subject, at) = unsafe { (borrowed(&*subject), borrowed(&*at)) };
+    let subject = borrowed(unsafe { &*subject });
+    // SAFETY: as above.
+    let at = borrowed(unsafe { &*at });
     let at = crate::compiled::int(&at);
 
     names::Words::new(key(&subject, at))
@@ -257,7 +265,9 @@ pub unsafe extern "C" fn sharp_iteration_key(subject: *const Slot, at: *const Sl
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sharp_iteration_value(subject: *const Slot, at: *const Slot) -> names::Words {
     // SAFETY: the caller's contract above.
-    let (subject, at) = unsafe { (borrowed(&*subject), borrowed(&*at)) };
+    let subject = borrowed(unsafe { &*subject });
+    // SAFETY: as above.
+    let at = borrowed(unsafe { &*at });
     let at = crate::compiled::int(&at);
 
     names::Words::new(value(&subject, at))
