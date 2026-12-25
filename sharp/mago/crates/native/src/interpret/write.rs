@@ -206,6 +206,14 @@ impl Writer<'_> {
             Expression::Text(file) => (false, self.text(file)),
             _ => return Err("A text to run from no place".to_owned()),
         };
+        let scope = self.scope(held)?;
+        self.instructions.push(Instruction::Run { to, runs, code, once, file, scope });
+
+        Ok(())
+    }
+
+    /// The text's variables, each written as its name and its local.
+    fn scope(&mut self, held: &[Expression]) -> Result<u32, String> {
         let mut scope = Vec::with_capacity(held.len() / 2);
         for pair in held.chunks(2) {
             let [Expression::Text(name), Expression::Local(local)] = pair else {
@@ -214,10 +222,8 @@ impl Writer<'_> {
             scope.push((Text::new(name.clone()), self.local(*local)?.at));
         }
         self.scopes.push(scope);
-        let scope = (self.scopes.len() - 1) as u32;
-        self.instructions.push(Instruction::Run { to, runs, code, once, file, scope });
 
-        Ok(())
+        Ok((self.scopes.len() - 1) as u32)
     }
 
     fn local(&self, local: Local) -> Result<Slot, String> {
@@ -237,7 +243,7 @@ impl Writer<'_> {
             | Expression::Checked(..)
             | Expression::Instance(..)
             | Expression::InstanceOf(..)
-            | Expression::Given("sharp_eval" | "sharp_include" | "sharp_require", ..)
+            | Expression::Given("sharp_eval" | "sharp_include" | "sharp_require" | "sharp_variables", ..)
             | Expression::Runtime(
                 "sharp_call_function"
                 | "sharp_call_static"
@@ -828,6 +834,10 @@ impl Writer<'_> {
             }
             Expression::Given(symbol @ ("sharp_eval" | "sharp_include" | "sharp_require"), _, arguments) => {
                 self.run_text(symbol, arguments, to)?;
+            }
+            Expression::Given("sharp_variables", _, held) => {
+                let scope = self.scope(held)?;
+                self.instructions.push(Instruction::Variables { to, scope });
             }
             Expression::Assign(local, value) => {
                 let local = self.local(*local)?;

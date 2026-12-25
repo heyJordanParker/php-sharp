@@ -1,5 +1,6 @@
 //! `eval`, `include` and `require` in a text, whose code reads and writes the variables of the text that runs it.
 
+use mago_syntax::cst::Expression;
 use mago_syntax::cst::Node;
 use mago_syntax::cst::Statement;
 
@@ -8,16 +9,23 @@ use super::Front;
 use super::scope;
 use crate::mir;
 
+/// The name of the local that holds, as an array, the variables a text's code never names, which the code it runs set.
+pub const REST: &[u8] = b"{rest}";
+
 /// Gives each variable of statements that run code its local before they are written, since that code may set a
-/// variable before the statements first name it.
+/// variable before the statements first name it, and one local for the variables they never name.
 pub(super) fn declare_assigned(body: &mut Body, statements: &[Statement<'_>]) {
-    if !statements.iter().any(|statement| scope::runs_text(Node::Statement(statement))) {
+    if !statements
+        .iter()
+        .any(|statement| scope::runs_text(Node::Statement(statement)) || lists_variables(Node::Statement(statement)))
+    {
         return;
     }
     let mut variables = Vec::new();
     for statement in statements {
         scope::variables(Node::Statement(statement), &mut variables);
     }
+    variables.push(REST.to_vec());
     for name in variables {
         if !body.names.contains_key(&name) {
             let local = body.temporary((mir::Type::Mixed, None));
@@ -26,9 +34,33 @@ pub(super) fn declare_assigned(body: &mut Body, statements: &[Statement<'_>]) {
     }
 }
 
+fn lists_variables(node: Node<'_, '_>) -> bool {
+    let mut found = matches!(node, Node::FunctionCall(call) if matches!(
+        call.function,
+        Expression::Identifier(name) if name.last_segment().eq_ignore_ascii_case(b"get_defined_vars")
+    ));
+    node.visit_children(&mut |child| found = found || lists_variables(child));
+
+    found
+}
+
 impl Front<'_> {
     /// What the interpreter runs the code with: what it runs, then each variable by its name and its local.
     pub(super) fn run_from_text(
+        &self,
+        body: &Body,
+        symbol: &'static str,
+        arguments: Vec<mir::Expression>,
+    ) -> mir::Expression {
+        self.with_variables(body, symbol, arguments)
+    }
+
+    /// PHP's `get_defined_vars` in a text.
+    pub(super) fn defined_variables(&self, body: &Body) -> mir::Expression {
+        self.with_variables(body, "sharp_variables", Vec::new())
+    }
+
+    fn with_variables(
         &self,
         body: &Body,
         symbol: &'static str,

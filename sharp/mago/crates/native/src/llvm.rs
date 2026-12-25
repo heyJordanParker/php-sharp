@@ -2810,6 +2810,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         self.builder.build_call(self.runtime.arrays.operator, &arguments, "")?;
         self.release(one)?;
         self.release(two)?;
+        self.crossed()?;
 
         Ok(self.builder.build_load(value_type(self.context, Type::Mixed), out, "")?)
     }
