@@ -54,6 +54,7 @@ use mago_database::file::File;
 use mago_database::file::FileId;
 use mago_database::file::FileType;
 use mago_database::file::FolderNamespace;
+use mago_database::loader::mark_sharp_file;
 use mago_database::membership::CanonicalFolders;
 use mago_database::membership::WorkspaceMatcher;
 use mago_hash::HashMap;
@@ -68,6 +69,7 @@ use mago_reporting::Level;
 use mago_server::Server;
 use mago_server::Settings as ServerSettings;
 use mago_sharp_lean::Lean;
+use mago_span::Span;
 use mago_word::Word;
 use mago_word::word;
 
@@ -307,6 +309,7 @@ impl AnalyzeCommand {
 
         let load_inputs_duration;
         let service_run_start;
+        let mut saved = None;
         if let Some(external_analyzer) = external_analyzer {
             orchestrator.set_external_analyzer_handle(external_analyzer);
         }
@@ -346,6 +349,7 @@ impl AnalyzeCommand {
                     .then(|| hosts_key(&configuration).to_vec());
                 let mut server = restored_server(&configuration, &orchestrator, hosts.as_deref())?;
                 if let Some((name, content)) = stdin_override {
+                    saved = Some(SavedIssues::of(&mut server, &name));
                     let database = server.database_mut();
                     match database.get_id(name.as_bytes()) {
                         Some(id) => {
@@ -353,12 +357,14 @@ impl AnalyzeCommand {
                         }
                         None => {
                             let path = workspace.join(&name);
-                            database.add(File::new(
+                            let mut file = File::new(
                                 Cow::Owned(name.into_bytes()),
                                 FileType::Host,
                                 Some(path),
                                 Cow::Owned(content),
-                            ));
+                            );
+                            mark_sharp_file(&mut file, workspace);
+                            database.add(file);
                         }
                     }
                 }
@@ -480,6 +486,9 @@ impl AnalyzeCommand {
             })
         });
         let service_run_duration = service_run_start.map(|s| s.elapsed());
+        if let Some(saved) = saved {
+            issues = saved.added_elsewhere(issues);
+        }
         let database = server.database_mut();
 
         if let Some(scope) = &scope {
@@ -565,6 +574,39 @@ fn in_scope(scope: Option<&WorkspaceMatcher>) -> impl Fn(&File) -> bool + '_ {
         scope.is_none_or(|scope| {
             file.path.as_deref().is_some_and(|path| scope.contains(path, &CanonicalFolders::default()))
         })
+    }
+}
+
+/// The issues of the saved project, which the check of a pending text prints in the written file alone: in another
+/// file it prints only what the text adds.
+struct SavedIssues {
+    written: FileId,
+    elsewhere: HashSet<(Option<String>, String, Option<Span>)>,
+}
+
+impl SavedIssues {
+    /// What `server`, restored and not yet given the pending text of the file `name`, holds of the saved project.
+    fn of(server: &mut Server, name: &str) -> Self {
+        let written = FileId::new(name.as_bytes());
+        let mut issues = server.kept_issues();
+        issues.extend(walk_tests(server.codebase(), server.symbol_references()).refusals);
+
+        Self { written, elsewhere: issues.iter().map(Self::named).collect() }
+    }
+
+    /// What tells `issue` apart from another: the text of the written file moves no line of another file.
+    fn named(issue: &Issue) -> (Option<String>, String, Option<Span>) {
+        (issue.code.clone(), issue.message.clone(), issue.primary_span())
+    }
+
+    fn added_elsewhere(&self, issues: IssueCollection) -> IssueCollection {
+        issues
+            .into_iter()
+            .filter(|issue| {
+                issue.primary_span().is_some_and(|span| span.file_id == self.written)
+                    || !self.elsewhere.contains(&Self::named(issue))
+            })
+            .collect()
     }
 }
 
