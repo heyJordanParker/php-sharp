@@ -639,11 +639,27 @@ fn analyze<'ctx, 'ast, 'arena>(
             }
         }
 
+        let is_refused = |ty: &TUnion| ty.types.iter().any(|atomic| matches!(atomic, TAtomic::Error));
+        // The types the last pass started from.
+        let mut started_from = original_parent_context.locals.clone();
+
         let mut i = 0;
         while i <= assignment_depth {
             let mut variables_to_remove = Vec::new();
 
             loop_scope.iteration_count += 1;
+
+            // The type of a refused expression absorbs every check of it, and the loop keeps only the last pass's
+            // issues. So a local the last pass wrote a refused expression to starts the next pass as it started that
+            // one, which refuses the expression again.
+            for (variable_id, ty) in &mut continue_context.locals {
+                if is_refused(ty)
+                    && let Some(started) = started_from.get(variable_id)
+                    && !is_refused(started)
+                {
+                    *ty = Rc::clone(started);
+                }
+            }
 
             let mut has_changes = pre_loop_context
                 .locals
@@ -762,6 +778,8 @@ fn analyze<'ctx, 'ast, 'arena>(
 
             continue_context.clauses.clone_from(&pre_loop_context.clauses);
             continue_context.by_reference_constraints.clone_from(&pre_loop_context.by_reference_constraints);
+
+            started_from.clone_from(&continue_context.locals);
 
             let (result, new_recorded_issues) = context.record(|context| -> Result<LoopScope, AnalysisError> {
                 let loop_scope = in_loop_scope(artifacts, loop_scope, |artifacts| {
