@@ -212,6 +212,10 @@ pub fn analyze<'ctx, 'arena>(
             dropped_readonly = true;
         }
 
+        if let Some(value_span) = assigned_value_span {
+            crate::async_call::expect_value(context, value_span, &resolved_property.property_type);
+        }
+
         let type_match_found = !dropped_readonly
             && union_comparator::is_contained_by(
                 context.codebase,
