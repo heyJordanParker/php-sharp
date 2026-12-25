@@ -469,6 +469,11 @@ const FUNCTIONS: &[(&str, Function)] = &[
 
         Ok(Mixed::Bool(names::has_class(name)))
     }),
+    ("register_shutdown_function(callable $callback, mixed ...$args)", |a| {
+        handlers::register_shutdown(at(a, 0).clone(), a.get(1..).unwrap_or_default().to_vec());
+
+        Ok(Mixed::Null)
+    }),
 ];
 
 /// The argument at the place, which a function reads only where the table says it is given.
