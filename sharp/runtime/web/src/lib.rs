@@ -9,8 +9,9 @@ use std::cell::{Cell, RefCell};
 use std::ffi::{CStr, c_char, c_int};
 use std::os::unix::ffi::OsStrExt;
 use std::process::ExitCode;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::AtomicBool;
 
+use sharp_runtime::ending::{ENDED, set_ended, sharp_request_ended};
 use sharp_runtime::value::Reference;
 use sharp_runtime::{budget, throw};
 use sharp_server::{App, Request, Serving, Settings};
@@ -21,35 +22,11 @@ type Handle = unsafe extern "C" fn(thrown: *mut Option<Reference>);
 thread_local! {
     /// What the request this thread answers has written.
     static RESPONSE: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
-    /// Whether the request this thread answers ran past `request-timeout`, which the server's heartbeat sets.
-    static ENDED: AtomicBool = const { AtomicBool::new(false) };
     /// Whether this thread is answering a request, and whether that request took the process past its memory budget.
     static ANSWERING: Cell<bool> = const { Cell::new(false) };
     static EXHAUSTED: Cell<bool> = const { Cell::new(false) };
     /// `request-timeout`'s seconds, which the log names.
     static SECONDS: Cell<i64> = const { Cell::new(0) };
-}
-
-/// How many threads answer a request that has to end, which the compiled program reads.
-#[unsafe(export_name = "sharp_ending")]
-pub static SHARP_ENDING: AtomicUsize = AtomicUsize::new(0);
-
-/// Whether the request this thread answers has to end.
-#[unsafe(no_mangle)]
-pub extern "C" fn sharp_request_ended() -> bool {
-    ENDED.with(|ended| ended.load(Ordering::Relaxed))
-}
-
-/// Ends the request of the thread that `ended` belongs to, or clears what ended its last one.
-fn set_ended(ended: &AtomicBool, value: bool) {
-    if ended.swap(value, Ordering::Relaxed) == value {
-        return;
-    }
-    if value {
-        SHARP_ENDING.fetch_add(1, Ordering::Relaxed);
-    } else {
-        SHARP_ENDING.fetch_sub(1, Ordering::Relaxed);
-    }
 }
 
 /// Adds `length` bytes at `text` to the response.
