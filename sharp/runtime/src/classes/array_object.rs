@@ -70,6 +70,17 @@ fn held_of(object: &Reference) -> Option<&Held> {
     object.held_by::<Held>(&OBJECT).or_else(|| object.held_by::<Held>(&ITERATOR))
 }
 
+/// What a `foreach` of an object of either class reaches from the position. It moves an iterator's own place, which
+/// `current` reads in the loop.
+pub(crate) fn walked(object: &Reference, from: usize) -> Option<Option<(usize, Option<Key>, Mixed)>> {
+    if let Some(held) = object.held_by::<Held>(&ITERATOR) {
+        held.at.set(from);
+    }
+    let array = array_of(object)?;
+
+    Some(array.entry_from(from).map(|(next, key, value)| (next, Some(key), value)))
+}
+
 /// The array the object holds, where it is an object of either class.
 pub(crate) fn array_of(object: &Reference) -> Option<Array> {
     held_of(object).map(|held| held.array.borrow().clone())
