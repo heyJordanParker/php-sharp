@@ -11,6 +11,8 @@ void sharp_pool_run(HashTable *items, zend_fcall_info *fci, zend_fcall_info_cach
 
 void sharp_pool_startup(void);
 void sharp_pool_shutdown(void);
+/* Whether the calling thread is one of the pool's. */
+bool sharp_pool_thread_runs(void);
 
 /* The .sharp/autoload.php of the project `file` is in, or NULL outside one, spec section 27. */
 zend_string *sharp_autoload_of(const zend_string *file);
