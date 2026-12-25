@@ -420,7 +420,7 @@ enum Instruction {
     InstanceOf {
         to: Register,
         from: Register,
-        name: u32,
+        class: Register,
     },
     Check {
         mask: u16,
@@ -1260,9 +1260,16 @@ fn run_frames(
                         }
                     }
                 }
-                Instruction::InstanceOf { to, from, name } => {
-                    let class = written.texts.get(name as usize).ok_or(Fault::Form)?;
-                    word!(to) = i64::from(names::is_a(&value!(from), class));
+                Instruction::InstanceOf { to, from, class } => {
+                    match names::instance_of(&value!(from), &value!(class)) {
+                        Some(is) => word!(to) = i64::from(is),
+                        None => {
+                            let Some(error) = names::made(b"Error", names::NO_CLASS_NAME) else {
+                                return Err(Fault::Form);
+                            };
+                            throw!(error);
+                        }
+                    }
                 }
                 Instruction::Instance { to, from, name, told } => {
                     let class = written.texts.get(name as usize).ok_or(Fault::Form)?;

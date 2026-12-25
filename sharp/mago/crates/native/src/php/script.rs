@@ -51,6 +51,7 @@ pub struct Script {
     /// The classes it declares, and what runs each one's constructor where it has objects.
     /// Each also says the class it extends, or nothing.
     pub made: Vec<Made>,
+    pub interfaces: Vec<(Vec<u8>, Vec<Vec<u8>>)>,
     /// The methods of those classes, their parents' among them.
     pub methods: Vec<Declaring>,
     /// The variables of the top-level statements, by name with no `$`, and the local of the first function each is.
@@ -244,7 +245,9 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
     let caught = std::mem::take(&mut front.caught);
     functions.insert(0, script);
 
-    Ok(Script { classes, functions, declared, made, methods, variables, caught })
+    let interfaces = front.interfaces().filter(|held| !held.name.is_empty());
+    let interfaces = interfaces.map(|held| (held.name, held.above)).collect();
+    Ok(Script { classes, functions, declared, made, interfaces, methods, variables, caught })
 }
 
 impl Front<'_> {

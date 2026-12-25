@@ -367,9 +367,10 @@ fn emit<'context>(
     let mut names_declared = None;
     let by_name =
         ["sharp_eval", "sharp_include", "sharp_require", "sharp_call_method", "sharp_property_set", "sharp_unpack"];
-    let checks_classes = module
-        .get_function("sharp_check_classes")
-        .is_some_and(|held| held.as_global_value().as_pointer_value().get_first_use().is_some());
+    let checks_classes = ["sharp_check_classes", "sharp_instance_of_named"].iter().any(|name| {
+        let held = module.get_function(name);
+        held.is_some_and(|held| held.as_global_value().as_pointer_value().get_first_use().is_some())
+    });
     if checks_classes || by_name.iter().any(|name| module.get_function(name).is_some()) {
         let constructor = module.add_function("declare.names", nothing.fn_type(&[], false), Some(Linkage::Internal));
         let builder = context.create_builder();
@@ -410,8 +411,15 @@ fn emit<'context>(
             });
             methods.push((wrapper, declared::called(context, module, &values, signature, taken)?));
         }
+        let two = [pointer.into(), pointer.into()];
+        let declare_interfaces = module.add_function("sharp_declare_interfaces", nothing.fn_type(&two, false), None);
         for (index, (class, layout)) in program.classes.iter().zip(&classes).enumerate() {
             let name = names.literal(&class.name);
+            if class.interface {
+                let above = names.literal(&class.above.join(&b'|'));
+                builder.build_call(declare_interfaces, &[name.into(), above.into()], "")?;
+                continue;
+            }
             let makes =
                 methods.iter().find(|(wrapper, _)| wrapper.class == class.name && wrapper.method == declared::MAKES);
             let make = makes.map_or_else(|| pointer.const_null(), |(_, called)| *called);
@@ -700,6 +708,7 @@ struct Arrays<'context> {
     check: FunctionValue<'context>,
     instance: FunctionValue<'context>,
     instance_of: FunctionValue<'context>,
+    instance_of_named: FunctionValue<'context>,
     check_classes: FunctionValue<'context>,
 }
 
@@ -737,6 +746,10 @@ impl<'context> Arrays<'context> {
             instance_of: declare(
                 "sharp_instance_of",
                 context.i64_type().fn_type(&[word, word, pointer, word, pointer], false),
+            ),
+            instance_of_named: declare(
+                "sharp_instance_of_named",
+                context.i64_type().fn_type(&[word, word, word, word], false),
             ),
             check_classes: declare(
                 "sharp_check_classes",
@@ -2162,7 +2175,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Expression::Cast(kind, value) => self.cast(*kind, value)?,
             Expression::Mixed(operator, one, two) => self.mixed_operator(*operator, one, two)?,
             Expression::Checked(mask, value, told, named) => self.type_checked(*mask, value, told, named)?,
-            Expression::InstanceOf(value, classes, name) => self.instance_of(value, classes, name)?.into(),
+            Expression::InstanceOf(value, class) => self.instance_of(value, class)?.into(),
             Expression::Instance(value, classes, name, told) => self.instance(value, classes, name, told)?,
             Expression::Join(parts) => self.join(parts)?,
             Expression::List(element, values) => self.list(*element, values)?,
@@ -2862,17 +2875,43 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     fn instance_of(
         &mut self,
         value: &'body Expression,
-        classes: &[ClassId],
-        name: &[u8],
+        class: &'body Expression,
     ) -> Result<IntValue<'context>, Failure> {
         let value = self.value(value)?;
         let [word, tag] = self.words(value)?;
-        let (tables, count) = self.tables(classes);
-        let name = self.literal(name);
-        let arguments = [word.into(), tag.into(), tables.into(), count.into(), name.into()];
-        let is = self.called(self.runtime.arrays.instance_of, &arguments)?.into_int_value();
-        self.release(value)?;
         let zero = self.context.i64_type().const_zero();
+        let written = match class {
+            Expression::Boxed(_, name) => match &**name {
+                Expression::Text(name) => Some(name),
+                _ => None,
+            },
+            _ => None,
+        };
+        let is = if let Some(name) = written {
+            let is_it = |held: &Vec<u8>| held.eq_ignore_ascii_case(name);
+            let classes: Vec<_> = (0..self.declared.len())
+                .map(ClassId)
+                .filter(|class| {
+                    let held = &self.declared[class.0];
+                    !held.interface && (is_it(&held.name) || held.above.iter().any(is_it))
+                })
+                .collect();
+            let (tables, count) = self.tables(&classes);
+            let name = self.literal(name);
+            let arguments = [word.into(), tag.into(), tables.into(), count.into(), name.into()];
+            self.called(self.runtime.arrays.instance_of, &arguments)?.into_int_value()
+        } else {
+            let class = self.value(class)?;
+            let [named, kind] = self.words(class)?;
+            let arguments = [word.into(), tag.into(), named.into(), kind.into()];
+            let is = self.called(self.runtime.arrays.instance_of_named, &arguments)?.into_int_value();
+            let two = self.context.i64_type().const_int(2, false);
+            let refused = self.builder.build_int_compare(IntPredicate::EQ, is, two, "")?;
+            self.release(class)?;
+            self.crossed_when(refused)?;
+            is
+        };
+        self.release(value)?;
 
         Ok(self.builder.build_int_compare(IntPredicate::NE, is, zero, "")?)
     }
