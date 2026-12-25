@@ -10,6 +10,7 @@ mod generator;
 mod write;
 
 use std::cell::Cell;
+use std::cell::OnceCell;
 use std::io::Write;
 use std::rc::Rc;
 use std::sync::atomic::AtomicUsize;
@@ -541,6 +542,12 @@ enum Instruction {
         object: Register,
         at: Register,
     },
+    /// The object of an enum's case, or the one that holds a class's statics.
+    Case {
+        to: Register,
+        class: u32,
+        case: u16,
+    },
     SetField {
         object: Register,
         at: Register,
@@ -798,12 +805,21 @@ struct Written {
     declared: Vec<u32>,
     /// Each class's function for each method slot.
     methods: Vec<Vec<Option<u32>>>,
+    /// Each class's objects that live as long as the program: an enum's cases, and the one that holds its statics.
+    cases: Vec<Vec<Case>>,
     /// The `string`s the program writes, each held once.
     texts: Vec<Text>,
     /// The classes each `catch` of a text names.
     caught: Vec<Vec<u8>>,
     /// The variables each `eval`, `include` and `require` of a text shares with what it runs.
     scopes: Vec<write::Scope>,
+}
+
+/// One object of a class, which the first instruction that reads it makes.
+struct Case {
+    /// What each field starts as.
+    fields: Vec<Mixed>,
+    object: OnceCell<Mixed>,
 }
 
 /// An open `try`.
@@ -1408,6 +1424,21 @@ fn turns(
                 Instruction::New { to, class, fields } => {
                     let declared = written.declared.get(class as usize).copied().unwrap_or(u32::MAX);
                     value!(to) = Mixed::Object(Reference::instance(class, declared, usize::from(fields)));
+                }
+                Instruction::Case { to, class, case } => {
+                    let held = written.cases.get(class as usize).and_then(|cases| cases.get(case as usize));
+                    let held = held.ok_or(Fault::Form)?;
+                    let object = held.object.get_or_init(|| {
+                        let declared = written.declared.get(class as usize).copied().unwrap_or(u32::MAX);
+                        let object = Reference::instance(class, declared, held.fields.len());
+                        for (at, value) in held.fields.iter().enumerate() {
+                            // The object has a field for each value.
+                            let _ = object.set_field(at, value.clone());
+                        }
+
+                        Mixed::Object(object)
+                    });
+                    value!(to) = object.clone();
                 }
                 Instruction::Field { to, object, at: field } => {
                     let found = object_of(&value!(object))?.field(usize::from(field)).ok_or(Fault::Form)?;
