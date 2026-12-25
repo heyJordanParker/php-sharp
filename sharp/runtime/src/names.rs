@@ -772,6 +772,38 @@ impl Names {
     }
 
     /// Whether the class is the ancestor or extends it. Both names are folded.
+    /// Whether `ancestor` is above the class of the folded name `class`, as its parent or its interface.
+    fn reaches(&self, class: &[u8], ancestor: &[u8]) -> bool {
+        self.classes.get(class).is_some_and(|held| {
+            std::iter::once(&held.parent).chain(&held.interfaces).filter(|above| !above.is_empty()).any(|above| {
+                let above = self.named(above);
+
+                above == ancestor || self.reaches(&above, ancestor)
+            })
+        })
+    }
+
+    /// Adds the interfaces of the class of the folded name, those of its parent first.
+    fn gather(&self, class: &[u8], interfaces: &mut Vec<Vec<u8>>) {
+        let Some(held) = self.classes.get(class) else {
+            return;
+        };
+        if !held.parent.is_empty() {
+            self.gather(&self.named(&held.parent), interfaces);
+        }
+        for interface in &held.interfaces {
+            let interface = self.named(interface);
+            self.gather(&interface, interfaces);
+            if !interfaces.contains(&interface) {
+                interfaces.push(interface);
+            }
+        }
+    }
+
+    fn declared_name(&self, key: &[u8]) -> Vec<u8> {
+        self.classes.get(key).map_or_else(|| key.to_vec(), |class| class.name.clone())
+    }
+
     fn descends(&self, class: &[u8], ancestor: &[u8]) -> bool {
         let mut at = class;
         while at != ancestor {
@@ -1296,6 +1328,39 @@ pub(crate) fn constructor_is_hidden(class: &[u8]) -> bool {
     let constructor = held.and_then(|held| held.methods.get(b"__construct".as_slice()));
 
     constructor.is_some_and(|method| method.visibility != Visibility::Public)
+}
+
+/// Whether the class of the first name extends or implements the one of the second, or is it where `itself` counts.
+#[must_use]
+pub fn extends(class: &[u8], of: &[u8], itself: bool) -> bool {
+    let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
+    let (class, of) = (names.named(class), names.named(of));
+
+    if class == of { itself && names.classes.contains_key(&class) } else { names.reaches(&class, &of) }
+}
+
+/// The classes above the class of the name, as each declares its name, the nearest first.
+#[must_use]
+pub fn parents_of(class: &[u8]) -> Vec<Vec<u8>> {
+    let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
+    let mut parents = Vec::new();
+    let mut at = names.named(class);
+    while let Some(parent) = names.classes.get(&at).map(|held| &held.parent).filter(|parent| !parent.is_empty()) {
+        at = names.named(parent);
+        parents.push(names.declared_name(&at));
+    }
+
+    parents
+}
+
+/// Each interface the class of the name implements, or takes from above it, as each declares its name.
+#[must_use]
+pub fn interfaces_of(class: &[u8]) -> Vec<Vec<u8>> {
+    let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
+    let mut interfaces = Vec::new();
+    names.gather(&names.named(class), &mut interfaces);
+
+    interfaces.iter().map(|interface| names.declared_name(interface)).collect()
 }
 
 /// The name as the class declares it.
