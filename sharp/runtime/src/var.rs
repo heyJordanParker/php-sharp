@@ -1,5 +1,6 @@
 //! ext/standard/var.c.
 
+use crate::classes::std_class;
 use crate::console;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
@@ -187,9 +188,35 @@ fn export(value: &Mixed, level: usize, written: &mut Vec<u8>) {
         Mixed::Array(array) => export_array(array, level, written),
         Mixed::Map(table) => export_array(&Array::of_map(table), level, written),
         Mixed::Set(table) => export_array(&Array::of_set(table), level, written),
-        Mixed::Object(_) => panic!("an object's form needs its class"),
+        Mixed::Object(object) => match std_class::properties(object) {
+            Some(properties) => export_std_class(&properties, level, written),
+            None => panic!("an object's form needs its class"),
+        },
         Mixed::Resource(_) => written.extend_from_slice(b"NULL"),
     }
+}
+
+fn export_std_class(properties: &Array, level: usize, written: &mut Vec<u8>) {
+    let indent = |written: &mut Vec<u8>, spaces: usize| written.resize(written.len() + spaces, b' ');
+    if level > 1 {
+        written.push(b'\n');
+        indent(written, level - 1);
+    }
+    written.extend_from_slice(b"(object) array(\n");
+    for (key, value) in properties.iter() {
+        indent(written, level + 2);
+        match key {
+            Key::Word(key) => written.extend_from_slice(itoa::Buffer::new().format(key).as_bytes()),
+            Key::Text(key) => export_text(&key, written),
+        }
+        written.extend_from_slice(b" => ");
+        export(&value, level + 2, written);
+        written.extend_from_slice(b",\n");
+    }
+    if level > 1 {
+        indent(written, level - 1);
+    }
+    written.push(b')');
 }
 
 fn export_text(text: &[u8], written: &mut Vec<u8>) {
