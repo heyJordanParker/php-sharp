@@ -25,10 +25,10 @@ fn boolean_reads_the_words_php_reads() {
 #[test]
 fn ip_takes_both_versions_of_an_address() {
     for valid in ["0.0.0.0", "255.255.255.255", "::", "::1", "2001:db8::8a2e:370:7334", "::ffff:192.0.2.1"] {
-        assert!(ip(valid.as_bytes()), "{valid}");
+        assert!(ip(valid.as_bytes(), 0), "{valid}");
     }
     for invalid in ["", "1.2.3", "1.2.3.4.5", "256.1.1.1", "01.2.3.4", ":1", "1::2::3", "12345::", "1:2:3:4:5:6:7"] {
-        assert!(!ip(invalid.as_bytes()), "{invalid}");
+        assert!(!ip(invalid.as_bytes(), 0), "{invalid}");
     }
 }
 
@@ -83,4 +83,35 @@ fn url_needs_a_scheme_and_a_host_it_can_read() {
     ] {
         assert!(!url(invalid.as_bytes()), "{invalid}");
     }
+}
+
+#[test]
+fn numbers_are_read_as_the_int_and_float_filters_read_them() {
+    use sharp_runtime::filter::ALLOW_HEX;
+    use sharp_runtime::filter::ALLOW_OCTAL;
+    use sharp_runtime::filter::ALLOW_THOUSAND;
+    use sharp_runtime::filter::float;
+    use sharp_runtime::filter::int;
+
+    assert_eq!(int(b" -42\n", 0), Some(-42));
+    assert_eq!(int(b"-9223372036854775808", 0), Some(i64::MIN));
+    assert_eq!(int(b"9223372036854775808", 0), None);
+    assert_eq!(int(b"012", 0), None);
+    assert_eq!(int(b"012", ALLOW_OCTAL), Some(10));
+    assert_eq!(int(b"0x1A", ALLOW_HEX), Some(26));
+    assert_eq!(float(b"1,234.5e1", ALLOW_THOUSAND, b'.', b"',."), Some(12345.0));
+    assert_eq!(float(b"1,23.5", ALLOW_THOUSAND, b'.', b"',."), None);
+    assert_eq!(float(b"1e", 0, b'.', b""), None);
+}
+
+#[test]
+fn ip_flags_leave_out_the_ranges_set_aside() {
+    let no_private = 0x0080_0000;
+    let global = 0x2000_0000;
+
+    assert!(!ip(b"192.168.0.1", no_private));
+    assert!(ip(b"8.8.8.8", no_private | global));
+    assert!(!ip(b"127.0.0.1", global));
+    assert!(!ip(b"::1", 0x0040_0000));
+    assert!(!ip(b"8.8.8.8", 0x0020_0000));
 }
