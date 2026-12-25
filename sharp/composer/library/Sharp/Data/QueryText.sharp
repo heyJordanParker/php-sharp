@@ -3,8 +3,6 @@ namespace Sharp.Data;
 import Sharp.Internal;
 import Sharp.Time.Instant;
 
-// The SQL of one query lambda for each database, with the markers the compiler writes for its captured values, and the
-// captured values. Writing it for a database gives the SQL with `?` for each value and the values in order.
 internal final class QueryText
 {
     internal QueryText(
@@ -15,7 +13,6 @@ internal final class QueryText
         private List<string> decimals,
     ) {}
 
-    // The SQL for `dialect` and the values it binds, which it adds to `parameters`.
     internal string write(Dialect dialect, QueryParameters parameters)
     {
         if (dialect == Dialect.Sqlite && !this.decimals.isEmpty()) {
@@ -29,7 +26,6 @@ internal final class QueryText
         return QueryText.expand(template, this.values, dialect, parameters);
     }
 
-    // A value as a column holds it.
     private static Any? cell(Any? value, Dialect dialect)
     {
         if (value == null) {

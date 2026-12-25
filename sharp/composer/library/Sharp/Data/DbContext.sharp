@@ -9,9 +9,6 @@ import Sharp.Time.Date;
 import Sharp.Time.Instant;
 import Throwable;
 
-// A unit of work over a `Database`, as Entity Framework Core's `DbContext`: an app's context declares a property for each
-// of its tables, `public DbSet<User> users => this.set<User>();`, and a module binds it `scoped`. It tracks the entities
-// its sets add and read, and `saveChanges` writes what changed in one transaction.
 public class DbContext
 {
     private Map<string, EntityModel> models = [:];
@@ -22,13 +19,9 @@ public class DbContext
         private Database database,
     ) {}
 
-    // The set of the entities of class `T`, which names its table with `[Table]`.
     [EntityType]
     public DbSet<T> set<T : Object>() => new DbSet<T>(this, typeof(T));
 
-    // Writes every added, changed and removed entity in one transaction, one statement per row, and gives how many rows
-    // it wrote. It fills each key and foreign key. A refused row rolls everything back, and the context keeps its unsaved
-    // changes.
     public async int saveChanges()
     {
         this.detectChanges();
@@ -86,8 +79,6 @@ public class DbContext
         return loaded;
     }
 
-    // The rows of the query with the relations it includes, from one statement: each row holds a parent and one row of
-    // each included relation, and the rows of one parent become one entity whose list holds each of them.
     private async List<T> loadIncluding<T : Object>(Class<T> type, Query query)
     {
         const model = this.modelOf(type);
@@ -114,8 +105,6 @@ public class DbContext
         return this.included(model, type, joins, await this.database.query(sql, parameters.values()), dialect);
     }
 
-    // The entities `rows` hold, each with the relations of `joins` filled. A method of its own, as `Internal.fill` reads
-    // the code that calls it from the frame below its caller, which an awaiting method's is not.
     private List<T> included<T : Object>(
         EntityModel model,
         Class<T> type,
@@ -166,7 +155,6 @@ public class DbContext
         return loaded;
     }
 
-    // The join that loads the relation `name` of `model`, as the `position`th of its query.
     private IncludeJoin joinOf(EntityModel model, string name, int position)
     {
         const prefix = `i${position}_`;
@@ -206,7 +194,6 @@ public class DbContext
         );
     }
 
-    // The entity `row` holds, which the context tracks: the one it tracks already when it has read the key before.
     private T entityOf<T : Object>(EntityModel model, Class<T> type, Map<string, Any?> row, Dialect dialect)
     {
         const key = model.keys.map(column => this.readColumn(column, row, dialect));
@@ -251,7 +238,6 @@ public class DbContext
             ? Dialect.MySql
             : this.database is PostgresDatabase ? Dialect.Postgres : Dialect.Sqlite;
 
-    // Marks each tracked entity whose columns differ from what was read or saved as modified.
     private void detectChanges()
     {
         for (const entry of this.entries) {
@@ -261,7 +247,6 @@ public class DbContext
         }
     }
 
-    // The statements of the changes, each insert after the inserts of the entities it points at.
     private List<Step> plan(Dialect dialect)
     {
         List<Step> steps = [];
@@ -320,8 +305,6 @@ public class DbContext
         return steps;
     }
 
-    // The step of `entry`, whose values are those of `columns`, where the key of an entity that an earlier insert saves
-    // is read when the step runs.
     private Step step(
         EntityEntry entry,
         StepKind kind,
@@ -352,7 +335,6 @@ public class DbContext
         return new Step(entry, kind, sql, values, binds);
     }
 
-    // Runs the statements in order, where only the database is reachable.
     private static async int run(Database database, List<Step> steps, Dialect dialect)
     {
         int written = 0;
@@ -388,7 +370,6 @@ public class DbContext
         return written;
     }
 
-    // Gives each inserted entity its key, and each entity its foreign keys.
     private void fill(List<Step> steps)
     {
         for (const step of steps) {
@@ -417,7 +398,6 @@ public class DbContext
 
     private static int asInt(Any? value) => value is int number ? number : global.intval(value);
 
-    // Whether every entity `entry` points at is saved, which is not one of the `waiting` ones.
     private bool isReady(EntityEntry entry, List<EntityEntry> waiting)
     {
         for (const relation of entry.model.relations) {
@@ -433,13 +413,11 @@ public class DbContext
         return true;
     }
 
-    // The entity `relation` of `entry` points at, or null when it points at none.
     private Object? relatedOf(EntityEntry entry, EntityRelation relation) =>
         relation.property.isInitialized(entry.entity) && relation.property.get(entry.entity) is Object related
             ? related
             : null;
 
-    // Takes each saved entity into the state a read one is in, and forgets each deleted one.
     private void settle()
     {
         for (const entry of this.entries) {
@@ -461,7 +439,6 @@ public class DbContext
     private static string identityKey(EntityModel model, List<Any?> key) =>
         model.table + "#" + (global.json_encode(key) as string ?? "");
 
-    // The key of the entity `relation` of `entry` points at, or null when it points at none.
     private Any? keyOf(EntityEntry entry, EntityRelation relation)
     {
         const related = this.relatedOf(entry, relation);
@@ -476,11 +453,9 @@ public class DbContext
             : null;
     }
 
-    // The cells of the entity's key columns, in the order of the key's column names.
     private List<Any?> readKey(EntityEntry entry, Dialect dialect) =>
         entry.model.keys.flatMap(column => this.cellsOfColumn(column, column.property.get(entry.entity), dialect));
 
-    // The condition that picks the row of a key, as `a = ? AND b = ?`.
     private static string keyTest(EntityModel model) =>
         model
             .keys
@@ -488,7 +463,6 @@ public class DbContext
             .map(name => `${name} = ?`)
             .join(" AND ");
 
-    // The cells a column holds `value` as: one, or one for each field of a struct.
     private List<Any?> cellsOfColumn(EntityColumn column, Any? value, Dialect dialect)
     {
         const bare = column.type.isNullable() ? column.type.nonNullable() : column.type;
@@ -516,7 +490,6 @@ public class DbContext
         return type.encode(value);
     }
 
-    // The values of the entity's columns as one text, which differs from the text of an earlier read when a column changed.
     private string snapshotOf(EntityModel model, Object entity)
     {
         const dialect = this.dialect();
@@ -562,7 +535,6 @@ public class DbContext
         return entity;
     }
 
-    // The value of `column` in `row`, as the property's type holds it.
     private Any? readColumn(EntityColumn column, Map<string, Any?> row, Dialect dialect)
     {
         const bare = column.type.isNullable() ? column.type.nonNullable() : column.type;
@@ -603,8 +575,6 @@ public class DbContext
         return type.parse(cell).unwrap();
     }
 
-    // An `Instant` as a column holds it: fixed-width ISO 8601 text in UTC, and for MySQL's DATETIME(6) the same without
-    // the `T` and `Z`.
     internal static string instantText(Instant instant, Dialect dialect)
     {
         const iso = global.substr(instant.toString(), 0, 19);
@@ -615,8 +585,6 @@ public class DbContext
             : `${iso}.${micros}Z`;
     }
 
-    // The ISO 8601 text of a column's `Instant` as MySQL ("2026-10-22 18:30:00.000000") and PostgreSQL
-    // ("2026-10-22 18:30:00+00") give it, which `Instant.parse` reads.
     private static string isoOf(string text)
     {
         const spaced = global.preg_replace("/^(\\d{4}-\\d{2}-\\d{2}) /", "$1T", text) as string ?? text;
@@ -630,7 +598,6 @@ public class DbContext
     private static string columnOf(EntityModel model, string property) =>
         model.columns.firstOrNull(column => column.property.name == property)?.name ?? property;
 
-    // The class name without its namespace, as the messages write it.
     private static string shortName(Class<Any?> type)
     {
         const name = type.name();
@@ -638,7 +605,6 @@ public class DbContext
         return global.substr(name, (global.strrpos(name, ".") as int ?? -1) + 1);
     }
 
-    // The error for a row the database refused, which names the entity and the constraint it broke.
     private static SaveChangesError refusal(EntityModel model, Throwable failure)
     {
         const name = DbContext.shortName(model.type);
