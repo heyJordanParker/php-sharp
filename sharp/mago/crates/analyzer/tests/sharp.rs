@@ -1976,6 +1976,23 @@ fn null_coalescing_assignment_makes_a_local_non_null_as_in_php() {
     assert_eq!(codes(&sharp_issues), codes(&php_issues));
 }
 
+/// A method call on an index read resolves on the collection the index's place declares, as one on a local or a
+/// property does, after a check has left the value holding nothing.
+#[test]
+fn a_method_on_an_index_read_resolves_on_the_declared_collection() {
+    let sharp = "namespace Demo;\n\nclass Shelf\n{\n    private List<string> field = [];\n\n    public string run(Map<string, List<string>> rows, string key)\n    {\n        List<string> local = [\"\"];\n        List<List<string>> found = [[\"\"], []];\n        this.field = [\"\"];\n        string text = \"\";\n        bool held = false;\n        if (local.isEmpty()) {\n            text = local.join(\";\");\n            held = local.isEmpty() || local.slice(0, 1).isEmpty();\n        }\n        if (this.field.isEmpty()) {\n            text = this.field.join(\";\");\n            held = this.field.isEmpty() || this.field.slice(0, 1).isEmpty();\n        }\n        if (found[0].isEmpty()) {\n            text = found[0].join(\";\");\n            held = found[0].isEmpty() || found[0].slice(0, 1).isEmpty();\n        }\n        if (rows[key]?.isEmpty() ?? false) {\n            text = rows[key]?.join(\";\") ?? \"\";\n            held = (rows[key]?.isEmpty() ?? false) || (rows[key]?.slice(0, 1).isEmpty() ?? false);\n        }\n        found[1].add(\"\");\n        if (!found[1].isEmpty()) {\n            return text;\n        }\n        return held ? found[1].join(\"; \") : text;\n    }\n}\n";
+
+    assert_eq!(issues(("src/Demo/Shelf.sharp", sharp), &[]), Vec::<String>::new());
+}
+
+/// A check that leaves a filled list's element holding nothing still types each call on that element.
+#[test]
+fn a_call_on_an_index_read_is_typed_after_a_check_that_leaves_it_holding_nothing() {
+    let sharp = "namespace Demo;\n\nclass Shelf\n{\n    public void run()\n    {\n        List<List<string>> found = [[], []];\n        found[1].add(\"\");\n        if (!found[1].isEmpty()) {\n            return;\n        }\n        string joined = found[1].join(\";\");\n    }\n}\n";
+
+    assert_eq!(issues(("src/Demo/Shelf.sharp", sharp), &[]), Vec::<String>::new());
+}
+
 /// A `??` whose right side never returns narrows its left side, and each error inside the left side is reported once.
 #[test]
 fn an_error_on_the_left_of_null_coalescing_with_a_throw_is_reported_once() {
