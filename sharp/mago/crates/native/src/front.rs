@@ -5314,7 +5314,7 @@ impl<'program> Front<'program, '_> {
         // A literal that lands where values of any type are read takes each as one.
         if let Some(kind) = kind
             && let Expression::Array(array) = expression.unparenthesized()
-            && !array.elements.is_empty()
+            && (!array.elements.is_empty() || kind == Type::Mixed)
             && let Some(literal) = self.any_literal(body, expression, array, kind)?
         {
             return Ok(literal);
