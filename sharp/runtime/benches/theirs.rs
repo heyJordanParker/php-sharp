@@ -558,6 +558,31 @@ fn main() {
     for (size, value) in [("short", 0.5f64), ("long", 0.123_456_789)] {
         case("sqrt", size, None, || black_box(value).sqrt());
         case("sin", size, None, || black_box(value).sin());
+        for (name, function) in [
+            ("acos", f64::acos as fn(f64) -> f64),
+            ("asin", f64::asin as fn(f64) -> f64),
+            ("atan", f64::atan as fn(f64) -> f64),
+            ("atanh", f64::atanh as fn(f64) -> f64),
+            ("cos", f64::cos as fn(f64) -> f64),
+            ("cosh", f64::cosh as fn(f64) -> f64),
+            ("exp", f64::exp as fn(f64) -> f64),
+            ("log10", f64::log10 as fn(f64) -> f64),
+            ("sinh", f64::sinh as fn(f64) -> f64),
+            ("tan", f64::tan as fn(f64) -> f64),
+            ("tanh", f64::tanh as fn(f64) -> f64),
+            ("asinh", f64::asinh as fn(f64) -> f64),
+            ("expm1", f64::exp_m1 as fn(f64) -> f64),
+            ("log1p", f64::ln_1p as fn(f64) -> f64),
+            ("deg2rad", f64::to_radians as fn(f64) -> f64),
+            ("rad2deg", f64::to_degrees as fn(f64) -> f64),
+        ] {
+            case(name, size, None, || function(black_box(value)));
+        }
+        case("acosh", size, None, || black_box(value + 1.0).acosh());
+        case("fmod", size, None, || black_box(100.5) % black_box(value));
+        case("fpow", size, None, || black_box(value).powf(black_box(3.5)));
+        case("hypot", size, None, || black_box(value).hypot(black_box(3.5)));
+        case("pi", size, None, || std::f64::consts::PI);
         case("log", size, None, || black_box(value).ln());
         answered!("round", size, |v| format!("{v:.6}").into_bytes(), (black_box(value) * 100.0).round() / 100.0);
         case("random_int", size, None, || rand::Rng::random_range(&mut rand::rng(), black_box(1)..=1_000_000));
@@ -565,6 +590,8 @@ fn main() {
     for (size, value) in [("short", 255i64), ("long", i64::MAX)] {
         answered!("intdiv", size, |v| text(v), black_box(value).checked_div(7).unwrap_or_default());
         answered!("dechex", size, |v| v, format!("{:x}", black_box(value)).into_bytes());
+        answered!("decbin", size, |v| v, format!("{:b}", black_box(value)).into_bytes());
+        answered!("decoct", size, |v| v, format!("{:o}", black_box(value)).into_bytes());
     }
     for (size, value) in [("short", "ff"), ("long", "7fffffffffffff")] {
         answered!("hexdec", size, |v| text(v), i64::from_str_radix(black_box(value), 16).unwrap_or_default());
@@ -826,6 +853,9 @@ fn stored() {
         let words: Vec<String> = (0..count).map(|at| format!("it's {at}")).collect();
         let text = b"abcdefgh".repeat(count as usize);
         case("array_sum", size, None, || black_box(&numbers).iter().try_fold(0i64, |sum, one| sum.checked_add(*one)));
+        case("array_product", size, None, || {
+            black_box(&numbers).iter().try_fold(1i64, |product, one| product.checked_mul(*one))
+        });
         case("md5", size, None, || {
             let digest = <md5::Md5 as md5::Digest>::digest(black_box(&text));
             digest.iter().fold(String::with_capacity(32), |mut hex, byte| {

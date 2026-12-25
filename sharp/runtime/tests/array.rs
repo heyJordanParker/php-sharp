@@ -16,6 +16,7 @@ use sharp_runtime::array::array_keys;
 use sharp_runtime::array::array_map;
 use sharp_runtime::array::array_merge;
 use sharp_runtime::array::array_pad;
+use sharp_runtime::array::array_product;
 use sharp_runtime::array::array_reduce;
 use sharp_runtime::array::array_replace;
 use sharp_runtime::array::array_reverse;
@@ -324,4 +325,15 @@ fn range_counts_as_phps_does() {
     let refused = "range(): Argument #3 ($step) cannot be 0".to_owned();
     assert_eq!(counted(Mixed::Int(1), Mixed::Int(2), Some(0)), Err(refused));
     assert_eq!(warned, ["range(): Argument #1 ($start) must not be empty, casted to 0"]);
+}
+
+#[test]
+fn array_product_multiplies_what_php_multiplies() {
+    let mut warnings = Vec::new();
+    let mut warn = |warning: &str| warnings.push(warning.to_owned());
+    let values = [Mixed::Int(3), Mixed::Bool(true), Mixed::text(b"2.5"), Mixed::Array(Array::new())];
+    assert!(matches!(array_product(&Array::list(values), &mut warn), Mixed::Float(product) if product == 7.5));
+    assert!(matches!(array_product(&Array::new(), &mut warn), Mixed::Int(1)));
+    assert!(matches!(array_product(&Array::list([Mixed::Int(i64::MAX), Mixed::Int(2)]), &mut warn), Mixed::Float(_)));
+    assert_eq!(warnings, ["array_product(): Multiplication is not supported on type array"]);
 }

@@ -236,10 +236,20 @@ foreach (['short' => 0.5, 'long' => 0.123456789] as $size => $value) {
     }
     run('round', $size, 'round($value, 2)', ['value' => $value], static fn (float $answer): string => sprintf('%.6f', $answer));
     run('random_int', $size, 'random_int(1, 1000000)');
+    foreach (['acos', 'asin', 'asinh', 'atan', 'atanh', 'cos', 'cosh', 'deg2rad', 'exp', 'expm1', 'log10', 'log1p', 'rad2deg', 'sinh', 'tan', 'tanh'] as $name) {
+        run($name, $size, "$name(\$value)", ['value' => $value]);
+    }
+    run('acosh', $size, 'acosh($value)', ['value' => $value + 1.0]);
+    run('fmod', $size, 'fmod(100.5, $value)', ['value' => $value]);
+    run('fpow', $size, 'fpow($value, 3.5)', ['value' => $value]);
+    run('hypot', $size, 'hypot($value, 3.5)', ['value' => $value]);
+    run('pi', $size, 'pi()');
 }
 foreach (['short' => 255, 'long' => PHP_INT_MAX] as $size => $value) {
     run('intdiv', $size, 'intdiv($value, 7)', ['value' => $value], $same);
     run('dechex', $size, 'dechex($value)', ['value' => $value], $same);
+    run('decbin', $size, 'decbin($value)', ['value' => $value], $same);
+    run('decoct', $size, 'decoct($value)', ['value' => $value], $same);
 }
 foreach (['short' => 'ff', 'long' => '7fffffffffffff'] as $size => $value) {
     run('hexdec', $size, 'hexdec($value)', ['value' => $value], $same);
@@ -364,6 +374,7 @@ foreach (['short' => 8, 'long' => 1000] as $size => $entries) {
         'text' => str_repeat('abcdefgh', $entries),
     ];
     run('array_sum', $size, 'array_sum($numbers)', $given);
+    run('array_product', $size, 'array_product($numbers)', $given);
     run('md5', $size, 'md5($text)', $given);
     run('serialize', $size, 'serialize($words)', $given);
     run('var_export', $size, 'var_export($words, true)', $given);

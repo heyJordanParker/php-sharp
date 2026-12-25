@@ -23,11 +23,64 @@ of_the_c_library! {
     "atan" atan atan,
     "ceil" ceil ceil,
     "cos" cos cos,
+    "cosh" cosh cosh,
     "exp" exp exp,
+    "expm1" expm1 exp_m1,
     "log10" log10 log10,
+    "log1p" log1p ln_1p,
     "sin" sin sin,
+    "sinh" sinh sinh,
     "sqrt" sqrt sqrt,
     "tan" tan tan,
+    "tanh" tanh tanh,
+}
+
+/// The three of PHP's C library's functions that Rust's std works out on its own, to another last bit.
+mod c_library {
+    unsafe extern "C" {
+        pub(super) safe fn acosh(value: f64) -> f64;
+        pub(super) safe fn asinh(value: f64) -> f64;
+        pub(super) safe fn atanh(value: f64) -> f64;
+    }
+}
+
+/// PHP's `acosh`.
+#[must_use]
+pub fn acosh(value: f64) -> f64 {
+    c_library::acosh(value)
+}
+
+/// PHP's `asinh`.
+#[must_use]
+pub fn asinh(value: f64) -> f64 {
+    c_library::asinh(value)
+}
+
+/// PHP's `atanh`.
+#[must_use]
+pub fn atanh(value: f64) -> f64 {
+    c_library::atanh(value)
+}
+
+/// PHP's `deg2rad`, which divides before it multiplies.
+#[must_use]
+#[allow(clippy::float_arithmetic, reason = "PHP's own arithmetic")]
+pub fn deg2rad(degrees: f64) -> f64 {
+    degrees / 180.0 * std::f64::consts::PI
+}
+
+/// PHP's `rad2deg`.
+#[must_use]
+#[allow(clippy::float_arithmetic, reason = "PHP's own arithmetic")]
+pub fn rad2deg(radians: f64) -> f64 {
+    radians / std::f64::consts::PI * 180.0
+}
+
+/// PHP's `fmod`, C's: the remainder with the sign of the dividend.
+#[must_use]
+#[allow(clippy::float_arithmetic, clippy::modulo_arithmetic, reason = "PHP's own arithmetic")]
+pub fn fmod(dividend: f64, divisor: f64) -> f64 {
+    dividend % divisor
 }
 
 /// PHP's `atan2`.
@@ -266,6 +319,18 @@ pub fn hexdec(text: &[u8], warn: &mut Warn<'_>) -> Scalar<'static> {
 }
 
 const DIGITS: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
+
+/// PHP's `decbin`: a negative int as its two's complement.
+#[must_use]
+pub fn decbin(value: i64) -> Vec<u8> {
+    format!("{:b}", value.cast_unsigned()).into_bytes()
+}
+
+/// PHP's `decoct`: a negative int as its two's complement.
+#[must_use]
+pub fn decoct(value: i64) -> Vec<u8> {
+    format!("{:o}", value.cast_unsigned()).into_bytes()
+}
 
 /// PHP's `dechex`: a negative int as its two's complement.
 #[must_use]
