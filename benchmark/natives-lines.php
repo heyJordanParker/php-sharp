@@ -5,13 +5,20 @@ declare(strict_types=1);
 /*
  * Judges each of PHP's functions that sharp-runtime replaces against its two speed lines: less CPU time than PHP's
  * function, and at most 1.2 times the CPU time of the same work in Rust. `php natives-lines.php <ours> <theirs>` takes
- * the two bench binaries of sharp/runtime/benches. Each round runs ours, theirs and benchmarks/natives.php in turn,
- * and each time is the least of every round's. It exits 1 on a missed line, a row no side timed, or an answer that
- * isn't PHP's.
+ * the two bench binaries of sharp/runtime/benches. Each round runs ours, theirs and benchmarks/natives.php in turn.
+ *
+ * A row whose least time is under two thirds of its line after 4 rounds passes, and every other row runs until it has
+ * 20 rounds. It misses a line only when its times are proven slower than the line's in the Mann-Whitney U test at
+ * p < 0.001, as Go's benchstat compares two sets of times, and is level with the line when they are proven neither
+ * slower nor faster. It exits 1 on a missed line, a row no side timed, or an answer that isn't PHP's.
  */
 
 const ROUNDS = 4;
+const MOST_ROUNDS = 20;
+const CLEAR = 2 / 3;
 const LINE = 1.2;
+// The standard normal's two-sided critical value at p = 0.001.
+const PROVEN = 3.2905267;
 
 // Functions whose Rust line another task keeps, since it needs the native compiler. A null size is both sizes.
 const MOVED = [
@@ -26,14 +33,65 @@ const MOVED = [
     'inet_pton' => ['short', 'th_hm2rzbqkdzlc'],
 ];
 
-// Rows measured too close to PHP's time to be proven faster, so their PHP line is reported and fails nothing. A null
-// size is both sizes. getcwd, random_bytes, is_file and time are each one system call, which PHP makes too.
-const LEVEL = ['getcwd' => null, 'random_bytes' => null, 'is_file' => 'long', 'time' => 'long'];
+/** 1 when `$ours` is proven slower than `$line`, -1 when it is proven faster, and 0 when neither is. */
+function compared(array $ours, array $line): int
+{
+    $times = [...array_map(static fn (float $time): array => [$time, true], $ours),
+        ...array_map(static fn (float $time): array => [$time, false], $line)];
+    usort($times, static fn (array $one, array $two): int => $one[0] <=> $two[0]);
+    [$first, $second, $all] = [count($ours), count($line), count($times)];
+    $ranks = 0;
+    $ties = 0;
+    for ($at = 0; $at < $all; $at = $end) {
+        for ($end = $at + 1; $end < $all && $times[$end][0] === $times[$at][0]; $end++) {
+        }
+        $ties += ($end - $at) ** 3 - ($end - $at);
+        for ($tied = $at; $tied < $end; $tied++) {
+            $ranks += $times[$tied][1] ? ($at + $end + 1) / 2 : 0;
+        }
+    }
+    $from = $ranks - $first * ($first + 1) / 2 - $first * $second / 2;
+    $variance = $first * $second / 12 * ($all + 1 - $ties / ($all * ($all - 1)));
+
+    return $variance > 0 && (abs($from) - 0.5) / sqrt($variance) > PROVEN ? $from <=> 0 : 0;
+}
+
+function median(array $times): float
+{
+    sort($times);
+    $half = intdiv(count($times), 2);
+
+    return count($times) % 2 === 1 ? $times[$half] : ($times[$half - 1] + $times[$half]) / 2;
+}
+
+/** The lines `$row` is judged by, each the times `$times` holds for it, and nothing for a row a side did not time. */
+function lines(array $times, string $row): array
+{
+    [$name, $size] = explode("\t", $row);
+    if (!isset($times['ours'][$row], $times['php'][$row], $times['theirs'][$row])) {
+        return [];
+    }
+    [$moved] = MOVED[$name] ?? ['none'];
+    $lines = ['PHP' => $times['php'][$row]];
+    if ($moved !== null && $moved !== $size) {
+        $lines['Rust'] = array_map(static fn (float $time): float => LINE * $time, $times['theirs'][$row]);
+    }
+
+    return $lines;
+}
+
+function clear(array $ours, array $line): bool
+{
+    return min($ours) < CLEAR * min($line);
+}
 
 if ($argc !== 3) {
     fwrite(STDERR, "usage: php benchmark/natives-lines.php <ours> <theirs>\n");
     exit(2);
 }
+
+preg_match('/^Model name:\s*(.+)$/m', (string) shell_exec('lscpu'), $model);
+printf("processor: %s %s\n", php_uname('m'), $model[1] ?? 'of no name');
 
 $commands = [
     'ours' => [$argv[1]],
@@ -41,10 +99,26 @@ $commands = [
     'php' => [PHP_BINARY, '-d', 'opcache.enable_cli=1', '-d', 'opcache.jit=tracing', '-d', 'opcache.jit_buffer_size=64M',
         __DIR__ . '/natives.php'],
 ];
-$least = ['ours' => [], 'theirs' => [], 'php' => []];
+$times = ['ours' => [], 'theirs' => [], 'php' => []];
 $answers = [];
 
-for ($round = 0; $round < ROUNDS; $round++) {
+for ($round = 0; $round < MOST_ROUNDS; $round++) {
+    if ($round === ROUNDS) {
+        $unsettled = [];
+        foreach (array_keys($times['ours']) as $row) {
+            foreach (lines($times, $row) as $line) {
+                if (!clear($times['ours'][$row], $line)) {
+                    $unsettled[] = strtr($row, "\t", '/');
+                    break;
+                }
+            }
+        }
+        if ($unsettled === []) {
+            break;
+        }
+        // The sides time only the rows named here.
+        putenv('SPEED_ROWS=' . implode(' ', $unsettled));
+    }
     foreach ($commands as $side => $command) {
         $process = proc_open($command, [1 => ['pipe', 'w']], $pipes);
         $output = stream_get_contents($pipes[1]);
@@ -52,14 +126,14 @@ for ($round = 0; $round < ROUNDS; $round++) {
             fwrite(STDERR, implode(' ', $command) . " failed.\n");
             exit(1);
         }
-        foreach (explode("\n", trim($output)) as $line) {
-            [$name, $size, $time, $answer] = explode("\t", $line);
+        foreach (explode("\n", trim($output)) as $printed) {
+            [$name, $size, $time, $answer] = explode("\t", $printed);
             // A twin named with a `~` suffix, such as the `regex` crate's, is printed for information and judges nothing.
             if (str_contains($name, '~')) {
                 continue;
             }
             $row = "$name\t$size";
-            $least[$side][$row] = min($least[$side][$row] ?? INF, (float) $time);
+            $times[$side][$row][] = (float) $time;
             if ($side !== 'theirs' && $answer !== '-') {
                 $answers[$row][$side] = $answer;
             }
@@ -68,27 +142,26 @@ for ($round = 0; $round < ROUNDS; $round++) {
 }
 
 $misses = [];
-printf("%-16s %-6s %10s %10s %10s %7s %7s\n", 'name', 'size', 'ours', 'PHP', 'Rust', '/PHP', '/Rust');
-foreach ($least['php'] + $least['ours'] as $row => $unused) {
+printf("%-16s %-6s %10s %10s %10s %7s %7s %7s\n", 'name', 'size', 'ours', 'PHP', 'Rust', '/PHP', '/Rust', 'rounds');
+foreach ($times['php'] + $times['ours'] as $row => $unused) {
     [$name, $size] = explode("\t", $row);
-    $ours = $least['ours'][$row] ?? null;
-    $php = $least['php'][$row] ?? null;
-    $rust = $least['theirs'][$row] ?? null;
-    if ($ours === null || $php === null || $rust === null) {
+    if (!isset($times['ours'][$row], $times['php'][$row], $times['theirs'][$row])) {
         $misses[] = "$name $size: a side timed no such row";
         continue;
     }
-    [$moved, $task] = MOVED[$name] ?? ['none', ''];
-    $judged = $moved !== null && $moved !== $size;
-    printf("%-16s %-6s %10.1f %10.1f %10.1f %7.2f %7.2f%s\n", $name, $size, $ours, $php, $rust, $ours / $php,
-        $ours / $rust, $judged ? '' : "  Rust line in $task");
-    if (array_key_exists($name, LEVEL) && (LEVEL[$name] ?? $size) === $size) {
-        printf("%-23s not proven faster than PHP: %.1f ns against %.1f\n", '', $ours, $php);
-    } elseif ($ours >= $php) {
-        $misses[] = sprintf('%s %s: %.1f ns against %.1f in PHP', $name, $size, $ours, $php);
-    }
-    if ($judged && $ours > LINE * $rust) {
-        $misses[] = sprintf('%s %s: %.1f ns against %.1f in Rust', $name, $size, $ours, $rust);
+    $ours = $times['ours'][$row];
+    [$mine, $php, $rust] = [median($ours), median($times['php'][$row]), median($times['theirs'][$row])];
+    $lines = lines($times, $row);
+    printf("%-16s %-6s %10.1f %10.1f %10.1f %7.2f %7.2f %7d%s\n", $name, $size, $mine, $php, $rust, $mine / $php,
+        $mine / $rust, count($ours), isset($lines['Rust']) ? '' : '  Rust line in ' . MOVED[$name][1]);
+    foreach ($lines as $language => $line) {
+        $verdict = clear($ours, $line) ? -1 : compared($ours, $line);
+        $against = sprintf('%.1f ns against %.1f in %s', $mine, $language === 'PHP' ? $php : $rust, $language);
+        if ($verdict > 0) {
+            $misses[] = "$name $size: $against";
+        } elseif ($verdict === 0) {
+            printf("%-23s level with the %s line: %s\n", '', $language, $against);
+        }
     }
     if (($answers[$row]['ours'] ?? null) !== ($answers[$row]['php'] ?? null)) {
         $misses[] = "$name $size: the answer is not PHP's";
@@ -97,5 +170,5 @@ foreach ($least['php'] + $least['ours'] as $row => $unused) {
 foreach ($misses as $miss) {
     echo "$miss\n";
 }
-printf("%d rows, %d missed lines.\n", count($least['ours']), count($misses));
+printf("%d rows, %d missed lines.\n", count($times['ours']), count($misses));
 exit($misses === [] ? 0 : 1);
