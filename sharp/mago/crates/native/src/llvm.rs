@@ -602,6 +602,11 @@ fn literal_object<'context>(
 ) -> PointerValue<'context> {
     let integer = context.i64_type();
     let pointer = context.ptr_type(AddressSpace::default());
+    // Equal literals are one object, as PHP's interned strings are, so a read knows a name by its pointer.
+    let name = text.iter().fold(String::from("literal."), |name, byte| format!("{name}{byte:02x}"));
+    if let Some(global) = module.get_global(&name).filter(|_| text.len() <= 64) {
+        return global.as_pointer_value();
+    }
     let [bytes, length] = constant_text(context, module, text);
     let object = layouts::string(context).const_named_struct(&[
         integer.const_int(1 << 62, false).into(),
@@ -613,7 +618,7 @@ fn literal_object<'context>(
         integer.const_zero().into(),
     ]);
     // Each holder writes the count, so the object is no constant.
-    let global = module.add_global(object.get_type(), None, "literal");
+    let global = module.add_global(object.get_type(), None, &name);
     global.set_initializer(&object);
     global.set_linkage(Linkage::Private);
 
@@ -2426,6 +2431,14 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                     } else {
                         argument
                     });
+                }
+                // Each place in the code that reads a property keeps where it last found it.
+                if matches!(*symbol, "sharp_property" | "sharp_property_isset") {
+                    let integer = self.context.i64_type();
+                    let kept = self.module.add_global(integer, None, "kept");
+                    kept.set_initializer(&integer.const_zero());
+                    kept.set_linkage(Linkage::Private);
+                    given.push(kept.as_pointer_value().into());
                 }
                 let function = self.module.get_function(symbol).unwrap_or_else(|| {
                     let parameters: Vec<BasicMetadataTypeEnum<'context>> =

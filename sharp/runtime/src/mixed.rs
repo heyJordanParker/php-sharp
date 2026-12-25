@@ -5,6 +5,7 @@ use std::cmp::Ordering;
 use std::ffi::c_void;
 use std::mem::ManuallyDrop;
 use std::ptr::NonNull;
+use std::sync::atomic::AtomicUsize;
 
 use crate::Scalar;
 use crate::Warn;
@@ -579,6 +580,26 @@ impl Array {
             (Store::List(values), Key::Word(word)) => values.get(usize::try_from(*word).ok()?).cloned(),
             (Store::List(_), Key::Text(_)) => None,
             (Store::Table(table), _) => table.find(key).map(Mixed::of_slot),
+        }
+    }
+
+    /// As `get`, looking first at the place `kept` holds from the last read of a hash table.
+    #[must_use]
+    #[inline]
+    pub fn get_at(&self, key: &Key, kept: &AtomicUsize) -> Option<Mixed> {
+        match self.store() {
+            Store::List(_) => self.get(key),
+            Store::Table(table) => table.find_at(key, kept).map(Mixed::of_slot),
+        }
+    }
+
+    /// As `is_set`, looking where `get_at` does.
+    #[must_use]
+    #[inline]
+    pub fn is_set_at(&self, key: &Key, kept: &AtomicUsize) -> bool {
+        match self.store() {
+            Store::List(_) => self.is_set(key),
+            Store::Table(table) => table.find_at(key, kept).is_some_and(|slot| slot[1] != NULL),
         }
     }
 
