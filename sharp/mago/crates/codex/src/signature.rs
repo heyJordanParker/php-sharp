@@ -1,5 +1,7 @@
 use mago_word::Word;
 
+use crate::method_code::MethodCode;
+
 /// Represents a signature node for a definition (function, class, method, constant, etc.).
 ///
 /// This structure forms a hierarchical tree where top-level symbols (classes, functions)
@@ -26,6 +28,9 @@ pub struct DefSignatureNode {
     /// (signature_hash unchanged), dependents are not invalidated — only the changed
     /// file itself is re-analyzed.
     pub signature_hash: u64,
+
+    /// A PHP# method's code as the build compares it, which [`crate::method_code`] reads.
+    pub code: Option<Box<MethodCode>>,
 }
 
 impl DefSignatureNode {
@@ -33,7 +38,7 @@ impl DefSignatureNode {
     #[inline]
     #[must_use]
     pub fn new(name: Word, is_function: bool, hash: u64, signature_hash: u64) -> Self {
-        Self { name, is_function, children: Vec::new(), hash, signature_hash }
+        Self { name, is_function, children: Vec::new(), hash, signature_hash, code: None }
     }
 }
 
