@@ -5,7 +5,10 @@ use sha2::Digest;
 use sha2::Sha256;
 use sharp_runtime::string;
 
-const PHP: [(&str, &str); 2] = [("strtr", ""), ("crc32", "")];
+const PHP: [(&str, &str); 2] = [
+    ("strtr", "cda03d041688baac8465d48c2799da498a7d5e6e681c1d942e528c8eeffd8273"),
+    ("crc32", "c2fe122f1920c54946cc993025b3ce910533d4bb28942e518ce81de18846f1ff"),
+];
 
 struct Inputs(u64);
 
