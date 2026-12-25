@@ -205,7 +205,7 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
         closures: HashMap::default(),
         named: HashSet::default(),
         runs_text: false,
-        checks: false,
+        raises: false,
         foreign,
         caught: Vec::new(),
         lambdas: Vec::new(),
@@ -703,7 +703,7 @@ impl Front<'_> {
             if let Some(mask) = self.script_check_of(parameter.hint.as_ref()) {
                 let told = super::told_argument(of, parameter, position);
                 let classes = self.script_classes(parameter.hint.as_ref())?;
-                self.checks = true;
+                self.raises = true;
                 let value = Box::new(mir::Expression::Local(local));
                 let checked = mir::Expression::Checked(mask, value, told, classes);
                 statements.push(mir::Statement::Set(local, checked));
