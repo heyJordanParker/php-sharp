@@ -10,6 +10,8 @@ use mago_codex::ttype::atomic::object::TObject;
 use mago_codex::ttype::atomic::object::named::TNamedObject;
 use mago_codex::ttype::combine_union_types;
 use mago_codex::ttype::combiner::CombinerOptions;
+use mago_codex::ttype::comparator::ComparisonResult;
+use mago_codex::ttype::comparator::union_comparator::is_contained_by;
 use mago_codex::ttype::get_mixed;
 use mago_codex::ttype::union::TUnion;
 use mago_names::MIGRATION;
@@ -456,6 +458,7 @@ pub(crate) struct AsyncRead {
     pub(crate) call: String,
     pub(crate) compound: bool,
     pub(crate) value: String,
+    pub(crate) value_type: TUnion,
     pub(crate) within: Within,
     pub(crate) from_variable: bool,
     /// The read is another span's, as a template part's is its value's, so a count of reads counts it once.
@@ -696,11 +699,34 @@ pub(crate) fn note_async_expression<'ctx, 'arena>(
         call: text(context, origin),
         compound,
         value: display_type(context, &value),
+        value_type: value,
         within: within(context, block_context),
         from_variable: variable.is_some(),
         alias: false,
     };
     context.async_reads.insert(expression.span(), read);
+}
+
+/// Called where the value at `span` is checked against `expected`, the type the code declares there. An `await` is the
+/// fix only when the value it gives fits that type, so an error at `span` otherwise keeps its own message, which names
+/// both types.
+pub(crate) fn expect_value(context: &mut Context<'_, '_>, span: Span, expected: &TUnion) {
+    let fits = |read: &AsyncRead| {
+        let mut comparison = ComparisonResult::for_dialect(context.dialect);
+
+        is_contained_by(context.codebase, &read.value_type, expected, false, false, false, &mut comparison)
+    };
+    let keeps_its_read = context.async_reads.get(&span).is_none_or(&fits);
+    let keeps_its_arms = context.async_arm_reads.get(&span).is_none_or(|reads| reads.iter().all(fits));
+    if !keeps_its_read {
+        context.async_reads.remove(&span);
+    }
+    if !keeps_its_arms {
+        context.async_arm_reads.remove(&span);
+    }
+    if (!keeps_its_read || !keeps_its_arms) && async_value(context.codebase, expected).is_none() {
+        context.async_refused.insert(span);
+    }
 }
 
 /// Records that the local `variable` holds the `Async<T>` the call `value` made, or that it holds nothing of the kind.
@@ -1023,6 +1049,12 @@ pub(crate) fn report_dropped<'arena>(
         return;
     };
     match expression {
+        // An assignment that refused its right side already says why, and no `await` fixes it.
+        mago_syntax::cst::Expression::Assignment(assignment)
+            if context.async_refused.contains(&assignment.rhs.span()) =>
+        {
+            return;
+        }
         // An assignment stores its right side, so the `await` goes there and the target holds the call's result.
         mago_syntax::cst::Expression::Assignment(assignment) if dropped(assignment.rhs).is_some() => {
             return report_dropped(context, block_context, artifacts, assignment.rhs);
@@ -1223,6 +1255,7 @@ pub(crate) fn check_receiver<'ctx, 'arena>(
         call: text(context, origin.unwrap_or_else(|| object.span())),
         compound,
         value: display_type(context, &value),
+        value_type: value.clone(),
         within: within(context, block_context),
         from_variable: origin.is_some(),
         alias: false,
