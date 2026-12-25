@@ -8,3 +8,5 @@ a Bun program             39 MB of memory with Zod. Its file is 89 MB on a Mac
 React in a page           58 KB. Svelte 15 KB, Vue 33 KB, Solid 31 KB, each with one small component
 packing four frameworks   6 s of processor time, types included. `sharp restore` does it, and a save repeats its own folder only
 ```
+
+Each framework is packed by itself, so the plugins of two that both use `.tsx` never meet. On the server a request's first call takes an idle program, and another starts when none is idle.
