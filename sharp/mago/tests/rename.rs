@@ -305,3 +305,39 @@ fn a_type_with_a_constructor_takes_its_new_name_there_too() {
     assert!(read(root, "app/Shop/Price.sharp").contains("public struct Price\n{\n    public Price() {}"));
     assert!(read(root, "app/Shop/Till.sharp").contains("public Price empty() => new Price();"));
 }
+
+#[test]
+fn a_call_with_type_arguments_and_a_nameof_take_the_new_name() {
+    let project = shop();
+    let root = project.path();
+    write(
+        root,
+        "app/Shop/Shelf.sharp",
+        "namespace App.Shop;\n\npublic static class Shelf\n{\n    public static List<T> pair<T>(T a) => [a, a];\n\n    \
+         public static List<string> pairs() => Shelf.pair<string>(\"a\");\n\n    \
+         public static string named() => nameof(Shelf.pair);\n}\n",
+    );
+
+    renamed(root, ["Shelf.pair", "twice"]);
+
+    let shelf = read(root, "app/Shop/Shelf.sharp");
+    assert!(shelf.contains("public static List<T> twice<T>(T a)"), "{shelf}");
+    assert!(shelf.contains("Shelf.twice<string>(\"a\")"), "{shelf}");
+    assert!(shelf.contains("nameof(Shelf.twice)"), "{shelf}");
+}
+
+#[test]
+fn a_nameof_of_a_property_takes_the_new_name() {
+    let project = shop();
+    let root = project.path();
+    write(
+        root,
+        "app/Shop/Till.sharp",
+        "namespace App.Shop;\n\npublic class Till\n{\n    public int drawer { get; set; } = 0;\n\n    \
+         public string label() => `${nameof(Till.drawer)} ${this.drawer}`;\n}\n",
+    );
+
+    renamed(root, ["Till.drawer", "cash"]);
+
+    assert!(read(root, "app/Shop/Till.sharp").contains("`${nameof(Till.cash)} ${this.cash}`"));
+}

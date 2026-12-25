@@ -647,7 +647,7 @@ fn name_offset(contents: &[u8], start: u32, end: u32) -> u32 {
             b'(' => {
                 depth -= 1;
                 if depth == 0 {
-                    let name_end = call[..at].trim_ascii_end().len();
+                    let name_end = without_type_arguments(call[..at].trim_ascii_end()).len();
 
                     return start + u32::try_from(name_end.saturating_sub(1)).unwrap_or_default();
                 }
@@ -657,6 +657,28 @@ fn name_offset(contents: &[u8], start: u32, end: u32) -> u32 {
     }
 
     start
+}
+
+/// `callee` up to the name it calls, without the type arguments written after it, as `pair` of `pair<List<int>>`.
+fn without_type_arguments(callee: &[u8]) -> &[u8] {
+    if !callee.ends_with(b">") {
+        return callee;
+    }
+    let mut depth = 0_i32;
+    for (at, byte) in callee.iter().enumerate().rev() {
+        match byte {
+            b'>' => depth += 1,
+            b'<' => {
+                depth -= 1;
+                if depth == 0 {
+                    return callee[..at].trim_ascii_end();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    callee
 }
 
 /// The short name of the innermost function or method that holds `offset` of the file `file_id`, as `Invoice.print`.
@@ -878,6 +900,10 @@ fn is_of(target: &CallTarget, what: What, family: &HashSet<Word>) -> bool {
             }
             _ => *callee == declared,
         },
+        // A `nameof` names a method as it names a property.
+        (CallTarget::Member { class, member }, What::Callee(FunctionLikeIdentifier::Method(_, name))) => {
+            *member == name && family.contains(class)
+        }
         (
             CallTarget::Member { class, member } | CallTarget::Property { class, property: member },
             What::Member { class: declared_in, member: declared },
