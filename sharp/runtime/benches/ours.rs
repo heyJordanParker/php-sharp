@@ -697,5 +697,12 @@ fn stored() {
         row.insert(id.clone(), Mixed::Int(at));
         Mixed::Array(row)
     }));
+    for (size, start, end) in [
+        ("short", Mixed::Int(0), Mixed::Int(9)),
+        ("long", Mixed::Int(0), Mixed::Int(999)),
+        ("text", Mixed::text(b"a"), Mixed::text(b"z")),
+    ] {
+        case("range", size, None, || array::range(black_box(&start), black_box(&end), None, &mut |_| {}));
+    }
     case("array_column", "short", None, || array::array_column(black_box(&rows), Some(&id), None, &mut |_| {}));
 }
