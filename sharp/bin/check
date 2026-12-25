@@ -28,8 +28,8 @@ usage() {
 
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 # The steps of pre-land, fastest first, see gate_pre_land.
-pre_land_steps=(rust_is_formatted sharp_files_are_formatted generated_files linux_runtime_clippy no_crate_version
-  no_build_id_below_root workspace_hack)
+pre_land_steps=(order_lists_name_no_numbered_symbol rust_is_formatted sharp_files_are_formatted generated_files
+  linux_runtime_clippy no_crate_version no_build_id_below_root workspace_hack)
 if [[ ${1:-} == --pre-land-steps ]]; then
   printf '%s\n' "${pre_land_steps[@]}"
   exit 0
@@ -1849,6 +1849,14 @@ text_order() {
     return 1
   fi
 }
+# Neither order list names a symbol the compiler numbers itself. LLVM's outliner renumbers OUTLINED_FUNCTION_<n> as the
+# code changes, so no list can hold one: the link fails on the first build that lacks the number.
+order_lists_name_no_numbered_symbol() {
+  if grep -n '^OUTLINED_FUNCTION_' "$root"/sapi/http/text-order-*.txt >&2; then
+    echo "An order list names a symbol the compiler numbers, which moves as the code changes. Delete the line." >&2
+    return 1
+  fi
+}
 text_order_fails_on_a_symbol_the_binary_lacks() {
   local folder="$TMPDIR/text-order" output prefix=
   mkdir -p "$folder"
@@ -1997,6 +2005,7 @@ gate_workflows() {
   step build_mago_keeps_one_crates_package
   step build_mago_holds_one_copy_of_a_unit
   step text_order_fails_on_a_symbol_the_binary_lacks
+  step order_lists_name_no_numbered_symbol
   step bare_image_name
 }
 
