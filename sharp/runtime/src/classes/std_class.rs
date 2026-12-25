@@ -55,6 +55,9 @@ pub fn set_property(object: &Mixed, name: &Text, value: Mixed) {
         assert!(names::raise(b"error", &message), "{message}");
         return;
     };
+    let Some(value) = names::set_field(held, name, value) else {
+        return;
+    };
     let written = held.edit_properties(|properties| properties.insert(Key::Text(name.clone()), value));
     assert!(written, "a property of a declared class is written on a value of any type");
 }
