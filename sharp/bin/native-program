@@ -6950,5 +6950,50 @@ App.Base twice
 OUTPUT
 echo "The native program's calls on Self ran as expected."
 
+# A method's parameter gives its default, spec section 25.
+cd "$project"
+"$sharp" new console defaults-app
+cd defaults-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        const parameters = typeof(Greeter).methods()[0].parameters();
+        this.console.writeLine(`${parameters[0].hasConstantDefault} ${parameters[1].hasConstantDefault}`);
+        this.console.writeLine(`${parameters[1].defaultValue() as string ?? "none"}`);
+        this.console.writeLine(`${parameters[2].defaultValue() as int ?? 0}`);
+        try {
+            parameters[0].defaultValue();
+        } catch (ArgumentOutOfRangeException missing) {
+            this.console.writeLine(missing.getMessage());
+        }
+    }
+}
+SHARP
+cat > app/Greeter.sharp <<'SHARP'
+namespace App;
+
+internal class Greeter
+{
+    public string greet(string name, string greeting = "Hello", int times = 2) => `${greeting} ${name} ${times}`;
+}
+SHARP
+"$sharp" debug native "$project/defaults" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/defaults" > defaults.out
+diff - defaults.out <<'OUTPUT'
+false true
+Hello
+2
+`defaultValue` reads a parameter that has a default, and `name` of `greet` has none.
+OUTPUT
+echo "The native program's parameter defaults ran as expected."
+
 cd "$root"
 "$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" sharp/bin/spec --native "$SHARP_RUNTIME_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES" "$sharp"
