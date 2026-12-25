@@ -4351,5 +4351,46 @@ diff - mixed.out <<'OUTPUT'
 OUTPUT
 echo "The native program's mixed literals ran as expected."
 
+# A class value's `name()` is the type's full name as PHP# writes it, spec section 25.
+cd "$project"
+"$sharp" new console names-app
+cd names-app
+mkdir app/Orders
+cat > app/Orders/Counted.sharp <<'SHARP'
+namespace App.Orders;
+
+public class Counted {}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import App.Orders.Counted;
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        this.console.writeLine(typeof(Counted).name());
+        this.console.writeLine(typeof(List<Counted>).name());
+        this.console.writeLine(typeof(int).name());
+        this.console.writeLine(`${this.named<Counted>() == typeof(Counted)}`);
+    }
+
+    private Class<TItem> named<TItem>() => typeof(TItem);
+}
+SHARP
+"$sharp" debug native "$project/names" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/names" > names.out
+diff - names.out <<'OUTPUT'
+App.Orders.Counted
+List<App.Orders.Counted>
+int
+true
+OUTPUT
+echo "The native program's class names ran as expected."
+
 cd "$root"
 "$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" sharp/bin/spec --native "$SHARP_RUNTIME_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES" "$sharp"
