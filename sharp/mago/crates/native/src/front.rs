@@ -2379,6 +2379,7 @@ impl<'program> Front<'program, '_> {
                     backing: None,
                     type_parameters: event.type_parameters.as_ref(),
                     event: Some(&event.parameter_list),
+                    is_abstract: false,
                 }),
                 Statement::Interface(_) => {}
                 // An `extern` line states effects, which the checker reads.
