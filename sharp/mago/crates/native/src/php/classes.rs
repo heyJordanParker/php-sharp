@@ -173,8 +173,7 @@ impl Front<'_> {
 
     /// Whether the expression is a property that the program finds while it runs.
     pub(super) fn loose_property(&self, body: &Body, expression: &Expression<'_>) -> bool {
-        matches!(expression, Expression::Access(Access::Property(access))
-            if matches!(access.property, ClassLikeMemberSelector::Identifier(_)) && self.loose(body, access.object))
+        matches!(expression, Expression::Access(Access::Property(access)) if self.found_by_name(body, access))
     }
 
     /// PHP's `isset` of properties of values of any type.
@@ -255,15 +254,31 @@ impl Front<'_> {
         body: &mut Body,
         access: &PropertyAccess<'_>,
     ) -> Result<Option<[mir::Expression; 2]>, Unsupported> {
-        let ClassLikeMemberSelector::Identifier(name) = &access.property else {
-            return Ok(None);
-        };
-        if !self.loose(body, access.object) && !self.hooked(access) {
+        let found = self.found_by_name(body, access);
+        if !found {
             return Ok(None);
         }
         let object = self.value_of(body, access.object, Type::Mixed)?;
+        let name = match &access.property {
+            ClassLikeMemberSelector::Identifier(name) => mir::Expression::Text(name.value.to_vec()),
+            ClassLikeMemberSelector::Variable(variable) => {
+                self.cast(body, &Expression::Variable(variable.clone()), Type::Text)?.0
+            }
+            ClassLikeMemberSelector::Expression(written) => self.cast(body, written.expression, Type::Text)?.0,
+            ClassLikeMemberSelector::Missing(_) => return Ok(None),
+        };
 
-        Ok(Some([object, mir::Expression::Text(name.value.to_vec())]))
+        Ok(Some([object, name]))
+    }
+
+    /// Whether the program finds the property while it runs: its object holds any value, a hook runs for it, or a text
+    /// computes its name.
+    fn found_by_name(&self, body: &Body, access: &PropertyAccess<'_>) -> bool {
+        match &access.property {
+            ClassLikeMemberSelector::Identifier(_) => self.loose(body, access.object) || self.hooked(access),
+            ClassLikeMemberSelector::Variable(_) | ClassLikeMemberSelector::Expression(_) => self.script,
+            ClassLikeMemberSelector::Missing(_) => false,
+        }
     }
 
     /// The read, with the file and line PHP's warning names where nothing holds the name.
