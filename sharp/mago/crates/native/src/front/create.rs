@@ -1,0 +1,241 @@
+//! `Class<T>.createInstance(arguments)`: a new object of the class a class value names, created by its constructor with
+//! a `List` of values of any type, spec section 25. What it refuses, it says as the engine says it.
+
+use mago_syntax::cst::Expression;
+
+use super::Body;
+use super::CONSTRUCTOR;
+use super::Concrete;
+use super::Declared;
+use super::Front;
+use super::Instance;
+use super::Kind;
+use super::Tables;
+use super::Unsupported;
+use super::inheritance;
+use super::members::classes;
+use super::members::thrown;
+use super::reflect::by_text;
+use crate::mir;
+use crate::mir::Element;
+use crate::mir::Type;
+
+const CREATE: &str = "createInstance";
+
+impl<'program> Front<'program, '_> {
+    /// What `Internal.createInstance` gives for the class value of `object` and the values of `arguments`.
+    pub(super) fn created(
+        &self,
+        body: &mut Body<'_>,
+        expression: &Expression<'program>,
+        object: &Expression<'program>,
+        arguments: &Expression<'program>,
+    ) -> Result<mir::Expression, Unsupported> {
+        let values = vec![
+            self.expression(body, object)?,
+            self.expression_as(body, arguments, Some(Type::List(Element::Mixed)))?,
+        ];
+        let function = match body.tables.reflection(CREATE) {
+            Some(function) => function,
+            None => self.create_function(body.tables),
+        };
+        let made = mir::Expression::Call(function, values);
+
+        Ok(match self.type_of(body, expression)? {
+            Type::Mixed => mir::Expression::Boxed(Type::Object, Box::new(made)),
+            _ => made,
+        })
+    }
+
+    fn create_function(&self, tables: &Tables) -> mir::FunctionId {
+        let [held, given] = [0, 1].map(mir::Local);
+        let unread = || thrown("`createInstance` of this class is not compiled yet.", Type::Object);
+        let mut arms = Vec::new();
+        for (instance, text) in classes(tables) {
+            let declared = tables.templates.get(&instance.class).or_else(|| tables.interfaces.get(&instance.class));
+            let Some(declared) = declared else {
+                continue;
+            };
+            let found = self.creation(tables, declared, &instance, &text, given);
+            arms.push((text, found.unwrap_or_else(unread)));
+        }
+        let found = by_text(arms, held, &unread());
+        let locals = vec![Type::Text, Type::List(Element::Mixed)];
+
+        tables.reflecting(CREATE, 2, locals, Type::Object, found)
+    }
+
+    /// The creation of an object of `declared`, whose class value is `text`, or none where it is not compiled.
+    fn creation(
+        &self,
+        tables: &Tables,
+        declared: &Declared,
+        instance: &Instance,
+        text: &[u8],
+        given: mir::Local,
+    ) -> Option<mir::Expression> {
+        let refused = |reason: Vec<mir::Expression>| {
+            let start = [b"`createInstance` cannot create ".as_slice(), text, b": "].concat();
+            let parts = std::iter::once(mir::Expression::Text(start)).chain(reason);
+            let message = parts.chain([mir::Expression::Text(b".".to_vec())]).collect();
+            let error = mir::Expression::Exception(mir::Exception::Argument, Box::new(mir::Expression::Join(message)));
+
+            mir::Expression::Throw(Box::new(error), Type::Object)
+        };
+        let said = |words: &[u8]| mir::Expression::Text(words.to_vec());
+        if tables.interfaces.contains_key(&instance.class) {
+            return Some(refused(vec![said(b"it is an interface")]));
+        }
+        if declared.kind == Kind::Enum || declared.kind == Kind::Union {
+            return Some(refused(vec![said(b"it is an enum")]));
+        }
+        if declared.is_abstract {
+            return Some(refused(vec![said(b"it is abstract")]));
+        }
+        let reflected = declared.reflected.as_ref();
+        // The caller reaches the constructor as a direct `new` would, which is not followed for a narrower one.
+        if !declared.type_parameters.is_empty() || reflected.is_some_and(|reflected| !reflected.reached()) {
+            return None;
+        }
+        let parameters = reflected.map_or(&[][..], |reflected| reflected.parameters.as_slice());
+        let class = self.info(tables, instance)?;
+        let constructor = self.method_of(tables, instance, CONSTRUCTOR, Vec::new())?;
+        if constructor.variadic.is_some() || constructor.parameters.len() != parameters.len() {
+            return None;
+        }
+        let required = parameters.iter().take_while(|parameter| parameter.default.is_none()).count();
+        let most = parameters.len();
+        let count = || mir::Expression::Count(Box::new(mir::Expression::Local(given)));
+        let int = |value: usize| mir::Expression::Int(i64::try_from(value).unwrap_or(i64::MAX));
+        let compare =
+            |operator, left, right| mir::Expression::Binary(operator, Type::Int, Box::new(left), Box::new(right));
+        let present = |position: usize| compare(mir::Binary::Less, int(position), count());
+        let argument = |position: usize| {
+            let list = Box::new(mir::Expression::Local(given));
+
+            mir::Expression::Index(list, Box::new(int(position)), Type::Mixed)
+        };
+        let mut values = Vec::new();
+        let mut checks = Vec::new();
+        for (position, parameter) in parameters.iter().enumerate() {
+            let kind = parameter.written.with(&[])?;
+            let (holds, value) = self.taken(tables, &kind, &argument(position))?;
+            let message = vec![
+                mir::Expression::Text([b"its parameter `".as_slice(), &parameter.name, b"` takes "].concat()),
+                mir::Expression::Text(parameter.spelled.clone()?),
+                said(b", and was given "),
+                self.value_name(tables, &argument(position)),
+            ];
+            let wrong = mir::Expression::Unary(mir::Unary::Not, Box::new(holds));
+            checks.push((mir::Expression::And(Box::new(present(position)), Box::new(wrong)), refused(message)));
+            values.push(match &parameter.default {
+                Some(default) => {
+                    let default = self.defaulted(tables, default, &kind)?;
+
+                    mir::Expression::Conditional(Box::new(present(position)), Box::new(value), Box::new(default))
+                }
+                None => value,
+            });
+        }
+        let made = mir::Expression::New(class.id, constructor.id, values);
+        let made = checks.into_iter().rev().fold(made, |next, (wrong, error)| {
+            mir::Expression::Conditional(Box::new(wrong), Box::new(error), Box::new(next))
+        });
+        let counted = |few: bool| {
+            let bound = if few { required } else { most };
+            let how = match (required == most, few) {
+                (true, _) => "",
+                (false, true) => "at least ",
+                (false, false) => "at most ",
+            };
+            let plural = if bound == 1 { "" } else { "s" };
+            let taken = format!("its constructor takes {how}{bound} argument{plural}, and was given ");
+            let start = taken.into_bytes();
+
+            refused(vec![mir::Expression::Text(start), mir::Expression::IntToText(Box::new(count()))])
+        };
+        let many = compare(mir::Binary::Greater, count(), int(most));
+        let made = mir::Expression::Conditional(Box::new(many), Box::new(counted(false)), Box::new(made));
+        let few = compare(mir::Binary::Less, count(), int(required));
+
+        Some(mir::Expression::Conditional(Box::new(few), Box::new(counted(true)), Box::new(made)))
+    }
+
+    /// Whether the value of any type `value` is of the type `kind`, and what it is read as, or none for a type whose
+    /// test is not compiled.
+    fn taken(
+        &self,
+        tables: &Tables,
+        kind: &Concrete,
+        value: &mir::Expression,
+    ) -> Option<(mir::Expression, mir::Expression)> {
+        let held = || Box::new(value.clone());
+
+        Some(match kind {
+            Concrete::Value(Type::Mixed) => (mir::Expression::Bool(true), value.clone()),
+            Concrete::Value(kind @ (Type::Bool | Type::Int | Type::Float | Type::Text)) => {
+                (mir::Expression::IsKind(*kind, held()), mir::Expression::Unboxed(*kind, held()))
+            }
+            Concrete::Object(instance) if instance.arguments.is_empty() => {
+                let classes = self.classes_extending(tables, &instance.class)?;
+
+                (mir::Expression::IsOf(classes, held()), mir::Expression::Unboxed(Type::Object, held()))
+            }
+            Concrete::Nullable(inner) => {
+                let (holds, read) = self.taken(tables, inner, value)?;
+                let null = || Box::new(mir::Expression::IsNull(held()));
+                let wider = kind.kind();
+                let read = if wider == inner.kind() { read } else { mir::Expression::Some(Box::new(read)) };
+
+                (
+                    mir::Expression::Or(null(), Box::new(holds)),
+                    mir::Expression::Conditional(null(), Box::new(mir::Expression::Null(wider)), Box::new(read)),
+                )
+            }
+            _ => return None,
+        })
+    }
+
+    /// The class `class` and each class that extends it.
+    fn classes_extending(&self, tables: &Tables, class: &[u8]) -> Option<Vec<mir::ClassId>> {
+        let templates = &tables.templates;
+        templates.get(class).filter(|template| matches!(template.kind, Kind::Class | Kind::Struct))?;
+        let mut keys: Vec<&Vec<u8>> = templates.keys().filter(|key| inheritance::is_a(templates, key, class)).collect();
+        keys.sort_unstable();
+        let classes = keys.into_iter().map(|key| {
+            let instance = Instance { class: key.clone(), arguments: Vec::new() };
+
+            self.info(tables, &instance).map(|info| info.id)
+        });
+
+        classes.collect()
+    }
+
+    /// The name a message gives the value of any type `value`: a built-in type's, `true`, `false`, `null`, or an
+    /// object's class.
+    fn value_name(&self, tables: &Tables, value: &mir::Expression) -> mir::Expression {
+        let held = || Box::new(value.clone());
+        let said = |words: &[u8]| Box::new(mir::Expression::Text(words.to_vec()));
+        let mut name = mir::Expression::Text(b"array".to_vec());
+        for (instance, text) in classes(tables) {
+            let Some(info) = self.info(tables, &instance) else {
+                continue;
+            };
+            let is = mir::Expression::IsOf(vec![info.id], held());
+            name = mir::Expression::Conditional(Box::new(is), said(&text), Box::new(name));
+        }
+        for (kind, words) in [(Type::Int, &b"int"[..]), (Type::Float, b"float"), (Type::Text, b"string")] {
+            let is = mir::Expression::IsKind(kind, held());
+            name = mir::Expression::Conditional(Box::new(is), said(words), Box::new(name));
+        }
+        let truth = mir::Expression::Conditional(
+            Box::new(mir::Expression::Unboxed(Type::Bool, held())),
+            said(b"true"),
+            said(b"false"),
+        );
+        let is = mir::Expression::IsKind(Type::Bool, held());
+        name = mir::Expression::Conditional(Box::new(is), Box::new(truth), Box::new(name));
+
+        mir::Expression::Conditional(Box::new(mir::Expression::IsNull(held())), said(b"null"), Box::new(name))
+    }
+}
