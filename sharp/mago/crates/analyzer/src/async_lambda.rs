@@ -10,6 +10,7 @@ use mago_codex::metadata::function_like::FunctionLikeMetadata;
 use mago_codex::ttype::atomic::TAtomic;
 use mago_codex::ttype::atomic::callable::TCallable;
 use mago_codex::ttype::union::TUnion;
+use mago_database::markup::is_markup_name;
 use mago_reporting::Annotation;
 use mago_reporting::Issue;
 use mago_span::HasSpan;
@@ -188,7 +189,15 @@ pub(crate) fn refuses_lambda_argument(
     }
     match kept_family_top(context, target) {
         Some(top) => refuse_async_lambda_for_kept_parameter(context, &lambda, &name, &expected, &top),
-        None => refuse_async_lambda_for_parameter(context, &lambda, &name, &expected, target, argument_offset),
+        None => refuse_async_lambda_for_parameter(
+            context,
+            &lambda,
+            &name,
+            &expected,
+            parameter_type,
+            target,
+            argument_offset,
+        ),
     }
 
     true
@@ -251,11 +260,21 @@ fn refuses_function_argument(
             context.collector.report_with_code(IssueCode::InvalidArgument, issue);
             return true;
         }
-        let issue = Issue::error(format!(
-            "`{name}` takes a lambda that gives `{wanted}`, and the parameter `{written}` gives `{value}`. `sharp format` makes its type `Function<{wanted}(…)>`."
-        ))
-        .with_annotation(Annotation::primary(expression.span()).with_message("This parameter's lambda isn't async."))
-        .with_data(format!("{ASYNC_PARAMETER}{class}::{method}#{position}"));
+        let takes =
+            format!("`{name}` takes a lambda that gives `{wanted}`, and the parameter `{written}` gives `{value}`.");
+        let issue = if stands_in_view(context, class, method) {
+            let given = display_type(context, input_type);
+            let by_hand = async_function_hint(&given).unwrap_or(given);
+            Issue::error(format!(
+                "{takes} `sharp format` leaves a view as written, so declare the parameter `{by_hand}` yourself."
+            ))
+        } else {
+            Issue::error(format!("{takes} `sharp format` makes its type `Function<{wanted}(…)>`."))
+                .with_data(format!("{ASYNC_PARAMETER}{class}::{method}#{position}"))
+        };
+        let issue = issue.with_annotation(
+            Annotation::primary(expression.span()).with_message("This parameter's lambda isn't async."),
+        );
         context.collector.report_with_code(IssueCode::InvalidArgument, issue);
         return true;
     }
@@ -326,6 +345,16 @@ fn keeps_parameters(context: &Context<'_, '_>, class: Word, method: Word) -> boo
             .filter(|method| !method.flags.contains(MetadataFlags::INTERNAL_REACH))
             .and_then(|method| method.method_metadata.as_ref())
             .is_some_and(|method| !method.visibility.is_private())
+}
+
+/// Whether the project's method `class::method` stands in a `.sharphtml` view, which `sharp format` leaves as written.
+/// A view is final and implements no interface, so no other method's parameter is rewritten with one of its own.
+fn stands_in_view(context: &Context<'_, '_>, class: Word, method: Word) -> bool {
+    context
+        .codebase
+        .get_method(class, method)
+        .and_then(|method| context.codebase.file_name(method.span.file_id))
+        .is_some_and(|name| is_markup_name(name.as_bytes()))
 }
 
 fn enclosing_parameter(context: &Context<'_, '_>, at: Span, name: &[u8]) -> Option<(Word, Word, usize)> {
@@ -549,7 +578,10 @@ fn refuse_lambda_giving_async_to_function(
     };
     let issue = match target.get_function_like_identifier() {
         Some(FunctionLikeIdentifier::Method(class, method))
-            if callee.flags.is_user_defined() && !declared_by_library && kept_family_top(context, target).is_none() =>
+            if callee.flags.is_user_defined()
+                && !declared_by_library
+                && kept_family_top(context, target).is_none()
+                && !stands_in_view(context, *class, *method) =>
         {
             issue.with_data(format!("{ASYNC_PARAMETER}{class}::{method}#{argument_offset}"))
         }
@@ -637,17 +669,25 @@ fn refuse_async_lambda_for_parameter(
     lambda: &Lambda<'_, '_>,
     callee: &str,
     expected: &str,
+    parameter_type: &TUnion,
     target: &InvocationTarget<'_>,
     argument_offset: usize,
 ) {
     let Some(FunctionLikeIdentifier::Method(class, method)) = target.get_function_like_identifier() else {
         return;
     };
-    let issue = Issue::error(format!(
-        "`{callee}` takes a lambda that gives `{expected}`, so it can't wait. `sharp format` makes its parameter `Function<Async<{expected}>(…)>`."
-    ))
-    .with_annotation(Annotation::primary(lambda.span).with_message("This lambda waits."))
-    .with_data(format!("{ASYNC_PARAMETER}{class}::{method}#{argument_offset}"));
+    let takes = format!("`{callee}` takes a lambda that gives `{expected}`, so it can't wait.");
+    let issue = if stands_in_view(context, *class, *method) {
+        let written = display_type(context, parameter_type);
+        let by_hand = async_function_hint(&written).unwrap_or(written);
+        Issue::error(format!(
+            "{takes} `sharp format` leaves a view as written, so declare its parameter `{by_hand}` yourself."
+        ))
+    } else {
+        Issue::error(format!("{takes} `sharp format` makes its parameter `Function<Async<{expected}>(…)>`."))
+            .with_data(format!("{ASYNC_PARAMETER}{class}::{method}#{argument_offset}"))
+    };
+    let issue = issue.with_annotation(Annotation::primary(lambda.span).with_message("This lambda waits."));
 
     context.collector.report_with_code(IssueCode::InvalidArgument, issue);
 }

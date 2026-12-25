@@ -8433,6 +8433,57 @@ fn format_makes_a_five_level_caller_chain_async_in_one_run() {
     );
 }
 
+/// `sharp format` leaves a view as written, so for a parameter of a method in a view's `@code` an error names the type to
+/// write by hand, and `sharp format` rewrites nothing.
+#[test]
+fn a_view_s_parameter_an_async_lambda_reaches_is_one_the_developer_writes_by_hand() {
+    let card = "<p>@this.name</p>\n\n@code {\n    [Parameter] public string name { get; init; }\n\n    internal int count(Function<bool(int)> check) => check(1) ? 1 : 0;\n\n    internal int forwarded(Function<bool(int)> given) => Checks.counted(given);\n}\n";
+    let checks = "namespace App;\n\ninternal class Checks\n{\n    internal async int awaited(Card card) => card.count(async (int id) => await this.valid(id));\n\n    internal static async int counted(Function<Async<bool>(int)> check) => (await check(1)) ? 1 : 0;\n\n    private async bool valid(int id) => id > 0;\n}\n";
+    let directory = lawful_project(&[("app/Card.sharphtml", card), ("app/Checks.sharp", checks)]);
+    let root = directory.path();
+    let cache = tempfile::tempdir().unwrap();
+
+    let built = printed(&compile(root));
+    let formatted = printed(
+        &process::output(
+            Command::new(env!("CARGO_BIN_EXE_sharp"))
+                .args(["--no-version-check", "--colors", "never", "format"])
+                .env("XDG_CACHE_HOME", cache.path())
+                .current_dir(root),
+        )
+        .unwrap(),
+    );
+
+    let by_hand = "`sharp format` leaves a view as written, so declare";
+    assert!(built.contains(&format!("{by_hand} its parameter `Function<Async<bool>(int)>` yourself.")), "{built}");
+    assert!(built.contains(&format!("{by_hand} the parameter `Function<Async<bool>(int)>` yourself.")), "{built}");
+    assert!(!built.contains("`sharp format` makes"), "{built}");
+    assert!(!formatted.contains("Fixes keep returning"), "{formatted}");
+    assert_eq!(std::fs::read_to_string(root.join("app/Card.sharphtml")).unwrap(), card, "{formatted}");
+    write(
+        root,
+        "app/Card.sharphtml",
+        &card
+            .replace(
+                "int count(Function<bool(int)> check) => check(1)",
+                "async int count(Function<Async<bool>(int)> check) => (await check(1))",
+            )
+            .replace(
+                "int forwarded(Function<bool(int)> given) => Checks",
+                "async int forwarded(Function<Async<bool>(int)> given) => await Checks",
+            ),
+    );
+    write(
+        root,
+        "app/Checks.sharp",
+        &checks.replace(
+            "card.count(async (int id) => await this.valid(id))",
+            "await card.count((int id) => this.valid(id))",
+        ),
+    );
+    compile_succeeds(root);
+}
+
 /// One `sharp format` gives a project method's `Function<bool(int)>` parameter the type `Function<Async<bool>(int)>`
 /// across its family once an `async` lambda reaches it, and rewrites what every caller passes there: a lambda gets
 /// `async`, a local gets the new type and its lambda `async`, a parameter the caller forwards gets the same rewrite in
