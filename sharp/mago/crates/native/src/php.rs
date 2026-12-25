@@ -1022,7 +1022,13 @@ impl<'program> Front<'program> {
             Some(Hint::Identifier(name)) if is_closure(name.value()) => Type::Mixed,
             Some(Hint::Identifier(name)) => match self.class_at(name) {
                 Some(class) => return Ok((Type::Object, Some(class))),
-                None if classes::is_std_class(name.value()) || classes::is_runtime_class(name.value()) => Type::Mixed,
+                // A text names classes PHP has of its own, such as `Generator`.
+                None if classes::is_std_class(name.value())
+                    || classes::is_runtime_class(name.value())
+                    || self.script =>
+                {
+                    Type::Mixed
+                }
                 None => return self.refuse(node, "A class that no file declares"),
             },
             None | Some(Hint::Mixed(_) | Hint::Never(_)) => Type::Mixed,
@@ -1882,9 +1888,7 @@ impl<'program> Front<'program> {
                 }
                 // The constructor that runs checks the ones its own class declares.
                 let held = constructor.map(|(held, _)| self.use_class(held)).transpose()?;
-                if !self.starts_null(&property)
-                    && held.is_none_or(|held| index >= self.used[held.0].properties.len())
-                {
+                if !self.starts_null(&property) && held.is_none_or(|held| index >= self.used[held.0].properties.len()) {
                     return Err(self.unsupported("A property the constructor may leave unset"));
                 }
                 continue;
