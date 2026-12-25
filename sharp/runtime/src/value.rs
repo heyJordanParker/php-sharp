@@ -983,6 +983,9 @@ impl Entries {
     fn put(&mut self, key: Key, value: Slot) -> bool {
         let hash = Self::hash(&key);
         if let Some(place) = self.place(hash, &key) {
+            if crate::mixed::written_through(self.listed[place].value, value) {
+                return false;
+            }
             let held = std::mem::replace(&mut self.listed[place].value, value);
             if counts(self.counted, self.mixed, held) {
                 release(held);
