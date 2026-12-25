@@ -60,6 +60,7 @@ use crate::mir;
 use crate::mir::MixedOperator;
 use crate::mir::Type;
 
+mod assign;
 mod closures;
 mod generator;
 mod interpolation;
@@ -2053,16 +2054,11 @@ impl<'program> Front<'program> {
             ForeachTarget::Value(target) => (None, target.value),
             ForeachTarget::KeyValue(target) => (Some(target.key), target.value),
         };
-        let mut element = |front: &Self, target: &Expression<'_>| {
-            let Expression::Variable(Variable::Direct(variable)) = target else {
-                return front.refuse(target, "A `foreach` into anything but a variable");
-            };
-
-            front.store(body, target, variable.name, (Type::Mixed, None))
-        };
-        let key = key.map(|key| element(self, key)).transpose()?;
-        let value = element(self, value)?;
-        let turn = self.statements(body, each.body.statements())?;
+        let mut first = Vec::new();
+        // PHP writes the value's target before the key's.
+        let value = self.element(body, value, &mut first)?;
+        let key = key.map(|key| self.element(body, key, &mut first)).transpose()?;
+        let turn = [first, self.statements(body, each.body.statements())?].concat();
         body.set = before;
         written.push(mir::Statement::ForEach { array: held, key, value, body: turn });
         if self.script {
@@ -2313,6 +2309,12 @@ impl<'program> Front<'program> {
                 if self.script && matches!(assignment.operator, AssignmentOperator::Coalesce(_)) =>
             {
                 return self.script_assign(body, expression, assignment.lhs, None, assignment.rhs);
+            }
+            Expression::Assignment(assignment)
+                if matches!(assignment.operator, AssignmentOperator::Assign(_))
+                    && matches!(assignment.lhs, Expression::Array(_) | Expression::List(_)) =>
+            {
+                return self.destructuring(body, assignment.lhs, assignment.rhs);
             }
             Expression::Assignment(assignment) => {
                 let operator = match assignment.operator {
