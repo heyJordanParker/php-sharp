@@ -95,6 +95,7 @@ impl Front<'_> {
                     (None, None) => text(b""),
                 }
             }
+            MagicConstant::Property(_) if self.script => text(&self.hook_property()),
             MagicConstant::Property(_) => return self.refuse(constant, "`__PROPERTY__`"),
         })
     }
