@@ -294,7 +294,12 @@ fn store_entries(array: &Array, once: bool, stored: &mut Stored, written: &mut V
     if let Some(values) = array.listed() {
         for (value, key) in values.iter().zip(0..) {
             store_int(key, written);
-            store(value, once && sole(value, 0), stored, written);
+            if let Mixed::String(text) = value {
+                stored.values += 1;
+                store_text(text, written);
+            } else {
+                store(value, once && sole(value, 0), stored, written);
+            }
         }
     } else {
         let mut kept = false;
