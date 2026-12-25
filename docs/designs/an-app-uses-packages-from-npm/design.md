@@ -41,6 +41,12 @@ The language owner, 12-24:
 
 - PHP# names no framework. The package that draws React's components is Astro's, `@astrojs/react`, and it is a dependency like any other.
 
+> what do we make implicit & what do we make explicit?
+>
+> the goal is to make the CORRECT way to do shit the ONLY way in php# & reduce agentic mistakes. Does this design do that? HOW do we do that?
+
+- `prototype/usage.md` lists what the developer writes, what PHP# works out, and what the build says to each mistake.
+
 ## Related requests
 
 - **12-18:** "the point of this is FLEXIBILITY. I import the BEST package available no matter the language." and "no fucking wrappers should be required OBVIOUSLY". No component from npm needs a file of the developer's own, also one that only works inside another, as Stripe's card field does.
@@ -268,7 +274,9 @@ The five questions:
 +- A tag is drawn in the browser only. The first HTML holds an empty place for it, or what stands in its `slot="fallback"`, as in Astro.
 +- A tag that throws in the browser is replaced by nothing. The error reaches the app's `Logger`, and the rest of the page stays.
 +- A stylesheet is an `@import` in `app/Web.css`. One that a package imports itself comes with it.
-+- What a package needs and its place lacks, as a file in the browser, fails there with the package's own error.
++- **Where a package can run is known before the app is built.** `sharp restore` packs each package for the browser and loads it in Bun, once for each version. A call from the wrong place is a compile error that names what is missing and where the call belongs, and `sharp list package` shows the places.
++- **A test reaches no real server through a package.** The package's program on the server has no network in `sharp test`, and a call out throws with the class that made it. The app's own class around it is bound to a fake, as today.
++- **JavaScript stands in a package.** A `.js` file in `public/`, and a `<script>` with code in a view, are compile errors in an app with a page in the browser. Each says to move the code into a folder with a `package.json`, where its types are read.
 +- A page in the browser may call an npm package, because it runs in that page. A package in another language there is a compile error.
 +- No install script of a package runs, which is Bun's default.
 +- `[browser] servers = ["images.shop.com", "api.stripe.com"]` lists every other server that the app's pages load or send anything from or to: pictures, fonts, scripts, frames and requests. It applies once the app lists an npm package, through the page's Content-Security-Policy. An address in a view or in `app/Web.css` that it lacks is a compile error. One that only shows while the page runs is blocked, and `sharp run` and the app's log name the server and the package or view.
@@ -308,7 +316,7 @@ Designs:
 ## Done when
 
 - The app of `prototype/app.md` builds and passes its tests by `sharp test`.
-- The three mistakes there stop the build with those messages.
+- Each mistake of `prototype/usage.md` gives its message, at the time it says.
 - A Solid component works in that app once `@astrojs/solid-js` is listed, and `grep -riE "react|svelte|solid-js|vue" sharp/mago/crates sharp/runtime` finds only tests.
 - At least 501 of the 670 functions of the 15 packages need no type named, by `sharp list package`.
 - An app without an npm package builds to the same bytes as before.
@@ -317,6 +325,7 @@ Designs:
 
 ## Revisions
 
+- 12: usage, what is explicit, and a build error for each mistake that was silent: a package in the wrong place, a test that reaches a real server, and JavaScript that nothing checks.
 - 11: nested tags have one format, JSX, and `sharp` names no framework. Refused in 10: a line for Svelte alone.
 - 10: nested components share data, and the first HTML holds a function's answer.
 - 9: Astro's integrations draw components. Refused in 8: an adapter for each framework.
