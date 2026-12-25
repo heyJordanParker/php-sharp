@@ -1033,8 +1033,7 @@ pub fn analyze_invocation<'ctx, 'arena>(
         if let Some((parameter_offset, parameter_ref)) = parameter_ref {
             filled_parameter_offsets.insert(parameter_offset);
             if let Some(named_argument) = argument.get_named_argument() {
-                let receiver =
-                    matches!(invocation.arguments_source, InvocationArgumentsSource::ExtensionReceiver(..));
+                let receiver = matches!(invocation.arguments_source, InvocationArgumentsSource::ExtensionReceiver(..));
                 let span = named_argument.span();
                 artifacts
                     .named_arguments
