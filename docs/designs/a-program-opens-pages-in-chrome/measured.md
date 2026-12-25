@@ -107,6 +107,28 @@ allbirds.com              never still      cut, 15 s 2,381     2,381, requests t
 
 A page with a live stream never has zero open requests, so its clock has to move past that stream. With Chrome's `advance` policy it did, and a value the server sent stood in the page after 2.5 ms.
 
+## A page at rest
+
+`prototype/finish.mjs`, the same ten pages, each finished once nothing changed for one second of its own time. Load 12 to 51. "Real" is wall time.
+
+```text
+page                      real, each run                    ends
+bbc.com/news              2.5 to 4.1 s                      at rest
+github.com, a repository  4.3, 4.5 s                        30 s of its time, it moves without end
+wikipedia.org, an article 0.7 s                             at rest
+stripe.com                5.0, 5.8 s                        30 s of its time, it moves without end
+apple.com/iphone          1.8 s                             at rest
+news.ycombinator.com      1.1 s, once 8.6 s                 at rest
+vercel.com                4.1 s                             at rest
+nytimes.com               1.2 s                             at rest, it refuses a headless Chrome
+tailwindcss.com           1.4, 2.4 s                        at rest, once 30 s of its time
+allbirds.com              6.5 to 12.2 s                     at rest, a request held for 3 real seconds given up
+```
+
+github.com and stripe.com ran with half a second. With half a second, allbirds.com once ended at 1,496 of its 2,381 characters. With one second, 4 of 4 runs had all of them.
+
+A live stream is a request that never ends, and so is a shop's open connection to its chat. A request without an end after 3 real seconds therefore no longer holds the page. The 3 is our own number: allbirds.com came to rest with it in each of 6 runs with one second, and never without it.
+
 ## Copies of a running browser
 
 Their authors give 186 ms for a new browser from a snapshot of a small virtual machine, and 400 to 750 ms for a copy of a running one ([Baton](https://github.com/vedantxn/chromebox), [PandaStack](https://www.pandastack.ai/blog/microvm-linux-desktop-gui-agent-session-isolation/)). A new visitor here takes 33 ms.
