@@ -10,6 +10,7 @@
 #include "php_sharp.h"
 #include "sharp_async.h"
 #include "sharp_exceptions.h"
+#include "sharp_pool.h"
 
 /* Whether `generator` has run nothing yet. A generator that has yielded, runs now, waits in a `yield from` or has ended
  * has run, so a second `await` of it is the program's mistake. */
@@ -869,8 +870,16 @@ static void sharp_task_step(sharp_scheduler *scheduler, sharp_task *task)
 	zval_ptr_dtor(&current);
 }
 
-/* The milliseconds the wait for an answer may last: until the soonest frame of a running call ends, at most 50, since
- * the timer of PHP's own limit raises no signal on every platform. */
+/* The most milliseconds a wait for an answer sleeps, or -1 to sleep until it comes. While PHP's own limit is armed, or
+ * on a pool's thread, whose caller ends it, the request's time can end with no signal reaching this thread, so it wakes
+ * each 50 to read EG(timed_out). Otherwise nothing sets it, and a waiting program uses no CPU. */
+static int sharp_longest_sleep(void)
+{
+	return EG(timeout_seconds) != 0 || sharp_pool_thread_runs() ? 50 : -1;
+}
+
+/* The milliseconds the wait for an answer may last: until the soonest frame of a running call ends, at most
+ * sharp_longest_sleep's. */
 static int sharp_scheduler_next_wait(sharp_scheduler *scheduler)
 {
 	zend_hrtime_t now = zend_hrtime();
@@ -886,12 +895,16 @@ static int sharp_scheduler_next_wait(sharp_scheduler *scheduler)
 			}
 		}
 	}
+	int longest = sharp_longest_sleep();
 	if (soonest == 0) {
-		return 50;
+		return longest;
 	}
 	zend_hrtime_t left = soonest > now ? (soonest - now) / 1000000 + 1 : 1;
+	if (longest < 0) {
+		longest = INT_MAX;
+	}
 
-	return left < 50 ? (int) left : 50;
+	return left < (zend_hrtime_t) longest ? (int) left : longest;
 }
 
 /* Ends the frames whose time passed, and stops the calls that run under a frame that ended. */
@@ -1121,10 +1134,9 @@ ZEND_FUNCTION(Sharp_Internal_request)
 		sharp_throw_io("%s", "The I/O thread could not take the request.");
 		RETURN_THROWS();
 	}
-	/* The wait returns each 50 milliseconds, since the timer of PHP's own limit raises no signal on every platform. */
 	struct pollfd watched = { .fd = read_end, .events = POLLIN, .revents = 0 };
 	for (;;) {
-		int ready = poll(&watched, 1, 50);
+		int ready = poll(&watched, 1, sharp_longest_sleep());
 		if (ready > 0 || (ready < 0 && errno != EINTR)) {
 			break;
 		}
