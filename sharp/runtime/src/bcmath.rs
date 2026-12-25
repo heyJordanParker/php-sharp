@@ -2,8 +2,6 @@
 
 use std::cmp::Ordering;
 
-use memchr::memchr;
-
 use crate::ValueError;
 
 /// PHP's `bccomp`: -1, 0 or 1 as `first` is less than, equal to or greater than `second`, in `scale` decimals.
@@ -37,12 +35,12 @@ struct Number<'text> {
 impl<'text> Number<'text> {
     /// bc_str2num, which reads a text up to its first NUL.
     fn read(text: &'text [u8], scale: usize) -> Option<Self> {
-        let text = memchr(0, text).map_or(text, |end| &text[..end]);
+        let text = text.iter().position(|&byte| byte == 0).map_or(text, |end| &text[..end]);
         let unsigned = match text {
             [b'+' | b'-', rest @ ..] => rest,
             rest => rest,
         };
-        let (whole, fraction) = match memchr(b'.', unsigned) {
+        let (whole, fraction) = match unsigned.iter().position(|&byte| byte == b'.') {
             Some(point) => (&unsigned[..point], &unsigned[point + 1..]),
             None => (unsigned, &unsigned[unsigned.len()..]),
         };

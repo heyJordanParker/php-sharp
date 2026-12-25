@@ -112,7 +112,10 @@ pub fn rtrim<'text>(text: &'text [u8], characters: Option<&[u8]>, warn: &mut War
 #[inline]
 pub fn trim<'text>(text: &'text [u8], characters: Option<&[u8]>, warn: &mut Warn<'_>) -> &'text [u8] {
     match characters {
-        None => cut_start(cut_end(text, is_space), is_space),
+        None => {
+            let text = &text[..text.len() - leading_spaces(text.iter().rev())];
+            &text[leading_spaces(text.iter())..]
+        }
         Some(characters) => {
             let mask = mask(characters, warn);
             let taken = |byte: u8| mask[usize::from(byte)];
@@ -136,6 +139,30 @@ const SPACES: [bool; 256] = {
 
 fn is_space(byte: u8) -> bool {
     SPACES[usize::from(byte)]
+}
+
+/// How many of [`SPACES`] lead `bytes`: a long run is counted 32 at a time, which the compiler does in vectors.
+#[inline]
+fn leading_spaces<'text>(bytes: impl ExactSizeIterator<Item = &'text u8> + Clone) -> usize {
+    let space = |byte: &u8| matches!(byte, b' ' | b'\n' | b'\r' | b'\t' | 0x0B | 0);
+    let all = bytes.len();
+    let mut rest = bytes;
+    for count in 0..all.min(32) {
+        match rest.next() {
+            Some(byte) if space(byte) => {}
+            _ => return count,
+        }
+    }
+    let mut count = all.min(32);
+    while all - count >= 32 {
+        if !rest.clone().take(32).fold(true, |spaces, byte| spaces & space(byte)) {
+            break;
+        }
+        rest.nth(31);
+        count += 32;
+    }
+
+    count + rest.take_while(|byte| space(byte)).count()
 }
 
 fn cut_start(text: &[u8], taken: impl Fn(u8) -> bool) -> &[u8] {
@@ -356,6 +383,7 @@ fn replaced(
 
 /// PHP's `strtr` of bytes: each byte of `from` gives way to the byte at its place in `to`, as far as both reach.
 #[must_use]
+#[inline]
 pub fn strtr(text: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
     let pairs = from.len().min(to.len());
     let (from, to) = (&from[..pairs], &to[..pairs]);
@@ -380,7 +408,7 @@ pub fn strtr(text: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
 
 /// `strtr` of up to 8 pairs, which compares a vector of bytes at a time with each, where a table takes one byte at a
 /// time.
-#[inline(never)]
+#[inline]
 fn strtr_compared<const PAIRS: usize>(text: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
     let pairs: [(u8, u8); PAIRS] = std::array::from_fn(|pair| (from[pair], to[pair]));
     #[cfg(target_arch = "x86_64")]
@@ -410,7 +438,10 @@ fn strtr_vectors<const PAIRS: usize, const WIDTH: usize>(text: &[u8], pairs: [(u
     let mut changed = Vec::with_capacity(text.len());
     let spare = &mut changed.spare_capacity_mut()[..text.len()];
     let last = text.len() - WIDTH;
-    for at in (0..last).step_by(WIDTH).chain([last]) {
+    let mut next = 0;
+    while next <= last + WIDTH - 1 {
+        let at = next.min(last);
+        next += WIDTH;
         let mut block = [0; WIDTH];
         block.copy_from_slice(&text[at..at + WIDTH]);
         let mut bytes = block;
