@@ -3712,7 +3712,7 @@ namespace App;
 
 internal class Mailer
 {
-    internal virtual string send() => "sent";
+    internal virtual string send(string how = "sent", int times = 1) => `${how} ${times}`;
 }
 SHARP
 cat > app/QueueMailer.sharp <<'SHARP'
@@ -3720,7 +3720,7 @@ namespace App;
 
 internal class QueueMailer : Mailer
 {
-    internal override string send() => "queued";
+    internal override string send(string how = "queued", int times = 2) => `${how} ${times}`;
 }
 SHARP
 cat > app/Receipt.sharp <<'SHARP'
@@ -3936,6 +3936,7 @@ public class Commands
         let found = await this.dns.addresses("localhost");
         this.console.writeLine(`${found.count()}`);
         this.console.writeLine(`${this.mailer.send()} ${this.receipt.send()} ${this.store.name()}`);
+        this.console.writeLine(`${this.mailer.send("now")} ${this.mailer.send(times: 3)}`);
         for (let i = 0; i < this.rules.count(); i++) {
             this.console.writeLine(this.rules[i].name());
         }
@@ -3944,12 +3945,12 @@ public class Commands
 SHARP
 "$sharp" debug native "$project/modules" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
 SHARP_HOME=/srv "$project/modules" > modules.out
-printf '%s\n' '1 1' '2 1 memory' 'memory label 2' /srv /srv SHARP_HOME gone / '1 true' 0 'sent queued memory' tax discount \
+printf '%s\n' '1 1' '2 1 memory' 'memory label 2' /srv /srv SHARP_HOME gone / '1 true' 0 'sent 1 queued 2 memory' 'now 1 sent 3' tax discount \
     'cursor closed' 'journal closed' | diff - modules.out
 SHARP_ENV=Production SHARP_HOME=/srv "$project/modules" > production.out
 grep -qx '2 1 disk' production.out
 grep -qx 'disk label 2' production.out
-grep -qx 'sent queued disk' production.out
+grep -qx 'sent 1 queued 2 disk' production.out
 echo "The native program's module bindings ran as expected."
 
 cd "$root"

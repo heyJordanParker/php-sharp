@@ -7020,7 +7020,9 @@ impl<'program, 'check> Front<'program, 'check> {
                 Some(receiver) => receiver,
                 None => self.expression(body, object)?,
             }];
-            values.append(&mut self.arguments(body, expression, arguments, &slot.parameters, None, &[])?);
+            if let Some(target) = &target {
+                self.slot_arguments(body, expression, arguments, &slot, target, name.value, &mut values)?;
+            }
             let called = mir::Expression::Invoke(slot.index, slot.returns, values);
 
             return Ok(match slot.returns {
@@ -7713,6 +7715,78 @@ impl<'program, 'check> Front<'program, 'check> {
         Some(Slot { index: 0, parameters: taken.parameters, returns: taken.returns })
     }
 
+    /// Adds the arguments of a call through `slot` to `values`, which holds the object. An argument left out has the
+    /// default of the method the call reaches, which depends on the object's class.
+    #[allow(clippy::too_many_arguments)]
+    fn slot_arguments(
+        &self,
+        body: &mut Body<'_>,
+        expression: &Expression<'_>,
+        arguments: &ArgumentList<'_>,
+        slot: &Slot,
+        target: &[u8],
+        name: &[u8],
+        values: &mut Vec<mir::Expression>,
+    ) -> Result<(), Unsupported> {
+        let parameters = &slot.parameters;
+        if arguments.arguments.len() >= parameters.len() {
+            values.append(&mut self.arguments(body, expression, arguments, parameters, None, &[])?);
+
+            return Ok(());
+        }
+        let tables = body.tables;
+        // The classes the call may reach, grouped by the defaults their method gives.
+        let mut reached: Vec<(Vec<Fallback>, Vec<mir::ClassId>)> = Vec::new();
+        for (instance, class) in &tables.classes {
+            let under = inheritance::is_a(&tables.templates, &instance.class, target)
+                || Self::implemented_by(tables, instance).iter().any(|interface| interface.class == target);
+            let Some(method) = under.then(|| self.method_of(tables, instance, name, Vec::new())).flatten() else {
+                continue;
+            };
+            match reached.iter_mut().find(|(optional, _)| *optional == method.optional) {
+                Some((_, classes)) => classes.push(class.id),
+                None => reached.push((method.optional.clone(), vec![class.id])),
+            }
+        }
+        reached.sort_by_key(|(_, classes)| classes.iter().map(|class| class.0).min());
+        let mut reached = reached.into_iter();
+        let Some((optional, _)) = reached.next() else {
+            return self.refuse(expression, "A call that leaves arguments out of a method no class has");
+        };
+        let mut filled = self.arguments(body, expression, arguments, parameters, None, &optional)?;
+        let positional = arguments.arguments.iter().filter(|argument| matches!(argument, Argument::Positional(_)));
+        let positional = positional.count();
+        let named: Vec<usize> = arguments
+            .arguments
+            .iter()
+            .filter_map(|argument| match argument {
+                Argument::Named(argument) => self.checked.types().named_parameter(argument),
+                Argument::Positional(_) => None,
+            })
+            .collect();
+        let others: Vec<_> = reached.collect();
+        if let (false, Some(object)) = (others.is_empty(), values.first_mut()) {
+            let held = body.temporary(Type::Object);
+            *object = mir::Expression::Assign(held, Box::new(object.clone()));
+            for (optional, classes) in others {
+                let required = parameters.len().saturating_sub(optional.len());
+                for index in (positional..parameters.len()).filter(|index| !named.contains(index)) {
+                    let fallback = index.checked_sub(required).and_then(|at| optional.get(at));
+                    let Some(value) = fallback.and_then(|fallback| fallback.value(parameters[index])) else {
+                        return self.refuse(expression, "A call that leaves out an argument of this default value");
+                    };
+                    let object = mir::Expression::Boxed(Type::Object, Box::new(mir::Expression::Local(held)));
+                    let here = mir::Expression::IsOf(classes.clone(), Box::new(object));
+                    let otherwise = Box::new(filled[index].clone());
+                    filled[index] = mir::Expression::Conditional(Box::new(here), Box::new(value), otherwise);
+                }
+            }
+        }
+        values.append(&mut filled);
+
+        Ok(())
+    }
+
     fn arguments(
         &self,
         body: &mut Body<'_>,
@@ -7920,7 +7994,7 @@ fn run_before(
 }
 
 /// A parameter's default value, as the source writes it.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 enum Fallback {
     Null,
     Bool(bool),
