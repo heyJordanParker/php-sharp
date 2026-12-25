@@ -217,6 +217,8 @@ struct Names {
     classes: HashMap<Vec<u8>, Class>,
     /// The class whose objects hold each table, by the table's address.
     tables: HashMap<usize, Vec<u8>>,
+    /// The class each other name `class_alias` gave stands for, both folded.
+    aliases: HashMap<Vec<u8>, Vec<u8>>,
     /// The classes the interpreter runs, whose objects all hold one table, so each object says its class by its place
     /// here.
     interpreted: Vec<Vec<u8>>,
@@ -246,11 +248,11 @@ pub fn declare_class(
     let mut names = NAMES.write().unwrap_or_else(PoisonError::into_inner);
     let key = folded(name);
     names.tables.insert(table.addr(), key.clone());
-    let above = names.listed(above);
+    let parent = names.named(parent);
     let held = names.classes.entry(key).or_default();
     held.above = above;
     held.name = name.to_vec();
-    held.parent = folded(parent);
+    held.parent = parent;
     held.make = make.map(|call| Callable { call, context });
 }
 
@@ -264,11 +266,11 @@ pub fn declare_interpreted(name: &[u8], parent: &[u8], above: &[Vec<u8>]) -> u32
     let key = folded(name);
     let declared = u32::try_from(names.interpreted.len()).unwrap_or_else(|_| panic!("too many classes are declared"));
     names.interpreted.push(key.clone());
-    let above = names.listed(above);
+    let parent = names.named(parent);
     let held = names.classes.entry(key).or_default();
     held.above = above;
     held.name = name.to_vec();
-    held.parent = folded(parent);
+    held.parent = parent;
     held.interpreted = true;
 
     declared
@@ -360,7 +362,7 @@ pub fn declare_interfaces(class: &[u8], interfaces: &[&[u8]]) {
 pub fn class_constant(class: &[u8], name: &[u8]) -> Option<ClassConstant> {
     let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
     let (visibility, declared_by, case, callable) = {
-        let held = names.constant(&folded(class), name, true)?;
+        let held = names.constant(&names.named(class), name, true)?;
 
         (held.visibility, held.declared_by.clone(), held.case, held.callable)
     };
@@ -766,14 +768,14 @@ pub fn class_of(value: &Mixed, of: &[u8]) -> Vec<u8> {
 pub fn parent_of(class: &[u8]) -> Vec<u8> {
     let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
 
-    names.classes.get(&folded(class)).map_or_else(Vec::new, |class| class.parent.clone())
+    names.classes.get(&names.named(class)).map_or_else(Vec::new, |class| class.parent.clone())
 }
 
 /// The name as the class declares it.
 #[must_use]
 pub fn written(class: &[u8]) -> Vec<u8> {
     let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
-    let held = names.classes.get(&folded(class)).filter(|held| !held.name.is_empty());
+    let held = names.classes.get(&names.named(class)).filter(|held| !held.name.is_empty());
 
     held.map_or_else(|| class.to_vec(), |held| held.name.clone())
 }
@@ -791,7 +793,7 @@ pub fn no_scope(word: &[u8]) -> Mixed {
 #[must_use]
 pub fn invoke_scoped(class: &[u8], method: &[u8], this: Mixed, arguments: Vec<Mixed>, from: &[u8]) -> Mixed {
     let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
-    let held = names.classes.get(&folded(class)).and_then(|held| held.methods.get(&folded(method)));
+    let held = names.classes.get(&names.named(class)).and_then(|held| held.methods.get(&folded(method)));
     let instance = held.is_some_and(|held| held.instance) && matches!(this, Mixed::Object(_));
     drop(names);
     let arguments = if instance { std::iter::once(this).chain(arguments).collect() } else { arguments };
@@ -914,30 +916,16 @@ pub fn is_a(value: &Mixed, class: &[u8]) -> bool {
         None => names.tables.get(&table(object.object())),
     };
 
-    held.is_some_and(|held| names.descends(held, &folded(class)))
+    held.is_some_and(|held| names.descends(held, &names.named(class)))
 }
 
 pub const NO_CLASS_NAME: &str = "Class name must be a valid object or a string";
 
 #[must_use]
-pub fn instance_of(value: &Mixed, class: &Mixed) -> Option<bool> {
-    match class {
-        Mixed::String(name) => Some(is_a(value, name.strip_prefix(b"\\").unwrap_or(name))),
-        Mixed::Object(object) => {
-            let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
-            let name = names.class_of(object).cloned();
-            drop(names);
+pub fn knows(class: &[u8]) -> bool {
+    let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
 
-            Some(name.is_some_and(|name| is_a(value, &name)))
-        }
-        _ => None,
-    }
-}
-#[must_use]
-pub fn is_of_another(value: &Mixed, wanted: &[u8]) -> bool {
-    matches!(value, Mixed::Object(_))
-        && !wanted.is_empty()
-        && !wanted.split(|byte| *byte == b'|').any(|class| is_a(value, class))
+    names.classes.contains_key(&names.named(class))
 }
 
 /// Throws a new object of PHP's class of the name to the compiled code that runs this, or gives false where the program
@@ -984,7 +972,7 @@ pub fn call_function(name: &[u8], arguments: &[Words]) -> Words {
 pub fn call_static(class: &[u8], method: &[u8], arguments: &[Words], from: &[u8]) -> Words {
     handlers::load_class(class);
     let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
-    let found = names.method(&folded(class), method, from, b"__callstatic");
+    let found = names.method(&names.named(class), method, from, b"__callstatic");
     drop(names);
 
     match found {
@@ -994,10 +982,17 @@ pub fn call_static(class: &[u8], method: &[u8], arguments: &[Words], from: &[u8]
     }
 }
 
-/// Whether a class of the name is declared.
+/// PHP's `class_alias`: whether the other name was free to stand for the class, which is declared.
 #[must_use]
-pub fn has_class(name: &[u8]) -> bool {
-    NAMES.read().unwrap_or_else(PoisonError::into_inner).classes.contains_key(&folded(name))
+pub fn declare_alias(class: &[u8], alias: &[u8]) -> bool {
+    let mut names = NAMES.write().unwrap_or_else(PoisonError::into_inner);
+    let (class, alias) = (names.named(class), folded(alias));
+    if names.classes.contains_key(&alias) || names.aliases.contains_key(&alias) {
+        return false;
+    }
+    names.aliases.insert(alias, class);
+
+    true
 }
 
 /// Makes an object of the class.
@@ -1007,8 +1002,9 @@ pub fn has_class(name: &[u8]) -> bool {
 /// Panics where no class has the name.
 pub fn new(class: &[u8], arguments: &[Words]) -> Words {
     handlers::load_class(class);
-    let found =
-        NAMES.read().unwrap_or_else(PoisonError::into_inner).classes.get(&folded(class)).and_then(|class| class.make);
+    let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
+    let found = names.classes.get(&names.named(class)).and_then(|class| class.make);
+    drop(names);
 
     match found {
         Some(callable) => run(callable, arguments),
@@ -1034,10 +1030,17 @@ pub fn new(class: &[u8], arguments: &[Words]) -> Words {
 pub fn makes(class: &[u8]) -> bool {
     let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
 
-    names.classes.get(&folded(class)).is_some_and(|held| held.make.is_some())
+    names.classes.get(&names.named(class)).is_some_and(|held| held.make.is_some())
 }
 
 impl Names {
+    /// The folded name of the class that the name stands for.
+    fn named(&self, class: &[u8]) -> Vec<u8> {
+        let key = folded(class);
+
+        self.aliases.get(&key).cloned().unwrap_or(key)
+    }
+
     /// The closest class at or above the one of the folded name that is compiled, where PHP throws it.
     fn compiled_above(&self, key: &[u8]) -> Option<Vec<u8>> {
         let mut key = key.to_vec();
