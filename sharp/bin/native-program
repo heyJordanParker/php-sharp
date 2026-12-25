@@ -4675,13 +4675,162 @@ OUTPUT
 echo "The native program's events ran as expected."
 }
 
+# A machine is a family: each case is a class with the moves of its block and of the body.
+machine_program() {
+cd "$project"
+"$sharp" new console machine-app
+cd machine-app
+cat > app/OrderStatus.sharp <<'SHARP'
+namespace App;
+
+internal machine OrderStatus : string
+{
+    case Draft = "draft"
+    {
+        internal OrderStatus.Paid pay(int cents)
+        {
+            if (cents <= 0) {
+                throw new ArgumentException("A payment is positive.");
+            }
+            return OrderStatus.Paid(cents);
+        }
+
+        internal OrderStatus.Cancelled cancel() => OrderStatus.Cancelled;
+    }
+
+    case Paid(int cents) = "paid"
+    {
+        internal OrderStatus.Shipped ship() => OrderStatus.Shipped;
+    }
+
+    final case Shipped = "shipped";
+    final case Cancelled = "cancelled";
+
+    public static OrderStatus.Draft open() => OrderStatus.Draft;
+
+    internal string note(string prefix) => `${prefix} open`;
+
+    internal string shout() => "shouted";
+}
+SHARP
+cat > app/DoorState.sharp <<'SHARP'
+namespace App;
+
+internal machine DoorState
+{
+    case Closed
+    {
+        internal DoorState.Open open() => DoorState.Open;
+    }
+
+    case Open
+    {
+        internal DoorState.Closed close() => DoorState.Closed;
+    }
+
+    public static DoorState.Closed enter() => DoorState.Closed;
+}
+SHARP
+cat > app/Door.sharp <<'SHARP'
+namespace App;
+
+internal class Door
+{
+    internal DoorState state { get; private set; } = DoorState.enter();
+}
+SHARP
+cat > app/Order.sharp <<'SHARP'
+namespace App;
+
+internal class Order
+{
+    internal OrderStatus status { get; private set; } = OrderStatus.open();
+
+    internal bool pay(int cents)
+    {
+        if (this.status is OrderStatus.Draft draft) {
+            this.status = draft.pay(cents);
+            return true;
+        }
+
+        return false;
+    }
+
+    internal void ship()
+    {
+        if (this.status is OrderStatus.Paid paid) {
+            this.status = paid.ship();
+        }
+    }
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.Encoding.Json;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    private string describe(OrderStatus status) =>
+        match (status) {
+            OrderStatus.Draft => "draft",
+            OrderStatus.Paid(int cents) => `paid ${cents}`,
+            OrderStatus.Shipped => "shipped",
+            OrderStatus.Cancelled => "cancelled",
+        };
+
+    public void main()
+    {
+        const order = new Order();
+        this.console.writeLine(`${this.describe(order.status)} ${order.status.shout()}`);
+        this.console.writeLine(`${order.pay(5)} ${order.pay(5)} ${this.describe(order.status)}`);
+        this.console.writeLine(`${order.status == OrderStatus.open()} ${order.status is OrderStatus.Paid}`);
+        order.ship();
+        this.console.writeLine(`${this.describe(order.status)} ${order.status == OrderStatus.open().cancel()}`);
+        const paid = OrderStatus.open().pay(7);
+        this.console.writeLine(`${paid.cents} ${paid == OrderStatus.open().pay(7)} ${paid == OrderStatus.open().pay(8)}`);
+        this.console.writeLine(`${OrderStatus.open().note("still")} ${paid.note("yet")}`);
+        this.console.writeLine(Json.encode(OrderStatus.open()));
+        this.console.writeLine(Json.encode(paid));
+        this.console.writeLine(Json.encode(DoorState.enter().open().close() == DoorState.enter()));
+        const door = new Door();
+        this.console.writeLine(`${door.state is DoorState.Closed} ${door.state == DoorState.enter()}`);
+        try {
+            OrderStatus.open().pay(0);
+        } catch (ArgumentException failure) {
+            this.console.writeLine(failure.getMessage());
+        }
+    }
+}
+SHARP
+"$sharp" debug native "$project/machine" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/machine" > machine.out
+diff - machine.out <<'OUTPUT'
+draft shouted
+true false paid 5
+false true
+shipped false
+7 true false
+still open yet open
+{}
+{"cents":7}
+true
+true true
+A payment is positive.
+OUTPUT
+echo "The native program's machines ran as expected."
+}
+
 # Each program above is a project of its own, so they run at once, as many as sharp/bin/jobs prints. What each said
 # prints in the order above.
 jobs="$("$root/sharp/bin/jobs")"
 mkfifo "$project/slots"
 exec 9<> "$project/slots"
 for ((slot = 0; slot < jobs; slot++)); do echo >&9; done
-programs=(commands async cycles web inherit collections any transaction parse getters accessors values tuples backed union status power members json objects cases gstat named variants library indexer yield paused closing closed headers labels database unions equality numbers literals priority shown plain enumeq events)
+programs=(commands async cycles web inherit collections any transaction parse getters accessors values tuples backed union status power members json objects cases gstat named variants library indexer yield paused closing closed headers labels database unions equality numbers literals priority shown plain enumeq events machine)
 running=()
 for program in "${programs[@]}"; do
   read -r -u 9
