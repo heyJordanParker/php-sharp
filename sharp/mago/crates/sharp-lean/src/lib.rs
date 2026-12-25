@@ -21,6 +21,7 @@ pub use lean::PROOFS;
 pub use lean::refusals;
 pub use library::cache_root;
 pub use package::PACKAGE_FOLDER;
+pub use reach::Question;
 pub use reach::Reach;
 pub use translate::KeptTranslation;
 pub use translate::Translation;
