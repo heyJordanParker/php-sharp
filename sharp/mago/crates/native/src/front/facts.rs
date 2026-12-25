@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 
 use mago_syntax::cst::Expression;
+use mago_syntax::cst::TypeParameterList;
 
 use super::Body;
 use super::Concrete;
@@ -12,6 +13,7 @@ use super::Front;
 use super::Instance;
 use super::Kind;
 use super::Unsupported;
+use super::Written;
 use super::bound;
 use super::closure;
 use super::enum_of;
@@ -28,6 +30,22 @@ const ENUM: u64 = 8;
 const GENERIC: u64 = 16;
 
 impl<'program> Front<'_, 'program> {
+    /// Each type parameter's bound, `Any?` where none is written, or none for one that is not compiled.
+    pub(super) fn bounds_of(
+        &self,
+        list: Option<&TypeParameterList<'program>>,
+        scope: &[Vec<u8>],
+    ) -> Vec<Option<Written>> {
+        let parameters = list.iter().flat_map(|list| list.parameters.iter());
+
+        parameters
+            .map(|parameter| match &parameter.bound {
+                None => Some(Written::Nullable(Box::new(Written::Value(Type::Mixed)))),
+                Some(bound) => self.written(&bound.hint, scope).ok(),
+            })
+            .collect()
+    }
+
     /// The call of the member `name` of `ClassMembers` on the class value `object` holds, when it reads a fact of the
     /// class's record.
     pub(super) fn class_fact(
@@ -59,6 +77,11 @@ impl<'program> Front<'_, 'program> {
             b"interfaces" => ("sharp_class_interfaces", Type::List(Element::Counted), None),
             _ => return Ok(None),
         };
+        let tables = body.tables;
+        let mut declared = tables.templates.values().chain(tables.interfaces.values());
+        if name == b"interfaces" && declared.any(|declared| !gives_each_argument(declared)) {
+            return self.refuse(object, "`interfaces` of a program whose generic class has this bound");
+        }
         let mut arguments = vec![mir::Expression::Facts, self.expression(body, object)?];
         arguments.extend(flag.map(|flag| mir::Expression::Int(flag.cast_signed())));
 
@@ -145,8 +168,13 @@ fn listed(templates: &Declarations, interfaces: &Declarations, instance: &Instan
     };
     let mut found = base_of(templates, instance).map_or_else(Vec::new, |base| listed(templates, interfaces, &base));
     let inherited = found.len();
-    let arguments = bound(&template.type_parameters, &instance.arguments);
-    let is_bound = arguments.is_some();
+    // A generic class's definition gives each of its type parameters itself.
+    let arguments = if instance.arguments.is_empty() {
+        let parameters = parameters(templates, interfaces, template);
+        bound(&template.type_parameters, &parameters)
+    } else {
+        bound(&template.type_parameters, &instance.arguments)
+    };
     let named = arguments.map_or_else(Vec::new, |arguments| closure(interfaces, &template.implements, &arguments));
     let named = named.into_iter().take(template.implements.len()).filter_map(|named| {
         interfaces.get(&named.class)?;
@@ -161,19 +189,7 @@ fn listed(templates: &Declarations, interfaces: &Declarations, instance: &Instan
         Kind::Enum => &[b"UnitEnum"],
         Kind::Class | Kind::Union => &[],
     };
-    // A definition gives its interfaces its own type parameters, which equal no type the code names.
-    let open = template.implements.iter().filter(|_| !template.type_parameters.is_empty() && !is_bound);
-    let open = open.filter_map(|(class, written)| {
-        interfaces.get(class)?;
-        let named = Instance { class: class.clone(), arguments: Vec::new() };
-        let mut text = type_text(templates, interfaces, &Concrete::Object(named.clone()))?;
-        if !written.is_empty() {
-            text.extend_from_slice(b"<?>");
-        }
-
-        Some((text, Some(named)))
-    });
-    let own: Vec<Listed> = named.chain(open).chain(kind.iter().map(|kind| (kind.to_vec(), None))).collect();
+    let own: Vec<Listed> = named.chain(kind.iter().map(|kind| (kind.to_vec(), None))).collect();
     for interface in own {
         add(&mut found, interface);
     }
@@ -188,6 +204,35 @@ fn listed(templates: &Declarations, interfaces: &Declarations, instance: &Instan
     }
 
     found
+}
+
+/// Whether the facts hold each type argument the declaration gives an interface, as PHP's engine names it.
+fn gives_each_argument(declared: &Declared) -> bool {
+    let nullable =
+        |written: &Written| matches!(written, Written::Nullable(held) if matches!(**held, Written::Parameter(_)));
+    let given = declared.implements.iter().flat_map(|(_, written)| written);
+
+    declared.type_parameters.is_empty()
+        || (declared.bounds.iter().all(Option::is_some) && !given.into_iter().any(nullable))
+}
+
+/// Each type parameter of the definition as the type a class value names it: its name, a colon and its bound.
+fn parameters(templates: &Declarations, interfaces: &Declarations, template: &Declared) -> Vec<Concrete> {
+    template
+        .type_parameters
+        .iter()
+        .zip(&template.bounds)
+        .filter_map(|(name, bound)| {
+            let bound = match bound.as_ref()?.with(&[])? {
+                // A parameter with no bound takes every value, `null` too.
+                Concrete::Value(Type::Mixed) => b"Any?".to_vec(),
+                bound => type_text(templates, interfaces, &bound)?,
+            };
+            let class = [name.as_slice(), b" : ", &bound].concat();
+
+            Some(Concrete::Object(Instance { class, arguments: Vec::new() }))
+        })
+        .collect()
 }
 
 /// Adds the interface, unless it is listed already.
