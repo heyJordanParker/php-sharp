@@ -261,7 +261,7 @@ read 1 user: ada@example.com, plan free, created 2026-10-22T18:30:00.123456Z, na
 read 1 post: First, authorId 1
 one object for one key: yes
 Sharp\InvalidOperationException: App.Data.Post.author is read before its first write.
-Saving `User` broke the table's unique constraint `users_email_unique`: another row has this `email`.
+Saving `User` broke the table's unique constraint `ix_users_email`: another row has this `email`.
 rows after the refused save: 1 users, 1 posts
 saved 2 tags
 tags: 1/1, 1/2
