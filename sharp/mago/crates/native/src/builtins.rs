@@ -108,6 +108,8 @@ fn text(name: &[u8], arguments: usize) -> Option<Builtin> {
         b"strpbrk" => ("sharp_strpbrk", &[TEXT, TEXT], TEXT, false),
         b"preg_match" if arguments == 2 => ("sharp_preg_match", &[TEXT, TEXT], INT, true),
         b"preg_split" if arguments == 2 => ("sharp_preg_split", &[TEXT, TEXT], TEXTS, false),
+        b"json_encode" if arguments == 2 => ("sharp_json_encode_flags", &[Type::Mixed, INT], TEXT, false),
+        b"mb_convert_encoding" if arguments == 3 => ("sharp_mb_convert_encoding", &[TEXT, TEXT, TEXT], TEXT, false),
         b"str_getcsv" => ("sharp_str_getcsv", &[TEXT, TEXT, TEXT, TEXT], TEXTS, false),
         _ => return None,
     };
@@ -125,6 +127,12 @@ pub(crate) fn internal(name: &[u8]) -> Option<Builtin> {
             symbol: "sharp_text_of_bytes",
             parameters: &[Type::Text],
             returns: Type::Text,
+            missing: false,
+        }),
+        b"jsonProblem" => Some(Builtin {
+            symbol: "sharp_json_problem",
+            parameters: &[Type::Mixed],
+            returns: Type::List(Element::Counted),
             missing: false,
         }),
         b"compare" => Some(Builtin {
@@ -178,6 +186,7 @@ pub(crate) fn constant(name: &[u8]) -> Option<Expression> {
         b"JSON_HEX_QUOT" => Expression::Int(8),
         b"JSON_UNESCAPED_SLASHES" => Expression::Int(64),
         b"JSON_UNESCAPED_UNICODE" => Expression::Int(256),
+        b"JSON_UNESCAPED_LINE_TERMINATORS" => Expression::Int(2048),
         b"JSON_PRESERVE_ZERO_FRACTION" => Expression::Int(1024),
         _ => return None,
     })
