@@ -490,6 +490,8 @@ enum Instruction {
         name: u32,
         file: u32,
         line: u32,
+        /// Its place in the kept positions.
+        kept: u32,
     },
     /// Reads a variable of a text, which is null where it is unset.
     Defined {
@@ -646,6 +648,8 @@ struct Written {
     methods: Vec<Vec<Option<u32>>>,
     /// The `string`s the program writes, each held once.
     texts: Vec<Text>,
+    /// Where each read of a property last found its name, one a read.
+    kept: Vec<AtomicUsize>,
     /// The classes each `catch` of a text names.
     caught: Vec<Vec<u8>>,
 }
@@ -1138,11 +1142,11 @@ fn run_frames(
                         at = to as usize;
                     }
                 }
-                Instruction::Property { to, held, name, file, line } => {
+                Instruction::Property { to, held, name, file, line, kept } => {
                     let held = &value!(held);
                     let held = if is_unset(held) { &Mixed::Null } else { held };
                     let (name, file) = (&written.texts[name as usize], &written.texts[file as usize]);
-                    let found = std_class::property(held, name, &AtomicUsize::new(0), file, || i64::from(line));
+                    let found = std_class::property(held, name, &written.kept[kept as usize], file, || i64::from(line));
                     value!(to) = called!(found);
                 }
                 Instruction::Defined { to, from } => {

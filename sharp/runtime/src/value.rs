@@ -1065,8 +1065,32 @@ struct Fields {
     values: Vec<Cell<Slot>>,
 }
 
-/// An object of `Fields` whose one field is the array of the properties the program gave it.
-static DYNAMIC: Table = Table { free: Object::<Fields>::free, visit: Some(visit_fields), numbered: 1 };
+/// An object that holds the array of the properties the program gave it.
+#[repr(C)]
+struct Dynamic {
+    number: Number,
+    properties: Cell<Slot>,
+}
+
+impl Body for Dynamic {
+    const VISIT: Option<Visit> = Some(visit_dynamic);
+}
+
+impl Drop for Dynamic {
+    fn drop(&mut self) {
+        release(self.properties.get());
+        self.number.give();
+    }
+}
+
+unsafe extern "C" fn visit_dynamic(object: NonNull<Header>, each: Each, context: *mut c_void) {
+    // SAFETY: only an object of `Dynamic` has this visit in its table.
+    let held = unsafe { &object.cast::<Object<Dynamic>>().as_ref().body };
+    // SAFETY: the first word of the array's slot is its object.
+    unsafe { each(held.properties.as_ptr().cast::<*mut Header>(), context) };
+}
+
+static DYNAMIC: Table = Table { free: Object::<Dynamic>::free, visit: Some(visit_dynamic), numbered: 1 };
 
 static FIELDS: Table = Table { free: Object::<Fields>::free, visit: Some(visit_fields), numbered: 1 };
 
@@ -1204,8 +1228,8 @@ impl Reference {
     /// A new object that holds the properties the program gives it.
     pub(crate) fn dynamic() -> Self {
         let header = Header { holders: Cell::new(1), table: Cell::new(&DYNAMIC) };
-        let values = vec![Cell::new(Mixed::Array(crate::mixed::Array::new()).into_slot())];
-        let object = Object { header, body: Fields { number: Number::take(), class: 0, declared: 0, values } };
+        let properties = Cell::new(Mixed::Array(crate::mixed::Array::new()).into_slot());
+        let object = Object { header, body: Dynamic { number: Number::take(), properties } };
 
         Self(NonNull::from(Box::leak(Box::new(object))).cast())
     }
@@ -1213,8 +1237,8 @@ impl Reference {
     fn held_properties(&self) -> Option<&Cell<Slot>> {
         let dynamic = std::ptr::eq(self.header().table.get(), &raw const DYNAMIC);
 
-        // SAFETY: only an object of `Fields` has this table.
-        dynamic.then(|| unsafe { self.body::<Fields>() }).and_then(|fields| fields.values.first())
+        // SAFETY: only an object of `Dynamic` has this table.
+        dynamic.then(|| unsafe { &self.body::<Dynamic>().properties })
     }
 
     /// The properties of an object `dynamic` made.

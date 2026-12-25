@@ -1,6 +1,7 @@
 //! Writes each function of the middle form as the instructions the loop runs.
 
 use sharp_runtime::value::Text;
+use std::sync::atomic::AtomicUsize;
 
 use crate::interpret::By;
 use crate::interpret::Code;
@@ -26,14 +27,18 @@ use crate::mir::Unary;
 
 pub(super) fn program(program: &Program) -> Result<Written, String> {
     let mut texts = Vec::new();
-    let functions =
-        program.functions.iter().map(|function| code(program, function, &mut texts)).collect::<Result<_, _>>()?;
+    let mut kept = Vec::new();
+    let functions = program
+        .functions
+        .iter()
+        .map(|function| code(program, function, &mut texts, &mut kept))
+        .collect::<Result<_, _>>()?;
 
     let methods = program.classes.iter();
     let methods =
         methods.map(|class| class.methods.iter().map(|held| held.map(|function| function.0 as u32)).collect());
 
-    Ok(Written { functions, declared: Vec::new(), methods: methods.collect(), texts, caught: Vec::new() })
+    Ok(Written { functions, declared: Vec::new(), methods: methods.collect(), texts, kept, caught: Vec::new() })
 }
 
 /// The register of the values file each of a function's locals is, for one that holds a value of any type.
@@ -78,6 +83,7 @@ fn advance(register: Register, by: usize) -> Result<Register, String> {
 struct Writer<'program> {
     program: &'program Program,
     texts: &'program mut Vec<Text>,
+    kept: &'program mut Vec<AtomicUsize>,
     locals: Vec<Slot>,
     instructions: Vec<Instruction>,
     /// The first free register of each file, and the most ever taken.
@@ -90,11 +96,17 @@ struct Writer<'program> {
     around: Vec<usize>,
 }
 
-fn code(program: &Program, function: &Function, texts: &mut Vec<Text>) -> Result<Code, String> {
+fn code(
+    program: &Program,
+    function: &Function,
+    texts: &mut Vec<Text>,
+    kept: &mut Vec<AtomicUsize>,
+) -> Result<Code, String> {
     let (locals, next) = slots(function)?;
     let mut writer = Writer {
         program,
         texts,
+        kept,
         locals,
         instructions: Vec::new(),
         next,
@@ -907,7 +919,9 @@ impl Writer<'_> {
                 let held = self.operand(variable)?;
                 let (name, file) = (self.text(name), self.text(file));
                 let line = u32::try_from(line).map_err(|_| "A line past the last one")?;
-                self.instructions.push(Instruction::Property { to, held, name, file, line });
+                let kept = self.kept.len() as u32;
+                self.kept.push(AtomicUsize::new(0));
+                self.instructions.push(Instruction::Property { to, held, name, file, line, kept });
             }
             Expression::Runtime(
                 symbol @ ("sharp_call_function"
