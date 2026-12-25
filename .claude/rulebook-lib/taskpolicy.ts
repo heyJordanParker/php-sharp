@@ -1,6 +1,6 @@
 // The shell parser knows `nice` and `sudo` as runners and visits the program each one starts, but sees `taskpolicy`
 // as the program itself, with what it starts among its arguments, `/usr/bin/time` and `nice` included. These read the
-// program at the end of that chain back out, and whether `taskpolicy -c utility` started it.
+// program at the end of that chain back out.
 const VALUED: Record<string, ReadonlySet<string>> = {
   taskpolicy: new Set(['-c', '-d', '-g', '-t', '-l', '-p', '-m']),
   time: new Set(['-o']),
@@ -9,21 +9,18 @@ const VALUED: Record<string, ReadonlySet<string>> = {
 
 export interface Started {
   argv: string[]
-  utility: boolean
 }
 
 export function started(program: string, args: readonly string[], argv: readonly string[]): Started {
   let rest = [argv[0] ?? program, ...args]
-  let utility = false
   for (let name = rest[0]?.split('/').pop() ?? ''; name in VALUED; name = rest[0]?.split('/').pop() ?? '') {
     let at = 1
     while (at < rest.length && rest[at]!.startsWith('-')) {
-      if (name === 'taskpolicy' && rest[at] === '-c' && rest[at + 1] === 'utility') utility = true
       at += VALUED[name]!.has(rest[at]!) ? 2 : 1
     }
     rest = rest.slice(at)
   }
-  return { argv: rest, utility }
+  return { argv: rest }
 }
 
 // The argv the chain finally runs, past a `timeout` and its limit as well, which require-bounded-scripts puts in front
@@ -38,7 +35,7 @@ export function runs(program: string, args: readonly string[], argv: readonly st
 }
 
 // The program a command runs and its arguments, past those runners, so a git rule reads `git` as the program of
-// `timeout 60 taskpolicy -c utility git switch <branch>`.
+// `timeout 60 taskpolicy -c background git switch <branch>`.
 export function program(command: { program: string; args: readonly string[]; argv: readonly string[] }): { name: string; args: string[] } {
   const [path = '', ...args] = runs(command.program, command.args, command.argv)
   return { name: path.split('/').pop() ?? '', args }
