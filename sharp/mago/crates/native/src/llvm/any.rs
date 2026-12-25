@@ -110,16 +110,34 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         value: &'body Expression,
     ) -> Result<BasicValueEnum<'context>, Failure> {
         let value = self.value(value)?;
-        let [word, _] = self.words(value)?;
+        let [word, tag] = self.words(value)?;
         let pointer = self.context.ptr_type(AddressSpace::default());
 
-        Ok(match kind {
+        let held = match kind {
+            Type::MaybeInt => Some(Type::Int),
+            Type::MaybeFloat => Some(Type::Float),
+            Type::MaybeBool => Some(Type::Bool),
+            _ => None,
+        };
+        let there = match held {
+            Some(_) => Some(self.builder.build_int_compare(IntPredicate::NE, tag, tag.get_type().const_zero(), "")?),
+            None => None,
+        };
+        let read: BasicValueEnum<'context> = match held.unwrap_or(kind) {
             Type::Bool => self.builder.build_int_truncate(word, self.context.bool_type(), "")?.into(),
             Type::Int => word.into(),
             Type::Float => self.builder.build_bit_cast(word, self.context.f64_type(), "")?,
             Type::Text | Type::Object => self.builder.build_int_to_ptr(word, pointer, "")?.into(),
             _ => return Err(Failure::new("a value of any type is not read as this type")),
-        })
+        };
+        let Some(there) = there else {
+            return Ok(read);
+        };
+        let kind = self.context.struct_type(&[read.get_type(), self.context.bool_type().into()], false);
+        let held = self.builder.build_insert_value(kind.get_undef(), read, 0, "")?.into_struct_value();
+        let held = self.builder.build_insert_value(held, there, 1, "")?.into_struct_value();
+
+        Ok(held.into())
     }
 }
 
