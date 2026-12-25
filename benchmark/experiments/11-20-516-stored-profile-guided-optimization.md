@@ -1,2 +1,0 @@
-- 11-20 Mac release build: profile-guided optimization from a stored profile (#516): dropped: a stored profile is a cache
-- 12-16 the profile-guided refusal above covers a stored result, not an order file (#2851): a cache returns a stored result in place of work, and sapi/http/text-order.txt only places php-http's code, so every instruction still runs; it is made by benchmark/text-order.sh from a profile of benchmark/runtime.sh

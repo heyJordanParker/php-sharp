@@ -1,6 +1,0 @@
-[workspace]
-name = "sharp/language-tests"
-version = "0.1.0"
-namespace = "App"
-
-[dependencies]
