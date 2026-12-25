@@ -28,10 +28,13 @@ use crate::value::Tables;
 use crate::value::Text;
 use crate::value::give_up;
 
-/// PHP's `mixed`. Compiled code reads one where it lies: the tag a slot holds in its first byte, and the word of the
-/// value 8 bytes in, of which a `bool` writes the first byte alone.
+/// PHP's `mixed`.
+///
+/// Compiled code reads one where it lies: the tag a slot holds in its first word, and the word of the value in its
+/// second, of which a `bool` writes the first byte alone. A tag of one byte left 7 bytes of padding, which a move copied
+/// byte by byte.
 #[derive(Debug, Clone)]
-#[repr(C, u8)]
+#[repr(C, u64)]
 pub enum Mixed {
     Null,
     Bool(bool),

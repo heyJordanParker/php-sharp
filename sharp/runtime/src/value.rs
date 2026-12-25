@@ -509,13 +509,20 @@ impl<T> Elements<T> {
     #[inline]
     pub(crate) fn push(&mut self, element: T) {
         if self.length == self.capacity {
-            self.change(|held| held.reserve(1));
+            self.grow();
         }
         // SAFETY: there is room for one more past the `length` elements.
         let end = unsafe { self.start.add(self.length) };
         // SAFETY: the place is in the room, and holds no element.
         unsafe { end.write(element) };
         self.length += 1;
+    }
+
+    /// Makes room for more elements, out of the way of the writes that have it.
+    #[cold]
+    #[inline(never)]
+    fn grow(&mut self) {
+        self.change(|held| held.reserve(1));
     }
 
     /// Forgets every element, so a drop frees their room with no step an element. The caller knows none has one to drop.

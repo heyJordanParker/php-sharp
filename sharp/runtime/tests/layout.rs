@@ -26,9 +26,9 @@ fn a_list_holds_its_values_in_a_row() {
     assert_eq!(byte(object, 16), 0);
     assert_eq!(word(object, 32), 3);
     let start = word(object, 24);
-    assert_eq!((byte(start, 0), word(start, 8)), (INT, 10));
-    assert_eq!((byte(start, 16), byte(start, 24)), (BOOL, 1));
-    assert_eq!((byte(start, 32), word(start, 40)), (INT, 30));
+    assert_eq!((word(start, 0), word(start, 8)), (u64::from(INT), 10));
+    assert_eq!((word(start, 16), byte(start, 24)), (u64::from(BOOL), 1));
+    assert_eq!((word(start, 32), word(start, 40)), (u64::from(INT), 30));
 }
 
 #[test]
