@@ -14,5 +14,5 @@ The library every native PHP# executable links. No released sharp links one yet.
 ## Depends on
 - PCRE2, the copy PHP's engine compiles in ext/pcre/pcre2lib.
 - tokio, h2 and rustls, which the server runs on.
-- bionic's and StringZilla's memory functions on x86-64, and Arm Optimized Routines on arm64, which a program on musl links as `memcpy`, `memmove`, `memset` and `memcmp`.
+- unicode-normalization, the crate that answers `normalizer_normalize`.
 - libmbfl and php_unicode.c, the copies PHP's engine compiles in ext/mbstring.
