@@ -2044,6 +2044,80 @@ fn an_edit_of_a_signature_asks_only_the_method_that_reads_it() {
     assert_eq!(messages(&undone.issues), Vec::<String>::new());
 }
 
+/// A constructor's new signature changes the constructor alone: of a file that imports its class, only the methods that
+/// create it are asked, and each edit finds what a first build does, in the module that binds the class too.
+#[test]
+fn an_edit_of_a_constructor_asks_only_the_methods_that_create_its_class() {
+    let money = |constructor: &str, more: &str| {
+        format!("namespace App;\n\npublic class Money\n{{\n    public Money({constructor}) {{ }}\n{more}}}\n")
+    };
+    let till = "namespace App.Shop;\n\nimport App.Money;\n\npublic class Till\n{\n    public Money make() => new Money(1);\n\n    public int fee() => 2;\n}\n";
+    let reader = "namespace App.Shop;\n\nimport App.Money;\n\npublic class Reader\n{\n    public int seed(Money money) => money.seed;\n\n    public int fee() => 2;\n}\n";
+    let bound = "namespace App;\n\nimport App.Money;\n\nmodule\n{\n    transient Money = Money;\n}\n";
+    let cash = "namespace App;\n\npublic class Purse\n{\n    public Cash fill() => new Cash(1);\n}\n";
+    let behavior = |constructor: &str| {
+        format!(
+            "namespace App;\n\nimport Sharp.Behavior;\n\npublic class Trimmed : Behavior<string>\n{{\n    public Trimmed({constructor}) {{ }}\n\n    public string get(string value) => value;\n\n    public string set(string value) => value.trim();\n}}\n"
+        )
+    };
+    let labelled = "namespace App.Shop;\n\nimport App.Trimmed;\n\npublic class Label\n{\n    public string text { get; set; } via Trimmed = \"\";\n}\n";
+    let attribute = |constructor: &str| {
+        format!(
+            "namespace App;\n\n[Attribute]\npublic class Sampled\n{{\n    public Sampled({constructor}) {{ }}\n}}\n"
+        )
+    };
+    let tagged = "namespace App.Shop;\n\nimport App.Sampled;\n\n[Sampled(2)]\npublic class Tagged\n{\n}\n";
+    let database = |money: &str, trimmed: &str, sampled: &str| {
+        project(&[
+            ("app/Trimmed.sharp", trimmed),
+            ("app/Shop/Label.sharp", labelled),
+            ("app/Sampled.sharp", sampled),
+            ("app/Shop/Tagged.sharp", tagged),
+            ("app/Money.sharp", money),
+            ("app/Shop/Till.sharp", till),
+            ("app/Shop/Reader.sharp", reader),
+            ("app/Module.sharp", bound),
+            ("app/Cash.sharp", CASH),
+            ("app/Purse.sharp", cash),
+        ])
+    };
+
+    let before = money("public int seed { get; } = 1", "");
+    let (trimmed, sampled) = (behavior(""), attribute("public int rate { get; } = 1"));
+    let edits = [
+        // A parameter more, which each caller and the module lack.
+        money("public int seed { get; } = 1, int extra", ""),
+        // A parameter with a default more, which changes no caller.
+        money("public int seed { get; } = 1, int extra = 2", ""),
+        // A promoted parameter's type, which its property's readers read.
+        money("public string seed { get; } = \"1\"", ""),
+        // A member more, which every file that imports the class reads.
+        money("public int seed { get; } = 1", "\n    public int doubled() => 2;\n"),
+    ];
+    let mut states: Vec<[String; 3]> = edits.map(|money| [money, trimmed.clone(), sampled.clone()]).into();
+    // A behavior's constructor, which the property creates with no arguments, and an attribute's.
+    states.push([before.clone(), behavior("int size"), sampled.clone()]);
+    states.push([before.clone(), trimmed.clone(), attribute("public string rate { get; } = \"1\"")]);
+    let unedited = [before, trimmed, sampled];
+    let mut warm = analyzed_for_lowering(&database(&unedited[0], &unedited[1], &unedited[2]));
+    let mut asked_by_edit = Vec::new();
+    for edited in &states {
+        for source in [edited, &unedited] {
+            let edit = database(&source[0], &source[1], &source[2]);
+            warm.update_database(edit.read_only());
+            let found = messages(&warm.analyze_incremental(None).expect("the warm path runs").issues);
+            let mut asked: Vec<String> =
+                warm.work().asked_methods.iter().map(|(class, method)| format!("{class}.{method}")).collect();
+            asked.sort_unstable();
+            asked_by_edit.push(asked);
+            let mut first = analyzed_for_lowering(&edit);
+            assert_eq!(found, messages(&first.analyze().expect("the analysis runs").issues), "after {source:?}");
+        }
+    }
+    assert_eq!(asked_by_edit[0], ["App\\Shop\\Till.make"]);
+    assert_eq!(asked_by_edit[2], ["App\\Shop\\Till.make"]);
+}
+
 /// The compiled files and the [`CompiledFiles`] of a compile of `service` that keeps each file `last` and
 /// `previous`, the compiled files of the last compile by name, hold whose key holds, and the name of each file whose
 /// compiled file it read. `intact` tells it which compiled files are the ones `previous` holds.
