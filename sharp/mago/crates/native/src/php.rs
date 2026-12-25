@@ -71,6 +71,7 @@ mod constant;
 mod extended;
 mod free;
 mod generator;
+mod hooks;
 mod included;
 mod interpolation;
 mod lambda;
@@ -144,6 +145,7 @@ pub fn lower(
         used: Vec::new(),
         called: Vec::new(),
         script: false,
+        hook: None,
         scoped: false,
         functions: Vec::new(),
         namespaces: Vec::new(),
@@ -425,6 +427,8 @@ struct Front<'program> {
     slots: Vec<(usize, Vec<u8>)>,
     /// Whether the function being written is a script's, whose variables hold values of any type.
     script: bool,
+    /// The property whose hook is being written.
+    hook: Option<Vec<u8>>,
     /// Whether the method being written runs text, so each of its variables holds a value of any type.
     scoped: bool,
     /// The functions a script declares, which its class of no name holds.
@@ -1677,6 +1681,9 @@ impl<'program> Front<'program> {
                         }));
                     }
                 }
+                ClassLikeMember::Property(Property::Hooked(property)) if self.script => {
+                    properties.push(Rc::new(self.hooked_field(member, property, declared_by)?));
+                }
                 ClassLikeMember::Property(_) => return self.refuse(member, "A property with hooks"),
                 ClassLikeMember::Method(method) if method.name.value.eq_ignore_ascii_case(CONSTRUCTOR) => {
                     for parameter in method.parameter_list.parameters.iter() {
@@ -1743,6 +1750,9 @@ impl<'program> Front<'program> {
         self.scoped = false;
         if self.classes[class].name.is_empty() {
             return if self.script { self.script_function(name) } else { self.free_function(class, name) };
+        }
+        if name.starts_with(b"$") {
+            return self.hook_function(class, name);
         }
         if let Some(site) = name.strip_prefix(NEW) {
             return self.new_object(class, name, site);
