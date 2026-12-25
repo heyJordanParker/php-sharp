@@ -13,6 +13,7 @@ use mago_syntax::cst::ClassLikeConstantSelector;
 use mago_syntax::cst::ClassLikeMember;
 use mago_syntax::cst::ClassLikeMemberSelector;
 use mago_syntax::cst::Expression;
+use mago_syntax::cst::FunctionLikeParameterList;
 use mago_syntax::cst::Hint;
 use mago_syntax::cst::Instantiation;
 use mago_syntax::cst::Modifier;
@@ -33,6 +34,7 @@ use super::THROWABLE;
 use super::Unit;
 use super::find;
 use super::full_name;
+use super::lambda;
 use crate::front::Unsupported;
 use crate::mir;
 
@@ -203,6 +205,7 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
         runs_text: false,
         foreign,
         caught: Vec::new(),
+        lambdas: Vec::new(),
     };
     let mut body = Body { returns: Some((mir::Type::Mixed, None)), ..Body::default() };
     let mut written = Vec::new();
@@ -221,7 +224,18 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
     for class in 0..top {
         front.declare_class(class, &mut made, &mut methods)?;
     }
-    let (classes, mut functions) = front.program(Vec::new())?;
+    let (mut classes, mut functions) = front.program(Vec::new())?;
+    // Each closure's object is called by name, as `__invoke`.
+    for lambda::Lambda { class, invoke } in std::mem::take(&mut front.lambdas) {
+        let Some(held) = classes.get_mut(class.0) else {
+            continue;
+        };
+        held.name = lambda::numbered();
+        made.push((class, None, Vec::new()));
+        let name = b"__invoke".to_vec();
+        let declared_by = held.name.clone();
+        methods.push(Declaring { class, name, function: invoke, visibility: 0, instance: true, declared_by });
+    }
     let caught = std::mem::take(&mut front.caught);
     functions.insert(0, script);
 
@@ -654,6 +668,27 @@ impl Front<'_> {
         Ok((mir::Expression::Runtime(symbol, mir::Type::Mixed, passed), mir::Type::Mixed))
     }
 
+    /// Writes the parameters of a script's function, each checked against the type it declares.
+    pub(super) fn script_parameters(
+        &self,
+        body: &mut Body,
+        list: &FunctionLikeParameterList<'_>,
+        statements: &mut Vec<mir::Statement>,
+    ) -> Result<(), Unsupported> {
+        for parameter in list.parameters.iter() {
+            if parameter.ampersand.is_some() || parameter.ellipsis.is_some() {
+                return self.refuse(parameter, "A parameter by reference or variadic");
+            }
+            let local = self.store(body, parameter, parameter.variable.name, (mir::Type::Mixed, None))?;
+            if let Some(mask) = self.check_of(parameter.hint.as_ref()) {
+                let checked = mir::Expression::Checked(mask, Box::new(mir::Expression::Local(local)));
+                statements.push(mir::Statement::Set(local, checked));
+            }
+        }
+
+        Ok(())
+    }
+
     /// A function the script declares, whose parameters and result hold values of any type, each checked against the
     /// type it declares.
     pub(super) fn script_function(&mut self, name: &[u8]) -> Result<mir::Function, Unsupported> {
@@ -663,16 +698,7 @@ impl Front<'_> {
         };
         let mut body = Body { returns: Some((mir::Type::Mixed, None)), ..Body::default() };
         let mut statements = Vec::new();
-        for parameter in function.parameter_list.parameters.iter() {
-            if parameter.ampersand.is_some() || parameter.ellipsis.is_some() {
-                return self.refuse(parameter, "A parameter by reference or variadic");
-            }
-            let local = self.store(&mut body, parameter, parameter.variable.name, (mir::Type::Mixed, None))?;
-            if let Some(mask) = self.check_of(parameter.hint.as_ref()) {
-                let checked = mir::Expression::Checked(mask, Box::new(mir::Expression::Local(local)));
-                statements.push(mir::Statement::Set(local, checked));
-            }
-        }
+        self.script_parameters(&mut body, &function.parameter_list, &mut statements)?;
         let parameters = body.locals.len();
         body.checked = self.check_of(function.return_type_hint.as_ref().map(|hint| &hint.hint));
         for statement in function.body.statements.iter() {
@@ -684,7 +710,7 @@ impl Front<'_> {
 
 /// A function of a script, whose variables are null until they are written, and which gives `end` where it ends with no
 /// `return`.
-fn scripted(
+pub(super) fn scripted(
     name: &[u8],
     parameters: usize,
     body: Body,
