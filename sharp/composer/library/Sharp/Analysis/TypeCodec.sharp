@@ -64,14 +64,6 @@ internal class TypeCodec
     // A method identifier's rule: its class keys its methods by their declared names.
     private const int EXACT_NAMES = 2;
 
-    internal static Type readComplete(ValueReader reader)
-    {
-        const flags = TypeCodec.readFlags(reader);
-        const atomicTypes = TypeCodec.readUnionAtomics(reader);
-
-        return Type.fromAtomics(atomicTypes[0], ...atomicTypes.slice(1)).withFlags(flags);
-    }
-
     internal static List<Any?> encode(Type type)
     {
         const writer = new ValueWriter();
@@ -749,7 +741,7 @@ internal class TypeCodec
         return atomicTypes;
     }
 
-    private static Type readUnion(ValueReader reader)
+    internal static Type readUnion(ValueReader reader)
     {
         const flags = TypeCodec.readFlags(reader);
         const atomicTypes = TypeCodec.readUnionAtomics(reader);
