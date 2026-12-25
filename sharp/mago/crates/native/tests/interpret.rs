@@ -984,7 +984,8 @@ echo add('a'), ' ', $count, ' ', implode(',', $held), ' ';
 $held[] = 'c';
 function read() { global $held, $unset; return count($held) . (int) isset($unset); }
 echo read();
-$set = function ($x) { global $count; $count = $x; };
+$set = function ($x) { $y = $x; global $count; $count = $y; };
+global $held;
 $set(7); echo ' ', $count;
 ",
     )?;
