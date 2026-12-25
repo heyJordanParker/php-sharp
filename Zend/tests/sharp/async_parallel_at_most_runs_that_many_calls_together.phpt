@@ -18,17 +18,23 @@ $root = container_project('parallel-at-most', [
 
             public Work(private Clock clock) { }
 
-            private async int one(int number)
+            // Waits at least once, and until the log holds `after`, so no clock orders the calls. The count ends the
+            // wait of a call whose `after` never runs beside it.
+            private async int one(int number, string after)
             {
                 Work.log.add(`start ${number}`);
-                await this.clock.sleep(Duration.ofSeconds(1));
+                let waits = 0;
+                do {
+                    await this.clock.sleep(Duration.ofMilliseconds(1));
+                    waits += 1;
+                } while (!after.isEmpty() && !Work.log.contains(after) && waits < 5000);
                 Work.log.add(`end ${number}`);
 
                 return number;
             }
 
             public async List<int> three(int atOnce) =>
-                await Async.parallelAtMost(atOnce, this.one(1), this.one(2), this.one(3));
+                await Async.parallelAtMost(atOnce, this.one(1, ""), this.one(2, "end 3"), this.one(3, ""));
         }
         SHARP,
 ]);
@@ -45,5 +51,5 @@ remove_project($root);
 ?>
 --EXPECT--
 [1,2,3]
-start 1, start 2, end 1, start 3, end 2, end 3
+start 1, start 2, end 1, start 3, end 3, end 2
 Async.parallelAtMost: atOnce is 0, and it must be 1 or more
