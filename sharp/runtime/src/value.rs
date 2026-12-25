@@ -1013,6 +1013,14 @@ impl Reference {
         }
     }
 
+    /// Reads the properties of an object `dynamic` made where they are, or gives none for any other object.
+    pub(crate) fn with_properties<R>(&self, read: impl FnOnce(&crate::mixed::Array) -> R) -> Option<R> {
+        match &*crate::mixed::borrowed(&self.held_properties()?.get()) {
+            Mixed::Array(properties) => Some(read(properties)),
+            _ => None,
+        }
+    }
+
     /// Changes the properties of an object `dynamic` made, and says whether it is one.
     pub(crate) fn edit_properties(&self, edit: impl FnOnce(&mut crate::mixed::Array)) -> bool {
         let Some(held) = self.held_properties() else {
