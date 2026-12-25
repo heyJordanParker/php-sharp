@@ -43,7 +43,6 @@ use serde::Deserialize;
 use serde::Serialize;
 
 use mago_allocator::LocalArena;
-use mago_analyzer::code::IssueCode;
 use mago_analyzer::error::AnalysisError;
 use mago_analyzer::external::ExternalAnalyzerError;
 use mago_analyzer::external::ExternalAnalyzerHandle;
@@ -2229,10 +2228,7 @@ fn failed_host(failure: Error, outcome: Outcome) -> Result<Outcome, Error> {
         return Ok(Outcome { failed: true, refused: true, failed_host, ..outcome });
     };
     let mut issues = outcome.issues;
-    issues.push(
-        Issue::error(format!("The extension host `{}` failed: {}", host_failure.host, host_failure.why))
-            .with_code(IssueCode::FailedExtensionHost.as_str()),
-    );
+    issues.push(host_failure.issue());
     let (failed_host, refused_host) =
         if host_failure.refused_by_engine { (None, Some(host_failure.host)) } else { (Some(host_failure.host), None) };
 

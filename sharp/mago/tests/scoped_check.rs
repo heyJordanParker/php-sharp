@@ -214,3 +214,39 @@ fn a_host_that_logs_to_stderr_while_it_loads_runs_and_its_log_reaches_mago_s_std
     assert!(output.status.success(), "{stderr}");
     assert!(stderr.contains("acme loads its rules"), "{stderr}");
 }
+
+#[test]
+fn a_check_of_named_files_reports_their_errors_beside_a_host_that_does_not_load() {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
+    common::require_php_sdk(repository);
+
+    let directory = tempfile::tempdir().expect("temporary workspace");
+    let mut new = Command::new(env!("CARGO_BIN_EXE_sharp"));
+    new.args(["--no-version-check", "new", "web", "shop"]).current_dir(directory.path());
+    assert!(process::status(&mut new).expect("sharp runs").success());
+    let root = directory.path().join("shop");
+    let manifest = std::fs::read_to_string(root.join("sharp.toml")).expect("sharp.toml");
+    std::fs::write(root.join("sharp.toml"), format!("{manifest}\n[extension-hosts.shop]\nfile = \"tools/host.php\"\n"))
+        .expect("sharp.toml");
+    std::fs::create_dir_all(root.join("tools")).expect("tools directory");
+    std::fs::write(root.join("tools/host.php"), "<?php\n\nthrow new RuntimeException('the routes are missing');\n")
+        .expect("the host's file");
+    let cart = "namespace App.Shop;\n\npublic class Cart\n{\n    public int total() => \"one\";\n}\n";
+    std::fs::create_dir_all(root.join("app/Shop")).expect("the Shop folder");
+    std::fs::write(root.join("app/Shop/Cart.sharp"), cart).expect("the class");
+    for arguments in [&["init", "--quiet"][..], &["add", "app/Shop/Cart.sharp"][..]] {
+        assert!(process::status(Command::new("git").args(arguments).current_dir(&root)).expect("git").success());
+    }
+
+    for (entry_point, output) in [
+        ("a path", analyze(&root, &["app/Shop/Cart.sharp"])),
+        ("--staged", analyze(&root, &["--staged"])),
+        ("--stdin-input", analyze_stdin(&root, &["--stdin-input", "app/Shop/Cart.sharp"], cart)),
+    ] {
+        assert_eq!(output.status.code(), Some(1), "{entry_point}: {}", String::from_utf8_lossy(&output.stderr));
+        let codes: Vec<Value> = issues(&output).into_iter().map(|issue| issue["code"].clone()).collect();
+        for code in ["invalid-return-statement", "failed-extension-host"] {
+            assert!(codes.iter().any(|reported| reported == code), "{entry_point} lacks {code}: {codes:?}");
+        }
+    }
+}
