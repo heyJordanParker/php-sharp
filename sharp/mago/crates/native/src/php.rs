@@ -2818,9 +2818,17 @@ impl<'program> Front<'program> {
             Expression::Array(array) => self.array_of(body, expression, array.elements.iter()),
             Expression::LegacyArray(array) => self.array_of(body, expression, array.elements.iter()),
             Expression::ArrayAccess(access) => {
-                let array = Box::new(self.value_of(body, access.array, Type::Array)?);
+                // A script reads an entry of a value of any type, as of a `string`.
+                let array = if self.script {
+                    match self.value(body, access.array)? {
+                        (value, Type::Array | Type::Mixed) => value,
+                        (value, kind) => boxed(kind, value),
+                    }
+                } else {
+                    self.value_of(body, access.array, Type::Array)?
+                };
                 let key = Box::new(self.value_of(body, access.index, Type::Mixed)?);
-                Ok((mir::Expression::ArrayGet(array, key), Type::Mixed))
+                Ok((mir::Expression::ArrayGet(Box::new(array), key), Type::Mixed))
             }
             // The text runs in the interpreter, which a program that evals links.
             Expression::Construct(Construct::Eval(eval)) => {
@@ -3553,6 +3561,10 @@ impl<'program> Front<'program> {
             (value, Type::Int) => Ok(mir::Expression::IntToText(Box::new(value))),
             (value, kind @ (Type::Mixed | Type::Float | Type::Bool)) => {
                 Ok(mir::Expression::Cast(Type::Text, Box::new(boxed(kind, value))))
+            }
+            // A script's object gives its own text while it runs.
+            (value, Type::Object) if self.script => {
+                Ok(mir::Expression::Cast(Type::Text, Box::new(boxed(Type::Object, value))))
             }
             _ => self.refuse(node, "A value of this type as text"),
         }

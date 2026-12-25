@@ -945,6 +945,17 @@ fn load(globals: &[(usize, Register)], values: &mut [Mixed]) {
     }
 }
 
+const TO_TEXT: &[u8] = b"__toString";
+
+/// The byte of a `string` at an offset, which counts from the end where it is below 0, or `""` past either end.
+fn offset_of(text: &[u8], offset: &Mixed) -> Result<Mixed, Fault> {
+    let Mixed::Int(offset) = *offset else { return Err(Fault::Form) };
+    let at = if offset < 0 { text.len().checked_sub(offset.unsigned_abs() as usize) } else { Some(offset as usize) };
+    let byte = at.and_then(|at| text.get(at));
+
+    Ok(Mixed::String(Text::new(byte.map_or_else(Vec::new, |&byte| vec![byte]))))
+}
+
 /// What the runtime's operator of the number gives two `int`s, or nothing where it has more to do, as for a division
 /// or a result no `int` holds.
 #[inline]
@@ -1614,7 +1625,15 @@ fn turns(
                 Instruction::BoxBool { to, from } => value!(to) = Mixed::Bool(word!(from) != 0),
                 Instruction::BoxFloat { to, from } => value!(to) = Mixed::Float(float(word!(from))),
                 Instruction::CastInt { to, from } => word!(to) = compiled::int(&value!(from)),
-                Instruction::CastText { to, from } => value!(to) = Mixed::String(compiled::text(&value!(from))),
+                Instruction::CastText { to, from } => {
+                    value!(to) = match &value!(from) {
+                        held @ Mixed::Object(_) if names::has_method(&names::class_of(held, b""), TO_TEXT) => {
+                            let object = value!(from).clone();
+                            called!(names::invoke_method(TO_TEXT, vec![object], b""))
+                        }
+                        held => Mixed::String(compiled::text(held)),
+                    };
+                }
                 Instruction::CastFloat { to, from } => word!(to) = bits(compiled::float_of(&value!(from))),
                 Instruction::CastBool { to, from } => word!(to) = i64::from(value!(from).to_bool()),
                 Instruction::Ints { operator, to, left, right, done } => {
@@ -1765,9 +1784,15 @@ fn turns(
                     called!(compiled::with_key(key, |key| compiled::increment(written, key)));
                 }
                 Instruction::Get { to, array, key } => {
-                    let held = array_of(&value!(array))?;
-                    let found = compiled::with_key(&value!(key), |key| held.get(key));
-                    value!(to) = found.unwrap_or(Mixed::Null);
+                    // A script reads an entry of any value.
+                    value!(to) = match &value!(array) {
+                        Mixed::String(text) => offset_of(text, &value!(key))?,
+                        Mixed::Null | Mixed::Bool(_) | Mixed::Int(_) | Mixed::Float(_) => Mixed::Null,
+                        held => {
+                            let held = array_of(held)?;
+                            compiled::with_key(&value!(key), |key| held.get(key)).unwrap_or(Mixed::Null)
+                        }
+                    };
                 }
                 Instruction::Isset { to, array, key } => {
                     word!(to) = i64::from(isset(&value!(array), &value!(key))?);
