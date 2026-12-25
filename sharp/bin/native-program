@@ -4154,5 +4154,55 @@ text
 OUTPUT
 echo "The native program's unions of built-in types ran as expected."
 
+# `==` compares two `List`s element by element, and two structs that may be null by their fields.
+cd "$project"
+"$sharp" new console equality-app
+cd equality-app
+cat > app/Money.sharp <<'SHARP'
+namespace App;
+
+internal struct Money
+{
+    public Money(public int cents { get; }) {}
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    private Money? find(bool there)
+    {
+        if (there) {
+            return new Money(5);
+        }
+        return null;
+    }
+
+    public void main()
+    {
+        List<int> a = [1, 2];
+        List<int> b = [1, 2];
+        List<List<string>> c = [["a"]];
+        this.console.writeLine(`${a == b} ${a == [2, 1]} ${a != [1]} ${c == [["a"]]} ${c == [["b"]]}`);
+        const five = new Money(5);
+        this.console.writeLine(`${this.find(true) == five} ${this.find(false) == five}`);
+        this.console.writeLine(`${five != this.find(false)} ${this.find(false) == this.find(false)}`);
+    }
+}
+SHARP
+"$sharp" debug native "$project/equality" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/equality" > equality.out
+diff - equality.out <<'OUTPUT'
+true false true true false
+true false
+true true
+OUTPUT
+echo "The native program's List and nullable struct equality ran as expected."
+
 cd "$root"
 "$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" sharp/bin/spec --native "$SHARP_RUNTIME_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES" "$sharp"
