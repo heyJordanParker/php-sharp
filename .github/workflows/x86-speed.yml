@@ -1,0 +1,32 @@
+name: x86 speed
+on:
+  push:
+    branches:
+      - x86-speed
+permissions:
+  contents: read
+  packages: read
+jobs:
+  speed:
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
+        run: [1, 2, 3, 4, 5]
+        part: [1, 2]
+    env:
+      BASE_IMAGE: ghcr.io/heyjordanparker/debian:trixie
+      PHP_IMAGE: ghcr.io/heyjordanparker/php:8.5-cli
+      SPEED_PART: ${{ matrix.part }}/2
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Log in to ghcr.io
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          # shellcheck disable=SC2016 # The login's own shell reads $TOKEN, on each try.
+          sharp/bin/network bash -c 'docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$TOKEN"'
+      - run: sharp/bin/library-speed
