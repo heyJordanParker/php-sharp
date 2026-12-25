@@ -10,7 +10,13 @@ The language owner, 12-25:
 
 > it seems like a very handy thing & not having it because "our precedent doesn't" despite it being useful seems silly
 
-- `executeUpsert`, with the shape Entity Framework Core designed for it.
+- `addOrUpdate`, and `addIfAbsent` for a row that stays as it is.
+
+> what is "upsert"; I don't like this language
+>
+> why aren't we using simple terms like create/update/etc?
+
+- `addOrUpdate` is Entity Framework's own older name for it. `executeUpdate` and `executeDelete`, which no release holds yet, become `update` and `delete`.
 
 > propose
 
@@ -18,7 +24,7 @@ The language owner, 12-25:
 
 ## Related requests
 
-- **12-14:** "we STILL want the same EF precedent". The call is EF's own.
+- **12-14:** "we STILL want the same EF precedent". The names are its older, simpler ones.
 - **12-24**, on the six forms of `Sharp.Data`: "Okay, sort that out & build it". This is a seventh, in the same style.
 - **12-08:** "I want complex database operations to fly". Many rows are one statement.
 
@@ -36,16 +42,16 @@ none
 
 ## Current state
 
-`add` with `saveChanges` always inserts. `executeUpdate` changes only rows that are there.
+`add` with `saveChanges` always inserts. `executeUpdate` changes only rows that are there. It and `executeDelete` are built, and no release holds them.
 
 ## Solution
 
-`executeUpsert` takes rows and the key that tells them apart. A row whose key is new is added. One whose key is there is changed as the call says, or left alone.
+`addOrUpdate` takes rows and the key that tells them apart. A row whose key is new is added. One whose key is there is changed. `addIfAbsent` leaves that one alone.
 
 ## User's perspective
 
 - **They can** add or change rows in one call that the build checks, on all three databases.
-- **They no longer** write that SQL as text.
+- **They no longer** write that SQL as text, or read "execute" and "upsert" in a name.
 - **Stays:** every call `Sharp.Data` has.
 - **They give up** nothing.
 
@@ -53,27 +59,28 @@ none
 
 ```csharp
 // Count a visit. Two at once count as two.
-await data.dailyVisits.executeUpsert(
+await data.dailyVisits.addOrUpdate(
     [new DailyVisits(page: page.id, day: today, visits: 1)],
-    match => match
-        .match(old => old.page, added => added.page)
-        .match(old => old.day, added => added.day),
-    upsert => upsert.whenMatched(change => change
-        .set(row => row.visits, (old, added) => old.visits + added.visits)),
+    key: [visit => visit.page, visit => visit.day],
+    update: row => row.set(visit => visit.visits, (old, added) => old.visits + added.visits),
 );
 
 // Save settings by their primary key. Every other column takes the new value.
-await data.settings.executeUpsert(settings);
+await data.settings.addOrUpdate(settings);
 
-// Handle a webhook once. 0 says it was here before.
-const isNew = await data.webhooks.executeUpsert(
-    [new Webhook(id: event.id)],
-    buildUpsert: upsert => upsert.whenMatched(change => change.doNothing()),
-) == 1;
+// Handle a webhook once.
+const isNew = await data.webhooks.addIfAbsent([new Webhook(id: event.id)]) == 1;
+
+// Sell one lamp, and end every old session. Both are `executeUpdate` and `executeDelete` renamed.
+await data.products
+    .filter(product => product.id == lamp.id && product.stock > 0)
+    .update(row => row.set(product => product.stock, product => product.stock - 1));
+await data.sessions.filter(session => session.endsAt < now).delete();
 ```
 
 1. A key that no primary key or unique index holds is a compile error: "`DailyVisits` has no unique index on `page` and `day`, so the database can't tell which row is there. Add `[Index("page", isUnique: true, additionalProperties: ["day"])]`."
-2. A wrong column, or a value of the wrong type, is the compile error that `executeUpdate` gives today.
+2. A wrong column, or a value of the wrong type, is the compile error that `update` gives.
+3. A call without `await` is the compile error that every async call gives today. So `add` and `remove`, which wait for `saveChanges`, are never confused with the ones that write at once.
 
 UX.md: none, because the Module's User meets code only.
 
@@ -83,10 +90,11 @@ UX.md: none, because the Module's User meets code only.
   sharp/mago
     query_lambda.rs   writes a lambda's SQL
 +     a lambda of two rows, the one that is there and the added one
-+     each `match` of an `executeUpsert`, checked together against the class's unique indexes
++     the `key` of a call, checked against the class's unique indexes
   Sharp.Data
     DbSet             what a developer asks for
-+     executeUpsert
+-     executeUpdate, executeDelete
++     update, delete, addOrUpdate, addIfAbsent
     Query             its SQL
 +     PostgreSQL, SQLite   INSERT … ON CONFLICT (key) DO UPDATE SET … WHERE the class's filter, or DO NOTHING
 +     MySQL                INSERT … AS added ON DUPLICATE KEY UPDATE column = IF(the class's filter, new, old),
@@ -102,12 +110,12 @@ UX.md: none, because the Module's User meets code only.
 The five questions:
 
 1. One Precedent, Entity Framework Core.
-2. It holds. The names, their order and their nesting are those of the design its team posted for version 12.
+2. It holds, with three names of its own in `Precedent.md`.
 3. A unique index is stored once, in the class. The call names it, and the database decides.
-4. `executeUpdate` has the setters and the lambdas that this needs.
-5. One call. What happens to a row that is there is its argument.
+4. `update` has the setters and the lambdas that this needs.
+5. One call changes the row that is there, and one leaves it.
 
-**Left out,** because no one asked for them: `whenNotMatched`, `where` and `executeUpsertReturning`. Each has its place in EF's shape, so it can come later without a change to this call. `ExecuteMerge` is another call there.
+**Left out,** because no one asked for them: a condition on the change, and the rows themselves as the answer. Each can come later as one more argument.
 
 No Decision is added.
 
@@ -153,7 +161,8 @@ No Decision is added.
   - `transactionCommitting` takes every change of the transaction as `TransactionChanges`. There each save clears the changes, and the event data doesn't hold them.
   - Code after the commit listens to an event. There it is `TransactionCommitted`.
   - `fromSql` takes its values as a list, as `Database.query` does. There it takes an interpolated string.
-+ - `executeUpsert` is version 12's, from the design its team posted, since 10 has none. There it is two overloads. A PHP# class has one method per name, so here one method takes `buildMatch` as an argument that may be left out.
++ - Names are plain words, as the language owner asked. `ExecuteUpdate` and `ExecuteDelete` are `update` and `delete` here, because `await` already says that they write at once. The `ExecuteUpsert` that is designed for version 12 is `addOrUpdate`, its name in Entity Framework 6, which takes the rows and the key as that one does.
++ - `addIfAbsent` leaves a row that is there alone. There it is `DoNothing` inside `ExecuteUpsert`. The name is Java's.
 
   A `Regex` in a lambda follows the database's own rules, as there.
 
@@ -165,27 +174,26 @@ No Decision is added.
 ```diff
   DbSet<T>: filter, sortedBy, sortedByDescending, include, take, skip
   DbSet<T>: add, remove, toList, first, firstOrNull, count, page, any
-  DbSet<T>: executeUpdate, executeDelete, ignoreQueryFilters, fromSql
-+ async int executeUpsert(
-+     List<T> source,
-+     Function<UpsertMatchBuilder<T>(UpsertMatchBuilder<T>)>? buildMatch = null,    the primary key
-+     Function<UpsertBuilder<T>(UpsertBuilder<T>)>? buildUpsert = null,             every other column takes the new value
+  DbSet<T>: ignoreQueryFilters, fromSql
+- DbSet<T>: executeUpdate, executeDelete
++ DbSet<T>: update, delete, with the same arguments
++ async int addOrUpdate(
++     List<T> rows,
++     List<Expression<Function<Any?(T)>>>? key = null,                                 the primary key
++     Function<AddOrUpdateSetters<T>(AddOrUpdateSetters<T>)>? update = null,            every other column takes the new value
 + )
-+ UpsertMatchBuilder<T>.match<V>(Expression<Function<V(T)>> target, Expression<Function<V(T)>> source)
-+ UpsertBuilder<T>.whenMatched(Function<UpsertUpdateBuilder<T>(UpsertUpdateBuilder<T>)> buildAction)
-+ UpsertUpdateBuilder<T>.set<V>(Expression<Function<V(T)>> property, Expression<Function<V(T, T)>> value)
-+ UpsertUpdateBuilder<T>.doNothing()
++ async int addIfAbsent(List<T> rows, List<Expression<Function<Any?(T)>>>? key = null)
++ AddOrUpdateSetters<T>.set<V>(Expression<Function<V(T)>> property, Expression<Function<V(T, T)>> value)
 ```
 
 Every other type of the Module stays as it is. What throws:
 
 ```text
-executeUpsert after filter, take, skip, include or fromSql    InvalidOperationException
-set and doNothing in one whenMatched                          InvalidOperationException
-a row that breaks another unique index                        the database's own error, as `saveChanges`
+either call after filter, take, skip, include or fromSql    InvalidOperationException
+a row that breaks another unique index                      the database's own error, as `saveChanges`
 ```
 
-It runs no interceptor and changes no tracked entity, as `executeUpdate`. An empty list runs no SQL and gives 0. A key that the database fills in and the row leaves unset is not sent, as with `add`.
+They run no interceptor and change no tracked entity, as `update`. An empty list runs no SQL and gives 0. A key that the database fills in and the row leaves unset is not sent, as with `add`.
 
 ### Depends on
 
@@ -322,7 +330,7 @@ Decisions: none.
 
 Designs:
 
-- `an-app-keeps-its-records-in-dbcontext/design.md`: it left `upsert` out, because Entity Framework Core 10 has none. This replaces that line, and builds on its `executeUpdate`.
+- `an-app-keeps-its-records-in-dbcontext/design.md`: it left `upsert` out, because Entity Framework Core 10 has none. This replaces that line, and renames its `executeUpdate` and `executeDelete`.
 
 ## Overlaps
 
@@ -330,21 +338,25 @@ none
 
 ## Plan
 
-1. The key, the two-row lambda and the SQL of the three databases, in one push.
+1. The two new names, before a release holds the old ones.
+2. The key, the two-row lambda and the SQL of the three databases, in one push.
 
 ## Verification
 
-- `sharp/bin/test` runs the three calls of `## UX` on SQLite, MySQL and PostgreSQL, with a row that is new, one that is there, and one that the class's filter hides.
+- `sharp/bin/test` runs the calls of `## UX` on SQLite, MySQL and PostgreSQL, with a row that is new, one that is there, and one that the class's filter hides.
 
 ## Done when
 
 - 20 processes that each count 50 visits of one page at once leave 1,000, on all three databases.
-- `executeUpsert` of four rows, one new, two changed and one hidden, gives 3 on all three.
+- `addOrUpdate` of four rows, one new, two changed and one hidden, gives 3 on all three.
 - A key without a unique index stops the build with the message of `## UX`.
 - A new mail with a taken code fails on all three, and changes no row.
 - 1,000 rows on PostgreSQL take one statement.
+- `addIfAbsent` of a webhook gives 1 the first time and 0 the second, on all three.
+- `git grep -iE 'executeUpdate|executeDelete|upsert' -- sharp/composer/library docs/spec.md` finds only the deviations in `Precedent.md`.
 
 ## Revisions
 
+- 3: plain names. Refused in 2: "upsert", and names that are not simple terms.
 - 2: EF's own shape, and one behavior on MySQL. Refused in 1: named arguments of our own, and an error at run time on MySQL.
 - 1: the first.
