@@ -11,12 +11,14 @@ use super::Body;
 use super::Concrete;
 use super::Declared;
 use super::Front;
+use super::Specialization;
 use super::Unsupported;
+use super::Use;
 use super::Written;
 use crate::mir;
 use crate::mir::Type;
 
-type Declarations = HashMap<Vec<u8>, Declared>;
+pub(super) type Declarations = HashMap<Vec<u8>, Declared>;
 
 impl<'program> Front<'_, 'program> {
     pub(super) fn type_of_value(
@@ -49,6 +51,16 @@ impl<'program> Front<'_, 'program> {
             Written::Value(Type::Text) if !matches!(type_of.r#type, Hint::String(_)) => None,
             written => written.with(body.arguments),
         };
+        // A generic class that only a `typeof` names is made too, so the program holds its class's record.
+        if let Some(Concrete::Object(instance)) = &found
+            && !instance.arguments.is_empty()
+        {
+            if tables.interfaces.contains_key(&instance.class) {
+                self.used.borrow_mut().insert(Specialization(Use::Class(instance.clone())));
+            } else {
+                self.info(tables, instance);
+            }
+        }
         let Some(text) = found.as_ref().and_then(|found| type_text(&tables.templates, &tables.interfaces, found))
         else {
             return self.refuse(expression, "A `typeof` of this type");
