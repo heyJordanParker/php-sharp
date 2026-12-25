@@ -51,8 +51,7 @@ pub(super) struct Method {
     returns: Typed,
     pub(super) parameters: Vec<Parameter>,
     /// The classes of its effects, spec section 29, or none for a method that may have every effect.
-    #[expect(dead_code, reason = "`createInvoker` reads them")]
-    effects: Option<Vec<Vec<u8>>>,
+    pub(super) effects: Option<Vec<Vec<u8>>>,
 }
 
 #[derive(Debug, Clone)]
@@ -70,6 +69,16 @@ enum Typed {
     Named(Vec<u8>),
     /// None for a type that is not compiled.
     Written(Option<Written>),
+}
+
+impl Method {
+    /// Whether every class of the app may call it, declared by `class`: a public one, and an `internal` one of a class
+    /// in the root namespace, which every namespace of the app is below.
+    pub(super) fn reached(&self, class: &[u8]) -> bool {
+        let rooted = class.split(|byte| *byte == b'.').count() == 2;
+
+        self.visibility == b"Public" || (self.visibility == b"Internal" && rooted)
+    }
 }
 
 /// The classes a list builds its values of.
@@ -402,7 +411,7 @@ fn by_method(
 
 /// The methods of the class of `instance`, its own first and then those it inherits, each with the text of the class
 /// that declares it, or none for a class whose methods are not compiled yet.
-fn listed<'tables>(tables: &'tables Tables, instance: &Instance) -> Option<Vec<(Vec<u8>, &'tables Method)>> {
+pub(super) fn listed<'tables>(tables: &'tables Tables, instance: &Instance) -> Option<Vec<(Vec<u8>, &'tables Method)>> {
     let mut class: &Declared = tables.templates.get(&instance.class)?;
     let mut methods: Vec<(Vec<u8>, &Method)> = Vec::new();
     loop {
