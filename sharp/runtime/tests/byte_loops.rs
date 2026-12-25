@@ -11,13 +11,13 @@ use sharp_runtime::string;
 use sharp_runtime::Scalar;
 
 const PHP: [(&str, &str); 7] = [
-    ("strtr", "fb8c3421ebf4a4fc12e3a99d282947c6472cc3dfe273ba5a2c6b95f66d6bb641"),
-    ("crc32", "7932054e9a3d85ad65f69642a3a796874e4830576fc15fd66da277b7b61ca823"),
-    ("trim", "f71b5031344d381080490115ba1bfba4dd6e4c9e615f8ae955eda27305404ce6"),
-    ("bccomp", "cd527b80b8fff396b61d6adb116e1ca4da978c764dfd911c948eab99ffe87d8a"),
-    ("strval", "f64be48553076f362b518687477c0338748743fa44793971c7fd713df03bd696"),
-    ("implode", ""),
-    ("hostname", ""),
+    ("strtr", "6974ab6e98dac0d3542aaed684914d32ab07b3124d0167a9576d7e5c47331d6b"),
+    ("crc32", "4e9d0ff04df79a0689e098e5f839f33a7c07e7dd0b6145af21805f12847f1254"),
+    ("trim", "151454e9493d76436007a27b6b3381909d18c7ff374e65e3c12c70a6a5d34268"),
+    ("bccomp", "357cfb2a99c45f9c18fbd264ff3e8bf057d69423acd581b91d2b2246c23f7887"),
+    ("strval", "67d20334db077567d35888c8a4c9a7830a5a94499a830d7dff05b8598a618247"),
+    ("implode", "8b3fe311940a8de619e55bc43848e47dd8b047a3083a5263567eda1486312a46"),
+    ("hostname", "09c93634e2db1a80f7b5da5923308c9c405e75ed81385b77d6b39496f6363479"),
 ];
 
 struct Inputs(u64);
