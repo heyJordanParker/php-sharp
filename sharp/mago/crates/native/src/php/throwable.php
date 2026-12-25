@@ -141,3 +141,5 @@ class ArithmeticError extends Error {}
 class AssertionError extends Error {}
 class DivisionByZeroError extends ArithmeticError {}
 class ArgumentCountError extends TypeError {}
+
+class ReflectionException extends Exception {}
