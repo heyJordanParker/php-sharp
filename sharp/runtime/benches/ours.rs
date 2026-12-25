@@ -39,6 +39,7 @@ use sharp_runtime::sort;
 use sharp_runtime::stream;
 use sharp_runtime::string;
 use sharp_runtime::url;
+use sharp_runtime::value;
 use sharp_runtime::value::Key;
 use sharp_runtime::value::Text;
 use sharp_runtime::version;
@@ -515,8 +516,8 @@ fn tables() {
             let walked = || ManuallyDrop::new(unsafe { std::ptr::read(&raw const array) });
             while compiled::sharp_array_next(walked(), &mut at, &mut key_slot, &mut value_slot) {
                 black_box((&key_slot, &value_slot));
-                drop(compiled::owned(key_slot[0], key_slot[1]));
-                drop(compiled::owned(value_slot[0], value_slot[1]));
+                value::give_up(key_slot);
+                value::give_up(value_slot);
             }
         });
     }
