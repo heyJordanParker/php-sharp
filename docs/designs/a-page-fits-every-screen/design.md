@@ -20,7 +20,7 @@ The language owner, 12-25, with [a post](https://x.com/zack_overflow/status/2102
 
 ## Related requests
 
-- **12-24:** "tests basically start supporting our conditions?" and "yeah, that's fine". A test with a parameter puts made up names on the page, and this proves the page fits with each.
+- **12-24:** "tests basically start supporting our conditions?" and "yeah, that's fine". This proof stays apart from such a test, because its 100 values have 200 ms each.
 - **12-25:** "I want to have absurdly fast E2E tests." `### Its cost` has the time.
 
 ## Problem
@@ -43,7 +43,7 @@ Nothing in PHP# reads a drawn page. An agent takes a few screenshots and judges 
 
 ## Solution
 
-`ScreenProof(page).fits()` lays the page out at every width from 320 to 2560 pixels, on the lowest screen and on each height the page's styles name, and checks five rules at each. A page has only 2,241 whole widths there, so checking all of them is the proof.
+`ScreenProof(page).fits()` lays the page out at every width from 320 to 2560 pixels, on the lowest and the tallest screen and on each height the page's styles name, and checks five rules at each. A page has only 2,241 whole widths there, so checking all of them is the proof.
 
 ## User's perspective
 
@@ -107,9 +107,9 @@ The five rules, from VizAssert and WCAG 2.2:
 - A button or a link is at least 24 pixels wide and high, or stands free: a circle of 24 pixels on its middle meets no other target. A link inside a sentence is excepted. Both exceptions are WCAG 2.2's own.
 - Each button, link and field can be scrolled to a place where nothing fixed to the screen covers it.
 
-**The heights.** 256 pixels is the lowest screen WCAG's rule on reflow asks for, about a phone held sideways. The browser also lists each height the page's styles ask about, as `(min-height: 600px)`. The page is laid out one pixel below and at each. Between those, a height moves only what is fixed to the bottom or sized by the screen, and the lowest screen is where such a part covers the most.
+**The heights.** 256 pixels is the lowest screen WCAG's rule on reflow asks for, about a phone held sideways. The browser also lists each height the page's styles ask about, as `(min-height: 600px)`. The page is laid out one pixel below and at each. 1,440 pixels is the tallest, that of a screen 2560 wide. A part that grows with the screen's height, as a headline of `10vmin`, is largest there, and a bar fixed to the bottom covers the most on the lowest.
 
-**What it doesn't prove:** other words than the test puts on the page, and another browser's layout. A test of the longest name writes that name. A test with a parameter runs on 100 values, each with 200 ms, so it can't hold this proof, and its deadline says so.
+**What it doesn't prove:** other words than the test puts on the page, another browser's layout, and a part that wraps only at a height between those. A test of the longest name writes that name. A test with a parameter runs on 100 values, each with 200 ms, so it can't hold this proof, and its deadline says so.
 
 ### Its cost
 
@@ -121,7 +121,7 @@ The five rules, from VizAssert and WCAG 2.2:
 1,005 elements      4.6 s                  11.9 to 12.3 s
 ```
 
-Both machines were overloaded, so a quiet one is faster, and I have no quiet number. A second height doubles it. Laying the page out is nearly all of it. So the proof is a test of its own for each page, beside 1,000 that click, and an app with 20 pages has 20 of them. They run at once, one on each processor, and only an edit that reaches the page runs its proof again.
+Both machines were overloaded, so a quiet one is faster, and I have no quiet number. Two heights took 2.9 s for the 130 elements. Laying the page out is nearly all of it. So the proof is a test of its own for each page, beside 1,000 that click, and an app with 20 pages has 20 of them. They run at once, one on each processor, and only an edit that reaches the page runs its proof again.
 
 The five questions:
 
@@ -190,6 +190,7 @@ Designs: `a-program-opens-pages-in-chrome/design.md` brings `Page`, and `tests-t
 - **Ranges:** a page that breaks from 640 to 702 pixels is reported with those two numbers.
 - **A phone held sideways:** a bar fixed to the bottom that covers Pay on a screen 256 pixels high fails. With space below the button it passes.
 - **A height the styles name:** a page that breaks below `(min-height: 600px)` alone is reported at 599.
+- **A part that grows:** a headline of `10vmin` and a picture `100vh` wide that leave a screen of 390 by 844 fail.
 - **Links:** an ordinary link in a paragraph passes, and two small icons side by side fail.
 - **The app's own rule:** `atEveryWidth` with a rule that is false at 1,000 pixels alone names 1,000.
 
@@ -200,5 +201,6 @@ Designs: `a-program-opens-pages-in-chrome/design.md` brings `Page`, and `tests-t
 
 ## Revisions
 
+- 3: the tallest screen is laid out too, for parts that grow with the height. A test on many values stays apart from this proof.
 - 2: the lowest screen and each height the styles name are laid out too. A link in a sentence passes, as WCAG 2.2 has it. The proof is a type of the test package, and its cost is that of a page, never of 100 values.
 - 1: the first. The page design had it before.
