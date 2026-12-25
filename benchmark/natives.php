@@ -387,7 +387,7 @@ foreach (['short' => $short, 'long' => $long] as $size => $data) {
     file_put_contents($file, $settings);
     run('parse_ini_file', $size, 'parse_ini_file($file, true)', ['file' => $file]);
     run('pathinfo', $size, 'pathinfo($data)', $given);
-    run('readfile', $size, 'ob_start(); readfile($file); ob_end_clean()', ['file' => $file]);
+    run('readfile', $size, 'ob_start() && readfile($file) !== false && ob_end_clean()', ['file' => $file]);
     run('glob', $size, 'glob($file)', ['file' => $file]);
     run('substr_compare', $size, "substr_compare(\$data, 'Hello', 0, 5)", $given, $same);
     run('hex2bin', $size, 'hex2bin($hex)', ['hex' => bin2hex($given['data'])]);
