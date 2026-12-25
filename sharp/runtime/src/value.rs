@@ -810,6 +810,9 @@ pub type Slot = [u64; 2];
 
 pub const SLOT: Layout = Layout { name: "Map value's slot", offsets: &[], size: Some(size_of::<Slot>()) };
 
+/// A value of any type, as compiled code holds it and `Held` does: its two words.
+pub const ANY: Layout = Layout { name: "Any", offsets: &[0, size_of::<u64>()], size: Some(size_of::<Held>()) };
+
 /// One entry of a `Map`, or one element of a `Set`, whose slot is unused: zend_hash.c's `Bucket`.
 #[derive(Debug, Clone)]
 struct Entry {
