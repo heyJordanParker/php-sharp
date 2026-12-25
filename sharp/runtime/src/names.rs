@@ -14,6 +14,7 @@ use std::sync::RwLock;
 
 use crate::classes::reflection_class;
 use crate::classes::std_class;
+use crate::classes::weak_map;
 use crate::compiled::with_key;
 use crate::handlers;
 use crate::mixed::Array;
@@ -242,6 +243,7 @@ pub(crate) struct BuiltIn {
 static NAMES: LazyLock<RwLock<Names>> = LazyLock::new(|| {
     let mut names = Names::default();
     names.declare_built_in(&reflection_class::CLASS);
+    names.declare_built_in(&weak_map::CLASS);
 
     RwLock::new(names)
 });
