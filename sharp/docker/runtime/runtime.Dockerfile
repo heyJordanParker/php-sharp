@@ -18,9 +18,9 @@ ARG BASE_IMAGE=${REGISTRY}/debian:trixie-slim@sha256:353279db7fe205451ab3aaf2462
 
 # The tools image sharp/docker/tools/Dockerfile builds, the one place that pins each file a build would otherwise
 # download from github.com, so the image ships the PHP-Parser and the Lean its tests ran with, and builds from the
-# sources and scripts its /runtime holds with no download from github.com. A local build tags it php-sharp-tools,
-# as sharp/README.md shows, and the IMAGE job of .github/workflows/sharp.yml replaces this stage with
-# --build-context tools=…, the image base-images.yml pushes under the blob hash of sharp/docker/tools/Dockerfile.
+# sources and scripts its /runtime holds with no download from github.com. The IMAGE job of
+# .github/workflows/sharp.yml replaces this stage with --build-context tools=…, the image base-images.yml pushes under
+# the blob hash of sharp/docker/tools/Dockerfile.
 FROM php-sharp-tools AS tools
 
 # PHP#: the images' layers go from the ones whose input is fixed across releases to the ones each release's build
