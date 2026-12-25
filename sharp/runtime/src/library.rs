@@ -371,21 +371,21 @@ const FUNCTIONS: &[(&str, Function)] = &[
         Ok(Mixed::text(string::basename(&bytes(at(a, 0)), &optional(a, 1).unwrap_or_default())))
     }),
     ("bindec(string $binary_string)", |a| Ok(scalar(math::bindec(&bytes(at(a, 0)), &mut names::warn)))),
-    ("chdir(string $directory)", |a| Ok(Mixed::Bool(file::chdir(&bytes(at(a, 0)))))),
+    ("chdir(path $directory)", |a| Ok(Mixed::Bool(file::chdir(&bytes(at(a, 0)))))),
     ("dirname(string $path, int $levels=)", |a| {
         let levels = a.get(1).map_or(1, int);
         string::dirname(&bytes(at(a, 0)), levels).map(Mixed::text).map_err(value_error)
     }),
     ("error_reporting(?int $error_level=)", |a| Ok(Mixed::Int(ini::error_reporting(given(a, 0).map(int))))),
-    ("file(string $filename, int $flags=, $context=)", |a| {
+    ("file(opened $filename, int $flags=, $context=)", |a| {
         let lines = file::file(&bytes(at(a, 0)), a.get(1).map_or(0, int), &mut names::warn).map_err(value_error)?;
         Ok(or_false(lines.map(Mixed::Array)))
     }),
     ("file_exists(string $filename)", |a| Ok(Mixed::Bool(file::file_exists(&bytes(at(a, 0)))))),
-    ("file_get_contents(string $filename, bool $use_include_path=, $context=, int $offset=, ?int $length=)", |a| {
+    ("file_get_contents(opened $filename, bool $use_include_path=, $context=, int $offset=, ?int $length=)", |a| {
         Ok(or_false(file::file_get_contents(&bytes(at(a, 0))).map(written)))
     }),
-    ("file_put_contents(string $filename, mixed $data, int $flags=, $context=)", |a| {
+    ("file_put_contents(opened $filename, mixed $data, int $flags=, $context=)", |a| {
         let flags = a.get(2).map_or(0, int);
         Ok(or_false(file::file_put_contents(&bytes(at(a, 0)), &bytes(at(a, 1)), flags).map(Mixed::Int)))
     }),
@@ -431,7 +431,7 @@ const FUNCTIONS: &[(&str, Function)] = &[
     }),
     ("memory_get_peak_usage(bool $real_usage=)", |_| Ok(Mixed::Int(memory::memory_get_peak_usage()))),
     ("memory_get_usage(bool $real_usage=)", |_| Ok(Mixed::Int(memory::memory_get_usage()))),
-    ("mkdir(string $directory, int $permissions=, bool $recursive=, $context=)", |a| {
+    ("mkdir(path $directory, int $permissions=, bool $recursive=, $context=)", |a| {
         let mode = a.get(1).map_or(0o777, int);
         let recursive = a.get(2).is_some_and(Mixed::to_bool);
         Ok(Mixed::Bool(file::mkdir(&bytes(at(a, 0)), mode, recursive, &mut names::warn)))
@@ -444,7 +444,7 @@ const FUNCTIONS: &[(&str, Function)] = &[
         Ok(Mixed::Bool(process::posix_kill(int(at(a, 0)), int(at(a, 1)))))
     }),
     ("putenv(string $assignment)", |a| process::putenv(&bytes(at(a, 0))).map(Mixed::Bool).map_err(value_error)),
-    ("rmdir(string $directory, $context=)", |a| Ok(Mixed::Bool(file::rmdir(&bytes(at(a, 0)), &mut names::warn)))),
+    ("rmdir(path $directory, $context=)", |a| Ok(Mixed::Bool(file::rmdir(&bytes(at(a, 0)), &mut names::warn)))),
     ("str_pad(string $string, int $length, string $pad_string=, int $pad_type=)", |a| {
         let pad = optional(a, 2).unwrap_or_else(|| b" ".to_vec());
         let side = a.get(3).map_or(1, int);
@@ -475,7 +475,7 @@ const FUNCTIONS: &[(&str, Function)] = &[
         Ok(or_false(string::strstr(&bytes(at(a, 0)), &bytes(at(a, 1)), before).map(Mixed::text)))
     }),
     ("time()", |_| Ok(Mixed::Int(clock::time()))),
-    ("unlink(string $filename, $context=)", |a| Ok(Mixed::Bool(file::unlink(&bytes(at(a, 0)), &mut names::warn)))),
+    ("unlink(path $filename, $context=)", |a| Ok(Mixed::Bool(file::unlink(&bytes(at(a, 0)), &mut names::warn)))),
     ("set_error_handler(?callable $callback, int $error_levels=)", |a| {
         // `E_ALL`.
         Ok(handlers::set_error_handler(at(a, 0).clone(), a.get(1).map_or(30719, int)))
@@ -562,7 +562,7 @@ const FUNCTIONS: &[(&str, Function)] = &[
 
         Ok(Mixed::Null)
     }),
-    ("fopen(string $filename, string $mode, bool $use_include_path=, $context=)", |a| {
+    ("fopen(opened $filename, string $mode, bool $use_include_path=, $context=)", |a| {
         if a.get(2).is_some_and(Mixed::to_bool) || given(a, 3).is_some() {
             let why = "fopen() with the include path or a context is not answered yet";
 
@@ -624,7 +624,7 @@ const FUNCTIONS: &[(&str, Function)] = &[
 
         Ok(Mixed::Bool(streamed(a, "ftruncate", |open| open.ftruncate(size))?))
     }),
-    ("opendir(string $directory, $context=)", |a| {
+    ("opendir(path $directory, $context=)", |a| {
         let opened = stream::opendir(&bytes(at(a, 0)), &mut names::warn);
 
         Ok(or_false(opened.map(|opened| Mixed::Resource(Resource::new(opened)))))
@@ -643,7 +643,7 @@ const FUNCTIONS: &[(&str, Function)] = &[
 
         Ok(Mixed::Null)
     }),
-    ("scandir(string $directory, int $sorting_order=, $context=)", |a| {
+    ("scandir(path $directory, int $sorting_order=, $context=)", |a| {
         let path = bytes(at(a, 0));
         if path.is_empty() {
             let why = "scandir(): Argument #1 ($directory) must not be empty";
@@ -684,21 +684,11 @@ const FUNCTIONS: &[(&str, Function)] = &[
     ("class_alias(string $class, string $alias, bool $autoload=)", class_alias),
     ("getmypid()", |_| Ok(Mixed::Int(process::getmypid()))),
     ("sys_get_temp_dir()", |_| Ok(written(file::sys_get_temp_dir()))),
-    ("escapeshellarg(string $arg)", |a| {
-        let argument = bytes(at(a, 0));
-        if argument.contains(&0) {
-            let why = "escapeshellarg(): Argument #1 ($arg) must not contain any null bytes";
-
-            return Err((b"ValueError", why.to_owned()));
-        }
-
-        Ok(written(process::escapeshellarg(&argument)))
-    }),
-    ("shell_exec(string $command)", |a| {
+    ("escapeshellarg(path $arg)", |a| Ok(written(process::escapeshellarg(&bytes(at(a, 0)))))),
+    ("shell_exec(path $command)", |a| {
         let command = bytes(at(a, 0));
         let why = match command.as_slice() {
             [] => "shell_exec(): Argument #1 ($command) must not be empty",
-            held if held.contains(&0) => "shell_exec(): Argument #1 ($command) must not contain any null bytes",
             held => {
                 let output = child::shell_exec(held, &mut names::warn);
 
@@ -713,7 +703,7 @@ const FUNCTIONS: &[(&str, Function)] = &[
         Err((b"ValueError", why.to_owned()))
     }),
     ("preg_grep(string $pattern, array $array, int $flags=)", preg_grep),
-    ("realpath(string $path)", |a| Ok(or_false(file::realpath(&bytes(at(a, 0))).map(written)))),
+    ("realpath(path $path)", |a| Ok(or_false(file::realpath(&bytes(at(a, 0))).map(written)))),
     ("sleep(int $seconds)", |a| {
         let Ok(seconds) = u64::try_from(int(at(a, 0))) else {
             let why = "sleep(): Argument #1 ($seconds) must be greater than or equal to 0";
@@ -885,7 +875,7 @@ const FUNCTIONS: &[(&str, Function)] = &[
 
         Ok(or_false(found.map(Mixed::Array)))
     }),
-    ("tempnam(string $directory, string $prefix)", |a| {
+    ("tempnam(path $directory, path $prefix)", |a| {
         Ok(or_false(file::tempnam(&bytes(at(a, 0)), &bytes(at(a, 1))).map(written)))
     }),
     ("strtr(string $string, array|string $from, string $to=)", strtr),
@@ -940,7 +930,7 @@ const FUNCTIONS: &[(&str, Function)] = &[
 
         Ok(written(string::substr_replace(&text, &replacement, int(at(a, 2)), length)))
     }),
-    ("copy(string $from, string $to, $context=)", |a| {
+    ("copy(path $from, path $to, $context=)", |a| {
         let from = bytes(at(a, 0));
         if let Err(error) = std::fs::File::open(file::local(&from)) {
             let why = file::reason(&error);
@@ -1030,20 +1020,20 @@ const FUNCTIONS: &[(&str, Function)] = &[
     ("filetype(string $filename)", |a| {
         Ok(or_false(file::filetype(&bytes(at(a, 0)), &mut names::warn).map(|kind| Mixed::text(kind.as_bytes()))))
     }),
-    ("symlink(string $target, string $link)", |a| {
+    ("symlink(path $target, path $link)", |a| {
         Ok(Mixed::Bool(file::symlink(&bytes(at(a, 0)), &bytes(at(a, 1)), &mut names::warn)))
     }),
-    ("link(string $target, string $link)", |a| {
+    ("link(path $target, path $link)", |a| {
         Ok(Mixed::Bool(file::link(&bytes(at(a, 0)), &bytes(at(a, 1)), &mut names::warn)))
     }),
-    ("readlink(string $path)", |a| Ok(or_false(file::readlink(&bytes(at(a, 0)), &mut names::warn).map(written)))),
-    ("rename(string $from, string $to, $context=)", |a| {
+    ("readlink(path $path)", |a| Ok(or_false(file::readlink(&bytes(at(a, 0)), &mut names::warn).map(written)))),
+    ("rename(path $from, path $to, $context=)", |a| {
         Ok(Mixed::Bool(file::rename(&bytes(at(a, 0)), &bytes(at(a, 1)), &mut names::warn)))
     }),
-    ("chmod(string $filename, int $permissions)", |a| {
+    ("chmod(path $filename, int $permissions)", |a| {
         Ok(Mixed::Bool(file::chmod(&bytes(at(a, 0)), int(at(a, 1)), &mut names::warn)))
     }),
-    ("touch(string $filename, ?int $mtime=, ?int $atime=)", |a| {
+    ("touch(path $filename, ?int $mtime=, ?int $atime=)", |a| {
         let (written, read) = (given(a, 1).map(int), given(a, 2).map(int));
 
         Ok(Mixed::Bool(file::touch(&bytes(at(a, 0)), written, read, &mut names::warn)))
@@ -1108,7 +1098,7 @@ const FUNCTIONS: &[(&str, Function)] = &[
     ("parse_ini_string(string $ini_string, bool $process_sections=, int $scanner_mode=)", |a| {
         Ok(parsed_ini(&bytes(at(a, 0)), a, b"Unknown"))
     }),
-    ("parse_ini_file(string $filename, bool $process_sections=, int $scanner_mode=)", |a| {
+    ("parse_ini_file(path $filename, bool $process_sections=, int $scanner_mode=)", |a| {
         let path = bytes(at(a, 0));
         if path.is_empty() {
             return Err((b"ValueError", "parse_ini_file(): Argument #1 ($filename) must not be empty".to_owned()));
@@ -1134,7 +1124,7 @@ const FUNCTIONS: &[(&str, Function)] = &[
 
         Ok(Mixed::Array(told))
     }),
-    ("readfile(string $filename, bool $use_include_path=, $context=)", |a| {
+    ("readfile(opened $filename, bool $use_include_path=, $context=)", |a| {
         let text = file::read_for("readfile", &bytes(at(a, 0)), &mut names::warn);
 
         Ok(or_false(text.map(|text| {
@@ -1143,7 +1133,7 @@ const FUNCTIONS: &[(&str, Function)] = &[
             Mixed::Int(text.len() as i64)
         })))
     }),
-    ("glob(string $pattern, int $flags=)", |a| {
+    ("glob(path $pattern, int $flags=)", |a| {
         let paths = file::glob(&bytes(at(a, 0)), a.get(1).map_or(0, int), &mut names::warn);
 
         Ok(or_false(paths.map(|paths| Mixed::Array(Array::list(paths.into_iter().map(written))))))
@@ -1213,6 +1203,16 @@ struct Parameter {
     /// Its type as PHP's messages write it.
     written: &'static str,
     mask: u64,
+    taken: Taken,
+}
+
+/// What PHP takes of a `string`: any, a path, which holds no NUL byte, or the path of what it opens, which is not
+/// empty either. A row writes them `string`, `path` and `opened`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Taken {
+    Any,
+    Path,
+    Opened,
 }
 
 impl Row {
@@ -1246,7 +1246,12 @@ impl Row {
                 required = most;
             }
             let name = name.trim_start_matches(['&', '.']);
-            parameters.push(Parameter { name, written, mask: compiled::mask(written) });
+            let (written, taken) = match written {
+                "path" => ("string", Taken::Path),
+                "opened" => ("string", Taken::Opened),
+                written => (written, Taken::Any),
+            };
+            parameters.push(Parameter { name, written, mask: compiled::mask(written), taken });
         }
 
         Self { name, parameters, required, most, function }
@@ -1283,6 +1288,21 @@ impl Row {
 
                 (b"TypeError".as_slice(), why)
             })?;
+            if parameter.taken == Taken::Any {
+                continue;
+            }
+            let Mixed::String(path) = argument else {
+                continue;
+            };
+            if path.contains(&0) {
+                let (position, held) = (place + 1, parameter.name);
+                let why = format!("{name}(): Argument #{position} ({held}) must not contain any null bytes");
+
+                return Err((b"ValueError", why));
+            }
+            if parameter.taken == Taken::Opened && path.is_empty() {
+                return Err((b"ValueError", "Path must not be empty".to_owned()));
+            }
         }
 
         Ok(())
