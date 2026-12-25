@@ -19,6 +19,7 @@ use mago_native::front;
 use mago_native::link::System;
 use mago_reporting::IssueCollection;
 use mago_server::Server;
+use mago_syntax::cst::ClassLikeMemberSelector;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::Hint;
 use mago_syntax::cst::ModifierSequenceExt;
@@ -184,6 +185,17 @@ impl Named {
                 _ => None,
             });
             self.made.extend(hints);
+        }
+        // `enumCases` builds each `EnumCase`, which the app may never name.
+        let cases = Node::Program(program).filter_map(|node| match node {
+            Node::MethodCall(call) if members => match &call.method {
+                ClassLikeMemberSelector::Identifier(name) if name.value == b"enumCases" => Some(()),
+                _ => None,
+            },
+            _ => None,
+        });
+        if !cases.is_empty() {
+            self.made.insert(b"sharp\\enumcase".to_vec());
         }
         // A call of an extension's method names no class, so each method call takes the classes of `string`'s and
         // `List`'s.

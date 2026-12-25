@@ -205,6 +205,9 @@ impl<'program> Front<'program, '_> {
         value: &Expression<'program>,
         hint: &Hint<'_>,
     ) -> Result<mir::Expression, Unsupported> {
+        if let Some(found) = self.enum_of_object(body, value, hint)? {
+            return Ok(found);
+        }
         let Some(written) = self.raw(body, value)? else {
             return self.refuse(value, "An `as` of other than an `Any`");
         };
