@@ -203,7 +203,9 @@ impl AnalysisService {
         analysis_result.issues =
             drop_follow_on_issues(&file, program.errors, &semantic_issues, std::mem::take(&mut analysis_result.issues));
         let effect_summaries: Vec<&EffectSummary> = artifacts.effect_summaries.iter().collect();
-        analysis_result.issues.extend(Effects::solve(&self.codebase, &effect_summaries).issues(&self.codebase));
+        let solved = Effects::solve(&self.codebase, &effect_summaries).issues(&self.codebase);
+        analysis_result.issues = Effects::beside(&analysis_result.issues, &solved).cloned().collect();
+        analysis_result.issues.extend(solved);
 
         if after_file {
             let reported = self.plugin_registry.run_external_after_file_analysis_hooks(
