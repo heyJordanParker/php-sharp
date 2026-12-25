@@ -292,7 +292,8 @@ pub fn preg_replace(
     noted(MATCHER.with(|matcher| regex.replace(matcher, replacement, subject, limit)))
 }
 
-/// PHP's `preg_replace_callback` of one pattern in one subject, as [`preg_replace`] answers.
+/// PHP's `preg_replace_callback` of one pattern in one subject, as [`preg_replace`] answers. Its warnings name
+/// `function`.
 ///
 /// `replacement` gives what takes a match's place, and may match patterns itself. It answers `None` where it threw,
 /// which ends the call with `Ok(None)`.
@@ -304,10 +305,10 @@ pub fn preg_replace_callback<'subject>(
     pattern: &[u8],
     subject: &'subject [u8],
     limit: i64,
-    warn: &mut Warn<'_>,
+    (function, warn): (&str, &mut Warn<'_>),
     replacement: &mut dyn FnMut(Matches<'subject>) -> Option<Vec<u8>>,
 ) -> Result<Option<(Vec<u8>, i64)>, PregError> {
-    let regex = noted(cached("preg_replace_callback", pattern, warn))?;
+    let regex = noted(cached(function, pattern, warn))?;
     // The callback's own matches use the thread's match data, so this search has its own.
     let search = MATCHER.with(|matcher| regex.own_search(matcher, subject));
     let mut replaced = Vec::with_capacity(subject.len());
