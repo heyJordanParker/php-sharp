@@ -4741,6 +4741,11 @@ class Waits
         $this->first = 1;
     }
 
+    public static function made(): Waits
+    {
+        return new Waits();
+    }
+
     public static function start(string $text): int
     {
         eval($text);
@@ -4749,7 +4754,7 @@ class Waits
     }
 }
 "#;
-    let text = r#"$waits = new Waits(); echo json_encode($waits), " "; var_dump($waits->later);
+    let text = r#"$waits = Waits::made(); echo json_encode($waits), " "; var_dump($waits->later);
 class Lazy { public $none; public function set() { $this->none = 2; } } $lazy = new Lazy(); echo json_encode($lazy), "\n";"#;
     let call = Expression::Call(FunctionId(1), vec![Expression::Text(text.as_bytes().to_vec())]);
     let (classes, mut functions) = mago_native::php::lower(&[("Waits.php", source)], b"Waits", b"start", 1)?;
