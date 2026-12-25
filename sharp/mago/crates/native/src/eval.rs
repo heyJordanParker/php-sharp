@@ -10,7 +10,6 @@ use std::panic::catch_unwind;
 use std::path::Path;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::Once;
 use std::time::SystemTime;
 
 use mago_hash::HashMap;
@@ -170,8 +169,7 @@ fn visibility_of(number: u8) -> Visibility {
 }
 
 fn prepare(script: Script) -> Result<Rc<Prepared>, String> {
-    static LIBRARY: Once = Once::new();
-    LIBRARY.call_once(library::declare);
+    library::declare();
     let Script { classes, functions, declared, made, interfaces, methods, variables, caught } = script;
     let program = Program { classes, functions, main: FunctionId(0) };
     let mut prepared = Prepared::new(&program)?;
