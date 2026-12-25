@@ -3,12 +3,14 @@
 use std::mem::ManuallyDrop;
 
 use crate::console;
+use crate::mixed::Mixed;
 use crate::number::float_text;
 use crate::value::Held;
 use crate::value::Key;
 use crate::value::Keyed;
 use crate::value::List;
 use crate::value::Reference;
+use crate::value::Slot;
 use crate::value::Text;
 
 /// Writes the value of an example's line to standard output, as a record.
@@ -44,14 +46,23 @@ pub unsafe extern "C" fn sharp_record(line: i64, value: *const u8, shape: *const
 /// # Safety
 ///
 /// As `sharp_record`.
-unsafe fn string(value: *const u8, shape: &[u8]) -> Option<ManuallyDrop<Text>> {
+unsafe fn string(value: *const u8, shape: &[u8]) -> Option<Text> {
     let shape = shape.strip_prefix(b"?").unwrap_or(shape);
+    if shape == b"a" {
+        // SAFETY: a value of any type is its two words.
+        return match Mixed::of_slot(&unsafe { read::<Slot>(value) }) {
+            Mixed::String(text) => Some(text),
+            _ => None,
+        };
+    }
     if shape != b"s" {
         return None;
     }
 
     // SAFETY: a `string?` is one pointer, null for none.
-    unsafe { read::<Option<ManuallyDrop<Text>>>(value) }
+    let text = unsafe { read::<Option<ManuallyDrop<Text>>>(value) };
+
+    text.map(|text| Text::clone(&text))
 }
 
 /// The `T` at `at`.
@@ -66,7 +77,7 @@ pub(crate) unsafe fn read<T>(at: *const u8) -> T {
 
 /// Writes what `var_export` writes for the value of the shape, `indent` deep in arrays, and gives its PHP type.
 ///
-/// A shape is `i`, `f`, `b` or `s`, `n` for a `null`, `L` then the elements' shape, `S` then the elements' shape, `M`
+/// A shape is `i`, `f`, `b` or `s`, `n` for a `null`, `o` for an object, `a` for a value of any type, `L` then the elements' shape, `S` then the elements' shape, `M`
 /// then the keys' shape and the values', or `?` then the shape of the `T`.
 ///
 /// # Safety
@@ -97,6 +108,29 @@ unsafe fn export(value: *const u8, shape: &[u8], indent: usize, out: &mut Vec<u8
             // SAFETY: the caller's contract.
             _ => unsafe { export(value, held, indent, out) },
         },
+        [b'a', ..] => {
+            // SAFETY: a value of any type is its two words.
+            let held = Mixed::of_slot(&unsafe { read::<Slot>(value) });
+            match held {
+                Mixed::Null => null(out),
+                // SAFETY: the value is the `int` the shape says, and so for each shape below.
+                Mixed::Int(value) => unsafe { export((&raw const value).cast(), b"i", indent, out) },
+                // SAFETY: as above.
+                Mixed::Float(value) => unsafe { export((&raw const value).cast(), b"f", indent, out) },
+                // SAFETY: as above.
+                Mixed::Bool(value) => unsafe { export((&raw const value).cast(), b"b", indent, out) },
+                // SAFETY: as above.
+                Mixed::String(value) => unsafe { export((&raw const value).cast(), b"s", indent, out) },
+                _ => {
+                    out.extend_from_slice(b"object");
+                    "object"
+                }
+            }
+        }
+        [b'o', ..] => {
+            out.extend_from_slice(b"object");
+            "object"
+        }
         [b'i', ..] => {
             // SAFETY: an `int` is an `i64`.
             out.extend_from_slice(unsafe { read::<i64>(value) }.to_string().as_bytes());

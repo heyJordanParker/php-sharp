@@ -4900,7 +4900,13 @@ impl<'program> Front<'program, '_> {
         let shape = if found.is_null() {
             Some(b"n".to_vec())
         } else {
-            self.concrete(found, body.arguments).as_ref().and_then(shape_of)
+            // A claim of an object states only that it is one, or null.
+            self.concrete(found, body.arguments).as_ref().and_then(|found| match found {
+                Concrete::Object(_) => Some(b"o".to_vec()),
+                Concrete::Value(Type::Mixed) => Some(b"a".to_vec()),
+                Concrete::Nullable(held) if matches!(**held, Concrete::Object(_)) => Some(b"?o".to_vec()),
+                found => shape_of(found),
+            })
         };
         let Some(shape) = shape else {
             return self.refuse(value.value, "A claimed value that is an object");
