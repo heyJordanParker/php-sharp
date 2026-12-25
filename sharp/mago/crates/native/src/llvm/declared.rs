@@ -147,6 +147,7 @@ pub(super) fn wrappers(program: &Program) -> Vec<Wrapper> {
             let ending = if count == taken.len() { String::new() } else { format!("#{count}") };
 
             Function {
+                yields: None,
                 name: [b"named.", function.name.as_slice(), ending.as_bytes()].concat(),
                 parameters: count,
                 locals: taken[..count].iter().map(|kind| given(*kind)).collect(),
