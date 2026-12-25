@@ -108,15 +108,15 @@ fn prepare(script: Script) -> Result<Rc<Prepared>, String> {
     prepared.binds(&program, variables)?;
     prepared.catches(caught);
     let mut identities = vec![u32::MAX; program.classes.len()];
-    for (class, _, parent) in &made {
+    for (class, _, parent, above) in &made {
         if let (Some(identity), Some(held)) = (identities.get_mut(class.0), program.classes.get(class.0)) {
-            *identity = names::declare_interpreted(&held.name, parent);
+            *identity = names::declare_interpreted(&held.name, parent, above);
         }
     }
     prepared.declared_as(identities);
     let prepared = Rc::new(prepared);
     declare(&prepared, declared);
-    for (class, constructor, _) in made {
+    for (class, constructor, ..) in made {
         let Some(held) = program.classes.get(class.0) else {
             continue;
         };

@@ -42,6 +42,7 @@ pub struct Class {
     pub inherited: Vec<(Vec<u8>, FunctionId)>,
     /// The class it extends, by its full name, or nothing.
     pub parent: Vec<u8>,
+    pub above: Vec<Vec<u8>>,
     /// Each method function of the class and the ones above it that not every code may call, as `sharp/runtime`'s
     /// visibility numbers who may.
     pub restricted: Vec<(FunctionId, u8)>,
@@ -421,6 +422,7 @@ pub enum Expression {
     /// The value of any type as an object of one of the classes, which the name says, as PHP checks a class type. Any
     /// other value throws PHP's `TypeError`, whose message is the last part.
     Instance(Box<Expression>, Vec<ClassId>, Vec<u8>, Vec<u8>),
+    InstanceOf(Box<Expression>, Vec<ClassId>, Vec<u8>),
     /// A new `List` of the elements of the first list, then of the second.
     ListJoin(Element, Box<Expression>, Box<Expression>),
     /// The element of the list at the index, a value of the type. Throws for an index the list does not have.

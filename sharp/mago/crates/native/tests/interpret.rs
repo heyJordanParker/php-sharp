@@ -2253,6 +2253,157 @@ class Made
     Ok(())
 }
 
+/// PHP 8.5 prints these lines, and ends each message of an argument with the caller's file and line.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_class_is_of_the_interfaces_its_parent_implements() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br#"<?php
+
+interface Named
+{
+}
+
+interface Refused
+{
+}
+
+class Base implements Named
+{
+}
+
+class Child extends Base
+{
+}
+
+class Other
+{
+}
+
+class Denied extends Exception implements Refused
+{
+}
+
+class Late extends Denied
+{
+}
+
+class Made
+{
+    private ?Named $held = null;
+
+    private static function take(Named $named): void {}
+
+    private static function maybe(?Named $named): void {}
+
+    private static function give(mixed $any): ?Named
+    {
+        return $any;
+    }
+
+    private function set(mixed $any): void
+    {
+        $this->held = $any;
+    }
+
+    private static function of(mixed $any): string
+    {
+        $said = $any instanceof Named ? "is\n" : "is not\n";
+        try {
+            self::take($any);
+            $said = $said . "taken\n";
+        } catch (TypeError $e) {
+            $said = $said . $e->getMessage() . "\n";
+        }
+        try {
+            self::maybe($any);
+            $said = $said . "maybe\n";
+        } catch (TypeError $e) {
+            $said = $said . $e->getMessage() . "\n";
+        }
+        try {
+            self::give($any);
+            $said = $said . "given\n";
+        } catch (TypeError $e) {
+            $said = $said . $e->getMessage() . "\n";
+        }
+        try {
+            (new Made())->set($any);
+            $said = $said . "set\n";
+        } catch (TypeError $e) {
+            $said = $said . $e->getMessage() . "\n";
+        }
+
+        return $said;
+    }
+
+    private static function thrown(int $late): string
+    {
+        try {
+            if ($late > 0) {
+                throw new Late('late');
+            }
+            throw new Exception('other');
+        } catch (Refused $e) {
+            return 'refused ' . $e->getMessage() . "\n";
+        } catch (Throwable $e) {
+            return 'thrown ' . $e->getMessage() . "\n";
+        }
+    }
+
+    public static function start(int $n): int
+    {
+        $said = self::of(new Child()) . self::of(new Other()) . self::thrown($n) . self::thrown(0);
+        eval('echo $said;');
+        $said = self::of(eval('class Written implements Named {} return new Written();'));
+        eval('echo $said;');
+        eval('
+            interface Kept {}
+            interface Lost {}
+            class Root implements Kept {}
+            class Leaf extends Root {}
+            class Bare {}
+            class Gone extends Exception implements Lost {}
+            class Gone2 extends Gone {}
+            function take(Kept $kept): void {}
+            function give(mixed $any): ?Kept { return $any; }
+            foreach ([new Leaf(), new Bare()] as $any) {
+                echo $any instanceof Kept ? "is\n" : "is not\n";
+                try { take($any); echo "taken\n"; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+                try { give($any); echo "given\n"; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+            }
+            try { throw new Gone2("late"); } catch (Lost $e) { echo "lost ", $e->getMessage(), "\n"; }
+            try { throw new Exception("other"); }
+            catch (Lost $e) { echo "lost\n"; }
+            catch (Throwable $e) { echo "thrown ", $e->getMessage(), "\n"; }
+        ');
+
+        return 0;
+    }
+}
+"#;
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(1)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    assert_eq!(
+        compiled(&program)?,
+        "is\ntaken\nmaybe\ngiven\nset\n\
+         is not\nMade::take(): Argument #1 ($named) must be of type Named, Other given\n\
+         Made::maybe(): Argument #1 ($named) must be of type ?Named, Other given\n\
+         Made::give(): Return value must be of type ?Named, Other returned\n\
+         Cannot assign Other to property Made::$held of type ?Named\n\
+         refused late\nthrown other\n\
+         is\ntaken\nmaybe\ngiven\nset\n\
+         is\ntaken\ngiven\nis not\n\
+         take(): Argument #1 ($kept) must be of type Kept, Bare given\n\
+         give(): Return value must be of type ?Kept, Bare returned\n\
+         lost late\nthrown other\n0\n"
+    );
+
+    Ok(())
+}
+
 /// PHP 8.5 prints these lines.
 #[cfg(feature = "llvm")]
 #[test]

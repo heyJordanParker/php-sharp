@@ -21,7 +21,6 @@ use crate::value::Slot;
 use crate::value::Text;
 
 /// The key PHP reads a value as.
-///
 /// # Panics
 ///
 /// Panics for an array and an object, which are no keys.
@@ -447,7 +446,6 @@ pub fn refusal(given: &Mixed, told: &[u8]) -> String {
 /// # Panics
 ///
 /// Panics where the program has no compiled `TypeError`.
-///
 /// # Safety
 ///
 /// `tables` holds `count` pointers.
@@ -457,24 +455,61 @@ pub unsafe extern "C" fn sharp_instance(
     tag: u64,
     tables: *const *const c_void,
     count: u64,
+    name: Text,
     told: Text,
 ) -> *mut c_void {
+    let name = std::mem::ManuallyDrop::new(name);
     let object = word as usize as *mut c_void;
     // SAFETY: the caller gives `count` pointers.
     let tables = unsafe { std::slice::from_raw_parts(tables, count as usize) };
-    // A value tagged an object holds one.
-    let held = tag == crate::mixed::OBJECT && {
-        // SAFETY: an object starts with its holders and then its table.
-        let slot = unsafe { object.cast::<*const c_void>().add(1) };
-        // SAFETY: the slot is inside the object.
-        tables.contains(&unsafe { slot.read() })
-    };
-    if held {
+    let held = holds(word, tag, tables);
+    let value = Mixed::of_slot(&[word, tag]);
+    if held || crate::names::is_a(&value, &name) {
         return object;
     }
-    refused(&owned(word, tag), &told);
+    refused(&value, &told);
 
     std::ptr::null_mut()
+}
+
+/// # Safety
+///
+/// `tables` points at `count` pointers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_instance_of(
+    word: u64,
+    tag: u64,
+    tables: *const *const c_void,
+    count: u64,
+    name: Text,
+) -> u64 {
+    let name = std::mem::ManuallyDrop::new(name);
+    // SAFETY: the caller gives `count` pointers.
+    let tables = unsafe { std::slice::from_raw_parts(tables, count as usize) };
+
+    u64::from(holds(word, tag, tables) || crate::names::is_a(&Mixed::of_slot(&[word, tag]), &name))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_check_classes(word: u64, tag: u64, classes: Text, told: Text) -> u64 {
+    let (classes, told) = (std::mem::ManuallyDrop::new(classes), std::mem::ManuallyDrop::new(told));
+    let value = Mixed::of_slot(&[word, tag]);
+    let other = crate::names::is_of_another(&value, &classes);
+    if other {
+        refused(&value, &told);
+    }
+
+    u64::from(other)
+}
+
+fn holds(word: u64, tag: u64, tables: &[*const c_void]) -> bool {
+    // A value tagged an object holds one.
+    tag == crate::mixed::OBJECT && {
+        // SAFETY: an object starts with its holders and then its table.
+        let slot = unsafe { (word as usize as *const *const c_void).add(1) };
+        // SAFETY: the slot is inside the object.
+        tables.contains(&unsafe { slot.read() })
+    }
 }
 
 /// The value as a place of the types takes it, or the value back where PHP throws a `TypeError`.

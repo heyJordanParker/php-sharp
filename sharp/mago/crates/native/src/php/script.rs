@@ -40,6 +40,8 @@ use super::lambda;
 use crate::front::Unsupported;
 use crate::mir;
 
+pub type Made = (mir::ClassId, Option<mir::FunctionId>, Vec<u8>, Vec<Vec<u8>>);
+
 /// What a text or a file lowers to. The first function runs the top-level statements.
 pub struct Script {
     pub classes: Vec<mir::Class>,
@@ -48,7 +50,7 @@ pub struct Script {
     pub declared: Vec<(Vec<u8>, mir::FunctionId)>,
     /// The classes it declares, and what runs each one's constructor where it has objects.
     /// Each also says the class it extends, or nothing.
-    pub made: Vec<(mir::ClassId, Option<mir::FunctionId>, Vec<u8>)>,
+    pub made: Vec<Made>,
     /// The methods of those classes, their parents' among them.
     pub methods: Vec<Declaring>,
     /// The variables of the top-level statements, by name with no `$`, and the local of the first function each is.
@@ -234,7 +236,7 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
             continue;
         };
         held.name = lambda::numbered();
-        made.push((class, None, Vec::new()));
+        made.push((class, None, Vec::new(), Vec::new()));
         let name = b"__invoke".to_vec();
         let declared_by = held.name.clone();
         methods.push(Declaring { class, name, function: invoke, visibility: 0, instance: true, declared_by });
@@ -250,7 +252,7 @@ impl Front<'_> {
     fn declare_class(
         &mut self,
         class: usize,
-        made: &mut Vec<(mir::ClassId, Option<mir::FunctionId>, Vec<u8>)>,
+        made: &mut Vec<Made>,
         methods: &mut Vec<Declaring>,
     ) -> Result<(), Unsupported> {
         let declared = &self.classes[class];
@@ -264,7 +266,7 @@ impl Front<'_> {
             self.function_of(class, NEW)
         });
         let parent = self.parent_of(class)?.map_or_else(Vec::new, |parent| self.classes[parent].full.to_vec());
-        made.push((id, constructor, parent));
+        made.push((id, constructor, parent, self.above(class)));
         let mut seen = HashSet::default();
         let mut at = Some(class);
         while let Some(held) = at {
@@ -673,7 +675,7 @@ impl Front<'_> {
 
     /// The names of the classes an object of the declared type may be of, joined by `|`, or nothing where the type
     /// takes any object or none.
-    fn script_classes(&self, hint: Option<&Hint<'_>>) -> Result<Vec<u8>, Unsupported> {
+    pub(super) fn script_classes(&self, hint: Option<&Hint<'_>>) -> Result<Vec<u8>, Unsupported> {
         let unit = self.classes[self.text].unit;
         let Some(names) = self.names.get(unit) else {
             return Err(self.unsupported("A file that does not parse"));
