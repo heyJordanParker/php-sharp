@@ -216,7 +216,7 @@ fn built_in_members(server: &Server, name: &str) -> Result<String, Error> {
     let mut shown = format!("{name}\n");
     for member in held {
         let file = file_of(server, member.span)?;
-        let contents = String::from_utf8_lossy(file.contents());
+        let contents = String::from_utf8_lossy(file.sharp_source());
         let _ = writeln!(shown, "    {}", written(server, &contents, &member));
     }
 
@@ -358,7 +358,7 @@ fn namespace(server: &Server, name: &str) -> Result<Option<String>, Error> {
         let _ = writeln!(shown, "namespace {full}");
         for declaration in inside {
             let file = file_of(server, declaration.span)?;
-            let line = file.line_number(declaration.line_of.start.offset) + 1;
+            let line = line_of(&file, declaration.line_of.start.offset) + 1;
             let _ = writeln!(shown, "    {}  {}:{line}", declaration.name, String::from_utf8_lossy(&file.name));
         }
     }
@@ -375,7 +375,7 @@ fn member_list(server: &Server, class: &Declaration) -> Result<String, Error> {
     held.sort_by_key(|member| member.span.start.offset);
 
     let file = file_of(server, class.span)?;
-    let contents = String::from_utf8_lossy(file.contents());
+    let contents = String::from_utf8_lossy(file.sharp_source());
     let mut shown = String::new();
     for member in held {
         let _ = writeln!(shown, "    {}", written(server, &contents, &member));
@@ -482,7 +482,7 @@ fn extended(server: &Server, metadata: &FunctionLikeMetadata) -> Option<String> 
         None => return None,
     };
     let file = file_of(server, receiver.span).ok()?;
-    let written = file.contents().get(receiver.span.start.offset as usize..receiver.span.end.offset as usize)?;
+    let written = file.sharp_source().get(receiver.span.start.offset as usize..receiver.span.end.offset as usize)?;
     let written = String::from_utf8_lossy(written);
     let base = written.split(['<', '?']).next().unwrap_or_default().trim();
     if built_in(base).is_some() {
@@ -513,6 +513,12 @@ fn stub_signature(server: &Server, span: Span) -> Option<String> {
     Some(signature.split_once('`')?.0.to_owned())
 }
 
+/// The line of `file` that `offset` stands on, where `offset` is a place in the PHP# the parser reads, which for a
+/// `.sharphtml` view is the class it compiles to.
+fn line_of(file: &File, offset: u32) -> u32 {
+    file.line_number(file.contents_offset(offset, false))
+}
+
 /// The file that holds `span`.
 fn file_of(server: &Server, span: Span) -> Result<std::sync::Arc<File>, Error> {
     Ok(server.database().get(&span.file_id)?)
@@ -521,8 +527,8 @@ fn file_of(server: &Server, span: Span) -> Result<std::sync::Arc<File>, Error> {
 /// The path, comment and signature of `declaration`, each on lines of its own.
 fn declared(server: &Server, declaration: &Declaration) -> Result<String, Error> {
     let file = file_of(server, declaration.span)?;
-    let contents = String::from_utf8_lossy(file.contents());
-    let line = file.line_number(declaration.line_of.start.offset);
+    let contents = String::from_utf8_lossy(file.sharp_source());
+    let line = line_of(&file, declaration.line_of.start.offset);
     let mut shown = format!("{}:{}\n", String::from_utf8_lossy(&file.name), line + 1);
 
     let start = declaration.span.start.offset as usize;
@@ -706,7 +712,7 @@ fn family(server: &Server, what: What) -> HashSet<Word> {
 
 /// The line `offset` of `file` stands on, as a use.
 fn used_at(server: &Server, file: &File, offset: u32) -> Use {
-    let line = file.line_number(offset);
+    let line = line_of(file, offset);
     let text =
         String::from_utf8_lossy(file.contents()).lines().nth(line as usize).unwrap_or_default().trim().to_owned();
 
@@ -756,7 +762,7 @@ fn uses(server: &Server, declaration: &Declaration) -> Found {
             && let Some(class) = server.codebase().class_likes.get(&class)
         {
             for (start, _) in server.name_references(file.id, class.original_name.as_bytes()) {
-                if file.contents()[..start as usize].trim_ascii_end().ends_with(b"new") {
+                if file.sharp_source()[..start as usize].trim_ascii_end().ends_with(b"new") {
                     found.uses.push(used_at(server, file, start));
                 }
             }
@@ -770,7 +776,7 @@ fn uses(server: &Server, declaration: &Declaration) -> Found {
 
             if let Some(target) = target {
                 let offset = match target {
-                    CallTarget::FunctionLike { .. } => name_offset(file.contents(), start, end),
+                    CallTarget::FunctionLike { .. } => name_offset(file.sharp_source(), start, end),
                     _ => start,
                 };
                 let mut used = used_at(server, file, offset);
@@ -794,7 +800,7 @@ fn uses(server: &Server, declaration: &Declaration) -> Found {
                 .filter(|used| used.path.as_bytes() == file.name.as_ref())
                 .map(|used| used.line)
                 .collect();
-            for offset in words(file.contents(), short.as_bytes()) {
+            for offset in words(file.sharp_source(), short.as_bytes()) {
                 let used = used_at(server, file, offset);
                 if !listed.contains(&used.line) {
                     found.unparsed.push(used);

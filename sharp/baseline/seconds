@@ -52,9 +52,7 @@
 204	sharp/mago/tests/laws.rs::compile_proves_by_recursion_that_the_sum_of_a_joined_list_is_the_sum_of_its_parts
 163	sharp/mago/tests/laws.rs::a_law_no_small_value_breaks_is_refused_as_needing_a_proof_body
 96	sharp/mago/tests/laws.rs::an_entry_point_keeps_a_machine_s_invariant_from_the_value_it_takes
-59	sharp/mago/tests/main.rs::compile::compile_rebuilds_a_library_build_that_lost_its_lakefile_or_its_runner_and_proves_its_law
 46	sharp/mago/tests/laws.rs::a_law_without_a_body_reports_each_enum_case_it_does_not_prove
-31	sharp/mago/tests/main.rs::compile::compiles_that_start_together_on_a_library_build_that_lost_its_lakefile_each_prove_their_law_and_leave_one_build
 29	sharp/mago/tests/laws.rs::compile_proves_a_law_whose_body_matches_every_case_of_an_enum
 28	sharp/mago/crates/sharp-lean/src/lib.rs::runner::tests::a_runner_stopped_in_one_check_keeps_the_others_and_the_next_refuses_the_module_that_stopped_it
 27	sharp/mago/tests/laws.rs::a_law_formats_an_instant_as_its_utc_text
@@ -106,7 +104,6 @@
 10	sharp/mago/tests/laws.rs::compile_proves_a_law_over_a_counting_loop_under_an_if
 10	sharp/mago/tests/laws.rs::compile_proves_a_law_over_locals_an_if_a_nullable_and_strings
 10	sharp/mago/tests/laws.rs::compile_proves_a_law_over_recursion_on_an_int_one_step_towards_a_bound_a_guard_tested
-10	sharp/mago/tests/main.rs::compile::a_law_never_runs_on_the_lake_on_the_path
 9	sharp/mago/crates/sharp-bridge/tests/main.rs::lower::a_file_nested_100_000_levels_deep_returns_the_depth_error_and_no_nodes
 9	sharp/mago/tests/laws.rs::a_law_reaches_a_backed_enum_s_from_and_try_from
 9	sharp/mago/tests/laws.rs::a_law_reasons_about_a_type_test_inside_or_and_not
@@ -155,6 +152,8 @@
 6	sharp/mago/tests/laws.rs::a_law_reads_a_nullable_int_with_coalesce_and_equality_as_the_integer_it_holds
 6	sharp/mago/tests/laws.rs::a_law_s_call_shows_that_each_instant_it_passes_keeps_instant_s_checks
 6	sharp/mago/tests/laws.rs::a_law_testing_the_identity_of_objects_is_refused
+4	sharp/mago/tests/main.rs::compile::compile_rebuilds_a_library_build_that_lost_its_memory_or_its_runner_and_proves_its_law
+3	sharp/mago/tests/main.rs::compile::compiles_that_start_together_on_a_library_build_that_lost_its_memory_each_prove_their_law_and_leave_one_build
 1	sharp/mago/tests/laws.rs::a_law_that_reads_into_a_value_of_the_type_any_is_not_proven
 6	sharp/mago/tests/laws.rs::a_list_s_is_empty_proves_what_its_count_proves
 6	sharp/mago/tests/laws.rs::a_struct_states_a_law
@@ -239,7 +238,6 @@
 3	sharp/mago/crates/orchestrator/tests/main.rs::compile::a_compile_after_the_namespace_gains_or_loses_an_extension_that_shadows_a_default_one_matches_a_clean_compile
 3	sharp/mago/crates/sharp-bridge/tests/main.rs::lower::a_form_that_fixes_an_argument_inlines_only_a_call_whose_literal_decides_it_so
 3	sharp/mago/crates/sharp-bridge/tests/main.rs::lower::every_construct_of_the_slice_lowers_into_nodes_of_their_kinds_child_count
-3	sharp/mago/crates/sharp-lean/src/lib.rs::library::tests::a_download_that_drops_every_time_or_is_refused_fails_the_install_with_its_cause
 3	sharp/mago/src/lib.rs::commands::convert::tests::a_run_that_converts_a_class_takes_away_the_line_an_earlier_run_wrote_for_it
 3	sharp/mago/src/lib.rs::commands::convert::tests::an_issue_in_another_file_sets_apart_the_file_it_points_into
 3	sharp/mago/src/lib.rs::commands::convert::tests::the_extern_namespace_lines_converted_files_need_go_in_the_declarations_file_once

@@ -31,7 +31,6 @@ use crate::goal::Names;
 use crate::issues;
 use crate::library;
 use crate::library::Stop;
-use crate::library::Toolchain;
 use crate::package;
 use crate::package::Package;
 use crate::package::Program;
@@ -39,7 +38,6 @@ use crate::package::Refusal;
 use crate::package::place_of;
 use crate::package::write_by_rename;
 use crate::reach::Reach;
-use crate::read_ahead;
 use crate::runner;
 use crate::runner::Answer;
 use crate::runner::Check;
@@ -133,8 +131,8 @@ pub struct Checked {
     /// The issues that refuse each file whose law is not proven.
     pub issues: HashMap<FileId, IssueCollection>,
     /// Whether [`PROOFS`] keeps the outcome of each law the check gave one, so a compile with every input as it was gets
-    /// each of them again. It doesn't keep a refusal by a generated module, nor that no law checker could be installed,
-    /// which depend on what no record holds.
+    /// each of them again. It doesn't keep a refusal by a generated module,
+    /// which depends on what no record holds.
     pub outcomes_kept: bool,
 }
 
@@ -143,8 +141,8 @@ pub struct Checked {
 pub struct Lean {
     root: PathBuf,
     threads: usize,
-    /// The variables of the environment the run reads, which name Mago's cache folder and elan's, where the step finds
-    /// Lean and builds its library.
+    /// The variables of the environment the run reads, which name Mago's cache folder, where the step unpacks the law
+    /// checker.
     environment: BTreeMap<OsString, OsString>,
 }
 
@@ -391,26 +389,9 @@ impl Lean {
         let finding = Instant::now();
         let library = match library::built(&self.environment) {
             Some(library) => library,
-            None => match library::toolchain(&self.environment) {
-                Toolchain::Ready(lake) => library::build(&self.environment, &lake)?,
-                toolchain => {
-                    for (translation, span) in work.iter().filter_map(|(translation, laws)| {
-                        Some((*translation, laws.iter().find(|law| law.test.is_none())?.span))
-                    }) {
-                        let issue = match &toolchain {
-                            Toolchain::Failed(failure) => issues::uninstalled_checker(span, failure),
-                            _ => issues::uninstallable_lean(span),
-                        };
-                        report(&mut issues, translation, issue);
-                    }
-                    record.write(&record_path)?;
-
-                    return Ok(Checked { issues, outcomes_kept: false });
-                }
-            },
+            None => library::build(&self.environment)?,
         };
         tracing::debug!("The law checker's library took {:.2} s to find or build.", finding.elapsed().as_secs_f64());
-        read_ahead::start(&library);
         let writing = Instant::now();
         package.remove_stale()?;
         let proved: HashSet<FileId> = work.iter().map(|(translation, _)| translation.file).collect();

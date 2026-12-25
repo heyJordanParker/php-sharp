@@ -1382,8 +1382,12 @@ dependencies = [
  "redis",
  "rusqlite",
  "rustls",
+ "rustls-native-certs",
  "tokio",
  "tokio-postgres",
+ "tokio-rustls",
+ "tower-service",
+ "url",
 ]
 
 [[package]]

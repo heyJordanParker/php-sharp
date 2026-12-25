@@ -48,6 +48,7 @@ unsafe extern "C" {
     fn http_program_run(file: *const c_char) -> c_int;
     fn http_extensions(names: *const *const c_char, count: usize);
     fn http_engine_init(heap_hard_limit: usize);
+    fn http_fetch_init();
     fn http_compiled_folder() -> *const c_char;
     fn http_worker_start(timeout_seconds: i64) -> bool;
     fn http_worker_singleton_failed() -> bool;
@@ -287,6 +288,7 @@ fn run_program(mut arguments: impl Iterator<Item = String>) -> ExitCode {
             eprintln!("php-http: the engine failed to start");
             return ExitCode::FAILURE;
         }
+        http_fetch_init();
     }
     if let Some((_, build)) = &running {
         Engine.take_build(build);
@@ -371,6 +373,7 @@ fn main() -> ExitCode {
             eprintln!("php-http: the engine failed to start");
             return ExitCode::FAILURE;
         }
+        http_fetch_init();
         http_engine_init(settings.heap_hard_limit.unwrap_or(0));
     }
     if let Some((_, build)) = &running {

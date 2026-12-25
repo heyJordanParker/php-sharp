@@ -499,7 +499,10 @@ impl<'ast, 'arena> Outliner<'ast, 'arena> {
         }
     }
 
-    fn position(&self, offset: u32) -> Position {
+    /// The place in the file of `offset`, a place in the PHP# the parser reads, which for a `.sharphtml` view is the
+    /// class it compiles to. `end` says the offset ends a span.
+    fn position(&self, offset: u32, end: bool) -> Position {
+        let offset = self.file.contents_offset(offset, end);
         let line = self.file.line_number(offset);
         let start = self.file.lines()[line as usize] as usize;
         let before = String::from_utf8_lossy(&self.file.contents()[start..offset as usize]);
@@ -508,11 +511,11 @@ impl<'ast, 'arena> Outliner<'ast, 'arena> {
     }
 
     fn range(&self, span: Span) -> Range {
-        Range { start: self.position(span.start.offset), end: self.position(span.end.offset) }
+        Range { start: self.position(span.start.offset, false), end: self.position(span.end.offset, true) }
     }
 
     fn text(&self, start: u32, end: u32) -> String {
-        String::from_utf8_lossy(&self.file.contents()[start as usize..end as usize]).trim_end().to_owned()
+        String::from_utf8_lossy(&self.file.sharp_source()[start as usize..end as usize]).trim_end().to_owned()
     }
 
     /// A name the resolver gives, in PHP's form, in the file's language: `Paging.Order` in PHP#.
@@ -681,7 +684,7 @@ impl<'ast, 'arena> Outliner<'ast, 'arena> {
             name: String::from_utf8_lossy(name.strip_prefix(b"$").unwrap_or(name)).into_owned(),
             kind,
             detail: self.text(start.offset, detail_end),
-            range: Range { start: self.position(start.offset), end: self.position(span.end.offset) },
+            range: Range { start: self.position(start.offset, false), end: self.position(span.end.offset, true) },
             selection_range: self.range(name_span),
             visibility,
             supertypes: Vec::new(),

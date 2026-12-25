@@ -2,9 +2,9 @@
 
 //! Builds the law checker Mago embeds, as a `-sys` crate's build script builds its native library: it writes the Lean
 //! package in `lean/` to `sharp-lean-checker/` in the profile's `build` folder, which holds `OUT_DIR`, runs `lake build`
-//! there with the `lake` of elan's toolchain of the version `lean-toolchain` pins, and writes the build's
-//! `.lake/build/bin` and `.lake/build/lib` as `checker.tar.zst` in `OUT_DIR`, which `library.rs` embeds and unpacks on
-//! the first compile that proves a law. It hands the archive's SHA-256 to the crate as `SHARP_CHECKER_SHA256`, which
+//! there with the `lake` of elan's toolchain of the version `lean-toolchain` pins, runs the built runner's `save`, which
+//! writes the memory of the runtime library it imported, and writes the runner and that file as `checker.tar.zst` in
+//! `OUT_DIR`, which `library.rs` embeds and unpacks on the first compile that proves a law. It hands the archive's SHA-256 to the crate as `SHARP_CHECKER_SHA256`, which
 //! names the checker's build, so no compile hashes the archive. Only a change to a file of `lean/` builds it again, and
 //! `lake` builds again only the modules that change touches. Every run in one profile builds in that one folder, as
 //! cargo builds a unit once per target folder: clippy's run, which cargo gives an `OUT_DIR` of its own, finds the
@@ -52,11 +52,31 @@ fn main() {
         String::from_utf8_lossy(&built.stderr)
     );
 
+    let toolchain = lake.parent().and_then(Path::parent).expect("lake is in the bin folder of its toolchain");
+    let runner = package.join(".lake/build/bin").join(format!("sharp-lean{}", std::env::consts::EXE_SUFFIX));
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "cargo runs this build script as a process of its own with one thread, so no process starts beside it"
+    )]
+    let saved = Command::new(runner)
+        .arg("save")
+        .env("LEAN_SYSROOT", toolchain)
+        .env("LEAN_PATH", package.join(".lake/build/lib/lean"))
+        .output()
+        .expect("lake build wrote the law checker");
+    assert!(
+        saved.status.success(),
+        "saving the law checker's library failed:\n{}{}",
+        String::from_utf8_lossy(&saved.stdout),
+        String::from_utf8_lossy(&saved.stderr)
+    );
+
     let archive = out.join("checker.tar.zst");
     let file = fs::File::create(&archive).expect("cargo's OUT_DIR is writable");
-    let mut tarball = tar::Builder::new(zstd::Encoder::new(file, 3).expect("zstd starts"));
-    for folder in [".lake/build/bin", ".lake/build/lib"] {
-        tarball.append_dir_all(folder, package.join(folder)).expect("lake build wrote the checker's build");
+    let mut tarball = tar::Builder::new(zstd::Encoder::new(file, 10).expect("zstd starts"));
+    for built in [format!("sharp-lean{}", std::env::consts::EXE_SUFFIX), "library.image".to_owned()] {
+        let built = Path::new(".lake/build/bin").join(built);
+        tarball.append_path_with_name(package.join(&built), built).expect("lake and the save wrote the law checker");
     }
     tarball.into_inner().and_then(zstd::Encoder::finish).expect("cargo's OUT_DIR is writable");
 
@@ -85,7 +105,7 @@ fn package_files(folder: &Path, under: &Path, files: &mut Vec<PathBuf>) {
 }
 
 /// The `lake` of elan's toolchain of `pinned`, the version `lean-toolchain` holds, in `$ELAN_HOME`, else `.elan` in
-/// `$HOME`, as elan names the toolchain and `library.rs`'s `installed` finds it. A build without it fails naming the
+/// `$HOME`, as elan names the toolchain. A build without it fails naming the
 /// command that installs it.
 fn lake(pinned: &str) -> PathBuf {
     println!("cargo::rerun-if-env-changed=ELAN_HOME");

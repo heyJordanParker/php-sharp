@@ -15,24 +15,21 @@ if [[ -n ${SHARP_FROZEN:-} ]]; then
   frozen="$(dirname "$SHARP_FROZEN")"
   volumes+=(--volume "$frozen:$frozen")
 fi
-# The image is tagged with the blob hash of its Dockerfile, the tools image's and closure.lean, then the import lines
-# sharp/docker/lean-imports prints, which the build takes as LEAN_IMPORTS, so a run whose tag exists uses it with
+# The image is tagged with the blob hash of its Dockerfile and the tools image's, so a run whose tag exists uses it with
 # no network call. Otherwise it pulls the build base-images.yml pushes under that hash each day and on each change, and
 # uses it when it is built for the Docker server's architecture. A run that can't pull one, as without a login to
 # ghcr.io, builds the tools image, tagged php-sharp-tools, which the Dockerfile copies the pinned tools from, then the
 # image here. Docker pulls an image of one architecture onto any server, so an amd64 image pulled on arm64 failed every
 # command with "Exec format error". No tag names the image but its hash, so two trees on one machine each run the image of their own Dockerfiles. The pull and the builds each run
 # again when the network fails them, as sharp/bin/network explains, and a failed build prints its output. The Dockerfile
-# has two targets: build, which every build runs in, and test, the Lean a law reads and no Rust or Go, which a job that
+# has two targets: build, which every build runs in, and test, with no Lean, no Rust and no Go, which a job that
 # sets SHARP_IMAGE=test runs in, named php-sharp-linux-test.
 target="${SHARP_IMAGE:-build}"
 name="php-sharp-linux"
 if [[ $target == test ]]; then
   name="php-sharp-linux-test"
 fi
-lean_imports="$("$root/sharp/docker/lean-imports")"
-hash="$({ cat "$root/sharp/docker/tools/Dockerfile" "$root/sharp/docker/Dockerfile" "$root/sharp/docker/closure.lean"
-  printf '%s\n' "$lean_imports"; } | git -C "$root" hash-object --stdin)"
+hash="$(cat "$root/sharp/docker/tools/Dockerfile" "$root/sharp/docker/Dockerfile" | git -C "$root" hash-object --stdin)"
 image="$name:$hash"
 published="ghcr.io/heyjordanparker/$name:$hash"
 if ! docker image inspect "$image" > /dev/null 2>&1; then
@@ -40,11 +37,11 @@ if ! docker image inspect "$image" > /dev/null 2>&1; then
     && [[ "$(docker image inspect --format '{{.Architecture}}' "$published")" == "$(docker version --format '{{.Server.Arch}}')" ]]; then
     docker tag "$published" "$image"
   elif ! build="$("$root/sharp/bin/network" docker build --quiet --build-arg BASE_IMAGE --tag php-sharp-tools "$root/sharp/docker/tools")" \
-    || ! build="$("$root/sharp/bin/network" docker build --quiet --build-arg BASE_IMAGE --build-arg LEAN_IMPORTS="$lean_imports" --target "$target" --tag "$image" "$root/sharp/docker")"; then
+    || ! build="$("$root/sharp/bin/network" docker build --quiet --build-arg BASE_IMAGE --target "$target" --tag "$image" "$root/sharp/docker")"; then
     printf '%s\n' "$build" >&2
     exit 1
   fi
-  # A tree whose Dockerfile or Lean imports changed built or pulled a new image, so the images of its older hashes, the
+  # A tree whose Dockerfile changed built or pulled a new image, so the images of its older hashes, the
   # dangling images the benchmark scripts' fixed-tag builds leave behind, and the build cache no later build needs go,
   # as GitHub's hosted runner deletes a job's workspace when the job ends: the build host filled from about 300 GB free to
   # 58 GB with them (#2609). An image a tree needs again is pulled or built, as above. A run that finds its image does

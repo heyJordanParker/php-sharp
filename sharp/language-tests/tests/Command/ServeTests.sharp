@@ -57,13 +57,13 @@ public class ServeTests
     {
         const project = await this.projects.create("watch", ["app/Web.sharp": ServeTests.replying("first reply")]);
         const url = this.server.url(1);
-        const running = project.start(["watch", "--urls", url]);
+        const running = project.startStoppable(["watch", "--urls", url]);
 
         Expect.that(await this.server.body(`${url}/`, "first reply") == "first reply");
         await project.write("app/Web.sharp", ServeTests.replying("second reply"));
         Expect.that(await this.server.body(`${url}/`, "second reply") == "second reply");
 
-        await running.kill();
+        Expect.that(await project.stop(running) == 0);
         await project.remove();
     }
 

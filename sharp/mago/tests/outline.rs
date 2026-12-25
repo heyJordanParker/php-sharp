@@ -520,3 +520,20 @@ fn outline_gives_a_union_call_no_target_and_a_magic_call_its_magic_method() {
         [("name", &Value::Null, &Value::Null), ("hello", &Value::Null, &json!("App.Legacy.Magic.__call"))]
     );
 }
+
+/// A view's outline gives each position in the view's own text, though the parser reads the class it compiles to.
+#[test]
+fn outline_of_a_view_places_its_class_and_members_in_the_view() {
+    let project = lawful_project(&[(
+        "app/Home/HomePage.sharphtml",
+        "<!doctype html>\n<html>\n<head><title>@this.title</title></head>\n<body><h1>@this.title</h1></body>\n</html>\n\n@code {\n    [Parameter] public string title { get; init; }\n}\n",
+    )]);
+
+    let outline = outline_in(project.path(), "app/Home/HomePage.sharphtml");
+    let class = &outline["symbols"][0];
+    let title = class["children"].as_array().unwrap().iter().find(|child| child["name"] == "title").unwrap();
+    let line = |symbol: &Value| symbol["selectionRange"]["start"]["line"].as_u64();
+
+    assert_eq!((class["name"].as_str(), line(class)), (Some("HomePage"), Some(0)), "{outline:#}");
+    assert_eq!(line(title), Some(7), "{outline:#}");
+}

@@ -253,7 +253,6 @@ fn a_proof_is_not_attempted_again_while_its_law_is_unchanged() {
 
     assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
     assert!(printed(&output).contains(unproven), "the failed proof is reported again: {}", printed(&output));
-    assert!(!printed(&output).contains("law-checker-unavailable"), "{}", printed(&output));
 
     write(root, "app/Shared/Money.sharp", LAWFUL_MONEY);
     compile_succeeds(root);
@@ -286,31 +285,22 @@ fn an_edit_of_a_declaration_one_law_reaches_proves_that_law_alone() {
     assert!(printed(&output).contains(counted), "{}", printed(&output));
 }
 
-/// A law checker that couldn't be installed, and a generated module Lean rejected, depend on what no record holds, so a
-/// compile that ends a law either way keeps no record: the next compile, with nothing changed, checks the law again and
-/// proves it.
+/// A generated module Lean rejected depends on what no record holds, so a compile that ends a law that way keeps no
+/// record: the next compile, with nothing changed, checks the law again and proves it.
 #[cfg(unix)]
 #[test]
 fn a_compile_after_one_that_could_not_judge_a_law_checks_it_again_with_nothing_changed() {
-    let checks_again = |first: &dyn Fn(&Path) -> std::process::Output, why: &str| {
-        let directory = lawful_project(&[("app/Shared/Money.sharp", LAWFUL_MONEY)]);
-        let root = directory.path();
-        let refused = first(root);
-        assert!(printed(&refused).contains(why), "{why}: {}", printed(&refused));
-
-        let output = compile(root);
-
-        assert!(output.status.success(), "{why}: the law was not checked again: {}", printed(&output));
-        assert!(generation_file(&compiled(root, "app/Shared/Money.sharp")).is_some(), "{why}");
-    };
+    let directory = lawful_project(&[("app/Shared/Money.sharp", LAWFUL_MONEY)]);
+    let root = directory.path();
     let lake = tempfile::tempdir().unwrap();
     let rejecting = cache_with_runner(lake.path(), "perl -pe 's/^open Sharp$/open Sharq/' | \"$real\" \"$@\"");
 
-    checks_again(
-        &|root| process::output(command(root, "never").env("XDG_CACHE_HOME", &rejecting)).unwrap(),
-        "the checker translated the code it reaches wrongly",
-    );
-    checks_again(&compile_without_lean, "law-checker-unavailable");
+    let refused = process::output(command(root, "never").env("XDG_CACHE_HOME", &rejecting)).unwrap();
+    assert!(printed(&refused).contains("the checker translated the code it reaches wrongly"), "{}", printed(&refused));
+    let output = compile(root);
+
+    assert!(output.status.success(), "the law was not checked again: {}", printed(&output));
+    assert!(generation_file(&compiled(root, "app/Shared/Money.sharp")).is_some());
 }
 
 #[cfg(unix)]
@@ -4224,7 +4214,7 @@ fn each_refusal_a_law_reaches_says_what_to_write_instead() {
     let directory = lawful_project(&[("app/Shared/Shape.sharp", source)]);
     let root = directory.path();
 
-    let output = compile_without_lean(root);
+    let output = process::output(command(root, "never").env("MAGO_REPORTING_FORMAT", "emacs")).unwrap();
 
     let printed = printed(&output);
     assert_eq!(output.status.code(), Some(1), "{printed}");

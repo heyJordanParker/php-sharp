@@ -11467,7 +11467,20 @@ static bool sharp_type_changes(const sharp_type *type, const zval *value)
 		return type->built_in == SHARP_BUILT_IN_FLOAT;
 	}
 
-	if (!sharp_type_element_at(type, 0) || Z_TYPE_P(value) != IS_ARRAY) {
+	if (!sharp_type_element_at(type, 0)) {
+		return false;
+	}
+	/* A Map's elements are its values, and a Set's are its keys. */
+	if (Z_TYPE_P(value) == IS_OBJECT && (Z_OBJCE_P(value) == sharp_ce_map || Z_OBJCE_P(value) == sharp_ce_set)) {
+		bool set = Z_OBJCE_P(value) == sharp_ce_set;
+		SHARP_TABLE_FOREACH(sharp_table_of(Z_OBJ_P(value)), bucket) {
+			if (sharp_type_changes(sharp_type_element_at(type, 0), set ? &bucket->key : &bucket->value)) {
+				return true;
+			}
+		} SHARP_TABLE_FOREACH_END();
+		return false;
+	}
+	if (Z_TYPE_P(value) != IS_ARRAY) {
 		return false;
 	}
 	uint32_t position = 0;
@@ -11481,8 +11494,8 @@ static bool sharp_type_changes(const sharp_type *type, const zval *value)
 	return false;
 }
 
-/* Turns each int in `value` that `type` takes as a float into that float. An array is separated only when an int in it
- * changes. */
+/* Turns each int in `value` that `type` takes as a float into that float. An array, a Map or a Set is separated only when an
+ * int in it changes. */
 static void sharp_type_convert(const sharp_type *type, zval *value)
 {
 	if (!sharp_type_changes(type, value)) {
@@ -11495,6 +11508,36 @@ static void sharp_type_convert(const sharp_type *type, zval *value)
 	}
 
 	const sharp_type *converting = sharp_type_converting(type, value);
+	if (Z_TYPE_P(value) == IS_OBJECT) {
+		SHARP_SEPARATE(value);
+		sharp_table *table = sharp_table_of(Z_OBJ_P(value));
+		if (Z_OBJCE_P(value) == sharp_ce_map) {
+			SHARP_TABLE_FOREACH(table, bucket) {
+				if (sharp_out_of_memory()) {
+					return;
+				}
+				sharp_type_convert(sharp_type_element_at(converting, 0), &bucket->value);
+			} SHARP_TABLE_FOREACH_END();
+			return;
+		}
+		/* A key is found by its hash, so the Set's table is filled again with the changed keys. */
+		sharp_table converted;
+		sharp_table_init(&converted, table->size);
+		SHARP_TABLE_FOREACH(table, bucket) {
+			zval key;
+			ZVAL_COPY(&key, &bucket->key);
+			sharp_type_convert(sharp_type_element_at(converting, 0), &key);
+			bool put = !sharp_out_of_memory() && sharp_table_put(&converted, &key, &bucket->value);
+			zval_ptr_dtor(&key);
+			if (!put) {
+				sharp_table_destroy(&converted);
+				return;
+			}
+		} SHARP_TABLE_FOREACH_END();
+		sharp_table_destroy(table);
+		*table = converted;
+		return;
+	}
 	uint32_t position = 0;
 	zval *element;
 	SEPARATE_ARRAY(value);
@@ -19761,6 +19804,48 @@ static void sharp_read_string_keyed_map(zval *value)
 	ZVAL_OBJ(value, &map->std);
 }
 
+/* The Map a parse makes of the PHP array `value` for keys of the class `keys`, a backed enum or a struct backed by an int
+ * or a string, each key read from its JSON key text as a value of `keys` is read. A key that reads as none stays as it
+ * is, and the check of the Map's type reports it. */
+static void sharp_read_class_keyed_map(const sharp_type *keys, zval *value, sharp_read *read)
+{
+	zend_class_entry *ce = zend_lookup_class(keys->class_name);
+	zend_function *parse = ce && sharp_backed_value_method(ce, true)
+		? zend_hash_str_find_ptr(&ce->function_table, "parse", sizeof("parse") - 1) : NULL;
+	/* PHP's array holds an all-digit key as an int, which a key backed by a string reads as its digits. */
+	bool text = parse ? ZEND_TYPE_CONTAINS_CODE(parse->common.arg_info[0].type, IS_STRING)
+		: ce && (ce->ce_flags & ZEND_ACC_ENUM) && ce->enum_backing_type == IS_STRING;
+
+	sharp_table_object *map = sharp_table_object_create(sharp_ce_map, zend_hash_num_elements(Z_ARRVAL_P(value)));
+	size_t length = read->found.path.s ? ZSTR_LEN(read->found.path.s) : 0;
+	zend_ulong index;
+	zend_string *name;
+	zval *element;
+	ZEND_HASH_FOREACH_KEY_VAL(Z_ARRVAL_P(value), index, name, element) {
+		zval key;
+		if (name) {
+			ZVAL_STR_COPY(&key, name);
+		} else if (text) {
+			ZVAL_STR(&key, zend_long_to_str((zend_long) index));
+		} else {
+			ZVAL_LONG(&key, (zend_long) index);
+		}
+		sharp_path_element(&read->found.path, index, name, true);
+		sharp_read_value(keys, &key, read);
+		if (read->found.path.s) {
+			ZSTR_LEN(read->found.path.s) = length;
+		}
+		bool put = !EG(exception) && sharp_table_put(&map->table, &key, element);
+		zval_ptr_dtor(&key);
+		if (!put) {
+			OBJ_RELEASE(&map->std);
+			return;
+		}
+	} ZEND_HASH_FOREACH_END();
+	zval_ptr_dtor(value);
+	ZVAL_OBJ(value, &map->std);
+}
+
 /* The place of the union member `member`, at `index` in the union's own order, in `order`, the classes and scalar
  * types a field's declaration writes in its order, `App.Card, App.Bank` or `string, int`. A member `order` doesn't
  * name comes after every one it names, in the union's own order. */
@@ -20214,6 +20299,8 @@ static void sharp_read_value(const sharp_type *type, zval *value, sharp_read *re
 				}
 				if (php_array && keyed && type->members[0]->built_in == SHARP_BUILT_IN_STRING) {
 					sharp_read_string_keyed_map(value);
+				} else if (keyed && type->members[0]->kind == SHARP_TYPE_NAMED && type->members[0]->class_name) {
+					sharp_read_class_keyed_map(type->members[0], value, read);
 				} else {
 					sharp_read_collection(keyed ? sharp_ce_map : sharp_ce_set, value);
 				}

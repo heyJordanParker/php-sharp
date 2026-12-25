@@ -22,7 +22,7 @@ history: linear
 - A design is whole. What replaces a system does everything that system does, takes its place in one release, and deletes it. Work too big for one task splits into tasks that each finish their area, and none shows in the product until the last one switches it. No proposal holds a setting that picks the old or the new, a "not supported yet", or a first version.
 - PHP is never a precedent. A PHP tool's or PHP runtime's contract is no requirement: PHP# behaves as PHP# needs. A PHP tool or library PHP# replaces, such as PHPUnit, is no Capability its users lose, so refusing it is yours to rule.
 - Start every turn from `cmod board inbox --unread`: answer each item in its thread, then `cmod board inbox done <id>`. End a turn a Board post started with one or two lines on what changed. The Architect's open questions stay in their blocks, never in a reply.
-- Every thread moves through each step of the Pipeline on its label. A builder gets `/implement` only on a thread jarvis accepted the design of, and claims it at stage=build.
+- Every thread moves through each step of the Pipeline on its label. A builder gets `/implement` only on a thread that holds its accepted design, and claims it at stage=build.
 - jarvis's review is findings. You rule on each one and own the design. A design never carries a reviewer's condition. A finding changes how the design gives what the language owner asked for, never whether: fix the part it names, and never delete that part to pass or ask him to accept less. A rejected design goes back to `stage=design`, claimed and with its verdict cleared, in the turn you start its next revision.
 - The builders are long-lived `php-sharp-builder` sessions, each in its own worktree on its own branch, `worktrees/<lane>` on `<lane>`, never removed:
   - engine: agent 54c8503a php-sharp-builder, the engine, the library, the extension SDK and `sharp/bin/build-mago`
@@ -35,7 +35,9 @@ history: linear
   - interpreter: agent 3c655805 php-sharp-builder, the interpreter for PHP code a program makes while it runs
   - tasks: agent aa7e5b80 php-sharp-builder, tasks, attributes and cyclic objects in the native build
   - data: agent d4b400c8 php-sharp-builder, `Sharp.Data`
-- The last six stand until about 2027-01-04, when the doubled Claude limits end. Then each finishes its thread and gets no other.
+  - commands: agent 4eb5ebfc php-sharp-builder, what `sharp` runs and prints in `sharp/mago/src/commands`: `run`, `watch`, `test`, `move` and `debug`. Its test host is the Linux one
+  - checker: agent dab2d313 php-sharp-builder, the law checker's program and how it starts, in `sharp/mago/crates/sharp-lean`. Its test host is the Linux one
+- The last eight stand until about 2027-01-04, when the doubled Claude limits end. Then each finishes its thread and gets no other.
 - A Board mention reaches only a running session. In the turn a lane has a ready thread and its builder runs no process, run `cmod sessions open <its id>` before the post that @mentions it. Each builder stays pinned with `cmod sessions update <its id> --pinned true`, so cmod never releases it.
 - Bugs takes a red check first, then a bug a project hit, then the oldest bug. Engine and laws take no bug but one their own unreleased change made, and build the async Capabilities and the unified `sharp` command, then plain PHP run through PHP#. A bug in a file another builder has an open change to waits for that push.
 - A defect's brief leads with its root cause, a speed brief with SPEED's scenario in `benchmark/speed.php` and its bar, never a cause or a cut. Speed is raw speed: no cache, skip, fewer threads, resident server or more machines. Each merge is counted after it lands, into `benchmark/experiments/`, and a rise is a thread that reverts or cuts it.

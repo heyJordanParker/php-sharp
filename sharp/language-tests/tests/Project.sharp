@@ -5,6 +5,7 @@ import Sharp.System.ChildProcess;
 import Sharp.System.Environment;
 import Sharp.System.Process;
 import Sharp.System.ProcessResult;
+import Sharp.Time.Duration;
 
 // The folder of the small project one test writes, and the `sharp` under test that runs in it.
 public class Project
@@ -66,6 +67,30 @@ public class Project
         const executable = this.environment.require("SHARP_UNDER_TEST");
 
         return this.process.start("/usr/bin/env", this.command(executable, [], arguments));
+    }
+
+    // Starts `sharp <arguments>` in the project, which runs until `stop` ends it. The shell prints its own process id,
+    // which `sharp` takes over.
+    internal ChildProcess startStoppable(List<string> arguments)
+    {
+        const executable = this.environment.require("SHARP_UNDER_TEST");
+        List<string> shell = ["-c", "echo $$; exec \"$@\"", "sh", "/usr/bin/env"];
+        for (const argument of this.command(executable, [], arguments)) {
+            shell.add(argument);
+        }
+
+        return this.process.start("sh", shell);
+    }
+
+    // Ends what `startStoppable` started with SIGTERM, on which `sharp` ends the processes it started, and gives its exit
+    // code. `ChildProcess.kill` sends SIGKILL, which would leave the server of a `sharp watch` running.
+    internal async int stop(ChildProcess running)
+    {
+        if (await running.readOutputLine() is string id) {
+            await this.process.run("kill", [id]);
+        }
+
+        return await running.wait(Duration.ofMilliseconds(10_000));
     }
 
     private List<string> command(string executable, List<string> settings, List<string> arguments)
