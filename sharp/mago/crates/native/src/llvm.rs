@@ -62,6 +62,7 @@ mod coroutine;
 mod cycles;
 mod declared;
 mod layouts;
+mod parse;
 mod web;
 
 pub use layouts::Measured;
@@ -2475,6 +2476,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 self.builder.build_extract_value(value, 0, "")?
             }
             Expression::Collected(shape, value) => self.collected(shape, value)?,
+            Expression::Parsed(shape, value, read, problems) => self.parsed(shape, value, *read, *problems)?.into(),
             Expression::IsKind(kind, value) => self.is_kind(*kind, value)?.into(),
             Expression::IsOf(classes, value) => self.is_of(classes, value)?.into(),
             Expression::Unboxed(kind, value) => self.unboxed(*kind, value)?,
