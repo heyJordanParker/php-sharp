@@ -114,6 +114,7 @@ impl Front<'_> {
                 private: true,
                 declared_by: CLOSURE,
                 check: None,
+                written: Vec::new(),
             })
         });
         let class = mir::ClassId(self.used.len());
@@ -147,7 +148,7 @@ impl Front<'_> {
         let mut inner = Body { returns: Some((Type::Mixed, None)), ..Body::default() };
         let this = inner.temporary((Type::Object, Some(place)));
         let mut statements = Vec::new();
-        self.script_parameters(&mut inner, parameters, &mut statements)?;
+        self.script_parameters(b"{closure}", &mut inner, parameters, &mut statements)?;
         let count = inner.locals.len();
         for (at, (name, kind)) in taken.iter().zip(&kinds).enumerate() {
             let local = self.store(&mut inner, expression, name, *kind)?;
@@ -159,7 +160,7 @@ impl Front<'_> {
             Expression::ArrowFunction(arrow) => {
                 let mut given = self.value_of(&mut inner, arrow.expression, Type::Mixed)?;
                 if let Some(mask) = inner.checked {
-                    given = mir::Expression::Checked(mask, Box::new(given));
+                    given = self.check(mask, given);
                 }
                 statements.push(mir::Statement::Return(Some(given)));
             }

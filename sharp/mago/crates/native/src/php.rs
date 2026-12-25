@@ -34,6 +34,7 @@ use mago_syntax::cst::Expression;
 use mago_syntax::cst::Foreach;
 use mago_syntax::cst::ForeachTarget;
 use mago_syntax::cst::FunctionCall;
+use mago_syntax::cst::FunctionLikeParameter;
 use mago_syntax::cst::Hint;
 use mago_syntax::cst::Identifier;
 use mago_syntax::cst::IfBody;
@@ -126,6 +127,8 @@ pub fn lower(
         closures: HashMap::default(),
         named: HashSet::default(),
         runs_text: false,
+        checks: false,
+        told: UNTOLD.to_vec(),
         foreign: HashSet::default(),
         caught: Vec::new(),
         lambdas: Vec::new(),
@@ -317,6 +320,8 @@ struct Field<'program> {
     declared_by: &'program [u8],
     /// The check a write runs, for a property held as a value of any type.
     check: Option<u64>,
+    /// Its type as PHP's messages write it.
+    written: Vec<u8>,
 }
 
 /// What a call by name takes for each method function of each used class.
@@ -376,6 +381,10 @@ struct Front<'program> {
     named: HashSet<Vec<u8>>,
     /// Whether the program runs text, which calls any method by name.
     runs_text: bool,
+    /// Whether the code written so far checks a type while it runs, which throws PHP's `TypeError`.
+    checks: bool,
+    /// What that `TypeError` says of the check being written, with a zero byte where the given type goes.
+    told: Vec<u8>,
     /// The classes of PHP's own that a text takes from the program that runs it.
     foreign: HashSet<usize>,
     /// The classes each `catch` of a script names, which its types count.
@@ -396,6 +405,8 @@ struct Body {
     returns: Option<Kind>,
     /// The check the function's result runs, when it is held as a value of any type.
     checked: Option<u64>,
+    /// What a `TypeError` says of the value the body returns.
+    told: Vec<u8>,
     /// The properties a constructor has not set yet, which PHP throws for reading.
     unset: HashSet<usize>,
     /// Where a method that runs text holds its variables for it.
@@ -460,12 +471,22 @@ fn ends(statements: &[mir::Statement]) -> bool {
     }
 }
 
-fn checked(mask: Option<u64>, value: mir::Expression) -> mir::Expression {
-    match mask {
-        Some(mask) => mir::Expression::Checked(mask, Box::new(value)),
-        None => value,
-    }
+/// What a `TypeError` says of the value a function returns, with a zero byte where the given type goes.
+fn told_return(of: &[u8], hint: &Hint<'_>) -> Vec<u8> {
+    [of, b"(): Return value must be of type ", &type_written(hint), b", \0 returned"].concat()
 }
+
+/// What a `TypeError` says of the argument at the position, with a zero byte where the given type goes.
+fn told_argument(of: &[u8], parameter: &FunctionLikeParameter<'_>, position: usize) -> Vec<u8> {
+    let number = (position + 1).to_string();
+    let written = parameter.hint.as_ref().map_or_else(Vec::new, type_written);
+    let name = parameter.variable.name;
+
+    [of, b"(): Argument #", number.as_bytes(), b" (", name, b") must be of type ", &written, b", \0 given"].concat()
+}
+
+/// What a `TypeError` says of a check PHP gives no message of its own here.
+const UNTOLD: &[u8] = b"A value of type \0 where another type is taken";
 
 /// A value of the type as one of any type.
 fn boxed(kind: Type, value: mir::Expression) -> mir::Expression {
@@ -739,7 +760,7 @@ impl<'program> Front<'program> {
     /// What each method of each used class takes of a call by name, in a program that calls by name.
     fn signatures(&mut self) -> Result<Signatures, Unsupported> {
         let mut signatures = HashMap::default();
-        if self.script || (self.named.is_empty() && !self.runs_text) {
+        if self.script || (self.named.is_empty() && !self.runs_text && !self.checks) {
             return Ok(signatures);
         }
         for place in 0..self.used.len() {
@@ -802,8 +823,15 @@ impl<'program> Front<'program> {
 
     /// Has every method a call by name can reach written, of each class that is used.
     fn reach_by_name(&mut self) -> Result<(), Unsupported> {
-        if self.script || (self.named.is_empty() && !self.runs_text) {
+        if self.script || (self.named.is_empty() && !self.runs_text && !self.checks) {
             return Ok(());
+        }
+        if self.checks
+            && let Some(declared) = self.class_named(b"TypeError")
+        {
+            self.use_class(declared)?;
+            self.made.insert(declared);
+            self.function_of(declared, NEW);
         }
         // A text makes PHP's exceptions from the program's own classes, so a `catch` of the program takes them.
         if self.runs_text {
@@ -929,6 +957,11 @@ impl<'program> Front<'program> {
         mask(hint).map(|mask| mask | self.classes[self.text].strict)
     }
 
+    /// The check of a declared type in a script, where every value is one of any type, so a plain type is checked too.
+    fn script_check_of(&self, hint: Option<&Hint<'_>>) -> Option<u64> {
+        hint.and_then(mask).map(|mask| mask | self.classes[self.text].strict)
+    }
+
     /// The class it extends, which a file must declare.
     fn parent_of(&self, declared: usize) -> Result<Option<usize>, Unsupported> {
         match self.classes[declared].parent {
@@ -959,6 +992,26 @@ impl<'program> Front<'program> {
         found
     }
 
+    /// The check of a value against the declared types `mask` names, whose `TypeError` says `told`.
+    fn check(&mut self, mask: u64, value: mir::Expression) -> mir::Expression {
+        self.checks = true;
+
+        mir::Expression::Checked(mask, Box::new(value), self.told.clone())
+    }
+
+    /// The value, checked where its place has a check.
+    fn checked(&mut self, mask: Option<u64>, value: mir::Expression) -> mir::Expression {
+        match mask {
+            Some(mask) => self.check(mask, value),
+            None => value,
+        }
+    }
+
+    /// A method as PHP's messages write it, `Class::method`.
+    fn method_written(&self, class: usize, method: &Method<'_>) -> Vec<u8> {
+        [self.classes[class].full, b"::", method.name.value].concat()
+    }
+
     /// The value of any type as an object of the class, which PHP checks while the program runs.
     fn instance(&mut self, wanted: usize, value: mir::Expression) -> Result<mir::Expression, Unsupported> {
         let mut ids = Vec::new();
@@ -969,7 +1022,10 @@ impl<'program> Front<'program> {
             }
         }
 
-        Ok(mir::Expression::Instance(Box::new(value), ids, self.classes[wanted].full.to_vec()))
+        self.checks = true;
+        let name = self.classes[wanted].full.to_vec();
+
+        Ok(mir::Expression::Instance(Box::new(value), ids, name, self.told.clone()))
     }
 
     /// PHP's `count` of an object of a `Countable` class, which its `count` method answers.
@@ -1196,7 +1252,16 @@ impl<'program> Front<'program> {
                     }
                     _ => return self.refuse(member, "A static property that starts as other than a number or null"),
                 };
-                let field = Rc::new(Field { name, kind, default, public, private: !public, declared_by, check: None });
+                let field = Rc::new(Field {
+                    name,
+                    kind,
+                    default,
+                    public,
+                    private: !public,
+                    declared_by,
+                    check: None,
+                    written: Vec::new(),
+                });
                 fields.push((start, field));
             }
         }
@@ -1390,8 +1455,18 @@ impl<'program> Front<'program> {
                         let name = name.strip_prefix(b"$").unwrap_or(name);
                         let public = public(property.modifiers.as_slice());
                         let check = self.check_of(property.hint.as_ref());
+                        let written = property.hint.as_ref().map_or_else(Vec::new, type_written);
                         let private = private(property.modifiers.as_slice());
-                        properties.push(Rc::new(Field { name, kind, default, public, private, declared_by, check }));
+                        properties.push(Rc::new(Field {
+                            name,
+                            kind,
+                            default,
+                            public,
+                            private,
+                            declared_by,
+                            check,
+                            written,
+                        }));
                     }
                 }
                 ClassLikeMember::Property(_) => return self.refuse(member, "A property with hooks"),
@@ -1405,6 +1480,7 @@ impl<'program> Front<'program> {
                         let name = name.strip_prefix(b"$").unwrap_or(name);
                         let public = public(parameter.modifiers.as_slice());
                         let check = self.check_of(parameter.hint.as_ref());
+                        let written = parameter.hint.as_ref().map_or_else(Vec::new, type_written);
                         let private = private(parameter.modifiers.as_slice());
                         properties.push(Rc::new(Field {
                             name,
@@ -1414,6 +1490,7 @@ impl<'program> Front<'program> {
                             private,
                             declared_by,
                             check,
+                            written,
                         }));
                     }
                 }
@@ -1477,14 +1554,19 @@ impl<'program> Front<'program> {
             body.set.insert(b"$this".to_vec());
         }
         let mut statements = Vec::new();
-        for (parameter, kind) in method.parameter_list.parameters.iter().zip(&kinds) {
+        for (position, (parameter, kind)) in method.parameter_list.parameters.iter().zip(&kinds).enumerate() {
             let local = self.store(&mut body, parameter, parameter.variable.name, *kind)?;
             if let Some(mask) = self.check_of(parameter.hint.as_ref()) {
-                let checked = mir::Expression::Checked(mask, Box::new(mir::Expression::Local(local)));
+                let of = self.method_written(class, method);
+                self.told = told_argument(&of, parameter, position);
+                let checked = self.check(mask, mir::Expression::Local(local));
                 statements.push(mir::Statement::Set(local, checked));
             }
         }
         body.checked = self.check_of(method.return_type_hint.as_ref().map(|hint| &hint.hint));
+        if let Some(hint) = &method.return_type_hint {
+            body.told = told_return(&self.method_written(class, method), &hint.hint);
+        }
         if constructor {
             self.promote(&mut body, method, &mut statements)?;
         }
@@ -1566,7 +1648,7 @@ impl<'program> Front<'program> {
                 continue;
             };
             let value = self.value_as(&mut Body::default(), default, property.kind)?;
-            let value = Box::new(checked(property.check, value));
+            let value = Box::new(self.checked(property.check, value));
             let object = Box::new(mir::Expression::Local(this));
             statements.push(mir::Statement::Evaluate(mir::Expression::SetField(object, id, index, value)));
         }
@@ -1699,8 +1781,10 @@ impl<'program> Front<'program> {
                 }
                 let value = match (r#return.value, body.returns) {
                     (Some(value), Some(kind)) => {
-                        let value = self.value_as(body, value, kind)?;
-                        Some(checked(body.checked, value))
+                        let outer = std::mem::replace(&mut self.told, body.told.clone());
+                        let value = self.value_as(body, value, kind).map(|value| self.checked(body.checked, value));
+                        self.told = outer;
+                        Some(value?)
                     }
                     (None, None) => None,
                     (None, Some((Type::Mixed, _))) if self.script => Some(mir::Expression::Null(Type::Mixed)),
@@ -2020,7 +2104,7 @@ impl<'program> Front<'program> {
         match expression {
             mir::Expression::Local(local) => body.classes.get(local.0).copied().flatten(),
             mir::Expression::Field(_, class, index) => self.used.get(class.0)?.properties.get(*index)?.kind.1,
-            mir::Expression::Instance(_, _, name) => self.class_named(name),
+            mir::Expression::Instance(_, _, name, _) => self.class_named(name),
             mir::Expression::New(class, ..) | mir::Expression::Case(class, _) => Some(self.used.get(class.0)?.declared),
             mir::Expression::Invoke(slot, ..) => {
                 let (interface, name) = self.slots.get(*slot)?.clone();
@@ -2268,6 +2352,17 @@ impl<'program> Front<'program> {
             }
             Expression::Access(access) => {
                 let (object, class, index, property) = self.property(body, access)?;
+                let class_written = self.classes.iter().find(|held| held.full == property.declared_by);
+                let class_written = class_written.map_or_else(Vec::new, |held| held.full.to_vec());
+                self.told = [
+                    b"Cannot assign \0 to property ".as_slice(),
+                    &class_written,
+                    b"::$",
+                    property.name,
+                    b" of type ",
+                    &property.written,
+                ]
+                .concat();
                 let value = match (operator, value) {
                     (None, Some(value)) => self.value_as(body, value, property.kind)?,
                     (Some(operator), value) => {
@@ -2290,7 +2385,8 @@ impl<'program> Front<'program> {
                     (None, None) => return self.refuse(expression, "This assignment"),
                 };
 
-                let value = Box::new(checked(property.check, value));
+                let value = Box::new(self.checked(property.check, value));
+                self.told = UNTOLD.to_vec();
 
                 Ok(mir::Statement::Evaluate(mir::Expression::SetField(Box::new(object), class, index, value)))
             }
@@ -2325,7 +2421,7 @@ impl<'program> Front<'program> {
             (value, found) if kind == Type::Mixed => Ok(boxed(found, value)),
             (value, found) => match self.mask_of(kind).filter(|_| found != Type::Object) {
                 Some(mask) => {
-                    let checked = mir::Expression::Checked(mask, Box::new(boxed(found, value)));
+                    let checked = self.check(mask, boxed(found, value));
                     Ok(mir::Expression::Cast(kind, Box::new(checked)))
                 }
                 None => self.refuse(expression, "A value of another type than its place"),
@@ -2795,7 +2891,17 @@ impl<'program> Front<'program> {
         let mut values = arguments
             .into_iter()
             .zip(parameters)
-            .map(|(argument, kind)| self.value_as(body, argument, *kind))
+            .enumerate()
+            .map(|(position, (argument, kind))| {
+                let told = method.and_then(|(class, method)| {
+                    let parameter = method.parameter_list.parameters.iter().nth(position)?;
+                    Some(told_argument(&self.method_written(class, method), parameter, position))
+                });
+                let outer = std::mem::replace(&mut self.told, told.unwrap_or_else(|| UNTOLD.to_vec()));
+                let value = self.value_as(body, argument, *kind);
+                self.told = outer;
+                value
+            })
             .collect::<Result<Vec<_>, _>>()?;
         for (position, kind) in parameters.iter().enumerate().skip(given) {
             let found = method.and_then(|(class, method)| {

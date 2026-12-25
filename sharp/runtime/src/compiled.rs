@@ -401,8 +401,38 @@ const STRICT: u64 = 128;
 ///
 /// Panics where PHP throws a `TypeError`.
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_mixed_check(word: u64, tag: u64, mask: u64, out: &mut Slot) {
-    *out = check(owned(word, tag), mask).into_slot();
+pub extern "C" fn sharp_mixed_check(word: u64, tag: u64, mask: u64, out: &mut Slot, told: Text) -> u64 {
+    let value = owned(word, tag);
+    let given = value.clone();
+    let Some(read) = read_as(value, mask) else {
+        refused(&given, &told);
+        *out = Mixed::Null.into_slot();
+
+        return 1;
+    };
+    *out = read.into_slot();
+
+    0
+}
+
+/// Throws PHP's `TypeError` to the compiled code that runs this. `told` holds a zero byte where the given type goes.
+///
+/// # Panics
+///
+/// Panics where the program has no compiled `TypeError`.
+fn refused(given: &Mixed, told: &[u8]) {
+    let why = refusal(given, told);
+    assert!(crate::names::raise(b"typeerror", &why), "{why}");
+}
+
+/// What PHP's `TypeError` says of the value.
+#[must_use]
+pub fn refusal(given: &Mixed, told: &[u8]) -> String {
+    let given = crate::names::type_name(given);
+    let mut parts = told.splitn(2, |byte| *byte == 0).map(String::from_utf8_lossy);
+    let before = parts.next().unwrap_or_default();
+
+    format!("{before}{given}{}", parts.next().unwrap_or_default())
 }
 
 /// PHP's check of a value against a class type: the object the value holds, whose table is one of `tables`. It takes the
@@ -416,7 +446,13 @@ pub extern "C" fn sharp_mixed_check(word: u64, tag: u64, mask: u64, out: &mut Sl
 ///
 /// `tables` holds `count` pointers.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn sharp_instance(word: u64, tag: u64, tables: *const *const c_void, count: u64) -> *mut c_void {
+pub unsafe extern "C" fn sharp_instance(
+    word: u64,
+    tag: u64,
+    tables: *const *const c_void,
+    count: u64,
+    told: Text,
+) -> *mut c_void {
     let object = word as usize as *mut c_void;
     // SAFETY: the caller gives `count` pointers.
     let tables = unsafe { std::slice::from_raw_parts(tables, count as usize) };
@@ -427,21 +463,12 @@ pub unsafe extern "C" fn sharp_instance(word: u64, tag: u64, tables: *const *con
         // SAFETY: the slot is inside the object.
         tables.contains(&unsafe { slot.read() })
     };
-    assert!(held, "TypeError: a value of a type its place does not take");
+    if held {
+        return object;
+    }
+    refused(&owned(word, tag), &told);
 
-    object
-}
-
-/// PHP's check of a value against a class type, by the class's name.
-///
-/// # Panics
-///
-/// Panics where PHP throws a `TypeError`.
-#[must_use]
-pub fn instance(value: Mixed, class: &[u8]) -> Mixed {
-    assert!(crate::names::is_a(&value, class), "TypeError: a value of a type its place does not take");
-
-    value
+    std::ptr::null_mut()
 }
 
 /// The value a declared type, which `mask` names, reads the value as.
