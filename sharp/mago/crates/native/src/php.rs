@@ -2010,6 +2010,11 @@ impl<'program> Front<'program> {
                 body.set = before;
                 written.push(mir::Statement::Loop { condition, body: turn, step: Vec::new(), test_first: true });
             }
+            Statement::DoWhile(r#do) => {
+                let turn = self.statements(body, std::slice::from_ref(r#do.statement))?;
+                let condition = self.truth(body, r#do.condition)?;
+                written.push(mir::Statement::Loop { condition, body: turn, step: Vec::new(), test_first: false });
+            }
             Statement::For(r#for) => {
                 for initialization in r#for.initializations.iter() {
                     written.push(self.effect(body, initialization)?);
@@ -2808,6 +2813,9 @@ impl<'program> Front<'program> {
             }
             Expression::Construct(Construct::RequireOnce(require)) => {
                 self.included(body, expression, require.value, "sharp_require", true)
+            }
+            Expression::Construct(Construct::Empty(empty)) if self.script => {
+                Ok((self.script_empty(body, empty.value)?, Type::Bool))
             }
             Expression::Construct(Construct::Isset(isset)) => {
                 if self.script {

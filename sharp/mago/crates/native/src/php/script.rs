@@ -521,6 +521,21 @@ impl Front<'_> {
         Ok(all.unwrap_or(mir::Expression::Bool(true)))
     }
 
+    /// Whether a script's `empty` of the value holds: it is not there, or it is false as a condition.
+    pub(super) fn script_empty(
+        &mut self,
+        body: &mut Body,
+        value: &Expression<'_>,
+    ) -> Result<mir::Expression, Unsupported> {
+        let held = match self.look(body, value)? {
+            Some(held) => held,
+            None => self.value_of(body, value, mir::Type::Mixed)?,
+        };
+        let truth = mir::Expression::Cast(mir::Type::Bool, Box::new(held));
+
+        Ok(mir::Expression::Unary(mir::Unary::Not, Box::new(truth)))
+    }
+
     /// A script's `unset` of a variable, or of an entry an array in a variable holds.
     pub(super) fn script_unset(
         &mut self,
