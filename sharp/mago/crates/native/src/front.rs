@@ -3553,7 +3553,7 @@ impl<'program> Front<'program, '_> {
             variadic: false,
             optional: Vec::new(),
             takes_console: false,
-            when_used: false,
+            when_used: !union && self.key(class).starts_with(b"sharp\\"),
             receives: false,
         };
         let mut constructs = false;
@@ -3676,11 +3676,10 @@ impl<'program> Front<'program, '_> {
                     Ok(mut declared) => {
                         let key = self.key(class);
                         // A library class declares more than any one program uses. A method only a call reaches, which
-                        // no interface or base class dispatches, is compiled where it is called, as a static method and a
-                        // constructor always are.
+                        // no interface or base class dispatches, is compiled where it is called, as a static method
+                        // always is.
                         declared.when_used = key.starts_with(b"sharp\\")
-                            && (!declared.is_virtual
-                                && (class.inheritance.is_none() || declared.is_static || declared.name == CONSTRUCTOR)
+                            && (!declared.is_virtual && (class.inheritance.is_none() || declared.is_static)
                                 || [
                                     b"sharp\\listmembers".as_slice(),
                                     b"sharp\\text\\stringmembers",
