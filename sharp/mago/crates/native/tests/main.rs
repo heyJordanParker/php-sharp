@@ -1405,6 +1405,20 @@ namespace App {
             } catch (\OutOfRangeException $none) {
                 $seen .= $none->getMessage();
             }
+            $seen .= ';' . $list->key() . ($list->valid() ? 'y' : 'n');
+            $seen .= $list->setIteratorMode(2) . $list->getIteratorMode() . $list[0] . self::walked($list);
+            $list->rewind();
+            $list->next();
+            $list->prev();
+            $seen .= $list->current() . $list->key() . ';';
+            $seen .= $queue->setIteratorMode(1) . self::walked($queue) . count($queue) . ';';
+            $stack->push('d');
+            $seen .= $stack->setIteratorMode(3) . self::walked($stack) . count($stack) . ';';
+            try {
+                $stack->setIteratorMode(0);
+            } catch (\RuntimeException $frozen) {
+                $seen .= $frozen->getMessage();
+            }
 
             return $seen;
         }
@@ -1426,7 +1440,7 @@ namespace App {
         String::from_utf8(output.stdout)?,
         "2c1b0ac2b1a0;0a1b2ca0b1c2;caca;ca22;0X1y2zX0y1z2;X2nyn list countable traversable;\
          Can't pop from an empty datastructure;Can't peek at an empty datastructure;\
-         SplDoublyLinkedList::offsetGet(): Argument #1 ($index) is out of range\n"
+         SplDoublyLinkedList::offsetGet(): Argument #1 ($index) is out of range;3n22z1z0yz1y0z1;50b0c0;72d1b0a0;Iterators' LIFO/FIFO modes for SplStack/SplQueue objects are frozen\n"
     );
 
     Ok(())
