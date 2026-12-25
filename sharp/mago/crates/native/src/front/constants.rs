@@ -1,0 +1,212 @@
+//! `Class<T>.constants()` and `Constant.value()`: the constants a class declares and inherits, spec section 25.
+
+use mago_syntax::cst::ClassLikeMember;
+use mago_syntax::cst::Expression;
+use mago_syntax::cst::Literal;
+use mago_syntax::cst::ModifierSequenceExt;
+use mago_syntax::cst::Sequence;
+
+use super::Body;
+use super::CONSTRUCTOR;
+use super::Concrete;
+use super::Declared;
+use super::Front;
+use super::Instance;
+use super::Tables;
+use super::Unsupported;
+use super::Written;
+use super::members::classes;
+use super::members::declared_text;
+use super::members::thrown;
+use super::reflect::by_text;
+use super::type_of::type_text;
+use crate::mir;
+use crate::mir::Element;
+use crate::mir::Type;
+
+const CONSTANTS: &str = "constants";
+const VALUE: &str = "constantValue";
+
+/// A constant a class or an interface declares.
+#[derive(Debug, Clone)]
+pub(super) struct Constant {
+    name: Vec<u8>,
+    /// The type it is declared with, or none for one that is not compiled, as that of a constant declared without one.
+    written: Option<Written>,
+    /// What `value()` gives: none for a value that is not compiled, and for a constant not everyone reads.
+    value: Option<(Type, Value)>,
+}
+
+#[derive(Debug, Clone)]
+enum Value {
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    Text(Vec<u8>),
+}
+
+impl<'program> Front<'program, '_> {
+    /// The constants `members` declare, in the order they declare them.
+    pub(super) fn declared_constants(
+        &self,
+        members: &Sequence<'program, ClassLikeMember<'program>>,
+        type_parameters: &[Vec<u8>],
+    ) -> Vec<Constant> {
+        let constants = members.iter().filter_map(|member| match member {
+            ClassLikeMember::Constant(constant) => Some(constant),
+            _ => None,
+        });
+        let declared = constants.flat_map(|constant| {
+            let written = constant.hint.as_ref().and_then(|hint| self.written(hint, type_parameters).ok());
+            // Who calls `value()` is not known here, so only a constant every caller reads has its value.
+            let read = !constant.modifiers.contains_private() && !constant.modifiers.contains_protected();
+            constant.items.iter().map(move |item| Constant {
+                name: item.name.value.to_vec(),
+                written: written.clone(),
+                value: read.then(|| literal(item.value)).flatten(),
+            })
+        });
+
+        declared.collect()
+    }
+
+    /// The `Constant`s of the class or interface the value of `object` names.
+    pub(super) fn constant_list(
+        &self,
+        body: &mut Body<'_>,
+        object: &Expression<'program>,
+    ) -> Result<mir::Expression, Unsupported> {
+        let value = self.expression(body, object)?;
+        let function = match body.tables.reflection(CONSTANTS) {
+            Some(function) => function,
+            None => self.constants_function(body.tables, object)?,
+        };
+
+        Ok(mir::Expression::Call(function, vec![value]))
+    }
+
+    /// What `Internal.constant` gives: the value of the constant `name` the class `declaring` declares.
+    pub(super) fn constant_value(
+        &self,
+        body: &mut Body<'_>,
+        declaring: &Expression<'program>,
+        name: &Expression<'program>,
+    ) -> Result<mir::Expression, Unsupported> {
+        let arguments = vec![self.expression(body, declaring)?, self.expression(body, name)?];
+        let function = match body.tables.reflection(VALUE) {
+            Some(function) => function,
+            None => value_function(body.tables),
+        };
+
+        Ok(mir::Expression::Call(function, arguments))
+    }
+
+    fn constants_function(
+        &self,
+        tables: &Tables,
+        object: &Expression<'program>,
+    ) -> Result<mir::FunctionId, Unsupported> {
+        let built = Instance { class: b"sharp\\constant".to_vec(), arguments: Vec::new() };
+        let class = self.info(tables, &built);
+        let constructor = self.method_of(tables, &built, CONSTRUCTOR, Vec::new());
+        let (Some(class), Some(constructor)) = (class, constructor) else {
+            return self.refuse(object, "`constants()` without the class it gives");
+        };
+        let unread = || thrown("`constants()` of this class is not compiled yet.", Type::List(Element::Counted));
+        let mut arms = Vec::new();
+        for (instance, text) in classes(tables) {
+            let Some(declared) = declaration(tables, &instance.class) else {
+                continue;
+            };
+            let constants = listed(tables, declared).into_iter().map(|(declaring, constant)| {
+                let declaring = Concrete::Object(Instance { class: declaring.to_vec(), arguments: Vec::new() });
+                let declaring = type_text(&tables.templates, &tables.interfaces, &declaring)?;
+                // A constant's type names no type parameter.
+                let kind = constant.written.as_ref()?.with(&[])?;
+                let kind = declared_text(tables, &kind)?;
+                let values = vec![
+                    mir::Expression::Text(declaring),
+                    mir::Expression::Text(constant.name.clone()),
+                    mir::Expression::Text(kind),
+                ];
+
+                Some(mir::Expression::New(class.id, constructor.id, values))
+            });
+            let constants = constants.collect::<Option<Vec<_>>>();
+            arms.push((text, constants.map_or_else(unread, |list| mir::Expression::List(Element::Counted, list))));
+        }
+        let none = mir::Expression::List(Element::Counted, Vec::new());
+        let found = by_text(arms, mir::Local(0), &none);
+
+        Ok(tables.reflecting(CONSTANTS, 1, vec![Type::Text], Type::List(Element::Counted), found))
+    }
+}
+
+fn value_function(tables: &Tables) -> mir::FunctionId {
+    let [held, name] = [0, 1].map(mir::Local);
+    let unread = || thrown("`value()` of this constant is not compiled yet.", Type::Mixed);
+    let mut arms = Vec::new();
+    for (instance, text) in classes(tables) {
+        let Some(declared) = declaration(tables, &instance.class) else {
+            continue;
+        };
+        let values = declared.reflected_constants.iter().map(|constant| {
+            let value = constant.value.as_ref().map(|(kind, value)| {
+                let value = match value {
+                    Value::Bool(value) => mir::Expression::Bool(*value),
+                    Value::Int(value) => mir::Expression::Int(*value),
+                    Value::Float(value) => mir::Expression::Float(*value),
+                    Value::Text(value) => mir::Expression::Text(value.clone()),
+                };
+
+                mir::Expression::Boxed(*kind, Box::new(value))
+            });
+
+            (constant.name.clone(), value.unwrap_or_else(unread))
+        });
+        arms.push((text, by_text(values.collect(), name, &unread())));
+    }
+    let found = by_text(arms, held, &unread());
+
+    tables.reflecting(VALUE, 2, vec![Type::Text, Type::Text], Type::Mixed, found)
+}
+
+fn declaration<'tables>(tables: &'tables Tables, key: &[u8]) -> Option<&'tables Declared> {
+    tables.templates.get(key).or_else(|| tables.interfaces.get(key))
+}
+
+/// The constants of `declared`, its own first and then those of the class it extends and the interfaces it names, each
+/// with the key of the class that declares it.
+fn listed<'tables>(tables: &'tables Tables, declared: &'tables Declared) -> Vec<(&'tables [u8], &'tables Constant)> {
+    let mut constants: Vec<(&[u8], &Constant)> = Vec::new();
+    let mut waiting = vec![declared];
+    let mut at = 0;
+    while let Some(class) = waiting.get(at).copied() {
+        at += 1;
+        for constant in &class.reflected_constants {
+            if !constants.iter().any(|(_, held)| held.name == constant.name) {
+                constants.push((class.key.as_slice(), constant));
+            }
+        }
+        let extended = class.base.iter().map(Vec::as_slice);
+        let named = class.implements.iter().map(|(key, _)| key.as_slice());
+        waiting.extend(extended.chain(named).filter_map(|key| declaration(tables, key)));
+    }
+
+    constants
+}
+
+fn literal(value: &Expression<'_>) -> Option<(Type, Value)> {
+    let Expression::Literal(literal) = value else {
+        return None;
+    };
+
+    match literal {
+        Literal::True(_) => Some((Type::Bool, Value::Bool(true))),
+        Literal::False(_) => Some((Type::Bool, Value::Bool(false))),
+        Literal::Integer(integer) => Some((Type::Int, Value::Int(i64::try_from(integer.value?).ok()?))),
+        Literal::Float(float) => Some((Type::Float, Value::Float(float.value.into_inner()))),
+        Literal::String(string) => Some((Type::Text, Value::Text(string.value?.to_vec()))),
+        Literal::Null(_) => None,
+    }
+}

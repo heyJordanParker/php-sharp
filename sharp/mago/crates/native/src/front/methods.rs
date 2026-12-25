@@ -21,6 +21,7 @@ use super::Written;
 use super::bound;
 use super::inheritance;
 use super::members::classes;
+use super::members::declared_text;
 use super::members::thrown;
 use super::names_of;
 use super::reflect::by_text;
@@ -349,9 +350,7 @@ fn method_type_function(tables: &Tables) -> mir::FunctionId {
 fn class_text(tables: &Tables, typed: &Typed, arguments: &[(Vec<u8>, Concrete)]) -> Option<Vec<u8>> {
     match typed {
         Typed::Named(text) => Some(text.as_bytes().to_vec()),
-        Typed::Written(written) => {
-            type_text(&tables.templates, &tables.interfaces, &written.as_ref()?.with(arguments)?)
-        }
+        Typed::Written(written) => declared_text(tables, &written.as_ref()?.with(arguments)?),
     }
 }
 
