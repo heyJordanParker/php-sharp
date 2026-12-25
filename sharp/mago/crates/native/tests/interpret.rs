@@ -881,6 +881,29 @@ echo name(1), ' ', name(2), ' ', name(3), ' ', name('3'), ' ', name(9);
     Ok(())
 }
 
+/// The lines PHP 8.5 prints for the same code.
+#[test]
+fn a_text_clones_an_object_and_runs_its_clone_method() -> Result<(), Box<dyn std::error::Error>> {
+    let folder = tempfile::tempdir()?;
+    let main_file = folder.path().join("main.php");
+    std::fs::write(
+        &main_file,
+        b"<?php
+class Box { public $held = 'a'; public $copies = 0; public function __clone() { $this->copies++; } }
+$one = new Box; $two = clone $one; $two->held = 'b';
+$plain = new stdClass; $plain->held = 'p'; $other = clone $plain; $other->held = 'q';
+echo $one->held, $one->copies, $two->held, $two->copies, ' ', $plain->held, $other->held;
+",
+    )?;
+    let mut output = Vec::new();
+
+    mago_native::eval::include(&main_file, false, &mut output)?;
+
+    assert_eq!(String::from_utf8(output)?, "a0b1 pq");
+
+    Ok(())
+}
+
 /// Each call PHP 8.5 answers this way: who reaches a private and a protected method, and what `__call` takes.
 #[test]
 fn a_call_by_name_reaches_what_php_lets_the_caller_reach() -> Result<(), Box<dyn std::error::Error>> {

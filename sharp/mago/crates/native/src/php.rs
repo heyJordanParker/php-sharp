@@ -64,6 +64,7 @@ use crate::mir::Type;
 mod anonymous;
 mod assign;
 mod classes;
+mod cloning;
 mod closures;
 mod computed;
 mod constant;
@@ -2457,6 +2458,9 @@ impl<'program> Front<'program> {
             Expression::AnonymousClass(node) if self.script => {
                 return Ok(mir::Statement::Evaluate(self.anonymous_object(body, expression, node)?.0));
             }
+            Expression::Clone(clone) if self.script => {
+                return Ok(mir::Statement::Evaluate(self.cloned(body, expression, clone)?));
+            }
             Expression::Match(matched) if self.script => {
                 return Ok(mir::Statement::Evaluate(self.matched(body, matched)?));
             }
@@ -2895,6 +2899,7 @@ impl<'program> Front<'program> {
             },
             Expression::Instantiation(new) => self.instantiation(body, expression, new),
             Expression::AnonymousClass(node) if self.script => self.anonymous_object(body, expression, node),
+            Expression::Clone(clone) if self.script => Ok((self.cloned(body, expression, clone)?, Type::Mixed)),
             Expression::Match(matched) if self.script => Ok((self.matched(body, matched)?, Type::Mixed)),
             Expression::CompositeString(string) => self.interpolated(body, expression, string),
             Expression::Yield(yielded) if self.script => self.yielded(body, yielded),

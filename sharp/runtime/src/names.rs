@@ -697,6 +697,32 @@ pub unsafe extern "C" fn sharp_arguments(
     holds.max(first)
 }
 
+/// A copy of the object with its properties, which `__clone` has not run on.
+///
+/// It gives nothing for what the interpreter does not copy: a value that is no object, and an object of a class that
+/// compiled code made.
+#[must_use]
+pub fn copied(value: &Mixed) -> Option<Mixed> {
+    let Mixed::Object(object) = value else {
+        return None;
+    };
+    if let Some(properties) = object.properties() {
+        let copy = Reference::dynamic();
+        copy.edit_properties(|held| *held = properties);
+
+        return Some(Mixed::Object(copy));
+    }
+    let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
+    let fields = names.interpreted_class(object)?.1.slots.len();
+    drop(names);
+    let copy = Reference::instance(object.class()?, object.declared()?, fields);
+    for at in 0..fields {
+        copy.set_field(at, object.field(at)?)?;
+    }
+
+    Some(Mixed::Object(copy))
+}
+
 /// What PHP's messages call the type of the value.
 pub(crate) fn type_name(value: &Mixed) -> String {
     match value {

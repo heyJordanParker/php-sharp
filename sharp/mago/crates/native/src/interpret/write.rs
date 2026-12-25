@@ -252,6 +252,7 @@ impl Writer<'_> {
                 | "sharp_class_name"
                 | "sharp_look"
                 | "sharp_unhandled_match"
+                | "sharp_clone"
                 | "sharp_property"
                 | "sharp_property_set"
                 | "sharp_property_isset"
@@ -968,6 +969,7 @@ impl Writer<'_> {
                 | "sharp_class_name"
                 | "sharp_look"
                 | "sharp_unhandled_match"
+                | "sharp_clone"
                 | "sharp_property"
                 | "sharp_property_set"
                 | "sharp_property_isset"
@@ -992,6 +994,7 @@ impl Writer<'_> {
                     "sharp_class_name" => By::ClassName,
                     "sharp_look" => By::Look,
                     "sharp_unhandled_match" => By::Unhandled,
+                    "sharp_clone" => By::Clone,
                     "sharp_property" => By::Property,
                     "sharp_property_set" => By::Set,
                     "sharp_property_isset" => By::Isset,
@@ -1023,7 +1026,9 @@ impl Writer<'_> {
                     | By::Iterable
                     | By::Unset
                     | By::Sited
-                    | By::Value => 0,
+                    | By::Value
+                    | By::Clone
+                    | By::Unhandled => 0,
                     By::Static | By::Scoped => 2,
                     // The function's name, then the file and line of the call.
                     By::Function => 3,

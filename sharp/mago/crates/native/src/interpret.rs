@@ -670,6 +670,8 @@ enum By {
     ClassName,
     /// What a chain of entries and properties holds, the first value being what it starts at.
     Look,
+    /// PHP's `clone`.
+    Clone,
     /// A `match` none of whose arms holds the subject.
     Unhandled,
     /// The first value without the entry the others lead to.
@@ -1206,6 +1208,25 @@ fn turns(
                         (By::New, [class, ..]) => match scoped(class, this) {
                             Some(class) => names::invoke_new(&class, given),
                             None => names::no_scope(class),
+                        },
+                        (By::Clone, _) => match given.get(2).and_then(names::copied) {
+                            Some(copy) => {
+                                if names::has_method(&names::class_of(&copy, b""), b"__clone") {
+                                    let method = [copy.clone(), Mixed::String(Text::new(b"__clone".to_vec()))];
+                                    let mut callable = Array::new();
+                                    for (at, part) in method.into_iter().enumerate() {
+                                        callable.insert(Key::Word(at as i64), part);
+                                    }
+                                    let _ = names::call_value(&Mixed::Array(callable), Vec::new());
+                                }
+                                copy
+                            }
+                            None => {
+                                if !names::raise(b"Error", "Trying to clone an uncloneable object") {
+                                    return Err(Fault::Uncatchable);
+                                }
+                                Mixed::Null
+                            }
                         },
                         (By::Unhandled, _) => {
                             let message = match given.first() {
