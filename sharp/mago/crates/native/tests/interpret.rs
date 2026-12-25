@@ -2213,6 +2213,13 @@ class Made
         $o->nothing = null;
         foreach ($o->nothing as $v) {
         }
+        // A loop in a loop takes no more stack on each turn.
+        $i = 0;
+        while ($i < 1000000) {
+            foreach ([$i] as $v) {
+            }
+            $i++;
+        }
         try {
             $o->name->a = 1;
         } catch (Error $e) {

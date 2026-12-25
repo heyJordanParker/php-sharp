@@ -2597,7 +2597,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     }
 
     fn array_of(&mut self, items: &'body [Item]) -> Result<BasicValueEnum<'context>, Failure> {
-        let slot = self.builder.build_alloca(self.context.ptr_type(AddressSpace::default()), "array")?;
+        let slot = self.room(self.context.ptr_type(AddressSpace::default()).into())?;
         let array = self.called(self.runtime.arrays.new, &[])?;
         self.builder.build_store(slot, array)?;
         let mark = self.kept.len();
@@ -2842,7 +2842,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let integer = self.context.i64_type();
         let pointer = self.context.ptr_type(AddressSpace::default());
         let mixed = value_type(self.context, Type::Mixed);
-        let position = self.builder.build_alloca(integer, "position")?;
+        // Room in the first block, so a loop in a loop takes no more stack on each turn.
+        let position = self.room(integer.into())?;
         self.builder.build_store(position, integer.const_zero())?;
         let (key_out, value_out) = (self.out()?, self.out()?);
         let (test, turn, after) = (self.block("each"), self.block("turn"), self.block("done"));
