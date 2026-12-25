@@ -450,6 +450,51 @@ fn main() {
             replaced.replace_range(0..1, "J");
             replaced
         });
+        case("str_split", size, None, || black_box(data).chunks(3).map(<[u8]>::to_vec).collect::<Vec<_>>());
+        answered!("addslashes", size, |v| v.into_bytes(), {
+            let mut slashed = String::with_capacity(string.len());
+            for letter in black_box(string).chars() {
+                if matches!(letter, '\'' | '"' | '\\') {
+                    slashed.push('\\');
+                }
+                slashed.push(letter);
+            }
+            slashed
+        });
+        answered!("stripslashes", size, |v| v.into_bytes(), black_box(string).replace('\\', ""));
+        answered!("quotemeta", size, |v| v.into_bytes(), {
+            let mut quoted = String::with_capacity(string.len());
+            for letter in black_box(string).chars() {
+                if ".\\+*?[^]$()".contains(letter) {
+                    quoted.push('\\');
+                }
+                quoted.push(letter);
+            }
+            quoted
+        });
+        answered!("str_rot13", size, |v| v, {
+            let turned = |byte: &u8| match byte {
+                b'a'..=b'm' | b'A'..=b'M' => byte + 13,
+                b'n'..=b'z' | b'N'..=b'Z' => byte - 13,
+                _ => *byte,
+            };
+            black_box(data).iter().map(turned).collect::<Vec<_>>()
+        });
+        answered!("nl2br", size, |v| v.into_bytes(), black_box(string).replace('\n', "<br />\n"));
+        answered!("substr_compare", size, |v| text(v), i64::from(black_box(data)[..5].cmp(b"Hello") as i8));
+        case("hex2bin", size, None, || hex::decode(black_box(hex::encode(data))));
+        answered!("stristr", size, |v| v.unwrap().to_vec(), {
+            let at = black_box(data).to_ascii_lowercase().windows(5).position(|window| window == b"world");
+            at.map(|at| &data[at..])
+        });
+        case("soundex", size, None, || {
+            let mut code = *b"0000";
+            for (place, letter) in code.iter_mut().zip(black_box(data).iter().filter(|byte| byte.is_ascii_alphabetic()))
+            {
+                *place = letter.to_ascii_uppercase();
+            }
+            code
+        });
         answered!("ucfirst", size, |v| v, {
             let mut raised = black_box(data).to_vec();
             raised[0].make_ascii_uppercase();

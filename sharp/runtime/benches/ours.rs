@@ -279,6 +279,18 @@ fn main() {
         answered!("ucfirst", size, |v| v, string::ucfirst(black_box(data)));
         answered!("ucwords", size, |v| v, string::ucwords(black_box(data), None, &mut |_| {}));
         answered!("preg_quote", size, |v| v, pcre::preg_quote(black_box(data), None));
+        case("str_split", size, None, || Array::list(string::str_split(black_box(data), 3).unwrap().map(Mixed::text)));
+        answered!("addslashes", size, |v| v, string::addslashes(black_box(data)));
+        answered!("stripslashes", size, |v| v, string::stripslashes(black_box(data)));
+        answered!("quotemeta", size, |v| v, string::quotemeta(black_box(data)));
+        answered!("str_rot13", size, |v| v, string::str_rot13(black_box(data)));
+        answered!("nl2br", size, |v| v, string::nl2br(black_box(data), true));
+        answered!("substr_compare", size, |v| text(v.unwrap()), {
+            string::substr_compare(black_box(data), b"Hello", 0, Some(5), false)
+        });
+        case("hex2bin", size, None, || string::hex2bin(black_box(&string::bin2hex(data))));
+        answered!("stristr", size, |v| v.unwrap().to_vec(), string::stristr(black_box(data), b"WORLD", false));
+        answered!("soundex", size, |v| v.to_vec(), string::soundex(black_box(data)));
     }
     for (size, path) in [("short", "/etc/hosts"), ("long", long_path.as_str())] {
         answered!("basename", size, |v| v.to_vec(), string::basename(black_box(path.as_bytes()), b""));

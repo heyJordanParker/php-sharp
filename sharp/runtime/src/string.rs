@@ -1342,3 +1342,184 @@ pub fn levenshtein(first: &[u8], second: &[u8], insert: i64, replace: i64, delet
 pub fn strrev(text: &[u8]) -> Vec<u8> {
     text.iter().rev().copied().collect()
 }
+
+/// PHP's `str_split`: `text` cut into pieces of `length` bytes, the last holding what is left.
+///
+/// # Errors
+///
+/// Returns PHP's `ValueError` for a `length` below 1.
+pub fn str_split(text: &[u8], length: i64) -> Result<std::slice::Chunks<'_, u8>, ValueError> {
+    let Some(length) = usize::try_from(length).ok().filter(|&length| length > 0) else {
+        return Err(ValueError("str_split(): Argument #2 ($length) must be greater than 0"));
+    };
+
+    Ok(text.chunks(length))
+}
+
+/// `text` with a backslash before each byte `escape` names, and the byte it gives in its place.
+#[inline]
+fn escaped(text: &[u8], escape: impl Fn(u8) -> Option<u8>) -> Vec<u8> {
+    let mut written = Vec::with_capacity(text.len() + text.len() / 4);
+    let mut from = 0;
+    for (at, &byte) in text.iter().enumerate() {
+        if let Some(named) = escape(byte) {
+            written.extend_from_slice(&text[from..at]);
+            written.extend_from_slice(&[b'\\', named]);
+            from = at + 1;
+        }
+    }
+    written.extend_from_slice(&text[from..]);
+
+    written
+}
+
+/// PHP's `addslashes`, which writes a NUL byte as `\0`.
+#[must_use]
+pub fn addslashes(text: &[u8]) -> Vec<u8> {
+    escaped(text, |byte| match byte {
+        0 => Some(b'0'),
+        b'\'' | b'"' | b'\\' => Some(byte),
+        _ => None,
+    })
+}
+
+/// PHP's `quotemeta`.
+#[must_use]
+pub fn quotemeta(text: &[u8]) -> Vec<u8> {
+    escaped(text, |byte| {
+        matches!(byte, b'.' | b'\\' | b'+' | b'*' | b'?' | b'[' | b'^' | b']' | b'$' | b'(' | b')').then_some(byte)
+    })
+}
+
+/// PHP's `stripslashes`: each backslash is dropped and the byte after it kept, `\0` as a NUL byte.
+#[must_use]
+pub fn stripslashes(text: &[u8]) -> Vec<u8> {
+    let mut written = Vec::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = memchr(b'\\', rest) {
+        written.extend_from_slice(&rest[..at]);
+        let Some(&named) = rest.get(at + 1) else {
+            return written;
+        };
+        written.push(if named == b'0' { 0 } else { named });
+        rest = &rest[at + 2..];
+    }
+    written.extend_from_slice(rest);
+
+    written
+}
+
+/// PHP's `str_rot13`.
+#[must_use]
+pub fn str_rot13(text: &[u8]) -> Vec<u8> {
+    text.iter()
+        .map(|&byte| match byte {
+            b'a'..=b'm' | b'A'..=b'M' => byte + 13,
+            b'n'..=b'z' | b'N'..=b'Z' => byte - 13,
+            _ => byte,
+        })
+        .collect()
+}
+
+/// PHP's `nl2br`: a break before each line's end, `\r\n` and `\n\r` being one end.
+#[must_use]
+pub fn nl2br(text: &[u8], xhtml: bool) -> Vec<u8> {
+    let broken: &[u8] = if xhtml { b"<br />" } else { b"<br>" };
+    let mut written = Vec::with_capacity(text.len() + text.len() / 4);
+    let mut rest = text;
+    while let Some(at) = memchr2(b'\r', b'\n', rest) {
+        let pair = rest.get(at + 1).is_some_and(|&next| matches!(next, b'\r' | b'\n') && next != rest[at]);
+        let end = at + 1 + usize::from(pair);
+        written.extend_from_slice(&rest[..at]);
+        written.extend_from_slice(broken);
+        written.extend_from_slice(&rest[at..end]);
+        rest = &rest[end..];
+    }
+    written.extend_from_slice(rest);
+
+    written
+}
+
+/// PHP's `substr_compare` of `text` from `offset` on with `other`.
+///
+/// # Errors
+///
+/// Returns PHP's `ValueError` for a `length` below 0 and for an `offset` past the text.
+pub fn substr_compare(
+    text: &[u8],
+    other: &[u8],
+    offset: i64,
+    length: Option<i64>,
+    caseless: bool,
+) -> Result<i64, ValueError> {
+    if let Some(length) = length.filter(|&length| length <= 0) {
+        if length == 0 {
+            return Ok(0);
+        }
+        return Err(ValueError("substr_compare(): Argument #4 ($length) must be greater than or equal to 0"));
+    }
+    let offset = if offset < 0 { offset.saturating_add(text.len() as i64).max(0) } else { offset };
+    let Some(rest) = usize::try_from(offset).ok().and_then(|offset| text.get(offset..)) else {
+        return Err(ValueError("substr_compare(): Argument #3 ($offset) must be contained in argument #1 ($haystack)"));
+    };
+    let length = length.unwrap_or_else(|| other.len().max(rest.len()) as i64);
+    if caseless { strncasecmp(rest, other, length) } else { strncmp(rest, other, length) }
+}
+
+/// Why `hex2bin` answers `false`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotHex {
+    OddLength,
+    Digit,
+}
+
+/// PHP's `hex2bin`.
+///
+/// # Errors
+///
+/// Returns why PHP warns and answers `false`.
+pub fn hex2bin(text: &[u8]) -> Result<Vec<u8>, NotHex> {
+    if !text.len().is_multiple_of(2) {
+        return Err(NotHex::OddLength);
+    }
+    let digit = |byte: u8| match byte {
+        b'0'..=b'9' => Ok(byte - b'0'),
+        b'a'..=b'f' => Ok(byte - b'a' + 10),
+        b'A'..=b'F' => Ok(byte - b'A' + 10),
+        _ => Err(NotHex::Digit),
+    };
+
+    text.as_chunks::<2>().0.iter().map(|&[high, low]| Ok((digit(high)? << 4) | digit(low)?)).collect()
+}
+
+/// PHP's `stristr`: [`strstr`], with ASCII letters lowered.
+#[must_use]
+pub fn stristr<'text>(text: &'text [u8], needle: &[u8], before_needle: bool) -> Option<&'text [u8]> {
+    find_caseless(text, needle).map(|at| if before_needle { &text[..at] } else { &text[at..] })
+}
+
+/// The digit `soundex` gives each letter from A, `0` for a letter with none.
+const SOUNDS: [u8; 26] = *b"01230120022455012623010202";
+
+/// PHP's `soundex`.
+#[must_use]
+pub fn soundex(text: &[u8]) -> [u8; 4] {
+    let mut code = *b"0000";
+    let (mut written, mut last) = (0, 0);
+    for letter in text.iter().filter(|byte| byte.is_ascii_alphabetic()).map(u8::to_ascii_uppercase) {
+        let sound = SOUNDS[usize::from(letter - b'A')];
+        if written == 0 {
+            code[0] = letter;
+            written = 1;
+        } else if sound != b'0' && sound != last {
+            code[written] = sound;
+            written += 1;
+        }
+        last = sound;
+        if written == code.len() {
+            break;
+        }
+    }
+
+    code
+}
