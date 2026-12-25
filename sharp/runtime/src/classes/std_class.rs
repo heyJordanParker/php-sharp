@@ -52,7 +52,7 @@ fn find(object: &Reference, name: &Text) -> Option<Mixed> {
 pub fn set_property(object: &Mixed, name: &Text, value: Mixed) {
     let Mixed::Object(held) = object else {
         let message = format!("Attempt to assign property \"{}\" on {}", shown(name), names::type_name(object));
-        assert!(names::raise(b"Error", &message), "{message}");
+        assert!(names::raise(b"error", &message), "{message}");
         return;
     };
     let written = held.edit_properties(|properties| properties.insert(Key::Text(name.clone()), value));
@@ -281,6 +281,27 @@ pub unsafe extern "C" fn sharp_iteration_value(subject: *const Slot, at: *const 
     let at = crate::compiled::int(&at);
 
     names::Words::new(value(&subject, at))
+}
+
+/// PHP's `...` before an argument no parameter takes, which throws for a value that holds no list.
+pub fn unpack(value: &Mixed) {
+    if !matches!(value, Mixed::Array(_)) && !names::is_a(value, b"Traversable") {
+        let given = names::type_name(value);
+        let message = format!("Only arrays and Traversables can be unpacked, {given} given");
+        assert!(names::raise(b"error", &message), "{message}");
+    }
+}
+
+/// # Safety
+///
+/// `value` points at one value.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_unpack(value: *const Slot) -> names::Words {
+    // SAFETY: the caller's contract above.
+    let value = borrowed(unsafe { &*value });
+    unpack(&value);
+
+    names::Words::default()
 }
 
 #[unsafe(no_mangle)]
