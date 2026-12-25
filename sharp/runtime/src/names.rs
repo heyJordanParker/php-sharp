@@ -14,6 +14,7 @@ use std::sync::RwLock;
 
 use crate::classes::fiber;
 use crate::classes::reflection_class;
+use crate::classes::reflection_function;
 use crate::classes::reflection_method;
 use crate::classes::std_class;
 use crate::classes::weak_map;
@@ -233,6 +234,9 @@ struct Names {
     interpreted: Vec<Vec<u8>>,
     /// Every name a declared class or interface is below.
     above: HashSet<Vec<u8>>,
+    /// What each compiled function and method takes of a call by name, by its folded `class::method`, with no class
+    /// for a function. The first line is its name, and each other one a parameter.
+    signatures: HashMap<Vec<u8>, Vec<u8>>,
 }
 
 /// One of PHP's built-in classes that Rust writes, which every program's names hold from its start.
@@ -250,6 +254,7 @@ pub(crate) struct BuiltIn {
 static NAMES: LazyLock<RwLock<Names>> = LazyLock::new(|| {
     let mut names = Names::default();
     names.declare_built_in(&reflection_class::CLASS);
+    names.declare_built_in(&reflection_function::CLASS);
     names.declare_built_in(&reflection_method::CLASS);
     names.declare_built_in(&fiber::CLASS);
     names.declare_built_in(&weak_map::CLASS);
@@ -953,6 +958,49 @@ pub fn has_method(class: &[u8], method: &[u8]) -> bool {
     let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
 
     names.classes.get(&names.named(class)).is_some_and(|held| held.methods.contains_key(&folded(method)))
+}
+
+/// How many parameters a function declares, as reflection counts them.
+pub(crate) struct Parameters {
+    pub(crate) count: usize,
+    pub(crate) required: usize,
+    pub(crate) variadic: bool,
+}
+
+/// The name and the parameters a compiled signature writes.
+fn signed(signature: &[u8]) -> (Vec<u8>, Parameters) {
+    let mut lines = signature.split(|&byte| byte == b'\n');
+    let name = lines.next().unwrap_or_default().to_vec();
+    let optional: Vec<bool> = lines.map(|line| line.ends_with(b"\t1")).collect();
+    let required = optional.iter().rposition(|&optional| !optional).map_or(0, |last| last + 1);
+
+    (name, Parameters { count: optional.len(), required, variadic: false })
+}
+
+fn signature_of(class: &[u8], method: &[u8]) -> Option<(Vec<u8>, Parameters)> {
+    let key = [folded(class), folded(method)].join(b"::".as_slice());
+    let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
+
+    names.signatures.get(&key).map(|signature| signed(signature))
+}
+
+/// The declared name and the parameters of the compiled function of the name.
+pub(crate) fn function_parameters(name: &[u8]) -> Option<(Vec<u8>, Parameters)> {
+    signature_of(b"", name)
+}
+
+/// The parameters of the class's compiled method of the name.
+pub(crate) fn method_parameters(class: &[u8], method: &[u8]) -> Option<Parameters> {
+    signature_of(class, method).map(|(_, parameters)| parameters)
+}
+
+/// Keeps what a compiled function or method takes, for reflection.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_declare_signature(class: Text, method: Text, signature: Text) {
+    let [class, method, signature] = [class, method, signature].map(std::mem::ManuallyDrop::new);
+    let key = [folded(&class), folded(&method)].join(b"::".as_slice());
+    let mut names = NAMES.write().unwrap_or_else(PoisonError::into_inner);
+    names.signatures.insert(key, signature.to_vec());
 }
 
 /// How a method was declared, as reflection describes it.

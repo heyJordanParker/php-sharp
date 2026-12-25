@@ -507,7 +507,13 @@ fn emit<'context>(
         let three_pointers = [pointer.into(); 3];
         let declare_function = nothing.fn_type(&three_pointers, false);
         let declare_function = module.add_function("sharp_declare_free_function", declare_function, None);
+        let declare_signature = nothing.fn_type(&three_pointers, false);
+        let declare_signature = module.add_function("sharp_declare_signature", declare_signature, None);
         for (wrapper, called) in methods {
+            if let Some(signature) = &wrapper.signature {
+                let parts = [wrapper.class.as_slice(), &wrapper.method, signature];
+                builder.build_call(declare_signature, &parts.map(|part| names.literal(part).into()), "")?;
+            }
             if wrapper.class.is_empty() {
                 let name = names.literal(&wrapper.method);
                 let arguments = [name.into(), called.into(), pointer.const_null().into()];

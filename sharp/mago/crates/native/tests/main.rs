@@ -1130,6 +1130,77 @@ class Uses
 }
 
 #[test]
+fn a_package_s_reflection_function_describes_and_calls_functions_and_closures() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br"<?php
+
+namespace App\Tools {
+    function pad(string $word, int $width, string $with = ' '): string
+    {
+        while (strlen($word) < $width) {
+            $word .= $with;
+        }
+
+        return $word;
+    }
+}
+
+namespace App {
+    class Functions
+    {
+        private static function show(\ReflectionFunction $function): string
+        {
+            return $function->getName() . ' ' . $function->getShortName() . ' [' . $function->getNamespaceName() . '] '
+                . $function->getNumberOfRequiredParameters() . '/' . $function->getNumberOfParameters()
+                . ($function->inNamespace() ? ' spaced' : '') . ($function->isVariadic() ? ' variadic' : '')
+                . ($function->isClosure() ? ' closure' : '') . ';';
+        }
+
+        public static function run(int $turns): string
+        {
+            $seen = '';
+            for ($i = 0; $i < $turns; $i++) {
+                $pad = new \ReflectionFunction('App\\Tools\\PAD');
+                $seen = self::show($pad) . $pad->invoke('a', 3, '.') . ' ' . $pad->invokeArgs(['b', 2]) . '|;';
+            }
+            $seen .= self::show(new \ReflectionFunction('\\str_replace'));
+            $seen .= self::show(new \ReflectionFunction('array_map'));
+            $times = 3;
+            $closure = new \ReflectionFunction(fn (int $n, int $by = 1) => $n * $times * $by);
+            $seen .= $closure->getNumberOfRequiredParameters() . '/' . $closure->getNumberOfParameters() . ' '
+                . $closure->invoke(2) . ' ' . $closure->invokeArgs([2, 5])
+                . ($closure->isClosure() ? ' closure;' : ';');
+            try {
+                new \ReflectionFunction('App\\nothing');
+            } catch (\ReflectionException $missing) {
+                $seen .= $missing->getMessage() . ' ' . $missing->getCode();
+            }
+
+            return $seen;
+        }
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(100)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) =
+        mago_native::php::lower(&[("Functions.php", &source[..])], b"App\\Functions", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0) })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    // PHP 8.5's own answer.
+    assert_eq!(
+        String::from_utf8(output.stdout)?,
+        "App\\Tools\\pad pad [App\\Tools] 2/3 spaced;a.. b |;str_replace str_replace [] 3/4;\
+         array_map array_map [] 2/3 variadic;1/2 6 30 closure;Function App\\nothing() does not exist 0\n"
+    );
+
+    Ok(())
+}
+
+#[test]
 fn a_package_s_exceptions_give_php_s_answers() -> Result<(), Box<dyn std::error::Error>> {
     let source = br"<?php
 
