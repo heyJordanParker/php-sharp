@@ -2133,6 +2133,52 @@ ob_start(); echo 'gone'; ob_clean(); echo 'kept'; ob_flush(); echo 'last'; $held
     Ok(())
 }
 
+/// PHP 8.5 prints these.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_text_encodes_splits_and_copies_as_php_does() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Made
+{
+    public static function run(string $view): int
+    {
+        require $view;
+        return 0;
+    }
+}
+";
+    let text = "<?php
+echo bin2hex(pack(\"NC2\", 1, 2, 97)), \";\", strtr(\"Hi all, I said hello\", [\"Hi\" => \"Hello\", \"Hello\" => \"Hi\", \"hello\" => \"hi\"]), \";\", strtr(\"abc\", \"ab\", \"xy\"), \"\\n\";
+var_export(strtr(\"abc\", [\"\" => \"x\", \"a\" => \"b\"])); echo \"\\n\";
+echo round(1.955, 2), \";\", round(-2.5), \";\", round(5), \";\", base64_encode(\"hey\"), \";\", base64_decode(\"aGV5!!\"), \";\", var_export(base64_decode(\"aGV5!\", true), true), \"\\n\";
+echo http_build_query([\"a\" => 1, \"b\" => [2, \"c d\"]]), \";\", substr_replace(\"Hello\", \"J\", 0, 1), \";\", htmlentities(\"<é'\\\"\"), \";\", html_entity_decode(\"&lt;&amp;&#039;&eacute;\"), \";\", htmlspecialchars_decode(\"&lt;a&gt;\"), \"\\n\";
+var_export(array_diff_assoc([\"a\" => \"g\", \"b\" => \"x\", 0 => \"y\"], [\"a\" => \"g\"], [0 => \"y\"])); echo \"\\n\";
+var_export(parse_url(\"http://u:p@h.example:81/p?q=1#f\")); echo \"\\n\";
+var_export(parse_url(\"http://h/p\", PHP_URL_HOST)); echo \"\\n\";
+echo strcspn(\"abcd\", \"cd\"), strspn(\"aabc\", \"a\"), substr_count(\"hello hello\", \"ll\"), \";\", version_compare(\"1.0\", \"1.1\"), var_export(version_compare(\"2\", \"1\", \"gt\"), true), \";\", strpbrk(\"This is\", \"st\"), \";\", urldecode(\"a+b%21\"), rawurldecode(\"a+b%21\"), \";\", round(atan2(1, 1), 4), var_export(is_infinite(INF), true), \"\\n\";
+var_export(str_getcsv('a,\"b c\",', \",\", '\"', \"\")); echo \"\\n\";
+var_export(array_fill_keys([\"a\", 5], 0)); echo \"\\n\";
+$t = tempnam(sys_get_temp_dir(), \"zz\"); var_export([is_writable($t), is_readable($t), is_writeable($t), copy($t, $t . \"c\")]); echo \"\\n\"; unlink($t); unlink($t . \"c\");
+var_export(copy(\"/nonexistent\", \"/tmp/never\")); echo \"\\n\";
+try { version_compare(\"1\", \"2\", \"no\"); } catch (ValueError $e) { echo $e->getMessage(), \"\\n\"; }
+";
+    let folder = tempfile::tempdir()?;
+    let view = folder.path().join("view.php");
+    std::fs::write(&view, text)?;
+    let path = view.as_os_str().as_encoded_bytes().to_vec();
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(path)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"run", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    let view = view.canonicalize()?.display().to_string();
+    let said = "000000010261;Hello all, I said hi;xyc\n\nWarning: strtr(): Ignoring replacement of empty string in {view} on line 3\n'bbc'\n1.96;-3;5;aGV5;hey;false\na=1&b%5B0%5D=2&b%5B1%5D=c+d;Jello;&lt;&eacute;&#039;&quot;;<&'é;<a>\narray (\n  'b' => 'x',\n)\narray (\n  'scheme' => 'http',\n  'host' => 'h.example',\n  'port' => 81,\n  'user' => 'u',\n  'pass' => 'p',\n  'path' => '/p',\n  'query' => 'q=1',\n  'fragment' => 'f',\n)\n'h'\n222;-1true;s is;a b!a+b!;0.7854true\narray (\n  0 => 'a',\n  1 => 'b c',\n  2 => '',\n)\narray (\n  'a' => 0,\n  5 => 0,\n)\narray (\n  0 => true,\n  1 => true,\n  2 => true,\n  3 => true,\n)\n\nWarning: copy(/nonexistent): Failed to open stream: No such file or directory in {view} on line 13\nfalse\nversion_compare(): Argument #3 ($operator) must be a valid comparison operator\n0\n";
+    assert_eq!(compiled(&program)?, said.replace("{view}", &view));
+
+    Ok(())
+}
+
 /// PHP 8.5 prints this line.
 #[cfg(feature = "llvm")]
 #[test]

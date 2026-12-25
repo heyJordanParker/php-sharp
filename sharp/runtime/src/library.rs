@@ -8,10 +8,12 @@ use std::time::Duration;
 
 use crate::Scalar;
 use crate::array;
+use crate::base64;
 use crate::child;
 use crate::clock;
 use crate::compiled;
 use crate::console;
+use crate::csv;
 use crate::cycles;
 use crate::defined;
 use crate::file;
@@ -23,6 +25,7 @@ use crate::ini;
 use crate::json;
 use crate::json::JsonError;
 use crate::math;
+use crate::math::RoundingMode;
 use crate::mbstring;
 use crate::memory;
 use crate::mixed::Array;
@@ -32,6 +35,7 @@ use crate::mixed::text_of;
 use crate::names;
 use crate::names::Words;
 use crate::number;
+use crate::pack;
 use crate::pcre;
 use crate::process;
 use crate::random;
@@ -44,6 +48,7 @@ use crate::url;
 use crate::value::Key;
 use crate::value::Text;
 use crate::var;
+use crate::version;
 
 /// What a function gives: its value, or the class PHP throws and why.
 type Refusal = (&'static [u8], String);
@@ -738,6 +743,141 @@ const FUNCTIONS: &[(&str, Function)] = &[
 
         Ok(written(held))
     }),
+    ("pack(string $format, mixed ...$values)", |a| {
+        let values: Vec<Scalar<'_>> = a.iter().skip(1).map(borrowed).collect();
+
+        pack::pack(&bytes(at(a, 0)), &values, &mut names::warn).map(written).map_err(value_error)
+    }),
+    ("tempnam(string $directory, string $prefix)", |a| {
+        Ok(or_false(file::tempnam(&bytes(at(a, 0)), &bytes(at(a, 1))).map(written)))
+    }),
+    ("strtr(string $string, array|string $from, string $to=)", strtr),
+    ("round(int|float $num, int $precision=, int|RoundingMode $mode=)", |a| {
+        let mode = match a.get(2).map_or(1, int) {
+            1 => RoundingMode::HalfAwayFromZero,
+            2 => RoundingMode::HalfTowardsZero,
+            3 => RoundingMode::HalfEven,
+            4 => RoundingMode::HalfOdd,
+            _ => return Err((b"Error", "round() of this mode is not answered yet".to_owned())),
+        };
+
+        Ok(Mixed::Float(math::round(float(at(a, 0)), a.get(1).map_or(0, int), mode)))
+    }),
+    ("base64_encode(string $string)", |a| Ok(written(base64::base64_encode(&bytes(at(a, 0)))))),
+    ("base64_decode(string $string, bool $strict=)", |a| {
+        let mut text = bytes(at(a, 0));
+        // With no `$strict`, PHP decodes the bytes of the alphabet and drops every other one.
+        if !a.get(1).is_some_and(Mixed::to_bool) {
+            text.retain(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/'));
+            if text.len() % 4 == 1 {
+                text.pop();
+            }
+        }
+
+        Ok(or_false(base64::base64_decode(&text).map(written)))
+    }),
+    (
+        "http_build_query(array|object $data, string $numeric_prefix=, ?string $arg_separator=, int $encoding_type=)",
+        |a| {
+            let data = array_of(at(a, 0))?;
+            let prefix = optional(a, 1).unwrap_or_default();
+            let separator = given(a, 2).map(bytes);
+            let encoding = a.get(3).map_or(1, int);
+            let query = url::http_build_query(&data, &prefix, separator.as_deref(), encoding, &mut names::warn);
+
+            Ok(written(query))
+        },
+    ),
+    ("array_diff_assoc(array $array, array ...$arrays)", |a| {
+        let others = a.iter().skip(1).map(array_of).collect::<Result<Vec<_>, _>>()?;
+        let kept = array::array_diff_assoc(&array_of(at(a, 0))?, &others, &mut names::warn);
+
+        Ok(Mixed::Array(kept))
+    }),
+    ("substr_replace(array|string $string, array|string $replace, array|int $offset, array|int|null $length=)", |a| {
+        if a.iter().any(|argument| matches!(argument, Mixed::Array(_))) {
+            return Err((b"Error", "substr_replace() of an array is not answered yet".to_owned()));
+        }
+        let (text, replacement) = (bytes(at(a, 0)), bytes(at(a, 1)));
+        let length = given(a, 3).map(int);
+
+        Ok(written(string::substr_replace(&text, &replacement, int(at(a, 2)), length)))
+    }),
+    ("copy(string $from, string $to, $context=)", |a| {
+        let from = bytes(at(a, 0));
+        if let Err(error) = std::fs::File::open(file::local(&from)) {
+            let why = file::reason(&error);
+            names::warn(&format!("copy({}): Failed to open stream: {why}", String::from_utf8_lossy(&from)));
+
+            return Ok(Mixed::Bool(false));
+        }
+
+        Ok(Mixed::Bool(file::copy(&from, &bytes(at(a, 1)))))
+    }),
+    ("htmlentities(string $string, int $flags=, ?string $encoding=, bool $double_encode=)", |a| {
+        let text = bytes(at(a, 0));
+        let flags = a.get(1).map_or(html::ENT_QUOTES | html::ENT_SUBSTITUTE, int);
+        let encoding = given(a, 2).map(bytes);
+        let twice = a.get(3).is_none_or(Mixed::to_bool);
+
+        let encoded = html::htmlentities(&text, flags, encoding.as_deref(), twice, &mut names::warn);
+
+        Ok(written(encoded.into_owned()))
+    }),
+    ("html_entity_decode(string $string, int $flags=, ?string $encoding=)", |a| {
+        let text = bytes(at(a, 0));
+        let flags = a.get(1).map_or(html::ENT_QUOTES | html::ENT_SUBSTITUTE, int);
+        let encoding = given(a, 2).map(bytes);
+
+        let decoded = html::html_entity_decode(&text, flags, encoding.as_deref(), &mut names::warn);
+
+        Ok(written(decoded.into_owned()))
+    }),
+    ("htmlspecialchars_decode(string $string, int $flags=)", |a| {
+        let text = bytes(at(a, 0));
+        let flags = a.get(1).map_or(html::ENT_QUOTES | html::ENT_SUBSTITUTE, int);
+
+        Ok(written(html::htmlspecialchars_decode(&text, flags).into_owned()))
+    }),
+    ("parse_url(string $url, int $component=)", parse_url),
+    ("strspn(string $string, string $characters, int $offset=, ?int $length=)", |a| {
+        let (text, characters) = (bytes(at(a, 0)), bytes(at(a, 1)));
+        let count = string::strspn(&text, &characters, a.get(2).map_or(0, int), given(a, 3).map(int));
+
+        Ok(Mixed::Int(count))
+    }),
+    ("strcspn(string $string, string $characters, int $offset=, ?int $length=)", |a| {
+        let (text, characters) = (bytes(at(a, 0)), bytes(at(a, 1)));
+        let count = string::strcspn(&text, &characters, a.get(2).map_or(0, int), given(a, 3).map(int));
+
+        Ok(Mixed::Int(count))
+    }),
+    ("substr_count(string $haystack, string $needle, int $offset=, ?int $length=)", |a| {
+        let (text, needle) = (bytes(at(a, 0)), bytes(at(a, 1)));
+        let count = string::substr_count(&text, &needle, a.get(2).map_or(0, int), given(a, 3).map(int));
+
+        count.map(Mixed::Int).map_err(value_error)
+    }),
+    ("strpbrk(string $string, string $characters)", |a| {
+        let (text, characters) = (bytes(at(a, 0)), bytes(at(a, 1)));
+        let found = string::strpbrk(&text, &characters).map_err(value_error)?;
+
+        Ok(or_false(found.map(|rest| written(rest.to_vec()))))
+    }),
+    ("array_fill_keys(array $keys, mixed $value)", |a| {
+        let keys = array_of(at(a, 0))?;
+
+        Ok(Mixed::Array(array::array_fill_keys(&keys, at(a, 1), &mut names::warn)))
+    }),
+    ("version_compare(string $version1, string $version2, ?string $operator=)", version_compare),
+    ("is_writable(string $filename)", |a| Ok(Mixed::Bool(file::is_writable(&bytes(at(a, 0)))))),
+    ("is_writeable(string $filename)", |a| Ok(Mixed::Bool(file::is_writable(&bytes(at(a, 0)))))),
+    ("is_readable(string $filename)", |a| Ok(Mixed::Bool(file::is_readable(&bytes(at(a, 0)))))),
+    ("str_getcsv(string $string, string $separator=, string $enclosure=, string $escape=)", str_getcsv),
+    ("urldecode(string $string)", |a| Ok(written(url::urldecode(&bytes(at(a, 0)))))),
+    ("rawurldecode(string $string)", |a| Ok(written(url::rawurldecode(&bytes(at(a, 0)))))),
+    ("atan2(float $y, float $x)", |a| Ok(Mixed::Float(math::atan2(float(at(a, 0)), float(at(a, 1)))))),
+    ("is_infinite(float $num)", |a| Ok(Mixed::Bool(math::is_infinite(float(at(a, 0)))))),
 ];
 
 /// The argument at the place, which a function reads only where the table says it is given.
@@ -1114,6 +1254,119 @@ fn get_parent_class(arguments: &[Mixed]) -> Given {
 /// PHP's notice where no output buffer is open.
 fn no_buffer(message: &str) {
     names::raise_error(handlers::E_NOTICE, message);
+}
+
+/// A value `pack` takes, which no array or object is.
+fn borrowed(value: &Mixed) -> Scalar<'_> {
+    match value {
+        Mixed::Bool(value) => Scalar::Bool(*value),
+        Mixed::Int(value) => Scalar::Int(*value),
+        Mixed::Float(value) => Scalar::Float(*value),
+        Mixed::String(text) => Scalar::String(text),
+        _ => Scalar::Null,
+    }
+}
+
+fn strtr(arguments: &[Mixed]) -> Given {
+    let text = bytes(at(arguments, 0));
+    if let Some(to) = arguments.get(2) {
+        return Ok(written(string::strtr(&text, &bytes(at(arguments, 1)), &bytes(to))));
+    }
+    let Mixed::Array(pairs) = at(arguments, 1) else {
+        let why = "strtr(): Argument #2 ($from) must be of type array, ";
+
+        return Err((b"TypeError", format!("{why}{} given", names::type_name(at(arguments, 1)))));
+    };
+    let pairs: Vec<(Vec<u8>, Vec<u8>)> = pairs
+        .iter()
+        .map(|(from, to)| {
+            let from = match from {
+                Key::Word(word) => word.to_string().into_bytes(),
+                Key::Text(name) => name.to_vec(),
+            };
+
+            (from, bytes(&to))
+        })
+        .collect();
+
+    Ok(written(string::strtr_pairs(&text, &pairs, &mut names::warn)))
+}
+
+fn parse_url(arguments: &[Mixed]) -> Given {
+    const PARTS: [&[u8]; 8] = [b"scheme", b"host", b"port", b"user", b"pass", b"path", b"query", b"fragment"];
+    let component = arguments.get(1).map_or(-1, int);
+    let wanted = usize::try_from(component).ok();
+    if component < -1 || wanted.is_some_and(|wanted| wanted >= PARTS.len()) {
+        let why = "parse_url(): Argument #2 ($component) must be a valid URL component identifier, ";
+
+        return Err((b"ValueError", format!("{why}{component} given")));
+    }
+    let Some(found) = url::parse_url(&bytes(at(arguments, 0))) else {
+        return Ok(Mixed::Bool(false));
+    };
+    let parts = [
+        found.scheme.map(written),
+        found.host.map(written),
+        found.port.map(|port| Mixed::Int(port.into())),
+        found.user.map(written),
+        found.pass.map(written),
+        found.path.map(written),
+        found.query.map(written),
+        found.fragment.map(written),
+    ];
+    if let Some(wanted) = wanted {
+        return Ok(parts.into_iter().nth(wanted).flatten().unwrap_or(Mixed::Null));
+    }
+    let mut held = Array::default();
+    for (name, part) in PARTS.iter().zip(parts) {
+        if let Some(part) = part {
+            held.insert(key(&written(name.to_vec())), part);
+        }
+    }
+
+    Ok(Mixed::Array(held))
+}
+
+fn version_compare(arguments: &[Mixed]) -> Given {
+    let order = version::version_compare(&bytes(at(arguments, 0)), &bytes(at(arguments, 1)));
+    let Some(operator) = given(arguments, 2).map(bytes) else {
+        return Ok(Mixed::Int(order));
+    };
+    let answer = match operator.as_slice() {
+        b"<" | b"lt" => order < 0,
+        b"<=" | b"le" => order <= 0,
+        b">" | b"gt" => order > 0,
+        b">=" | b"ge" => order >= 0,
+        b"==" | b"=" | b"eq" => order == 0,
+        b"!=" | b"<>" | b"ne" => order != 0,
+        _ => {
+            let why = "version_compare(): Argument #3 ($operator) must be a valid comparison operator";
+
+            return Err((b"ValueError", why.to_owned()));
+        }
+    };
+
+    Ok(Mixed::Bool(answer))
+}
+
+fn str_getcsv(arguments: &[Mixed]) -> Given {
+    let one = |place: usize, or: u8, name: &str| match arguments.get(place).map(bytes) {
+        None => Ok(or),
+        Some(given) => match given.as_slice() {
+            &[byte] => Ok(byte),
+            _ => Err((b"ValueError".as_slice(), format!("str_getcsv(): Argument {name} must be a single character"))),
+        },
+    };
+    let separator = one(1, b',', "#2 ($separator)")?;
+    let enclosure = one(2, b'"', "#3 ($enclosure)")?;
+    let escape = match arguments.get(3).map(bytes) {
+        None => Some(b'\\'),
+        Some(given) if given.is_empty() => None,
+        Some(_) => Some(one(3, b'\\', "#4 ($escape)")?),
+    };
+    let fields = csv::str_getcsv(&bytes(at(arguments, 0)), separator, enclosure, escape);
+
+    Ok(Mixed::Array(Array::list(fields.into_iter().map(|field| field.map_or(Mixed::Null, written)))))
 }
 
 /// What the function gives, unless what it called has thrown.
