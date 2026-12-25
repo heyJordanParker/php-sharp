@@ -35,6 +35,14 @@ impl<'program> Front<'_, 'program> {
             let class = self.checked.names().get(name);
             return Ok(mir::Expression::Text(spelled(&tables.templates, &tables.interfaces, class)));
         }
+        // A union of built-in types holds a value of any type, so its text is read from how it is written.
+        if matches!(type_of.r#type, Hint::Union(_)) {
+            let Some(text) = self.union_text(body, &type_of.r#type, &scope)? else {
+                return self.refuse(expression, "A `typeof` of this union");
+            };
+
+            return Ok(mir::Expression::Text(text));
+        }
         let written = self.written(&type_of.r#type, &scope)?;
         // A class value's text is its class's, and a `string`'s is not kept apart from it.
         let found = match written {
@@ -47,6 +55,36 @@ impl<'program> Front<'_, 'program> {
         };
 
         Ok(mir::Expression::Text(text))
+    }
+
+    /// The members of the union `hint`, in the order PHP# names them, or none where a member has no text here.
+    fn union_text(
+        &self,
+        body: &Body<'_>,
+        hint: &Hint<'program>,
+        scope: &[Vec<u8>],
+    ) -> Result<Option<Vec<u8>>, Unsupported> {
+        let mut members = Vec::new();
+        let mut pending = vec![hint];
+        while let Some(member) = pending.pop() {
+            match member {
+                Hint::Union(union) => pending.extend([union.left, union.right]),
+                Hint::Parenthesized(inner) => pending.push(inner.hint),
+                member => {
+                    let found = self.written(member, scope)?.with(body.arguments);
+                    let text =
+                        found.and_then(|found| type_text(&body.tables.templates, &body.tables.interfaces, &found));
+                    let Some(text) = text else {
+                        return Ok(None);
+                    };
+                    members.push(text);
+                }
+            }
+        }
+        members.sort();
+        members.dedup();
+
+        Ok(Some(members.join(&b'|')))
     }
 
     /// `Class.of(value)`: the class value of the object `value` holds, read from the table the object points to.
@@ -103,6 +141,23 @@ pub(super) fn type_text(templates: &Declarations, interfaces: &Declarations, fou
         Concrete::Set(element) => wrapped(b"Set", &[element]),
         Concrete::Map(key, value) => wrapped(b"Map", &[key, value]),
         Concrete::Nullable(held) => Some([text(held)?.as_slice(), b"?"].concat()),
-        _ => None,
+        Concrete::Function(returns, parameters) => {
+            let returns = match returns {
+                Some(returns) => text(returns)?,
+                None => b"void".to_vec(),
+            };
+            let parameters = parameters.iter().map(text).collect::<Option<Vec<_>>>()?;
+
+            Some([b"Function<", returns.as_slice(), b"(", &parameters.join(&b", "[..]), b")>"].concat())
+        }
+        Concrete::Tuple(elements) => {
+            let elements = elements.iter().map(text).collect::<Option<Vec<_>>>()?;
+
+            Some([b"[", elements.join(&b", "[..]).as_slice(), b"]"].concat())
+        }
+        Concrete::Async(Some(gives)) => wrapped(b"Sharp\\Async", &[gives]),
+        Concrete::Async(None) => Some(b"Sharp\\Async<void>".to_vec()),
+        Concrete::Iterable(element) => wrapped(b"Iterable", &[element]),
+        Concrete::Value(_) => None,
     }
 }

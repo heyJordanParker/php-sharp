@@ -4652,6 +4652,21 @@ public class Commands
         Shape shape = new Square<int>();
         this.console.writeLine(Class.of(shape).name());
         this.console.writeLine(`${Class.of(shape) == typeof(Square<int>)} ${shape.sides()}`);
+        this.console.writeLine(`${Class.of(shape) == typeof(Square<string>)}`);
+        // A type argument of every kind has a text, so every object has a class value.
+        this.show(new Square<Function<int()>>());
+        this.show(new Square<[string method, int count]>());
+        this.console.writeLine(typeof(List<Function<void(int, string?)>>).name());
+        this.console.writeLine(typeof(List<[int, string]>).name());
+        this.console.writeLine(typeof(List<Square<int>>).name());
+        this.console.writeLine(typeof(Square<int>?).name());
+        this.console.writeLine(typeof(int|string).name());
+        this.console.writeLine(`${typeof(string|int) == typeof(int|string)}`);
+    }
+
+    private void show(Shape shape)
+    {
+        this.console.writeLine(Class.of(shape).name());
     }
 
     private Class<TItem> named<TItem>() => typeof(TItem);
@@ -4666,8 +4681,17 @@ int
 App\Orders\Counted
 true
 App.Orders.Counted
-App.Square<int>
+App.Square
 true 4
+false
+App.Square
+App.Square
+List<Function<void(int, string?)>>
+List<[int, string]>
+List<App.Square<int>>
+App.Square<int>?
+int|string
+true
 OUTPUT
 echo "The native program's class names ran as expected."
 
