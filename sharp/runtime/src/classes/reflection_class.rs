@@ -4,6 +4,8 @@
 use std::ffi::c_void;
 
 use super::reflection_method;
+use super::reflection_property;
+use crate::mixed::Array;
 use crate::mixed::Mixed;
 use crate::names;
 use crate::names::BuiltIn;
@@ -32,6 +34,9 @@ pub(crate) static CLASS: BuiltIn = BuiltIn {
         (b"getParentClass", get_parent_class),
         (b"hasMethod", has_method),
         (b"getMethod", get_method),
+        (b"hasProperty", has_property),
+        (b"getProperty", get_property),
+        (b"getProperties", get_properties),
         (b"isInstance", is_instance),
         (b"isSubclassOf", is_subclass_of),
         (b"newInstance", new_instance),
@@ -174,6 +179,38 @@ unsafe extern "C" fn get_method(_: *const c_void, arguments: *const Words, count
         let name = values.first().map_or_else(Vec::new, |name| crate::mixed::text_of(name, &mut |_| {}).to_vec());
 
         reflection_method::described(class, &name)
+    })
+}
+
+unsafe extern "C" fn has_property(_: *const c_void, arguments: *const Words, count: usize) -> Words {
+    // SAFETY: a method's call passes its arguments so.
+    method(unsafe { passed(arguments, count) }, |class, values| {
+        let name = values.first().map_or_else(Vec::new, |name| crate::mixed::text_of(name, &mut |_| {}).to_vec());
+
+        Words::new(Mixed::Bool(names::property_declared(class, None, &name).is_some()))
+    })
+}
+
+unsafe extern "C" fn get_property(_: *const c_void, arguments: *const Words, count: usize) -> Words {
+    // SAFETY: a method's call passes its arguments so.
+    method(unsafe { passed(arguments, count) }, |class, values| {
+        let name = values.first().map_or_else(Vec::new, |name| crate::mixed::text_of(name, &mut |_| {}).to_vec());
+        let Some(found) = names::property_declared(class, None, &name) else {
+            let (class, name) = (String::from_utf8_lossy(class), String::from_utf8_lossy(&name));
+
+            return refuse(&format!("Property {class}::${name} does not exist"), 0);
+        };
+
+        Words::new(reflection_property::mirror(found))
+    })
+}
+
+unsafe extern "C" fn get_properties(_: *const c_void, arguments: *const Words, count: usize) -> Words {
+    // SAFETY: a method's call passes its arguments so.
+    method(unsafe { passed(arguments, count) }, |class, _| {
+        let listed = names::properties_declared(class).into_iter().map(reflection_property::mirror);
+
+        Words::new(Mixed::Array(Array::list(listed)))
     })
 }
 
