@@ -1533,6 +1533,13 @@ impl<'program> Front<'program> {
         if matches!(access.class, Expression::Static(_)) && self.extended(self.class) {
             return self.refuse(expression, "`static` in a class that another extends");
         }
+        if let Expression::Identifier(named) = access.class
+            && self.class_at(named).is_none()
+            && let Some(unit) = self.classes.get(self.text).and_then(|class| self.names.get(class.unit))
+            && let Some(value) = classes::runtime_constant(full_name(unit, named), name.value)
+        {
+            return Ok((mir::Expression::Int(value), Type::Int));
+        }
         let class = match access.class {
             Expression::Parent(_) => match self.parent_of(self.class)? {
                 Some(parent) => parent,
