@@ -13,13 +13,18 @@ use super::written;
 use crate::ValueError;
 use crate::array;
 use crate::child;
+use crate::child::Descriptor;
+use crate::child::Program;
+use crate::child::Setting;
 use crate::compiled::key_value;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
 use crate::mt;
 use crate::names;
 use crate::pcre;
+use crate::resource::Resource;
 use crate::sort;
+use crate::stream;
 use crate::string;
 use crate::url;
 use crate::value::Key;
@@ -54,6 +59,11 @@ pub(super) const WRITERS: &[(&str, Writer)] = &[
     ("array_splice(array &$array, int $offset, ?int $length=, mixed $replacement=)", array_splice),
     ("settype(mixed &$var, string $type)", settype),
     ("exec(path $command, mixed &$output=, &$result_code=)", exec),
+    (
+        "proc_open(array|string $command, array $descriptor_spec, &$pipes=, ?string $cwd=, ?array $env_vars=, \
+         ?array $options=)",
+        proc_open,
+    ),
     ("system(path $command, &$result_code=)", system),
     ("flock($stream, int $operation, &$would_block=)", flock),
     ("passthru(path $command, &$result_code=)", passthru),
@@ -83,6 +93,146 @@ pub(super) const WRITERS: &[(&str, Writer)] = &[
         preg_replace_callback_array,
     ),
 ];
+
+fn refused(why: &str) -> (&'static [u8], String) {
+    (b"ValueError", format!("proc_open(): Argument #2 ($descriptor_spec) {why}"))
+}
+
+/// The word at `place` of a descriptor, which `name` says.
+fn word(descriptor: &Array, place: i64, name: &str) -> Result<Vec<u8>, (&'static [u8], String)> {
+    descriptor
+        .get(&Key::Word(place))
+        .map(|word| bytes(&word))
+        .ok_or_else(|| (b"ValueError".as_slice(), format!("Missing {name}")))
+}
+
+/// What one entry of `$descriptor_spec` asks for, or `None` once it has warned that it can't be had.
+fn descriptor(entry: &Mixed) -> Result<Option<Descriptor>, (&'static [u8], String)> {
+    let listed = match entry {
+        Mixed::Resource(resource) => {
+            let file = resource.with(|stream| stream.duplicate()).flatten();
+            let why = "proc_open(): supplied resource is not a valid stream resource";
+
+            return file
+                .map(|file| Some(Descriptor::File(file)))
+                .ok_or_else(|| (b"TypeError".as_slice(), why.to_owned()));
+        }
+        Mixed::Array(listed) => listed,
+        _ => return Err(refused("must only contain arrays and streams")),
+    };
+    let kind = word(listed, 0, "handle qualifier")?;
+
+    Ok(match kind.as_slice() {
+        b"pipe" => Some(Descriptor::Pipe { read: !word(listed, 1, "mode parameter for 'pipe'")?.starts_with(b"w") }),
+        b"null" => Some(Descriptor::Null),
+        b"file" => {
+            let path = word(listed, 1, "file name parameter for 'file'")?;
+            let mode = word(listed, 2, "mode parameter for 'file'")?;
+            let opened = stream::fopen(&path, &mode, &mut |why| names::warn(&why.replacen("fopen(", "proc_open(", 1)));
+
+            opened.and_then(|opened| opened.duplicate()).map(Descriptor::File)
+        }
+        b"redirect" => match listed.get(&Key::Word(1)) {
+            Some(Mixed::Int(target)) => Some(Descriptor::Redirect(target)),
+            Some(other) => {
+                let why = format!("Redirection target must be of type int, {} given", names::type_name(&other));
+
+                return Err((b"ValueError", why));
+            }
+            None => return Err((b"ValueError", "Missing redirection target".to_owned())),
+        },
+        b"socket" | b"pty" => {
+            return Err((b"Error", "proc_open() of a socket or a terminal is not answered yet".to_owned()));
+        }
+        other => {
+            let other = String::from_utf8_lossy(other);
+            names::warn(&format!("proc_open(): {other} is not a valid descriptor spec/mode"));
+            None
+        }
+    })
+}
+
+fn proc_open(arguments: &mut [Mixed]) -> Given {
+    if arguments.len() < 3 {
+        let why = format!("proc_open() expects at least 3 arguments, {} given", arguments.len());
+
+        return Err((b"ArgumentCountError", why));
+    }
+    let program = match at(arguments, 0) {
+        Mixed::Array(listed) => {
+            let mut words = Vec::with_capacity(listed.len());
+            for (_, word) in listed.iter() {
+                let word = bytes(&word);
+                if word.contains(&0) {
+                    let why = format!("Command array element {} contains a null byte", words.len() + 1);
+
+                    return Err((b"ValueError", why));
+                }
+                if words.is_empty() && word.is_empty() {
+                    let why = "First element must contain a non-empty program name";
+
+                    return Err((b"ValueError", why.to_owned()));
+                }
+                words.push(word);
+            }
+            if words.is_empty() {
+                let why = "proc_open(): Argument #1 ($command) must not be empty";
+
+                return Err((b"ValueError", why.to_owned()));
+            }
+            Program::Listed(words)
+        }
+        line => Program::Line(bytes(line)),
+    };
+    let Mixed::Array(spec) = at(arguments, 1) else {
+        return Err(refused("must be of type array"));
+    };
+    let set = |value: Option<&Mixed>| value.filter(|value| !matches!(value, Mixed::Null)).cloned();
+    let mut setting = Setting { folder: set(arguments.get(3)).map(|folder| bytes(&folder)), ..Setting::default() };
+    if let Some(Mixed::Array(environment)) = arguments.get(4) {
+        let lines = environment.iter().filter_map(|(name, value)| {
+            let value = bytes(&value);
+            if value.is_empty() {
+                return None;
+            }
+
+            Some(match name {
+                Key::Text(name) => [&*name, b"=", &value].concat(),
+                Key::Word(_) => value,
+            })
+        });
+        setting.environment = Some(lines.collect());
+    }
+    if let Some(Mixed::Array(options)) = arguments.get(5) {
+        let group = options.get(&Key::Text(Text::new(b"create_process_group".to_vec())));
+        setting.group = group.is_some_and(|group| group.to_bool());
+    }
+    let mut descriptors = Vec::new();
+    for (number, entry) in spec.iter() {
+        let Key::Word(number) = number else {
+            return Err(refused("must be an integer indexed array"));
+        };
+        let Some(found) = descriptor(&entry)? else {
+            return Ok(Mixed::Bool(false));
+        };
+        descriptors.push((number, found));
+    }
+    let Some(opened) = child::proc_open(&program, descriptors, &setting, &mut names::warn) else {
+        return Ok(Mixed::Bool(false));
+    };
+    let mut pipes = Array::new();
+    let mut held = Vec::new();
+    for (number, stream) in opened.pipes {
+        let pipe = Resource::new(stream);
+        held.push(pipe.clone());
+        pipes.insert(Key::Word(number), Mixed::Resource(pipe));
+    }
+    if let Some(written) = arguments.get_mut(2) {
+        *written = Mixed::Array(pipes);
+    }
+
+    Ok(Mixed::Resource(Resource::process(opened.process, held)))
+}
 
 /// The command of `function`, run, with its exit code written where the program asked for it.
 fn ran(function: &str, arguments: &mut [Mixed], code_at: usize) -> Result<Option<Vec<u8>>, (&'static [u8], String)> {
