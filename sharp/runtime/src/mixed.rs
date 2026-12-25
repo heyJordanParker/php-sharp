@@ -6,7 +6,6 @@ use std::ffi::c_void;
 use std::mem::ManuallyDrop;
 use std::ptr::NonNull;
 use std::sync::atomic::AtomicUsize;
-use std::sync::atomic::Ordering;
 
 use crate::Scalar;
 use crate::Warn;
@@ -641,9 +640,9 @@ impl Array {
         match self.store() {
             Store::List(_) => self.get(key),
             Store::Table(table) => {
-                let mut place = kept.load(Ordering::Relaxed);
+                let mut place = kept.load(std::sync::atomic::Ordering::Relaxed);
                 let found = table.find_near(key, &mut place).map(Mixed::of_slot);
-                kept.store(place, Ordering::Relaxed);
+                kept.store(place, std::sync::atomic::Ordering::Relaxed);
 
                 found
             }
@@ -657,9 +656,9 @@ impl Array {
         match self.store() {
             Store::List(_) => self.is_set(key),
             Store::Table(table) => {
-                let mut place = kept.load(Ordering::Relaxed);
+                let mut place = kept.load(std::sync::atomic::Ordering::Relaxed);
                 let set = table.find_near(key, &mut place).is_some_and(|slot| slot[1] != NULL);
-                kept.store(place, Ordering::Relaxed);
+                kept.store(place, std::sync::atomic::Ordering::Relaxed);
 
                 set
             }
