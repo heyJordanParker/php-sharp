@@ -2991,6 +2991,7 @@ impl<'program> Front<'program> {
                 _ if self.script => self.loose_unary(body, expression, unary),
                 _ => self.refuse(expression, "This operator"),
             },
+            Expression::UnaryPostfix(unary) if self.script => self.stepped(body, expression, unary.operand, false),
             Expression::Binary(binary) => self.binary(body, binary),
             Expression::Conditional(ternary) => {
                 let Some(then) = ternary.then else {
