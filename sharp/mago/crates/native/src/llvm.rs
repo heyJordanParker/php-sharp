@@ -409,52 +409,30 @@ fn emit<'context>(
         closing: false,
     };
     for (function, value) in program.functions.iter().zip(&functions) {
-        writer(*value).write(function)?;
-    }
-    // Only a program that runs text, calls a method by name, or has the runtime throw an exception by its class's name
-    // is called by name. `main` declares the names before anything else, since not every platform runs a list of
-    // constructors.
-    let mut names_declared = None;
-    let by_name = [
-        "sharp_eval",
-        "sharp_include",
-        "sharp_require",
-        "sharp_call_method",
-        "sharp_new_built_in",
-        "sharp_offset_get",
-        "sharp_offset_isset",
-        "sharp_offset_set",
-        "sharp_object_offset_set",
-        "sharp_iterator",
-        "sharp_offset_push",
-        "sharp_offset_unset",
-        "sharp_offset_count",
-        "sharp_call_value",
-        "sharp_property_set",
-        "sharp_unpack",
-    ];
-    let checks_classes = ["sharp_check_classes", "sharp_instance_of_named"].iter().any(|name| {
-        let held = module.get_function(name);
-        held.is_some_and(|held| held.as_global_value().as_pointer_value().get_first_use().is_some())
-    });
-    if checks_classes || by_name.iter().any(|name| module.get_function(name).is_some()) {
-        let constructor = module.add_function("declare.names", nothing.fn_type(&[], false), Some(Linkage::Internal));
-        let builder = context.create_builder();
-        builder.position_at_end(context.append_basic_block(constructor, "entry"));
-        let names = writer(constructor);
-        let shape = [pointer.into(); 6];
-        let declare_class = module.add_function("sharp_declare_class", nothing.fn_type(&shape, false), None);
-        let byte = context.i8_type();
-        let six = [pointer.into(), pointer.into(), pointer.into(), pointer.into(), byte.into(), pointer.into()];
-        let declare_method = module.add_function("sharp_declare_method", nothing.fn_type(&six, false), None);
-        let restricted = program.classes.iter().flat_map(|class| class.restricted.iter().copied());
-        let restricted: std::collections::BTreeMap<usize, u8> =
-            restricted.map(|(function, held)| (function.0, held)).collect();
-        // The visibility, with the high bit for a method that takes its object first.
-        let shape = |place: usize| {
-            let instance = wrappers.iter().any(|wrapper| wrapper.place == place && wrapper.instance);
-            let visibility = *restricted.get(&place).unwrap_or(&0);
-            byte.const_int(u64::from(visibility) | if instance { 0x80 } else { 0 }, false)
+        let writer = Writer {
+            context,
+            module,
+            builder: context.create_builder(),
+            function: *value,
+            runtime,
+            functions: &functions,
+            counting: &counting,
+            classes: &classes,
+            declared: &program.classes,
+            objects: Vec::new(),
+            locals: Vec::new(),
+            kinds: Vec::new(),
+            scopes: Vec::new(),
+            kept: Vec::new(),
+            mark: 0,
+            site: None,
+            exception: &exception,
+            literal,
+            facts,
+            coroutine: None,
+            served: settings.is_some(),
+            closes,
+            closing: false,
         };
         let three = [pointer.into(), pointer.into(), integer.into()];
         let declare_fields = module.add_function("sharp_declare_fields", nothing.fn_type(&three, false), None);
@@ -1200,6 +1178,8 @@ struct Writer<'context, 'program, 'body> {
     scopes: Vec<Scope<'context, 'body>>,
     /// The objects the expression being written holds, which a throw releases.
     kept: Vec<BasicValueEnum<'context>>,
+    /// How many of `kept` were kept before the statement being written began.
+    mark: usize,
     /// Where the source writes the expression being written.
     site: Option<&'body Site>,
     exception: &'program ExceptionLayout<'context>,
@@ -1343,7 +1323,10 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     /// Writes each statement, and says whether the run goes on past the last one.
     fn statements(&mut self, statements: &'body [Statement]) -> Result<bool, Failure> {
         for statement in statements {
-            if !self.statement(statement)? {
+            let outer = std::mem::replace(&mut self.mark, self.kept.len());
+            let goes_on = self.statement(statement)?;
+            self.mark = outer;
+            if !goes_on {
                 return Ok(false);
             }
             if self.closes && !self.closing {
@@ -1433,20 +1416,21 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 let (test, turn) = (self.block("test"), self.block("turn"));
                 let (next, after) = (self.block("next"), self.block("after"));
                 self.builder.build_unconditional_branch(if *test_first { test } else { turn })?;
+                // A `??` in the condition may `continue` or `break` this loop.
+                self.scopes.push(Scope::Loop { next, after });
                 self.builder.position_at_end(test);
                 let condition = self.condition(condition)?;
                 self.builder.build_conditional_branch(condition, turn, after)?;
                 self.builder.position_at_end(turn);
                 self.end_if_timed_out()?;
-                self.scopes.push(Scope::Loop { next, after });
                 if self.statements(body)? {
                     self.builder.build_unconditional_branch(next)?;
                 }
-                self.scopes.pop();
                 self.builder.position_at_end(next);
                 if self.statements(step)? {
                     self.builder.build_unconditional_branch(test)?;
                 }
+                self.scopes.pop();
                 self.builder.position_at_end(after);
             }
             Statement::Break(out) | Statement::Continue(out) => {
@@ -2801,20 +2785,19 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 self.builder.position_at_end(after);
                 value_type(self.context, *kind).const_zero()
             }
-            Expression::Named(name, arguments) => self.named(name, arguments)?,
-            Expression::Address(local) => self.locals[local.0].into(),
-            Expression::Around(before, value, after) => {
-                self.statements(before)?;
-                let value = self.value(value)?;
-                let mark = self.kept.len();
-                self.keep(value);
-                self.statements(after)?;
-                self.kept.truncate(mark);
-                // After the text's variables are read back, what it threw goes on from here.
-                self.crossed()?;
-                value
+            Expression::Leave(statement, kind) => {
+                // What the statement so far kept is released here, as a throw releases it.
+                let kept = self.kept.split_off(self.mark);
+                for &value in &kept {
+                    self.release(value)?;
+                }
+                self.statement(statement)?;
+                self.kept.extend(kept);
+                let after = self.block("after_leave");
+                self.builder.position_at_end(after);
+                value_type(self.context, *kind).const_zero()
             }
-            Expression::Given(symbol, returns, arguments) => {
+            Expression::Runtime(symbol, returns, arguments) => {
                 let mark = self.kept.len();
                 let arguments = self.values(arguments)?;
                 self.kept.truncate(mark);
