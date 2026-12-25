@@ -72,6 +72,7 @@ mod included;
 mod interpolation;
 mod lambda;
 mod magic;
+mod matching;
 mod scope;
 mod script;
 mod switch;
@@ -2456,6 +2457,9 @@ impl<'program> Front<'program> {
             Expression::AnonymousClass(node) if self.script => {
                 return Ok(mir::Statement::Evaluate(self.anonymous_object(body, expression, node)?.0));
             }
+            Expression::Match(matched) if self.script => {
+                return Ok(mir::Statement::Evaluate(self.matched(body, matched)?));
+            }
             Expression::Yield(yielded) if self.script => {
                 return Ok(mir::Statement::Evaluate(self.yielded(body, yielded)?.0));
             }
@@ -2891,6 +2895,7 @@ impl<'program> Front<'program> {
             },
             Expression::Instantiation(new) => self.instantiation(body, expression, new),
             Expression::AnonymousClass(node) if self.script => self.anonymous_object(body, expression, node),
+            Expression::Match(matched) if self.script => Ok((self.matched(body, matched)?, Type::Mixed)),
             Expression::CompositeString(string) => self.interpolated(body, expression, string),
             Expression::Yield(yielded) if self.script => self.yielded(body, yielded),
             // The key of `$a[k]` inside a string, where a name stands for its own text.

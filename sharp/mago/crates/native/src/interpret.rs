@@ -670,6 +670,8 @@ enum By {
     ClassName,
     /// What a chain of entries and properties holds, the first value being what it starts at.
     Look,
+    /// A `match` none of whose arms holds the subject.
+    Unhandled,
     /// The first value without the entry the others lead to.
     Unset,
     /// The first value, an exception made at the file and line the others give.
@@ -1205,6 +1207,19 @@ fn turns(
                             Some(class) => names::invoke_new(&class, given),
                             None => names::no_scope(class),
                         },
+                        (By::Unhandled, _) => {
+                            let message = match given.first() {
+                                Some(Mixed::Int(value)) => format!("Unhandled match case {value}"),
+                                Some(Mixed::String(text)) => {
+                                    format!("Unhandled match case '{}'", String::from_utf8_lossy(text))
+                                }
+                                _ => "Unhandled match case".to_owned(),
+                            };
+                            if !names::raise(b"UnhandledMatchError", &message) {
+                                return Err(Fault::Uncatchable);
+                            }
+                            Mixed::Null
+                        }
                         (By::Look, _) => {
                             let mut given = given.into_iter();
                             let base = given.next().unwrap_or(Mixed::Null);

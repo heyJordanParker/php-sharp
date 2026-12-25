@@ -859,6 +859,28 @@ echo $a->name(), $b->name(), ' ', substr($a::class, 0, 15), ' ', $a instanceof N
     Ok(())
 }
 
+/// The lines PHP 8.5 prints for the same code.
+#[test]
+fn a_text_matches_a_value_against_each_arm_in_order() -> Result<(), Box<dyn std::error::Error>> {
+    let folder = tempfile::tempdir()?;
+    let main_file = folder.path().join("main.php");
+    std::fs::write(
+        &main_file,
+        b"<?php
+function say($x) { echo $x, ' '; return $x; }
+function name($n) { return match ($n) { default => 'many', say(1), 2 => 'few', '3' => 'text', 3 => 'three' }; }
+echo name(1), ' ', name(2), ' ', name(3), ' ', name('3'), ' ', name(9);
+",
+    )?;
+    let mut output = Vec::new();
+
+    mago_native::eval::include(&main_file, false, &mut output)?;
+
+    assert_eq!(String::from_utf8(output)?, "1 few 1 few 1 three 1 text 1 many");
+
+    Ok(())
+}
+
 /// Each call PHP 8.5 answers this way: who reaches a private and a protected method, and what `__call` takes.
 #[test]
 fn a_call_by_name_reaches_what_php_lets_the_caller_reach() -> Result<(), Box<dyn std::error::Error>> {
@@ -4221,8 +4243,7 @@ class Made
 /// PHP 8.5 prints these lines.
 #[cfg(feature = "llvm")]
 #[test]
-fn compiled_php_hands_a_callback_no_loop_takes_to_the_library()
--> Result<(), Box<dyn std::error::Error>> {
+fn compiled_php_hands_a_callback_no_loop_takes_to_the_library() -> Result<(), Box<dyn std::error::Error>> {
     let source = br#"<?php
 
 class Walks

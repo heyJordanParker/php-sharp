@@ -251,6 +251,7 @@ impl Writer<'_> {
                 | "sharp_call_scoped"
                 | "sharp_class_name"
                 | "sharp_look"
+                | "sharp_unhandled_match"
                 | "sharp_property"
                 | "sharp_property_set"
                 | "sharp_property_isset"
@@ -966,6 +967,7 @@ impl Writer<'_> {
                 | "sharp_call_scoped"
                 | "sharp_class_name"
                 | "sharp_look"
+                | "sharp_unhandled_match"
                 | "sharp_property"
                 | "sharp_property_set"
                 | "sharp_property_isset"
@@ -989,6 +991,7 @@ impl Writer<'_> {
                     "sharp_call_scoped" => By::Scoped,
                     "sharp_class_name" => By::ClassName,
                     "sharp_look" => By::Look,
+                    "sharp_unhandled_match" => By::Unhandled,
                     "sharp_property" => By::Property,
                     "sharp_property_set" => By::Set,
                     "sharp_property_isset" => By::Isset,
