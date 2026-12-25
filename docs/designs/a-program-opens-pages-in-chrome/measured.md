@@ -72,3 +72,41 @@ kept, 16 Chromes                 500 / 195 / 600
 - A ready visitor helps only one after the other. With many at once the same work is done, so it gains nothing.
 - A kept tab is the fastest, and carries over what the last visitor left.
 - Memory at its highest with 32 visitors open, each process's shared pages counted once: 788 MB in 1 Chrome, 719 MB in 8.
+
+## A page whose clock the program owns
+
+`prototype/clock.mjs` and `prototype/real-pages.mjs`, through Chrome's `Emulation.setVirtualTimePolicy`. Chrome 159, the same Linux host, load 42 for the first block and 16 for the second.
+
+```text
+                                                      real clock    owned clock
+a search 300 ms after typing, a message gone after 5 s  5,311 ms      3 to 5 ms
+a page that builds and animates itself for 5 s, then
+  its photograph                                        4,845 ms      62 ms
+one page with the time, random ids and a random number,
+  opened 100 times: different texts                     100           1
+30 days of page time, with a live stream and a socket   not run       761 ms
+```
+
+CSS animations keep a clock of their own, so each is put on the page's time before a photograph.
+
+Ten pages of other companies. Real: until no request ran for 500 ms and nothing moved, cut at 15 s. Owned: 10 seconds of page time.
+
+```text
+page                      real             owned     characters, real and owned
+bbc.com/news              2.2 s            2.6 s     7,726     7,726
+github.com, a repository  never still      2.9 s     11,018    11,040
+wikipedia.org, an article 1.1 s            0.6 s     20,347    20,347
+stripe.com                never still      4.2 s     12,489    12,475
+apple.com/iphone          3.2 s            1.2 s     88,693    88,830
+news.ycombinator.com      1.6 s            1.0 s     4,107     4,107
+vercel.com                never still      3.6 s     892       892
+nytimes.com               1.5 s            1.0 s     0         0, it refuses a headless Chrome
+tailwindcss.com           1.8 s            2.1 s     6,274     6,274
+allbirds.com              never still      cut, 15 s 2,381     2,381, requests that never end stop its clock
+```
+
+A page with a live stream never has zero open requests, so its clock has to move past that stream. With Chrome's `advance` policy it did, and a value the server sent stood in the page after 2.5 ms.
+
+## Copies of a running browser
+
+Their authors give 186 ms for a new browser from a snapshot of a small virtual machine, and 400 to 750 ms for a copy of a running one ([Baton](https://github.com/vedantxn/chromebox), [PandaStack](https://www.pandastack.ai/blog/microvm-linux-desktop-gui-agent-session-isolation/)). A new visitor here takes 33 ms.
