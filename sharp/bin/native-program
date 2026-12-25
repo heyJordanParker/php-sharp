@@ -3683,6 +3683,8 @@ module
     singleton Label(Store store, Tally tally) = new Label(`${store.name()} label`, tally);
     singleton Home(Environment environment) = new Home(environment.require("SHARP_HOME"));
     singleton Dns = NoDns;
+    singleton Journal = Journal;
+    scoped Cursor = Cursor;
 }
 SHARP
 cat > app/NoDns.sharp <<'SHARP'
@@ -3694,6 +3696,35 @@ import Sharp.Net.IpAddress;
 internal effect class NoDns : Dns
 {
     public override async List<IpAddress> addresses(string host) => [];
+}
+SHARP
+cat > app/Journal.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+internal class Journal : Disposable
+{
+    public Journal(
+        private Console console,
+    ) {}
+
+    public void dispose() => this.console.writeLine("journal closed");
+}
+SHARP
+cat > app/Cursor.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+internal class Cursor : Disposable
+{
+    public Cursor(
+        private Console console,
+        private Journal journal,
+    ) {}
+
+    public void dispose() => this.console.writeLine("cursor closed");
 }
 SHARP
 cat > app/Home.sharp <<'SHARP'
@@ -3809,6 +3840,7 @@ public class Commands
         private Home home,
         private Environment environment,
         private Dns dns,
+        private Cursor cursor,
     ) {}
 
     public async void main()
@@ -3832,7 +3864,7 @@ public class Commands
 SHARP
 "$sharp" debug native "$project/modules" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
 SHARP_HOME=/srv "$project/modules" > modules.out
-printf '%s\n' '1 1' '2 1 memory' 'memory label 2' /srv /srv SHARP_HOME gone / '1 true' 0 | diff - modules.out
+printf '%s\n' '1 1' '2 1 memory' 'memory label 2' /srv /srv SHARP_HOME gone / '1 true' 0 'cursor closed' 'journal closed' | diff - modules.out
 echo "The native program's module bindings ran as expected."
 
 cd "$root"
