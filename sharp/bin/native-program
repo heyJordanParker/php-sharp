@@ -8452,5 +8452,60 @@ end
 OUTPUT
 echo "The native program's invokers of overrides ran as expected."
 
+# The members of a `List` of a `T?` that take or give one of its values, spec section 3.
+cd "$project"
+"$sharp" new console null-list-places-app
+cd null-list-places-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        List<string?> words = ["x", null, "yy", null, "z"];
+        this.console.writeLine(`${words.set(1, "s") ?? "-"} ${words.set(value: null, index: 0) ?? "-"} ${words.getOrNull(1) ?? "-"}`);
+        this.console.writeLine(`${words.contains(this.same("yy"))} ${words.contains(this.same("q"))} ${words.contains(null)}`);
+        this.console.writeLine(`${words.indexOf(this.same("z")) ?? -1} ${words.indexOf(this.same("q")) ?? -1} ${words.indexOf(null) ?? -1}`);
+        words.insert(1, "in");
+        words.insert(words.count(), null);
+        this.console.writeLine(`${words.count()} ${words.getOrNull(1) ?? "-"} ${words.getOrNull(6) ?? "-"}`);
+        this.console.writeLine(`${words.removeAt(1) ?? "-"} ${words.removeFirst() ?? "-"} ${words.removeLast() ?? "-"}`);
+        this.console.writeLine(`${words.count()} ${words.getOrNull(0) ?? "-"}`);
+        try { words.set(9, "n"); } catch (Throwable failure) { this.console.writeLine(failure.getMessage()); }
+        try { words.insert(9, "n"); } catch (Throwable failure) { this.console.writeLine(failure.getMessage()); }
+        try { words.removeAt(-1); } catch (Throwable failure) { this.console.writeLine(failure.getMessage()); }
+        words.clear();
+        try { words.removeLast(); } catch (Throwable failure) { this.console.writeLine(failure.getMessage()); }
+        List<int?> counts = [null, 5, 7];
+        this.console.writeLine(`${counts.contains(7)} ${counts.indexOf(5) ?? -1} ${counts.set(2, 9) ?? 0}`);
+        this.console.writeLine(`${counts.removeAt(2) ?? 0} ${counts.count()}`);
+    }
+
+    private string same(string text) => text;
+}
+SHARP
+"$sharp" debug native "$project/null-list-places" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/null-list-places" > null-list-places.out
+diff - null-list-places.out <<'OUTPUT'
+- x s
+true false true
+4 -1 0
+7 in -
+in - -
+4 s
+Undefined array key 9
+Undefined array key 9
+Undefined array key -1
+The list is empty.
+true 1 7
+9 2
+OUTPUT
+echo "The native program's places of lists of null ran as expected."
+
 cd "$root"
 "$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" sharp/bin/spec --native "$SHARP_RUNTIME_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES" "$sharp"
