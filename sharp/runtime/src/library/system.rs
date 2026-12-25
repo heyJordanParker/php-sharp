@@ -8,12 +8,48 @@ use super::given;
 use super::int;
 use super::stat_array;
 use super::streamed;
+use super::written;
 use crate::file;
 use crate::ini;
+use crate::mixed::Array;
 use crate::mixed::Mixed;
 use crate::names;
+use crate::resource::Resource;
+use crate::value::Key;
+use crate::value::Text;
 
 pub(super) const SYSTEM: &[(&str, Function)] = &[
+    ("proc_close($process)", |a| {
+        let closed = process(a, "proc_close")?.close_process();
+
+        closed.map(Mixed::Int).ok_or_else(|| not_a_process("proc_close"))
+    }),
+    ("proc_terminate($process, int $signal=)", |a| {
+        let signal = a.get(1).map_or(i64::from(libc::SIGTERM), int);
+        let sent = process(a, "proc_terminate")?.with_process(|held| held.proc_terminate(signal));
+
+        sent.map(Mixed::Bool).ok_or_else(|| not_a_process("proc_terminate"))
+    }),
+    ("proc_get_status($process)", |a| {
+        let status = process(a, "proc_get_status")?.with_process(|held| held.proc_get_status());
+        let status = status.ok_or_else(|| not_a_process("proc_get_status"))?;
+        let mut told = Array::new();
+        for (name, value) in [
+            ("command", written(status.command)),
+            ("pid", Mixed::Int(status.pid)),
+            ("cached", Mixed::Bool(status.cached)),
+            ("running", Mixed::Bool(status.running)),
+            ("signaled", Mixed::Bool(status.signaled)),
+            ("stopped", Mixed::Bool(status.stopped)),
+            ("exitcode", Mixed::Int(status.exitcode)),
+            ("termsig", Mixed::Int(status.termsig)),
+            ("stopsig", Mixed::Int(status.stopsig)),
+        ] {
+            told.insert(Key::Text(Text::new(name.as_bytes().to_vec())), value);
+        }
+
+        Ok(Mixed::Array(told))
+    }),
     ("fstat($stream)", |a| {
         let entries = streamed(a, "fstat", |open| open.fstat())?;
 
@@ -38,11 +74,7 @@ pub(super) const SYSTEM: &[(&str, Function)] = &[
     }),
     ("stream_copy_to_stream($from, $to, ?int $length=, int $offset=)", copy),
     ("get_resource_type(mixed $resource)", |a| match at(a, 0) {
-        Mixed::Resource(resource) => {
-            let kind: &[u8] = if resource.is_open() { b"stream" } else { b"Unknown" };
-
-            Ok(Mixed::text(kind))
-        }
+        Mixed::Resource(resource) => Ok(Mixed::text(resource.kind().as_bytes())),
         other => {
             let given = names::type_name(other);
             let why = format!("get_resource_type(): Argument #1 ($resource) must be of type resource, {given} given");
@@ -70,6 +102,23 @@ pub(super) const SYSTEM: &[(&str, Function)] = &[
         Ok(Mixed::Int(i64::from(left)))
     }),
 ];
+
+/// The resource a `proc_` function was given.
+fn process<'call>(a: &'call [Mixed], function: &str) -> Result<&'call Resource, (&'static [u8], String)> {
+    match at(a, 0) {
+        Mixed::Resource(resource) => Ok(resource),
+        other => {
+            let given = names::type_name(other);
+            let why = format!("{function}(): Argument #1 ($process) must be of type resource, {given} given");
+
+            Err((b"TypeError", why))
+        }
+    }
+}
+
+fn not_a_process(function: &str) -> (&'static [u8], String) {
+    (b"TypeError", format!("{function}(): supplied resource is not a valid process resource"))
+}
 
 /// PHP's `stream_copy_to_stream`: the bytes it wrote.
 fn copy(a: &[Mixed]) -> Given {
