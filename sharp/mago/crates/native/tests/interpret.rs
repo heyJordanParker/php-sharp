@@ -2291,6 +2291,73 @@ class Made
 /// PHP 8.5 prints these lines.
 #[cfg(feature = "llvm")]
 #[test]
+fn compiled_php_and_a_text_write_an_element_to_any_target() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br#"<?php
+
+class Made
+{
+    private string $last = '';
+
+    private static int $total = 0;
+
+    private function walk(): string
+    {
+        $out = '';
+        foreach (['p' => [1, 'x' => 2], 'q' => [3, 'x' => 4]] as $key => [0 => $a, 'x' => $b]) {
+            $out .= "$key$a$b ";
+        }
+        foreach ([[1, [2, 3]]] as list($a, list(, $b))) {
+            $out .= "$a$b ";
+        }
+        $keys = [];
+        $values = [];
+        foreach (['m' => 'n'] as $keys[] => $values['v']) {
+            $out .= "{$keys[0]}{$values['v']} ";
+        }
+        foreach (['s', 't'] as $this->last) {
+        }
+        foreach ([5, 6] as self::$total) {
+        }
+        [$c, $d] = [1, 3];
+        [$c, $d] = [$d, $c];
+        $last = $this->last;
+        $total = self::$total;
+
+        return $out . "$last$total $c$d\n";
+    }
+
+    public static function start(string $text): int
+    {
+        $made = new Made();
+        $all = $made->walk();
+        eval($text);
+        return 0;
+    }
+}
+"#;
+    let text = r#"
+echo $all;
+$o = [];
+foreach ([[1, 2], [3, 4]] as [$a, $o['b']]) { echo "$a{$o['b']} "; }
+foreach (['k' => 'v'] as $o['key'] => $o['value']) { echo "{$o['key']}{$o['value']} "; }
+function pairs() { yield [1, 2] => [3, 4]; }
+foreach (pairs() as $key => [$c, $d]) { echo "$key[0]$key[1]$c$d "; }
+[$a, [$o['c']]] = [7, [8]];
+echo "$a{$o['c']}", PHP_EOL;
+"#;
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(text.as_bytes().to_vec())]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    assert_eq!(compiled(&program)?, "p12 q34 13 mn t6 31\n12 34 kv 1234 78\n0\n");
+
+    Ok(())
+}
+
+/// PHP 8.5 prints these lines.
+#[cfg(feature = "llvm")]
+#[test]
 fn a_method_that_reaches_its_end_gives_null_or_throws_php_s_type_error() -> Result<(), Box<dyn std::error::Error>> {
     let source = b"<?php
 
