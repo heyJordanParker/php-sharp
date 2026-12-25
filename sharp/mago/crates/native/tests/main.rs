@@ -635,7 +635,12 @@ class Reads
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     let printed = String::from_utf8(output.stdout)?;
-    assert!(printed.ends_with("aa:2:nnn aa:2:nnn bb:1:nnn bb:1:nnn moved:2:nnn nnn othernnnlist1namebb list2othernnnnamemoved\n"), "{printed}");
+    assert!(
+        printed.ends_with(
+            "aa:2:nnn aa:2:nnn bb:1:nnn bb:1:nnn moved:2:nnn nnn othernnnlist1namebb list2othernnnnamemoved\n"
+        ),
+        "{printed}"
+    );
     assert!(printed.contains("Undefined property: stdClass::$missing in Reads.php on line"), "{printed}");
 
     Ok(())
