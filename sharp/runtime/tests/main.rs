@@ -6,6 +6,7 @@ mod base64;
 mod bcmath;
 mod builtin;
 mod constants;
+mod copies;
 mod csv;
 mod cycles;
 mod date;
