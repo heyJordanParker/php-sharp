@@ -7641,5 +7641,65 @@ Cannot access protected constant App\Limits::HIDDEN
 OUTPUT
 echo "The native program's constant values ran as expected."
 
+# A field of a backed machine, read by `parse` from its case's value, spec section 10.
+cd "$project"
+"$sharp" new console machine-parse-app
+cd machine-parse-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Throwable;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        Map<string, Any?> row = ["status": "draft", "title": "Home"];
+        const page = typeof(Page).parse(row).unwrap();
+        this.console.writeLine(`${page.title} ${page.status == LinkStatus.Draft}`);
+        try { this.console.writeLine(`${typeof(Page).parse(["status": "published", "title": "a"]).unwrap().status == LinkStatus.Published}`); } catch (Throwable failure) { this.console.writeLine(failure.getMessage()); }
+        try { this.console.writeLine(`${typeof(Page).parse(["status": "gone", "title": "a"]).unwrap().status == LinkStatus.Published}`); } catch (Throwable failure) { this.console.writeLine(failure.getMessage()); }
+        try { this.console.writeLine(`${typeof(Page).parse(["status": 5, "title": "a"]).unwrap().status == LinkStatus.Published}`); } catch (Throwable failure) { this.console.writeLine(failure.getMessage()); }
+        try { this.console.writeLine(`${typeof(Page).parse(["status": null, "title": "a"]).unwrap().status == LinkStatus.Published}`); } catch (Throwable failure) { this.console.writeLine(failure.getMessage()); }
+        try { typeof(Page).parse(["title": 5]).unwrap(); } catch (Throwable failure) { this.console.writeLine(failure.getMessage()); }
+    }
+}
+SHARP
+cat > app/Page.sharp <<'SHARP'
+namespace App;
+
+internal class Page
+{
+    public Page(public string title { get; }) { }
+
+    public LinkStatus status { get; private set; } = LinkStatus.enter();
+}
+SHARP
+cat > app/LinkStatus.sharp <<'SHARP'
+namespace App;
+
+internal machine LinkStatus : string
+{
+    case Draft = "draft" { public LinkStatus.Published publish() => LinkStatus.Published; }
+    final case Published = "published";
+
+    public static LinkStatus.Draft enter() => LinkStatus.Draft;
+}
+SHARP
+"$sharp" debug native "$project/machine-parse" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/machine-parse" > machine-parse.out
+diff - machine-parse.out <<'OUTPUT'
+Home true
+true
+status: expected draft or published, got string 'gone'
+status: expected draft or published, got int 5
+status: expected draft or published, got null
+title: expected string, got int 5
+OUTPUT
+echo "The native program's machine parse ran as expected."
+
 cd "$root"
 "$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" sharp/bin/spec --native "$SHARP_RUNTIME_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES" "$sharp"
