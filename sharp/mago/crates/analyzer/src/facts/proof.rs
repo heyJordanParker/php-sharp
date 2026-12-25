@@ -565,7 +565,7 @@ impl Path<'_, '_, '_> {
             let Some(condition) = metadata.condition.as_deref() else {
                 continue;
             };
-            let passed = passed(metadata, arguments);
+            let passed = passed(metadata, object, arguments);
             let terms: Vec<Term> = passed
                 .iter()
                 .enumerate()
