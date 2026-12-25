@@ -580,6 +580,58 @@ class Numbers
 }
 
 #[test]
+fn a_package_s_property_reads_find_each_object_s_own_value() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br"<?php
+
+class Reads
+{
+    private static function read(object $bag): string
+    {
+        return $bag->name . ':' . count($bag->list) . ':' . $bag->other->name . ' ';
+    }
+
+    public static function run(int $turns): string
+    {
+        $inner = new \stdClass();
+        $inner->name = str_repeat('n', 3);
+        $first = new \stdClass();
+        $first->name = str_repeat('a', 2);
+        $first->list = [1, 2];
+        $first->other = $inner;
+        $second = new \stdClass();
+        $second->gone = 1;
+        $second->other = $inner;
+        $second->list = [3];
+        $second->name = str_repeat('b', 2);
+        unset($second->gone);
+        $seen = '';
+        for ($i = 0; $i < $turns; $i++) {
+            $seen = self::read($first) . self::read($first) . self::read($second) . self::read($second);
+        }
+        unset($first->name);
+        $first->name = 'moved';
+
+        return $seen . self::read($first) . $inner->name . $inner->missing;
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(1000)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) = mago_native::php::lower(&[("Reads.php", &source[..])], b"Reads", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0) })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    let printed = String::from_utf8(output.stdout)?;
+    assert!(printed.ends_with("aa:2:nnn aa:2:nnn bb:1:nnn bb:1:nnn moved:2:nnn nnn\n"), "{printed}");
+    assert!(printed.contains("Undefined property: stdClass::$missing in Reads.php on line"), "{printed}");
+
+    Ok(())
+}
+
+#[test]
 fn a_package_s_exceptions_give_php_s_answers() -> Result<(), Box<dyn std::error::Error>> {
     let source = br"<?php
 
@@ -1061,6 +1113,9 @@ fn compiled_code_lays_out_each_object_as_the_runtime_does() -> Result<(), String
         layout::STRING,
         layout::LIST,
         layout::KEYED,
+        layout::ENTRY,
+        layout::ARRAY_OBJECT,
+        layout::DYNAMIC_OBJECT,
         layout::SLOT,
         layout::EXCEPTION_TEXT,
         layout::EXCEPTION,

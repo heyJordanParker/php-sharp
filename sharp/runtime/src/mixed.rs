@@ -1,5 +1,6 @@
 //! A PHP value of any type and PHP's array, with Zend/zend_operators.c's comparisons.
 
+use std::mem::offset_of;
 use std::cmp::Ordering;
 use std::ffi::c_void;
 use std::mem::ManuallyDrop;
@@ -461,6 +462,18 @@ impl Drop for Store {
         }
     }
 }
+
+/// Its tag stands where the body starts, and what it holds a pointer's width further, as `repr(C, u8)` places them.
+pub const ARRAY_OBJECT: Layout = Layout {
+    name: "PHP array",
+    offsets: &[
+        offset_of!(Object<Store>, header),
+        offset_of!(Object<Store>, body),
+        offset_of!(Object<Store>, body) + align_of::<Keyed>(),
+        offset_of!(Object<Store>, body) + align_of::<Keyed>() + offset_of!(Elements<Mixed>, length),
+    ],
+    size: None,
+};
 
 impl Body for Store {
     const TABLES: Option<&'static Tables> = Some(&ARRAYS);

@@ -187,6 +187,10 @@ fn is_mixed(value: BasicValueEnum<'_>) -> bool {
 
 /// The least tag of a value of any type that is a counted object, as sharp/runtime writes it.
 const COUNTED_TAG: u64 = 4;
+/// The tag of a value that holds an object.
+const OBJECT_TAG: u64 = COUNTED_TAG + 2;
+/// The `next` of a table's entry that was removed, as sharp/runtime writes it.
+const GONE: u64 = 0xFFFF_FFFE;
 
 /// The functions of sharp/runtime a program calls.
 #[derive(Clone, Copy)]
@@ -2612,13 +2616,27 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                     });
                 }
                 // Each place in the code that reads a property keeps where it last found it.
-                if matches!(*symbol, "sharp_property" | "sharp_property_isset") {
+                let kept = matches!(*symbol, "sharp_property" | "sharp_property_isset").then(|| {
                     let integer = self.context.i64_type();
                     let kept = self.module.add_global(integer, None, "kept");
                     kept.set_initializer(&integer.const_zero());
                     kept.set_linkage(Linkage::Private);
-                    given.push(kept.as_pointer_value().into());
-                }
+                    kept.as_pointer_value()
+                });
+                given.extend(kept.map(BasicValueEnum::from));
+                // A read finds its property in the code itself where the last read found it, and calls only otherwise.
+                let inline = match (*symbol, kept, arguments.as_slice()) {
+                    ("sharp_property", Some(kept), &[object, name, ..]) if is_mixed(object) => {
+                        let miss = self.block("miss");
+                        let value = self.kept_property(object, name.into_pointer_value(), kept, miss)?;
+                        let done = self.block("done");
+                        let hit = self.builder.get_insert_block().ok_or(Failure::new("a read outside a block"))?;
+                        self.builder.build_conditional_branch(self.context.bool_type().const_all_ones(), done, miss)?;
+                        self.builder.position_at_end(miss);
+                        Some((value, hit, done))
+                    }
+                    _ => None,
+                };
                 let function = self.module.get_function(symbol).unwrap_or_else(|| {
                     let parameters: Vec<BasicMetadataTypeEnum<'context>> =
                         given.iter().map(|argument| argument.get_type().into()).collect();
@@ -2627,6 +2645,15 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 });
                 let passed: Vec<BasicMetadataValueEnum<'context>> = given.iter().copied().map(Into::into).collect();
                 let call = self.builder.build_call(function, &passed, "")?;
+                let mut result = call.try_as_basic_value().basic();
+                if let (Some((value, hit, done)), Some(called)) = (inline, result) {
+                    let miss = self.builder.get_insert_block().ok_or(Failure::new("a read outside a block"))?;
+                    self.builder.build_unconditional_branch(done)?;
+                    self.builder.position_at_end(done);
+                    let either = self.builder.build_phi(called.get_type(), "")?;
+                    either.add_incoming(&[(&value, hit), (&called, miss)]);
+                    result = Some(either.as_basic_value());
+                }
                 for argument in held {
                     self.release(argument)?;
                 }
@@ -2634,7 +2661,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 if matches!(*symbol, "sharp_property_set" | "sharp_unpack" | "sharp_constant" | "sharp_define") {
                     self.crossed()?;
                 }
-                return Ok(call.try_as_basic_value().basic());
+                return Ok(result);
             }
             Expression::Mutate(symbol, place, arguments, returns) => {
                 let (object, slot) = self.place(place)?;
@@ -2684,6 +2711,71 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 self.builder.build_float_to_signed_int(value, integer, "")?.into()
             }
         }))
+    }
+
+    /// The value of a property of an object that holds its properties as an array, where the entry at the position the
+    /// last read found has this name, with a holder of its own. Anything else goes on in `miss`.
+    fn kept_property(
+        &self,
+        object: BasicValueEnum<'context>,
+        name: PointerValue<'context>,
+        kept: PointerValue<'context>,
+        miss: BasicBlock<'context>,
+    ) -> Result<BasicValueEnum<'context>, Failure> {
+        let context = self.context;
+        let (integer, pointer) = (context.i64_type(), context.ptr_type(AddressSpace::default()));
+        let require = |holds: IntValue<'context>| {
+            let next = self.block("holds");
+            self.builder.build_conditional_branch(holds, next, miss)?;
+            self.builder.position_at_end(next);
+
+            Ok::<(), Failure>(())
+        };
+        let equals = |left: IntValue<'context>, right: IntValue<'context>| {
+            self.builder.build_int_compare(IntPredicate::EQ, left, right, "")
+        };
+        let differs = |left: IntValue<'context>, right: IntValue<'context>| {
+            self.builder.build_int_compare(IntPredicate::NE, left, right, "")
+        };
+        let load = |layout: StructType<'context>, held: PointerValue<'context>, field: u32| {
+            let slot = self.builder.build_struct_gep(layout, held, field, "")?;
+            let of = layout.get_field_type_at_index(field).ok_or(Failure::new("a layout without the field"))?;
+
+            Ok::<BasicValueEnum<'context>, Failure>(self.builder.build_load(of, slot, "")?)
+        };
+        let [word, tag] = self.words(object)?;
+        require(equals(tag, integer.const_int(OBJECT_TAG, false))?)?;
+        let object = self.builder.build_int_to_ptr(word, pointer, "")?;
+        let table = load(layouts::header(context), object, 1)?.into_pointer_value();
+        let dynamic = self.module.get_global("sharp_dynamic").unwrap_or_else(|| {
+            self.module.add_global(context.i8_type(), None, "sharp_dynamic")
+        });
+        let table = self.builder.build_ptr_to_int(table, integer, "")?;
+        let dynamic = self.builder.build_ptr_to_int(dynamic.as_pointer_value(), integer, "")?;
+        require(equals(table, dynamic)?)?;
+        let properties = self.builder.build_struct_gep(layouts::dynamic(context), object, 2, "")?;
+        let array = self.builder.build_load(pointer, properties, "")?.into_pointer_value();
+        let listed = load(layouts::array(context), array, 1)?.into_int_value();
+        require(equals(listed, context.i8_type().const_int(1, false))?)?;
+        let table = load(layouts::array(context), array, 2)?.into_pointer_value();
+        let used = load(layouts::keyed(context), table, 4)?.into_int_value();
+        let position = self.builder.build_load(integer, kept, "")?.into_int_value();
+        require(self.builder.build_int_compare(IntPredicate::ULT, position, used, "")?)?;
+        let entries = load(layouts::keyed(context), table, 3)?.into_pointer_value();
+        // SAFETY: the position is one of the table's places.
+        let entry = unsafe { self.builder.build_gep(layouts::entry(context), entries, &[position], "")? };
+        let number = context.i32_type();
+        let next = load(layouts::entry(context), entry, 3)?.into_int_value();
+        require(differs(next, number.const_int(GONE, false))?)?;
+        let mark = load(layouts::entry(context), entry, 2)?.into_int_value();
+        require(differs(mark, number.const_zero())?)?;
+        let key = load(layouts::entry(context), entry, 1)?.into_int_value();
+        require(equals(key, self.builder.build_ptr_to_int(name, integer, "")?)?)?;
+        let value = value_type(context, Type::Mixed);
+        let value = self.builder.build_load(value, entry, "")?;
+        self.retain(value)?;
+
+        Ok(value)
     }
 
     fn retain(&self, value: BasicValueEnum<'context>) -> Result<(), Failure> {

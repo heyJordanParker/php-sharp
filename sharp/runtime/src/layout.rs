@@ -9,8 +9,11 @@ pub struct Layout {
     pub size: Option<usize>,
 }
 
+pub use crate::mixed::ARRAY_OBJECT;
 pub use crate::throw::EXCEPTION;
 pub use crate::throw::EXCEPTION_TEXT;
+pub use crate::value::DYNAMIC_OBJECT;
+pub use crate::value::ENTRY;
 pub use crate::value::HANDLES;
 pub use crate::value::HEADER;
 pub use crate::value::KEYED;

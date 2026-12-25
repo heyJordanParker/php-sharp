@@ -23,13 +23,16 @@ pub fn measured() -> Result<Vec<Measured>, String> {
     let (_, machine) = super::machine()?;
     let target = machine.get_target_data();
     let exception = context.struct_type(&exception(&context), false);
-    let objects: [(&'static str, BasicTypeEnum<'_>); 9] = [
+    let objects: [(&'static str, BasicTypeEnum<'_>); 12] = [
         ("header", header(&context).into()),
         ("table", table(&context).into()),
         ("handles", handles(&context).into()),
         ("string", string(&context).into()),
         ("List", list(&context).into()),
         ("Map and Set", keyed(&context).into()),
+        ("table entry", entry(&context).into()),
+        ("PHP array", array(&context).into()),
+        ("object of the program's properties", dynamic(&context).into()),
         ("Map value's slot", slot(&context)),
         ("exception's text", text(&context).into()),
         ("exception", exception.into()),
@@ -92,8 +95,29 @@ pub(super) fn list(context: &Context) -> StructType<'_> {
 /// The start of a `Map` or a `Set`, which compiled code reads: the number of its entries.
 pub(super) fn keyed(context: &Context) -> StructType<'_> {
     let integer = context.i64_type();
+    let pointer = context.ptr_type(AddressSpace::default());
 
-    context.struct_type(&[integer.into(), context.ptr_type(AddressSpace::default()).into(), integer.into()], false)
+    context.struct_type(&[integer.into(), pointer.into(), integer.into(), pointer.into(), integer.into()], false)
+}
+
+/// One entry of a table: its value's slot, its key's word, the key's mark and the next of its chain.
+pub(super) fn entry(context: &Context) -> StructType<'_> {
+    let number = context.i32_type();
+
+    context.struct_type(&[slot(context), context.i64_type().into(), number.into(), number.into()], false)
+}
+
+/// PHP's `array`: its header, 0 for a list and 1 for a table, where its values or its table stand, and a list's length.
+pub(super) fn array(context: &Context) -> StructType<'_> {
+    let pointer = context.ptr_type(AddressSpace::default());
+    let held = [header(context).into(), context.i8_type().into(), pointer.into(), context.i64_type().into()];
+
+    context.struct_type(&held, false)
+}
+
+/// An object that holds the properties the program gave it: its header, its number and the slot of their array.
+pub(super) fn dynamic(context: &Context) -> StructType<'_> {
+    context.struct_type(&[header(context).into(), context.i64_type().into(), slot(context)], false)
 }
 
 /// The bytes compiled code writes a value of a `Map` in.

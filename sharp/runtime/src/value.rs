@@ -939,8 +939,16 @@ pub const KEYED: Layout = Layout {
         offset_of!(Object<Entries>, header.holders),
         offset_of!(Object<Entries>, header.table),
         offset_of!(Object<Entries>, body.length),
+        offset_of!(Object<Entries>, body.listed.start),
+        offset_of!(Object<Entries>, body.listed.length),
     ],
     size: None,
+};
+
+pub const ENTRY: Layout = Layout {
+    name: "table entry",
+    offsets: &[offset_of!(Entry, value), offset_of!(Entry, word), offset_of!(Entry, mark), offset_of!(Entry, next)],
+    size: Some(size_of::<Entry>()),
 };
 
 impl Entries {
@@ -1234,6 +1242,16 @@ struct Dynamic {
     properties: Cell<Slot>,
 }
 
+pub const DYNAMIC_OBJECT: Layout = Layout {
+    name: "object of the program's properties",
+    offsets: &[
+        offset_of!(Object<Dynamic>, header),
+        offset_of!(Object<Dynamic>, body.number),
+        offset_of!(Object<Dynamic>, body.properties),
+    ],
+    size: Some(size_of::<Object<Dynamic>>()),
+};
+
 impl Body for Dynamic {
     const VISIT: Option<Visit> = Some(visit_dynamic);
 }
@@ -1252,6 +1270,7 @@ unsafe extern "C" fn visit_dynamic(object: NonNull<Header>, each: Each, context:
     unsafe { each(held.properties.as_ptr().cast::<*mut Header>(), context) };
 }
 
+#[unsafe(export_name = "sharp_dynamic")]
 static DYNAMIC: Table = Table { free: Object::<Dynamic>::free, visit: Some(visit_dynamic), numbered: 1 };
 
 static FIELDS: Table = Table { free: Object::<Fields>::free, visit: Some(visit_fields), numbered: 1 };
