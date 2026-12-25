@@ -61,6 +61,7 @@ use crate::effects::ReadonlyCall;
 use crate::error::AnalysisError;
 use crate::expression::access::is_call_of_mixed_kinds;
 use crate::expression::binary::utils::display_operand;
+use crate::expression::call::record_language_call;
 use crate::expression::constant_access::field_storage;
 use crate::expression::instantiation::bare_generic_class;
 use crate::expression::is_refused_type;
@@ -389,8 +390,8 @@ pub fn resolve_method_targets<'ctx, 'ast, 'arena>(
 
     let mut missing: HashSet<(Word, Word)> = HashSet::default();
     let mut collection_parts = Vec::new();
-    if let Some(object_type) = artifacts.get_expression_type(object) {
-        let receivers = get_receiver_atomics(context, block_context, artifacts, object, object_type);
+    if let Some(object_type) = artifacts.get_rc_expression_type(object).cloned() {
+        let receivers = get_receiver_atomics(context, block_context, artifacts, object, &object_type);
         let mut object_atomics = receivers.iter().map(|atomic| (atomic, atomic)).collect::<Vec<_>>();
 
         while let Some((object_atomic, written_atomic)) = object_atomics.pop() {
@@ -414,7 +415,7 @@ pub fn resolve_method_targets<'ctx, 'ast, 'arena>(
             if object_atomic.is_null() {
                 result.encountered_null = true;
                 if !is_null_safe {
-                    result.has_invalid_target |= report_method_access_on_null(context, object, object_type);
+                    result.has_invalid_target |= report_method_access_on_null(context, object, &object_type);
                 }
 
                 continue;
@@ -430,6 +431,14 @@ pub fn resolve_method_targets<'ctx, 'ast, 'arena>(
                 && lacks_member(context.codebase, object_atomic, word(name.value))
                 && let Some((_, element)) = get_iterable_parameters(object_atomic, context.codebase)
             {
+                record_language_call(
+                    context.codebase,
+                    artifacts,
+                    &block_context.scope,
+                    &TUnion::from_atomic(object_atomic.clone()),
+                    "elements",
+                    selector.span(),
+                );
                 collection_parts.push(TAtomic::Iterable(TIterable::sharp_of(Arc::new(element))));
                 continue;
             }
