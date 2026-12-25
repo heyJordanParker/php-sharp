@@ -40,6 +40,7 @@ use sharp_runtime::string::substr_replace;
 use sharp_runtime::string::trim;
 use sharp_runtime::string::ucfirst;
 use sharp_runtime::string::ucwords;
+use sharp_runtime::value::Text;
 
 #[test]
 fn strlen_counts_bytes() {
@@ -386,7 +387,7 @@ fn metaphone_sounds_words_as_php_does() {
 
 #[test]
 fn strtok_goes_on_where_its_last_token_ended() {
-    let next = |text: Option<&[u8]>| string::strtok(text, b" ,", &mut |_| {});
+    let next = |text: Option<&[u8]>| string::strtok(text.map(|text| Text::new(text.to_vec())), b" ,", &mut |_| {});
 
     assert_eq!(next(Some(b" a,,b ")), Some(b"a".to_vec()));
     assert_eq!(next(None), Some(b"b".to_vec()));
