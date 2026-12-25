@@ -2172,7 +2172,11 @@ class Made
 
     let output = compiled(&Program { classes, functions, main: FunctionId(0) })?;
 
-    assert!(output.starts_with(STD_CLASS_STARTS) && output.ends_with("Ada 4 Ada!\nname;count;inner;Ada!\nyn\nnn\n"), "{output}");
+    // A compiled property read has no site yet, so its warning names no file or line.
+    assert_eq!(
+        output,
+        "\nWarning: Undefined property: stdClass::$missing in  on line 0\nAda 4 Ada!\nname;count;inner;Ada!\nyn\nnn\n"
+    );
 
     Ok(())
 }
