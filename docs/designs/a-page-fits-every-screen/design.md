@@ -178,7 +178,7 @@ unchanged
 
 Decisions: none.
 
-Designs: `a-program-opens-pages-in-chrome/design.md` brings `Page`, and `tests-that-click/design.md` opens the app's page in a test. Both come first. `a-test-runs-on-many-values/design.md` makes the long and short names.
+Designs: `a-program-opens-pages-in-chrome/design.md` brings `Page`, and `tests-that-click/design.md` opens the app's page in a test. Both come first. `a-test-runs-on-many-values/design.md` lets one test try many names.
 
 ## Overlaps
 
