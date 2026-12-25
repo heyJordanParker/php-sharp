@@ -3136,9 +3136,14 @@ impl<'program> Front<'program, '_> {
                 ClassLikeMember::Method(method) => match self.declared_method(method, &type_parameters) {
                     Ok(mut declared) => {
                         let key = self.key(class);
-                        declared.when_used =
-                            [b"sharp\\listmembers".as_slice(), b"sharp\\text\\stringmembers", b"sharp\\encoding\\json"]
-                                .contains(&key.as_slice());
+                        declared.when_used = [
+                            b"sharp\\listmembers".as_slice(),
+                            b"sharp\\text\\stringmembers",
+                            b"sharp\\encoding\\json",
+                            b"sharp\\int",
+                            b"sharp\\float",
+                        ]
+                        .contains(&key.as_slice());
                         // An interface's slot takes each argument as written, so it has no `...`.
                         if declared.variadic && class.inheritance.is_some() {
                             return self.refuse(method, "A `...` method of a class that names an interface");
