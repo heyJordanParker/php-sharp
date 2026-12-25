@@ -574,6 +574,16 @@ pub fn unset_path(value: Mixed, keys: &[Mixed]) -> Mixed {
     Mixed::Array(array)
 }
 
+/// Gives an exception the file and line PHP sets where `new` runs, and any other value back as it is.
+#[must_use]
+pub fn sited(value: Mixed, file: Mixed, line: Mixed) -> Mixed {
+    if is_a(&value, b"Exception") || is_a(&value, b"Error") {
+        drop(invoke_method(b"__sharpSite", vec![value.clone(), file, line], b""));
+    }
+
+    value
+}
+
 /// The exception compiled code threw at the last call by name, which is no longer on its way out.
 #[must_use]
 pub fn thrown() -> Option<Mixed> {
@@ -738,7 +748,9 @@ fn compiled_throwable(value: Mixed) -> Option<Mixed> {
     let previous = read(b"getPrevious");
     let previous = compiled_throwable(previous).unwrap_or(Mixed::Null);
 
-    Some(invoke_new(&above, vec![read(b"getMessage"), read(b"getCode"), previous]))
+    let made = invoke_new(&above, vec![read(b"getMessage"), read(b"getCode"), previous]);
+
+    Some(sited(made, read(b"getFile"), read(b"getLine")))
 }
 
 /// The object of a `?Throwable` argument a call by name passes, with its holder, or null.
