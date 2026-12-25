@@ -114,7 +114,7 @@ RUN apt-get update \
 # RUSTUP_HOME, which every cargo of the engine and of sharp/bin/build-mago runs. Every user reads and writes ELAN_HOME,
 # and reads RUSTUP_HOME, so a container run with sharp/docker/run's --user finds both. A Rust pin that moves without
 # this file fails rustup, which can't install the new toolchain into a RUSTUP_HOME the run's user can't write.
-ARG RUST_TOOLCHAIN=1.97.0
+ARG RUST_TOOLCHAIN=1.97.1
 ENV ELAN_HOME=/opt/elan RUSTUP_HOME=/opt/rustup PATH=/opt/actionlint:$PATH
 COPY --from=tools /opt/ /opt/
 RUN "$ELAN_HOME"/toolchains/*/bin/lake --version \
