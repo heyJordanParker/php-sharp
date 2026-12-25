@@ -321,15 +321,25 @@ pub fn str_replace(search: &[&[u8]], replace: &[&[u8]], subject: &[u8]) -> Vec<u
     str_replace_counting(search, replace, subject, &mut 0)
 }
 
+/// The longest text `str_ireplace` searches as it is. A longer one is lowered once, which costs less than a search
+/// that starts again at each match.
+const SEARCHED_IN_PLACE: usize = 256;
+
 /// PHP's `str_ireplace`: [`str_replace_counting`], whose ASCII letters match in either case.
 #[must_use]
 pub fn str_ireplace_counting(search: &[&[u8]], replace: &[&[u8]], subject: &[u8], count: &mut usize) -> Vec<u8> {
     let mut text = Cow::Borrowed(subject);
     for (at, needle) in search.iter().enumerate().filter(|(_, needle)| !needle.is_empty()) {
         let replacement = replace.get(at).copied().unwrap_or_default();
-        let after = |from: usize| find_caseless(&text[from..], needle).map(|found| from + found);
-        let found = std::iter::successors(after(0), |&last| after(last + needle.len()));
-        if let Some(replaced) = replaced(&text, found, needle.len(), replacement, count) {
+        let given_way = if text.len() <= SEARCHED_IN_PLACE {
+            let after = |from: usize| find_caseless(&text[from..], needle).map(|found| from + found);
+            let found = std::iter::successors(after(0), |&last| after(last + needle.len()));
+            replaced(&text, found, needle.len(), replacement, count)
+        } else {
+            let (lowered, needle) = (text.to_ascii_lowercase(), needle.to_ascii_lowercase());
+            replaced(&text, memmem::find_iter(&lowered, &needle), needle.len(), replacement, count)
+        };
+        if let Some(replaced) = given_way {
             text = Cow::Owned(replaced);
         }
     }
