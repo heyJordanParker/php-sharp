@@ -21,22 +21,26 @@ pub fn new() -> Mixed {
     Mixed::Object(Reference::dynamic())
 }
 
-/// What `$object->name` reads, with PHP's warning where nothing holds the name.
+/// What `$object->name` reads, with PHP's warning at the line of the file where nothing holds the name.
 #[must_use]
-pub fn property(object: &Mixed, name: &Text) -> Mixed {
+pub fn property(object: &Mixed, name: &Text, file: &[u8], line: i64) -> Mixed {
+    let warn = |message: String| names::calling_at(file, line, || names::warn(&message));
     let Mixed::Object(held) = object else {
-        names::warn(&format!("Attempt to read property \"{}\" on {}", shown(name), names::type_name(object)));
+        warn(format!("Attempt to read property \"{}\" on {}", shown(name), names::type_name(object)));
         return Mixed::Null;
     };
-    let shape = names::shape(held);
-    let found = shape.as_ref().and_then(|shape| shape.properties.iter().find(|property| *property.name == **name));
-    match found {
-        Some(property) => property.value.clone(),
-        None => {
-            let class = shape.map_or_else(Vec::new, |shape| shape.class);
-            names::warn(&format!("Undefined property: {}::${}", String::from_utf8_lossy(&class), shown(name)));
-            Mixed::Null
-        }
+
+    find(held, name).unwrap_or_else(|| {
+        let class = names::class_of(object, b"");
+        warn(format!("Undefined property: {}::${}", String::from_utf8_lossy(&class), shown(name)));
+        Mixed::Null
+    })
+}
+
+fn find(object: &Reference, name: &Text) -> Option<Mixed> {
+    match object.with_properties(|properties| properties.get(&Key::Text(name.clone()))) {
+        Some(found) => found,
+        None => names::field(object, name),
     }
 }
 
@@ -62,9 +66,7 @@ pub fn isset(object: &Mixed, name: &Text) -> bool {
         return false;
     };
 
-    names::shape(held).is_some_and(|shape| {
-        shape.properties.iter().any(|property| *property.name == **name && !matches!(property.value, Mixed::Null))
-    })
+    find(held, name).is_some_and(|value| !matches!(value, Mixed::Null))
 }
 
 /// Runs PHP's `unset` of `$object->name`.
@@ -142,10 +144,9 @@ fn entry(subject: &Mixed, from: i64) -> Option<(usize, Key, Mixed)> {
     let from = usize::try_from(from).ok()?;
     let found = match subject {
         Mixed::Array(array) => array.entry_from(from),
-        Mixed::Object(object) => {
-            let properties = object.properties().unwrap_or_else(|| panic!("a `foreach` over a declared class"));
-            properties.entry_from(from)
-        }
+        Mixed::Object(object) => object
+            .with_properties(|properties| properties.entry_from(from))
+            .unwrap_or_else(|| panic!("a `foreach` over a declared class")),
         _ => None,
     };
 
@@ -183,7 +184,7 @@ pub unsafe extern "C" fn sharp_property(
     // SAFETY: as above.
     let line = borrowed(unsafe { &*line });
 
-    names::Words::new(names::calling_at(&file, crate::compiled::int(&line), || property(&object, &name)))
+    names::Words::new(property(&object, &name, &file, crate::compiled::int(&line)))
 }
 
 /// # Safety
