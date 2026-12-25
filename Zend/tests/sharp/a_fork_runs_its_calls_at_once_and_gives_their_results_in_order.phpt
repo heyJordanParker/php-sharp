@@ -3,17 +3,23 @@ A fork the driver serves starts its calls together, so they end in the order the
 --FILE--
 <?php
 
-function sleeper(string $name, int $milliseconds): Generator
+// Waits at least once, and until the call `$after` names ended, so no clock orders the calls. The count ends the wait
+// of a call whose `$after` never runs beside it.
+function call(string $name, ?string $after = null): Generator
 {
-    yield "sleep\n$milliseconds";
+    $waits = 0;
+    do {
+        yield "sleep\n1";
+    } while ($after !== null && empty($GLOBALS[$after]) && ++$waits < 5000);
     echo "$name ended\n";
+    $GLOBALS[$name] = true;
 
     return strtoupper($name);
 }
 
 function main(): Generator
 {
-    $results = yield [1, 0, [sleeper('a', 120), sleeper('b', 20), sleeper('c', 60)]];
+    $results = yield [1, 0, [call('a', 'c'), call('b'), call('c', 'b')]];
     echo implode(',', $results), "\n";
 
     return count($results);
