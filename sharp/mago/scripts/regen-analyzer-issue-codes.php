@@ -390,7 +390,6 @@ final class AnalyzerCodeModuleGenerator
         'failed-extension-host',
         'invalid-law',
         'interface-law-implementer',
-        'law-checker-unavailable',
         'unmodeled-construct',
         'missing-super-call',
         'named-constructor-without-new',

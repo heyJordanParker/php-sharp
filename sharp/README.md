@@ -120,14 +120,7 @@ sharp.compile_command => no value => no value
 
 `sharp.compile_command` is the engine's one setting. It stays empty in production, and [Development](#development) says what it does in a dev container.
 
-`ghcr.io/heyjordanparker/php-sharp:<version>-dev` is the same image with the Lean version that release's `sharp` proves laws with already installed, so a `sharp build` with laws in a container built from it downloads nothing, and with the sampling profiler `excimer`, which a framework app's development image installs. Both images set `XDG_CACHE_HOME` to `/var/cache`, so Mago's cache folder is `/var/cache/mago` for every user, and every user can read and write it, so a container run with `--user` finds the Lean too. The first compile with laws still builds the law checker's library there, in a few seconds. Lean takes about 3 GB, so build a dev container or a CI job on `<version>-dev` and a production image on `<version>`.
-
-A project's own image reuses that Lean by starting `FROM ghcr.io/heyjordanparker/php-sharp:<version>-dev`, or, on the runtime image, by copying Mago's cache folder from the `-dev` image:
-
-```dockerfile
-FROM ghcr.io/heyjordanparker/php-sharp:<version>
-COPY --from=ghcr.io/heyjordanparker/php-sharp:<version>-dev /var/cache/mago /var/cache/mago
-```
+`ghcr.io/heyjordanparker/php-sharp:<version>-dev` is the same image with the sampling profiler `excimer`, which a framework app's development image installs. Both images set `XDG_CACHE_HOME` to `/var/cache`, so Mago's cache folder is `/var/cache/mago` for every user, and every user can read and write it, so a container run with `--user` proves laws too. `sharp` carries the law checker, so a compile with laws downloads nothing. The first one unpacks the checker there.
 
 `sharp/docker/runtime/runtime.Dockerfile` builds the engine with docker-library's `8.5/trixie/zts` recipe, from this repository's source instead of the php.net tarball, with `ext/sharp` built in, then copies `php-http`, PHP#'s server in `sapi/http`, which a CI job builds in release against that engine and which the release's archive ships as built, into `/usr/local/libexec/sharp`. The build stages keep docker-library's layout and its `docker-php-*` scripts, which are verbatim copies, with `zts/docker-php-entrypoint` from docker-library's `zts` variant, and `install-php-extensions` 2.13.2 is pinned, and the image's last stages copy only `sharp`, the library links and `libexec/sharp`, so the image holds none of them. The PECL extensions' sources are fetched by their releases' commits, and the `install-php-extensions` script and the PEAR installer are checked against their SHA-256s, all in the tools image, so the image build downloads none of them from github.com. Compare the Dockerfile, the shared scripts and `zts/docker-php-entrypoint` with docker-library's `8.5/trixie/zts` on every merge from it. The image holds no app and names no front controller: it exposes port 8080 and stops on `SIGTERM`, and the app's image names what php-http runs.
 

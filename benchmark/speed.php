@@ -4,8 +4,9 @@ declare(strict_types=1);
 
 /*
  * Measures what proving and compiling cost, in counts that don't depend on the machine's load, and compares them with
- * a baseline: each law's Lean heartbeats, which Lean counts the same on every run of the same input, and the
- * instructions sharp's own process retires for a one-file edit, on one worker thread, so no scheduling changes its work.
+ * a baseline: each law's Lean heartbeats, which Lean counts within a few thousand on every run of the same input, and
+ * the instructions sharp's own process retires for a one-file edit, on one worker thread, so no scheduling changes its
+ * work.
  * valgrind's cachegrind counts them on Linux, whose hosted runners expose no hardware counter, and `/usr/bin/time -l`
  * on macOS. Lean's work, the cold compiles' proving, is what the heartbeats count.
  *
