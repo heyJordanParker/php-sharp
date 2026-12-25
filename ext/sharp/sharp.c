@@ -19804,6 +19804,48 @@ static void sharp_read_string_keyed_map(zval *value)
 	ZVAL_OBJ(value, &map->std);
 }
 
+/* The Map a parse makes of the PHP array `value` for keys of the class `keys`, a backed enum or a struct backed by an int
+ * or a string, each key read from its JSON key text as a value of `keys` is read. A key that reads as none stays as it
+ * is, and the check of the Map's type reports it. */
+static void sharp_read_class_keyed_map(const sharp_type *keys, zval *value, sharp_read *read)
+{
+	zend_class_entry *ce = zend_lookup_class(keys->class_name);
+	zend_function *parse = ce && sharp_backed_value_method(ce, true)
+		? zend_hash_str_find_ptr(&ce->function_table, "parse", sizeof("parse") - 1) : NULL;
+	/* PHP's array holds an all-digit key as an int, which a key backed by a string reads as its digits. */
+	bool text = parse ? ZEND_TYPE_CONTAINS_CODE(parse->common.arg_info[0].type, IS_STRING)
+		: ce && (ce->ce_flags & ZEND_ACC_ENUM) && ce->enum_backing_type == IS_STRING;
+
+	sharp_table_object *map = sharp_table_object_create(sharp_ce_map, zend_hash_num_elements(Z_ARRVAL_P(value)));
+	size_t length = read->found.path.s ? ZSTR_LEN(read->found.path.s) : 0;
+	zend_ulong index;
+	zend_string *name;
+	zval *element;
+	ZEND_HASH_FOREACH_KEY_VAL(Z_ARRVAL_P(value), index, name, element) {
+		zval key;
+		if (name) {
+			ZVAL_STR_COPY(&key, name);
+		} else if (text) {
+			ZVAL_STR(&key, zend_long_to_str((zend_long) index));
+		} else {
+			ZVAL_LONG(&key, (zend_long) index);
+		}
+		sharp_path_element(&read->found.path, index, name, true);
+		sharp_read_value(keys, &key, read);
+		if (read->found.path.s) {
+			ZSTR_LEN(read->found.path.s) = length;
+		}
+		bool put = !EG(exception) && sharp_table_put(&map->table, &key, element);
+		zval_ptr_dtor(&key);
+		if (!put) {
+			OBJ_RELEASE(&map->std);
+			return;
+		}
+	} ZEND_HASH_FOREACH_END();
+	zval_ptr_dtor(value);
+	ZVAL_OBJ(value, &map->std);
+}
+
 /* The place of the union member `member`, at `index` in the union's own order, in `order`, the classes and scalar
  * types a field's declaration writes in its order, `App.Card, App.Bank` or `string, int`. A member `order` doesn't
  * name comes after every one it names, in the union's own order. */
@@ -20257,6 +20299,8 @@ static void sharp_read_value(const sharp_type *type, zval *value, sharp_read *re
 				}
 				if (php_array && keyed && type->members[0]->built_in == SHARP_BUILT_IN_STRING) {
 					sharp_read_string_keyed_map(value);
+				} else if (keyed && type->members[0]->kind == SHARP_TYPE_NAMED && type->members[0]->class_name) {
+					sharp_read_class_keyed_map(type->members[0], value, read);
 				} else {
 					sharp_read_collection(keyed ? sharp_ce_map : sharp_ce_set, value);
 				}
