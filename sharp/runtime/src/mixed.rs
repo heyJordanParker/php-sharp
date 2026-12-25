@@ -801,8 +801,13 @@ impl Array {
         if entries.iter().zip(0..).all(|((key, _), at)| *key == Key::Word(at)) {
             return Self::from(entries.into_iter().map(|(_, value)| value).collect::<Vec<_>>());
         }
+        Self::keyed(entries.into_iter())
+    }
+
+    /// The array of entries whose keys all differ and are not a list's.
+    pub(crate) fn keyed(entries: impl ExactSizeIterator<Item = (Key, Mixed)>) -> Self {
         let mut table = Keyed::of_mixed();
-        table.fill(entries.into_iter().map(|(key, value)| (key, value.into_slot())));
+        table.fill(entries.map(|(key, value)| (key, value.into_slot())));
 
         Self(Reference::new(Store::Table(table)))
     }
