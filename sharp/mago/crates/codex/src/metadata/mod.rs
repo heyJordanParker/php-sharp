@@ -270,7 +270,7 @@ pub struct CodebaseMetadata {
     /// Map from a function/method identifier tuple `(scope_id, function_id)` to its metadata (`FunctionLikeMetadata`).
     /// `scope_id` is the FQCN for methods or often `Word::empty()` for global functions. Each copy of the codebase
     /// shares an entry until it changes it.
-    pub function_likes: StableMap<(Word, Word), Shared<FunctionLikeMetadata>>,
+    pub function_likes: crate::member_reads::FunctionLikes,
     /// Stores the kind (Class, Interface, etc.) for every known symbol FQCN.
     pub symbols: Symbols,
     /// Map from global constant FQN (`Word`) to its metadata (`ConstantMetadata`).
@@ -378,7 +378,7 @@ pub struct CodebaseMetadata {
 pub struct CodebaseEntries {
     class_likes: WordMap<Shared<ClassLikeMetadata>>,
     scanned_class_likes: WordMap<Shared<ClassLikeMetadata>>,
-    function_likes: StableMap<(Word, Word), Shared<FunctionLikeMetadata>>,
+    function_likes: crate::member_reads::FunctionLikes,
 }
 
 impl CodebaseEntries {
@@ -3468,7 +3468,7 @@ impl CodebaseMetadata {
         let function_like_keys = self
             .function_likes
             .iter()
-            .filter(|(key, meta)| merged.function_likes.get(*key).is_some_and(|m| m.span == meta.span))
+            .filter(|(key, meta)| merged.function_likes.get(key).is_some_and(|m| m.span == meta.span))
             .map(|(key, _)| *key)
             .collect();
 
@@ -3587,7 +3587,7 @@ impl CodebaseMetadata {
         let empty = || CodebaseEntries {
             class_likes: WordMap::default(),
             scanned_class_likes: WordMap::default(),
-            function_likes: StableMap::default(),
+            function_likes: crate::member_reads::FunctionLikes::default(),
         };
         let mut named: HashSet<Word> = HashSet::default();
         let mut named_functions: HashSet<(Word, Word)> = HashSet::default();
