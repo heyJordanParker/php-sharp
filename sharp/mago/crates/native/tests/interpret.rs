@@ -2072,7 +2072,7 @@ echo $held['word'], PHP_EOL;
 echo isset($o->name) ? 'y' : 'n', isset($o->none) ? 'y' : 'n', PHP_EOL;
 unset($o->inner, $o->count);
 echo isset($o->inner) ? 'y' : 'n', isset($o->count) ? 'y' : 'n', PHP_EOL;
-$p = new stdClass();
+$p = new stdClass($o->absent);
 $p->a = 1;
 foreach ($p as $k => $v) {
     echo $k;
@@ -2085,7 +2085,7 @@ echo PHP_EOL;
 
 /// What PHP 8.5 prints, around the warning's file and line.
 const STD_CLASS_STARTS: &str = "Ada 4 Ada!\n\nWarning: Undefined property: stdClass::$missing in ";
-const STD_CLASS_ENDS: &str = "name;count;inner;Ada!\nyn\nnn\n";
+const STD_CLASS_ENDS: &str = "name;count;inner;Ada!\nyn\nnn\n\nWarning: Undefined property: stdClass::$absent in ";
 
 /// The functions that print an object, which a text reaches.
 const STD_CLASS_PRINTED: &str = "$o = new stdClass();
@@ -2493,7 +2493,7 @@ class Made
         $said .= (isset($o->name) ? 'y' : 'n') . (isset($o->none) ? 'y' : 'n') . PHP_EOL;
         unset($o->inner, $o->count);
         $said .= (isset($o->inner) ? 'y' : 'n') . (isset($o->count) ? 'y' : 'n') . PHP_EOL;
-        $p = new stdClass();
+        $p = new stdClass($o->absent);
         $p->a = 1;
         foreach ($p as $k => $v) {
             $said .= $k;
@@ -2518,7 +2518,8 @@ class Made
     // A compiled property read has no site yet, so its warning names no file or line.
     assert_eq!(
         output,
-        "\nWarning: Undefined property: stdClass::$missing in  on line 0\n\n\
+        "\nWarning: Undefined property: stdClass::$missing in  on line 0\n\
+         \nWarning: Undefined property: stdClass::$absent in  on line 0\n\
          Ada 4 Ada!\nname;count;inner;Ada!\nyn\nnn\nab\n"
     );
 
