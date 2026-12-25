@@ -256,9 +256,6 @@ impl Writer<'_> {
                 | "sharp_property_isset"
                 | "sharp_property_unset"
                 | "sharp_to_array"
-                | "sharp_iteration_next"
-                | "sharp_iteration_key"
-                | "sharp_iteration_value"
                 | "sharp_std_class_new"
                 | "sharp_unpack"
                 | "sharp_iterable"
@@ -604,7 +601,15 @@ impl Writer<'_> {
                 out.extend(breaks);
                 self.land(&out, self.here());
             }
-            Statement::ForEach { array, key, value, body } => {
+            Statement::ForEach { array, site, key, value, body } => {
+                let site = match site {
+                    Some((file, line)) => {
+                        let at = self.text(file);
+                        self.text(line.to_string().as_bytes());
+                        at
+                    }
+                    None => u32::MAX,
+                };
                 let array = self.local(*array)?.at;
                 let key = match key {
                     Some(key) => self.local(*key)?.at,
@@ -614,7 +619,7 @@ impl Writer<'_> {
                 let position = self.take(File::Word)?;
                 self.instructions.push(Instruction::Constant { to: position, word: 0 });
                 let top = self.here();
-                let done = self.jump(Instruction::Next { array, position, key, value, to: 0 });
+                let done = self.jump(Instruction::Next { array, position, key, value, site, to: 0 });
                 self.loops.push((Vec::new(), Vec::new()));
                 self.around.push(self.guards.len());
                 self.statements(body)?;
@@ -858,6 +863,14 @@ impl Writer<'_> {
                 self.copy(into, local.at);
                 self.copy(local, new.at);
             }
+            Expression::Around(before, value, after) => {
+                self.statements(before)?;
+                // Held apart, since a statement after may write the local the value goes to.
+                let held = Slot { file: into.file, at: self.take(into.file)? };
+                self.write_to(value, held)?;
+                self.statements(after)?;
+                self.copy(into, held.at);
+            }
             Expression::Then(first, second) => {
                 let file = self.file_of(first)?;
                 let unused = Slot { file, at: self.take(file)? };
@@ -971,9 +984,6 @@ impl Writer<'_> {
                 | "sharp_property_isset"
                 | "sharp_property_unset"
                 | "sharp_to_array"
-                | "sharp_iteration_next"
-                | "sharp_iteration_key"
-                | "sharp_iteration_value"
                 | "sharp_std_class_new"
                 | "sharp_unpack"
                 | "sharp_iterable"
@@ -994,9 +1004,6 @@ impl Writer<'_> {
                     "sharp_property_isset" => By::Isset,
                     "sharp_property_unset" => By::Remove,
                     "sharp_to_array" => By::ToArray,
-                    "sharp_iteration_next" => By::Next,
-                    "sharp_iteration_key" => By::Key,
-                    "sharp_iteration_value" => By::EntryValue,
                     "sharp_std_class_new" => By::StdClass,
                     "sharp_unpack" => By::Unpack,
                     "sharp_iterable" => By::Iterable,
@@ -1012,9 +1019,6 @@ impl Writer<'_> {
                     | By::Isset
                     | By::Remove
                     | By::ToArray
-                    | By::Next
-                    | By::Key
-                    | By::EntryValue
                     | By::StdClass
                     | By::Unpack
                     | By::Iterable

@@ -117,6 +117,7 @@ fn main() {
     entity_tables();
     multibyte();
     memory();
+    handles();
 }
 
 /// The `memcpy`, `memmove`, `memset` and `memcmp` a program on musl links in place of musl's. A build on another C library
@@ -153,6 +154,12 @@ fn memory() {
         build.files(["memmove", "memset"].map(|name| format!("bionic/sse2-{name}-slm.S")));
     }
     build.compile("sharp_memory");
+}
+
+/// The list of the numbers PHP gives its objects, which compiled code reads as a thread local of C's.
+fn handles() {
+    println!("cargo::rerun-if-changed=src/handles.c");
+    cc::Build::new().file("src/handles.c").compile("sharp_handles");
 }
 
 /// PHP's entity tables, ext/standard/html_tables.h, which src/html_tables.c reads for `html`.

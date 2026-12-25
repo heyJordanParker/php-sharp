@@ -754,6 +754,20 @@ pub fn array_intersect_key(array: &Array, others: &[Array]) -> Array {
     only(array, |key, _| others.iter().all(|other| other.holds(key)))
 }
 
+/// PHP's `array_intersect_assoc`: the entries of `array` whose key holds the same text in every one of `others`.
+pub fn array_intersect_assoc(array: &Array, others: &[Array], warn: &mut Warn<'_>) -> Array {
+    let mut kept = Array::default();
+    for (key, value) in array.iter() {
+        let text = text_of(&value, warn);
+        let everywhere = others.iter().all(|other| other.get(&key).is_some_and(|held| text_of(&held, warn) == text));
+        if everywhere {
+            kept.insert(key.clone(), value);
+        }
+    }
+
+    kept
+}
+
 /// PHP's `array_diff_assoc`: the entries of `array` that no array of `others` holds under their key, by their text.
 #[must_use]
 pub fn array_diff_assoc(array: &Array, others: &[Array], warn: &mut Warn<'_>) -> Array {

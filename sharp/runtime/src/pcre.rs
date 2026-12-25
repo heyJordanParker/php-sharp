@@ -103,6 +103,60 @@ pub fn preg_match<'subject>(
     MATCHER.with(|matcher| regex.matches(matcher, subject, warn))
 }
 
+/// [`preg_match`] from the byte at `offset`, as `$offset` asks.
+///
+/// # Errors
+///
+/// Returns the error where PHP returns false, as [`preg_match`] does, and for an `offset` past the subject's end.
+pub fn preg_match_from<'subject>(
+    pattern: &[u8],
+    subject: &'subject [u8],
+    offset: usize,
+    warn: &mut Warn<'_>,
+) -> Result<Option<Matches<'subject>>, PregError> {
+    let regex = cached("preg_match", pattern, warn)?;
+    if offset > subject.len() {
+        return Err(PregError::Internal);
+    }
+
+    MATCHER.with(|matcher| {
+        let search = regex.search(matcher, subject);
+        // SAFETY: `search` holds this pattern's data, and runs its match against `subject`.
+        let count = unsafe { search.run(offset, regex.options()) };
+        // SAFETY: the match above filled the data from `subject`.
+        unsafe { regex.found(search.data, count, subject, warn) }
+    })
+}
+
+/// [`preg_match_all`] from the byte at `offset`.
+///
+/// # Errors
+///
+/// Returns the error where PHP returns false, as [`preg_match_from`] does.
+pub fn preg_match_all_from<'subject>(
+    pattern: &[u8],
+    subject: &'subject [u8],
+    offset: usize,
+    warn: &mut Warn<'_>,
+) -> Result<Vec<Matches<'subject>>, PregError> {
+    let regex = cached("preg_match_all", pattern, warn)?;
+    if offset > subject.len() {
+        return Err(PregError::Internal);
+    }
+
+    MATCHER.with(|matcher| regex.all(matcher, subject, offset))
+}
+
+/// The name of each group of a pattern that compiles, the whole match among them, by its number.
+#[must_use]
+pub fn preg_groups(pattern: &[u8]) -> Vec<Option<Rc<[u8]>>> {
+    let Ok(regex) = cached("preg_match", pattern, &mut |_| {}) else {
+        return Vec::new();
+    };
+
+    (0..regex.groups).map(|number| regex.names.get(number).cloned().flatten()).collect()
+}
+
 /// PHP's `preg_match` with no `$matches`: whether `pattern` matches `subject`, with no list of what it matched.
 ///
 /// # Errors
@@ -134,7 +188,7 @@ pub fn preg_match_all<'subject>(
 ) -> Result<Vec<Matches<'subject>>, PregError> {
     let regex = cached("preg_match_all", pattern, warn)?;
 
-    MATCHER.with(|matcher| regex.all(matcher, subject))
+    MATCHER.with(|matcher| regex.all(matcher, subject, 0))
 }
 
 /// What [`preg_grep`] answers: the subjects that matched, and the error that stopped it early.
@@ -420,9 +474,14 @@ impl Regex {
         unsafe { self.found(search.data, count, subject, warn) }
     }
 
-    fn all<'subject>(&self, matcher: &Matcher, subject: &'subject [u8]) -> Result<Vec<Matches<'subject>>, PregError> {
+    fn all<'subject>(
+        &self,
+        matcher: &Matcher,
+        subject: &'subject [u8],
+        start: usize,
+    ) -> Result<Vec<Matches<'subject>>, PregError> {
         let mut sets = Vec::new();
-        self.each_match(matcher, subject, -1, |offsets, data| {
+        self.each_match(matcher, subject, (start, -1), |offsets, data| {
             // SAFETY: the data holds the match `offsets` came from.
             let mark = unsafe { mark_of(data) };
             sets.push(Matches { groups: self.groups_of(offsets, subject), mark });
@@ -486,7 +545,7 @@ impl Regex {
     fn split<'subject>(&self, matcher: &Matcher, subject: &'subject [u8]) -> Result<Vec<&'subject [u8]>, PregError> {
         let mut pieces = Vec::new();
         let mut start = 0;
-        self.each_match(matcher, subject, -1, |offsets, _| {
+        self.each_match(matcher, subject, (0, -1), |offsets, _| {
             if let &[from, to, ..] = offsets {
                 pieces.push(&subject[start..from]);
                 start = to;
@@ -508,7 +567,7 @@ impl Regex {
         let mut replaced = Vec::with_capacity(subject.len());
         let mut start = 0;
         let mut count = 0;
-        self.each_match(matcher, subject, limit, |offsets, _| {
+        self.each_match(matcher, subject, (0, limit), |offsets, _| {
             if let &[from, to, ..] = offsets {
                 replaced.extend_from_slice(&subject[start..from]);
                 expand(replacement, subject, offsets, &mut replaced);
@@ -526,13 +585,13 @@ impl Regex {
         &self,
         matcher: &Matcher,
         subject: &[u8],
-        limit: i64,
+        (start, limit): (usize, i64),
         mut visit: impl FnMut(&[usize], *mut ffi::MatchData),
     ) -> Result<(), PregError> {
         let mut search = self.search(matcher, subject);
         let data = search.data;
         let mut left = u64::try_from(limit).unwrap_or(u64::MAX);
-        let mut offset = 0;
+        let mut offset = start;
         let mut options = self.options();
         // With a limit of 0 PHP drops the first match's error with its match.
         let mut found = if left == 0 { None } else { search.find(offset, options)? };

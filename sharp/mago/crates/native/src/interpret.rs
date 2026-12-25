@@ -12,6 +12,7 @@ mod write;
 use std::cell::Cell;
 use std::io::Write;
 use std::rc::Rc;
+use std::sync::atomic::AtomicUsize;
 
 use sharp_runtime::classes::std_class;
 use sharp_runtime::compiled;
@@ -610,6 +611,8 @@ enum Instruction {
         position: Register,
         key: Register,
         value: Register,
+        /// Where a walk of a value of any type warns: its file and then its line in the texts, or none for an array.
+        site: u32,
         to: u32,
     },
     /// Stops a generator's function, which gives the key and the value, and writes what `send` gives to `to`.
@@ -647,12 +650,6 @@ enum By {
     Remove,
     /// The first value as PHP's `(array)` casts it.
     ToArray,
-    /// Where a `foreach` over the first value stands next, from the place the second gives.
-    Next,
-    /// The key of the entry at that place.
-    Key,
-    /// Its value.
-    EntryValue,
     /// A new `stdClass`.
     StdClass,
     /// The `...` before an argument no parameter takes.
@@ -1210,41 +1207,29 @@ fn turns(
                             let base = given.next().unwrap_or(Mixed::Null);
                             names::look(base, &given.collect::<Vec<_>>(), from)
                         }
-                        (
-                            By::Property
-                            | By::Set
-                            | By::Isset
-                            | By::Remove
-                            | By::ToArray
-                            | By::Next
-                            | By::Iterable
-                            | By::Key
-                            | By::EntryValue,
-                            _,
-                        ) => match (by, given.as_slice()) {
-                            (By::Property, [held, Mixed::String(name), Mixed::String(file), Mixed::Int(line)]) => {
-                                std_class::property(held, name, file, *line)
+                        (By::Property | By::Set | By::Isset | By::Remove | By::ToArray | By::Iterable, _) => {
+                            match (by, given.as_slice()) {
+                                (By::Property, [held, Mixed::String(name), Mixed::String(file), Mixed::Int(line)]) => {
+                                    std_class::property(held, name, &AtomicUsize::new(0), file, || *line)
+                                }
+                                (By::Set, [held, Mixed::String(name), value]) => {
+                                    std_class::set_property(held, name, value.clone());
+                                    Mixed::Null
+                                }
+                                (By::Isset, [held, Mixed::String(name)]) => {
+                                    Mixed::Bool(std_class::isset(held, name, &AtomicUsize::new(0)))
+                                }
+                                (By::Remove, [held, Mixed::String(name)]) => {
+                                    std_class::unset(held, name);
+                                    Mixed::Null
+                                }
+                                (By::ToArray, [value]) => Mixed::Array(std_class::to_array(value)),
+                                (By::Iterable, [value, Mixed::String(file), Mixed::Int(line)]) => {
+                                    std_class::iterable(value, file, *line)
+                                }
+                                _ => return Err(Fault::Form),
                             }
-                            (By::Set, [held, Mixed::String(name), value]) => {
-                                std_class::set_property(held, name, value.clone());
-                                Mixed::Null
-                            }
-                            (By::Isset, [held, Mixed::String(name)]) => Mixed::Bool(std_class::isset(held, name)),
-                            (By::Remove, [held, Mixed::String(name)]) => {
-                                std_class::unset(held, name);
-                                Mixed::Null
-                            }
-                            (By::ToArray, [value]) => Mixed::Array(std_class::to_array(value)),
-                            (By::Next, [held, Mixed::Int(from), Mixed::String(file), Mixed::Int(line)]) => {
-                                Mixed::Int(std_class::next(held, *from, file, *line))
-                            }
-                            (By::Iterable, [value, Mixed::String(file), Mixed::Int(line)]) => {
-                                std_class::iterable(value, file, *line)
-                            }
-                            (By::Key, [held, Mixed::Int(at)]) => std_class::key(held, *at),
-                            (By::EntryValue, [held, Mixed::Int(at)]) => std_class::value(held, *at),
-                            _ => return Err(Fault::Form),
-                        },
+                        }
                         (By::StdClass, _) => std_class::new(),
                         (By::Unpack, _) => {
                             given.iter().for_each(std_class::unpack);
@@ -1297,7 +1282,7 @@ fn turns(
                     let held = &value!(held);
                     let held = if is_unset(held) { &Mixed::Null } else { held };
                     let (name, file) = (&written.texts[name as usize], &written.texts[file as usize]);
-                    let found = std_class::property(held, name, file, i64::from(line));
+                    let found = std_class::property(held, name, &AtomicUsize::new(0), file, || i64::from(line));
                     value!(to) = called!(found);
                 }
                 Instruction::Defined { to, from } => {
@@ -1546,19 +1531,20 @@ fn turns(
                         },
                     }
                 }
-                Instruction::Next { array, position, key, value, to } if std_class::is_one(&value!(array)) => {
-                    let from = std_class::next(&value!(array), word!(position), b"", 0);
-                    if from < 0 {
-                        at = to as usize;
-                    } else {
-                        if key != NONE {
-                            value!(key) = std_class::key(&value!(array), from);
+                Instruction::Next { array, position, key, value, to, .. } if std_class::is_one(&value!(array)) => {
+                    let subject = value!(array).clone();
+                    match std_class::walk(&subject, word!(position) as usize, key != NONE, b"", 0) {
+                        Some((next, found, held)) => {
+                            if let Some(found) = found {
+                                value!(key) = compiled::key_value(&found);
+                            }
+                            value!(value) = held;
+                            word!(position) = next as i64;
                         }
-                        value!(value) = std_class::value(&value!(array), from);
-                        word!(position) = from + 1;
+                        None => at = to as usize,
                     }
                 }
-                Instruction::Next { array, position, key, value, to: done } if generator::is_in(&value!(array)) => {
+                Instruction::Next { array, position, key, value, to: done, .. } if generator::is_in(&value!(array)) => {
                     let walked = object_of(&value!(array))?.clone();
                     let first = word!(position) == 0;
                     word!(position) = 1;
@@ -1572,7 +1558,7 @@ fn turns(
                         None => at = done as usize,
                     }
                 }
-                Instruction::Next { array, position, key, value, to: done }
+                Instruction::Next { array, position, key, value, to: done, .. }
                     if matches!(value!(array), Mixed::Object(_)) =>
                 {
                     let subject = value!(array).clone();
@@ -1590,9 +1576,21 @@ fn turns(
                         at = done as usize;
                     }
                 }
-                Instruction::Next { array, position, key, value, to } => {
+                Instruction::Next { array, position, key, value, site, to } => {
                     let from = word!(position) as usize;
-                    let found = if key == NONE {
+                    let found = if site != u32::MAX {
+                        let [file, line, ..] = &written.texts[site as usize..] else {
+                            return Err(Fault::Form);
+                        };
+                        let line = str::from_utf8(line).ok().and_then(|line| line.parse().ok()).ok_or(Fault::Form)?;
+                        let subject = value!(array).clone();
+                        std_class::walk(&subject, from, key != NONE, file, line).map(|(next, found, held)| {
+                            if let Some(found) = found {
+                                value!(key) = compiled::key_value(&found);
+                            }
+                            (next, held)
+                        })
+                    } else if key == NONE {
                         array_of(&value!(array))?.value_from(from)
                     } else {
                         array_of(&value!(array))?.entry_from(from).map(|(next, found, held)| {

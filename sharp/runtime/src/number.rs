@@ -7,17 +7,19 @@ use crate::Warn;
 
 /// PHP's `strval`.
 #[must_use]
+#[inline]
 pub fn strval(value: Scalar<'_>, warn: &mut Warn<'_>) -> Vec<u8> {
     value.to_text(warn)
 }
 
 impl Scalar<'_> {
     /// zval_get_string.
+    #[inline]
     pub(crate) fn to_text(self, warn: &mut Warn<'_>) -> Vec<u8> {
         match self {
             Scalar::Null | Scalar::Bool(false) => Vec::new(),
             Scalar::Bool(true) => b"1".to_vec(),
-            Scalar::Int(value) => itoa::Buffer::new().format(value).as_bytes().to_vec(),
+            Scalar::Int(value) => value.to_string().into_bytes(),
             Scalar::Float(value) => {
                 if value.is_nan() {
                     warn("unexpected NAN value was coerced to string");
@@ -108,15 +110,15 @@ fn exact_digits(value: f64, precision: usize) -> Option<(u64, i32)> {
 
 /// The digits of `value` as Rust's formatter writes them, moved together in `written`, with where they start and end
 /// and the decimal exponent.
-fn written_digits(value: f64, precision: Option<usize>, written: &mut [u8; 32]) -> (usize, usize, i32) {
+fn written_digits(value: f64, precision: Option<usize>, written: &mut [u8; 64]) -> (usize, usize, i32) {
     // Rust writes `d.ddde-7`, which is read back as its digits and the exponent.
     let mut rest = &mut written[..];
     let fits = match precision {
         Some(precision) => write!(rest, "{:.*e}", precision - 1, value.abs()),
         None => write!(rest, "{:e}", value.abs()),
     };
-    debug_assert!(fits.is_ok(), "a float takes 24 bytes at most");
-    let length = 32 - rest.len();
+    debug_assert!(fits.is_ok(), "53 digits and an exponent fit");
+    let length = 64 - rest.len();
     // An exponent takes five bytes at most, so its `e` is found from the end.
     let e = written[..length].iter().rposition(|&byte| byte == b'e').unwrap_or(length);
     let negative = written.get(e + 1) == Some(&b'-');
@@ -139,7 +141,7 @@ pub(crate) fn float_text(value: f64, precision: Option<usize>) -> Vec<u8> {
     if value.is_infinite() {
         return if value < 0.0 { &b"-INF"[..] } else { b"INF" }.to_vec();
     }
-    let mut written = [0; 32];
+    let mut written = [0; 64];
     let exact = precision.and_then(|precision| exact_digits(value, precision));
     let (start, mut end, exponent) = match exact {
         Some((digits, exponent)) => {
