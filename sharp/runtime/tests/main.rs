@@ -22,6 +22,7 @@ mod mt;
 mod number;
 mod output;
 mod pack;
+mod parse;
 mod pcre;
 mod process;
 mod resource;
