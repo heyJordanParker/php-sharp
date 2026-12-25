@@ -35,8 +35,8 @@ const MAXIMUM_READS: usize = 1_000_000;
 pub struct SessionReads {
     /// What they read while Mago analyzed each file.
     pub files: HashMap<FileId, ExtensionReads>,
-    /// What the before-analysis hooks read, for no one file.
-    pub before_analysis: ExtensionReads,
+    /// What the project-level hooks, before the analysis and after it, read for no one file.
+    pub project_hooks: ExtensionReads,
     /// The entries of each worker's class log the session's responses reported.
     pub class_logs: ClassLogs,
 }
@@ -55,17 +55,20 @@ pub struct ExtensionReads {
     /// How many entries of each worker's class log the callbacks read, by the id the worker drew at its start: a
     /// callback may keep what any class its worker loaded before it ran left behind.
     pub classes: StableMap<u64, u32>,
+    /// What the after-analysis hooks read, which decides what they report on files the next pass may not analyze.
+    pub after_analysis: FileReads,
 }
 
 impl ExtensionReads {
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.issues.is_empty() && self.code.is_empty() && self.classes.is_empty()
+        self.issues.is_empty() && self.code.is_empty() && self.classes.is_empty() && self.after_analysis.is_empty()
     }
 
     pub fn extend(&mut self, other: ExtensionReads) {
         self.issues.extend(other.issues);
         self.code.extend(other.code);
+        self.after_analysis.extend(other.after_analysis);
         for (worker, end) in other.classes {
             read_to(&mut self.classes, worker, end);
         }
@@ -129,6 +132,7 @@ impl SentReads {
 pub(super) struct RecordedReads {
     lists: HashMap<(u64, u32), FileReads>,
     files: HashMap<Option<FileId>, ReadLists>,
+    after_analysis: ReadLists,
     class_logs: ClassLogs,
 }
 
@@ -174,6 +178,25 @@ impl RecordedReads {
         Ok(())
     }
 
+    /// Records what the after-analysis hooks read, as [`Self::record`] records a file's.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the response names a list its worker never sent in this session.
+    pub(super) fn record_after_analysis(&mut self, reads: ResponseReads) -> Result<(), ExternalAnalyzerError> {
+        let worker = reads.loads.worker;
+        if !reads.loads.classes.is_empty() {
+            self.class_logs.record(reads.loads);
+        }
+
+        let issues = self.keep(worker, reads.issues)?;
+        let code = self.keep(worker, reads.code)?;
+        self.after_analysis.issues.extend(issues);
+        self.after_analysis.code.extend(code);
+
+        Ok(())
+    }
+
     /// Keeps the list `sent` names, and returns its key, or None when it holds no read.
     fn keep(&mut self, worker: u64, sent: SentReads) -> Result<Option<(u64, u32)>, ExternalAnalyzerError> {
         let key = (worker, sent.number);
@@ -202,15 +225,21 @@ impl RecordedReads {
 
         let mut session = SessionReads::default();
         for (file_id, lists) in &self.files {
-            let reads =
-                ExtensionReads { issues: join(&lists.issues), code: join(&lists.code), classes: lists.classes.clone() };
+            let reads = ExtensionReads {
+                issues: join(&lists.issues),
+                code: join(&lists.code),
+                classes: lists.classes.clone(),
+                ..ExtensionReads::default()
+            };
             match file_id {
                 Some(file_id) => {
                     session.files.insert(*file_id, reads);
                 }
-                None => session.before_analysis = reads,
+                None => session.project_hooks = reads,
             }
         }
+        session.project_hooks.after_analysis = join(&self.after_analysis.issues);
+        session.project_hooks.after_analysis.extend(join(&self.after_analysis.code));
         session.class_logs = self.class_logs;
 
         session
