@@ -26,6 +26,7 @@ use mago_database::DatabaseReader;
 use mago_database::error::DatabaseError;
 use mago_database::error::IOAction;
 use mago_database::file::File;
+use mago_database::file::FolderNamespace;
 use mago_database::loader::Manifests;
 use mago_database::loader::nearest_manifest;
 use mago_names::resolver::ChangingMembers;
@@ -78,6 +79,8 @@ pub struct MoveCommand {
 struct Source {
     file: Arc<File>,
     is_sharp: bool,
+    /// Whether the file is a `.sharphtml` view, which writes `@import` lines and takes its namespace from its folder.
+    is_view: bool,
     /// The file's namespace, with `\` between its parts, and the span of its name in the `namespace` line.
     namespace: Option<(String, Span)>,
     /// The offset just after the `namespace` line, where a new import goes when no `import` or `use` line stays.
@@ -156,8 +159,12 @@ impl MoveCommand {
                 if moves { Some(target.as_str()) } else { source.namespace.as_ref().map(|(name, _)| name.as_str()) };
             let contents = String::from_utf8_lossy(source.file.contents()).into_owned();
             let unimported = apply(&contents, &edits(source, namespace, &declared, &moved, renamed, &BTreeMap::new()));
-            let moved_file =
+            let mut moved_file =
                 File::ephemeral(Cow::Owned(source.file.name.to_vec()), Cow::Owned(unimported.into_bytes()));
+            if source.is_view {
+                moved_file.folder_namespace =
+                    namespace.map(|namespace| FolderNamespace::Namespace(dotted(namespace).into()));
+            }
             let rebound = read(&configuration, Arc::new(moved_file), &after);
             let needed = rebinding_imports(source, &rebound, &declared, &moved)?;
             clashes.extend(import_clashes(source, &rebound, &needed, &relative(workspace, &path)));
@@ -237,6 +244,7 @@ fn read(configuration: &Configuration, file: Arc<File>, namespace_classes: &Name
 
     let mut source = Source {
         is_sharp: mago_database::markup::is_sharp_name(&file.name),
+        is_view: mago_database::markup::is_markup_name(&file.name),
         file: Arc::clone(&file),
         namespace: None,
         namespace_end: None,
@@ -311,8 +319,53 @@ fn read(configuration: &Configuration, file: Arc<File>, namespace_classes: &Name
         .collect();
 
     collect_strings(Node::Program(program), &mut source.strings);
+    if source.is_view {
+        place_in_view(&mut source);
+    }
 
     source
+}
+
+/// Puts each span of `source`, a view, where it stands in the view's own text. The parser reads the class a view
+/// compiles to, so a span of what the view doesn't write, as that class's `namespace` line, is dropped, and each import
+/// takes its whole line.
+fn place_in_view(source: &mut Source) {
+    let file = Arc::clone(&source.file);
+    let (contents, compiled) = (file.contents(), file.sharp_source());
+    let placed = |span: Span| {
+        let start = file.contents_offset(span.start.offset, false);
+        let end = file.contents_offset(span.end.offset, true);
+        let written = contents.get(start as usize..end as usize);
+
+        (written == compiled.get(span.start.offset as usize..span.end.offset as usize))
+            .then(|| Span::new(file.id, start.into(), end.into()))
+    };
+
+    source.names = std::mem::take(&mut source.names)
+        .into_iter()
+        .filter_map(|(span, name, imported)| Some((placed(span)?, name, imported)))
+        .collect();
+    source.strings = std::mem::take(&mut source.strings).into_iter().filter_map(placed).collect();
+    source.imports = std::mem::take(&mut source.imports)
+        .into_iter()
+        .filter_map(|mut import| {
+            import.items = import
+                .items
+                .into_iter()
+                .filter_map(|(item, name, full)| Some((placed(item)?, placed(name)?, full)))
+                .collect();
+            let written = import.items.first()?.1.start.offset as usize;
+            let start = contents[..written].iter().rposition(|byte| *byte == b'\n').map_or(0, |newline| newline + 1);
+            let end = contents[written..]
+                .iter()
+                .position(|byte| *byte == b'\n')
+                .map_or(contents.len(), |newline| written + newline);
+            import.span = Span::new(file.id, (start as u32).into(), (end as u32).into());
+
+            Some(import)
+        })
+        .collect();
+    source.namespace_end = None;
 }
 
 /// The offset just after the `namespace` line of an implicit namespace body, or after its `{`.
@@ -486,7 +539,13 @@ fn import_clashes(source: &Source, rebound: &Source, needed: &BTreeMap<String, S
     for (class, span) in needed {
         let name = short(class);
         let line = source.file.line_number(span.start.offset) + 1;
-        let import = if source.is_sharp { format!("import {};", dotted(class)) } else { format!("use {class};") };
+        let import = if source.is_view {
+            format!("@import {};", dotted(class))
+        } else if source.is_sharp {
+            format!("import {};", dotted(class))
+        } else {
+            format!("use {class};")
+        };
         let taken = if rebound.classes.iter().any(|declared| short(declared).eq_ignore_ascii_case(&name)) {
             Some(format!("the file declares a class `{name}`"))
         } else if imported
@@ -531,6 +590,7 @@ fn edits(
     let mut edits = Vec::new();
     if let (Some((old, span)), Some(namespace)) = (&source.namespace, namespace)
         && old != namespace
+        && !source.is_view
     {
         edits.push((span.start.offset, span.end.offset, written(namespace)));
     }
@@ -601,7 +661,13 @@ fn edits(
         }
     }
 
-    if !needed.is_empty()
+    if source.is_view && !needed.is_empty() {
+        let imports = needed.keys().map(|class| format!("@import {};", written(class)));
+        edits.push(match kept_end {
+            Some(end) => (end, end, imports.map(|import| format!("\n{import}")).collect()),
+            None => (0, 0, imports.map(|import| format!("{import}\n")).collect()),
+        });
+    } else if !needed.is_empty()
         && let Some(end) = kept_end.into_iter().chain(source.namespace_end).max()
     {
         let keyword = if source.is_sharp { "import" } else { "use" };
