@@ -492,7 +492,7 @@ struct Item<'program> {
 
 const NO_MEMBERS: &Sequence<'static, ClassLikeMember<'static>> = &Sequence::empty();
 
-/// The field of a case of a backed machine that holds its value. It is read as `value` too.
+/// The field of a case of a backed machine that holds its value, which `Json.encode` writes.
 const VALUE: &[u8] = b"#value";
 
 /// A class of the program, as one file declares it and every file reaches it.
@@ -663,9 +663,6 @@ fn class_info(template: &Declared, arguments: Vec<(Vec<u8>, Concrete)>, id: mir:
     let mut fields = HashMap::default();
     for (slot, (name, written)) in template.fields.iter().enumerate() {
         fields.insert(name.clone(), (slot, written.with(&arguments)?.kind()));
-        if name == VALUE {
-            fields.insert(b"value".to_vec(), (slot, written.with(&arguments)?.kind()));
-        }
     }
     let cases = template.cases.iter().enumerate().map(|(index, (name, _))| (name.clone(), index)).collect();
 
