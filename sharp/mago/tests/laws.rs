@@ -4177,6 +4177,22 @@ fn a_law_reaching_a_recursion_on_an_assigned_rest_is_refused_and_names_the_assig
     }
 }
 
+/// Code assigns a name a list pattern binds as it assigns any local, so a law over it is proved or refused on its
+/// merits.
+#[test]
+fn a_law_over_an_assigned_pattern_name_is_proved_and_a_false_one_is_refused() {
+    let directory = lawful_project(&[(
+        "app/Shared/Shape.sharp",
+        "namespace App.Shared;\n\npublic class Shape\n{\n    public static int inIf(List<int> items)\n    {\n        if (items is [int first, ...List<int> rest]) {\n            rest = items;\n            return rest.count();\n        }\n        return 0;\n    }\n\n    public static int inMatch(List<int> items)\n    {\n        match (items) {\n            [int first, ...List<int> rest] => {\n                if (first > 0) {\n                    rest = items;\n                }\n                return rest.count();\n            },\n            default => {\n                return 0;\n            },\n        }\n    }\n\n    law ifCountsAll(List<int> items) => Shape.inIf(items) == items.count()\n    {\n        match (items) {\n            [] => { return; },\n            [int, ...] => { return; },\n        }\n    }\n\n    law matchKeepsThePositive(int unused) => Shape.inMatch([1, 2, 3]) == 3 && Shape.inMatch([0, 2, 3]) == 2;\n\n    law countsTwo(int unused) => Shape.inIf([1, 2, 3]) == 2;\n}\n",
+    )]);
+
+    let output = compile_lines(directory.path());
+
+    let refused: Vec<String> = issue_lines(&output).into_iter().filter(|line| line.contains("law-unproven")).collect();
+    assert_eq!(refused.len(), 1, "{}", printed(&output));
+    assert!(refused[0].ends_with("law countsTwo is not proven"), "{}", printed(&output));
+}
+
 /// A class whose property holds the class itself, in no `List`, `Map` or nullable, is a Lean structure that holds
 /// itself, which Lean refuses.
 #[test]

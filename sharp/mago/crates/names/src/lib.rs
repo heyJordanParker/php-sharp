@@ -42,6 +42,7 @@ pub mod scope;
 mod internal;
 mod sharp_classes;
 
+pub use internal::walker::pattern_variables;
 pub use sharp_classes::EMIT_EFFECT;
 pub use sharp_classes::PROPERTY_BEHAVIOR;
 pub use sharp_classes::STANDARD_ROOT_CLASSES;

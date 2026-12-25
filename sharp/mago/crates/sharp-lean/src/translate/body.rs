@@ -25,6 +25,7 @@ use mago_codex::ttype::union::TUnion;
 use mago_hash::HashSet;
 use mago_names::binding::Binding;
 use mago_names::binding::php_operator_name;
+use mago_names::pattern_variables;
 use mago_sharp_bridge::CheckedProgram;
 use mago_sharp_bridge::DeclarationKind;
 use mago_sharp_bridge::Equality;
@@ -532,6 +533,7 @@ impl<'body, 'program> Body<'body, 'program> {
                 return Some(branches);
             };
             let then = self.under(holds, |this| this.nested_statement(branches.then));
+            let then = [self.assignable(is.pattern), then].concat();
             let otherwise = branches.otherwise.map(|otherwise| self.nested_statement(otherwise));
             let choice = choice(vec![(test, then)], otherwise.unwrap_or_default());
             self.lines.extend(statements(&choice));
@@ -1444,19 +1446,20 @@ impl<'body, 'program> Body<'body, 'program> {
                 otherwise = self.under(path, |body| translate(body, arm.body()));
                 continue;
             };
+            let assignable = self.assignable(arm.pattern);
 
             let Some(guard) = &arm.guard else {
                 let mut tests = Vec::new();
                 for alternative in alternatives(arm.pattern) {
                     tests.push(self.test(&subject, None, r#type, alternative)?);
                 }
-                let branch = self.under(path, |body| translate(body, &arm.body));
+                let branch = [assignable, self.under(path, |body| translate(body, &arm.body))].concat();
                 arms.extend(tests.into_iter().map(|test| (test, branch.clone())));
                 continue;
             };
             let mut test = self.test(&subject, None, r#type, arm.pattern)?;
             test.conditions.push(self.pure(guard.condition, "a guard that can throw", issues::GUARD)?);
-            arms.push((test, self.under(path, |body| translate(body, &arm.body))));
+            arms.push((test, [assignable, self.under(path, |body| translate(body, &arm.body))].concat()));
         }
 
         Some((arms, otherwise))
@@ -1483,6 +1486,24 @@ impl<'body, 'program> Body<'body, 'program> {
         }
 
         std::mem::replace(&mut self.lines, outer)
+    }
+
+    /// The statements that let code assign each local `pattern` binds, since Lean assigns no name a match binds.
+    fn assignable(&self, pattern: &Pattern) -> Vec<String> {
+        let names_of = self.checked.names();
+        let mut variables = Vec::new();
+        pattern_variables(pattern, &mut variables);
+
+        variables
+            .into_iter()
+            .filter(|variable| {
+                matches!(names_of.binding(&variable.span), Some(Binding::Local(local)) if names_of.is_assigned(&local))
+            })
+            .map(|variable| {
+                let name = names::identifier(variable.value);
+                format!("let mut {name} := {name}")
+            })
+            .collect()
     }
 
     /// The test of `x is P`, of the value of `x`.

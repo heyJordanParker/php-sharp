@@ -510,7 +510,7 @@ impl<'arena, 'classes> NameWalker<'arena, 'classes> {
 }
 
 /// The variables a pattern declares.
-fn pattern_variables<'ast, 'arena>(
+pub fn pattern_variables<'ast, 'arena>(
     pattern: &'ast Pattern<'arena>,
     variables: &mut std::vec::Vec<&'ast LocalIdentifier<'arena>>,
 ) {
