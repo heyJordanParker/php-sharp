@@ -14,6 +14,7 @@ use std::sync::RwLock;
 
 use crate::classes::fiber;
 use crate::classes::array_object;
+use crate::classes::linked_list;
 use crate::classes::reflection_class;
 use crate::classes::reflection_function;
 use crate::classes::reflection_property;
@@ -265,6 +266,20 @@ static NAMES: LazyLock<RwLock<Names>> = LazyLock::new(|| {
         let above = [walks, b"Traversable", b"ArrayAccess", b"Countable"].map(<[u8]>::to_vec);
         let above = names.listed(&above);
         names.classes.entry(folded(class.name)).or_default().above = above;
+    }
+    let lists = [&linked_list::LIST_CLASS, &linked_list::STACK_CLASS, &linked_list::QUEUE_CLASS];
+    for class in lists {
+        names.declare_built_in(class);
+        let above = [b"Iterator".as_slice(), b"Traversable", b"ArrayAccess", b"Countable"].map(<[u8]>::to_vec);
+        let above = names.listed(&above);
+        let held = names.classes.entry(folded(class.name)).or_default();
+        held.above = above;
+        if class.name != linked_list::LIST_CLASS.name {
+            held.parent = folded(linked_list::LIST_CLASS.name);
+        }
+    }
+    for (name, call) in linked_list::QUEUE_METHODS {
+        names.declare_built_in_method(linked_list::QUEUE_CLASS.name, name, call, true);
     }
     names.declare_built_in(&reflection_method::CLASS);
     names.declare_built_in(&fiber::CLASS);
@@ -634,12 +649,15 @@ impl Names {
         held.make = Some(Callable { call: class.make, context: std::ptr::null() });
         let methods = class.methods.iter().map(|method| (method, true));
         for (&(name, call), instance) in methods.chain(class.statics.iter().map(|method| (method, false))) {
-            let callable = Callable { call, context: std::ptr::null() };
-            let declared_by = class.name.to_vec();
-            let method =
-                Method { name: name.to_vec(), callable, instance, visibility: Visibility::Public, declared_by };
-            held.methods.insert(folded(name), method);
+            self.declare_built_in_method(class.name, name, call, instance);
         }
+    }
+
+    fn declare_built_in_method(&mut self, class: &[u8], name: &[u8], call: Call, instance: bool) {
+        let callable = Callable { call, context: std::ptr::null() };
+        let declared_by = class.to_vec();
+        let method = Method { name: name.to_vec(), callable, instance, visibility: Visibility::Public, declared_by };
+        self.classes.entry(folded(class)).or_default().methods.insert(folded(name), method);
     }
 
     /// The class of an object the interpreter runs, by the name it is declared under.
