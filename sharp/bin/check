@@ -1140,7 +1140,8 @@ docker_run_keeps_linux_builds_in_a_volume() {
   chmod +x "$folder/bin/docker" "$folder/bin/uname"
   run_on() {
     : > "$folder/calls"
-    PATH="$folder/bin:$PATH" FAKE_SYSTEM="$1" XDG_STATE_HOME="$folder/state" "$tree/sharp/docker/run" true 2> "$folder/said"
+    PATH="$folder/bin:$PATH" FAKE_SYSTEM="$1" XDG_STATE_HOME="$folder/state" SHARP_CONTAINER='' \
+      "$tree/sharp/docker/run" true 2> "$folder/said"
     cat "$folder/calls"
   }
   first="$(run_on Darwin)"
@@ -1156,6 +1157,20 @@ docker_run_keeps_linux_builds_in_a_volume() {
   first="$(run_on Linux)"
   if [[ $first == *"volume ls"* || $first == *php-sharp-build-* ]]; then
     printf 'docker_run_keeps_linux_builds_in_a_volume: on Linux, a run made these calls:\n%s\n' "$first" >&2
+    return 1
+  fi
+}
+# A step that starts its own run, as linux_runtime_clippy does, runs where it is when that is already the image it asks
+# for, since the image holds no docker client: sharp/bin/check pre-land, started in the image, failed on it.
+docker_run_runs_in_place_inside_its_image() {
+  local folder="$TMPDIR/docker-in-place" said
+  rm -rf "$folder"
+  mkdir -p "$folder/bin"
+  printf '#!/bin/sh\necho "docker $*"\nexit 1\n' > "$folder/bin/docker"
+  chmod +x "$folder/bin/docker"
+  said="$(cd "$folder" && PATH="$folder/bin:$PATH" SHARP_CONTAINER=build SHARP_IMAGE=build "$root/sharp/docker/run" pwd 2>&1)" || true
+  if [[ $said != "$root" ]]; then
+    printf 'docker_run_runs_in_place_inside_its_image: inside its image, a run of pwd said:\n%s\n' "$said" >&2
     return 1
   fi
 }
@@ -1923,6 +1938,7 @@ gate_workflows() {
   step network_reads
   step docker_run_pulls_first
   step docker_run_keeps_linux_builds_in_a_volume
+  step docker_run_runs_in_place_inside_its_image
   step release_notes
   step release_notes_reads_a_long_history
   step land_patch_reaches_a_release_commit_beyond_a_shallow_fetch
