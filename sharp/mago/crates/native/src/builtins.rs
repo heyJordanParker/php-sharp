@@ -78,7 +78,7 @@ pub(crate) fn function(name: &[u8], arguments: usize) -> Option<Builtin> {
     Some(Builtin { symbol, parameters, returns, missing: false })
 }
 
-/// The functions `string`'s members run.
+/// The functions `string`'s members and `SystemEnvironment` run.
 fn text(name: &[u8], arguments: usize) -> Option<Builtin> {
     const TEXT: Type = Type::Text;
     const INT: Type = Type::Int;
@@ -110,6 +110,14 @@ fn text(name: &[u8], arguments: usize) -> Option<Builtin> {
         b"preg_split" if arguments == 2 => ("sharp_preg_split", &[TEXT, TEXT], TEXTS, false),
         b"json_encode" if arguments == 2 => ("sharp_json_encode_flags", &[Type::Mixed, INT], TEXT, false),
         b"mb_convert_encoding" if arguments == 3 => ("sharp_mb_convert_encoding", &[TEXT, TEXT, TEXT], TEXT, false),
+        b"getenv" if arguments == 0 => {
+            ("sharp_environment", &[], Type::Table { text: true, values: Element::Counted }, false)
+        }
+        b"getenv" => ("sharp_getenv", &[TEXT], TEXT, false),
+        b"putenv" => ("sharp_putenv", &[TEXT], Type::Bool, false),
+        b"getcwd" => ("sharp_getcwd", &[], TEXT, false),
+        b"chdir" => ("sharp_chdir", &[TEXT], Type::Bool, false),
+        b"gethostname" => ("sharp_gethostname", &[], TEXT, false),
         b"str_getcsv" => ("sharp_str_getcsv", &[TEXT, TEXT, TEXT, TEXT], TEXTS, false),
         _ => return None,
     };
