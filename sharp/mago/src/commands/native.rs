@@ -67,7 +67,7 @@ impl NativeCommand {
         let mut declared = Vec::new();
         let mut bindings = Vec::new();
         let declare = |checked: &CheckedProgram<'_>, codebase: &CodebaseMetadata| {
-            front::declare(checked, codebase).map(|classes| (classes, front::bindings(checked, codebase)))
+            front::declare(checked, codebase).and_then(|classes| Ok((classes, front::bindings(checked, codebase)?)))
         };
         for file in server.checked_programs(sources, declare)? {
             match file {

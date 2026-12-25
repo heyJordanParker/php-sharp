@@ -5670,6 +5670,20 @@ module
     transient Ticket = Ticket;
     transient First = First;
     transient Second = Second;
+    singleton Label(Store store, Tally tally) = new Label(`${store.name()} label`, tally);
+}
+SHARP
+cat > app/Label.sharp <<'SHARP'
+namespace App;
+
+internal class Label
+{
+    public Label(
+        private string text,
+        private Tally tally,
+    ) {}
+
+    internal string read() => `${this.text} ${this.tally.count}`;
 }
 SHARP
 cat > app/Tally.sharp <<'SHARP'
@@ -5754,18 +5768,20 @@ public class Commands
         private Console console,
         private First first,
         private Second second,
+        private Label label,
     ) {}
 
     public void main()
     {
         this.console.writeLine(this.first.mark());
         this.console.writeLine(this.second.mark());
+        this.console.writeLine(this.label.read());
     }
 }
 SHARP
 "$sharp" debug native "$project/modules" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
 "$project/modules" > modules.out
-printf '%s\n' '1 1' '2 1 memory' | diff - modules.out
+printf '%s\n' '1 1' '2 1 memory' 'memory label 2' | diff - modules.out
 echo "The native program's module bindings ran as expected."
 
 cd "$root"
