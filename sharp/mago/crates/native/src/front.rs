@@ -8232,6 +8232,12 @@ impl<'program> Front<'program, '_> {
             let object = object.and_then(|object| self.class_of(body, object));
             match object {
                 Some(instance) if instance.class == class => Some(instance),
+                // A case of an enum with data takes its enum's methods, with its type arguments.
+                Some(instance)
+                    if instance.class.strip_prefix(class.as_slice()).is_some_and(|case| case.starts_with(b"\\")) =>
+                {
+                    Some(Instance { class, arguments: instance.arguments })
+                }
                 // A call on a class's name, which is compiled for a class that has no type parameters.
                 _ => tables
                     .templates
