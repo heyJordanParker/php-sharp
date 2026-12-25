@@ -3,8 +3,8 @@
 
 use std::sync::Once;
 
-use rand::{Rng, RngCore};
 use rand::rngs::ThreadRng;
+use rand::{Rng, RngCore};
 
 use crate::ValueError;
 

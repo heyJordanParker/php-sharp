@@ -137,7 +137,8 @@ fn fibers() {
         let symbol = format!("{name}_fcontext");
         // Mach-O writes a C name with `_` before it.
         let written = if format == "macho" { format!("_{symbol}") } else { symbol };
-        let renamed = if format == "macho" { format!("_sharp_{name}_fcontext") } else { format!("sharp_{name}_fcontext") };
+        let renamed =
+            if format == "macho" { format!("_sharp_{name}_fcontext") } else { format!("sharp_{name}_fcontext") };
         build.define(&written, renamed.as_str()).file(source);
     }
     build.compile("sharp_fibers");
