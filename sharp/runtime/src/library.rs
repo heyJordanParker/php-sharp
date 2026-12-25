@@ -1,5 +1,6 @@
 //! PHP's functions as a text calls them: by name, with values of any type.
 
+mod multibyte;
 mod writers;
 
 use std::borrow::Cow;
@@ -19,7 +20,9 @@ use crate::clock;
 use crate::compiled;
 use crate::console;
 use crate::csv;
+use crate::ctype;
 use crate::cycles;
+use crate::date;
 use crate::defined;
 use crate::file;
 use crate::format;
@@ -704,6 +707,22 @@ const FUNCTIONS: &[(&str, Function)] = &[
         Err((b"ValueError", why.to_owned()))
     }),
     ("preg_grep(string $pattern, array $array, int $flags=)", preg_grep),
+    ("ctype_alnum(mixed $text)", |a| Ok(Mixed::Bool(ctype::ctype_alnum(at(a, 0))))),
+    ("ctype_alpha(mixed $text)", |a| Ok(Mixed::Bool(ctype::ctype_alpha(at(a, 0))))),
+    ("ctype_cntrl(mixed $text)", |a| Ok(Mixed::Bool(ctype::ctype_cntrl(at(a, 0))))),
+    ("ctype_digit(mixed $text)", |a| Ok(Mixed::Bool(ctype::ctype_digit(at(a, 0))))),
+    ("ctype_lower(mixed $text)", |a| Ok(Mixed::Bool(ctype::ctype_lower(at(a, 0))))),
+    ("ctype_graph(mixed $text)", |a| Ok(Mixed::Bool(ctype::ctype_graph(at(a, 0))))),
+    ("ctype_print(mixed $text)", |a| Ok(Mixed::Bool(ctype::ctype_print(at(a, 0))))),
+    ("ctype_punct(mixed $text)", |a| Ok(Mixed::Bool(ctype::ctype_punct(at(a, 0))))),
+    ("ctype_space(mixed $text)", |a| Ok(Mixed::Bool(ctype::ctype_space(at(a, 0))))),
+    ("ctype_upper(mixed $text)", |a| Ok(Mixed::Bool(ctype::ctype_upper(at(a, 0))))),
+    ("ctype_xdigit(mixed $text)", |a| Ok(Mixed::Bool(ctype::ctype_xdigit(at(a, 0))))),
+    ("gmdate(string $format, ?int $timestamp=)", |a| {
+        let timestamp = given(a, 1).map_or_else(clock::time, int);
+
+        Ok(written(date::gmdate(&bytes(at(a, 0)), timestamp)))
+    }),
     ("preg_split(string $pattern, string $subject, int $limit=, int $flags=)", writers::preg_split),
     ("preg_last_error()", |_| Ok(Mixed::Int(pcre::preg_last_error().map_or(0, |error| error as i64)))),
     ("preg_last_error_msg()", |_| Ok(written(pcre::preg_last_error_msg(pcre::preg_last_error()).as_bytes().to_vec()))),
@@ -1390,7 +1409,8 @@ const WRITING: &str = "&";
 /// Declares every function by its name. One that writes an argument is also declared by `&` and its name, which answers
 /// a list of what it gave and then each argument as it left it.
 pub fn declare() {
-    let reading = FUNCTIONS.iter().map(|(signature, function)| (*signature, Run::Reads(*function)));
+    let reading =
+        FUNCTIONS.iter().chain(multibyte::MULTIBYTE).map(|(signature, function)| (*signature, Run::Reads(*function)));
     let writing = writers::WRITERS.iter().map(|(signature, function)| (*signature, Run::Writes(*function)));
     for (signature, function) in reading.chain(writing) {
         let row: &'static Row = Box::leak(Box::new(Row::read(signature, function)));
