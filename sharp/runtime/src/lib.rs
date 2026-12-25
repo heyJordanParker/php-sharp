@@ -48,6 +48,7 @@ pub mod string;
 pub mod throw;
 pub mod url;
 pub mod value;
+pub mod values;
 pub mod var;
 pub mod version;
 
