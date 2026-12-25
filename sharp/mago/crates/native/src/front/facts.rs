@@ -25,6 +25,7 @@ const ABSTRACT: u64 = 1;
 const INTERFACE: u64 = 2;
 const STRUCT: u64 = 4;
 const ENUM: u64 = 8;
+const GENERIC: u64 = 16;
 
 impl<'program> Front<'_, 'program> {
     /// The call of the member `name` of `ClassMembers` on the class value `object` holds, when it reads a fact of the
@@ -35,6 +36,18 @@ impl<'program> Front<'_, 'program> {
         name: &[u8],
         object: &Expression<'program>,
     ) -> Result<Option<mir::Expression>, Unsupported> {
+        // These read the class value's text alone.
+        let read = match name {
+            b"isNullable" => Some(("sharp_class_is_nullable", Type::Bool)),
+            b"nonNullable" => Some(("sharp_class_non_nullable", Type::Text)),
+            b"typeArguments" => Some(("sharp_class_arguments", Type::List(Element::Counted))),
+            _ => None,
+        };
+        if let Some((symbol, returns)) = read {
+            let value = self.expression(body, object)?;
+
+            return Ok(Some(mir::Expression::Runtime(symbol, returns, vec![value])));
+        }
         let (symbol, returns, flag) = match name {
             b"isAbstract" => ("sharp_class_has", Type::Bool, Some(ABSTRACT)),
             b"isInterface" => ("sharp_class_has", Type::Bool, Some(INTERFACE)),
@@ -42,6 +55,7 @@ impl<'program> Front<'_, 'program> {
             b"isEnum" => ("sharp_class_has", Type::Bool, Some(ENUM)),
             b"baseType" => ("sharp_class_base", Type::Text.maybe(), None),
             b"enumBackingType" => ("sharp_class_backing", Type::Text.maybe(), None),
+            b"genericDefinition" => ("sharp_class_definition", Type::Text.maybe(), None),
             b"interfaces" => ("sharp_class_interfaces", Type::List(Element::Counted), None),
             _ => return Ok(None),
         };
@@ -86,6 +100,9 @@ pub(super) fn records<'instance>(
         }
         if template.kind == Kind::Enum {
             flags |= ENUM;
+        }
+        if !template.type_parameters.is_empty() {
+            flags |= GENERIC;
         }
         let base =
             base_of(templates, &instance).and_then(|base| type_text(templates, interfaces, &Concrete::Object(base)));
