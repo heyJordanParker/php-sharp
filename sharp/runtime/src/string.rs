@@ -1252,3 +1252,9 @@ pub fn levenshtein(first: &[u8], second: &[u8], insert: i64, replace: i64, delet
 
     row[second.len()]
 }
+
+/// PHP's `strrev`.
+#[must_use]
+pub fn strrev(text: &[u8]) -> Vec<u8> {
+    text.iter().rev().copied().collect()
+}

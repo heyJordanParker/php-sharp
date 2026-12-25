@@ -1490,6 +1490,15 @@ echo ';', strstr('name@host', '@'), ';', stripos('abc', 'z') === false ? 'no' : 
 echo count(array_flip([1.5]));
 error_reporting(0);
 echo count(array_flip([1.5])), PHP_EOL;
+ob_start();
+echo strrev('olleh');
+echo ':', ob_get_clean(), ':', implode(',', unserialize('a:2:{i:0;i:4;i:1;i:5;}')), PHP_EOL;
+assert(true);
+try {
+    assert(false, 'broken');
+} catch (AssertionError $e) {
+    echo $e->getMessage(), PHP_EOL;
+}
 ";
     let folder = tempfile::tempdir()?;
     let view = folder.path().join("view.php");
@@ -1511,7 +1520,7 @@ echo count(array_flip([1.5])), PHP_EOL;
         "0aaArray\n(\n    [0] => 1\n)\n3\n",
         "1,3;none;1,3;a--;/a/b;255;@host;no\n",
         "\nWarning: array_flip(): Can only flip string and integer values, entry skipped in {} on line 39\n",
-        "00\n0\n",
+        "00\nhello::4,5\nbroken\n0\n",
         ),
         view.canonicalize()?.display()
     );
