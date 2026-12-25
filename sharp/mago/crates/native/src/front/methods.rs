@@ -69,9 +69,9 @@ enum Typed {
 }
 
 /// The classes a list builds its values of.
-struct Built<'tables> {
-    class: mir::ClassId,
-    constructor: mir::FunctionId,
+pub(super) struct Built<'tables> {
+    pub(super) class: mir::ClassId,
+    pub(super) constructor: mir::FunctionId,
     visibility: mir::ClassId,
     cases: &'tables [(Vec<u8>, Option<mir::CaseValue>)],
 }
@@ -211,7 +211,7 @@ impl<'program> Front<'program, '_> {
         Ok(mir::Expression::Call(function, arguments))
     }
 
-    fn built<'tables>(&self, tables: &'tables Tables, class: &[u8]) -> Option<Built<'tables>> {
+    pub(super) fn built<'tables>(&self, tables: &'tables Tables, class: &[u8]) -> Option<Built<'tables>> {
         let library = |name: &[u8]| Instance { class: name.to_vec(), arguments: Vec::new() };
         let built = library(class);
         let info = self.info(tables, &built)?;

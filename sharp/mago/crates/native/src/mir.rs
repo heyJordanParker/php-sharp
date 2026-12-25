@@ -400,6 +400,8 @@ pub enum Expression {
     Initialize(Box<Expression>, ClassId, Vec<(usize, Expression)>),
     /// The field of an object of the class, by its index.
     Field(Box<Expression>, ClassId, usize),
+    /// Whether the `late` field of the object holds a value.
+    IsWritten(Box<Expression>, ClassId, usize),
     /// The table of [`Program::facts`].
     Facts,
     /// The class value of the object, which its table holds.
