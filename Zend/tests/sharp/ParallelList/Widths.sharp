@@ -1,8 +1,0 @@
-namespace ParallelList;
-
-public static class Widths
-{
-    public static List<int> doubled(List<int> widths) => widths.parallel().map((int width) => width * 2);
-
-    public static List<int> wide(List<int> widths) => widths.parallel().filter((int width) => width > 100);
-}

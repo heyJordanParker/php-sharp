@@ -1,6 +1,0 @@
-/agents/
-/build/
-
-# The standard library's compiled files and codex, written by sharp/bin/build-mago
-/composer/.sharp/
-
