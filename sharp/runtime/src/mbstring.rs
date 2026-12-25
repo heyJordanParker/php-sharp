@@ -632,7 +632,7 @@ position_functions! {
 }
 
 macro_rules! part_functions {
-    ($($name:ident: $search:ident, $reverse:literal;)+) => {$(
+    ($($name:ident: $search:ident, $reverse:literal, $folded:literal;)+) => {$(
         #[doc = concat!("PHP's `", stringify!($name), "`, `None` where it returns false.")]
         ///
         /// # Errors
@@ -650,11 +650,24 @@ macro_rules! part_functions {
         {
             let encoding = encoding_of(encoding, stringify!($name), 4, warn)?;
             let haystack = chars.chars_bytes();
+            let valid = as_utf8(chars, encoding);
+            // A UTF-8 needle starts a character of a UTF-8 haystack wherever it is in it, so no character is counted.
+            if !$folded && valid.is_some() && std::str::from_utf8(needle).is_ok() {
+                let found = if $reverse {
+                    memmem::rfind(haystack, needle)
+                } else {
+                    crate::string::find(haystack, needle)
+                };
+
+                return Ok(found.map(|at| {
+                    if before_needle { haystack[..at].to_vec() } else { haystack[at..].to_vec() }
+                }));
+            }
             let Found::At(at) = $search(haystack, needle, encoding, 0, $reverse) else {
                 return Ok(None);
             };
             // A string keeps whether it is UTF-8, so its part is cut with no second check.
-            if let Some(valid) = as_utf8(chars, encoding) {
+            if let Some(valid) = valid {
                 let (from, count) = if before_needle { (0, at) } else { (at, usize::MAX) };
 
                 return Ok(Some(cut(valid, from, count).as_bytes().to_vec()));
@@ -670,10 +683,10 @@ macro_rules! part_functions {
 }
 
 part_functions! {
-    mb_strstr: find, false;
-    mb_strrchr: find, true;
-    mb_stristr: find_folded, false;
-    mb_strrichr: find_folded, true;
+    mb_strstr: find, false, false;
+    mb_strrchr: find, true, false;
+    mb_stristr: find_folded, false, true;
+    mb_strrichr: find_folded, true, true;
 }
 
 /// PHP's `mb_substr_count`.

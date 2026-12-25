@@ -288,7 +288,13 @@ pub fn unpack(format: &[u8], data: &[u8], offset: i64, warn: &mut Warn<'_>) -> R
                     let entry = |(place, taken)| (key(name, place, count != Some(1)), number(code, taken));
                     let taken = data.chunks_exact(size).take(count.unwrap_or(held));
 
-                    return Ok(Some(Array::distinct(taken.enumerate().map(entry).collect())));
+                    let entries = taken.enumerate().map(entry);
+                    // Values with no name count from 1, so they are no list unless there is none.
+                    return Ok(Some(if name.is_empty() && count != Some(0) && held != 0 {
+                        Array::keyed(entries)
+                    } else {
+                        Array::distinct(entries.collect())
+                    }));
                 }
                 let mut place = 0;
                 while count.is_none_or(|count| place < count) {
