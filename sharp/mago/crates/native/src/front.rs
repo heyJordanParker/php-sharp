@@ -3529,7 +3529,7 @@ impl<'program> Front<'program, '_> {
                 base: None,
                 constructs: false,
                 computes_value: false,
-                value,
+                value: value.clone(),
                 json: {
                     let of: &[u8] = self.checked.names().get(class.name);
                     let name = [of, b"\\", case.item.name().value].concat();
