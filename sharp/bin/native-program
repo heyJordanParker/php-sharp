@@ -3065,6 +3065,53 @@ OUTPUT
 echo "The native program's JSON of objects ran as expected."
 }
 
+# A `Hashed` keeps the Argon2id hash of its value's stored text, and `Json.encode` writes it.
+hashed_program() {
+mkdir -p "$project/hashed/app"
+cd "$project/hashed"
+printf '[workspace]\nname = "app/hashed"\nversion = "0.1.0"\nnamespace = "App"\n' > sharp.toml
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Encoding.Json;
+import Sharp.IO.Console;
+import Sharp.Security.Hashed;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        const password = new Hashed<string>("hunter2/é");
+        const code = new Hashed<int>(4821);
+        this.console.writeLine(`${password.verify("hunter2/é")} ${password.verify("hunter3")}`);
+        this.console.writeLine(`${code.verify(4821)} ${code.verify(4822)} ${password}`);
+        this.console.writeLine(Json.encode(new User("ada@example.com", password)));
+    }
+}
+SHARP
+cat > app/User.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Security.Hashed;
+
+internal class User
+{
+    public User(internal string email { get; }, internal Hashed<string> password { get; }) {}
+}
+SHARP
+"$sharp" --colors never debug native hashed --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+# Each salt is random, so the salt and the hash read as their lengths.
+./hashed | sed -E 's#\$[A-Za-z0-9+/]{22}\$[A-Za-z0-9+/]{43}"#$salt$hash"#' > hashed.out
+diff - hashed.out <<'OUTPUT'
+true false
+true false **********
+{"email":"ada@example.com","password":{"hashed":"$argon2id$v=19$m=65536,t=4,p=1$salt$hash"}}
+OUTPUT
+echo "The native program's hashes ran as expected."
+}
+
 # `Json.encode` of a case of an enum with data.
 cases_program() {
 mkdir -p "$project/cases/app"
@@ -5157,7 +5204,7 @@ jobs="$("$root/sharp/bin/jobs")"
 mkfifo "$project/slots"
 exec 9<> "$project/slots"
 for ((slot = 0; slot < jobs; slot++)); do echo >&9; done
-programs=(commands async cycles web inherit collections any transaction parse getters accessors values tuples backed union status power members json objects cases gstat named variants library indexer yield paused closing closed headers labels database unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit)
+programs=(commands async cycles web inherit collections any transaction parse getters accessors values tuples backed union status power members json objects cases gstat named variants library indexer yield paused closing closed headers labels database unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit hashed)
 running=()
 for program in "${programs[@]}"; do
   read -r -u 9
