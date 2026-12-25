@@ -19,6 +19,7 @@ use crate::mir::Expression;
 use crate::mir::Function;
 use crate::mir::Item;
 use crate::mir::Local;
+use crate::mir::MixedOperator;
 use crate::mir::Part;
 use crate::mir::Place;
 use crate::mir::Program;
@@ -188,6 +189,14 @@ fn immediate(expression: &Expression) -> Option<i32> {
         Expression::Int(value) => i32::try_from(*value).ok(),
         Expression::At(_, inner) => immediate(inner),
         _ => None,
+    }
+}
+
+/// The expression under the sites that say where it is written.
+fn beneath(expression: &Expression) -> &Expression {
+    match expression {
+        Expression::At(_, inner) => beneath(inner),
+        _ => expression,
     }
 }
 
@@ -460,6 +469,8 @@ impl Writer<'_> {
             if let Some(
                 Instruction::Jump { to }
                 | Instruction::JumpIfZero { to, .. }
+                | Instruction::JumpInts { to, .. }
+                | Instruction::JumpIntsImmediate { to, .. }
                 | Instruction::JumpIfNotZero { to, .. }
                 | Instruction::JumpUnlessEqual { to, .. }
                 | Instruction::JumpUnlessNotEqual { to, .. }
@@ -612,7 +623,14 @@ impl Writer<'_> {
             }
             Statement::Set(local, value) => {
                 let to = self.local(*local)?;
+                let ints = if to.file == File::Value { self.write_ints(value, to.at)? } else { None };
                 self.write_to(value, to)?;
+                let past = self.here();
+                if let Some(Instruction::Ints { done, .. } | Instruction::IntsImmediate { done, .. }) =
+                    ints.and_then(|ints| self.instructions.get_mut(ints))
+                {
+                    *done = past;
+                }
             }
             Statement::Evaluate(Expression::Given("sharp_echo", _, arguments)) => {
                 let [text] = arguments.as_slice() else {
@@ -677,8 +695,17 @@ impl Writer<'_> {
                     self.land(&[enter], self.here());
                 }
                 let mut out = Vec::new();
+                let test = self.instructions.len();
                 self.unless(condition, &mut out)?;
+                let back = self.here();
                 self.instructions.push(Instruction::Jump { to: top });
+                // Two `int`s that pass the test go back at once.
+                if let Some(Instruction::JumpInts { yes, .. } | Instruction::JumpIntsImmediate { yes, .. }) =
+                    self.instructions.get_mut(test)
+                    && *yes == back
+                {
+                    *yes = top;
+                }
                 out.extend(breaks);
                 self.land(&out, self.here());
             }
@@ -812,6 +839,20 @@ impl Writer<'_> {
                 let key = self.operand(key)?;
                 no.push(self.jump(Instruction::JumpUnlessIsset { array, key, to: 0 }));
             }
+            Expression::Cast(Type::Bool, value) => {
+                let test = self.jump_ints(value)?;
+                if let Some(test) = test {
+                    no.push(test);
+                }
+                let value = self.operand(condition)?;
+                no.push(self.jump(Instruction::JumpIfZero { value, to: 0 }));
+                let past = self.here();
+                if let Some(Instruction::JumpInts { yes, .. } | Instruction::JumpIntsImmediate { yes, .. }) =
+                    test.and_then(|test| self.instructions.get_mut(test))
+                {
+                    *yes = past;
+                }
+            }
             Expression::Binary(operator, Type::Int | Type::Bool, left, right) if is_comparison(*operator) => {
                 let jump = self.compare(*operator, left, right)?;
                 no.push(self.jump(jump));
@@ -840,6 +881,53 @@ impl Writer<'_> {
         self.next = mark;
 
         Ok(())
+    }
+
+    /// Puts an instruction for two `int`s ahead of an operator on a PHP text's variables, and gives its place.
+    fn write_ints(&mut self, value: &Expression, to: Register) -> Result<Option<usize>, String> {
+        let Some((operator, left, right)) = self.ints_of(value)? else { return Ok(None) };
+        let place = self.instructions.len();
+        self.instructions.push(match right {
+            Ok(right) => Instruction::Ints { operator, to, left, right, done: 0 },
+            Err(right) => Instruction::IntsImmediate { operator, to, left, right, done: 0 },
+        });
+
+        Ok(Some(place))
+    }
+
+    /// The same for a comparison that a condition tests.
+    fn jump_ints(&mut self, value: &Expression) -> Result<Option<usize>, String> {
+        let Some((operator, left, right)) = self.ints_of(value)? else { return Ok(None) };
+        // Only a comparison says whether to jump.
+        if operator < MixedOperator::Equal as u8 {
+            return Ok(None);
+        }
+
+        Ok(Some(self.jump(match right {
+            Ok(right) => Instruction::JumpInts { operator, left, right, yes: 0, to: 0 },
+            Err(right) => Instruction::JumpIntsImmediate { operator, left, right, yes: 0, to: 0 },
+        })))
+    }
+
+    /// The operator and operands of `value`, where it reads one of a text's variables and then another or a number. A
+    /// compiled program writes no such read.
+    #[allow(clippy::type_complexity)]
+    fn ints_of(&self, value: &Expression) -> Result<Option<(u8, Register, Result<Register, i32>)>, String> {
+        let Expression::Mixed(operator, left, right) = beneath(value) else { return Ok(None) };
+        let read = |value: &Expression| match beneath(value) {
+            Expression::Runtime("sharp_defined", _, read) => match read.as_slice() {
+                [Expression::Local(local)] => self.local(*local).map(|slot| Some(slot.at)),
+                _ => Ok(None),
+            },
+            _ => Ok(None),
+        };
+        let Some(left) = read(left)? else { return Ok(None) };
+        let right = match beneath(right) {
+            Expression::Boxed(Type::Int, number) => immediate(number).map(Err),
+            _ => read(right)?.map(Ok),
+        };
+
+        Ok(right.map(|right| (*operator as u8, left, right)))
     }
 
     /// The jump taken when the comparison of two `int`s does not hold.

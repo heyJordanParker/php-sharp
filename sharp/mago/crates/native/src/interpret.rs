@@ -445,6 +445,37 @@ enum Instruction {
         from: Register,
     },
     /// PHP's operator on two values of any type, as sharp/runtime numbers it.
+    /// An `Operator` of two `int`s, or of an `int` and a number written in the text, which skips to `done`, past the
+    /// instructions after it that do the same for any value.
+    Ints {
+        operator: u8,
+        to: Register,
+        left: Register,
+        right: Register,
+        done: u32,
+    },
+    IntsImmediate {
+        operator: u8,
+        to: Register,
+        left: Register,
+        right: i32,
+        done: u32,
+    },
+    /// A comparison of two `int`s that jumps to `yes` or `to`, and goes on for any other value.
+    JumpInts {
+        operator: u8,
+        left: Register,
+        right: Register,
+        yes: u32,
+        to: u32,
+    },
+    JumpIntsImmediate {
+        operator: u8,
+        left: Register,
+        right: i32,
+        yes: u32,
+        to: u32,
+    },
     Operator {
         operator: u8,
         to: Register,
@@ -905,6 +936,24 @@ fn load(globals: &[(usize, Register)], values: &mut [Mixed]) {
     }
 }
 
+/// What the runtime's operator of the number gives two `int`s, or nothing where it has more to do, as for a division
+/// or a result no `int` holds.
+#[inline]
+fn of_ints(operator: u8, one: i64, two: i64) -> Option<Mixed> {
+    Some(match operator {
+        0 => Mixed::Int(one.checked_add(two)?),
+        1 => Mixed::Int(one.checked_sub(two)?),
+        2 => Mixed::Int(one.checked_mul(two)?),
+        5 | 7 => Mixed::Bool(one == two),
+        6 | 8 => Mixed::Bool(one != two),
+        9 => Mixed::Bool(one < two),
+        10 => Mixed::Bool(one <= two),
+        11 => Mixed::Bool(one > two),
+        12 => Mixed::Bool(one >= two),
+        _ => return None,
+    })
+}
+
 /// The variables a text holds: the ones its code never names, then each named one that is set.
 fn variables_of(held: &write::Scope, values: &[Mixed]) -> Array {
     let value = |register: Register| values.get(usize::from(register)).filter(|value| !is_unset(value));
@@ -1024,6 +1073,17 @@ fn turns(
                 ($register:expr) => {
                     v[$register as usize]
                 };
+            }
+            macro_rules! jump_ints {
+                ($operator:expr, $one:expr, $two:expr, $yes:expr, $no:expr) => {{
+                    let holds = matches!(of_ints($operator, $one, $two), Some(Mixed::Bool(true)));
+                    let next = if holds { $yes } else { $no } as usize;
+                    // Only a loop jumps back.
+                    if next < at && ending::asked() {
+                        return Err(Fault::Ended);
+                    }
+                    at = next;
+                }};
             }
             macro_rules! enter {
                 ($callee:expr, $first:expr, $first_value:expr, $to:expr) => {{
@@ -1545,6 +1605,32 @@ fn turns(
                 Instruction::CastText { to, from } => value!(to) = Mixed::String(compiled::text(&value!(from))),
                 Instruction::CastFloat { to, from } => word!(to) = bits(compiled::float_of(&value!(from))),
                 Instruction::CastBool { to, from } => word!(to) = i64::from(value!(from).to_bool()),
+                Instruction::Ints { operator, to, left, right, done } => {
+                    if let (&Mixed::Int(one), &Mixed::Int(two)) = (&value!(left), &value!(right))
+                        && let Some(result) = of_ints(operator, one, two)
+                    {
+                        value!(to) = result;
+                        at = done as usize;
+                    }
+                }
+                Instruction::IntsImmediate { operator, to, left, right, done } => {
+                    if let &Mixed::Int(one) = &value!(left)
+                        && let Some(result) = of_ints(operator, one, i64::from(right))
+                    {
+                        value!(to) = result;
+                        at = done as usize;
+                    }
+                }
+                Instruction::JumpInts { operator, left, right, yes, to } => {
+                    if let (&Mixed::Int(one), &Mixed::Int(two)) = (&value!(left), &value!(right)) {
+                        jump_ints!(operator, one, two, yes, to);
+                    }
+                }
+                Instruction::JumpIntsImmediate { operator, left, right, yes, to } => {
+                    if let &Mixed::Int(one) = &value!(left) {
+                        jump_ints!(operator, one, i64::from(right), yes, to);
+                    }
+                }
                 Instruction::Operator { operator, to, left, right } => {
                     // PHP refuses an array or an object before it looks for a zero.
                     let typed = !compiled::refuses(&value!(left)) && !compiled::refuses(&value!(right));

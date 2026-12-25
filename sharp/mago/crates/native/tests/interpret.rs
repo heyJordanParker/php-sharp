@@ -997,6 +997,25 @@ $set(7); echo ' ', $count;
     Ok(())
 }
 
+/// What PHP prints: a step or a test on a variable that holds no `int` does as it does for any value.
+#[test]
+fn a_text_steps_and_tests_variables_of_any_type() -> Result<(), Box<dyn std::error::Error>> {
+    let text = b"
+function steps($i) { $i++; return $i; }
+function count_up($from, $to) { for ($i = $from; $i < $to; $i++) { echo $i, ','; } $i += $from; return $i; }
+echo steps(1), ' ', steps(1.5), ' ', steps('3'), ' ', steps(null), ' ', steps(9223372036854775807), ' ';
+echo count_up(1, 3), ' ', count_up('1', 2.5), ' ';
+$n = 2; $unset += $n; if ($unset == $n) echo 'same'; if ($missing < $n) echo ' less';
+";
+    let mut output = Vec::new();
+
+    mago_native::eval::run(text, &mut output)?;
+
+    assert_eq!(String::from_utf8(output)?, "2 2.5 4 1 9.2233720368548E+18 1,2,4 1,2,4 same less");
+
+    Ok(())
+}
+
 /// Each call PHP 8.5 answers this way: who reaches a private and a protected method, and what `__call` takes.
 #[test]
 fn a_call_by_name_reaches_what_php_lets_the_caller_reach() -> Result<(), Box<dyn std::error::Error>> {
