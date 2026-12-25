@@ -1541,6 +1541,30 @@ pub unsafe extern "C" fn sharp_call_function(name: Text, arguments: *const Words
     call_function(&std::mem::ManuallyDrop::new(name), unsafe { given(arguments, count) })
 }
 
+/// Calls what the first value is, with the others, from code of the class `from`, or throws PHP's `Error`.
+///
+/// # Safety
+///
+/// `arguments` points at `count` values, the callee first, each holder of which this takes.
+///
+/// # Panics
+///
+/// Panics where the program has no compiled `Error`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_call_value(arguments: *const Words, count: usize, from: Text) -> Words {
+    let from = std::mem::ManuallyDrop::new(from);
+    // SAFETY: the caller's contract above.
+    let mut given = unsafe { given(arguments, count) }.iter().map(|words| unsafe { words.take() });
+    let callee = given.next().unwrap_or(Mixed::Null);
+    let passed: Vec<Mixed> = given.collect();
+
+    Words::new(call_from(&callee, passed, &from, &from).unwrap_or_else(|| {
+        assert!(raise(b"error", "Value not callable"), "Value not callable");
+
+        Mixed::Null
+    }))
+}
+
 /// # Safety
 ///
 /// `arguments` points at `count` values, the object first.
