@@ -420,6 +420,24 @@ fn reads_this(node: Node<'_, '_>) -> bool {
     reads
 }
 
+/// Whether other code may get hold of `$this`: it is used as anything but the object of a property's name.
+fn hands_out_this(node: Node<'_, '_>) -> bool {
+    let mut hands_out = match node {
+        Node::PropertyAccess(access)
+            if matches!(access.property, ClassLikeMemberSelector::Identifier(_))
+                && matches!(access.object, Expression::Variable(Variable::Direct(variable)) if variable.name == b"$this") =>
+        {
+            return false;
+        }
+        Node::DirectVariable(variable) => variable.name == b"$this",
+        Node::StaticMethodCall(_) => true,
+        _ => false,
+    };
+    node.visit_children(&mut |child| hands_out |= hands_out_this(child));
+
+    hands_out
+}
+
 /// Whether no path runs past the statements.
 fn ends(statements: &[mir::Statement]) -> bool {
     match statements.last() {
@@ -2576,8 +2594,16 @@ impl<'program> Front<'program> {
             && !is_private(method)
             && (self.is_interface(held) || method.is_abstract() || self.overridden(class, called));
         // A method called on `$this` while a property is unset must not read `$this`, or it could read that property.
+        let constructs = above && called.eq_ignore_ascii_case(CONSTRUCTOR);
+        // A parent constructor that keeps `$this` to itself reaches only the parent's properties, which it sets.
+        let kept = constructs && {
+            let id = self.use_class(held)?;
+            !hands_out_this(Node::Method(method))
+                || body.unset.iter().all(|index| *index < self.used[id.0].properties.len())
+        };
         if matches!(receiver, Some(mir::Expression::Local(mir::Local(0))))
             && !body.unset.is_empty()
+            && !kept
             && (by_object || reads_this(Node::Method(method)))
         {
             return self.refuse(expression, "A call before every property is set");
@@ -2591,7 +2617,7 @@ impl<'program> Front<'program> {
             return self.refuse(expression, "A call of a method with no body");
         }
         // A parent constructor called on this object sets the parent's own properties.
-        if above && called.eq_ignore_ascii_case(CONSTRUCTOR) {
+        if constructs {
             let set = self.use_class(held)?;
             let count = self.used[set.0].properties.len();
             body.unset.retain(|index| *index >= count);
