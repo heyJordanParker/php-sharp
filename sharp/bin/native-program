@@ -5441,13 +5441,114 @@ OUTPUT
 echo "The native program's equality of unions in a struct ran as expected."
 }
 
+# The standard library's members that run PHP's functions, and only those a program calls compile.
+functions_program() {
+cd "$project"
+"$sharp" new console functions-app
+cd functions-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.Encoding.Base64;
+import Sharp.Net.Ip;
+import Sharp.Net.Url;
+import Sharp.Net.MailAddress;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        const urlSafe = Base64.encode("hi?>~".toBytes(), true);
+        this.console.writeLine(urlSafe);
+        this.console.writeLine(Base64.encode("hi?>~".toBytes()));
+        this.console.writeLine(`${Base64.decode(urlSafe, true).ok()?.length() ?? -1} ${Base64.decode("*&").ok()?.length() ?? -1}`);
+        this.console.writeLine(`${Ip.isValid("10.0.0.1")} ${Ip.isValid("::1")} ${Ip.isValid("nope")}`);
+        this.console.writeLine(`${Url.isValid("http://a.b/c")} ${Url.isValid("a b")}`);
+        this.console.writeLine(`${MailAddress.isValid("a@b.co")} ${MailAddress.isValid("a@")}`);
+        this.console.writeLine(`${[104, 105].toBytes().toText()}`);
+    }
+}
+SHARP
+"$sharp" debug native "$project/functions" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/functions" > functions.out
+diff - functions.out <<'OUTPUT'
+aGk_Pn4
+aGk/Pn4=
+5 -1
+true true false
+true false
+true false
+hi
+OUTPUT
+echo "The native program's library functions ran as expected."
+}
+
+# `from` and `tryFrom` of a backed enum, the app's and the library's.
+enumfrom_program() {
+cd "$project"
+"$sharp" new console enumfrom-app
+cd enumfrom-app
+cat > app/Status.sharp <<'SHARP'
+namespace App;
+
+internal enum Status : string
+{
+    case Open = "open";
+    case Paid = "paid";
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.Time.Month;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        this.console.writeLine(`${Status.from("paid") == Status.Paid} ${Status.from("open").value}`);
+        this.console.writeLine(Status.tryFrom("x")?.value ?? "none");
+        this.console.writeLine(Status.tryFrom("open")?.name ?? "none");
+        this.console.writeLine(`${Month.from(3).name} ${Month.tryFrom(13)?.name ?? "none"}`);
+        try {
+            this.console.writeLine(Status.from("late").name);
+        } catch (Throwable failure) {
+            this.console.writeLine(failure.getMessage());
+        }
+        try {
+            this.console.writeLine(Month.from(13).name);
+        } catch (Throwable failure) {
+            this.console.writeLine(failure.getMessage());
+        }
+    }
+}
+SHARP
+"$sharp" debug native "$project/enumfrom" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/enumfrom" > enumfrom.out
+diff - enumfrom.out <<'OUTPUT'
+true open
+none
+Open
+March none
+"late" is not a valid backing value for enum App\Status
+13 is not a valid backing value for enum Sharp\Time\Month
+OUTPUT
+echo "The native program's enum values ran as expected."
+}
+
 # Each program above is a project of its own, so they run at once, as many as sharp/bin/jobs prints. What each said
 # prints in the order above.
 jobs="$("$root/sharp/bin/jobs")"
 mkfifo "$project/slots"
 exec 9<> "$project/slots"
 for ((slot = 0; slot < jobs; slot++)); do echo >&9; done
-programs=(commands async cycles web inherit collections any transaction parse getters accessors values tuples backed union status power members json objects cases gstat named variants library indexer yield paused closing closed headers labels database unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit hashed defaultjson refusedjson bagequal unionfield)
+programs=(commands async cycles web inherit collections any transaction parse getters accessors values tuples backed union status power members json objects cases gstat named variants library indexer yield paused closing closed headers labels database unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit hashed defaultjson refusedjson bagequal unionfield functions enumfrom)
 running=()
 for program in "${programs[@]}"; do
   read -r -u 9
