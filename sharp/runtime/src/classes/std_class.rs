@@ -118,12 +118,28 @@ pub fn to_array(value: &Mixed) -> Array {
 pub fn next(subject: &Mixed, from: i64, file: &[u8], line: i64) -> i64 {
     let found = entry(subject, from).map(|(at, _, _)| at);
     if found.is_none() && from == 0 && !matches!(subject, Mixed::Array(_) | Mixed::Object(_)) {
-        let given = names::type_name(subject);
-        let message = format!("foreach() argument must be of type array|object, {given} given");
-        names::calling_at(file, line, || names::warn(&message));
+        warn_not_iterable(subject, file, line);
     }
 
     found.map_or(-1, |at| i64::try_from(at).unwrap_or(-1))
+}
+
+/// What a `foreach` of a text runs over: the value, or an empty array and PHP's warning for one nothing runs over.
+#[must_use]
+pub fn iterable(subject: &Mixed, file: &[u8], line: i64) -> Mixed {
+    if matches!(subject, Mixed::Array(_) | Mixed::Map(_) | Mixed::Set(_) | Mixed::Object(_)) {
+        return subject.clone();
+    }
+    warn_not_iterable(subject, file, line);
+
+    Mixed::Array(Array::new())
+}
+
+/// PHP's warning for a `foreach` over a value nothing runs over.
+fn warn_not_iterable(subject: &Mixed, file: &[u8], line: i64) {
+    let given = names::type_name(subject);
+    let message = format!("foreach() argument must be of type array|object, {given} given");
+    names::calling_at(file, line, || names::warn(&message));
 }
 
 /// The key of the entry at the place `next` gave.

@@ -190,6 +190,19 @@ impl Front<'_> {
         Ok(true)
     }
 
+    /// What a `foreach` of a text runs over, which PHP's warning names by the line of the `foreach`.
+    pub(super) fn iterable(
+        &mut self,
+        body: &mut Body,
+        subject: &Expression<'_>,
+    ) -> Result<mir::Expression, Unsupported> {
+        let value = self.value_of(body, subject, Type::Mixed)?;
+        let file = mir::Expression::Text(self.file.as_bytes().to_vec());
+        let line = super::boxed(Type::Int, mir::Expression::Int(i64::from(self.line_of(subject))));
+
+        Ok(mir::Expression::Runtime("sharp_iterable", Type::Mixed, vec![value, file, line]))
+    }
+
     /// PHP's `(array)` cast.
     pub(super) fn array_cast(&mut self, body: &mut Body, operand: &Expression<'_>) -> Result<Value, Unsupported> {
         let value = self.value_of(body, operand, Type::Mixed)?;
