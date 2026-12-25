@@ -1,5 +1,5 @@
 //! `typeof`: the class value, held as the text that names the type, so two of one type are equal. A class is named by
-//! its whole name in lowercase, which no other class has.
+//! its whole name as PHP# writes it, which `name()` gives, spec section 25.
 
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::Hint;
@@ -8,6 +8,7 @@ use mago_syntax::cst::TypeOf;
 use super::Body;
 use super::Concrete;
 use super::Front;
+use super::Tables;
 use super::Unsupported;
 use super::Written;
 use crate::mir;
@@ -26,7 +27,7 @@ impl<'program> Front<'_, 'program> {
             && !scope.iter().any(|parameter| parameter == name.value())
             && self.checked.names().resolve(name).is_some()
         {
-            return Ok(mir::Expression::Text(self.checked.names().get(name).to_ascii_lowercase()));
+            return Ok(mir::Expression::Text(spelled(body.tables, self.checked.names().get(name))));
         }
         let written = self.written(&type_of.r#type, &scope)?;
         // A class value's text is its class's, and a `string`'s is not kept apart from it.
@@ -34,7 +35,7 @@ impl<'program> Front<'_, 'program> {
             Written::Value(Type::Text) if !matches!(type_of.r#type, Hint::String(_)) => None,
             written => written.with(body.arguments),
         };
-        let Some(text) = found.as_ref().and_then(type_text) else {
+        let Some(text) = found.as_ref().and_then(|found| type_text(body.tables, found)) else {
             return self.refuse(expression, "A `typeof` of this type");
         };
 
@@ -42,10 +43,19 @@ impl<'program> Front<'_, 'program> {
     }
 }
 
+/// The name PHP# writes for the class or interface `class`, from any spelling of it.
+fn spelled(tables: &Tables, class: &[u8]) -> Vec<u8> {
+    let key = class.to_ascii_lowercase();
+    match tables.templates.get(&key).or_else(|| tables.interfaces.get(&key)) {
+        Some(declared) => declared.name.clone(),
+        None => class.iter().map(|byte| if *byte == b'\\' { b'.' } else { *byte }).collect(),
+    }
+}
+
 /// The text that names the type, or none for one that has no text here.
-fn type_text(found: &Concrete) -> Option<Vec<u8>> {
+fn type_text(tables: &Tables, found: &Concrete) -> Option<Vec<u8>> {
     let wrapped = |name: &[u8], arguments: &[&Concrete]| {
-        let arguments = arguments.iter().copied().map(type_text).collect::<Option<Vec<_>>>()?;
+        let arguments = arguments.iter().map(|argument| type_text(tables, argument)).collect::<Option<Vec<_>>>()?;
 
         Some([name, b"<", &arguments.join(&b", "[..]), b">"].concat())
     };
@@ -56,12 +66,14 @@ fn type_text(found: &Concrete) -> Option<Vec<u8>> {
         Concrete::Value(Type::Bool) => Some(b"bool".to_vec()),
         Concrete::Value(Type::Text) => Some(b"string".to_vec()),
         Concrete::Value(Type::Mixed) => Some(b"Any".to_vec()),
-        Concrete::Object(instance) if instance.arguments.is_empty() => Some(instance.class.clone()),
-        Concrete::Object(instance) => wrapped(&instance.class, &instance.arguments.iter().collect::<Vec<_>>()),
+        Concrete::Object(instance) if instance.arguments.is_empty() => Some(spelled(tables, &instance.class)),
+        Concrete::Object(instance) => {
+            wrapped(&spelled(tables, &instance.class), &instance.arguments.iter().collect::<Vec<_>>())
+        }
         Concrete::List(element) => wrapped(b"List", &[element]),
         Concrete::Set(element) => wrapped(b"Set", &[element]),
         Concrete::Map(key, value) => wrapped(b"Map", &[key, value]),
-        Concrete::Nullable(held) => Some([type_text(held)?.as_slice(), b"?"].concat()),
+        Concrete::Nullable(held) => Some([type_text(tables, held)?.as_slice(), b"?"].concat()),
         _ => None,
     }
 }
