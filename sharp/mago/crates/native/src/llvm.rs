@@ -408,7 +408,7 @@ fn emit<'context>(
         closing: false,
     };
     for (function, value) in program.functions.iter().zip(&functions) {
-        writer(*value).write(function)?;
+        writer(*value).write(function).inspect_err(|_| eprintln!("DBGF {function:?}"))?;
     }
     // Only a program that runs text, calls a method by name, or has the runtime throw an exception by its class's name
     // is called by name. `main` declares the names before anything else, since not every platform runs a list of
