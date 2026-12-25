@@ -35,6 +35,15 @@ pub enum CaseValue {
     Text(Vec<u8>),
 }
 
+/// How `Json.encode` gets the value of one field.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum JsonRead {
+    /// From its slot, by the shape `sharp_box` reads it by.
+    Slot(usize, Vec<u8>),
+    /// From the function, which takes the object and gives a value of any type, as a `get` body does.
+    Call(FunctionId),
+}
+
 /// What `Json.encode` writes for an object of a class, spec section 10, with each field as `F` says it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Json<F> {
@@ -77,9 +86,11 @@ pub struct Class {
     pub exception: Option<Exception>,
     /// Whether an object of the class can reach one of its own, so the cycle collector looks at it.
     pub cyclic: bool,
-    /// What `Json.encode` writes for an object of the class, each field by its slot and the shape `sharp_box` reads it
-    /// by. None for a class it does not write yet.
-    pub json: Option<Json<(usize, Vec<u8>)>>,
+    /// What `Json.encode` writes for an object of the class. None for a class it does not write yet.
+    pub json: Option<Json<JsonRead>>,
+    /// The `jsonSerialize` of a class that implements `JsonSerializable`, which takes the object and gives what
+    /// `Json.encode` writes for it.
+    pub writes: Option<FunctionId>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
