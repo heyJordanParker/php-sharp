@@ -41,6 +41,7 @@ use mago_syntax::cst::ClassLikeMemberSelector;
 use mago_syntax::cst::CompositeString;
 use mago_syntax::cst::ComputedProperty;
 use mago_syntax::cst::ConstantAccess;
+use mago_syntax::cst::Emit;
 use mago_syntax::cst::EnumCase;
 use mago_syntax::cst::EnumCaseBody;
 use mago_syntax::cst::EnumCaseItem;
@@ -2500,6 +2501,71 @@ impl<'program> Front<'program, '_> {
         Err(self.unsupported(node.span().start.offset, construct))
     }
 
+    /// `await emit`: the event, then each method that listens to it, on a new object of its class, in the order the
+    /// default dispatcher runs them, by the class's full name and then by the method's place in it.
+    fn emit(&self, body: &mut Body<'_>, emit: &Emit<'_>, written: &mut Vec<mir::Statement>) -> Result<(), Unsupported> {
+        if emit.r#await.is_none() {
+            return self.refuse(emit, "An `emit` with no `await`");
+        }
+        let event = self.class_of(body, emit.value).filter(|instance| {
+            instance.arguments.is_empty()
+                && body.tables.templates.get(&instance.class).is_some_and(|template| template.kind == Kind::Class)
+        });
+        let Some(event) = event else {
+            return self.refuse(emit, "An `emit` of other than a value of an event's own type");
+        };
+        let held = body.temporary(Type::Object);
+        written.push(mir::Statement::Set(held, self.expression(body, emit.value)?));
+
+        let event = word(&event.class);
+        let mut listeners = Vec::new();
+        for ((class, _), row) in self.codebase.listener_rows() {
+            let mut hears = false;
+            for listed in &row.listens {
+                let Some(listed) = listed.get_single_named_object() else {
+                    return self.refuse(emit, "A listener of this type");
+                };
+                if listed.type_parameters.is_some() {
+                    return self.refuse(emit, "A listener of a generic event");
+                }
+                hears |= self.codebase.is_instance_of(event, listed.name);
+            }
+            if let Some(class) = self.codebase.get_class_like(*class).filter(|_| hears) {
+                listeners.push((class.original_name, row));
+            }
+        }
+        listeners.sort_by(|(left, first), (right, second)| {
+            (left.as_bytes(), first.span.start.offset).cmp(&(right.as_bytes(), second.span.start.offset))
+        });
+
+        for (class, row) in listeners {
+            let instance = Instance { class: class.as_bytes().to_ascii_lowercase(), arguments: Vec::new() };
+            let found = self.info(body.tables, &instance).and_then(|info| {
+                let constructor = self.method_of(body.tables, &instance, CONSTRUCTOR, Vec::new())?;
+                let method = self.method_of(body.tables, &instance, row.original_name.as_bytes(), Vec::new())?;
+
+                Some((info.id, constructor, method))
+            });
+            let Some((class, constructor, method)) = found.filter(|(_, _, method)| !method.is_static) else {
+                return self.refuse(emit, "This listener");
+            };
+            if !constructor.parameters.is_empty() {
+                return self.refuse(emit, "A listener whose class takes services");
+            }
+            let mut values = vec![mir::Expression::New(class, constructor.id, Vec::new())];
+            if row.takes_event {
+                values.push(mir::Expression::Local(held));
+            }
+            let mut call = mir::Expression::Call(method.id, values);
+            if let Some(gives) = method.gives {
+                call = mir::Expression::Await(Box::new(call), gives);
+            }
+            written.push(mir::Statement::Evaluate(call));
+        }
+
+        Ok(())
+    }
+
     fn classes(&self, statements: &'program [Statement<'program>]) -> Result<Vec<Item<'program>>, Unsupported> {
         let mut classes = Vec::new();
         for statement in statements {
@@ -2554,6 +2620,10 @@ impl<'program> Front<'program, '_> {
                     is_abstract: false,
                 }),
                 Statement::Interface(_) => {}
+                // Every `emit` compiles as the default dispatcher runs it.
+                Statement::Module(_) if binds_dispatcher(statement) => {
+                    return self.refuse(statement, "A binding of `Dispatcher`");
+                }
                 // An `extern` line states effects, which the checker reads.
                 Statement::Use(_) | Statement::Module(_) | Statement::Extern(_) => {}
                 _ => return self.refuse(statement, "This declaration"),
@@ -4739,6 +4809,7 @@ impl<'program> Front<'program, '_> {
                 }
             },
             Statement::Expression(statement) => written.push(self.effect(body, statement.expression)?),
+            Statement::Emit(emit) => self.emit(body, emit, written)?,
             Statement::Return(r#return) => {
                 let value = match r#return.value {
                     Some(value) => Some(self.expression_as(body, value, body.returns)?),
@@ -8686,6 +8757,16 @@ fn moves_of<'program>(
     });
 
     block.chain(body.map(move |member| (member, class.members)))
+}
+
+/// Whether a `module` names `Dispatcher`, so it binds what runs the listeners of each `emit`.
+fn binds_dispatcher(module: &Statement<'_>) -> bool {
+    !Node::Statement(module)
+        .filter_map(|node| match node {
+            Node::Identifier(name) => name.value().ends_with(b"Dispatcher").then_some(()),
+            _ => None,
+        })
+        .is_empty()
 }
 
 fn methods_of(class: Item<'_>) -> impl Iterator<Item = Runs<'_>> {
