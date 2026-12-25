@@ -1563,6 +1563,9 @@ impl Tables {
 
                 mir::Expression::Call(function, vec![left, right])
             }
+            Concrete::List(element) => {
+                mir::Expression::Call(self.list_equality(kind.kind(), element)?, vec![left, right])
+            }
             Concrete::Nullable(held) => match held.as_ref() {
                 Concrete::Value(value @ (Type::Int | Type::Float | Type::Bool)) => compare(value.maybe(), left, right),
                 held => {
@@ -1580,6 +1583,37 @@ impl Tables {
             },
             _ => return None,
         })
+    }
+
+    /// The function that says whether two `List`s hold equal values in the same order.
+    fn list_equality(&self, kind: Type, element: &Concrete) -> Option<mir::FunctionId> {
+        let [left, right, index] = [0, 1, 2].map(mir::Local);
+        let read = |local| Box::new(mir::Expression::Local(local));
+        let int = |value| Box::new(mir::Expression::Int(value));
+        let count = |list| Box::new(mir::Expression::Count(read(list)));
+        let at = |list| mir::Expression::Index(read(list), read(index), element.kind());
+        let equal = self.equal(element, at(left), at(right))?;
+        let differ = |condition| mir::Statement::If {
+            condition,
+            then: vec![mir::Statement::Return(Some(mir::Expression::Bool(false)))],
+            otherwise: Vec::new(),
+        };
+        let lengths = mir::Expression::Binary(mir::Binary::NotEqual, Type::Int, count(left), count(right));
+        let next = mir::Expression::Binary(mir::Binary::Add, Type::Int, read(index), int(1));
+        let each = mir::Statement::Loop {
+            condition: mir::Expression::Binary(mir::Binary::Less, Type::Int, read(index), count(left)),
+            body: vec![differ(mir::Expression::Unary(mir::Unary::Not, Box::new(equal)))],
+            step: vec![mir::Statement::Set(index, next)],
+            test_first: true,
+        };
+        let body = vec![
+            differ(lengths),
+            mir::Statement::Set(index, *int(0)),
+            each,
+            mir::Statement::Return(Some(mir::Expression::Bool(true))),
+        ];
+
+        Some(self.written("List==", 2, vec![kind, kind, Type::Int], Type::Bool, body))
     }
 
     /// Below 0 when `left` sorts before `right`, 0 when neither does, and above 0 otherwise. Null sorts first, and a
@@ -5501,7 +5535,7 @@ impl<'program> Front<'program, '_> {
                     BinaryOperator::And(_) => mir::Expression::And(Box::new(lhs), Box::new(rhs)),
                     BinaryOperator::Or(_) => mir::Expression::Or(Box::new(lhs), Box::new(rhs)),
                     operator @ (BinaryOperator::Equal(_) | BinaryOperator::NotEqual(_))
-                        if matches!(self.type_of(body, binary.lhs), Ok(Type::Tuple(_))) =>
+                        if self.compares_by_value(body, binary.lhs, binary.rhs) =>
                     {
                         let side = |side: &Expression<'_>| match self
                             .concrete(self.checked.types().expression_type(side), body.arguments)
@@ -5516,7 +5550,7 @@ impl<'program> Front<'program, '_> {
                             _ => None,
                         };
                         let Some(function) = compared.and_then(|compared| body.tables.equality_of(&compared)) else {
-                            return self.refuse(expression, "An `==` of these two tuples");
+                            return self.refuse(expression, "An `==` of these two values");
                         };
                         let equal = mir::Expression::Call(function, vec![lhs, rhs]);
                         match operator {
@@ -6139,6 +6173,20 @@ impl<'program> Front<'program, '_> {
                 mir::Expression::Binary(operator, Type::Int, Box::new(call), zero)
             }
             _ => call,
+        })
+    }
+
+    /// Whether `==` compares these two by what they hold: tuples, `List`s, and a struct that may be null.
+    fn compares_by_value(&self, body: &Body<'_>, lhs: &Expression<'_>, rhs: &Expression<'_>) -> bool {
+        if matches!(self.type_of(body, lhs), Ok(Type::Tuple(_) | Type::List(_))) {
+            return true;
+        }
+
+        [lhs, rhs].into_iter().any(|side| {
+            matches!(
+                self.concrete(self.checked.types().expression_type(side), body.arguments),
+                Some(Concrete::Nullable(held)) if matches!(*held, Concrete::Object(_))
+            )
         })
     }
 
