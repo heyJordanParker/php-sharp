@@ -8,8 +8,10 @@ use std::sync::LazyLock;
 use std::sync::PoisonError;
 use std::sync::RwLock;
 
+use crate::compiled::with_key;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
+use crate::value::Key;
 use crate::value::Reference;
 use crate::value::Text;
 
@@ -505,6 +507,71 @@ pub fn invoke_scoped(class: &[u8], method: &[u8], this: Mixed, arguments: Vec<Mi
     let arguments = if instance { std::iter::once(this).chain(arguments).collect() } else { arguments };
 
     invoke_static(class, method, arguments, from)
+}
+
+/// Reads a chain of entries and properties as PHP's `isset` and `??` read one: null where a step is not there. `steps`
+/// holds for each step whether it reads a property, then its key or name.
+#[must_use]
+pub fn look(base: Mixed, steps: &[Mixed], from: &[u8]) -> Mixed {
+    steps.chunks_exact(2).fold(base, |held, step| match step {
+        [Mixed::Bool(true), name] => property_of(&held, name, from),
+        [_, key] => entry_of(&held, key),
+        _ => Mixed::Null,
+    })
+}
+
+fn entry_of(held: &Mixed, key: &Mixed) -> Mixed {
+    match held {
+        Mixed::Array(array) => with_key(key, |key| array.get(key)).unwrap_or(Mixed::Null),
+        Mixed::String(text) => {
+            let at = with_key(key, |key| match key {
+                Key::Word(word) => Some(*word),
+                Key::Text(_) => None,
+            });
+            let length = i64::try_from(text.len()).unwrap_or(i64::MAX);
+            let at = at.map(|at| if at < 0 { at + length } else { at });
+            let byte = at.and_then(|at| usize::try_from(at).ok()).and_then(|at| text.get(at));
+
+            byte.map_or(Mixed::Null, |byte| Mixed::String(Text::new(vec![*byte])))
+        }
+        _ => Mixed::Null,
+    }
+}
+
+/// The property of the name, where the code of `from` may read it.
+fn property_of(held: &Mixed, name: &Mixed, from: &[u8]) -> Mixed {
+    let (Mixed::Object(object), Mixed::String(name)) = (held, name) else {
+        return Mixed::Null;
+    };
+    let Some(shape) = shape(object) else {
+        return Mixed::Null;
+    };
+    let within = folded(from) == folded(&shape.class);
+    let found = shape.properties.into_iter().find(|property| {
+        property.name.as_slice() == &**name && (within || matches!(property.visibility, Visibility::Public))
+    });
+
+    found.map_or(Mixed::Null, |property| property.value)
+}
+
+/// The value with the entry the keys lead to removed, which is what PHP's `unset` of it leaves.
+#[must_use]
+pub fn unset_path(value: Mixed, keys: &[Mixed]) -> Mixed {
+    let Some((key, rest)) = keys.split_first() else {
+        return value;
+    };
+    let Mixed::Array(mut array) = value else {
+        return value;
+    };
+    with_key(key, |key| {
+        if rest.is_empty() {
+            array.remove(key);
+        } else if let Some(held) = array.get(key) {
+            array.insert(key.clone(), unset_path(held, rest));
+        }
+    });
+
+    Mixed::Array(array)
 }
 
 /// The exception compiled code threw at the last call by name, which is no longer on its way out.
