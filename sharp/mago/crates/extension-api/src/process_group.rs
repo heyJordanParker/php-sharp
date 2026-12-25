@@ -98,6 +98,29 @@ impl ProcessGroup {
         !matches!(self.leader_state(), Ok(false))
     }
 
+    /// Sends the leader `SIGTERM`, so a leader that handles it can say what it was doing before it ends. Elsewhere
+    /// than macOS and Linux, it kills the leader.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the signal cannot be sent, as once Mago waited for the leader.
+    pub fn terminate(&mut self) -> io::Result<()> {
+        #[cfg(unix)]
+        {
+            let id = libc::pid_t::try_from(self.leader.id()).map_err(io::Error::other)?;
+            // SAFETY: `kill` only sends a signal, to the leader, which is not waited for yet, so its id still names it.
+            if self.leader_state().is_err() || unsafe { libc::kill(id, libc::SIGTERM) } != 0 {
+                return Err(io::Error::last_os_error());
+            }
+
+            Ok(())
+        }
+        #[cfg(not(unix))]
+        {
+            self.leader.kill()
+        }
+    }
+
     /// Ends the leader and every process of its group with `SIGKILL`, such as the worker a wrapper forked. The leader's
     /// id names the group until Mago waits for the leader, so Mago ends the group before it waits. Elsewhere than macOS
     /// and Linux, it kills the leader alone.

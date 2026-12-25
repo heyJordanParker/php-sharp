@@ -48,12 +48,11 @@ public final class CountTests
 
         const result = await project.sharp(["--threads", "4", "test"]);
 
-        const labels = result.output.split("\n").filter(line => line.startsWith("✘ Test small("));
-        Expect.that(labels.count() == 6);
-        for (int number = 1; number < 7; number++) {
-            Expect.that(labels.filter(line => line.startsWith(`✘ Test small(${number}) `)).count() == 1);
-        }
-        Expect.that(RunnerTests.summary(result) == "✘ Test run with 6 tests failed with 6 issues.");
+        const blocks = result.output.split("\n").filter(line => line.startsWith("failed "));
+        Expect.that(blocks.count() == 1);
+        Expect.that(blocks[0].startsWith("failed CountTests.small("));
+        Expect.that(blocks[0].contains("), and 5 more of its 6 cases ("));
+        Expect.that(RunnerTests.summary(result) == "✘ Test run with 6 tests failed: 6 failed, 0 passed.");
         await project.remove();
     }
 
@@ -77,7 +76,7 @@ public final class CountTests
                 "tests/Count.sharp": RunnerTests.count(),
                 "tests/CountTests.sharp": test,
             ]);
-        const failed = "✘ Test run with 3 tests failed with 1 issue.";
+        const failed = "✘ Test run with 3 tests failed: 1 failed, 2 passed.";
 
         Expect.that(RunnerTests.summary(await project.sharp(["test"])) == failed);
         Expect.that(RunnerTests.summary(await project.sharp(["test"])) == failed);
@@ -91,7 +90,7 @@ public final class CountTests
     }
 
     [Test]
-    public async void aProcessThatEndsWhileATestRunsFailsEachCaseItHadLeft()
+    public async void aTestThatEndsItsProcessFailsAloneAndTheTestsAfterItRun()
     {
         const project =
             await this.projects.create("ends", [
@@ -133,12 +132,11 @@ public final class EndsTests
 
         const result = await project.sharp(["--threads", "1", "test"]);
 
-        const failures = result.output.split("\n").filter(line => line.startsWith("✘ Test "));
-        Expect.that(failures.filter(line => line.startsWith("✘ Test ends() ")).count() == 1);
-        Expect.that(failures.filter(line => line.startsWith("✘ Test last() ")).count() == 1);
-        Expect.that(failures.filter(line => line.startsWith("✘ Test first() ")).count() == 0);
-        Expect.that(result.output.contains("its process ended before it ran."));
-        Expect.that(RunnerTests.summary(result) == "✘ Test run with 3 tests failed with 2 issues.");
+        const blocks = result.output.split("\n").filter(line => line.startsWith("failed "));
+        Expect.that(blocks.count() == 1);
+        Expect.that(blocks[0].startsWith("failed EndsTests.ends ("));
+        Expect.that(result.output.contains("  it ended its process, with exit code 3."));
+        Expect.that(RunnerTests.summary(result) == "✘ Test run with 3 tests failed: 1 failed, 2 passed.");
         await project.remove();
     }
 
@@ -160,7 +158,7 @@ if (($_SERVER['argv'][1] ?? '') === 'run' && $_SERVER['argv'][2] === '1' && is_f
 
         Expect.that(result.exitCode == 1);
         Expect.that(result.output.contains("the second process ends here"));
-        Expect.that(RunnerTests.summary(result) == "✘ Test run with 1 test failed with 1 issue.");
+        Expect.that(RunnerTests.summary(result) == "✘ Test run with 2 tests failed: 1 failed, 1 passed.");
         await project.child("die").remove();
         Expect.that(RunnerTests.summary(await project.sharp(["test"])) == "✔ Test run with 2 tests passed.");
         await project.remove();
@@ -189,11 +187,11 @@ if (($_SERVER['argv'][1] ?? '') === 'run') {
 
         const result = await project.sharp(["test"]);
 
-        for (const name of ["LostTests::one", "LostTests::two", "GoneTests::one", "GoneTests::two"]) {
-            Expect.that(result.output.contains(`✘ Test Tests\\${name} recorded an issue at `));
+        for (const name of ["LostTests.one", "LostTests.two", "GoneTests.one", "GoneTests.two"]) {
+            Expect.that(result.output.contains(`failed ${name} (`));
         }
         Expect.that(result.output.contains("it is lost"));
-        Expect.that(RunnerTests.summary(result) == "✘ Test run with 6 tests failed with 4 issues.");
+        Expect.that(RunnerTests.summary(result) == "✘ Test run with 6 tests failed: 4 failed, 2 passed.");
         await project.remove();
     }
 
@@ -275,6 +273,140 @@ final class PlainTests
             RunnerTests.summary(await project.sharp(["test", "--filter", "Second"]))
             == "✔ Test run with 2 tests passed.",
         );
+        await project.remove();
+    }
+
+    [Test]
+    public async void aTestThatNeverEndsIsEndedAtItsLimitAndTheFailureBeforeItIsPrintedWhileItRuns()
+    {
+        const project =
+            await this.projects.create("endless", [
+                "tests/Count.sharp": RunnerTests.count(),
+                "tests/LoopTests.sharp": `namespace Tests;
+
+import Sharp.IO.Console;
+import Sharp.IO.SystemConsole;
+import Sharp.Testing.Expect;
+import Sharp.Testing.Test;
+
+module : Tests
+{
+    singleton Console = SystemConsole;
+}
+
+public final class LoopTests
+{
+    public LoopTests(private Console console) {}
+
+    [Test]
+    public void fails()
+    {
+        this.console.writeLine("counting");
+        Expect.that(Count.next(1) == 4);
+    }
+
+    [Test]
+    public void loops()
+    {
+        let number = 1;
+        while (number > 0) {
+            number = Count.next(number) % 7 + 1;
+        }
+        Expect.that(number == 0);
+    }
+
+    [Test]
+    public void last() { Expect.that(Count.next(2) == 3); }
+}
+`,
+            ]);
+
+        const result = await project.sharp(["--threads", "1", "test", "--test-timeout", "1"]);
+
+        Expect.that(result.exitCode == 1);
+        Expect.that(result.output.contains("failed LoopTests.fails ("));
+        Expect.that(result.output.contains("  tests/LoopTests.sharp:21: (Count.next(1) → 2) == 4"));
+        Expect.that(result.output.contains("  Printed: counting"));
+        Expect.that(result.output.contains("failed LoopTests.loops (1 s)"));
+        Expect.that(result.output.contains("tests/LoopTests.sharp:"));
+        Expect.that(result.output.contains(": it ran past 1 second and was ended."));
+        Expect.that(RunnerTests.summary(result) == "✘ Test run with 3 tests failed: 2 failed, 1 passed.");
+        await project.remove();
+    }
+
+    [Test]
+    public async void theRunStopsAtItsMaximumOfFailedTestsAndRunsTheRestTheNextTime()
+    {
+        const project =
+            await this.projects.create("maximum", [
+                "tests/Count.sharp": RunnerTests.count(),
+                "tests/CountTests.sharp": `namespace Tests;
+
+import Sharp.Testing.Expect;
+import Sharp.Testing.Test;
+
+public final class CountTests
+{
+    [Test]
+    public void one() { Expect.that(Count.next(1) == 0); }
+
+    [Test]
+    public void two() { Expect.that(Count.next(2) == 3); }
+}
+`,
+            ]);
+
+        const result = await project.sharp(["--threads", "1", "test", "--maximum-failed-tests", "1"]);
+
+        Expect.that(RunnerTests.summary(result) == "✘ Test run with 2 tests failed: 1 failed, 0 passed, 1 didn't run.");
+        Expect.that(
+            RunnerTests.summary(await project.sharp(["test"])) == "✘ Test run with 2 tests failed: 1 failed, 1 passed.",
+        );
+        await project.remove();
+    }
+
+    [Test]
+    public async void aLongValueAndALongPrintAreCutUnlessTheOutputIsDetailed()
+    {
+        const project =
+            await this.projects.create("long", [
+                "tests/LongTests.sharp": `namespace Tests;
+
+import Sharp.IO.Console;
+import Sharp.IO.SystemConsole;
+import Sharp.Testing.Expect;
+import Sharp.Testing.Test;
+
+module : Tests
+{
+    singleton Console = SystemConsole;
+}
+
+public final class LongTests
+{
+    public LongTests(private Console console) {}
+
+    [Test]
+    public void fails()
+    {
+        for (int line = 1; line < 13; line++) {
+            this.console.writeLine(\`line \${line}.\`);
+        }
+        Expect.that("a".repeat(400) == "b");
+    }
+}
+`,
+            ]);
+
+        const cut = await project.sharp(["test"]);
+        const whole = await project.sharp(["test", "--output", "detailed"]);
+
+        Expect.that(cut.output.contains("a".repeat(299) + "…"));
+        Expect.that(!cut.output.contains("a".repeat(300)));
+        Expect.that(!cut.output.contains("line 2."));
+        Expect.that(cut.output.contains("  Printed: line 3."));
+        Expect.that(whole.output.contains("a".repeat(400)));
+        Expect.that(whole.output.contains("  Printed: line 1."));
         await project.remove();
     }
 
