@@ -2083,7 +2083,7 @@ echo "The native program's properties that run code ran as expected."
 
 # A property's `set` body and `field`, spec section 6.1: every write runs `set`, a constructor's and an initializer's
 # included, and the initial value fills the storage without it. Its observers, spec section 6.2, run only once the
-# object is built.
+# object is built. A `lazy` property is computed once, and again by a `with` copy, spec section 6.5.
 accessors_program() {
 cd "$project"
 "$sharp" new console accessors-app
@@ -2133,6 +2133,12 @@ public class Commands
         deep.level = 4;
         deep.depth = 7;
         this.console.writeLine(`${deep.log()} ${deep.dives}`);
+        const plan = new Plan();
+        this.console.writeLine(`${plan.asked}`);
+        plan.id = 2;
+        const first = plan.name;
+        plan.id = 3;
+        this.console.writeLine(`${first} ${plan.name} ${(plan with { id: 4 }).name} ${plan.name}`);
     }
 }
 SHARP
@@ -2245,6 +2251,18 @@ internal class Deep : Gauge
     }
 }
 SHARP
+cat > app/Plan.sharp <<'SHARP'
+namespace App;
+
+internal class Plan
+{
+    public int asked { get; set; } = 0;
+
+    public int id { get; set; } = 1;
+
+    public lazy string name => `plan ${this.id}`;
+}
+SHARP
 "$sharp" debug native "$project/accessors" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
 "$project/accessors" > accessors.out
 diff - accessors.out <<'OUTPUT'
@@ -2255,6 +2273,8 @@ diff - accessors.out <<'OUTPUT'
 did 3 3;will 3 5;did 5 5;will 5 6;did 6 6; 9
 did 3 3;will 3 5;did 5 5;will 5 6;did 6 6;
 will 2 4;did 4 4; 1
+0
+plan 2 plan 2 plan 4 plan 2
 OUTPUT
 echo "The native program's set accessors ran as expected."
 }

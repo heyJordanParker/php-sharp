@@ -143,6 +143,7 @@ const BUILT: &[u8] = b"#built";
 /// What follows a property's name in the name of the method its `set` or its `willSet` runs as.
 const SETS: &[u8] = b"#set";
 const WILL_SETS: &[u8] = b"#will";
+const LAZY: &[u8] = b"#lazy";
 
 /// The method a class that names `Iterable` gives its elements with.
 const ELEMENTS: &[u8] = b"elements";
@@ -2878,7 +2879,7 @@ impl<'program> Front<'program, '_> {
         property: &ComputedProperty<'_>,
         scope: &[Vec<u8>],
     ) -> Result<DeclaredMethod, Unsupported> {
-        if property.modifiers.iter().any(|modifier| matches!(modifier, Modifier::Lazy(_))) {
+        if is_lazy(property) {
             return self.refuse(property, "A `lazy` property");
         }
         let Some(hint) = &property.hint else {
@@ -3526,6 +3527,26 @@ impl<'program> Front<'program, '_> {
         }
         for member in class.members {
             match member {
+                ClassLikeMember::Property(Property::Computed(property)) if is_lazy(property) => {
+                    // A struct's `==` compares its fields, and one that is read holds what one that is not does not.
+                    if class.kind == Kind::Struct {
+                        return self.refuse(member, "A `lazy` property of a struct");
+                    }
+                    if redispatches(&property.modifiers) {
+                        return self.refuse(member, "A `virtual` or `override` `lazy` property");
+                    }
+                    let Some(hint) = &property.hint else {
+                        return self.refuse(member, "A property with no type");
+                    };
+                    let declared =
+                        self.run_property(&property.modifiers, property.variable.name, hint, &type_parameters)?;
+                    if declared.is_static {
+                        return self.refuse(member, "A static property with a body");
+                    }
+                    fields.push((storage(&declared.name, true), self.written(hint, &type_parameters)?));
+                    fields.push((lazy_flag(&declared.name), Written::Value(Type::Bool)));
+                    methods.push(declared);
+                }
                 ClassLikeMember::Property(Property::Computed(property)) => {
                     methods.push(self.computed_property(property, &type_parameters)?);
                 }
@@ -4638,6 +4659,29 @@ impl<'program> Front<'program, '_> {
             Code::Block(block) => self.statements(&mut body, block.statements.as_slice())?,
             Code::Value(value) => vec![mir::Statement::Return(Some(self.expression_as(&mut body, value, returns)?))],
             Code::Effect(value) => vec![self.effect(&mut body, value)?],
+            Code::Lazy(value) => {
+                let kept = self.field_of_this(&body, &storage(method.name, true), &method.name_span)?;
+                let flag = self.field_of_this(&body, &lazy_flag(method.name), &method.name_span)?;
+                let (object, class, index, kind) = kept;
+                let value = self.expression_as(&mut body, value, Some(kind))?;
+                let write = |index, value| {
+                    mir::Statement::Evaluate(mir::Expression::SetField(
+                        Box::new(object.clone()),
+                        class,
+                        index,
+                        Box::new(value),
+                    ))
+                };
+                // A body that throws leaves the flag, so the next read runs it again.
+                let computes = vec![write(index, value), write(flag.2, mir::Expression::Bool(true))];
+                let condition = mir::Expression::Field(Box::new(object.clone()), class, flag.2);
+                let read = mir::Expression::Field(Box::new(object.clone()), class, index);
+
+                vec![
+                    mir::Statement::If { condition, then: Vec::new(), otherwise: computes },
+                    mir::Statement::Return(Some(read)),
+                ]
+            }
             Code::Store => {
                 let (object, class, index, _) = self.own_field(&body, &method.name_span)?;
                 let Some((value, _)) = body.read(b"value") else {
@@ -6259,8 +6303,9 @@ impl<'program> Front<'program, '_> {
                     return self.refuse(expression, "A `with` of other than a class or a struct of the program");
                 };
                 let copy = mir::Expression::Copy(class.id, Box::new(self.expression(body, with.object)?));
-                // A copy is a new object being built.
+                // A copy is a new object being built, which computes each `lazy` property again.
                 let copy = self.set_built(body, expression, copy, false);
+                let copy = self.forget_lazy(body, expression, copy);
                 let made = self.initialize(body, expression, copy, with.initializer.values.iter())?;
                 self.set_built(body, expression, made, true)
             }
@@ -7056,6 +7101,38 @@ impl<'program> Front<'program, '_> {
         let marked = mir::Expression::Then(Box::new(marked), Box::new(mir::Expression::Local(held)));
 
         mir::Expression::Then(Box::new(mir::Expression::Assign(held, Box::new(object))), Box::new(marked))
+    }
+
+    /// `object`, with no `lazy` property computed.
+    fn forget_lazy(
+        &self,
+        body: &mut Body<'_>,
+        expression: &Expression<'_>,
+        object: mir::Expression,
+    ) -> mir::Expression {
+        let class = self.class_of(body, expression).and_then(|instance| self.info(body.tables, &instance));
+        let Some(class) = class else {
+            return object;
+        };
+        let mut flags: Vec<usize> =
+            class.fields.iter().filter(|(name, _)| name.ends_with(LAZY)).map(|(_, (index, _))| *index).collect();
+        if flags.is_empty() {
+            return object;
+        }
+        flags.sort_unstable();
+        let held = body.temporary(Type::Object);
+        let forgotten = flags.into_iter().rev().fold(mir::Expression::Local(held), |then, index| {
+            let cleared = mir::Expression::SetField(
+                Box::new(mir::Expression::Local(held)),
+                class.id,
+                index,
+                Box::new(mir::Expression::Bool(false)),
+            );
+
+            mir::Expression::Then(Box::new(cleared), Box::new(then))
+        });
+
+        mir::Expression::Then(Box::new(mir::Expression::Assign(held, Box::new(object))), Box::new(forgotten))
     }
 
     /// The `set` method of the property `name` of the objects of `instance`, and the type it takes.
@@ -8845,6 +8922,8 @@ enum Code<'program> {
     Effect(&'program Expression<'program>),
     /// A `set;` whose property's `get` has a body: it writes the field.
     Store,
+    /// The value of a `lazy` property, which its first read computes and keeps.
+    Lazy(&'program Expression<'program>),
 }
 
 /// The accessors of a property that uses `field` or has a `set` body.
@@ -8883,6 +8962,15 @@ fn setter(name: &[u8]) -> Vec<u8> {
 /// The method the `willSet` of the property `name` runs as, so its `return` ends it and the write still runs.
 fn will_setter(name: &[u8]) -> Vec<u8> {
     [name, WILL_SETS].concat()
+}
+
+fn is_lazy(property: &ComputedProperty<'_>) -> bool {
+    property.modifiers.iter().any(|modifier| matches!(modifier, Modifier::Lazy(_)))
+}
+
+/// The field that says whether the `lazy` property `name` was computed.
+fn lazy_flag(name: &[u8]) -> Vec<u8> {
+    [name, LAZY].concat()
 }
 
 fn redispatches(modifiers: &Sequence<'_, Modifier<'_>>) -> bool {
@@ -9148,7 +9236,11 @@ fn runs<'program>(member: &'program ClassLikeMember<'program>, owner: &'program 
             name: property.variable.name.strip_prefix(b"$").unwrap_or(property.variable.name),
             receiver: None,
             parameters: None,
-            body: Code::Value(property.body.expression),
+            body: if is_lazy(property) {
+                Code::Lazy(property.body.expression)
+            } else {
+                Code::Value(property.body.expression)
+            },
             assigned: None,
             field: None,
             suffix: b"",
