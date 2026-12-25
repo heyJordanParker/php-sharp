@@ -233,6 +233,21 @@ fn built_in_members(server: &Server, name: &str) -> Result<String, Error> {
     Ok(shown)
 }
 
+/// The constructor the class `class`, by its full name, writes.
+pub(crate) fn constructor(server: &Server, class: &str) -> Option<Declaration> {
+    let short = class.rsplit('.').next().unwrap_or_default().as_bytes();
+    let name = format!("{class}.{}", String::from_utf8_lossy(short));
+
+    declarations(server, move |written, _| written == short).find(|declaration| {
+        declaration.name == name
+            && matches!(
+                declaration.what,
+                What::Callee(FunctionLikeIdentifier::Method(_, method))
+                    if method.as_bytes().eq_ignore_ascii_case(b"__construct")
+            )
+    })
+}
+
 /// Removes each constructor whose class is found too, since the two are one answer.
 pub(crate) fn without_constructors(found: &mut Vec<Declaration>) {
     let classes: HashSet<String> = found

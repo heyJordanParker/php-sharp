@@ -288,3 +288,20 @@ fn a_call_the_uses_do_not_hold_changes_no_file_and_says_the_error_it_would_bring
     assert!(refusal.ends_with("\nNo file changed.\n"), "{refusal}");
     assert_eq!(read(root, "app/total.php"), total);
 }
+
+#[test]
+fn a_type_with_a_constructor_takes_its_new_name_there_too() {
+    let project = shop();
+    let root = project.path();
+    write(root, "app/Shop/Money.sharp", "namespace App.Shop;\n\npublic struct Money\n{\n    public Money() {}\n}\n");
+    write(
+        root,
+        "app/Shop/Till.sharp",
+        "namespace App.Shop;\n\npublic class Till\n{\n    public Money empty() => new Money();\n}\n",
+    );
+
+    renamed(root, ["Money", "Price"]);
+
+    assert!(read(root, "app/Shop/Price.sharp").contains("public struct Price\n{\n    public Price() {}"));
+    assert!(read(root, "app/Shop/Till.sharp").contains("public Price empty() => new Price();"));
+}
