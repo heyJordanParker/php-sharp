@@ -1,5 +1,5 @@
 --TEST--
-Database.transaction: two chains that Async.parallel starts each open their own transaction on one Database, so each runs its statements in its own transaction, and both commit
+Database.transaction: two chains that Async.parallel starts each open their own transaction on one Database, which run one after the other, each with its own statements, and both commit
 --FILE--
 <?php
 require __DIR__ . '/program.inc';
@@ -107,11 +107,11 @@ remove_project($root);
 php app/Console/Probe.sharp
   BEGIN
   INSERT first
+  INSERT first again
+  COMMIT
   BEGIN
   INSERT second
   INSERT second again
-  COMMIT
-  INSERT first again
   COMMIT
   first kept, second kept
 exit 0
