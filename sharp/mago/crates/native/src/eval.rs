@@ -63,11 +63,15 @@ pub fn run_in(
 
 /// A text or a file that does not parse, with what PHP's `ParseError` says of it.
 #[derive(Debug)]
-struct Unparsed(String);
+struct Unparsed {
+    message: String,
+    file: String,
+    line: i64,
+}
 
 impl std::fmt::Display for Unparsed {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(&self.0)
+        formatter.write_str(&self.message)
     }
 }
 
@@ -76,14 +80,20 @@ impl std::error::Error for Unparsed {}
 fn lowered_script(file: &str, text: &[u8]) -> Result<Script, Box<dyn std::error::Error>> {
     php::lower_script(file, text, names::makes).map_err(|refused| {
         let source = [b"<?php ", text].concat();
-        php::parse_error(file, &source).map_or_else(|| refused.into(), |message| Unparsed(message).into())
+        unparsed(file, &source).map_or_else(|| refused.into(), Into::into)
     })
 }
 
 fn lowered_file(file: &str, source: &[u8]) -> Result<Script, Box<dyn std::error::Error>> {
     php::lower_file(file, source, names::makes).map_err(|refused| {
-        php::parse_error(file, source).map_or_else(|| refused.into(), |message| Unparsed(message).into())
+        unparsed(file, source).map_or_else(|| refused.into(), Into::into)
     })
+}
+
+fn unparsed(file: &str, source: &[u8]) -> Option<Unparsed> {
+    let (message, line) = php::parse_error(file, source)?;
+
+    Some(Unparsed { message, file: file.to_owned(), line })
 }
 
 fn prepare(script: Script) -> Result<Rc<Prepared>, String> {
@@ -351,12 +361,20 @@ fn included_in(
 fn ended(returned: Result<Words, Box<dyn std::error::Error>>) -> Words {
     returned.unwrap_or_else(|error| {
         let unparsed = error.downcast_ref::<Unparsed>();
-        if throw::throwing() || unparsed.is_some_and(|Unparsed(message)| names::raise(b"ParseError", message)) {
+        if throw::throwing() || unparsed.is_some_and(raise_unparsed) {
             Words::default()
         } else {
             panic!("{error}")
         }
     })
+}
+
+/// Throws PHP's `ParseError` to the compiled code that ran the text.
+fn raise_unparsed(Unparsed { message, file, line }: &Unparsed) -> bool {
+    let file = Mixed::String(Text::new(file.as_bytes().to_vec()));
+    let made = names::made(b"ParseError", message).map(|made| names::sited(made, file, Mixed::Int(*line)));
+
+    made.is_some_and(names::throw)
 }
 
 /// Runs with the array the caller's scope holds, and puts back what it holds afterwards.
