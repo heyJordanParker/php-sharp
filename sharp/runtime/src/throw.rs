@@ -15,6 +15,8 @@ pub struct Exception {
     message: value::Text,
     file: Text,
     line: i64,
+    /// The exception that caused this one, or null.
+    cause: *const u8,
 }
 
 #[repr(C)]
@@ -33,6 +35,7 @@ pub const EXCEPTION: Layout = Layout {
         offset_of!(Exception, message),
         offset_of!(Exception, file),
         offset_of!(Exception, line),
+        offset_of!(Exception, cause),
     ],
     size: Some(size_of::<Exception>()),
 };

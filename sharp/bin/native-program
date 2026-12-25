@@ -4181,11 +4181,10 @@ public class Web
 }
 SHARP
 "$sharp" debug native "$project/kept" --runtime "$web_runtime" --system "$SHARP_SYSTEM_LIBRARIES"
-rm -f "$project/listening"
-mkfifo "$project/listening"
-"$project/kept" --listen 127.0.0.1:0 > "$project/listening" &
+mkfifo "$project/kept-listening"
+"$project/kept" --listen 127.0.0.1:0 > "$project/kept-listening" &
 server=$!
-exec 3< "$project/listening"
+exec 3< "$project/kept-listening"
 read -r -t 30 _ _ _ address <&3
 for _ in first second third; do
   output="$("$root/sharp/bin/network" curl --silent --show-error --max-time 10 "$address")"
