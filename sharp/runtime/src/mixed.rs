@@ -977,11 +977,21 @@ impl Array {
     }
 
     /// The entries, in the order they were added.
+    #[must_use]
     pub fn iter(&self) -> Iter<'_> {
         match self.store() {
             Store::List(values) => Iter(Walk::List(values.iter().enumerate())),
             Store::Table(table) => Iter(Walk::Table(table.places())),
         }
+    }
+}
+
+impl<'array> IntoIterator for &'array Array {
+    type Item = (Key, Mixed);
+    type IntoIter = Iter<'array>;
+
+    fn into_iter(self) -> Iter<'array> {
+        self.iter()
     }
 }
 
