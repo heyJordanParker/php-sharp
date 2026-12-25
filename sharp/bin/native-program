@@ -1911,6 +1911,64 @@ commit
 OUTPUT
 echo "The native program's transactions ran as expected."
 
+# `parse` of a `List`, a `Map` and a `Set`: what fits, each part that doesn't under its path, and a `match` with two arms
+# before the locals that follow it.
+cd "$project"
+"$sharp" new console parse-app
+cd parse-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console { get; }) {}
+
+    public void main()
+    {
+        List<Any?> mixed = [1, "two", null];
+        Result<List<int>, ParseError> read = List<int>.parse(mixed);
+        this.console.writeLine(`${read.ok()?.count() ?? -1}`);
+        match (read) {
+            Result.Ok(List<int> numbers) => this.console.writeLine("fits"),
+            Result.Err(ParseError error) => this.console.writeLine(error.message),
+        }
+        Map<string, Any?> rows = ["a": [1.5, 2.5], "b": [true]];
+        Result<Map<string, List<float>>, ParseError> maps = Map<string, List<float>>.parse(rows);
+        match (maps) {
+            Result.Ok(Map<string, List<float>> found) => this.console.writeLine("fits"),
+            Result.Err(ParseError error) => this.console.writeLine(error.message),
+        }
+        List<Any?> names = ["x", "y", "x"];
+        this.console.writeLine(`${Set<string>.parse(names).unwrap().count()}`);
+        this.console.writeLine(List<string>.parse(5).ok() == null ? "none" : "some");
+        Map<string, Any?> counts = ["n": 7];
+        for (const [name, count] of Map<string, int>.parse(counts).unwrap()) {
+            this.console.writeLine(`${name} ${count}`);
+        }
+        let total = 0;
+        for (let i = 0; i < 100000; i += 1) {
+            total += List<string>.parse(names).unwrap().count();
+            total += List<int>.parse(names).ok()?.count() ?? 0;
+        }
+        this.console.writeLine(`${total}`);
+    }
+}
+SHARP
+"$sharp" debug native "$project/parse" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/parse" > parse.out
+diff - parse.out <<'OUTPUT'
+-1
+[1]: expected int, got string 'two'; [2]: expected int, got null
+["b"][0]: expected float, got bool true
+2
+none
+n 7
+300000
+OUTPUT
+echo "The native program's parsed collections ran as expected."
+
 # A property that runs code on each read: `=>` and a `get`, one a class below overrides, one an interface states, and
 # `ParseError.message`, read through `Error`.
 cd "$project"
