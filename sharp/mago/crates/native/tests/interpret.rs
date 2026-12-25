@@ -1926,6 +1926,45 @@ try { throw new \\Ns\\D('aliased'); } catch (\\Ns\\D $e) { echo $e->getMessage()
     Ok(())
 }
 
+/// PHP 8.5 prints these.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_function_calls_back_what_the_calling_class_reaches() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Made
+{
+    public static function run(string $view): int
+    {
+        require $view;
+        return 0;
+    }
+}
+";
+    let text = "<?php
+class Order {
+    private const SECRET = 4;
+    private function double($n) { return $n * 2; }
+    public function rows() { return array_map([$this, 'double'], [1, 2]); }
+}
+$rows = (new Order())->rows();
+echo $rows[0], $rows[1], \"\\n\";
+try { array_map([new Order(), 'double'], [1]); } catch (Error $e) { echo 'refused', \"\\n\"; }
+";
+    let folder = tempfile::tempdir()?;
+    let view = folder.path().join("view.php");
+    std::fs::write(&view, text)?;
+    let path = view.as_os_str().as_encoded_bytes().to_vec();
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(path)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"run", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    assert_eq!(compiled(&program)?, "24\nrefused\n0\n");
+
+    Ok(())
+}
+
 /// PHP 8.5 prints this line.
 #[cfg(feature = "llvm")]
 #[test]
