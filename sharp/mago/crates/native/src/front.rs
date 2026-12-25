@@ -932,8 +932,12 @@ impl Tables {
             let cases = if made {
                 Vec::new()
             } else {
-                let held = |value: &Option<mir::CaseValue>| value.iter().chain(&template.value).cloned().collect();
-                template.cases.iter().map(|(_, value)| held(value)).collect()
+                let held = |(name, value): &(Vec<u8>, Option<mir::CaseValue>)| {
+                    let name = (template.kind == Kind::Enum).then(|| mir::CaseValue::Text(name.clone()));
+
+                    value.iter().chain(&template.value).cloned().chain(name).collect()
+                };
+                template.cases.iter().map(held).collect()
             };
             let found = Concrete::Object(instance.clone());
             let mut layout = mir::Class {
@@ -3516,6 +3520,10 @@ impl<'program> Front<'program, '_> {
             Some(Hint::String(_)) => fields.push((backed.to_vec(), Written::Value(Type::Text))),
             Some(hint) => return self.refuse(hint, "An enum backed by other than `int` or `string`"),
             None => {}
+        }
+        // Each case of an enum keeps the name it is declared by.
+        if class.kind == Kind::Enum && !union {
+            fields.push((b"name".to_vec(), Written::Value(Type::Text)));
         }
         let type_parameters = names_of(class.type_parameters);
         let mut constructor = DeclaredMethod {
