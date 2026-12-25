@@ -125,8 +125,25 @@ impl Translation {
     }
 }
 
+/// A [`Translation`] with its laws, as a compile keeps it for the next one, which checks the laws of a file whose
+/// compiled code it kept without translating the file again.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct KeptTranslation(Translation, Vec<Law>);
+
+impl From<&Translation> for KeptTranslation {
+    fn from(translation: &Translation) -> Self {
+        Self(translation.clone(), translation.laws.clone())
+    }
+}
+
+impl From<KeptTranslation> for Translation {
+    fn from(KeptTranslation(translation, laws): KeptTranslation) -> Self {
+        Self { laws, ..translation }
+    }
+}
+
 /// A law the file states.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Law {
     /// As PHP# writes it: `addKeepsCurrency`.
     pub(crate) name: String,
@@ -145,7 +162,7 @@ pub(crate) struct Law {
     pub(crate) test: Option<TestClaim>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct TestClaim {
     pub(crate) test: String,
     pub(crate) claims: usize,
@@ -160,7 +177,7 @@ pub(crate) struct TestClaim {
 /// A law's search for the small values that break it, spec section 28: the Lean text of `<statement>.«$claim»` and
 /// `<statement>.«$breaking»`, which no generated module holds, so a law whose proof closes never elaborates it, and
 /// what that text uses and what of it Lean cannot model.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Breaking {
     pub(crate) text: String,
     pub(crate) uses: Vec<Use>,
