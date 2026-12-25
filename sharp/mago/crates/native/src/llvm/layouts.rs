@@ -76,7 +76,7 @@ pub(super) fn handles(context: &Context) -> StructType<'_> {
 }
 
 /// Where [`table`] holds the class value.
-pub(super) const CLASS_VALUE: u32 = 3;
+pub(super) const CLASS_VALUE: u32 = 4;
 
 /// A `string`: its bytes, their length, the `string` whose buffer it views, and its hash as a key.
 pub(super) fn string(context: &Context) -> StructType<'_> {
