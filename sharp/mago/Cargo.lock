@@ -4520,6 +4520,7 @@ dependencies = [
  "mago-objects",
  "mysql_async",
  "redis",
+ "regex",
  "rusqlite",
  "rustls",
  "tokio",
