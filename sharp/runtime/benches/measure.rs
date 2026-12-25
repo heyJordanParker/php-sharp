@@ -2,6 +2,10 @@
 #![allow(clippy::float_arithmetic, clippy::print_stdout)]
 
 use std::hint::black_box;
+use std::sync::LazyLock;
+
+/// The rows to time, as `name/size` apart by spaces, or every row when it is not set.
+static ROWS: LazyLock<Option<String>> = LazyLock::new(|| std::env::var("SPEED_ROWS").ok());
 
 /// The CPU time this process has used, in nanoseconds.
 fn cpu() -> u64 {
@@ -14,6 +18,9 @@ fn cpu() -> u64 {
 
 /// Prints the case's CPU time per call, the least of five rounds of 20 ms, and the CRC-32 of what it answers.
 pub fn case<T>(name: &str, size: &str, answer: Option<&[u8]>, mut call: impl FnMut() -> T) {
+    if ROWS.as_deref().is_some_and(|rows| !rows.split(' ').any(|row| row.split_once('/') == Some((name, size)))) {
+        return;
+    }
     let mut calls = 1u64;
     let mut best = f64::MAX;
     let mut round = 0;
