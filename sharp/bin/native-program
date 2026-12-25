@@ -47,8 +47,11 @@ export SHARP_WEB_ARCHIVE="$web_runtime"
 
 # The bin first: it installs the third-party crates' package, which replaces units other builds compiled here, so a crate
 # built before it could no longer load them.
-"$root/sharp/bin/build-mago" --bin --features mago/native
-"$root/sharp/bin/build-mago" --crate mago-native --features mago-native/llvm,mago-native/interpret --test interpret
+# clippy-driver compiles each workspace crate as rustc does and lints it, so both builds lint as they compile.
+lint=(env "RUSTC_WORKSPACE_WRAPPER=$(cd "$root/ext/sharp" && rustup which clippy-driver)" CARGO_BUILD_WARNINGS=deny)
+"${lint[@]}" "$root/sharp/bin/build-mago" --bin --features mago/native
+"${lint[@]}" "$root/sharp/bin/build-mago" --crate mago-native --features mago-native/llvm,mago-native/interpret \
+  --test interpret --example phpt_host
 sharp="$build/mago-native/debug/sharp"
 
 project="$(mktemp -d)"
