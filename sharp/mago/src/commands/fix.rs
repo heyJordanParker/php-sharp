@@ -7,9 +7,11 @@ use std::process::ExitCode;
 
 use clap::ColorChoice;
 use clap::Parser;
+use mago_analyzer::code::IssueCode;
 use mago_extension_api::WorkerError;
 use mago_hash::HashSet;
 use mago_hash::HashSetExt;
+use mago_reporting::Issue;
 use strum::Display;
 
 use crate::commands::analyze::AnalyzeCommand;
@@ -189,6 +191,14 @@ pub(crate) struct HostFailure {
     /// Whether the engine refused to load the host at all, as for a standard library built for other native bodies,
     /// which no fix in the project changes.
     pub(crate) refused_by_engine: bool,
+}
+
+impl HostFailure {
+    /// The error a run reports the failure as, beside the errors of the code it checks.
+    pub(crate) fn issue(&self) -> Issue {
+        Issue::error(format!("The extension host `{}` failed: {}", self.host, self.why))
+            .with_code(IssueCode::FailedExtensionHost.as_str())
+    }
 }
 
 /// The failure of the extension host that `error` holds, when it holds one.
