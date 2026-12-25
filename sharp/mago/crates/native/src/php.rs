@@ -3000,7 +3000,7 @@ impl<'program> Front<'program> {
         if matches!(new.class, Expression::Static(_)) && self.extended(self.class) {
             return self.refuse(expression, "`static` in a class that another extends");
         }
-        if let Some(made) = self.built_in_new(new)? {
+        if let Some(made) = self.built_in_new(body, new)? {
             return Ok(made);
         }
         if let Some(called) = self.foreign_new(body, new)? {
