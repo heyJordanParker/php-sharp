@@ -6517,6 +6517,9 @@ public class Commands
             this.console.writeLine(`${stored.visibility == Visibility.Private} ${stored.isStatic}`);
         }
         this.console.writeLine(`${typeof(int).properties().count()} ${typeof(Empty).fields().count()}`);
+        this.console.writeLine(typeof(Child).property("id")?.declaringClass.name() ?? "none");
+        this.console.writeLine(typeof(Child).property("count")?.name ?? "none");
+        this.console.writeLine(typeof(Child).field("count")?.type.name() ?? "none");
     }
 }
 SHARP
@@ -6586,6 +6589,9 @@ false false
 tags App.Base List<string>
 true false
 0 0
+App.Base
+none
+int
 OUTPUT
 echo "The native program's properties and fields of a class value ran as expected."
 

@@ -32,6 +32,8 @@ use crate::mir::Type;
 
 const PROPERTIES: &str = "properties";
 const FIELDS: &str = "fields";
+const PROPERTY: &str = "property";
+const FIELD: &str = "field";
 const PROPERTY_TYPE: &str = "propertyType";
 
 /// A property or a field a class declares.
@@ -189,21 +191,31 @@ impl<'program> Front<'program, '_> {
         })
     }
 
-    /// The members of the class the value of `object` names that `what` lists, `properties` or `fields`.
+    /// The members of the class the value of `object` names that `what` lists, `properties` or `fields`, or for
+    /// `property` or `field` the one `name` gives the name of, or null.
     pub(super) fn member_list(
         &self,
         body: &mut Body<'_>,
         what: &[u8],
         object: &Expression<'program>,
+        name: Option<&Expression<'program>>,
     ) -> Result<mir::Expression, Unsupported> {
-        let what = if what == b"fields" { FIELDS } else { PROPERTIES };
-        let value = self.expression(body, object)?;
+        let what = match what {
+            b"fields" => FIELDS,
+            b"field" => FIELD,
+            b"property" => PROPERTY,
+            _ => PROPERTIES,
+        };
+        let mut arguments = vec![self.expression(body, object)?];
+        if let Some(name) = name {
+            arguments.push(self.expression(body, name)?);
+        }
         let function = match body.tables.reflection(what) {
             Some(function) => function,
             None => self.member_list_function(body.tables, what, object)?,
         };
 
-        Ok(mir::Expression::Call(function, vec![value]))
+        Ok(mir::Expression::Call(function, arguments))
     }
 
     /// What `Internal.propertyType` gives: the class value of the type of the property `name` of the class value
@@ -231,14 +243,25 @@ impl<'program> Front<'program, '_> {
         object: &Expression<'program>,
     ) -> Result<mir::FunctionId, Unsupported> {
         let library = |name: &[u8]| Instance { class: name.to_vec(), arguments: Vec::new() };
-        let built: &[u8] = if what == FIELDS { b"sharp\\field" } else { b"sharp\\property" };
+        let fields = what == FIELDS || what == FIELD;
+        let single = what == PROPERTY || what == FIELD;
+        let gives = if single { Type::Object } else { Type::List(Element::Counted) };
+        let empty = || {
+            if single {
+                mir::Expression::Null(Type::Object)
+            } else {
+                mir::Expression::List(Element::Counted, Vec::new())
+            }
+        };
+        let [held, sought] = [0, 1].map(mir::Local);
+        let built: &[u8] = if fields { b"sharp\\field" } else { b"sharp\\property" };
         let built = library(built);
         let class = self.info(tables, &built);
         let constructor = self.method_of(tables, &built, CONSTRUCTOR, Vec::new());
         let visibility = self.info(tables, &library(b"sharp\\visibility"));
         let cases = tables.templates.get(b"sharp\\visibility".as_slice()).map(|template| &template.cases);
-        let given = (class, constructor, visibility, cases);
-        let (Some(class), Some(constructor), Some(visibility), Some(cases)) = given else {
+        let found = (class, constructor, visibility, cases);
+        let (Some(class), Some(constructor), Some(visibility), Some(cases)) = found else {
             return self.refuse(object, "`properties()` or `fields()` without the classes they give");
         };
         let case = |name: &[u8]| {
@@ -251,25 +274,25 @@ impl<'program> Front<'program, '_> {
             let none = || {
                 let message = format!("`{what}()` of this class is not compiled yet.");
 
-                thrown(&message, Type::List(Element::Counted))
+                thrown(&message, gives)
             };
             let Some((members, arguments)) = listed(tables, &instance) else {
                 arms.push((text, none()));
                 continue;
             };
             let wanted =
-                members.into_iter().filter(|(_, member)| if what == FIELDS { member.stored } else { !member.is_field });
+                members.into_iter().filter(|(_, member)| if fields { member.stored } else { !member.is_field });
             let described = wanted.map(|(declaring, member)| {
                 let declaring = Concrete::Object(library(declaring));
                 let declaring = type_text(&tables.templates, &tables.interfaces, &declaring)?;
                 let mut values = Vec::new();
-                if what == PROPERTIES {
+                if !fields {
                     values.push(mir::Expression::Text(text.clone()));
                 }
                 values.push(mir::Expression::Text(declaring));
                 values.push(mir::Expression::Text(member.name.clone()));
                 values.push(case(member.visibility)?);
-                if what == FIELDS {
+                if fields {
                     let kind = member.written.as_ref()?.with(&arguments)?;
                     let kind = declared_text(tables, &kind)?;
                     values.push(mir::Expression::Text(kind));
@@ -290,15 +313,21 @@ impl<'program> Front<'program, '_> {
                     values.extend(facts.map(mir::Expression::Bool));
                 }
 
-                Some(mir::Expression::New(class.id, constructor.id, values))
+                Some((member.name.clone(), mir::Expression::New(class.id, constructor.id, values)))
             });
-            let described = described.collect::<Option<Vec<_>>>();
-            arms.push((text, described.map_or_else(none, |list| mir::Expression::List(Element::Counted, list))));
-        }
-        let none = mir::Expression::List(Element::Counted, Vec::new());
-        let found = by_text(arms, mir::Local(0), &none);
+            let described = described.collect::<Option<Vec<_>>>().map(|named| {
+                if single {
+                    return by_text(named, sought, &empty());
+                }
 
-        Ok(tables.reflecting(what, 1, vec![Type::Text], Type::List(Element::Counted), found))
+                mir::Expression::List(Element::Counted, named.into_iter().map(|(_, value)| value).collect())
+            });
+            arms.push((text, described.unwrap_or_else(none)));
+        }
+        let found = by_text(arms, held, &empty());
+        let locals = vec![Type::Text; if single { 2 } else { 1 }];
+
+        Ok(tables.reflecting(what, locals.len(), locals, gives, found))
     }
 }
 
