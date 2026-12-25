@@ -25,7 +25,7 @@ SHARP_IMAGE=build "$root/sharp/docker/run" timeout 900 sh -c 'cd sharp/mago &&
 image="${PHP_IMAGE:-public.ecr.aws/docker/library/php:8.5-cli}"
 printf '%s\n' \
   "FROM $image@sha256:50449b46baf90d8009a86cfd34d166d89c9a1b04cb44450f9e736dd9bde541bb" \
-  'RUN docker-php-ext-install bcmath > /dev/null' |
+  'RUN apt-get update -qq && apt-get install -qq -y libicu-dev > /dev/null && docker-php-ext-install bcmath intl > /dev/null' |
   "$root/sharp/bin/network" docker build --quiet --tag php-sharp-library-speed - > /dev/null
 
 # sharp/docker/run holds the benches' folder in a volume on macOS, so they reach PHP's image through it.
