@@ -658,6 +658,26 @@ impl Row {
     }
 }
 
+/// The functions whose answer depends on the class that calls them: those that call what they are given, and those
+/// that read a class's name. Compiled code says where it calls these alone.
+const READ_CALLER: &[&str] = &[
+    "array_all",
+    "array_any",
+    "array_filter",
+    "array_map",
+    "array_reduce",
+    "call_user_func",
+    "call_user_func_array",
+    "constant",
+    "defined",
+];
+
+/// Whether the function of the name reads the class that calls it, as `calling_at` says it.
+#[must_use]
+pub fn reads_caller(name: &[u8]) -> bool {
+    READ_CALLER.iter().any(|held| held.as_bytes().eq_ignore_ascii_case(name))
+}
+
 /// Puts each function in the table of names, where a call by name finds it.
 pub fn declare() {
     for (signature, function) in FUNCTIONS {

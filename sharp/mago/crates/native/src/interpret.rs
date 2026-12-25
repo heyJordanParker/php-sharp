@@ -1137,7 +1137,7 @@ fn run_frames(
                         (By::Function, [held, file, line, ..]) => {
                             let line =
                                 str::from_utf8(line).ok().and_then(|line| line.parse().ok()).ok_or(Fault::Form)?;
-                            names::calling_at(file, line, || names::invoke_function(held, given))
+                            names::calling_at(file, line, from, from, || names::invoke_function(held, given))
                         }
                         (By::Object, [held, ..]) => names::invoke_method(held, given, from),
                         _ => return Err(Fault::Form),
