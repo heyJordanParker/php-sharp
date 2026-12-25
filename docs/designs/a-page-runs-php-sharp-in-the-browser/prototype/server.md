@@ -27,7 +27,9 @@ MCP tools                    the same: [McpTool] on a method that a page also ca
 one answer, `async List<Order> search(OrderSearch search)`
   a PHP# page                calls it by its name, over HTTP and JSON. This is the RPC
   any program, REST          its address, with the verb that mapped it
-  a typed client             made from /openapi.json by an OpenAPI generator
+  a TypeScript client        a typed function, generated from /openapi.json
+  a gRPC client              a unary call, generated from app/Web.proto
+  a GraphQL client           a query, or a mutation when it writes
   an agent                   an MCP tool, once the method carries [McpTool]
   a form without a script    its address, and an HttpResponse that redirects
   another service's webhook  its address, behind a filter that checks the signature
@@ -35,13 +37,51 @@ one answer, `async List<Order> search(OrderSearch search)`
 values over time, `async AsyncIterable<List<Order>> live(OrderSearch search)`
   a PHP# page                `@await`, which shows the newest
   any program                its address, as server-sent events
+  a TypeScript client        a typed loop over the events, from /openapi.json
+  a gRPC client              server streaming
+  a GraphQL client           a subscription
+  an agent                   an MCP resource it listens to
 
 both ways, `async void scan(ScannerRoute route, WebSocket socket)`
   a PHP# page                calls it by its name, and holds the other end
   any program                its address, as a WebSocket
+  a TypeScript client        a WebSocket, with both sides' messages typed from /openapi.json
+  a gRPC client              bidirectional streaming
+  GraphQL, an agent          no way: neither protocol has a channel both ways
 ```
 
-gRPC and GraphQL are left out. Each describes the same types a second time, in a language of its own.
+One line among the routes turns each protocol on, for every route of its group and behind that group's filters:
+
+```csharp
+.mcp(OrderPaths.mcp, this.desk)
+.openapi(OrderPaths.openapi)
+.graphql(OrderPaths.graphql)
+.grpc()
+```
+
+The build writes this for gRPC clients. The numbers stay when a field moves or is renamed:
+
+```proto
+// app/Web.proto, written by sharp
+service OrderDesk {
+  rpc search(OrderSearch) returns (OrderList);
+  rpc live(OrderSearch) returns (stream OrderList);
+  rpc add(NewOrder) returns (google.protobuf.Empty);
+}
+
+service PackingTable {
+  rpc scan(stream Scan) returns (stream Scanned);
+}
+
+message Order {
+  int64 id = 1;
+  string customer = 2;
+  int64 amount = 3;
+  bool paid = 4;
+}
+```
+
+WebRTC is not in the list, because it connects two browsers with each other and no server method stands in it.
 
 ## SvelteKit's ways to reach the server, and ours
 
@@ -53,7 +93,7 @@ command                a method mapped by post, put, patch or delete
 form, actions          the same method, behind <form @onsubmit>
 prerender              left out: nobody asked for pages written at build
 +server.ts             the same route. SvelteKit writes a second function for it
-no way                 a WebSocket, an MCP tool and an OpenAPI file, all from ASP.NET Core
+no way                 a WebSocket, an MCP tool, gRPC, GraphQL and an OpenAPI file, from ASP.NET Core
 ```
 
 ## The rest of the library
@@ -96,6 +136,7 @@ SvelteKit marks nothing either: a file's name says what it is. Here the route sa
 @rendermode                  nothing says where a page runs
 AsyncIterable, for await     an async method can't give a second value
 socket, openapi              no route opens a connection or describes the others
+grpc, graphql                no route answers either protocol
 A handler with a typed answer  today it gives an HttpResponse, so a page can't call it by name
 @on...                       a compile error today, kept for this
 @bind                        an input can't write a field
@@ -105,6 +146,7 @@ A handler with a typed answer  today it gives an HttpResponse, so a page can't c
 @attributes                  a component can't pass on what it doesn't take
 <form @onsubmit>             a form can only post and load a page
 TestBrowser                  no test can click
+fits, atEveryWidth           no test sees a page at another width
 sharp add component, icon    `sharp add` adds packages only
 app/Web.css                  no stylesheet is built
 ```
