@@ -2,6 +2,7 @@
 //! order it gave them, each under its name as text.
 
 use std::mem::ManuallyDrop;
+use std::sync::atomic::AtomicUsize;
 
 use crate::compiled::key_value;
 use crate::mixed::Array;
@@ -25,14 +26,14 @@ pub fn new() -> Mixed {
 
 /// What `$object->name` reads, with PHP's warning at the line of the file where nothing holds the name.
 #[must_use]
-pub fn property(object: &Mixed, name: &Text, file: &[u8], line: i64) -> Mixed {
-    let warn = |message: String| names::calling_at(file, line, || names::warn(&message));
+pub fn property(object: &Mixed, name: &Text, kept: &AtomicUsize, file: &[u8], line: impl Fn() -> i64) -> Mixed {
+    let warn = |message: String| names::calling_at(file, line(), || names::warn(&message));
     let Mixed::Object(held) = object else {
         warn(format!("Attempt to read property \"{}\" on {}", shown(name), names::type_name(object)));
         return Mixed::Null;
     };
 
-    find(held, name).unwrap_or_else(|| {
+    find(held, name, kept).unwrap_or_else(|| {
         let class = names::class_of(object, b"");
         // The warning can run the program's handler, which may drop the object.
         let _held = held.clone();
@@ -41,8 +42,8 @@ pub fn property(object: &Mixed, name: &Text, file: &[u8], line: i64) -> Mixed {
     })
 }
 
-fn find(object: &Reference, name: &Text) -> Option<Mixed> {
-    let held = object.with_properties(|properties| properties.get(&name_key(name)));
+fn find(object: &Reference, name: &Text, kept: &AtomicUsize) -> Option<Mixed> {
+    let held = object.with_properties(|properties| properties.get_at(&name_key(name), kept));
 
     held.unwrap_or_else(|| names::field(object, name))
 }
@@ -64,12 +65,12 @@ pub fn set_property(object: &Mixed, name: &Text, value: Mixed) {
 
 /// Whether PHP's `isset` of `$object->name` holds.
 #[must_use]
-pub fn isset(object: &Mixed, name: &Text) -> bool {
+pub fn isset(object: &Mixed, name: &Text, kept: &AtomicUsize) -> bool {
     let Mixed::Object(held) = object else {
         return false;
     };
 
-    let set = held.with_properties(|properties| properties.is_set(&name_key(name)));
+    let set = held.with_properties(|properties| properties.is_set_at(&name_key(name), kept));
 
     set.unwrap_or_else(|| names::field(held, name).is_some_and(|value| !matches!(value, Mixed::Null)))
 }
@@ -116,8 +117,10 @@ pub fn to_array(value: &Mixed) -> Array {
     }
 }
 
-/// The first entry of a `foreach` over the value at the place `from` or after it: the place past it, its key where the
-/// loop names one, and its value. A value that holds no list warns at the line of the file.
+/// The first entry of a `foreach` over the value at the place `from` or after it.
+///
+/// Gives the place past it, its key where the loop names one, and its value. A value that holds no list warns at the
+/// line of the file.
 ///
 /// An object's properties are read as they are now, so the loop sees what it adds to them.
 ///
@@ -165,13 +168,14 @@ pub unsafe extern "C" fn sharp_property(
     name: ManuallyDrop<Text>,
     file: ManuallyDrop<Text>,
     line: *const Slot,
+    kept: &AtomicUsize,
 ) -> names::Words {
     // SAFETY: the caller's contract above.
     let object = borrowed(unsafe { &*object });
     // SAFETY: as above.
-    let line = borrowed(unsafe { &*line });
+    let line = || crate::compiled::int(&borrowed(unsafe { &*line }));
 
-    names::Words::new(property(&object, &name, &file, crate::compiled::int(&line)))
+    names::Words::new(property(&object, &name, kept, &file, line))
 }
 
 /// # Safety
@@ -196,11 +200,15 @@ pub unsafe extern "C" fn sharp_property_set(
 ///
 /// `object` points at one value.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn sharp_property_isset(object: *const Slot, name: ManuallyDrop<Text>) -> names::Words {
+pub unsafe extern "C" fn sharp_property_isset(
+    object: *const Slot,
+    name: ManuallyDrop<Text>,
+    kept: &AtomicUsize,
+) -> names::Words {
     // SAFETY: the caller's contract above.
     let object = borrowed(unsafe { &*object });
 
-    names::Words::new(Mixed::Bool(isset(&object, &name)))
+    names::Words::new(Mixed::Bool(isset(&object, &name, kept)))
 }
 
 /// # Safety
@@ -226,8 +234,9 @@ pub unsafe extern "C" fn sharp_to_array(value: *const Slot) -> names::Words {
     names::Words::new(Mixed::Array(to_array(&value)))
 }
 
-/// Writes the key and the value of the next entry of a `foreach` over the value, as `walk` reads it, and moves
-/// `position` past it. Says whether there was one. A loop that names no key gives no place for it.
+/// Writes the key and the value of the next entry of a `foreach` over the value, as `walk` reads it.
+///
+/// It moves `position` past the entry and says whether there was one. A loop that names no key gives no place for it.
 ///
 /// # Safety
 ///
