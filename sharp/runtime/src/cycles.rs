@@ -20,6 +20,7 @@ use crate::mixed::Mixed;
 use crate::value;
 use crate::value::Header;
 use crate::value::Key;
+use crate::value::Reference;
 use crate::value::Table;
 use crate::value::Text;
 
@@ -111,20 +112,19 @@ pub fn gc_collect_cycles() -> i64 {
     }
     COLLECTING.set(true);
     let started = Instant::now();
-    // SAFETY: each root is live, since an object that dies is forgotten.
-    let freed = unsafe { collect(&ROOTS.take()) } as i64;
+    // What has code to run first is kept for another pass, so passes go on until one frees.
+    let freed = loop {
+        // SAFETY: each root is live, since an object that dies is forgotten.
+        if let Some(freed) = unsafe { collect(&ROOTS.take()) } {
+            break freed as i64;
+        }
+    };
     COLLECTING.set(false);
     SPENT.set(SPENT.get() + started.elapsed());
     RUNS.set(RUNS.get() + 1);
     COLLECTED.set(COLLECTED.get() + freed);
 
     freed
-}
-
-/// Whether a collection runs, which leaves no value of a freed cycle to read.
-#[must_use]
-pub fn collecting() -> bool {
-    COLLECTING.get()
 }
 
 /// PHP's `gc_enable`.
@@ -178,12 +178,13 @@ pub extern "C" fn sharp_cycle_forget(object: NonNull<Header>) {
     let _ = ROOTS.try_with(|roots| roots.borrow_mut().remove(&object));
 }
 
-/// Frees what the roots reach and nothing else holds.
+/// Frees what the roots reach and nothing else holds, and gives how many. Where one of those has code to run first, such
+/// as a generator's open `finally`, it runs that code with every holder given back, frees nothing, and gives `None`.
 ///
 /// # Safety
 ///
 /// Each of `roots` is a live object whose table can visit what it holds.
-unsafe fn collect(roots: &HashSet<NonNull<Header>>) -> usize {
+unsafe fn collect(roots: &HashSet<NonNull<Header>>) -> Option<usize> {
     let mut colors: HashMap<NonNull<Header>, Color> = HashMap::new();
     let mut pending: Vec<NonNull<Header>> = Vec::new();
     for &root in roots {
@@ -225,6 +226,24 @@ unsafe fn collect(roots: &HashSet<NonNull<Header>>) -> usize {
 
     let garbage: Vec<_> =
         colors.iter().filter(|(_, color)| **color == Color::White).map(|(object, _)| *object).collect();
+    // SAFETY: no object is freed yet.
+    let closing: Vec<_> = garbage.iter().filter_map(|&object| unsafe { value::closing(object) }).collect();
+    if !closing.is_empty() {
+        for &object in &garbage {
+            // SAFETY: as above.
+            for (_, child) in unsafe { children(object) } {
+                // SAFETY: as above.
+                unsafe { add_holders(child, 1) };
+            }
+        }
+        for &object in &garbage {
+            // SAFETY: as above, and it has a visit, or it would not be here.
+            unsafe { sharp_cycle_root(object) };
+        }
+        closing.iter().for_each(Reference::close);
+
+        return None;
+    }
     // Freeing an object releases what it holds. What takes part in a cycle already lost that holder, so its slot takes
     // an object that stands for nothing.
     let nothing = Header { holders: Cell::new(HELD_FOR_GOOD), table: Cell::new(&Table::NOTHING) };
@@ -243,7 +262,7 @@ unsafe fn collect(roots: &HashSet<NonNull<Header>>) -> usize {
         unsafe { free(object) };
     }
 
-    freed
+    Some(freed)
 }
 
 /// Gives `object` and what it reaches their holders back, since something outside holds it.
@@ -306,8 +325,10 @@ unsafe fn children(object: NonNull<Header>) -> Vec<(*mut *mut Header, NonNull<He
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
+    use std::cell::RefCell;
     use std::ffi::c_void;
     use std::ptr::NonNull;
+    use std::rc::Rc;
 
     use super::Each;
     use super::Visit;
@@ -317,12 +338,14 @@ mod tests {
     use crate::value;
     use crate::value::Body;
     use crate::value::Header;
+    use crate::value::Kept;
     use crate::value::Key;
     use crate::value::Reference;
     use crate::value::Text;
 
     thread_local! {
         static LIVE: Cell<i64> = const { Cell::new(0) };
+        static CLOSED: Cell<i64> = const { Cell::new(0) };
     }
 
     struct Parent {
@@ -391,6 +414,37 @@ mod tests {
         assert_eq!(recorded_after(&written), 4);
         assert_eq!(gc_collect_cycles(), 0);
         assert_eq!(recorded_after(&list), 1);
+    }
+
+    struct Open {
+        held: Rc<RefCell<Mixed>>,
+        open: bool,
+    }
+
+    impl Kept for Open {
+        fn values(&mut self, seen: &mut dyn FnMut(&mut Mixed)) {
+            seen(&mut self.held.borrow_mut());
+        }
+
+        fn closes(&self) -> bool {
+            self.open
+        }
+
+        fn close(&mut self) {
+            assert!(matches!(&*self.held.borrow(), Mixed::Object(held) if held.holders() == 2), "its values are whole");
+            self.open = false;
+            CLOSED.set(CLOSED.get() + 1);
+        }
+    }
+
+    #[test]
+    fn a_cycle_runs_what_it_has_to_close_before_it_is_freed() {
+        let held = Rc::new(RefCell::new(Mixed::Null));
+        let object = Reference::keeping(0, Box::new(Open { held: Rc::clone(&held), open: true }));
+        *held.borrow_mut() = Mixed::Object(object.clone());
+        drop(object);
+
+        assert_eq!((gc_collect_cycles(), CLOSED.get()), (1, 1));
     }
 
     #[test]

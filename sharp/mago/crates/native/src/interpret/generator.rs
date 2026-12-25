@@ -11,7 +11,6 @@ use std::sync::Once;
 use std::sync::atomic::AtomicU32;
 use std::sync::atomic::Ordering;
 
-use sharp_runtime::cycles;
 use sharp_runtime::mixed::Mixed;
 use sharp_runtime::names;
 use sharp_runtime::names::Visibility;
@@ -340,22 +339,30 @@ impl Kept for Generator {
             Stage::Done(None) => {}
         }
     }
-}
 
-/// A generator dropped where a `finally` is open runs it. One the cycle collector frees does not, since the values of
-/// its cycle are gone by then.
-impl Drop for Generator {
-    fn drop(&mut self) {
+    fn closes(&self) -> bool {
+        matches!(&self.stage, Stage::Waiting(waiting) if waiting.dropped != u32::MAX)
+    }
+
+    fn close(&mut self) {
         let Stage::Waiting(waiting) = &mut self.stage else {
             return;
         };
-        if waiting.dropped == u32::MAX || cycles::collecting() {
-            return;
-        }
         waiting.at = waiting.dropped as usize;
         waiting.dropped = u32::MAX;
         // What it throws is on its way out to the code that dropped it.
         drop(catch_unwind(AssertUnwindSafe(|| self.resume(Mixed::Null, None))));
+        // A `finally` that yields has no one to go on for.
+        self.stage = Stage::Done(None);
+    }
+}
+
+/// A generator dropped where a `finally` is open runs it.
+impl Drop for Generator {
+    fn drop(&mut self) {
+        if self.closes() {
+            self.close();
+        }
     }
 }
 
