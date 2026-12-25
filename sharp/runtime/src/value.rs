@@ -7,6 +7,7 @@ use std::any::Any;
 use std::any::TypeId;
 use std::cell::Cell;
 use std::cell::OnceCell;
+use std::cell::RefCell;
 use std::ffi::c_void;
 use std::hash::BuildHasher;
 use std::marker::PhantomData;
@@ -959,11 +960,33 @@ fn release(value: Slot) {
     drop(ManuallyDrop::into_inner(held(value)));
 }
 
+/// The numbers PHP gives its objects: 1 and up, and the last one an object gave back is the next one taken.
+struct Handles {
+    last: Cell<u32>,
+    free: RefCell<Vec<u32>>,
+}
+
+thread_local! {
+    static HANDLES: Handles = const { Handles { last: Cell::new(0), free: RefCell::new(Vec::new()) } };
+}
+
+fn take_handle() -> u32 {
+    HANDLES.with(|handles| {
+        handles.free.borrow_mut().pop().unwrap_or_else(|| {
+            handles.last.set(handles.last.get() + 1);
+
+            handles.last.get()
+        })
+    })
+}
+
 /// What an object of a class the interpreter runs holds: its class, and one value of any type for each field.
 struct Fields {
     class: u32,
     /// What the table of names knows the class by.
     declared: u32,
+    /// PHP's number of the object, 0 for one that has none.
+    handle: u32,
     values: Vec<Cell<Slot>>,
 }
 
@@ -990,6 +1013,10 @@ impl Drop for Fields {
     fn drop(&mut self) {
         for value in self.values.iter().map(Cell::get).filter(|value| counts(false, true, *value)) {
             release(value);
+        }
+        // After its values, so an object it alone held gives its number back first, as PHP frees one.
+        if self.handle != 0 {
+            HANDLES.with(|handles| handles.free.borrow_mut().push(self.handle));
         }
     }
 }
@@ -1085,7 +1112,9 @@ impl Reference {
     pub fn instance(class: u32, declared: u32, fields: usize) -> Self {
         let header = Header { holders: Cell::new(1), table: Cell::new(&FIELDS) };
         let values = std::iter::repeat_with(|| Cell::new(Mixed::Null.into_slot())).take(fields).collect();
-        let object = Object { header, body: Fields { class, declared, values } };
+        // The class no program has, `u32::MAX`, marks an unset variable, which is no object of PHP's.
+        let handle = if class == u32::MAX { 0 } else { take_handle() };
+        let object = Object { header, body: Fields { class, declared, handle, values } };
 
         Self(NonNull::from(Box::leak(Box::new(object))).cast())
     }
@@ -1094,7 +1123,7 @@ impl Reference {
     pub(crate) fn dynamic() -> Self {
         let header = Header { holders: Cell::new(1), table: Cell::new(&DYNAMIC) };
         let values = vec![Cell::new(Mixed::Array(crate::mixed::Array::new()).into_slot())];
-        let object = Object { header, body: Fields { class: 0, declared: 0, values } };
+        let object = Object { header, body: Fields { class: 0, declared: 0, handle: take_handle(), values } };
 
         Self(NonNull::from(Box::leak(Box::new(object))).cast())
     }
@@ -1136,6 +1165,19 @@ impl Reference {
         held.set(Mixed::Array(properties).into_slot());
 
         true
+    }
+
+    /// PHP's number of an object `instance` or `dynamic` made.
+    pub(crate) fn handle(&self) -> Option<u32> {
+        let dynamic = std::ptr::eq(self.header().table.get(), &raw const DYNAMIC);
+        let fields = if dynamic {
+            // SAFETY: only an object of `Fields` has this table.
+            Some(unsafe { self.body::<Fields>() })
+        } else {
+            self.fields()
+        };
+
+        fields.map(|fields| fields.handle).filter(|&handle| handle != 0)
     }
 
     fn fields(&self) -> Option<&Fields> {

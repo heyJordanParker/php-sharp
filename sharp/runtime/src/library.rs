@@ -71,7 +71,7 @@ const FUNCTIONS: &[(&str, Function)] = &[
     ("json_last_error_msg()", |_| {
         Ok(written(JSON_FAILED.get().map_or("No error", JsonError::message).as_bytes().to_vec()))
     }),
-    ("serialize(mixed $value)", |a| Ok(written(var::serialize(at(a, 0))))),
+    ("serialize(mixed $value)", |a| unthrown(written(var::serialize(at(a, 0))))),
     ("gettype(mixed $value)", |a| Ok(Mixed::text(at(a, 0).gettype()))),
     ("get_debug_type(mixed $value)", get_debug_type),
     ("get_class(object $object=)", get_class),
@@ -878,6 +878,12 @@ const FUNCTIONS: &[(&str, Function)] = &[
     ("rawurldecode(string $string)", |a| Ok(written(url::rawurldecode(&bytes(at(a, 0)))))),
     ("atan2(float $y, float $x)", |a| Ok(Mixed::Float(math::atan2(float(at(a, 0)), float(at(a, 1)))))),
     ("is_infinite(float $num)", |a| Ok(Mixed::Bool(math::is_infinite(float(at(a, 0)))))),
+    ("spl_object_id(object $object)", |a| Ok(Mixed::Int(handle(at(a, 0), "spl_object_id")?.into()))),
+    ("spl_object_hash(object $object)", |a| {
+        let handle = handle(at(a, 0), "spl_object_hash")?;
+
+        Ok(written(format!("{handle:016x}{:016x}", 0).into_bytes()))
+    }),
 ];
 
 /// The argument at the place, which a function reads only where the table says it is given.
@@ -1369,6 +1375,17 @@ fn str_getcsv(arguments: &[Mixed]) -> Given {
     Ok(Mixed::Array(Array::list(fields.into_iter().map(|field| field.map_or(Mixed::Null, written)))))
 }
 
+/// PHP's number of the object, which an object of a compiled class doesn't have yet.
+fn handle(value: &Mixed, function: &str) -> Result<u32, (&'static [u8], String)> {
+    let Mixed::Object(object) = value else {
+        let why = format!("{function}(): Argument #1 ($object) must be of type object, ");
+
+        return Err((b"TypeError", format!("{why}{} given", names::type_name(value))));
+    };
+
+    object.handle().ok_or_else(|| (b"Error".as_slice(), format!("{function}() of this object is not answered yet")))
+}
+
 /// What the function gives, unless what it called has thrown.
 fn unthrown(value: Mixed) -> Given {
     if crate::throw::throwing() {
@@ -1408,19 +1425,19 @@ fn var_dump(arguments: &[Mixed]) -> Given {
         var::var_dump(value);
     }
 
-    Ok(Mixed::Null)
+    unthrown(Mixed::Null)
 }
 
 fn var_export(arguments: &[Mixed]) -> Given {
     let returned = var::var_export(at(arguments, 0), arguments.get(1).is_some_and(Mixed::to_bool));
 
-    Ok(returned.map_or(Mixed::Null, written))
+    unthrown(returned.map_or(Mixed::Null, written))
 }
 
 fn print_r(arguments: &[Mixed]) -> Given {
     let printed = var::print_r(at(arguments, 0), arguments.get(1).is_some_and(Mixed::to_bool));
 
-    Ok(printed.map_or(Mixed::Bool(true), written))
+    unthrown(printed.map_or(Mixed::Bool(true), written))
 }
 
 fn sprintf(arguments: &[Mixed]) -> Result<Vec<u8>, (&'static [u8], String)> {
