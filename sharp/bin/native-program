@@ -8617,5 +8617,51 @@ true x
 OUTPUT
 echo "The native program's methods of lists of null ran as expected."
 
+# `last`, `removeAll` and `clear` of a `List` of a `T?`.
+cd "$project"
+"$sharp" new console null-list-changes-app
+cd null-list-changes-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        List<string?> words = ["x", null, "yy", null, "z"];
+        this.console.writeLine(words.last() ?? "-");
+        this.console.writeLine(`${words.count()} ${words.removeAll(word => word == null)} ${words.count()}`);
+        words.clear();
+        this.console.writeLine(`${words.count()}`);
+        List<int?> counts = [null, 5, 7];
+        this.console.writeLine(`${counts.last() ?? 0} ${counts.removeAll(count => count == null)} ${counts.count()}`);
+        List<Item?> items = [new Item("a", null), null];
+        this.console.writeLine(`${items.last() == null} ${items.first(item => item != null)?.name ?? "-"}`);
+    }
+}
+SHARP
+cat > app/Item.sharp <<'SHARP'
+namespace App;
+
+internal class Item
+{
+    public Item(public string? name { get; }, public int? count { get; }) {}
+}
+SHARP
+"$sharp" debug native "$project/null-list-changes" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/null-list-changes" > null-list-changes.out
+diff - null-list-changes.out <<'OUTPUT'
+z
+5 true 3
+0
+7 true 2
+true a
+OUTPUT
+echo "The native program's changes to lists of null ran as expected."
+
 cd "$root"
 "$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" sharp/bin/spec --native "$SHARP_RUNTIME_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES" "$sharp"

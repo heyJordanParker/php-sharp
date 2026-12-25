@@ -8184,13 +8184,15 @@ impl<'program> Front<'program, '_> {
                     | b"isEmpty"
                     | b"isNotEmpty"
                     | b"add"
-                    | b"set"
                     | b"getOrNull"
                     | b"map"
                     | b"filter"
                     | b"any"
                     | b"first"
                     | b"firstOrNull"
+                    | b"last"
+                    | b"clear"
+                    | b"removeAll"
             );
             if element == Type::Mixed && !kept {
                 return self.refuse(expression, "This method of a `List` of `Any?`");
@@ -8220,7 +8222,11 @@ impl<'program> Front<'program, '_> {
 
                     self.narrowed(body, expression, element, found)
                 }
-                (b"last", None, _) => return self.walked(body, expression, b"last", *list, element, None),
+                (b"last", None, _) => {
+                    let found = self.walked(body, expression, b"last", *list, element, None)?;
+
+                    self.narrowed(body, expression, element, found)
+                }
                 (extreme @ (b"max" | b"min"), None, _) if element == Type::Int => {
                     let symbol = if extreme == b"max" { "sharp_max" } else { "sharp_min" };
                     let empty = is_empty((*list).clone());

@@ -882,6 +882,12 @@ pub extern "C" fn sharp_list_join_mixed(left: List<Held>, right: List<Held>) -> 
     List::new([&*left, &*right].concat())
 }
 
+/// Takes every value out of the list the slot holds.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_list_clear_mixed(list: &mut List<Held>) {
+    list.change(Vec::clear);
+}
+
 /// Adds a value of any type to the list the slot holds, which becomes its holder.
 ///
 /// # Safety
