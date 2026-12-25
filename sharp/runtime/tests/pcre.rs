@@ -217,12 +217,13 @@ fn replaces_by_a_callback_that_matches_too_and_keeps_the_last_error() {
     use sharp_runtime::pcre::preg_last_error;
     use sharp_runtime::pcre::preg_replace_callback;
 
-    let answer = preg_replace_callback(b"/\\d+/", b"a1b22", -1, &mut |_| {}, &mut |matched| {
-        let digits = matched.groups.first().and_then(|group| group.value).unwrap_or_default();
-        assert!(matches!(sharp_runtime::pcre::preg_match(br"/(\d)/", b"99", &mut |_| {}), Ok(Some(_))));
+    let answer =
+        preg_replace_callback(b"/\\d+/", b"a1b22", -1, ("preg_replace_callback", &mut |_| {}), &mut |matched| {
+            let digits = matched.groups.first().and_then(|group| group.value).unwrap_or_default();
+            assert!(matches!(sharp_runtime::pcre::preg_match(br"/(\d)/", b"99", &mut |_| {}), Ok(Some(_))));
 
-        Some([b"<".as_slice(), digits, b">"].join(&b""[..]))
-    });
+            Some([b"<".as_slice(), digits, b">"].join(&b""[..]))
+        });
 
     assert_eq!(answer, Ok(Some((b"a<1>b<22>".to_vec(), 2))));
     assert_eq!(preg_last_error(), None);
