@@ -217,7 +217,6 @@ jobs:
             --build-arg REGISTRY=ghcr.io/heyjordanparker \
             --build-arg SOURCE_DATE_EPOCH=0 \
             --build-arg "PHP_VERSION=$PHP_VERSION" \
-            --build-arg "LEAN_IMPORTS=$(sharp/docker/lean-imports)" \
             --build-context "tools=$TOOLS" \
             --build-context "base=$BASE_STAGE_IMAGE" \
             --build-context "extensions=$EXTENSIONS_IMAGE" \
@@ -227,8 +226,7 @@ jobs:
             --metadata-file "$RUNNER_TEMP/$GITHUB_ACTION.json" \
             .
           echo "digest=$(jq -r '."containerimage.digest"' "$RUNNER_TEMP/$GITHUB_ACTION.json")" >> "$GITHUB_OUTPUT"
-      # The -dev image, the runtime image with the law checker's Lean in Mago's cache folder, which PUBLISH tags
-      # <version>-dev. The build reuses the runtime image's stages from the build before it, in the job's builder.
+      # The -dev image, the runtime image with excimer, which PUBLISH tags <version>-dev. The build reuses the runtime image's stages from the build before it, in the job's builder.
       - name: Build and push the -dev image by digest
         id: dev
         env:
@@ -279,18 +277,12 @@ jobs:
             fi
           done
           exit $status
-      # sharp reads the Lean of its compile from lean/lean-<version>-<platform>/ in Mago's cache folder, which XDG_CACHE_HOME
-      # puts in /var/cache/mago, so a compile in the -dev image downloads nothing, run by any user.
-      - name: A user other than root runs the -dev image's Lean and writes in Mago's cache folder
+      # sharp unpacks the law checker into Mago's cache folder, which XDG_CACHE_HOME puts in /var/cache/mago, on the first
+      # compile that proves a law, run by any user.
+      - name: A user other than root writes in the -dev image's Mago cache folder
         env:
           IMAGE: ghcr.io/heyjordanparker/php-sharp@${{ steps.dev.outputs.digest }}
-        run: |
-          archive="lean-$(sed 's/.*:v//' sharp/mago/crates/sharp-lean/lean/lean-toolchain)-linux"
-          if [[ $PLATFORM == linux/arm64 ]]; then
-            archive+=_aarch64
-          fi
-          docker run --rm --user 1000:1000 --env ARCHIVE="$archive" "$IMAGE" \
-            sh -c 'test -f "$XDG_CACHE_HOME/mago/lean/$ARCHIVE/lib/lean/Init.olean" && touch "$XDG_CACHE_HOME/mago/install.lock"'
+        run: docker run --rm --user 1000:1000 "$IMAGE" sh -c 'touch "$XDG_CACHE_HOME/mago/writable"'
       - name: Check that each extension is loaded, and call into each one
         env:
           IMAGE: ghcr.io/heyjordanparker/php-sharp@${{ steps.build.outputs.digest }}

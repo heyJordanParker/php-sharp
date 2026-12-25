@@ -307,29 +307,6 @@ fn stopped(stop: Stop, what: &str) -> String {
     }
 }
 
-/// The law checker could not be installed, for `failure`, the step of the install that failed and its cause. The
-/// install already tried again what a new try can pass, so the message names the cause a PHP# developer fixes.
-pub(crate) fn uninstalled_checker(span: Span, failure: &str) -> Issue {
-    Issue::error(format!("The law checker could not be installed: {failure}."))
-        .with_code(IssueCode::LawCheckerUnavailable.as_str())
-        .with_annotation(Annotation::primary(span))
-}
-
-/// No Lean is installed, and the Mago build pins no Lean archive for its target, so it cannot install Lean. The
-/// message describes the build, never the host, and gives only advice true on every host it runs on: a musl build also
-/// runs on glibc Linux, where Lean runs, and on Alpine, where neither Mago's glibc build nor Lean starts.
-pub(crate) fn uninstallable_lean(span: Span) -> Issue {
-    let reason = if cfg!(target_env = "musl") {
-        "this musl build of the checker can't install it, because the law checker has no musl build. On glibc Linux, the checker's glibc build installs it itself.".to_owned()
-    } else {
-        format!("this {} {} build of the checker can't install it.", std::env::consts::OS, std::env::consts::ARCH)
-    };
-
-    Issue::error(format!("Laws need the law checker, and {reason}"))
-        .with_code(IssueCode::LawCheckerUnavailable.as_str())
-        .with_annotation(Annotation::primary(span))
-}
-
 fn unproven(law: &Law, message: String) -> Issue {
     Issue::error(message).with_code(IssueCode::LawUnproven.as_str()).with_annotation(Annotation::primary(law.span))
 }
