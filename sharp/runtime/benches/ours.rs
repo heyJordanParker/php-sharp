@@ -24,6 +24,7 @@ use sharp_runtime::filter;
 use sharp_runtime::format;
 use sharp_runtime::hash;
 use sharp_runtime::html;
+use sharp_runtime::ini_file;
 use sharp_runtime::json;
 use sharp_runtime::math;
 use sharp_runtime::mbstring as mb;
@@ -291,6 +292,16 @@ fn main() {
         case("hex2bin", size, None, || string::hex2bin(black_box(&string::bin2hex(data))));
         answered!("stristr", size, |v| v.unwrap().to_vec(), string::stristr(black_box(data), b"WORLD", false));
         answered!("soundex", size, |v| v.to_vec(), string::soundex(black_box(data)));
+        let settings = settings(data, size);
+        case("parse_ini_string", size, None, || {
+            ini_file::parse(black_box(&settings), true, ini_file::Mode::Normal, b"Unknown", &mut |_| {})
+        });
+        let file = std::env::temp_dir().join(format!("ours-{size}.ini"));
+        std::fs::write(&file, &settings).unwrap_or_default();
+        case("parse_ini_file", size, None, || {
+            let text = std::fs::read(black_box(&file)).unwrap_or_default();
+            ini_file::parse(&text, true, ini_file::Mode::Normal, b"Unknown", &mut |_| {})
+        });
         answered!("strnatcmp", size, |v| text(v), string::natural_order(black_box(data), black_box(data), false));
         answered!("strnatcasecmp", size, |v| text(v), string::natural_order(black_box(data), black_box(data), true));
         answered!("quoted_printable_encode", size, |v| v, string::quoted_printable_encode(black_box(data)));
@@ -648,6 +659,13 @@ fn compared_cases(size: &str, ints: &Array) {
 }
 
 type Walk = fn(array::Matched, &[Array], array::Compared<'_, '_, '_>) -> Array;
+
+/// The INI text the two `parse_ini` rows read.
+fn settings(data: &[u8], size: &str) -> Vec<u8> {
+    let section = [b"[section]\nname = \"", data, b"\"\nflags[] = on\n"].concat();
+
+    section.repeat(if size == "short" { 1 } else { 20 })
+}
 
 /// Escaping, stripping and query text, of a short and a long input.
 fn web() {

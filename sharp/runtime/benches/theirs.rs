@@ -506,6 +506,12 @@ fn main() {
             }
             code
         });
+        let settings =
+            format!("[section]\nname = \"{string}\"\nflags[] = on\n").repeat(if size == "short" { 1 } else { 20 });
+        case("parse_ini_string", size, None, || sections(black_box(&settings)));
+        let file = std::env::temp_dir().join(format!("theirs-{size}.ini"));
+        std::fs::write(&file, &settings).unwrap_or_default();
+        case("parse_ini_file", size, None, || sections(&std::fs::read_to_string(black_box(&file)).unwrap_or_default()));
         answered!("strnatcmp", size, |v| text(v), i64::from(black_box(data).cmp(black_box(data)) as i8));
         answered!("strnatcasecmp", size, |v| text(v), {
             let lowered = |held: &[u8]| held.to_ascii_lowercase();
@@ -981,6 +987,22 @@ where
     let found = |key: usize| (0..two.len()).any(|other| black_box(other.cmp(&key)).is_eq());
 
     one.iter().copied().zip(0..).filter(|&(_, key)| found(key) == shared).map(|(value, _)| value).collect()
+}
+
+/// The sections of an INI text, each its names and values.
+fn sections(text: &str) -> IndexMap<String, IndexMap<String, String>> {
+    let mut read: IndexMap<String, IndexMap<String, String>> = IndexMap::new();
+    let mut section = String::new();
+    for line in text.lines() {
+        if let Some(name) = line.strip_prefix('[').and_then(|line| line.strip_suffix(']')) {
+            name.clone_into(&mut section);
+        } else if let Some((name, value)) = line.split_once('=') {
+            let held = read.entry(section.clone()).or_default();
+            held.insert(name.trim().to_owned(), value.trim().trim_matches('"').to_owned());
+        }
+    }
+
+    read
 }
 
 fn stored() {
