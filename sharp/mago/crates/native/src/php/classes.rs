@@ -15,6 +15,11 @@ use crate::front::Unsupported;
 use crate::mir;
 use crate::mir::Type;
 
+/// Whether a declared type or a `new` names PHP's `stdClass`.
+pub(super) fn is_std_class(name: &[u8]) -> bool {
+    name.strip_prefix(b"\\").unwrap_or(name).eq_ignore_ascii_case(b"stdClass")
+}
+
 impl Front<'_> {
     /// `new` of a built-in class that no file declares in its place.
     pub(super) fn built_in_new(
@@ -29,7 +34,7 @@ impl Front<'_> {
             return Ok(None);
         };
         let full = full_name(unit, name);
-        if !full.eq_ignore_ascii_case(b"stdClass") || self.class_at(name).is_some() {
+        if !is_std_class(full) || self.class_at(name).is_some() {
             return Ok(None);
         }
         let written = new.argument_list.as_ref().map_or(&[][..], |list| list.arguments.as_slice());
@@ -49,6 +54,83 @@ impl Front<'_> {
             Expression::ArrayAccess(_) => true,
             _ => false,
         }
+    }
+
+    /// Whether the expression is a property that the program finds while it runs.
+    pub(super) fn loose_property(&self, body: &Body, expression: &Expression<'_>) -> bool {
+        matches!(expression, Expression::Access(Access::Property(access))
+            if matches!(access.property, ClassLikeMemberSelector::Identifier(_)) && self.loose(body, access.object))
+    }
+
+    /// PHP's `isset` of properties of values of any type.
+    pub(super) fn loose_isset<'argument>(
+        &mut self,
+        body: &mut Body,
+        values: impl Iterator<Item = &'argument Expression<'argument>>,
+    ) -> Result<mir::Expression, Unsupported> {
+        let mut all = None;
+        for value in values {
+            let Expression::Access(Access::Property(access)) = value else {
+                continue;
+            };
+            let Some(passed) = self.named_property(body, access)? else {
+                continue;
+            };
+            let held = mir::Expression::Runtime("sharp_property_isset", Type::Mixed, passed.into());
+            let set = mir::Expression::Cast(Type::Bool, Box::new(held));
+            all = Some(match all {
+                Some(before) => mir::Expression::And(Box::new(before), Box::new(set)),
+                None => set,
+            });
+        }
+
+        Ok(all.unwrap_or(mir::Expression::Bool(true)))
+    }
+
+    /// PHP's `unset` of a property of a value of any type.
+    pub(super) fn loose_unset(
+        &mut self,
+        body: &mut Body,
+        value: &Expression<'_>,
+    ) -> Result<Option<mir::Statement>, Unsupported> {
+        let Expression::Access(Access::Property(access)) = value else {
+            return Ok(None);
+        };
+        let held = self.named_property(body, access)?;
+
+        Ok(held.map(|passed| {
+            let unset = mir::Expression::Runtime("sharp_property_unset", Type::Mixed, passed.into());
+            mir::Statement::Evaluate(unset)
+        }))
+    }
+
+    /// The array a runtime function makes of a value of any type.
+    fn array_of(&self, symbol: &'static str, value: mir::Expression) -> mir::Expression {
+        let made = mir::Expression::Runtime(symbol, Type::Mixed, vec![value]);
+        let mask = self.mask_of(Type::Array).unwrap_or_default();
+
+        mir::Expression::Cast(Type::Array, Box::new(mir::Expression::Checked(mask, Box::new(made))))
+    }
+
+    /// The array a `foreach` over the expression runs over, which an object's properties make.
+    pub(super) fn iterated(
+        &mut self,
+        body: &mut Body,
+        expression: &Expression<'_>,
+    ) -> Result<mir::Expression, Unsupported> {
+        if !self.loose(body, expression) {
+            return self.value_of(body, expression, Type::Array);
+        }
+        let value = self.value_of(body, expression, Type::Mixed)?;
+
+        Ok(self.array_of("sharp_iterated", value))
+    }
+
+    /// PHP's `(array)` cast.
+    pub(super) fn array_cast(&mut self, body: &mut Body, operand: &Expression<'_>) -> Result<Value, Unsupported> {
+        let value = self.value_of(body, operand, Type::Mixed)?;
+
+        Ok((self.array_of("sharp_to_array", value), Type::Array))
     }
 
     /// The object and the name of a property that is found while the program runs.

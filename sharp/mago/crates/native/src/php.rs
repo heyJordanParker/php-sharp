@@ -301,7 +301,7 @@ fn type_written(hint: &Hint<'_>) -> Vec<u8> {
 /// Whether a declared type is held as a value of any type, which is checked where it is declared.
 fn is_checked(hint: &Hint<'_>) -> bool {
     if let Hint::Identifier(name) = hint {
-        return classes::is_std_class(name.value()) || is_closure(name.value());
+        return classes::is_std_class(name.value());
     }
     matches!(
         hint,
@@ -1932,7 +1932,6 @@ impl<'program> Front<'program> {
         match statement {
             Statement::Block(block) => written.append(&mut self.statements(body, block.statements.as_slice())?),
             Statement::Noop(_) => {}
-            Statement::Constant(constant) => written.extend(self.declared_constants(body, constant)?),
             Statement::Unset(unset) if unset.values.iter().all(|value| self.loose_property(body, value)) => {
                 for value in unset.values.iter() {
                     written.extend(self.loose_unset(body, value)?);
@@ -2196,17 +2195,8 @@ impl<'program> Front<'program> {
         each: &Foreach<'_>,
         written: &mut Vec<mir::Statement>,
     ) -> Result<(), Unsupported> {
-        if !self.script && self.loose_each(body, each, written)? {
-            return Ok(());
-        }
-        // A text's subject may be a generator or an object, which the interpreter walks itself.
-        let subject = if self.script { Type::Mixed } else { Type::Array };
-        let array = if self.script {
-            self.iterable(body, each.expression)?
-        } else {
-            self.value_of(body, each.expression, subject)?
-        };
-        let held = body.temporary((subject, None));
+        let array = self.iterated(body, each.expression)?;
+        let held = body.temporary((Type::Array, None));
         written.push(mir::Statement::Set(held, array));
         let before = body.set.clone();
         let (key, value) = match &each.target {
