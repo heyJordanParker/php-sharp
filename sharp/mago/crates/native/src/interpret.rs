@@ -1052,7 +1052,9 @@ fn run_frames(
                                 Mixed::Null
                             }
                             (By::ToArray, [value]) => Mixed::Array(std_class::to_array(value)),
-                            (By::Next, [held, Mixed::Int(from)]) => Mixed::Int(std_class::next(held, *from)),
+                            (By::Next, [held, Mixed::Int(from), Mixed::String(file), Mixed::Int(line)]) => {
+                                Mixed::Int(std_class::next(held, *from, file, *line))
+                            }
                             (By::Key, [held, Mixed::Int(at)]) => std_class::key(held, *at),
                             (By::EntryValue, [held, Mixed::Int(at)]) => std_class::value(held, *at),
                             _ => return Err(Fault::Form),
