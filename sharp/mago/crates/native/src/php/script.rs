@@ -5,6 +5,7 @@ use mago_database::file::FileId;
 use mago_hash::HashMap;
 use mago_hash::HashSet;
 use mago_names::resolver::NameResolver;
+use mago_syntax::cst::Access;
 use mago_syntax::cst::Call;
 use mago_syntax::cst::ClassConstantAccess;
 use mago_syntax::cst::ClassLikeConstantSelector;
@@ -16,6 +17,7 @@ use mago_syntax::cst::Instantiation;
 use mago_syntax::cst::Modifier;
 use mago_syntax::cst::Statement;
 use mago_syntax::cst::Try;
+use mago_syntax::cst::Variable;
 use mago_syntax::error::ParseError;
 use mago_syntax::parser::parse_file_content;
 
@@ -48,6 +50,12 @@ pub struct Script {
     pub variables: Vec<(Vec<u8>, mir::Local)>,
     /// The classes each `catch` names, which its types count.
     pub caught: Vec<Vec<u8>>,
+}
+
+/// One step of a chain of entries and properties.
+enum Step<'argument> {
+    Key(&'argument Expression<'argument>),
+    Property(&'argument [u8]),
 }
 
 /// The words PHP reads as tokens of their own, which its `ParseError` calls no identifier.
@@ -402,6 +410,153 @@ impl Front<'_> {
         let id = self.function_of(top, function.name.value);
 
         Ok(Some((mir::Expression::Call(id, passed), mir::Type::Mixed)))
+    }
+
+    /// What a chain of entries and properties holds, or null where a step is not there, as `isset` and `??` read one.
+    /// None for what is no such chain.
+    pub(super) fn look(
+        &mut self,
+        body: &mut Body,
+        expression: &Expression<'_>,
+    ) -> Result<Option<mir::Expression>, Unsupported> {
+        let mut steps = Vec::new();
+        let mut held = expression;
+        loop {
+            held = match held {
+                Expression::ArrayAccess(access) => {
+                    steps.push(Step::Key(access.index));
+                    access.array
+                }
+                Expression::Access(Access::Property(access)) => match &access.property {
+                    ClassLikeMemberSelector::Identifier(name) => {
+                        steps.push(Step::Property(name.value));
+                        access.object
+                    }
+                    _ => return Ok(None),
+                },
+                _ => break,
+            };
+        }
+        if steps.is_empty() {
+            return Ok(None);
+        }
+        let mut passed = vec![self.value_of(body, held, mir::Type::Mixed)?];
+        for step in steps.into_iter().rev() {
+            let (property, key) = match step {
+                Step::Key(index) => (false, self.value_of(body, index, mir::Type::Mixed)?),
+                Step::Property(name) => (true, super::boxed(mir::Type::Text, mir::Expression::Text(name.to_vec()))),
+            };
+            passed.push(super::boxed(mir::Type::Bool, mir::Expression::Bool(property)));
+            passed.push(key);
+        }
+
+        Ok(Some(mir::Expression::Runtime("sharp_look", mir::Type::Mixed, passed)))
+    }
+
+    /// Whether a script's `isset` of the values holds: each one is there and not null.
+    pub(super) fn script_isset<'argument>(
+        &mut self,
+        body: &mut Body,
+        values: impl Iterator<Item = &'argument Expression<'argument>>,
+    ) -> Result<mir::Expression, Unsupported> {
+        let mut all = None;
+        for value in values {
+            let held = match self.look(body, value)? {
+                Some(held) => held,
+                None => self.value_of(body, value, mir::Type::Mixed)?,
+            };
+            let null = Box::new(mir::Expression::IsNull(Box::new(held)));
+            let set = mir::Expression::Unary(mir::Unary::Not, null);
+            all = Some(match all {
+                Some(before) => mir::Expression::And(Box::new(before), Box::new(set)),
+                None => set,
+            });
+        }
+
+        Ok(all.unwrap_or(mir::Expression::Bool(true)))
+    }
+
+    /// A script's `unset` of a variable, or of an entry an array in a variable holds.
+    pub(super) fn script_unset(
+        &mut self,
+        body: &mut Body,
+        value: &Expression<'_>,
+    ) -> Result<mir::Statement, Unsupported> {
+        let mut keys = Vec::new();
+        let mut held = value;
+        while let Expression::ArrayAccess(access) = held {
+            keys.push(access.index);
+            held = access.array;
+        }
+        let Expression::Variable(Variable::Direct(variable)) = held else {
+            return self.refuse(value, "`unset` of more than a variable or its entry");
+        };
+        let local = self.store(body, held, variable.name, (mir::Type::Mixed, None))?;
+        if keys.is_empty() {
+            body.set.remove(variable.name);
+            let unset = mir::Expression::Runtime("sharp_unset", mir::Type::Mixed, Vec::new());
+
+            return Ok(mir::Statement::Set(local, unset));
+        }
+        let mut passed = vec![mir::Expression::Local(local)];
+        for key in keys.into_iter().rev() {
+            passed.push(self.value_of(body, key, mir::Type::Mixed)?);
+        }
+        let left = mir::Expression::Runtime("sharp_unset_path", mir::Type::Mixed, passed);
+
+        Ok(mir::Statement::Set(local, left))
+    }
+
+    /// A script's `??=`, or a `+=` and its like on an array's entry, whose key runs once. None writes `??=`. A `??=`
+    /// runs its right side only where the target is not there.
+    pub(super) fn script_assign(
+        &mut self,
+        body: &mut Body,
+        node: &Expression<'_>,
+        target: &Expression<'_>,
+        operator: Option<Option<mir::Binary>>,
+        value: &Expression<'_>,
+    ) -> Result<mir::Statement, Unsupported> {
+        let coalesced = |held| mir::Expression::IsNull(Box::new(held));
+        if let Expression::Variable(Variable::Direct(variable)) = target {
+            let held = self.value_of(body, target, mir::Type::Mixed)?;
+            let value = self.value_of(body, value, mir::Type::Mixed)?;
+            let local = self.store(body, target, variable.name, (mir::Type::Mixed, None))?;
+            let then = vec![mir::Statement::Set(local, value)];
+
+            return Ok(mir::Statement::If { condition: coalesced(held), then, otherwise: Vec::new() });
+        }
+        let (place, Some(key)) = self.write_entry(body, target)? else {
+            return self.refuse(node, "This assignment to an array's entry");
+        };
+        let mir::Place::Local(array) = place else {
+            return self.refuse(node, "This assignment to an array's entry");
+        };
+        let held = body.temporary((mir::Type::Mixed, None));
+        let read = vec![
+            mir::Expression::Local(array),
+            super::boxed(mir::Type::Bool, mir::Expression::Bool(false)),
+            mir::Expression::Local(held),
+        ];
+        let current = mir::Expression::Runtime("sharp_look", mir::Type::Mixed, read);
+        let write = |written| mir::Statement::ArraySet(mir::Place::Local(array), mir::Expression::Local(held), written);
+        let written = match operator {
+            None => {
+                let value = self.value_of(body, value, mir::Type::Mixed)?;
+                mir::Statement::If { condition: coalesced(current), then: vec![write(value)], otherwise: Vec::new() }
+            }
+            Some(operator) => {
+                let operand = self.value(body, value)?;
+                let (result, kind) = self.combined(node, operator, (current, mir::Type::Mixed), operand)?;
+                write(super::boxed(kind, result))
+            }
+        };
+
+        Ok(mir::Statement::If {
+            condition: mir::Expression::Bool(true),
+            then: vec![mir::Statement::Set(held, key), written],
+            otherwise: Vec::new(),
+        })
     }
 
     /// The word a script's own statements name the class of the code that runs them by.
