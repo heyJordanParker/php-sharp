@@ -11,6 +11,7 @@ pub struct Layout {
 
 pub use crate::throw::EXCEPTION;
 pub use crate::throw::EXCEPTION_TEXT;
+pub use crate::value::HANDLES;
 pub use crate::value::HEADER;
 pub use crate::value::KEYED;
 pub use crate::value::LIST;

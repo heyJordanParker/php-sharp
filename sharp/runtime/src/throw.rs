@@ -10,6 +10,8 @@ use crate::value;
 pub struct Exception {
     count: i64,
     table: *const u8,
+    /// PHP's number and flags of the object.
+    word: u64,
     kind: i64,
     name: Text,
     message: value::Text,
@@ -28,6 +30,7 @@ pub const EXCEPTION: Layout = Layout {
     offsets: &[
         offset_of!(Exception, count),
         offset_of!(Exception, table),
+        offset_of!(Exception, word),
         offset_of!(Exception, kind),
         offset_of!(Exception, name),
         offset_of!(Exception, message),
