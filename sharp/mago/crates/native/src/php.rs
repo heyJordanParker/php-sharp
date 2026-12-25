@@ -64,6 +64,7 @@ mod lambda;
 mod magic;
 mod scope;
 mod script;
+mod switch;
 
 pub use magic::EVALUATED;
 pub use script::Compiled;
@@ -1762,6 +1763,7 @@ impl<'program> Front<'program> {
                 written.push(mir::Statement::Loop { condition, body: turn, step, test_first: true });
             }
             Statement::Foreach(each) => self.each(body, each, written)?,
+            Statement::Switch(switch) => self.switched(body, switch, written)?,
             // Only the interpreter runs a script, so only it calls `sharp_echo`.
             Statement::Echo(echo) if self.script => self.echo(body, echo.values.iter(), written)?,
             Statement::EchoTag(echo) if self.script => self.echo(body, echo.values.iter(), written)?,
