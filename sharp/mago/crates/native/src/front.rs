@@ -2927,24 +2927,25 @@ fn test_run(container: &mut Container<'_>, tested: &[TestMethod]) -> Result<mir:
         container.built.clear();
         container.test = Some(test.file.clone());
         let receiver = container.object(&test.instance)?;
-        if !container.disposed.is_empty() {
-            return Err("A test that takes a `Disposable` service is not compiled yet.".to_owned());
-        }
         let passed = std::iter::once(receiver).chain(test.arguments.iter().cloned()).collect();
         let call = mir::Expression::Call(test.function, passed);
         let call = match test.gives {
             Some(gives) => mir::Expression::Await(Box::new(call), gives),
             None => call,
         };
-        runs.push(call);
+        let held = |(local, dispose)| (mir::Expression::Local(local), dispose);
+        runs.push((call, std::mem::take(&mut container.disposed).into_iter().map(held).collect()));
     }
     let mut locals = std::mem::take(&mut container.locals);
-    for (run, call) in runs.into_iter().enumerate() {
+    for (run, (call, disposed)) in runs.into_iter().enumerate() {
         let thrown = mir::Local(locals.len());
         locals.push(Type::Object);
         let failed = told("sharp_test_failed", vec![at(run), mir::Expression::Local(thrown)]);
+        // A test that passed still fails when a service's `dispose` throws.
+        let mut tested = disposing(vec![mir::Statement::Evaluate(call)], disposed);
+        tested.push(told("sharp_test_passed", vec![at(run)]));
         let ran = mir::Statement::Try {
-            body: vec![mir::Statement::Evaluate(call), told("sharp_test_passed", vec![at(run)])],
+            body: tested,
             catches: vec![mir::Catch { types: Vec::new(), local: Some(thrown), body: vec![failed] }],
             finally: Vec::new(),
         };

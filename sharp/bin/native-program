@@ -5543,7 +5543,7 @@ cd tested-app
 cat > tests/Tally.sharp <<'SHARP'
 namespace Tests;
 
-public class Tally
+public class Tally : Disposable
 {
     private int count = 0;
 
@@ -5552,6 +5552,14 @@ public class Tally
         this.count += 1;
 
         return this.count;
+    }
+
+    // Fails the test that counted once, which shows that each test's services are disposed.
+    public void dispose()
+    {
+        if (this.count == 1) {
+            throw new InvalidOperationException("disposed");
+        }
     }
 }
 SHARP
@@ -5624,7 +5632,7 @@ ${separator}{"at":0,"failure":null}
 ${separator}{"at":1,"failure":"$PWD/tests/CountTests.sharp:24: Sharp\\\\InvalidOperationException: no \\"count\\""}
 ${separator}{"at":2,"failure":"$PWD/tests/CountTests.sharp:30: (this.tally.next() + this.tally.next() → 3) == 4"}
 ${separator}{"at":3,"failure":"$PWD/tests/CountTests.sharp:17: Expectation failed"}
-${separator}{"at":4,"failure":null}
+${separator}{"at":4,"failure":"$PWD/tests/Tally.sharp:18: Sharp\\\\InvalidOperationException: disposed"}
 ${separator}{"at":5,"failure":null}
 ${separator}{"at":6,"failure":"$PWD/tests/CountTests.sharp:40: (name → \\"é\\") == \\"a/b\\""}
 ${separator}{"cases":[{"at":1,"label":"breaks()","test":"Tests\\\\CountTests::breaks"},{"at":3,"label":"fails()","test":"Tests\\\\CountTests::fails"},{"at":5,"label":"named(\\"a\\\\/b\\")","test":"Tests\\\\CountTests::named"}]}
