@@ -271,7 +271,7 @@ impl<'program> Front<'program, '_> {
                 values.push(case(member.visibility)?);
                 if what == FIELDS {
                     let kind = member.written.as_ref()?.with(&arguments)?;
-                    let kind = type_text(&tables.templates, &tables.interfaces, &kind)?;
+                    let kind = declared_text(tables, &kind)?;
                     values.push(mir::Expression::Text(kind));
                     values.push(mir::Expression::Bool(member.is_static));
                 } else {
@@ -313,7 +313,7 @@ fn property_type_function(tables: &Tables) -> mir::FunctionId {
         };
         let types = members.into_iter().filter(|(_, member)| !member.is_field).map(|(_, member)| {
             let kind = member.written.as_ref().and_then(|written| written.with(&arguments));
-            let kind = kind.and_then(|kind| type_text(&tables.templates, &tables.interfaces, &kind));
+            let kind = kind.and_then(|kind| declared_text(tables, &kind));
 
             (member.name.clone(), kind.map_or_else(unread, mir::Expression::Text))
         });
@@ -322,6 +322,15 @@ fn property_type_function(tables: &Tables) -> mir::FunctionId {
     let found = by_text(arms, held, &unread());
 
     tables.reflecting(PROPERTY_TYPE, 2, vec![Type::Text, Type::Text], Type::Text, found)
+}
+
+/// The text of the class value of a declared type, or none for one that holds `Any` or `Any?`, whose two spellings
+/// the compiler does not tell apart yet.
+pub(super) fn declared_text(tables: &Tables, kind: &Concrete) -> Option<Vec<u8>> {
+    let text = type_text(&tables.templates, &tables.interfaces, kind)?;
+    let any = text.split(|byte| !byte.is_ascii_alphanumeric() && *byte != b'\\').any(|word| word == b"Any");
+
+    (!any).then_some(text)
 }
 
 /// Each class of the program a class value can name, with the text its class value holds.

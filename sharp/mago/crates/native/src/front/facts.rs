@@ -89,6 +89,9 @@ impl<'program> Front<'_, 'program> {
         if name == b"methods" {
             return self.method_list(body, object, None).map(Some);
         }
+        if name == b"constants" {
+            return self.constant_list(body, object).map(Some);
+        }
         if name == b"constructor" {
             return self.constructor_of(body, object).map(Some);
         }
