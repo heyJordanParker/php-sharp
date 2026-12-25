@@ -102,6 +102,11 @@ pub fn throwing() -> bool {
 /// `exception` points at an exception object whose name and file point at their bytes, and whose message is a `string`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sharp_uncaught(exception: *const Exception) -> ! {
+    crate::handlers::uncaught(|| {
+        let held = crate::names::Words::object(exception.cast());
+        // SAFETY: the caller's exception is an object, whose holder it gives up here.
+        unsafe { held.take() }
+    });
     // SAFETY: the caller's contract above.
     let exception = unsafe { &*exception };
     // SAFETY: the caller's contract above.
