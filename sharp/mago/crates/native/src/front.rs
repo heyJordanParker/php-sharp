@@ -110,6 +110,7 @@ mod create;
 mod cycles;
 mod facts;
 mod inheritance;
+mod invokers;
 mod keys;
 mod members;
 mod methods;
@@ -7688,6 +7689,13 @@ impl<'program> Front<'program, '_> {
                 && let [Argument::Positional(read_on), Argument::Positional(property)] = arguments.arguments.as_slice()
             {
                 return self.property_type(body, read_on.value, property.value);
+            }
+            if self.names_internal(object)
+                && name.value == b"createInvoker"
+                && let [Argument::Positional(read_on), _, Argument::Positional(method), _, Argument::Positional(types)] =
+                    arguments.arguments.as_slice()
+            {
+                return self.invoker(body, expression, read_on.value, method.value, types.value);
             }
             if self.names_internal(object)
                 && matches!(name.value, b"methodType" | b"methodVisibility" | b"parameters")
