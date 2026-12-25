@@ -4,15 +4,21 @@ use std::ffi::c_void;
 use std::panic::AssertUnwindSafe;
 use std::panic::catch_unwind;
 
+use crate::Scalar;
 use crate::array;
+use crate::clock;
 use crate::compiled;
 use crate::console;
+use crate::cycles;
+use crate::file;
 use crate::format;
 use crate::hash;
 use crate::html;
+use crate::ini;
 use crate::json;
 use crate::math;
 use crate::mbstring;
+use crate::memory;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
 use crate::mixed::key_of;
@@ -20,6 +26,7 @@ use crate::mixed::text_of;
 use crate::names;
 use crate::names::Words;
 use crate::number;
+use crate::process;
 use crate::string;
 use crate::url;
 use crate::value::Key;
@@ -211,6 +218,169 @@ const FUNCTIONS: &[(&str, Function)] = &[
         };
         Ok(whole.map_or_else(|| Mixed::Float(float(at(a, 0)).powf(float(at(a, 1)))), Mixed::Int))
     }),
+    ("addcslashes(string $string, string $characters)", |a| {
+        Ok(written(string::addcslashes(&bytes(at(a, 0)), &bytes(at(a, 1)), &mut |_| {})))
+    }),
+    ("array_all(array $array, callable $callback)", |a| {
+        let held = array_of(at(a, 0))?;
+        called(at(a, 1), |callback| Mixed::Bool(array::array_all(&held, callback)))
+    }),
+    ("array_any(array $array, callable $callback)", |a| {
+        let held = array_of(at(a, 0))?;
+        called(at(a, 1), |callback| Mixed::Bool(array::array_any(&held, callback)))
+    }),
+    ("array_chunk(array $array, int $length, bool $preserve_keys=)", |a| {
+        let preserved = a.get(2).is_some_and(Mixed::to_bool);
+        array::array_chunk(&array_of(at(a, 0))?, int(at(a, 1)), preserved).map(Mixed::Array).map_err(value_error)
+    }),
+    ("array_count_values(array $array)", |a| {
+        Ok(Mixed::Array(array::array_count_values(&array_of(at(a, 0))?, &mut |_| {})))
+    }),
+    ("array_diff(array $array, array ...$arrays)", |a| {
+        Ok(Mixed::Array(array::array_diff(&array_of(at(a, 0))?, &arrays(&a[1..])?, &mut |_| {})))
+    }),
+    ("array_diff_key(array $array, array ...$arrays)", |a| {
+        Ok(Mixed::Array(array::array_diff_key(&array_of(at(a, 0))?, &arrays(&a[1..])?)))
+    }),
+    ("array_filter(array $array, ?callable $callback=, int $mode=)", |a| {
+        let held = array_of(at(a, 0))?;
+        let wanted = match a.get(2).map_or(0, int) {
+            1 => array::Given::Both,
+            2 => array::Given::Key,
+            _ => array::Given::Value,
+        };
+        match given(a, 1) {
+            Some(callable) => {
+                called(callable, |callback| Mixed::Array(array::array_filter(&held, Some(callback), wanted)))
+            }
+            None => Ok(Mixed::Array(array::array_filter(&held, None, wanted))),
+        }
+    }),
+    ("array_intersect(array $array, array ...$arrays)", |a| {
+        Ok(Mixed::Array(array::array_intersect(&array_of(at(a, 0))?, &arrays(&a[1..])?, &mut |_| {})))
+    }),
+    ("array_intersect_key(array $array, array ...$arrays)", |a| {
+        Ok(Mixed::Array(array::array_intersect_key(&array_of(at(a, 0))?, &arrays(&a[1..])?)))
+    }),
+    ("array_key_last(array $array)", |a| Ok(array::array_key_last(&array_of(at(a, 0))?))),
+    ("array_merge_recursive(array ...$arrays)", |a| Ok(Mixed::Array(array::array_merge_recursive(&arrays(a)?)))),
+    ("array_pad(array $array, int $length, mixed $value)", |a| {
+        array::array_pad(&array_of(at(a, 0))?, int(at(a, 1)), at(a, 2)).map(Mixed::Array).map_err(value_error)
+    }),
+    ("array_reduce(array $array, callable $callback, mixed $initial=)", |a| {
+        let held = array_of(at(a, 0))?;
+        let initial = at(a, 2).clone();
+        called(at(a, 1), |callback| array::array_reduce(&held, callback, initial))
+    }),
+    ("array_replace(array $array, array ...$replacements)", |a| {
+        Ok(Mixed::Array(array::array_replace(&array_of(at(a, 0))?, &arrays(&a[1..])?)))
+    }),
+    ("array_replace_recursive(array $array, array ...$replacements)", |a| {
+        Ok(Mixed::Array(array::array_replace_recursive(&array_of(at(a, 0))?, &arrays(&a[1..])?)))
+    }),
+    ("basename(string $path, string $suffix=)", |a| {
+        Ok(Mixed::text(string::basename(&bytes(at(a, 0)), &optional(a, 1).unwrap_or_default())))
+    }),
+    ("bindec(string $binary_string)", |a| Ok(scalar(math::bindec(&bytes(at(a, 0)), &mut |_| {})))),
+    ("chdir(string $directory)", |a| Ok(Mixed::Bool(file::chdir(&bytes(at(a, 0)))))),
+    ("dirname(string $path, int $levels=)", |a| {
+        let levels = a.get(1).map_or(1, int);
+        string::dirname(&bytes(at(a, 0)), levels).map(Mixed::text).map_err(value_error)
+    }),
+    ("error_reporting(?int $error_level=)", |a| Ok(Mixed::Int(ini::error_reporting(given(a, 0).map(int))))),
+    ("file(string $filename, int $flags=, $context=)", |a| {
+        let lines = file::file(&bytes(at(a, 0)), a.get(1).map_or(0, int), &mut |_| {}).map_err(value_error)?;
+        Ok(or_false(lines.map(Mixed::Array)))
+    }),
+    ("file_exists(string $filename)", |a| Ok(Mixed::Bool(file::file_exists(&bytes(at(a, 0)))))),
+    ("file_get_contents(string $filename, bool $use_include_path=, $context=, int $offset=, ?int $length=)", |a| {
+        Ok(or_false(file::file_get_contents(&bytes(at(a, 0))).map(written)))
+    }),
+    ("file_put_contents(string $filename, mixed $data, int $flags=, $context=)", |a| {
+        let flags = a.get(2).map_or(0, int);
+        Ok(or_false(file::file_put_contents(&bytes(at(a, 0)), &bytes(at(a, 1)), flags).map(Mixed::Int)))
+    }),
+    ("filemtime(string $filename)", |a| Ok(or_false(file::filemtime(&bytes(at(a, 0)), &mut |_| {}).map(Mixed::Int)))),
+    ("fileowner(string $filename)", |a| Ok(or_false(file::fileowner(&bytes(at(a, 0)), &mut |_| {}).map(Mixed::Int)))),
+    ("fileperms(string $filename)", |a| Ok(or_false(file::fileperms(&bytes(at(a, 0)), &mut |_| {}).map(Mixed::Int)))),
+    ("gc_collect_cycles()", |_| Ok(Mixed::Int(cycles::gc_collect_cycles()))),
+    ("gc_disable()", |_| {
+        cycles::gc_disable();
+        Ok(Mixed::Null)
+    }),
+    ("gc_enable()", |_| {
+        cycles::gc_enable();
+        Ok(Mixed::Null)
+    }),
+    ("gc_enabled()", |_| Ok(Mixed::Bool(cycles::gc_enabled()))),
+    ("gc_status()", |_| Ok(Mixed::Array(cycles::gc_status()))),
+    ("getcwd()", |_| Ok(or_false(file::getcwd().map(written)))),
+    ("getenv(?string $name=, bool $local_only=)", |a| {
+        let Some(name) = given(a, 0) else {
+            return Err((b"Error", "getenv() of every variable is not answered yet".to_owned()));
+        };
+        Ok(or_false(process::getenv(&bytes(name)).map(written)))
+    }),
+    ("hexdec(string $hex_string)", |a| Ok(scalar(math::hexdec(&bytes(at(a, 0)), &mut |_| {})))),
+    ("ini_get(string $option)", |a| Ok(or_false(ini::ini_get(&bytes(at(a, 0))).map(written)))),
+    ("ini_set(string $option, string|int|float|bool|null $value)", |a| {
+        Ok(or_false(ini::ini_set(&bytes(at(a, 0)), &bytes(at(a, 1))).map(written)))
+    }),
+    ("is_dir(string $filename)", |a| Ok(Mixed::Bool(file::is_dir(&bytes(at(a, 0)))))),
+    ("is_file(string $filename)", |a| Ok(Mixed::Bool(file::is_file(&bytes(at(a, 0)))))),
+    ("is_finite(float $num)", |a| Ok(Mixed::Bool(math::is_finite(float(at(a, 0)))))),
+    ("is_link(string $filename)", |a| Ok(Mixed::Bool(file::is_link(&bytes(at(a, 0)))))),
+    ("is_nan(float $num)", |a| Ok(Mixed::Bool(math::is_nan(float(at(a, 0)))))),
+    ("log(float $num, float $base=)", |a| {
+        math::log(float(at(a, 0)), a.get(1).map(float)).map(Mixed::Float).map_err(value_error)
+    }),
+    ("memory_get_peak_usage(bool $real_usage=)", |_| Ok(Mixed::Int(memory::memory_get_peak_usage()))),
+    ("memory_get_usage(bool $real_usage=)", |_| Ok(Mixed::Int(memory::memory_get_usage()))),
+    ("mkdir(string $directory, int $permissions=, bool $recursive=, $context=)", |a| {
+        let mode = a.get(1).map_or(0o777, int);
+        let recursive = a.get(2).is_some_and(Mixed::to_bool);
+        Ok(Mixed::Bool(file::mkdir(&bytes(at(a, 0)), mode, recursive, &mut |_| {})))
+    }),
+    ("ob_end_clean()", |_| Ok(Mixed::Bool(console::ob_end_clean(&mut |_| {})))),
+    ("ob_get_clean()", |_| Ok(or_false(console::ob_get_clean().map(written)))),
+    ("ob_get_contents()", |_| Ok(or_false(console::ob_get_contents().map(written)))),
+    ("octdec(string $octal_string)", |a| Ok(scalar(math::octdec(&bytes(at(a, 0)), &mut |_| {})))),
+    ("posix_kill(int $process_id, int $signal)", |a| {
+        Ok(Mixed::Bool(process::posix_kill(int(at(a, 0)), int(at(a, 1)))))
+    }),
+    ("putenv(string $assignment)", |a| process::putenv(&bytes(at(a, 0))).map(Mixed::Bool).map_err(value_error)),
+    ("rmdir(string $directory, $context=)", |a| Ok(Mixed::Bool(file::rmdir(&bytes(at(a, 0)), &mut |_| {})))),
+    ("str_pad(string $string, int $length, string $pad_string=, int $pad_type=)", |a| {
+        let pad = optional(a, 2).unwrap_or_else(|| b" ".to_vec());
+        let side = a.get(3).map_or(1, int);
+        string::str_pad(&bytes(at(a, 0)), int(at(a, 1)), &pad, side).map(written).map_err(value_error)
+    }),
+    ("strip_tags(string $string, array|string|null $allowed_tags=)", |a| {
+        let allowed = match given(a, 1) {
+            Some(Mixed::Array(_)) => {
+                return Err((b"Error", "strip_tags() of an array of tags is not answered yet".to_owned()));
+            }
+            allowed => allowed.map(bytes),
+        };
+        Ok(written(string::strip_tags(&bytes(at(a, 0)), allowed.as_deref())))
+    }),
+    ("stripos(string $haystack, string $needle, int $offset=)", |a| {
+        let found =
+            string::stripos(&bytes(at(a, 0)), &bytes(at(a, 1)), a.get(2).map_or(0, int)).map_err(value_error)?;
+        Ok(or_false(found.map(Mixed::Int)))
+    }),
+    ("strncasecmp(string $string1, string $string2, int $length)", |a| {
+        string::strncasecmp(&bytes(at(a, 0)), &bytes(at(a, 1)), int(at(a, 2))).map(Mixed::Int).map_err(value_error)
+    }),
+    ("strncmp(string $string1, string $string2, int $length)", |a| {
+        string::strncmp(&bytes(at(a, 0)), &bytes(at(a, 1)), int(at(a, 2))).map(Mixed::Int).map_err(value_error)
+    }),
+    ("strstr(string $haystack, string $needle, bool $before_needle=)", |a| {
+        let before = a.get(2).is_some_and(Mixed::to_bool);
+        Ok(or_false(string::strstr(&bytes(at(a, 0)), &bytes(at(a, 1)), before).map(Mixed::text)))
+    }),
+    ("time()", |_| Ok(Mixed::Int(clock::time()))),
+    ("unlink(string $filename, $context=)", |a| Ok(Mixed::Bool(file::unlink(&bytes(at(a, 0)), &mut |_| {})))),
 ];
 
 /// The argument at the place, which a function reads only where the table says it is given.
@@ -384,6 +554,48 @@ fn array_of(value: &Mixed) -> Result<Array, (&'static [u8], String)> {
 
 fn values(value: &Mixed) -> Result<Vec<Mixed>, (&'static [u8], String)> {
     Ok(array_of(value)?.iter().map(|(_, value)| value).collect())
+}
+
+/// The argument at the place, when the call gives one that is not null.
+fn given(arguments: &[Mixed], place: usize) -> Option<&Mixed> {
+    arguments.get(place).filter(|held| !matches!(held, Mixed::Null))
+}
+
+/// What PHP gives for a function that found nothing to answer.
+fn or_false(found: Option<Mixed>) -> Mixed {
+    found.unwrap_or(Mixed::Bool(false))
+}
+
+fn scalar(value: Scalar<'_>) -> Mixed {
+    match value {
+        Scalar::Null => Mixed::Null,
+        Scalar::Bool(value) => Mixed::Bool(value),
+        Scalar::Int(value) => Mixed::Int(value),
+        Scalar::Float(value) => Mixed::Float(value),
+        Scalar::String(value) => Mixed::text(value),
+    }
+}
+
+fn arrays(values: &[Mixed]) -> Result<Vec<Array>, (&'static [u8], String)> {
+    values.iter().map(array_of).collect()
+}
+
+/// Gives `asked` the callback a function of an array asks, and throws what the callback threw.
+fn called(callable: &Mixed, asked: impl FnOnce(&mut array::Callback<'_>) -> Mixed) -> Given {
+    let mut thrown = None;
+    let answer = asked(&mut |arguments| {
+        // No call follows one that threw.
+        if thrown.is_some() {
+            return Mixed::Null;
+        }
+        call(callable, arguments.to_vec()).unwrap_or_else(|error| {
+            thrown = Some(error);
+
+            Mixed::Null
+        })
+    });
+
+    thrown.map_or(Ok(answer), Err)
 }
 
 /// Calls what PHP takes as a callable, and takes what it gives.
