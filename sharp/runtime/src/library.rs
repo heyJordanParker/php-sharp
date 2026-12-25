@@ -5,6 +5,7 @@ mod hashing;
 mod multibyte;
 mod program;
 mod standard;
+mod system;
 mod writers;
 
 use std::borrow::Cow;
@@ -1418,6 +1419,7 @@ fn signatures() -> impl Iterator<Item = (&'static str, Run)> {
         .chain(filtering::FILTERING)
         .chain(hashing::HASHING)
         .chain(standard::STANDARD)
+        .chain(system::SYSTEM)
         .map(|(signature, function)| (*signature, Run::Reads(*function)));
     let writing = writers::WRITERS.iter().map(|(signature, function)| (*signature, Run::Writes(*function)));
 
@@ -1469,7 +1471,9 @@ pub fn writes(name: &[u8]) -> (u32, u32) {
         for (place, parameter) in listed.trim_end_matches(')').split(", ").enumerate() {
             if parameter.contains('&') {
                 written |= 1 << place;
-                read |= u32::from(!parameter.ends_with('=')) << place;
+                // `&$count=` is written alone, and `mixed &$output=` is read first where the call gives it.
+                let kept = !parameter.ends_with('=') || parameter.starts_with("mixed &");
+                read |= u32::from(kept) << place;
             }
         }
 
@@ -1788,14 +1792,17 @@ fn password_needs_rehash(a: &[Mixed]) -> Given {
 
 /// `stat`'s array: the thirteen numbers under their places, and then under their names.
 fn stat_told(path: &[u8], link: bool) -> Mixed {
-    or_false(file::stat_entries(path, link, &mut names::warn).map(|entries| {
-        let mut told = Array::list(entries.iter().map(|&(_, number)| Mixed::Int(number)));
-        for (name, number) in entries {
-            told.insert(Key::Text(Text::new(name.to_vec())), Mixed::Int(number));
-        }
+    or_false(file::stat_entries(path, link, &mut names::warn).map(|entries| stat_array(&entries)))
+}
 
-        Mixed::Array(told)
-    }))
+/// `stat`'s answer: each number under its place, and under its name.
+fn stat_array(entries: &[(&'static [u8], i64)]) -> Mixed {
+    let mut told = Array::list(entries.iter().map(|&(_, number)| Mixed::Int(number)));
+    for &(name, number) in entries {
+        told.insert(Key::Text(Text::new(name.to_vec())), Mixed::Int(number));
+    }
+
+    Mixed::Array(told)
 }
 
 fn disk_told(path: &[u8], free: bool) -> Mixed {
