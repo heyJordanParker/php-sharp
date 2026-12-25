@@ -852,6 +852,31 @@ impl Array {
         }
     }
 
+    /// [`Array::entry_from`] written into the two slots a compiled `foreach` reads, each as another holder, with no
+    /// value made and read again on the way.
+    #[inline]
+    pub(crate) fn entry_into(&self, position: usize, key_out: &mut Slot, value_out: &mut Slot) -> Option<usize> {
+        match self.store() {
+            Store::List(values) => {
+                *value_out = values.get(position)?.clone().into_slot();
+                *key_out = [position as u64, INT];
+
+                Some(position + 1)
+            }
+            Store::Table(table) => {
+                let (found, key, slot) = table.entry_from(position)?;
+                *key_out = match key {
+                    Key::Word(word) => [word.cast_unsigned(), INT],
+                    Key::Text(text) => Mixed::String(text.clone()).into_slot(),
+                };
+                value::hold(*slot);
+                *value_out = *slot;
+
+                Some(found + 1)
+            }
+        }
+    }
+
     /// The value of the first entry at or after `position`, and the position after it.
     #[must_use]
     #[inline]

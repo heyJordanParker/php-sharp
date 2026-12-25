@@ -170,14 +170,10 @@ pub extern "C" fn sharp_array_next(
     key_out: &mut Slot,
     value_out: &mut Slot,
 ) -> bool {
-    let Some((next, key, value)) = array.entry_from(*position) else {
-        return false;
-    };
-    *key_out = key_value(&key).into_slot();
-    *value_out = value.into_slot();
-    *position = next;
+    let next = array.entry_into(*position, key_out, value_out);
+    *position = next.unwrap_or(*position);
 
-    true
+    next.is_some()
 }
 
 /// Runs `read` on the key PHP reads the value of the two words as. The caller stays their holder.
@@ -186,7 +182,8 @@ fn with_words<R>(word: u64, tag: u64, read: impl FnOnce(&Key) -> R) -> R {
 }
 
 /// The value the two words are, whose holder it becomes.
-pub(crate) fn owned(word: u64, tag: u64) -> Mixed {
+#[must_use]
+pub fn owned(word: u64, tag: u64) -> Mixed {
     let value = Mixed::of_slot(&[word, tag]);
     // `of_slot` made another holder, so the one the words were is given up.
     crate::value::give_up([word, tag]);

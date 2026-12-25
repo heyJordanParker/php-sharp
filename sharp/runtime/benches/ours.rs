@@ -7,6 +7,7 @@
 
 use std::ffi::OsStr;
 use std::hint::black_box;
+use std::mem::ManuallyDrop;
 use std::os::unix::ffi::OsStrExt;
 
 use sharp_runtime::Scalar;
@@ -15,6 +16,7 @@ use sharp_runtime::base64;
 use sharp_runtime::bcmath;
 use sharp_runtime::child;
 use sharp_runtime::clock;
+use sharp_runtime::compiled;
 use sharp_runtime::csv;
 use sharp_runtime::date;
 use sharp_runtime::file;
@@ -506,9 +508,13 @@ fn tables() {
         case("table_isset", size, None, || {
             (0..1000).filter(|&n| array.get(&key(n)).is_some_and(|value| !matches!(value, Mixed::Null))).count()
         });
+        // What a compiled `foreach` runs: each step writes the key and the value, and lets go of them after it.
         case("table_foreach", size, None, || {
-            for entry in array.iter() {
-                black_box(entry);
+            let (mut at, mut key_slot, mut value_slot) = (0, [0; 2], [0; 2]);
+            // SAFETY: the copy of the array is never dropped, so `array` stays its one holder.
+            let walked = || ManuallyDrop::new(unsafe { std::ptr::read(&raw const array) });
+            while compiled::sharp_array_next(walked(), &mut at, &mut key_slot, &mut value_slot) {
+                black_box((compiled::owned(key_slot[0], key_slot[1]), compiled::owned(value_slot[0], value_slot[1])));
             }
         });
     }
