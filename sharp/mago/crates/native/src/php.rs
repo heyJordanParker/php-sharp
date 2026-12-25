@@ -742,6 +742,9 @@ impl<'program> Front<'program> {
                 let properties = properties.collect();
 
                 let inherited = used.inherited.clone();
+                // A text reads an enum's case by name, so its object holds what a program asks a function for.
+                let held = self.script.then(|| self.case_fields(used.declared)).flatten();
+                let (fields, cases, properties) = held.unwrap_or((fields, cases, properties));
 
                 let parent = self.classes[used.declared].parent.and_then(|parent| self.class_named(parent));
                 let parent = parent.map_or_else(Vec::new, |parent| self.classes[parent].full.to_vec());
