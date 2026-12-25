@@ -6301,5 +6301,129 @@ name: missing
 OUTPUT
 echo "The native program's reading of values ran as expected."
 
+# `parse` of backed structs, through their constructor or their own `parse`, and of unions.
+cd "$project"
+"$sharp" new console read-unions-app
+cd read-unions-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        this.show([
+            "id": 1, "email": "a@b.c", "slug": "x", "discount": ["code": "c"], "code": "3", "ids": [2, 3],
+        ]);
+        this.show([
+            "id": "1", "email": "nope", "slug": "", "other": 5, "discount": ["percent": "x"], "code": 1.5,
+            "note": [1], "ids": [2, "3"],
+        ]);
+        this.show(["id": 1, "email": 5, "slug": 5, "discount": 4, "code": 3, "note": 2.5, "ids": []]);
+        this.show([:]);
+    }
+
+    private void show(Any? value)
+    {
+        this.console.writeLine(match (typeof(Signup).parse(value)) {
+            Result.Ok(Signup signup) => this.told(signup),
+            Result.Err(ParseError error) => error.message,
+        });
+    }
+
+    private string told(Signup signup)
+    {
+        const discount = signup.discount is Voucher ? "voucher" : "coupon";
+        const code = match (signup.code) {
+            int number => `int ${number}`,
+            default => "string",
+        };
+
+        return `${signup.email.value} ${signup.slug.value} ${discount} ${code} ${signup.ids.count()}`;
+    }
+}
+SHARP
+cat > app/Coupon.sharp <<'SHARP'
+namespace App;
+
+internal class Coupon
+{
+    public Coupon(public int percent { get; }) { }
+}
+SHARP
+cat > app/Email.sharp <<'SHARP'
+namespace App;
+
+internal struct Email : string
+{
+    public Email(string value)
+    {
+        if (!value.contains("@")) {
+            throw new ArgumentException("an email has an @");
+        }
+    }
+}
+SHARP
+cat > app/Signup.sharp <<'SHARP'
+namespace App;
+
+internal class Signup
+{
+    public Signup(
+        public UserId id { get; },
+        public Email email { get; },
+        public Slug slug { get; },
+        public Email? other { get; },
+        public Voucher|Coupon discount { get; },
+        public int|string code { get; },
+        public (string|int|float|bool)? note { get; },
+        public List<UserId> ids { get; },
+    ) { }
+}
+SHARP
+cat > app/Slug.sharp <<'SHARP'
+namespace App;
+
+internal struct Slug : string
+{
+    public Slug(public string name { get; }) { }
+
+    public string value => `s-${this.name}`;
+
+    public static Result<Slug, ParseError> parse(Any? value) => match (value) {
+        string text => text.isEmpty()
+            ? Result.Err(new ParseError(["": "a slug is not empty"]))
+            : Result.Ok(new Slug(text)),
+        default => Result.Err(new ParseError(["": "a slug is a string"])),
+    };
+}
+SHARP
+cat > app/UserId.sharp <<'SHARP'
+namespace App;
+
+internal struct UserId : int { }
+SHARP
+cat > app/Voucher.sharp <<'SHARP'
+namespace App;
+
+internal class Voucher
+{
+    public Voucher(public string code { get; }) { }
+}
+SHARP
+"$sharp" debug native "$project/read-unions" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/read-unions" > read-unions.out
+diff - read-unions.out <<'OUTPUT'
+a@b.c s-x voucher string 2
+id: expected App.UserId, got string '1'; email: an email has an @; slug: a slug is not empty; other: expected App.Email?, got int 5; discount: expected App.Coupon|App.Voucher, got object Sharp.Map; code: expected int|string, got float 1.5; note: expected (bool|float|int|string)?, got List; ids[1]: expected App.UserId, got string '3'
+email: expected App.Email, got int 5; slug: a slug is a string; discount: expected App.Coupon|App.Voucher, got int 4
+id: missing; email: missing; slug: missing; discount: missing; code: missing; ids: missing
+OUTPUT
+echo "The native program's reading of unions ran as expected."
+
 cd "$root"
 "$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" sharp/bin/spec --native "$SHARP_RUNTIME_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES" "$sharp"
