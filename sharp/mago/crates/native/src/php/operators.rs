@@ -1,11 +1,13 @@
 //! The operators only a text has.
 
 use mago_span::HasSpan;
+use mago_syntax::cst::Access;
 use mago_syntax::cst::AssignmentOperator;
 use mago_syntax::cst::BinaryOperator;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::UnaryPrefix;
 use mago_syntax::cst::UnaryPrefixOperator;
+use mago_syntax::cst::Variable;
 
 use super::Body;
 use super::Front;
@@ -105,7 +107,40 @@ impl Front<'_> {
 
                 self.arithmetic(expression, mir::Binary::Multiply, value, one)
             }
+            UnaryPrefixOperator::PreIncrement(_) | UnaryPrefixOperator::PreDecrement(_) => {
+                self.stepped(body, expression, unary.operand, true)
+            }
             _ => self.refuse(expression, "This operator"),
         }
+    }
+
+    /// `++` or `--` where its value is read: the new value before the target, and the old one after it.
+    pub(super) fn stepped(
+        &mut self,
+        body: &mut Body,
+        expression: &Expression<'_>,
+        target: &Expression<'_>,
+        new: bool,
+    ) -> Result<Value, Unsupported> {
+        // The target is read apart from the write, so reading it must run nothing.
+        if !reads_alone(target) {
+            return self.refuse(expression, "An increment of this target inside an expression");
+        }
+        let step = self.effect(body, expression)?;
+        let (read, kind) = self.value(body, target)?;
+        let (before, after) = if new { (vec![step], Vec::new()) } else { (Vec::new(), vec![step]) };
+
+        Ok((mir::Expression::Around(before, Box::new(read), after), kind))
+    }
+}
+
+/// Whether reading the place a second time gives what it holds and does nothing else.
+fn reads_alone(place: &Expression<'_>) -> bool {
+    match place {
+        Expression::Variable(Variable::Direct(_)) | Expression::Literal(_) => true,
+        Expression::ArrayAccess(access) => reads_alone(access.array) && reads_alone(access.index),
+        Expression::Access(Access::Property(access)) => reads_alone(access.object),
+        Expression::Access(Access::StaticProperty(_)) => true,
+        _ => false,
     }
 }
