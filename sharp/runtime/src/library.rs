@@ -28,6 +28,10 @@ use crate::names;
 use crate::names::Words;
 use crate::number;
 use crate::process;
+use crate::resource;
+use crate::resource::Resource;
+use crate::stream;
+use crate::stream::Stream;
 use crate::string;
 use crate::url;
 use crate::value::Key;
@@ -474,6 +478,55 @@ const FUNCTIONS: &[(&str, Function)] = &[
 
         Ok(Mixed::Null)
     }),
+    ("fopen(string $filename, string $mode, bool $use_include_path=, $context=)", |a| {
+        if a.get(2).is_some_and(Mixed::to_bool) || given(a, 3).is_some() {
+            let why = "fopen() with the include path or a context is not answered yet";
+
+            return Err((b"Error", why.to_owned()));
+        }
+        let opened = stream::fopen(&bytes(at(a, 0)), &bytes(at(a, 1)), &mut names::warn);
+
+        Ok(or_false(opened.map(|opened| Mixed::Resource(Resource::new(opened)))))
+    }),
+    ("tmpfile()", |_| Ok(or_false(stream::tmpfile().map(|opened| Mixed::Resource(Resource::new(opened)))))),
+    ("is_resource(mixed $value)", |a| Ok(Mixed::Bool(resource::is_resource(at(a, 0))))),
+    ("fclose($stream)", |a| {
+        streamed(a, "fclose", |_| ())?;
+        if let Mixed::Resource(open) = at(a, 0) {
+            open.close();
+        }
+
+        Ok(Mixed::Bool(true))
+    }),
+    ("fread($stream, int $length)", |a| {
+        let length = usize::try_from(int(at(a, 1))).ok().filter(|&length| length > 0);
+        let read = streamed(a, "fread", |open| length.map(|length| open.fread(length)))?;
+        let why = "fread(): Argument #2 ($length) must be greater than 0";
+
+        read.map(written).ok_or_else(|| (b"ValueError".as_slice(), why.to_owned()))
+    }),
+    ("fwrite($stream, string $data, ?int $length=)", |a| write_to(a, "fwrite")),
+    ("fputs($stream, string $data, ?int $length=)", |a| write_to(a, "fputs")),
+    ("fgets($stream, ?int $length=)", |a| {
+        if given(a, 1).is_some() {
+            return Err((b"Error", "fgets() with a length is not answered yet".to_owned()));
+        }
+
+        Ok(or_false(streamed(a, "fgets", Stream::fgets)?.map(written)))
+    }),
+    ("feof($stream)", |a| Ok(Mixed::Bool(streamed(a, "feof", |open| open.feof())?))),
+    ("rewind($stream)", |a| Ok(Mixed::Bool(streamed(a, "rewind", Stream::rewind)?))),
+    // What is written is the file's at once.
+    ("fflush($stream)", |a| streamed(a, "fflush", |_| Mixed::Bool(true))),
+    ("stream_get_contents($stream, ?int $length=, int $offset=)", |a| {
+        if given(a, 1).is_some() || a.get(2).is_some_and(|offset| int(offset) != -1) {
+            let why = "stream_get_contents() of a part is not answered yet";
+
+            return Err((b"Error", why.to_owned()));
+        }
+
+        Ok(written(streamed(a, "stream_get_contents", Stream::stream_get_contents)?))
+    }),
 ];
 
 /// The argument at the place, which a function reads only where the table says it is given.
@@ -711,6 +764,37 @@ fn trigger_error(arguments: &[Mixed]) -> Given {
     }
 
     Ok(Mixed::Bool(true))
+}
+
+/// Runs `used` on the open stream the function's first argument is.
+fn streamed<R>(
+    arguments: &[Mixed],
+    function: &str,
+    used: impl FnOnce(&mut Stream) -> R,
+) -> Result<R, (&'static [u8], String)> {
+    let refused = |why: String| (b"TypeError".as_slice(), format!("{function}(): Argument #1 ($stream) must be {why}"));
+    match at(arguments, 0) {
+        Mixed::Resource(resource) => resource.with(used).ok_or_else(|| refused("an open stream resource".to_owned())),
+        other => Err(refused(format!("of type resource, {} given", names::type_name(other)))),
+    }
+}
+
+fn write_to(arguments: &[Mixed], function: &str) -> Given {
+    let mut data = bytes(at(arguments, 1));
+    if let Some(length) = given(arguments, 2) {
+        data.truncate(usize::try_from(int(length)).unwrap_or(0));
+    }
+    Ok(match streamed(arguments, function, |open| open.write(&data))? {
+        Ok(count) => Mixed::Int(count),
+        Err(error) => {
+            let (size, number) = (data.len(), error.raw_os_error().unwrap_or(0));
+            let why = crate::file::reason(&error);
+            let said = format!("{function}(): Write of {size} bytes failed with errno={number} {why}");
+            names::raise_error(handlers::E_NOTICE, &said);
+
+            Mixed::Bool(false)
+        }
+    })
 }
 
 /// Calls what PHP takes as a callable, and takes what it gives.
