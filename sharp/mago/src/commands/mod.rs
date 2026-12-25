@@ -37,6 +37,7 @@ pub mod project;
 pub mod project_shape;
 pub mod publish;
 pub mod remove;
+pub mod rename;
 pub mod restore;
 pub mod run;
 pub mod sharp;
