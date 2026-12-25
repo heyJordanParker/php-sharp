@@ -273,6 +273,8 @@ impl Writer<'_> {
                 | "sharp_unhandled_match"
                 | "sharp_clone"
                 | "sharp_call_computed"
+                | "sharp_static_found"
+                | "sharp_static_keep"
                 | "sharp_property"
                 | "sharp_property_set"
                 | "sharp_property_isset"
@@ -1004,6 +1006,8 @@ impl Writer<'_> {
                 | "sharp_unhandled_match"
                 | "sharp_clone"
                 | "sharp_call_computed"
+                | "sharp_static_found"
+                | "sharp_static_keep"
                 | "sharp_property"
                 | "sharp_property_set"
                 | "sharp_property_isset"
@@ -1027,6 +1031,8 @@ impl Writer<'_> {
                     "sharp_unhandled_match" => By::Unhandled,
                     "sharp_clone" => By::Clone,
                     "sharp_call_computed" => By::Computed,
+                    "sharp_static_found" => By::StaticFound,
+                    "sharp_static_keep" => By::StaticKeep,
                     "sharp_property" => By::Property,
                     "sharp_property_set" => By::Set,
                     "sharp_property_isset" => By::Isset,
@@ -1055,6 +1061,8 @@ impl Writer<'_> {
                     | By::Value
                     | By::Clone
                     | By::Computed
+                    | By::StaticFound
+                    | By::StaticKeep
                     | By::Unhandled => 0,
                     By::Static | By::Scoped => 2,
                     // The function's name, then the file and line of the call.
