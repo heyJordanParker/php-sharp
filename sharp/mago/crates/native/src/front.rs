@@ -614,6 +614,8 @@ pub struct Tables {
     equalities: HashMap<Instance, mir::FunctionId>,
     equality_functions: Vec<(mir::FunctionId, mir::Function)>,
     start: mir::Function,
+    /// The class of a web app's singletons, what builds them, and what disposes them.
+    worker: Option<(mir::ClassId, mir::Function, mir::Function)>,
     /// The function of each binding's expression that the program builds a service from.
     expressions: HashMap<Vec<u8>, mir::FunctionId>,
     /// The classes and functions that lowering adds, numbered after those above.
@@ -815,15 +817,61 @@ pub fn bindings(checked: &CheckedProgram<'_>, codebase: &CodebaseMetadata) -> Re
     Ok(bindings)
 }
 
-/// Builds the services the program's class takes, and theirs, as the container does when the program starts, so a
-/// `singleton` is one object, and so is a `scoped` service, whose scope is the run of a console program.
+/// The singletons of a web app: each thread that answers requests keeps its own, in the one object of a class.
+struct Kept {
+    class: mir::ClassId,
+    fields: Vec<Type>,
+    /// The field of each singleton binding, by its place in the bindings.
+    of: HashMap<usize, usize>,
+    /// Each `Disposable` one, with its `dispose`, in the order they are built.
+    disposed: Vec<(usize, mir::FunctionId)>,
+}
+
+impl Kept {
+    fn field(&mut self, kind: Type) -> usize {
+        self.fields.push(kind);
+        self.fields.len() - 1
+    }
+
+    fn read(&self, field: usize) -> mir::Expression {
+        mir::Expression::Field(Box::new(mir::Expression::Statics(self.class)), self.class, field)
+    }
+
+    fn write(&self, field: usize, value: mir::Expression) -> mir::Expression {
+        let object = Box::new(mir::Expression::Statics(self.class));
+
+        mir::Expression::SetField(object, self.class, field, Box::new(value))
+    }
+}
+
+/// Runs `body`, then each dispose, newest first, also after a throw, and only of what was built.
+fn disposing(mut body: Vec<mir::Statement>, disposed: Vec<(mir::Expression, mir::FunctionId)>) -> Vec<mir::Statement> {
+    for (held, dispose) in disposed.into_iter().rev() {
+        let missing = mir::Expression::IsNull(Box::new(held.clone()));
+        let disposing = mir::Statement::If {
+            condition: mir::Expression::Unary(mir::Unary::Not, Box::new(missing)),
+            then: vec![mir::Statement::Evaluate(mir::Expression::Call(dispose, vec![held]))],
+            otherwise: Vec::new(),
+        };
+        body = vec![mir::Statement::Try { body, catches: Vec::new(), finally: vec![disposing] }];
+    }
+
+    body
+}
+
+/// Builds the services the program's class takes, and theirs, as the container does. In a console program a
+/// `singleton` is one object, and so is a `scoped` service, whose scope is the run. In a web app the scope is the
+/// request, and a `singleton` lives as long as the thread that answers it.
 struct Container<'tables> {
     bindings: &'tables [Bound],
     templates: &'tables HashMap<Vec<u8>, Declared>,
     interfaces: &'tables HashMap<Vec<u8>, Declared>,
     signatures: &'tables Signatures,
     classes: &'tables HashMap<Instance, Arc<ClassInfo>>,
-    web: bool,
+    /// A web app's singletons.
+    kept: Option<&'tables mut Kept>,
+    /// Whether this builds the singletons alone, as a web app's thread does when it starts.
+    starting: bool,
     /// The locals of the function that builds them.
     locals: Vec<Type>,
     /// The local that holds the service of each binding, by its place in `bindings`, and whether every path through
@@ -843,12 +891,23 @@ impl Container<'_> {
     fn object(&mut self, instance: &Instance) -> Result<mir::Expression, String> {
         let name = String::from_utf8_lossy(&instance.class);
         let constructor = (instance.clone(), CONSTRUCTOR.to_vec(), Vec::new());
-        let (Some(info), Some(signature), Some(template)) =
-            (self.classes.get(instance), self.signatures.get(&constructor), self.templates.get(&instance.class))
-        else {
+        let (Some(info), Some(signature)) = (self.classes.get(instance), self.signatures.get(&constructor)) else {
             return Err(format!("A service of the class `{name}` is not compiled yet."));
         };
         let (class, constructor) = (info.id, signature.id);
+
+        Ok(mir::Expression::New(class, constructor, self.arguments(instance)?))
+    }
+
+    /// The services that the constructor of the class takes.
+    fn arguments(&mut self, instance: &Instance) -> Result<Vec<mir::Expression>, String> {
+        let name = String::from_utf8_lossy(&instance.class);
+        let constructor = (instance.clone(), CONSTRUCTOR.to_vec(), Vec::new());
+        let (Some(signature), Some(template)) =
+            (self.signatures.get(&constructor), self.templates.get(&instance.class))
+        else {
+            return Err(format!("A service of the class `{name}` is not compiled yet."));
+        };
         let parameters = template
             .methods
             .iter()
@@ -863,7 +922,30 @@ impl Container<'_> {
             arguments.push(self.service(Some(&instance.class), parameter)?);
         }
 
-        Ok(mir::Expression::New(class, constructor, arguments))
+        Ok(arguments)
+    }
+
+    /// Builds the singletons that a service of the value takes, and gives no service.
+    fn singletons_of(&mut self, value: &Value) -> Result<mir::Expression, String> {
+        let mut taken = Vec::new();
+        match value {
+            Value::Class(class) => {
+                taken = self.arguments(&Instance { class: class.clone(), arguments: Vec::new() })?;
+            }
+            Value::List(classes) => {
+                for class in classes {
+                    taken.extend(self.arguments(&Instance { class: class.clone(), arguments: Vec::new() })?);
+                }
+            }
+            Value::Expression(_, parameters) => {
+                for parameter in parameters {
+                    taken.push(self.service(None, parameter)?);
+                }
+            }
+        }
+        let nothing = mir::Expression::Null(Type::Object);
+
+        Ok(taken.into_iter().rfold(nothing, |rest, first| mir::Expression::Then(Box::new(first), Box::new(rest))))
     }
 
     /// The service that the constructor of `requester`, or else a binding's expression, takes as `parameter`: of the
@@ -938,12 +1020,19 @@ impl Container<'_> {
         if matches!(value, Value::Expression(..)) && !disposes && class.is_some_and(may_dispose) {
             return Err(format!("A binding that may give a `Disposable` `{taken}` is not compiled yet."));
         }
+        if self.kept.is_some() && binding.lifetime == Lifetime::Singleton {
+            let kind = match value {
+                Value::List(_) => Type::List(mir::Element::Counted),
+                Value::Class(_) | Value::Expression(..) => Type::Object,
+            };
+            return self.singleton(index, value, kind, class.filter(|_| disposes).map(Vec::as_slice));
+        }
+        if self.starting {
+            return self.singletons_of(value);
+        }
         // The class that takes a `transient` service owns it, and disposes it.
         if binding.lifetime == Lifetime::Transient {
             return self.build(value, false);
-        }
-        if self.web {
-            return Err(format!("`{taken}`, a `singleton` or `scoped` service of a web app, is not compiled yet."));
         }
         let (local, built) = match self.built.get(&index) {
             Some(&found) => found,
@@ -968,6 +1057,36 @@ impl Container<'_> {
         Ok(mir::Expression::Conditional(Box::new(missing), Box::new(object), Box::new(mir::Expression::Local(local))))
     }
 
+    /// A web app's singleton of the binding at `index`, which the first that takes it builds.
+    fn singleton(
+        &mut self,
+        index: usize,
+        value: &Value,
+        kind: Type,
+        disposed: Option<&[u8]>,
+    ) -> Result<mir::Expression, String> {
+        let kept = self.kept.as_mut().ok_or("A console program keeps no singleton by the thread.")?;
+        let found = kept.of.get(&index).copied();
+        let field = found.unwrap_or_else(|| kept.field(kind));
+        kept.of.insert(index, field);
+        // What it takes is built with it, also where only singletons are.
+        let starting = std::mem::replace(&mut self.starting, false);
+        let object = self.build(value, true);
+        self.starting = starting;
+        let object = object?;
+        let dispose = match disposed {
+            Some(class) if found.is_none() => Some(self.dispose_of(class)?),
+            _ => None,
+        };
+        let kept = self.kept.as_mut().ok_or("A console program keeps no singleton by the thread.")?;
+        // Noted once the services it needs are, so each is disposed before them.
+        kept.disposed.extend(dispose.map(|dispose| (field, dispose)));
+        let missing = mir::Expression::IsNull(Box::new(kept.read(field)));
+        let built = Box::new(kept.write(field, object));
+
+        Ok(mir::Expression::Conditional(Box::new(missing), built, Box::new(kept.read(field))))
+    }
+
     fn local(&mut self) -> mir::Local {
         let local = mir::Local(self.locals.len());
         self.locals.push(Type::Object);
@@ -977,12 +1096,18 @@ impl Container<'_> {
 
     /// Notes that the run disposes the object of the class that `local` holds when it ends.
     fn dispose_at_end(&mut self, local: mir::Local, class: &[u8]) -> Result<(), String> {
+        let dispose = self.dispose_of(class)?;
+        self.disposed.push((local, dispose));
+
+        Ok(())
+    }
+
+    fn dispose_of(&self, class: &[u8]) -> Result<mir::FunctionId, String> {
         let instance = Instance { class: class.to_vec(), arguments: Vec::new() };
         let dispose = inheritance::implementation(self.templates, self.signatures, &instance, b"dispose")
             .ok_or_else(|| format!("The `dispose` of `{}` is not compiled yet.", String::from_utf8_lossy(class)))?;
-        self.disposed.push((local, dispose.id));
 
-        Ok(())
+        Ok(dispose.id)
     }
 
     /// Whether the class, or one above it, implements `Disposable`, by itself or by an interface that extends it.
@@ -1001,6 +1126,9 @@ impl Container<'_> {
                 for class in classes {
                     let mut element = self.object(&Instance { class: class.clone(), arguments: Vec::new() })?;
                     if kept && self.disposes(class) {
+                        if self.kept.is_some() {
+                            return Err("A list of `Disposable` services in a web app is not compiled yet.".to_owned());
+                        }
                         let local = self.local();
                         self.dispose_at_end(local, class)?;
                         element = mir::Expression::Assign(local, Box::new(element));
@@ -1374,6 +1502,13 @@ impl Tables {
             layout.json = json;
             layout.writes = writes;
         }
+        let mut kept = (entry != PROGRAM).then(|| Kept {
+            class: mir::ClassId(layouts.len() + statics_layouts.len()),
+            fields: Vec::new(),
+            of: HashMap::default(),
+            disposed: Vec::new(),
+        });
+        let mut worker = None;
         let start = match entry_point {
             Some((instance, (main, gives, returns, is_static))) => {
                 let mut container = Container {
@@ -1382,7 +1517,8 @@ impl Tables {
                     interfaces: &interfaces,
                     signatures: &signatures,
                     classes: &classes,
-                    web: entry != PROGRAM,
+                    kept: kept.as_mut(),
+                    starting: false,
                     locals: Vec::new(),
                     built: HashMap::default(),
                     choices: 0,
@@ -1396,29 +1532,44 @@ impl Tables {
                     Some(gives) => start_of(mir::Expression::Await(Box::new(call), gives), gives),
                     None => start_of(call, returns),
                 };
-                start.locals = container.locals;
-                // Each is disposed when the run ends, newest first, also after a throw, and only once it is built.
-                for (local, dispose) in container.disposed.into_iter().rev() {
-                    let held = || mir::Expression::Local(local);
-                    let disposing = mir::Statement::If {
-                        condition: mir::Expression::Unary(
-                            mir::Unary::Not,
-                            Box::new(mir::Expression::IsNull(Box::new(held()))),
-                        ),
-                        then: vec![mir::Statement::Evaluate(mir::Expression::Call(dispose, vec![held()]))],
-                        otherwise: Vec::new(),
-                    };
-                    start.body = vec![mir::Statement::Try {
-                        body: std::mem::take(&mut start.body),
-                        catches: Vec::new(),
-                        finally: vec![disposing],
-                    }];
+                let held = |(local, dispose)| (mir::Expression::Local(local), dispose);
+                let disposed = std::mem::take(&mut container.disposed).into_iter().map(held).collect();
+                start.body = disposing(std::mem::take(&mut start.body), disposed);
+                start.locals = std::mem::take(&mut container.locals);
+                if container.kept.is_some() {
+                    // A thread that answers requests builds every singleton when it starts, spec section 7.
+                    container.starting = true;
+                    let taken = if is_static { Vec::new() } else { container.arguments(&instance)? };
+                    let mut building = start_of(mir::Expression::Null(Type::Object), None);
+                    building.body.splice(0..1, taken.into_iter().map(mir::Statement::Evaluate));
+                    building.locals = container.locals;
+                    worker = Some(building);
                 }
 
                 Some(start)
             }
             None => None,
         };
+        let worker = worker.zip(kept).map(|(building, kept)| {
+            let held = |&(field, dispose): &(usize, mir::FunctionId)| (kept.read(field), dispose);
+            let mut ending = start_of(mir::Expression::Null(Type::Object), None);
+            ending.body.remove(0);
+            ending.body = disposing(Vec::new(), kept.disposed.iter().map(held).collect())
+                .into_iter()
+                .chain(ending.body)
+                .collect();
+            let class = mir::Class {
+                name: b"singletons".to_vec(),
+                fields: kept.fields,
+                methods: Vec::new(),
+                cases: vec![Vec::new()],
+                exception: None,
+                cyclic: false,
+                json: None,
+            };
+
+            (class, building, ending)
+        });
         for (class, slot, owner, name) in inherited {
             let method = inheritance::implementation(&templates, &signatures, &owner, &name);
             let method = method.ok_or_else(|| unknown(&name))?;
@@ -1447,6 +1598,12 @@ impl Tables {
             return Err("A static in a web app is not compiled yet.".to_owned());
         }
         layouts.append(&mut statics_layouts);
+        let worker = worker.map(|(class, building, ending)| {
+            layouts.push(class);
+
+            (mir::ClassId(layouts.len() - 1), building, ending)
+        });
+        // A struct has an `==` once every struct it holds has one.
         let mut equalities: HashMap<Instance, mir::FunctionId> = HashMap::default();
         // A declared `==` replaces the one a struct gets, and gives a class or an enum its own.
         for instance in classes.keys() {
@@ -1482,6 +1639,7 @@ impl Tables {
             equalities,
             equality_functions,
             start,
+            worker,
             expressions,
             added: Mutex::default(),
             first_added_function: next,
@@ -1602,10 +1760,16 @@ impl Tables {
         let mut functions: Vec<mir::Function> = functions.into_iter().map(|(_, function)| function).collect();
         let main = mir::FunctionId(functions.len());
         functions.push(self.start.clone());
+        let worker = self.worker.as_ref().map(|(kept, building, ending)| {
+            let start = mir::FunctionId(functions.len());
+            functions.extend([building.clone(), ending.clone()]);
+
+            mir::Worker { start, stop: mir::FunctionId(start.0 + 1), kept: *kept }
+        });
 
         let classes = self.layouts.iter().chain(&added.classes).cloned().collect();
 
-        mir::Program { classes, functions, main, facts: self.facts.clone() }
+        mir::Program { classes, functions, main, worker, facts: self.facts.clone() }
     }
 
     /// Adds the class of a lambda's values, or of a changing local, which holds `fields`.

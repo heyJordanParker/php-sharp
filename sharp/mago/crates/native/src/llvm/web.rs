@@ -46,12 +46,36 @@ pub(super) fn interrupts<'context>(
     (ending, ended)
 }
 
-/// Writes `main`, which serves with `settings`, and the function it hands over, which runs `start` and writes the
-/// exception that left it.
+/// Writes a function that runs `run`, and writes the exception that left it.
+fn called<'context>(
+    context: &'context Context,
+    module: &Module<'context>,
+    name: &str,
+    run: FunctionValue<'context>,
+) -> Result<FunctionValue<'context>, Failure> {
+    let pointer = context.ptr_type(AddressSpace::default());
+    let takes = context.void_type().fn_type(&[pointer.into()], false);
+    let called = module.add_function(name, takes, Some(Linkage::Internal));
+    let builder = context.create_builder();
+    builder.position_at_end(context.append_basic_block(called, "entry"));
+    let (Some(BasicValueEnum::PointerValue(exception)), Some(BasicValueEnum::PointerValue(thrown))) =
+        (builder.build_call(run, &[], "")?.try_as_basic_value().basic(), called.get_first_param())
+    else {
+        return Err(Failure::new("a web program's start gives a value"));
+    };
+    builder.build_store(thrown, exception)?;
+    builder.build_return(None)?;
+
+    Ok(called)
+}
+
+/// Writes `main`, which serves with `settings`, and the functions it hands over: one runs `start` for each request,
+/// and two run `thread`'s as a thread that answers them starts and stops.
 pub(super) fn main<'context>(
     context: &'context Context,
     module: &Module<'context>,
     start: FunctionValue<'context>,
+    (building, ending): (FunctionValue<'context>, FunctionValue<'context>),
     settings: &[u8],
     ends: Option<(FunctionValue<'context>, FunctionValue<'context>)>,
 ) -> Result<(), Failure> {
@@ -89,7 +113,10 @@ pub(super) fn main<'context>(
     held.set_constant(true);
     held.set_linkage(Linkage::Private);
 
-    let takes = [status.into(), pointer.into(), pointer.into(), length.into(), pointer.into()];
+    let building = called(context, module, "thread_start", building)?;
+    let ending = called(context, module, "thread_stop", ending)?;
+    let takes =
+        [status.into(), pointer.into(), pointer.into(), length.into(), pointer.into(), pointer.into(), pointer.into()];
     let serve = module.add_function("sharp_serve", status.fn_type(&takes, false), None);
     let main = module.add_function("main", status.fn_type(&[status.into(), pointer.into()], false), None);
     builder.position_at_end(context.append_basic_block(main, "entry"));
@@ -100,6 +127,8 @@ pub(super) fn main<'context>(
         held.as_pointer_value().into(),
         length.const_int(settings.len() as u64, false).into(),
         handle.as_global_value().as_pointer_value().into(),
+        building.as_global_value().as_pointer_value().into(),
+        ending.as_global_value().as_pointer_value().into(),
     ];
     let code = builder
         .build_call(serve, &arguments, "code")?

@@ -181,6 +181,7 @@ const COUNTED_TAG: u64 = 4;
 struct Runtime<'context> {
     write: FunctionValue<'context>,
     write_int: FunctionValue<'context>,
+    begin_line: FunctionValue<'context>,
     end_line: FunctionValue<'context>,
     cycle_root: FunctionValue<'context>,
     cycle_forget: FunctionValue<'context>,
@@ -258,6 +259,7 @@ fn emit<'context>(
         undefined_key: module.add_function("sharp_text_undefined_key", pointer.fn_type(&[integer.into()], false), None),
         write: module.add_function("sharp_console_write", nothing.fn_type(&text, false), None),
         write_int: module.add_function("sharp_console_write_int", nothing.fn_type(&[integer.into()], false), None),
+        begin_line: module.add_function("sharp_console_begin_line", nothing.fn_type(&[], false), None),
         end_line: module.add_function("sharp_console_end_line", nothing.fn_type(&[], false), None),
         cycle_root: module.add_function("sharp_cycle_root", nothing.fn_type(&[pointer.into()], false), None),
         cycle_forget: module.add_function("sharp_cycle_forget", nothing.fn_type(&[pointer.into()], false), None),
@@ -316,7 +318,7 @@ fn emit<'context>(
     // interface slot.
     let literal = literal_table(context, module)?;
     let facts = facts::write(context, module, literal, &program.facts);
-    for (class, layout) in program.classes.iter().zip(&mut classes) {
+    for (index, (class, layout)) in program.classes.iter().zip(&mut classes).enumerate() {
         let json = match (&class.json, class.writes) {
             (None, None) => pointer.const_null(),
             (json, writes) => any::described(context, module, layout, json.as_ref(), writes, &functions)?,
@@ -351,6 +353,8 @@ fn emit<'context>(
             let case = module.add_global(layout.object, None, "case");
             case.set_initializer(&layout.object.const_named_struct(&fields));
             case.set_linkage(Linkage::Private);
+            // Each thread that answers requests keeps its own singletons.
+            case.set_thread_local(program.worker.is_some_and(|worker| worker.kept.0 == index));
             layout.cases.push(case.as_pointer_value());
         }
     }
@@ -388,7 +392,10 @@ fn emit<'context>(
     if let Some(settings) = settings {
         let ends = closes.then_some((runtime.paused_end, runtime.pending_take));
 
-        return web::main(context, module, functions[program.main.0], settings, ends);
+        let worker = program.worker.ok_or(Failure::new("a web program with no thread to start"))?;
+        let thread = (functions[worker.start.0], functions[worker.stop.0]);
+
+        return web::main(context, module, functions[program.main.0], thread, settings, ends);
     }
 
     let status = context.i32_type();
@@ -1009,6 +1016,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                     })
                     .collect::<Result<Vec<_>, Failure>>()?;
                 self.kept.truncate(mark);
+                if line {
+                    self.builder.build_call(self.runtime.begin_line, &[], "")?;
+                }
                 for (value, text) in values {
                     match value {
                         Some(BasicValueEnum::PointerValue(object)) => {
