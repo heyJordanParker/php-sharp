@@ -7778,5 +7778,102 @@ true
 OUTPUT
 echo "The native program's type kinds ran as expected."
 
+# The type parameters of a generic type, and a generic type made with arguments, spec section 25.
+cd "$project"
+"$sharp" new console generic-types-app
+cd generic-types-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.TypeKind;
+import Throwable;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        this.declared(typeof(Holder));
+        this.declared(typeof(Holder<int>));
+        this.declared(typeof(Pair));
+        this.declared(typeof(Plain));
+        this.declared(typeof(List<int>));
+        this.declared(typeof(Map));
+        this.console.writeLine(`${typeof(Holder).typeParameters()[0].bound() == typeof(Any?)}`);
+        this.console.writeLine(`${typeof(List).makeGenericType([typeof(int)]) == typeof(List<int>)}`);
+        this.console.writeLine(typeof(Holder).makeGenericType([typeof(string)]).name());
+        this.console.writeLine(`${typeof(Map).makeGenericType([typeof(string), typeof(Plain)]) == typeof(Map<string, Plain>)}`);
+        this.made(typeof(Pair), [typeof(Plain)]);
+        this.made(typeof(Pair), [typeof(int)]);
+        this.made(typeof(Pair), []);
+        this.made(typeof(List), [typeof(int), typeof(int)]);
+        this.made(typeof(int), [typeof(int)]);
+        this.made(typeof(List<int>), [typeof(int)]);
+        try { typeof(int).bound(); } catch (Throwable failure) { this.console.writeLine(failure.getMessage()); }
+    }
+
+    private void made(Class<Any?> type, List<Class<Any?>> arguments)
+    {
+        try { this.console.writeLine(`${type.makeGenericType(arguments).typeArguments().count()}`); } catch (Throwable failure) { this.console.writeLine(failure.getMessage()); }
+    }
+
+    private void declared(Class<Any?> type)
+    {
+        this.console.writeLine(`${type.typeParameters().count()}`);
+        for (const parameter of type.typeParameters()) {
+            this.console.writeLine(`${parameter.name()} ${parameter.kind() == TypeKind.TypeParameter} ${parameter.bound().name()} ${parameter.isNullable()}`);
+        }
+    }
+}
+SHARP
+cat > app/Holder.sharp <<'SHARP'
+namespace App;
+
+internal class Holder<TItem>
+{
+    public TItem? item { get; set; } = null;
+}
+SHARP
+cat > app/Plain.sharp <<'SHARP'
+namespace App;
+
+internal class Plain {}
+SHARP
+cat > app/Pair.sharp <<'SHARP'
+namespace App;
+
+internal class Pair<TFirst : Plain> {}
+SHARP
+"$sharp" debug native "$project/generic-types" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/generic-types" > generic-types.out
+diff - generic-types.out <<'OUTPUT'
+1
+TItem true Any? false
+1
+TItem true Any? false
+1
+TFirst true App.Plain false
+0
+1
+T true Any? false
+2
+TKey true Any? false
+TValue true Any? false
+true
+true
+App.Holder
+true
+1
+App.Pair<int> gives App\Pair type arguments outside the bounds of its type parameters
+App.Pair takes 1 type argument, and makeGenericType gave it 0
+List takes 1 type argument, and makeGenericType gave it 2
+int takes 0 type arguments, and makeGenericType gave it 1
+List<int> takes 0 type arguments, and makeGenericType gave it 1
+`bound` reads a type parameter, and int is none.
+OUTPUT
+echo "The native program's generic types ran as expected."
+
 cd "$root"
 "$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" sharp/bin/spec --native "$SHARP_RUNTIME_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES" "$sharp"

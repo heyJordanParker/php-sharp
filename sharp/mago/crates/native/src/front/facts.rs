@@ -18,10 +18,13 @@ use super::Kind;
 use super::Tables;
 use super::Unsupported;
 use super::Written;
+use super::attributes::answers_to;
 use super::bound;
 use super::closure;
 use super::enum_of;
 use super::inheritance::is_a;
+use super::members::classes;
+use super::members::thrown;
 use super::reflect::by_text;
 use super::type_of::Declarations;
 use super::type_of::type_text;
@@ -30,6 +33,8 @@ use crate::mir::Element;
 use crate::mir::Type;
 
 const ENUM_CASES: &str = "enumCases";
+const TYPE_PARAMETERS: &str = "typeParameters";
+const GENERIC_TYPE: &str = "makeGenericType";
 
 const ABSTRACT: u64 = 1;
 const INTERFACE: u64 = 2;
@@ -98,6 +103,9 @@ impl<'program> Front<'_, 'program> {
         if name == b"constructor" {
             return self.constructor_of(body, object).map(Some);
         }
+        if name == b"typeParameters" {
+            return self.type_parameters(body, object).map(Some);
+        }
         // These read the class value's text alone.
         let read = match name {
             b"isNullable" => Some(("sharp_class_is_nullable", Type::Bool)),
@@ -134,6 +142,38 @@ impl<'program> Front<'_, 'program> {
         arguments.extend(flag.map(|flag| mir::Expression::Int(flag.cast_signed())));
 
         Ok(Some(mir::Expression::Runtime(symbol, returns, arguments)))
+    }
+
+    /// The type parameters the declaration of the class value `object` holds, each by its name and its bound.
+    fn type_parameters(
+        &self,
+        body: &mut Body<'_>,
+        object: &Expression<'program>,
+    ) -> Result<mir::Expression, Unsupported> {
+        let value = self.expression(body, object)?;
+        let function = match body.tables.reflection(TYPE_PARAMETERS) {
+            Some(function) => function,
+            None => type_parameters_function(body.tables),
+        };
+        let declaration = mir::Expression::Runtime("sharp_class_declaration", Type::Text, vec![value]);
+
+        Ok(mir::Expression::Call(function, vec![declaration]))
+    }
+
+    /// The class value of the generic type `of` holds with the class values `given` holds as its type arguments.
+    pub(super) fn generic_type(
+        &self,
+        body: &mut Body<'_>,
+        of: &Expression<'program>,
+        given: &Expression<'program>,
+    ) -> Result<mir::Expression, Unsupported> {
+        let arguments = vec![self.expression(body, of)?, self.expression(body, given)?];
+        let function = match body.tables.reflection(GENERIC_TYPE) {
+            Some(function) => function,
+            None => generic_type_function(body.tables),
+        };
+
+        Ok(mir::Expression::Call(function, arguments))
     }
 
     /// `new (value)(…)`, where `value` is a class value: the object of the class it names, which extends or is the
@@ -492,4 +532,140 @@ fn add(found: &mut Vec<Listed>, interface: Listed) {
     if !found.iter().any(|(held, _)| *held == interface.0) {
         found.push(interface);
     }
+}
+
+fn type_parameters_function(tables: &Tables) -> mir::FunctionId {
+    let text = |text: Vec<u8>| mir::Expression::Text(text);
+    let list = |parameters: Vec<mir::Expression>| mir::Expression::List(Element::Counted, parameters);
+    let parameter = |name: &[u8], bound: &[u8]| text([name, b" : ", bound].concat());
+    let unread = thrown("`typeParameters` of this type is not compiled yet.", Type::List(Element::Counted));
+    let mut arms = Vec::new();
+    for declared in tables.templates.values().chain(tables.interfaces.values()) {
+        if declared.type_parameters.is_empty() {
+            continue;
+        }
+        let parameters = declared.type_parameters.iter().zip(&declared.bounds).map(|(name, bound)| {
+            let bound = bound.as_ref()?.with(&[])?;
+
+            Some(parameter(name, &type_text(&tables.templates, &tables.interfaces, &bound)?))
+        });
+        let parameters = parameters.collect::<Option<Vec<_>>>().map_or_else(|| unread.clone(), list);
+        let instance = Instance { class: declared.key.clone(), arguments: Vec::new() };
+        if let Some(named) = type_text(&tables.templates, &tables.interfaces, &Concrete::Object(instance)) {
+            arms.push((named, parameters));
+        }
+    }
+    // Spec sections 12 and 25 name the built-in types' parameters, none of which has a bound.
+    for built_in in [&b"List"[..], b"Set", b"Iterable", b"Class"] {
+        arms.push((built_in.to_vec(), list(vec![parameter(b"T", b"Any?")])));
+    }
+    arms.push((b"Map".to_vec(), list(vec![parameter(b"TKey", b"Any?"), parameter(b"TValue", b"Any?")])));
+    let found = by_text(arms, mir::Local(0), &list(Vec::new()));
+
+    tables.reflecting(TYPE_PARAMETERS, 1, vec![Type::Text], Type::List(Element::Counted), found)
+}
+
+fn generic_type_function(tables: &Tables) -> mir::FunctionId {
+    let [of, given] = [0, 1].map(mir::Local);
+    let local = |held| Box::new(mir::Expression::Local(held));
+    let text = |text: &[u8]| mir::Expression::Text(text.to_vec());
+    let count = || Box::new(mir::Expression::Count(local(given)));
+    let thrown = |message: Vec<mir::Expression>| {
+        let message = Box::new(mir::Expression::Join(message));
+        let error = mir::Expression::Exception(mir::Exception::Argument, message);
+
+        mir::Expression::Throw(Box::new(error), Type::Text)
+    };
+    let written = |value| mir::Expression::Runtime("sharp_class_written", Type::Text, vec![value]);
+    let miscounted = |arity: usize| {
+        let said = format!(" takes {arity} type argument{}, and makeGenericType gave it ", plural(arity));
+
+        let of = written(mir::Expression::Local(of));
+
+        thrown(vec![of, text(said.as_bytes()), mir::Expression::IntToText(count())])
+    };
+    // The type with its arguments, where the program gives each of its `arity` parameters one that fits.
+    let made = |name: &[u8], bounds: &[Option<Vec<Vec<u8>>>]| {
+        let argument = |at: usize| {
+            let at = Box::new(mir::Expression::Int(i64::try_from(at).unwrap_or(i64::MAX)));
+
+            mir::Expression::Index(local(given), at, Type::Text)
+        };
+        let mut parts = vec![text(name), text(b"<")];
+        for at in 0..bounds.len() {
+            if at > 0 {
+                parts.push(text(b", "));
+            }
+            parts.push(argument(at));
+        }
+        parts.push(text(b">"));
+        let joined = mir::Expression::Join(parts.clone());
+        let outside = [b" gives ".as_slice(), name, b" type arguments outside the bounds of its type parameters"];
+        let mut refusal = vec![written(mir::Expression::Join(parts))];
+        refusal.push(text(&outside.concat()));
+        let mut found = joined;
+        for (at, fitting) in bounds.iter().enumerate() {
+            // None for a parameter with no bound, which every argument fits.
+            let Some(fitting) = fitting else {
+                continue;
+            };
+            let is = |fits: &Vec<u8>| {
+                let fits = Box::new(text(fits));
+
+                mir::Expression::Binary(mir::Binary::Equal, Type::Text, Box::new(argument(at)), fits)
+            };
+            let either = |left, right| mir::Expression::Or(Box::new(left), Box::new(right));
+            let fits = fitting.iter().map(is).reduce(either).unwrap_or(mir::Expression::Bool(false));
+            found = mir::Expression::Conditional(Box::new(fits), Box::new(found), Box::new(thrown(refusal.clone())));
+        }
+        let arity = Box::new(mir::Expression::Int(i64::try_from(bounds.len()).unwrap_or(i64::MAX)));
+        let counted = mir::Expression::Binary(mir::Binary::Equal, Type::Int, count(), arity);
+
+        mir::Expression::Conditional(Box::new(counted), Box::new(found), Box::new(miscounted(bounds.len())))
+    };
+    let unread = mir::Expression::Throw(
+        Box::new(mir::Expression::Exception(
+            mir::Exception::Error,
+            Box::new(text(b"`makeGenericType` of this type is not compiled yet.")),
+        )),
+        Type::Text,
+    );
+    // The text of each class of the program that is, extends or implements `bound`.
+    let fitting = |bound: &[u8]| {
+        let fitting = classes(tables).into_iter().filter(|(instance, _)| {
+            instance.arguments.is_empty() && answers_to(tables, &instance.class).iter().any(|answer| answer == bound)
+        });
+
+        fitting.map(|(_, held)| held).collect::<Vec<_>>()
+    };
+    let mut arms = Vec::new();
+    for declared in tables.templates.values().chain(tables.interfaces.values()) {
+        if declared.type_parameters.is_empty() {
+            continue;
+        }
+        let bounds = declared.bounds.iter().map(|bound| match bound.as_ref()?.with(&[])? {
+            bound if type_text(&tables.templates, &tables.interfaces, &bound).as_deref() == Some(b"Any?") => Some(None),
+            bound @ Concrete::Object(_) => {
+                Some(Some(fitting(&type_text(&tables.templates, &tables.interfaces, &bound)?)))
+            }
+            _ => None,
+        });
+        let instance = Instance { class: declared.key.clone(), arguments: Vec::new() };
+        if let Some(named) = type_text(&tables.templates, &tables.interfaces, &Concrete::Object(instance)) {
+            let found = bounds.collect::<Option<Vec<_>>>();
+            let found = found.map_or_else(|| unread.clone(), |bounds| made(&named, &bounds));
+            arms.push((named, found));
+        }
+    }
+    for (built_in, arity) in [(&b"List"[..], 1), (b"Set", 1), (b"Iterable", 1), (b"Class", 1), (b"Map", 2)] {
+        arms.push((built_in.to_vec(), made(built_in, &vec![None; arity])));
+    }
+    let found = by_text(arms, of, &miscounted(0));
+    let locals = vec![Type::Text, Type::List(Element::Counted)];
+
+    tables.reflecting(GENERIC_TYPE, 2, locals, Type::Text, found)
+}
+
+const fn plural(count: usize) -> &'static str {
+    if count == 1 { "" } else { "s" }
 }
