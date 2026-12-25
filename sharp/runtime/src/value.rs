@@ -966,7 +966,7 @@ pub(crate) fn hold(value: Slot) {
 }
 
 /// Releases the holder a slot of a value of any type is.
-pub(crate) fn give_up(value: Slot) {
+pub fn give_up(value: Slot) {
     if counts(false, true, value) {
         release(value);
     }
