@@ -482,7 +482,11 @@ struct Item<'program> {
     /// The type an enum's header gives its cases' values.
     backing: Option<&'program Hint<'program>>,
     type_parameters: Option<&'program TypeParameterList<'program>>,
+    /// An event's parameters, which its constructor takes and its objects hold.
+    event: Option<&'program FunctionLikeParameterList<'program>>,
 }
+
+const NO_MEMBERS: &Sequence<'static, ClassLikeMember<'static>> = &Sequence::empty();
 
 /// A class of the program, as one file declares it and every file reaches it.
 #[derive(Debug, Clone)]
@@ -2326,6 +2330,7 @@ impl<'program> Front<'program, '_> {
                     kind: Kind::Class,
                     backing: None,
                     type_parameters: class.type_parameters.as_ref(),
+                    event: None,
                 }),
                 Statement::Enum(r#enum) if r#enum.r#enum.value.eq_ignore_ascii_case(b"enum") => {
                     classes.push(Item {
@@ -2335,6 +2340,7 @@ impl<'program> Front<'program, '_> {
                         kind: Kind::Enum,
                         backing: r#enum.backing_type_hint.as_ref().map(|backing| &backing.hint),
                         type_parameters: r#enum.type_parameters.as_ref(),
+                        event: None,
                     });
                 }
                 Statement::Struct(r#struct) => {
@@ -2345,8 +2351,18 @@ impl<'program> Front<'program, '_> {
                         kind: Kind::Struct,
                         backing: r#struct.backing_type_hint.as_ref().map(|backing| &backing.hint),
                         type_parameters: r#struct.type_parameters.as_ref(),
+                        event: None,
                     });
                 }
+                Statement::Event(event) => classes.push(Item {
+                    name: &event.name,
+                    members: NO_MEMBERS,
+                    inheritance: event.inheritance.as_ref(),
+                    kind: Kind::Class,
+                    backing: None,
+                    type_parameters: event.type_parameters.as_ref(),
+                    event: Some(&event.parameter_list),
+                }),
                 Statement::Interface(_) => {}
                 // An `extern` line states effects, which the checker reads.
                 Statement::Use(_) | Statement::Module(_) | Statement::Extern(_) => {}
@@ -3104,6 +3120,13 @@ impl<'program> Front<'program, '_> {
             receives: false,
         };
         let mut constructs = false;
+        // Each parameter of an event is a property of it.
+        for parameter in class.event.into_iter().flat_map(|parameters| &parameters.parameters) {
+            let written = self.parameter(parameter, &type_parameters)?;
+            fields.push((variable_name(parameter.variable.name), written.clone()));
+            constructor.parameters.push(written);
+            constructs = true;
+        }
         for member in class.members {
             match member {
                 ClassLikeMember::Property(Property::Computed(property)) => {
@@ -3703,7 +3726,7 @@ impl<'program> Front<'program, '_> {
             }
             _ => None,
         });
-        let parameters = declared.map(|method| &method.parameter_list.parameters);
+        let parameters = class.event.or(declared.map(|method| &method.parameter_list)).map(|list| &list.parameters);
         let mut body = Self::start(tables, instance, signature);
         let mut kinds = signature.parameters.iter();
         let mut promoted = Vec::new();
@@ -3718,7 +3741,7 @@ impl<'program> Front<'program, '_> {
             let name = variable_name(parameter.variable.name);
             let local = body.declare(&name, *kind);
             declared_locals.push((name.clone(), parameter.variable.span.start.offset, local));
-            if !parameter.modifiers.is_empty() || parameter.hooks.is_some() {
+            if class.event.is_some() || !parameter.modifiers.is_empty() || parameter.hooks.is_some() {
                 promoted.push((parameter, name, local));
             }
         }
