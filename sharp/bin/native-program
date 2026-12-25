@@ -5933,13 +5933,43 @@ OUTPUT
 echo "The native program's nullable tests ran as expected."
 }
 
+# The `Bytes` of a `List<int>`, a class the program never names.
+listbytes_program() {
+cd "$project"
+"$sharp" new console listbytes-app
+cd listbytes-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        List<int> letters = [104, 105];
+        const second = letters.toBytes();
+        this.console.writeLine(`${second.toText()}`);
+    }
+}
+SHARP
+"$sharp" debug native "$project/listbytes" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/listbytes" > listbytes.out
+diff - listbytes.out <<'OUTPUT'
+hi
+OUTPUT
+echo "The native program's list bytes ran as expected."
+}
+
 # Each program above is a project of its own, so they run at once, as many as sharp/bin/jobs prints. What each said
 # prints in the order above.
 jobs="$("$root/sharp/bin/jobs")"
 mkfifo "$project/slots"
 exec 9<> "$project/slots"
 for ((slot = 0; slot < jobs; slot++)); do echo >&9; done
-programs=(commands async cycles web inherit collections any transaction parse getters accessors values tuples backed union status power members json objects cases gstat named variants library indexer yield paused closing closed headers labels database unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit hashed defaultjson refusedjson bagequal unionfield functions enumfrom resultcalls nullable)
+programs=(commands async cycles web inherit collections any transaction parse getters accessors values tuples backed union status power members json objects cases gstat named variants library indexer yield paused closing closed headers labels database unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit hashed defaultjson refusedjson bagequal unionfield functions enumfrom resultcalls nullable listbytes)
 running=()
 for program in "${programs[@]}"; do
   read -r -u 9
