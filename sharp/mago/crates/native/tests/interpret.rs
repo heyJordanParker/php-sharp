@@ -758,6 +758,23 @@ echo eval('$count++; return $count * 2;'), ' ', $count, ' ';
     Ok(())
 }
 
+#[test]
+fn a_request_that_has_to_end_stops_a_text_in_its_loop_and_its_recursion() -> Result<(), Box<dyn std::error::Error>> {
+    let folder = tempfile::tempdir()?;
+    let main_file = folder.path().join("main.php");
+    for code in ["<?php while (true) {}", "<?php function down() { down(); } down();"] {
+        std::fs::write(&main_file, code)?;
+        sharp_runtime::ending::ENDED.with(|ended| sharp_runtime::ending::set_ended(ended, true));
+
+        let ran = mago_native::eval::include(&main_file, false, &mut Vec::new());
+        sharp_runtime::ending::ENDED.with(|ended| sharp_runtime::ending::set_ended(ended, false));
+
+        assert_eq!(ran.err().map(|why| why.to_string()), Some("Maximum execution time exceeded".to_owned()), "{code}");
+    }
+
+    Ok(())
+}
+
 /// Each call PHP 8.5 answers this way: who reaches a private and a protected method, and what `__call` takes.
 #[test]
 fn a_call_by_name_reaches_what_php_lets_the_caller_reach() -> Result<(), Box<dyn std::error::Error>> {

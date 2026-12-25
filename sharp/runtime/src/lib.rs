@@ -25,6 +25,7 @@ pub mod cycles;
 pub mod date;
 pub mod defined;
 mod email;
+pub mod ending;
 pub mod file;
 pub mod filter;
 pub mod format;
