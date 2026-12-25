@@ -113,7 +113,7 @@ pub extern "C" fn sharp_ltrim(subject: Text) -> Text {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_rtrim(subject: Text) -> Text {
+pub extern "C" fn sharp_php_rtrim(subject: Text) -> Text {
     text(string::rtrim(&subject, None, &mut |_| {}))
 }
 
@@ -391,7 +391,7 @@ pub extern "C" fn sharp_strpos_from(subject: Text, needle: Text, offset: i64) ->
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_strtr(subject: Text, from: Text, to: Text) -> Text {
+pub extern "C" fn sharp_php_strtr(subject: Text, from: Text, to: Text) -> Text {
     Text::new(string::strtr(&subject, &from, &to))
 }
 
