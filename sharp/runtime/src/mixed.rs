@@ -60,6 +60,8 @@ pub(crate) const OBJECT: u64 = COUNTED_TAG + 2;
 const RESOURCE: u64 = COUNTED_TAG + 3;
 const MAP: u64 = COUNTED_TAG + 4;
 const SET: u64 = COUNTED_TAG + 5;
+/// A table's entry that holds a shared value, which every read of the entry reads through. A list holds none.
+const SHARED: u64 = COUNTED_TAG + 6;
 
 /// The pointer a counted value is, as the word a slot holds, which takes its holder.
 fn word<T>(value: T) -> u64 {
@@ -87,12 +89,56 @@ where
     T::clone(&value)
 }
 
-/// The value a slot holds, without another holder of it, so it is never dropped.
-pub(crate) fn borrowed(&[value, tag]: &Slot) -> ManuallyDrop<Mixed> {
+/// The words of the value the slot gives: its own, or those of the shared value it holds.
+fn through(slot: Slot) -> Slot {
+    if slot[1] != SHARED {
+        return slot;
+    }
+    // SAFETY: the tag says the word is a shared value, which the slot holds.
+    ManuallyDrop::new(unsafe { std::mem::transmute_copy::<u64, Shared>(&slot[0]) }).words()
+}
+
+/// Writes into the shared value `held` holds the value `given` holds, taking its holder, and says whether `held` holds
+/// one. A shared value given in its place replaces it instead.
+pub(crate) fn written_through(held: Slot, given: Slot) -> bool {
+    let through = held[1] == SHARED && given[1] != SHARED;
+    if through {
+        // SAFETY: the tag says the word is a shared value, which the slot holds.
+        let shared = ManuallyDrop::new(unsafe { std::mem::transmute_copy::<u64, Shared>(&held[0]) });
+        shared.set(ManuallyDrop::into_inner(borrowed(&given)));
+    }
+
+    through
+}
+
+/// Writes a table's entry: into the shared value it holds, or in place of what it holds.
+fn write(slot: &mut Slot, value: Mixed) {
+    if slot[1] == SHARED {
+        // SAFETY: as in `through`.
+        ManuallyDrop::new(unsafe { std::mem::transmute_copy::<u64, Shared>(&slot[0]) }).set(value);
+    } else {
+        give_up(std::mem::replace(slot, value.into_slot()));
+    }
+}
+
+/// The value a slot holds, read in place: the slot stays its holder, so the value is never dropped.
+pub(crate) fn borrowed(slot: &Slot) -> ManuallyDrop<Mixed> {
+    let [value, tag] = through(*slot);
     ManuallyDrop::new(match tag {
-        // SAFETY: the tag says what `into_slot` wrote, and the slot holds it for as long as the caller reads it.
+        // SAFETY: the tag says what `into_slot` wrote, and the value dropped never.
         STRING => Mixed::String(unsafe { std::mem::transmute_copy::<u64, Text>(&value) }),
-        _ => return ManuallyDrop::new(Mixed::of_slot(&[value, tag])),
+        // SAFETY: as above.
+        ARRAY => Mixed::Array(Array(unsafe { std::mem::transmute_copy::<u64, Reference>(&value) })),
+        // SAFETY: as above.
+        OBJECT => Mixed::Object(unsafe { std::mem::transmute_copy::<u64, Reference>(&value) }),
+        // SAFETY: as above.
+        RESOURCE => Mixed::Resource(unsafe { std::mem::transmute_copy::<u64, Resource>(&value) }),
+        // SAFETY: as above.
+        MAP => Mixed::Map(unsafe { std::mem::transmute_copy::<u64, Keyed>(&value) }),
+        // SAFETY: as above.
+        SET => Mixed::Set(unsafe { std::mem::transmute_copy::<u64, Keyed>(&value) }),
+        // The rest hold nothing counted.
+        _ => Mixed::of_slot(&[value, tag]),
     })
 }
 
@@ -103,7 +149,8 @@ impl Mixed {
     }
 
     /// The slot that holds this value, and becomes its holder.
-    pub(crate) fn into_slot(self) -> Slot {
+    #[must_use]
+    pub fn into_slot(self) -> Slot {
         match self {
             Mixed::Null => [0, NULL],
             Mixed::Bool(value) => [u64::from(value), BOOL],
@@ -119,7 +166,8 @@ impl Mixed {
     }
 
     /// The value a slot holds, as another holder of it.
-    pub(crate) fn of_slot(&[value, tag]: &Slot) -> Self {
+    pub(crate) fn of_slot(slot: &Slot) -> Self {
+        let [value, tag] = through(*slot);
         match tag {
             NULL => Mixed::Null,
             BOOL => Mixed::Bool(value != 0),
@@ -507,7 +555,7 @@ pub(crate) unsafe fn stands_over_a_table(object: NonNull<Header>) -> bool {
 }
 
 /// Whether a value is one a cycle can run through.
-fn can_cycle(value: &Mixed) -> bool {
+pub(crate) fn can_cycle(value: &Mixed) -> bool {
     matches!(value, Mixed::Array(_) | Mixed::Map(_) | Mixed::Set(_) | Mixed::Object(_))
 }
 
@@ -516,20 +564,9 @@ unsafe extern "C" fn visit_store(object: NonNull<Header>, each: Each, context: *
     // SAFETY: only an `Array` has this visit in its table, and only the collector reads it now.
     match unsafe { value::body_of::<Store>(object) } {
         Store::List(values) => {
-            for value in values {
-                let held = match value {
-                    Mixed::Array(array) => slot(&mut array.0),
-                    Mixed::Object(object) => slot(object),
-                    Mixed::Map(table) | Mixed::Set(table) => std::ptr::from_mut(table).cast(),
-                    Mixed::Null
-                    | Mixed::Bool(_)
-                    | Mixed::Int(_)
-                    | Mixed::Float(_)
-                    | Mixed::String(_)
-                    | Mixed::Resource(_) => continue,
-                };
-                // SAFETY: a `Reference` is one pointer, and the slot is one of the list's own.
-                unsafe { each(held, context) };
+            for slot in values.iter_mut().filter_map(counted_slot) {
+                // SAFETY: the slot is one of the list's own.
+                unsafe { each(slot, context) };
             }
         }
         // SAFETY: as above, with the table's one pointer.
@@ -589,7 +626,7 @@ impl Array {
     pub(crate) fn of_map(table: &Keyed) -> Self {
         let mut array = Self::new();
         for (key, slot) in table.iter() {
-            let key = match key {
+            let key = match &*key {
                 Key::Text(text) => key_of(text),
                 Key::Word(word) => Key::Word(*word),
             };
@@ -653,39 +690,13 @@ impl Array {
         let length = lists.iter().map(|values| values.len()).sum();
         let mut joined = Vec::<Mixed>::with_capacity(length);
         let mut cyclic = false;
-        // Most lists hold no counted value, which this asks without a branch a value.
-        let counted = values.iter().fold(false, |counted, value| {
-            counted | !matches!(value, Mixed::Null | Mixed::Bool(_) | Mixed::Int(_) | Mixed::Float(_))
-        });
-        if counted {
-            for value in values {
-                match value {
-                    Mixed::Null | Mixed::Bool(_) | Mixed::Int(_) | Mixed::Float(_) => {}
-                    Mixed::String(text) => std::mem::forget(text.clone()),
-                    Mixed::Resource(resource) => std::mem::forget(resource.clone()),
-                    Mixed::Array(array) => {
-                        cyclic = true;
-                        std::mem::forget(array.clone());
-                    }
-                    Mixed::Object(object) => {
-                        cyclic = true;
-                        std::mem::forget(object.clone());
-                    }
-                    Mixed::Map(table) | Mixed::Set(table) => {
-                        cyclic = true;
-                        std::mem::forget(table.clone());
-                    }
-                }
-            }
-        }
-        let mut copy = Vec::<Mixed>::with_capacity(values.len());
-        // SAFETY: the copy has room for every value, and does not overlap them.
-        unsafe { std::ptr::copy_nonoverlapping(values.as_ptr(), copy.as_mut_ptr(), values.len()) };
-        // SAFETY: each value is written, and each counted one gained the holder its bytes are above.
-        unsafe { copy.set_len(values.len()) };
-        let array = Reference::new(Store::List(copy));
-        if cyclic {
-            array.colour_as(&ARRAYS);
+        for values in lists {
+            cyclic |= hold_again(values);
+            let room = joined.spare_capacity_mut().as_mut_ptr().cast::<Mixed>();
+            // SAFETY: the list has room for every value of every list, and does not overlap them.
+            unsafe { std::ptr::copy_nonoverlapping(values.as_ptr(), room, values.len()) };
+            // SAFETY: each value is written, and each counted one gained the holder its bytes are above.
+            unsafe { joined.set_len(joined.len() + values.len()) };
         }
 
         Self::of_list(joined, cyclic)
@@ -832,19 +843,6 @@ impl Array {
         match self.store() {
             Store::Table(table) => table.find_near(key, place).map(Mixed::of_slot),
             Store::List(_) => self.get(key),
-        }
-    }
-
-    /// PHP's `isset($array[$key])`: whether the array has the key, with a value that is not null.
-    #[must_use]
-    pub fn is_set(&self, key: &Key) -> bool {
-        match (self.store(), key) {
-            (Store::List(values), Key::Word(word)) => usize::try_from(*word)
-                .ok()
-                .and_then(|at| values.get(at))
-                .is_some_and(|value| !matches!(value, Mixed::Null)),
-            (Store::List(_), Key::Text(_)) => false,
-            (Store::Table(table), _) => table.find(key).is_some_and(|slot| slot[1] != NULL),
         }
     }
 
@@ -1027,94 +1025,6 @@ impl Array {
                 *value_out = slot;
 
                 Some(found + 1)
-            }
-        }
-    }
-
-    /// The value of the first entry at or after `position`, and the position after it.
-    #[must_use]
-    #[inline]
-    pub fn value_from(&self, position: usize) -> Option<(usize, Mixed)> {
-        match self.store() {
-            Store::List(values) => values.get(position).map(|value| (position + 1, value.clone())),
-            Store::Table(table) => table.entry_from(position).map(|(found, _, slot)| (found + 1, Mixed::of_slot(slot))),
-        }
-    }
-
-    /// Writes what `change` makes of the key's value, none when the array lacks the key, looking the key up once.
-    pub(crate) fn update(&mut self, key: &Key, change: impl FnOnce(Option<Mixed>) -> Mixed) {
-        let table = match self.own() {
-            Store::Table(table) => table,
-            Store::List(values) => {
-                if let Key::Word(word) = key
-                    && let Some(held) = usize::try_from(*word).ok().and_then(|at| values.get_mut(at))
-                {
-                    let changed = change(Some(held.clone()));
-                    let cyclic = can_cycle(&changed);
-                    drop(std::mem::replace(held, changed));
-                    self.colour(cyclic);
-                    return;
-                }
-                self.table()
-            }
-        };
-        let cyclic = if let Some(slot) = table.find_mut(key) {
-            let changed = change(Some(Mixed::of_slot(slot)));
-            let cyclic = can_cycle(&changed);
-            give_up(std::mem::replace(slot, changed.into_slot()));
-            cyclic
-        } else {
-            let changed = change(None);
-            let cyclic = can_cycle(&changed);
-            table.put(key.clone(), changed.into_slot());
-            cyclic
-        };
-        self.colour(cyclic);
-    }
-
-    /// Writes what `change` makes of the key's value when it is set, and says whether it was.
-    pub(crate) fn change(&mut self, key: &Key, change: impl FnOnce(&Mixed) -> Mixed) -> bool {
-        let slot = match self.own() {
-            Store::Table(table) => table.find_mut(key),
-            Store::List(values) => {
-                let Key::Word(word) = key else {
-                    return false;
-                };
-                let Some(held) = usize::try_from(*word).ok().and_then(|at| values.get_mut(at)) else {
-                    return false;
-                };
-                if matches!(held, Mixed::Null) {
-                    return false;
-                }
-                let changed = change(held);
-                let cyclic = can_cycle(&changed);
-                drop(std::mem::replace(held, changed));
-                self.colour(cyclic);
-                return true;
-            }
-        };
-        let Some(slot) = slot.filter(|slot| slot[1] != NULL) else {
-            return false;
-        };
-        let changed = change(&borrowed(slot));
-        let cyclic = can_cycle(&changed);
-        give_up(std::mem::replace(slot, changed.into_slot()));
-        self.colour(cyclic);
-
-        true
-    }
-
-    /// The first entry at or after `position`, and the position after it.
-    #[must_use]
-    pub fn entry_from(&self, position: usize) -> Option<(usize, Key, Mixed)> {
-        match self.store() {
-            Store::List(values) => {
-                values.get(position).map(|value| (position + 1, Key::Word(position as i64), value.clone()))
-            }
-            Store::Table(table) => {
-                let (found, key, slot) = table.entry_from(position)?;
-
-                Some((found + 1, key.clone(), Mixed::of_slot(slot)))
             }
         }
     }

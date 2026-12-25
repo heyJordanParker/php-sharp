@@ -54,12 +54,25 @@ pub(super) fn header(context: &Context) -> StructType<'_> {
     context.struct_type(&[context.i64_type().into(), context.ptr_type(AddressSpace::default()).into()], false)
 }
 
-/// The first entries of an object's table: what frees it, what visits what it holds, what `Json.encode` writes, and its
-/// class value.
+/// The first entries of an object's table: what frees it, what visits what it holds, whether it is numbered,
+/// what `Json.encode` writes, and its class value.
 pub(super) fn table(context: &Context) -> StructType<'_> {
     let pointer = context.ptr_type(AddressSpace::default());
 
-    context.struct_type(&[pointer.into(), pointer.into(), pointer.into(), pointer.into()], false)
+    context.struct_type(
+        &[pointer.into(), pointer.into(), context.i64_type().into(), pointer.into(), pointer.into()],
+        false,
+    )
+}
+
+/// The thread's numbers of its objects: the last one, how many were given back and have room, and those.
+pub(super) fn handles(context: &Context) -> StructType<'_> {
+    let number = context.i32_type();
+
+    context.struct_type(
+        &[number.into(), number.into(), number.into(), context.ptr_type(AddressSpace::default()).into()],
+        false,
+    )
 }
 
 /// Where [`table`] holds the class value.

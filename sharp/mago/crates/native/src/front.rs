@@ -1312,6 +1312,14 @@ impl Tables {
                 cases: Vec::new(),
                 exception: None,
                 cyclic,
+                numbered: false,
+                properties: Vec::new(),
+                inherited: Vec::new(),
+                parent: Vec::new(),
+                above: Vec::new(),
+                interface: false,
+                restricted: Vec::new(),
+                signatures: Vec::new(),
                 json: None,
                 writes: None,
                 value: None,
@@ -5795,6 +5803,9 @@ impl<'program> Front<'program, '_> {
                             mir::Part::Value(shown.call(vec![self.expression(body, value)?]))
                         }
                         Type::Float
+                        | Type::Array
+                        | Type::Mixed
+                        | Type::Object
                         | Type::Async
                         | Type::List(_)
                         | Type::Table { .. }

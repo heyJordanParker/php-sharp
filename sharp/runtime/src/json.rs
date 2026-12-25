@@ -1,8 +1,11 @@
 //! ext/json's `json_encode` and `json_decode`, with objects decoded as arrays.
 
+use std::borrow::Borrow;
 use std::cell::Cell;
+use std::mem::ManuallyDrop;
 
 use crate::any::boxed;
+use crate::classes::std_class;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
 use crate::mixed::key_of;
@@ -76,6 +79,19 @@ pub(crate) fn json_written(value: &Mixed, flags: u32, indent: usize) -> Result<V
     encoder.value(value)?;
 
     Ok(encoder.out)
+}
+
+/// Whether `value` is an object, or holds one. Compiled code gives no class's properties to write it by yet.
+pub(crate) fn holds_object(value: &Mixed) -> bool {
+    match value {
+        Mixed::Object(object) => match std_class::properties(object) {
+            Some(properties) => properties.iter().any(|(_, held)| holds_object(&held)),
+            None => object.described().is_none(),
+        },
+        Mixed::Array(array) => array.iter().any(|(_, held)| holds_object(&held)),
+        Mixed::Map(table) | Mixed::Set(table) => table.iter().any(|(_, slot)| holds_object(&Mixed::of_slot(slot))),
+        _ => false,
+    }
 }
 
 /// The first part of `value` JSON can't hold: null, a bool, an int, a finite float, a string, and a `List` or `Map`
@@ -226,9 +242,17 @@ impl Encoder {
             Mixed::Float(float) => self.float(*float)?,
             Mixed::String(text) => self.string(text)?,
             Mixed::Array(array) => {
-                let list = self.flags & FORCE_OBJECT == 0
-                    && array.iter().enumerate().all(|(position, (key, _))| key == Key::Word(position as i64));
-                self.entries(list, array.len(), array.iter())?;
+                let listed = self.flags & FORCE_OBJECT == 0;
+                // A list's values are read where they are, with no holder of their own.
+                if let Some(values) = array.listed() {
+                    let entries = values.iter().zip(0..).map(|(value, at)| (Key::Word(at), value));
+                    self.entries(listed, values.len(), entries)?;
+                } else {
+                    let list = listed
+                        && array.entries().enumerate().all(|(position, (key, _))| *key == Key::Word(position as i64));
+                    let entries = array.entries().map(|(key, value)| (InPlace(key), InPlace(value)));
+                    self.entries(list, array.len(), entries)?;
+                }
             }
             // A `Map` is an object, and a `Set` an array, whatever they hold.
             Mixed::Map(table) => {
@@ -239,7 +263,10 @@ impl Encoder {
                 let entries = table.iter().map(|(key, slot)| (key.clone(), Mixed::of_slot(slot)));
                 self.entries(self.flags & FORCE_OBJECT == 0, table.len(), entries)?;
             }
-            Mixed::Object(object) => self.object_of(object)?,
+            Mixed::Object(held) => match std_class::properties(held) {
+                Some(properties) => self.entries(false, properties.len(), properties.iter())?,
+                None => self.object_of(held)?,
+            },
             Mixed::Resource(_) => return Err(JsonError::UnsupportedType),
         }
 
@@ -358,12 +385,16 @@ impl Encoder {
         Ok(())
     }
 
-    fn entries(
+    fn entries<Name, Held>(
         &mut self,
         list: bool,
         count: usize,
-        entries: impl Iterator<Item = (Key, Mixed)>,
-    ) -> Result<(), JsonError> {
+        entries: impl Iterator<Item = (Name, Held)>,
+    ) -> Result<(), JsonError>
+    where
+        Name: Borrow<Key>,
+        Held: Borrow<Mixed>,
+    {
         let (open, close) = if list { (b'[', b']') } else { (b'{', b'}') };
         if self.level >= self.depth {
             return Err(JsonError::Depth);
