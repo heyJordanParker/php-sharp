@@ -138,6 +138,7 @@ fn compiled_code_lays_out_each_object_as_the_runtime_does() -> Result<(), String
         layout::LIST,
         layout::KEYED,
         layout::SLOT,
+        layout::ANY,
         layout::EXCEPTION_TEXT,
         layout::EXCEPTION,
     ];
