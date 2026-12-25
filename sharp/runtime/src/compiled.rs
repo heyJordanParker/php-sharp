@@ -16,6 +16,7 @@ use crate::mixed::number_key;
 use crate::mixed::number_of;
 use crate::mixed::numeric_order;
 use crate::mixed::text_of;
+use crate::names;
 use crate::value::Key;
 use crate::value::Slot;
 use crate::value::Text;
@@ -156,6 +157,12 @@ fn incremented(value: &Mixed) -> Mixed {
         Mixed::Null => Mixed::Int(1),
         Mixed::Int(value) => value.checked_add(1).map_or(Mixed::Float(*value as f64 + 1.0), Mixed::Int),
         Mixed::Float(value) => Mixed::Float(value + 1.0),
+        Mixed::Array(_) | Mixed::Map(_) | Mixed::Set(_) | Mixed::Object(_) | Mixed::Resource(_) => {
+            let why = format!("Cannot increment {}", names::type_name(value));
+            assert!(names::raise(b"TypeError", &why), "{why}");
+
+            value.clone()
+        }
         _ => panic!("Cannot increment this value"),
     }
 }
@@ -275,6 +282,13 @@ fn arithmetic(operator: u64, one: &Mixed, two: &Mixed) -> Mixed {
 
         return Mixed::Array(union);
     }
+    if refuses(one) || refuses(two) {
+        let symbol = ["+", "-", "*", "/", "%"].get(operator as usize).copied().unwrap_or("?");
+        let why = format!("Unsupported operand types: {} {symbol} {}", names::type_name(one), names::type_name(two));
+        assert!(names::raise(b"TypeError", &why), "{why}");
+
+        return Mixed::Null;
+    }
     let (one, two) = (number(one), number(two));
     if operator == 4 {
         let whole = |number: &Number| match number {
@@ -351,6 +365,12 @@ pub extern "C" fn sharp_mixed_operator(
 ) {
     let (one, two) = (Mixed::of_slot(&[one_word, one_tag]), Mixed::of_slot(&[two_word, two_tag]));
     *out = self::operator(operator, &one, &two).into_slot();
+}
+
+/// Whether PHP's arithmetic refuses the value, whatever the other one is.
+#[must_use]
+pub fn refuses(value: &Mixed) -> bool {
+    matches!(value, Mixed::Array(_) | Mixed::Map(_) | Mixed::Set(_) | Mixed::Object(_) | Mixed::Resource(_))
 }
 
 /// Whether the operator divides by zero, and whether it is `%`, which PHP words apart.
