@@ -598,6 +598,8 @@ enum By {
     StdClass,
     /// The `...` before an argument no parameter takes.
     Unpack,
+    /// What a `foreach` of a text runs over, which warns where the value is nothing it runs over.
+    Iterable,
     Function,
     Static,
     /// A method of the object, the first value.
@@ -1066,6 +1068,7 @@ fn run_frames(
                             | By::Remove
                             | By::ToArray
                             | By::Next
+                            | By::Iterable
                             | By::Key
                             | By::EntryValue,
                             _,
@@ -1085,6 +1088,9 @@ fn run_frames(
                             (By::ToArray, [value]) => Mixed::Array(std_class::to_array(value)),
                             (By::Next, [held, Mixed::Int(from), Mixed::String(file), Mixed::Int(line)]) => {
                                 Mixed::Int(std_class::next(held, *from, file, *line))
+                            }
+                            (By::Iterable, [value, Mixed::String(file), Mixed::Int(line)]) => {
+                                std_class::iterable(value, file, *line)
                             }
                             (By::Key, [held, Mixed::Int(at)]) => std_class::key(held, *at),
                             (By::EntryValue, [held, Mixed::Int(at)]) => std_class::value(held, *at),
@@ -1347,7 +1353,7 @@ fn run_frames(
                     }
                 }
                 Instruction::Next { array, position, key, value, to } if std_class::is_one(&value!(array)) => {
-                    let from = std_class::next(&value!(array), word!(position));
+                    let from = std_class::next(&value!(array), word!(position), b"", 0);
                     if from < 0 {
                         at = to as usize;
                     } else {
