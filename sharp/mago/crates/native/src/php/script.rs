@@ -224,6 +224,7 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
         foreign,
         caught: Vec::new(),
         lambdas: Vec::new(),
+        free: Vec::new(),
     };
     let mut body = Body { returns: Some((mir::Type::Mixed, None)), ..Body::default() };
     let mut written = Vec::new();

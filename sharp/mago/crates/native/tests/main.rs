@@ -1025,6 +1025,111 @@ class Methods
 }
 
 #[test]
+fn a_package_s_functions_are_called_by_name_and_found_by_a_string() -> Result<(), Box<dyn std::error::Error>> {
+    let helpers = br"<?php
+
+namespace App\Text {
+    function join_all(string $glue, array $parts): string
+    {
+        $joined = '';
+        foreach ($parts as $part) {
+            $joined .= ($joined === '' ? '' : $glue) . $part;
+        }
+
+        return $joined;
+    }
+
+    function wrap(string $word, string $mark = '*'): string
+    {
+        return $mark . $word . $mark;
+    }
+
+    function fact(int $n): int
+    {
+        return $n < 2 ? 1 : $n * fact($n - 1);
+    }
+}
+
+namespace {
+    if (!function_exists('shout')) {
+        function shout(string $word): string
+        {
+            return strtoupper($word) . '!';
+        }
+    }
+
+    if (!function_exists('str_contains')) {
+        function str_contains(string $haystack, string $needle): bool
+        {
+            return false;
+        }
+    }
+
+    function refuse_none(int $count): void
+    {
+        if ($count > 0) {
+            return;
+        }
+        throw new \LogicException('none');
+    }
+}
+";
+    let uses = br"<?php
+
+namespace App;
+
+use function App\Text\wrap;
+
+class Uses
+{
+    private static function named(string $name, string $word): string
+    {
+        return call_user_func($name, $word);
+    }
+
+    public static function run(int $turns): string
+    {
+        $seen = '';
+        for ($i = 0; $i < $turns; $i++) {
+            $seen = wrap('a') . wrap('b', '+') . ' ' . Text\join_all(',', ['x', 'y']) . ' ' . Text\fact(5)
+                . ' ' . shout('hi') . (str_contains('haystack', 'hay') ? ' own' : ' theirs');
+        }
+        $seen .= ';' . self::named('App\\Text\\wrap', 'c') . self::named('\\shout', 'by name');
+        $held = 'app\\text\\fact';
+        $seen .= ' ' . $held(4);
+        $seen .= ' ' . Text\join_all('-', array_map('App\\Text\\wrap', ['1', '2']));
+        \refuse_none(1);
+        try {
+            $gone = 'App\\nothing';
+            $gone('x');
+        } catch (\Error $missing) {
+            $seen .= ' ' . $missing->getMessage();
+        }
+
+        return $seen;
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(100)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let sources: [(&str, &[u8]); 2] = [("helpers.php", helpers), ("Uses.php", uses)];
+    let (classes, mut functions) = mago_native::php::lower(&sources, b"App\\Uses", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0) })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    // PHP 8.5's own answer.
+    assert_eq!(
+        String::from_utf8(output.stdout)?,
+        "*a*+b+ x,y 120 HI! own;*c*BY NAME! 24 *1*-*2* Call to undefined function App\\nothing()\n"
+    );
+
+    Ok(())
+}
+
+#[test]
 fn a_package_s_exceptions_give_php_s_answers() -> Result<(), Box<dyn std::error::Error>> {
     let source = br"<?php
 

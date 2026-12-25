@@ -504,7 +504,16 @@ fn emit<'context>(
                 builder.build_call(declare_method, &arguments, "")?;
             }
         }
+        let three_pointers = [pointer.into(); 3];
+        let declare_function = nothing.fn_type(&three_pointers, false);
+        let declare_function = module.add_function("sharp_declare_free_function", declare_function, None);
         for (wrapper, called) in methods {
+            if wrapper.class.is_empty() {
+                let name = names.literal(&wrapper.method);
+                let arguments = [name.into(), called.into(), pointer.const_null().into()];
+                builder.build_call(declare_function, &arguments, "")?;
+                continue;
+            }
             let (class, method) = (names.literal(&wrapper.class), names.literal(&wrapper.method));
             let arguments = [
                 class.into(),

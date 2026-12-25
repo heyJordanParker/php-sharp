@@ -65,6 +65,7 @@ mod classes;
 mod closures;
 mod computed;
 mod constant;
+mod free;
 mod generator;
 mod included;
 mod interpolation;
@@ -102,6 +103,7 @@ pub fn lower(
     let mut classes = Vec::new();
     let mut names = Vec::new();
     let mut newlines = Vec::new();
+    let mut free = Vec::new();
     for (place, (file, source)) in sources.iter().copied().chain([(BUILT_IN, THROWABLE)]).enumerate() {
         let program = parse_file_content(&arena, FileId::new(file.as_bytes()), source);
         if program.has_errors() {
@@ -112,6 +114,7 @@ pub fn lower(
         let resolved = NameResolver::new(&arena).resolve(program);
         let unit = Unit { place, file, strict: if strict { STRICT } else { 0 }, names: &resolved };
         find(program.statements.as_slice(), &unit, &mut classes);
+        free::find_functions(program.statements.as_slice(), &unit, &mut classes, &mut free);
         names.push(resolved);
         let ends = source.iter().enumerate().filter(|(_, byte)| **byte == b'\n');
         newlines.push(ends.map(|(at, _)| at).collect::<Vec<_>>());
@@ -143,6 +146,7 @@ pub fn lower(
         foreign: HashSet::default(),
         caught: Vec::new(),
         lambdas: Vec::new(),
+        free,
     };
     // The first function may be asked for by its class's last part, when one class has it.
     let by_last = || front.classes.iter().position(|declared| declared.name.eq_ignore_ascii_case(class));
@@ -418,6 +422,8 @@ struct Front<'program> {
     caught: Vec<Vec<u8>>,
     /// The closures a script writes.
     lambdas: Vec<lambda::Lambda>,
+    /// The functions the files declare outside a class.
+    free: Vec<free::Free<'program>>,
 }
 
 /// The locals of the function being written.
@@ -761,6 +767,7 @@ impl<'program> Front<'program> {
         if self.runs_text {
             classes.extend(self.interfaces());
         }
+        classes.extend(self.functions_taken()?);
 
         Ok((classes, functions))
     }
@@ -827,11 +834,18 @@ impl<'program> Front<'program> {
         let (kinds, _) = self.signature(class, method)?;
         let text = self.declaring(class, method.name.value).map_or(class, |(text, _)| text);
         let outer = self.enter((class, text));
-        let taken = method
-            .parameter_list
-            .parameters
-            .iter()
-            .zip(kinds)
+        let taken = self.taken_of(method.parameter_list.parameters.iter().zip(kinds));
+        self.enter(outer);
+
+        taken
+    }
+
+    /// What a call by name gives each parameter, read where the parameters are written.
+    fn taken_of<'parameter>(
+        &mut self,
+        parameters: impl Iterator<Item = (&'parameter FunctionLikeParameter<'parameter>, Kind)>,
+    ) -> Result<Vec<mir::Taken>, Unsupported> {
+        parameters
             .map(|(parameter, kind)| {
                 let hint = parameter.hint.as_ref();
                 let default = match &parameter.default_value {
@@ -846,14 +860,12 @@ impl<'program> Front<'program> {
                     default,
                 })
             })
-            .collect();
-        self.enter(outer);
-
-        taken
+            .collect()
     }
 
     /// Has every method a call by name can reach written, of each class that is used.
     fn reach_by_name(&mut self) -> Result<(), Unsupported> {
+        self.reach_functions_by_name();
         if self.script || (self.named.is_empty() && !self.runs_text && !self.raises) {
             return Ok(());
         }
@@ -877,7 +889,9 @@ impl<'program> Front<'program> {
         }
         // Text may name any method of a class the program only calls statically, so that class holds them too.
         if self.runs_text {
-            let called: Vec<usize> = self.called.iter().map(|(class, _)| *class).collect();
+            let called = self.called.iter().map(|(class, _)| *class);
+            // A function outside a class is written in no class.
+            let called: Vec<usize> = called.filter(|class| !self.classes[*class].name.is_empty()).collect();
             for class in called {
                 self.use_class(class)?;
             }
@@ -1678,7 +1692,7 @@ impl<'program> Front<'program> {
         self.enter((class, class));
         self.scoped = false;
         if self.classes[class].name.is_empty() {
-            return self.script_function(name);
+            return if self.script { self.script_function(name) } else { self.free_function(class, name) };
         }
         if let Some(site) = name.strip_prefix(NEW) {
             return self.new_object(class, name, site);
@@ -2513,6 +2527,9 @@ impl<'program> Front<'program> {
         // None writes the value itself, and `Some(None)` is `.=`.
         let (target, operator, value) = match expression {
             Expression::Call(Call::Function(call)) => {
+                if let Some((call, _)) = self.free_call(body, expression, call)? {
+                    return Ok(mir::Statement::Evaluate(call));
+                }
                 return Ok(mir::Statement::Evaluate(self.function_call(body, expression, call)?.0));
             }
             Expression::Call(Call::Method(_) | Call::StaticMethod(_)) => {
@@ -2963,7 +2980,11 @@ impl<'program> Front<'program> {
 
                 Ok((mir::Expression::Conditional(Box::new(condition), Box::new(then), Box::new(otherwise)), kind))
             }
-            Expression::Call(Call::Function(call)) => self.function_call(body, expression, call),
+            Expression::Call(Call::Function(call)) => match self.free_call(body, expression, call)? {
+                Some((call, Some(kind))) => Ok((call, kind.0)),
+                Some((_, None)) => self.refuse(expression, "A value of a function that gives none"),
+                None => self.function_call(body, expression, call),
+            },
             Expression::Call(Call::Method(_) | Call::StaticMethod(_)) => match self.call(body, expression)? {
                 (call, Some(kind)) => Ok((call, kind.0)),
                 (_, None) => self.refuse(expression, "A value of a method that gives none"),
