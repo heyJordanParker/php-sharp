@@ -204,6 +204,7 @@ impl Writer<'_> {
                 | "sharp_iteration_key"
                 | "sharp_iteration_value"
                 | "sharp_std_class_new"
+                | "sharp_unpack"
                 | "sharp_unset_path"
                 | "sharp_sited"
                 | "sharp_call_value",
@@ -836,6 +837,7 @@ impl Writer<'_> {
                 | "sharp_iteration_key"
                 | "sharp_iteration_value"
                 | "sharp_std_class_new"
+                | "sharp_unpack"
                 | "sharp_unset_path"
                 | "sharp_sited"
                 | "sharp_call_value"),
@@ -857,6 +859,7 @@ impl Writer<'_> {
                     "sharp_iteration_key" => By::Key,
                     "sharp_iteration_value" => By::EntryValue,
                     "sharp_std_class_new" => By::StdClass,
+                    "sharp_unpack" => By::Unpack,
                     "sharp_unset_path" => By::Unset,
                     "sharp_sited" => By::Sited,
                     "sharp_call_value" => By::Value,
@@ -873,6 +876,7 @@ impl Writer<'_> {
                     | By::Key
                     | By::EntryValue
                     | By::StdClass
+                    | By::Unpack
                     | By::Unset
                     | By::Sited
                     | By::Value => 0,

@@ -2081,6 +2081,22 @@ foreach ($p as $k => $v) {
     }
 }
 echo PHP_EOL;
+new stdClass($o->first, $o->second);
+echo 2, PHP_EOL;
+try {
+    new stdClass(...5);
+} catch (Error $e) {
+    echo $e->getMessage(), PHP_EOL;
+}
+new stdClass(...[1, 2]);
+$o->nothing = null;
+foreach ($o->nothing as $v) {
+}
+try {
+    $o->name->a = 1;
+} catch (Error $e) {
+    echo $e->getMessage(), PHP_EOL;
+}
 ";
 
 /// What PHP 8.5 prints, around the warning's file and line.
@@ -2138,7 +2154,14 @@ fn a_text_s_std_class_gives_php_s_answers() -> Result<(), Box<dyn std::error::Er
     let output = evaluated(STD_CLASS)?;
 
     assert!(output.starts_with(STD_CLASS_STARTS) && output.contains(STD_CLASS_ENDS), "{output}");
-    assert!(output.ends_with("\nab\n0\n"), "{output}");
+    let cases = "\nab\n\n\
+                 Warning: Undefined property: stdClass::$first in ";
+    assert!(output.contains(cases), "{output}");
+    assert!(output.find("::$first") < output.find("::$second"), "{output}");
+    let cases = "\n2\nOnly arrays and Traversables can be unpacked, int given\n\n\
+                 Warning: foreach() argument must be of type array|object, null given in ";
+    assert!(output.contains(cases), "{output}");
+    assert!(output.ends_with("\nAttempt to assign property \"a\" on string\n0\n"), "{output}");
     assert_eq!(evaluated(STD_CLASS_PRINTED)?, format!("{STD_CLASS_PRINTS}0\n"));
 
     Ok(())
@@ -2178,6 +2201,23 @@ class Made
                 $p->b = 2;
             }
         }
+        $said .= PHP_EOL;
+        new stdClass($o->first, $o->second);
+        $said .= 2 . PHP_EOL;
+        try {
+            new stdClass(...5);
+        } catch (Error $e) {
+            $said .= $e->getMessage() . PHP_EOL;
+        }
+        new stdClass(...[1, 2]);
+        $o->nothing = null;
+        foreach ($o->nothing as $v) {
+        }
+        try {
+            $o->name->a = 1;
+        } catch (Error $e) {
+            $said .= $e->getMessage();
+        }
         return $said;
     }
 }
@@ -2196,7 +2236,12 @@ class Made
         output,
         "\nWarning: Undefined property: stdClass::$missing in Made.php on line 15\n\
          \nWarning: Undefined property: stdClass::$absent in Made.php on line 24\n\
-         Ada 4 Ada!\nname;count;inner;Ada!\nyn\nnn\nab\n"
+         \nWarning: Undefined property: stdClass::$first in Made.php on line 33\n\
+         \nWarning: Undefined property: stdClass::$second in Made.php on line 33\n\
+         \nWarning: foreach() argument must be of type array|object, null given in Made.php on line 42\n\
+         Ada 4 Ada!\nname;count;inner;Ada!\nyn\nnn\nab\n2\n\
+         Only arrays and Traversables can be unpacked, int given\n\
+         Attempt to assign property \"a\" on string\n"
     );
 
     Ok(())

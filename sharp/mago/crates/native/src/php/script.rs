@@ -203,6 +203,7 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
         closures: HashMap::default(),
         named: HashSet::default(),
         runs_text: false,
+        raises: false,
         foreign,
         caught: Vec::new(),
         lambdas: Vec::new(),
