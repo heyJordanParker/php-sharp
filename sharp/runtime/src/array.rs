@@ -334,7 +334,7 @@ fn only(array: &Array, mut wanted: impl FnMut(&Key, &Mixed) -> bool) -> Array {
     } else {
         for (key, value) in array.entries() {
             if wanted(&key, &value) {
-                kept.push((key.into_owned(), Mixed::clone(&value)));
+                kept.push((Key::clone(&key), Mixed::clone(&value)));
             }
         }
     }
