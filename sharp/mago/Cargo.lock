@@ -2676,6 +2676,7 @@ dependencies = [
  "mago-syntax",
  "mago-word",
  "sharp-runtime",
+ "stacker",
  "tempfile",
  "workspace-hack",
 ]
