@@ -24,6 +24,17 @@ fn serialize_writes_every_int_and_length_whole() {
 }
 
 #[test]
+fn serialize_writes_keys_and_lengths_of_every_number_of_digits() {
+    let list = Mixed::Array(Array::list(std::iter::repeat_n(Mixed::Null, 1001)));
+    let entries: String = (0..1001).map(|at| ["i:", &at.to_string(), ";N;"].concat()).collect();
+    assert_eq!(serialize(&list), format!("a:1001:{{{entries}}}").as_bytes());
+    for length in [0, 9, 10, 99, 100] {
+        let text = "a".repeat(length);
+        assert_eq!(serialize(&Mixed::text(text.as_bytes())), format!("s:{length}:\"{text}\";").as_bytes());
+    }
+}
+
+#[test]
 fn serialize_writes_phps_stored_form() {
     assert_eq!(serialize(&nested()), b"a:3:{i:0;b:1;i:1;a:2:{i:0;d:1;i:1;N;}i:2;s:3:\"a'\0\";}");
 }
