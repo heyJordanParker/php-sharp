@@ -4826,6 +4826,11 @@ impl<'program> Front<'program, '_> {
         {
             return Ok(builtin.kind());
         }
+        if let Expression::Conditional(conditional) = expression.unparenthesized()
+            && self.never_holds(body, conditional.condition)
+        {
+            return self.type_of(body, conditional.r#else);
+        }
         // `??` of such a result is never that `false`.
         if let Expression::Binary(binary) = expression.unparenthesized()
             && matches!(binary.operator, BinaryOperator::NullCoalesce(_))
