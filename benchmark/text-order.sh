@@ -90,6 +90,7 @@ docker run --rm --entrypoint sh "$valgrind_image" -c '
     php_http=/usr/local/libexec/sharp/php-http
     nm --defined-only $php_http | awk "NF >= 3 { print \$NF }" | sort -u >/tmp/defined
     ldd $php_http | awk "/=>/ { print \$3 }" | xargs nm -D --defined-only | awk "NF >= 3 { sub(/@.*/, \"\", \$NF); print \$NF }" | sort -u >/tmp/shared
-    comm -23 /tmp/defined /tmp/shared' >"$work/symbols"
+    # LLVM renumbers each OUTLINED_FUNCTION_<n> as the code changes, so no list can hold one.
+    comm -23 /tmp/defined /tmp/shared | grep -v "^OUTLINED_FUNCTION_"' >"$work/symbols"
 php "$here/text-order.php" "$work/profile/startup" "$work/profile/whole" "$work/symbols" \
     >"$here/../sapi/http/text-order-$architecture.txt"
