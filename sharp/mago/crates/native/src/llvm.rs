@@ -389,6 +389,8 @@ fn emit<'context>(
         "sharp_offset_get",
         "sharp_offset_isset",
         "sharp_offset_set",
+        "sharp_object_offset_set",
+        "sharp_iterator",
         "sharp_offset_push",
         "sharp_offset_unset",
         "sharp_offset_count",

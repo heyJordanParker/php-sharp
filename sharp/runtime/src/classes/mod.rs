@@ -2,6 +2,7 @@
 
 pub(crate) mod array_object;
 pub(crate) mod fiber;
+mod iterator;
 pub(crate) mod linked_list;
 pub(crate) mod object_storage;
 pub(crate) mod reflection_class;
