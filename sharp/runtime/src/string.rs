@@ -837,6 +837,7 @@ static CRC_TABLES: [[u32; 256]; 8] = {
     tables
 };
 
+#[allow(clippy::little_endian_bytes, reason = "the CRC reads its bytes in this order on every machine")]
 fn crc32_of_short(text: &[u8]) -> u32 {
     let at = |place: usize, byte: u32| CRC_TABLES[place][(byte & 0xFF) as usize];
     let (groups, rest) = text.as_chunks::<8>();
