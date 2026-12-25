@@ -756,6 +756,8 @@ class Shape
 
 final class Square extends Shape {}
 
+abstract class Base {}
+
 class Sealed
 {
     private function __construct() {}
@@ -797,6 +799,11 @@ class Mirrors
         } catch (\ReflectionException $hidden) {
             $seen = $seen . $hidden->getMessage() . ';';
         }
+        try {
+            (new \ReflectionClass(Base::class))->newInstance();
+        } catch (\Error $abstract) {
+            $seen = $seen . $abstract->getMessage() . ';';
+        }
 
         return $seen;
     }
@@ -817,7 +824,7 @@ class Mirrors
         String::from_utf8(output.stdout)?,
         "App\\Square Square App new list App\\Shape area own below;App\\Shape Shape App new list - area own top;\
          App\\Square;Class \"App\\Missing\" does not exist -1;\
-         Access to non-public constructor of class App\\Sealed;\n"
+         Access to non-public constructor of class App\\Sealed;Cannot instantiate abstract class App\\Base;\n"
     );
 
     Ok(())
