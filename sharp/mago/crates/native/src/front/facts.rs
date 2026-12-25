@@ -72,6 +72,9 @@ impl<'program> Front<'_, 'program> {
         if name == b"enumCases" {
             return self.enum_cases(body, object).map(Some);
         }
+        if name == b"constructor" {
+            return self.constructor_of(body, object).map(Some);
+        }
         // These read the class value's text alone.
         let read = match name {
             b"isNullable" => Some(("sharp_class_is_nullable", Type::Bool)),
