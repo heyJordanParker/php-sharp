@@ -55,6 +55,7 @@ use crate::mir::Unary;
 mod any;
 mod coroutine;
 mod cycles;
+mod parse;
 mod web;
 
 /// Why a program can't be written: what LLVM refuses, or what the front end should not have written.
@@ -2001,6 +2002,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 self.builder.build_extract_value(value, 0, "")?
             }
             Expression::Collected(shape, value) => self.collected(shape, value)?,
+            Expression::Parsed(shape, value, read, problems) => self.parsed(shape, value, *read, *problems)?.into(),
             Expression::IsKind(kind, value) => self.is_kind(*kind, value)?.into(),
             Expression::IsOf(classes, value) => self.is_of(classes, value)?.into(),
             Expression::Unboxed(kind, value) => self.unboxed(*kind, value)?,

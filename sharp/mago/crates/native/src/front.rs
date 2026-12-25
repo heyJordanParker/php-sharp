@@ -94,6 +94,7 @@ mod any;
 mod awaits;
 mod cycles;
 mod inheritance;
+mod parse;
 mod type_of;
 
 const ASYNC: &[u8] = b"Sharp\\Async";
@@ -5222,7 +5223,6 @@ impl<'program> Front<'program, '_> {
             };
             let result = self.branch(body, result, kind)?;
             body.scopes.pop();
-            body.scopes.pop();
             chain = Some(match chain {
                 Some(rest) => mir::Expression::Conditional(Box::new(test), Box::new(result), Box::new(rest)),
                 None if last => mir::Expression::Then(Box::new(test), Box::new(result)),
@@ -5253,7 +5253,6 @@ impl<'program> Front<'program, '_> {
                 PatternMatchArmBody::Expression(result) => vec![self.effect(body, result)?],
                 PatternMatchArmBody::Block(block) => self.statements(body, block.statements.as_slice())?,
             };
-            body.scopes.pop();
             body.scopes.pop();
             chain = Some(match chain {
                 Some(rest) => vec![mir::Statement::If { condition: test, then: statements, otherwise: rest }],
@@ -5841,6 +5840,12 @@ impl<'program> Front<'program, '_> {
         let ClassLikeMemberSelector::Identifier(name) = name else {
             return self.refuse(expression, "A call of a computed name");
         };
+        if let Some(Expression::GenericClass(generic)) = object
+            && name.value == b"parse"
+            && self.names_collection(generic.class)
+        {
+            return self.parsed(body, expression, arguments);
+        }
         // Only a generic class of the program has code of its own for each set of type arguments.
         if let Some(object @ Expression::GenericClass(_)) = object
             && !self.class_of(body, object).is_some_and(|instance| {
