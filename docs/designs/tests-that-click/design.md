@@ -20,13 +20,13 @@ On 12-23:
 
 ## Related requests
 
-- **12-24, on tests over many values:** "just make sure it's fast, of course", and "there's ONE correct way to do shit & agents don't have to use nuance to pick." So a page is tested in one way, by `TestBrowser`.
+- **12-24:** "there's ONE correct way to do shit & agents don't have to use nuance to pick." So a page is tested by `TestBrowser` alone.
 
 ## Problem
 
 An agent changes the cart and wants to know that a visitor can still sign in, fill it and pay. PHP#'s `TestServer` gives the HTML and clicks nothing. So the agent writes TypeScript for Playwright, starts the app beside it, and waits.
 
-Such a test is slow. A search that starts 300 ms after typing and a message that goes after 5 s take 5.3 s of it, and a missing button takes Playwright's 30 s to fail. On a busy machine a test that passed fails, and nobody knows why.
+Such a test is slow. A search that starts 300 ms after typing and a message that goes after 5 s take 5.3 s of it, and a missing button takes Playwright's 30 s to fail. On a busy machine a good test fails.
 
 ## Why
 
@@ -42,7 +42,7 @@ An agent learns in one save whether a visitor can still pay, and a red test alwa
 
 ## Solution
 
-`TestBrowser<Web>` opens the app in Chrome, in the same `sharp test` as every other test. Each test has an app, a visitor and a clock of its own. The page's time is the test's `FakeClock`, so no wait takes real time and no test depends on how busy the machine is.
+`TestBrowser<Web>` opens the app in Chrome, in the same `sharp test` as every other test. Each test has an app, a visitor and a clock of its own. The page's time is the test's `FakeClock`, so no wait takes real time.
 
 ## User's perspective
 
@@ -111,28 +111,28 @@ UX.md: the two messages go under `Run the tests` of `sharp/mago/UX.md`. He asked
 
 - **The app is a new one for each test,** built as `TestServer` builds it, with the test module's services. So no test sees the orders of another, and all of them run at once.
 - **It has a real address,** which answers this machine alone, because a live list needs a connection.
-- **Each call ends when the page is at rest,** which `a-program-opens-pages-in-chrome/design.md` defines: for one second of the page's time nothing changed and no request was open. Chrome skips that second. So `fill` runs the 300 ms, sends the search and shows its results, and `isVisible` after it reads them. Reading moves no time.
+- **Each call ends when the page has nothing left to do,** as `a-program-opens-pages-in-chrome/design.md` defines it. So `fill` runs the 300 ms, sends the search and shows its results, and `isVisible` after it reads them. The clock moves by those 300 ms alone. A countdown on the page holds no call, and a message that stays for 5 seconds is still there to read.
 - **The test processes share the Chromes,** as the threads of an app do, and `sharp test` ends them.
 - **An edit to a page of `Web` reruns the tests that open `Web`,** as an edit does today.
 
 ### Its cost
 
-[prototype/tests.mjs](prototype/tests.mjs) runs whole tests. Each starts an app on an address of its own, opens a page of 100 cards as a new visitor on a clock of its own, types into the search, reads its result, clicks Pay and reads the message. Each call waits for the page's rest. Linux, 32 processors, 32 tests at once:
+`prototype/tests.mjs` runs whole tests, and `a-program-opens-pages-in-chrome/measured.md` has each run and one fault that is still open. Each starts an app on an address of its own, opens a page of 100 cards as a new visitor, types into the search, reads its result, clicks Pay and reads the message. Linux, 32 processors:
 
 ```text
-load of the machine     one test, alone     1,000 tests
-7 to 39                 50 to 65 ms         6.1 s, 9.0 s, 10.7 s
-45 to 70                69 ms               17.8 s, 17.9 s
+                              load       here            Playwright, 32 workers
+one test alone                61         50 ms
+1,024 tests, 32 at once       50 to 57   5.3 s, 7.5 s    31.1 s, 29.4 s
 ```
 
-So 1,000 tests fit his 30 seconds, also on a busy machine. The app was a stand-in in Bun, since PHP# has no page to click yet.
+**How far that is from his numbers.** 1,000 tests that click end within his 30 seconds, and 1,000 is our guess at a full suite. 10,000 of them did not end within 100 s, so his 5 seconds for 10,000 hold for tests without a browser.
 
 The five questions:
 
 1. Yes, Playwright's own tests, with the app inside the test as ASP.NET Core's `WebApplicationFactory` has it. The second is `TestServer`'s Precedent today.
-2. Yes. `Sharp.Browser` stays Playwright's library, and the tests stand beside it.
-3. The app, the visitor and the time of one test. Each stands in the test and ends with it.
-4. Yes, once the page and the app read one clock, which `a-program-opens-pages-in-chrome/design.md` brings.
+2. Yes. `Sharp.Browser` stays Playwright's library.
+3. The app, the visitor and the time of one test, which end with it.
+4. Yes, once the page and the app read one clock.
 5. Yes. `open` starts all of it.
 
 Decision, new:
@@ -205,7 +205,7 @@ Designs:
 
 - **Alone:** 32 tests that each add an order and count them, at once: each counts one.
 - **At rest:** `isVisible` right after `fill`, on a page with a live list, whose search starts after 300 ms and is answered after 200 real ms: true 1,000 times in a row, at a load of three times the processors.
-- **Never at rest:** a page with a countdown that changes each second. `click` ends after 30 seconds of the test's clock, and the test passes.
+- **A countdown:** a checkout of ten calls beside an offer that ends in five minutes, ticking by `setInterval` and by `setTimeout`. The offer is still open at the end, and a message that stays 5 seconds is read.
 - **Days:** the same failing test, run with the machine's date on two days: one text and one picture.
 - **Missing:** a test for a button that isn't there fails within 1 second, and names the buttons there are.
 - **Outside:** a page that asks another address fails the test, and nothing leaves the machine.
@@ -218,5 +218,6 @@ Designs:
 
 ## Revisions
 
-- 2: a call ends when the page is at rest, so a search that starts late is read without a wait. The tests are a package of their own, each starts at one fixed time, and the times are of whole tests.
+- 3: a call moves the clock only to what the page still has to do, so a countdown breaks no test. The distance to both of his numbers is stated.
+- 2: a package of its own, one fixed first time, and the times of whole tests.
 - 1: the first. The page design had `TestBrowser` before.
