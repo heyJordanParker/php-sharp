@@ -7295,5 +7295,91 @@ size 3 2
 OUTPUT
 echo "The native program's attributes ran as expected."
 
+# A class value creates an object of its class, spec section 25.
+cd "$project"
+"$sharp" new console create-app
+cd create-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        const made = typeof(Account).createInstance(["ada"]);
+        this.console.writeLine(`${made.owner} ${made.times}`);
+        this.console.writeLine(`${typeof(Account).createInstance(["bo", 3, new Tag("x")]).times}`);
+        this.tried(typeof(Account), []);
+        this.tried(typeof(Account), [1]);
+        this.tried(typeof(Account), ["a", "b"]);
+        this.tried(typeof(Account), ["a", 1, new Tag("t"), 4]);
+        this.tried(typeof(Account), ["a", null]);
+        this.tried(typeof(Shape), []);
+        this.tried(typeof(Account), ["a", 1, "x"]);
+        this.tried(typeof(Account), ["a", 1.5]);
+        this.tried(typeof(Account), [true]);
+        this.tried(typeof(Account), [new Tag("z")]);
+        this.tried(typeof(Account), [["q"]]);
+        this.tried(typeof(Account), ["a", 1, null]);
+    }
+
+    private void tried(Class<Object> type, List<Any?> arguments)
+    {
+        try {
+            const made = type.createInstance(arguments);
+            this.console.writeLine("made");
+        } catch (ArgumentException refused) {
+            this.console.writeLine(refused.getMessage());
+        }
+    }
+}
+SHARP
+cat > app/Account.sharp <<'SHARP'
+namespace App;
+
+internal class Account
+{
+    public Account(public string owner { get; }, public int times { get; } = 2, public Tag? tag { get; } = null) {}
+}
+SHARP
+cat > app/Tag.sharp <<'SHARP'
+namespace App;
+
+internal class Tag
+{
+    public Tag(public string name { get; }) {}
+}
+SHARP
+cat > app/Shape.sharp <<'SHARP'
+namespace App;
+
+internal abstract class Shape
+{
+}
+SHARP
+"$sharp" debug native "$project/create" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/create" > create.out
+diff - create.out <<'OUTPUT'
+ada 2
+3
+`createInstance` cannot create App\Account: its constructor takes at least 1 argument, and was given 0.
+`createInstance` cannot create App\Account: its parameter `owner` takes string, and was given int.
+`createInstance` cannot create App\Account: its parameter `times` takes int, and was given string.
+`createInstance` cannot create App\Account: its constructor takes at most 3 arguments, and was given 4.
+`createInstance` cannot create App\Account: its parameter `times` takes int, and was given null.
+`createInstance` cannot create App\Shape: it is abstract.
+`createInstance` cannot create App\Account: its parameter `tag` takes App.Tag?, and was given string.
+`createInstance` cannot create App\Account: its parameter `times` takes int, and was given float.
+`createInstance` cannot create App\Account: its parameter `owner` takes string, and was given true.
+`createInstance` cannot create App\Account: its parameter `owner` takes string, and was given App\Tag.
+`createInstance` cannot create App\Account: its parameter `owner` takes string, and was given array.
+made
+OUTPUT
+echo "The native program's createInstance ran as expected."
+
 cd "$root"
 "$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" sharp/bin/spec --native "$SHARP_RUNTIME_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES" "$sharp"

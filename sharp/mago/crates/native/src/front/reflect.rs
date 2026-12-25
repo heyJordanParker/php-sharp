@@ -47,8 +47,17 @@ pub(super) struct Taken {
     pub(super) name: Vec<u8>,
     /// The type the parameter is written with, which a variadic one gives each of its values.
     pub(super) written: Written,
+    /// The PHP# text of that type, where it names no type parameter.
+    pub(super) spelled: Option<Vec<u8>>,
     variadic: bool,
     pub(super) default: Option<Fallback>,
+}
+
+impl Reflected {
+    /// Whether every class of the program reaches the constructor.
+    pub(super) fn reached(&self) -> bool {
+        matches!(self.visibility, b"Public" | b"Internal")
+    }
 }
 
 impl<'program> Front<'program, '_> {
@@ -98,6 +107,7 @@ impl<'program> Front<'program, '_> {
             parameters.push(Taken {
                 name: variable_name(parameter.variable.name),
                 written: self.written(hint, type_parameters)?,
+                spelled: self.checked.types().declared_text(hint).map(String::into_bytes),
                 variadic: parameter.ellipsis.is_some(),
                 default: if parameter.default_value.is_some() { defaults.next() } else { None },
             });
