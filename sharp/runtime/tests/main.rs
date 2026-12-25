@@ -22,6 +22,7 @@ mod mbstring;
 mod memory;
 mod mt;
 mod names;
+mod normalizer;
 mod number;
 mod output;
 mod pack;

@@ -362,7 +362,7 @@ fn every_function_the_string_methods_call_answers_as_php_does() {
             }
             hash.update(&out);
         }
-        let found = crate::hex(hash.finalize());
+        let found: String = hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect();
         if found != *expected {
             wrong.push(*name);
         }
