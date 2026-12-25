@@ -7,13 +7,16 @@ use std::fs::DirBuilder;
 use std::fs::File;
 use std::fs::Metadata;
 use std::fs::OpenOptions;
+use std::fs::Permissions;
 use std::io::ErrorKind;
 use std::io::Write;
 use std::mem::MaybeUninit;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::FileTypeExt;
 use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::PermissionsExt;
 
 use memchr::memchr;
 use memchr::memrchr;
@@ -260,6 +263,104 @@ pub fn fileowner(path: &[u8], warn: &mut Warn<'_>) -> Option<i64> {
 /// PHP's `fileperms`: the file's type and permission bits.
 pub fn fileperms(path: &[u8], warn: &mut Warn<'_>) -> Option<i64> {
     stat("fileperms", path, warn).map(|found| i64::from(found.mode()))
+}
+
+/// PHP's `filesize`.
+pub fn filesize(path: &[u8], warn: &mut Warn<'_>) -> Option<i64> {
+    stat("filesize", path, warn).map(|found| found.size() as i64)
+}
+
+/// PHP's `fileinode`.
+pub fn fileinode(path: &[u8], warn: &mut Warn<'_>) -> Option<i64> {
+    stat("fileinode", path, warn).map(|found| found.ino() as i64)
+}
+
+/// PHP's `filetype`: what the path is itself, so a link is `link`.
+pub fn filetype(path: &[u8], warn: &mut Warn<'_>) -> Option<&'static str> {
+    let Ok(found) = std::fs::symlink_metadata(local(path)) else {
+        warn(&format!("filetype(): Lstat failed for {}", String::from_utf8_lossy(path)));
+        return None;
+    };
+    let kind = found.file_type();
+
+    Some(match () {
+        () if kind.is_symlink() => "link",
+        () if kind.is_dir() => "dir",
+        () if kind.is_fifo() => "fifo",
+        () if kind.is_char_device() => "char",
+        () if kind.is_block_device() => "block",
+        () if kind.is_socket() => "socket",
+        () => "file",
+    })
+}
+
+/// PHP's `symlink`.
+pub fn symlink(target: &[u8], link: &[u8], warn: &mut Warn<'_>) -> bool {
+    let made = std::os::unix::fs::symlink(local(target), local(link));
+
+    made.map_err(|error| warn(&format!("symlink(): {}", reason(&error)))).is_ok()
+}
+
+/// PHP's `link`.
+pub fn link(target: &[u8], link: &[u8], warn: &mut Warn<'_>) -> bool {
+    let made = std::fs::hard_link(local(target), local(link));
+
+    made.map_err(|error| warn(&format!("link(): {}", reason(&error)))).is_ok()
+}
+
+/// PHP's `readlink`: what the link holds.
+pub fn readlink(path: &[u8], warn: &mut Warn<'_>) -> Option<Vec<u8>> {
+    let held = std::fs::read_link(local(path));
+
+    held.map_err(|error| warn(&format!("readlink(): {}", reason(&error))))
+        .ok()
+        .map(|held| held.into_os_string().into_vec())
+}
+
+/// PHP's `rename` of a local file.
+pub fn rename(from: &[u8], to: &[u8], warn: &mut Warn<'_>) -> bool {
+    let moved = std::fs::rename(local(from), local(to));
+    let told = |error| {
+        let named = format!("{},{}", String::from_utf8_lossy(from), String::from_utf8_lossy(to));
+        warn(&format!("rename({named}): {}", reason(&error)));
+    };
+
+    moved.map_err(told).is_ok()
+}
+
+/// PHP's `chmod` of a local file.
+pub fn chmod(path: &[u8], mode: i64, warn: &mut Warn<'_>) -> bool {
+    // The system takes the permission bits of the number and drops the rest.
+    let changed = std::fs::set_permissions(local(path), Permissions::from_mode(mode as u32));
+
+    changed.map_err(|error| warn(&format!("chmod(): {}", reason(&error)))).is_ok()
+}
+
+/// PHP's `touch`: the file, made where there is none, was written and read at the times given, or now.
+pub fn touch(path: &[u8], written: Option<i64>, read: Option<i64>, warn: &mut Warn<'_>) -> bool {
+    let target = local(path);
+    if std::fs::metadata(target).is_err()
+        && let Err(error) = File::create(target)
+    {
+        let name = String::from_utf8_lossy(path);
+        warn(&format!("touch(): Unable to create file {name} because {}", reason(&error)));
+        return false;
+    }
+    let Ok(name) = CString::new(target.as_bytes()) else {
+        return false;
+    };
+    let times = written.map(|written| {
+        let read = read.unwrap_or(written);
+        [read, written].map(|seconds| libc::timeval { tv_sec: seconds as libc::time_t, tv_usec: 0 })
+    });
+    let given = times.as_ref().map_or(std::ptr::null(), |times| times.as_ptr());
+    // SAFETY: the name is NUL-ended, and `given` is null or the two times the call reads.
+    let changed = unsafe { libc::utimes(name.as_ptr(), given) } == 0;
+    if !changed {
+        warn(&format!("touch(): Utime failed: {}", reason(&std::io::Error::last_os_error())));
+    }
+
+    changed
 }
 
 fn stat(function: &str, path: &[u8], warn: &mut Warn<'_>) -> Option<Metadata> {
