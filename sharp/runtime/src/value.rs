@@ -1320,7 +1320,7 @@ pub extern "C" fn sharp_map_equals(one: ManuallyDrop<Keyed>, two: ManuallyDrop<K
                 (Mixed::Int(first), Mixed::Int(second)) => first == second,
                 (Mixed::Float(first), Mixed::Float(second)) => first == second,
                 (Mixed::Bool(first), Mixed::Bool(second)) => first == second,
-                (Mixed::String(first), Mixed::String(second)) => first.as_bytes() == second.as_bytes(),
+                (Mixed::String(first), Mixed::String(second)) => *first == *second,
                 _ => false,
             })
         })
