@@ -14,6 +14,7 @@ use mago_database::Database;
 use mago_database::DatabaseReader;
 use mago_database::file::File;
 use mago_database::file::FileType;
+use mago_names::ResolvedNames;
 use mago_names::binding::Binding;
 use mago_names::resolver::ChangingMembers;
 use mago_names::resolver::ExternNamespaces;
@@ -24,6 +25,8 @@ use mago_native::link::System;
 use mago_reporting::IssueCollection;
 use mago_server::Server;
 use mago_sharp_bridge::CheckedProgram;
+use mago_syntax::cst::BindingValue;
+use mago_syntax::cst::ClassLikeMember;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::Hint;
 use mago_syntax::cst::ModifierSequenceExt;
@@ -139,42 +142,45 @@ struct Named {
     extended: BTreeSet<Vec<u8>>,
     /// Whether the app calls a method, which may be an extension's.
     calls_members: bool,
+    /// The types a constructor or a binding takes a service of.
+    taken: BTreeSet<Vec<u8>>,
+    /// The services the app's modules bind, in place of the standard library's.
+    bound: BTreeSet<Vec<u8>>,
 }
 
 impl Named {
     fn read(&mut self, file: &File, members: bool, app: &NamespaceClasses) {
         let arena = LocalArena::new();
         let program = parse_file(&arena, file);
-        let names = NameResolver::new(&arena).resolve_in(
-            program,
-            app,
-            &ChangingMembers::default(),
-            &ExternNamespaces::default(),
-        );
-        let classes = Node::Program(program).filter_map(|node| {
-            let (made, object) = match node {
-                Node::MethodCall(call) => (false, call.object),
-                Node::PropertyAccess(access) => (false, access.object),
-                Node::Instantiation(instantiation) => (true, instantiation.class),
-                _ => return None,
-            };
-            let name = match object {
-                Expression::ConstantAccess(class) if matches!(names.binding(&class.name), Some(Binding::Class)) => {
-                    names.get(&class.name)
+        let names = NameResolver::new(&arena).resolve(program);
+        self.expressions(Node::Program(program), &names, members);
+        let taken = Node::Program(program).filter_map(|node| {
+            let parameters = match node {
+                Node::Class(class) => class
+                    .members
+                    .iter()
+                    .filter_map(|member| match member {
+                        ClassLikeMember::Method(method) if method.name.value == class.name.value => {
+                            Some(&method.parameter_list)
+                        }
+                        _ => None,
+                    })
+                    .flat_map(|list| list.parameters.iter())
+                    .collect::<Vec<_>>(),
+                Node::Binding(binding) => {
+                    binding.parameter_list.iter().flat_map(|list| list.parameters.iter()).collect()
                 }
-                Expression::Identifier(class) => names.get(class),
                 _ => return None,
             };
 
-            Some((made, name.to_ascii_lowercase()))
+            Some(parameters.iter().filter_map(|parameter| named(&names, parameter.hint.as_ref()?)).collect::<Vec<_>>())
         });
-        for (made, class) in classes {
-            if made {
-                self.made.insert(class);
-            } else {
-                self.called.insert(class);
-            }
-        }
+        self.taken.extend(taken.into_iter().flatten());
+        let bound = Node::Program(program).filter_map(|node| match node {
+            Node::Binding(binding) => named(&names, &binding.service),
+            _ => None,
+        });
+        self.bound.extend(bound);
         // What a class names after `:`, whose interfaces and abstract classes the program compiles too.
         let heritage = Node::Program(program).filter_map(|node| match node {
             Node::Inheritance(inheritance) => Some(
@@ -279,6 +285,68 @@ impl Named {
         }
     }
 
+    /// The classes `node`'s code makes, and, with `members`, those it calls a static method of or reads a member of.
+    fn expressions(&mut self, node: Node<'_, '_>, names: &ResolvedNames<'_>, members: bool) {
+        let classes = node.filter_map(|node| {
+            let (made, object) = match node {
+                Node::MethodCall(call) if members => (false, call.object),
+                Node::PropertyAccess(access) if members => (false, access.object),
+                Node::Instantiation(instantiation) => (true, instantiation.class),
+                _ => return None,
+            };
+            let name = match object {
+                Expression::ConstantAccess(class) if matches!(names.binding(&class.name), Some(Binding::Class)) => {
+                    names.get(&class.name)
+                }
+                Expression::Identifier(class) => names.get(class),
+                _ => return None,
+            };
+
+            Some((made, name.to_ascii_lowercase()))
+        });
+        for (made, class) in classes {
+            if made {
+                self.made.insert(class);
+            } else {
+                self.called.insert(class);
+            }
+        }
+    }
+
+    /// Names what the standard library's module makes for each service taken. Returns whether it binds any of them.
+    fn bind(&mut self, module: &File) -> bool {
+        let arena = LocalArena::new();
+        let program = parse_file(&arena, module);
+        let names = NameResolver::new(&arena).resolve(program);
+        let bindings = Node::Program(program).filter_map(|node| match node {
+            Node::Binding(binding) => Some(*binding),
+            _ => None,
+        });
+        let mut binds = false;
+        for binding in bindings {
+            // The compiler writes `Console` itself, so no service of it is built.
+            let service = named(&names, &binding.service).filter(|service| service != b"sharp\\io\\console");
+            if !service.is_some_and(|service| self.taken.contains(&service) && !self.bound.contains(&service)) {
+                continue;
+            }
+            binds = true;
+            match &binding.value {
+                BindingValue::Class(class) => {
+                    self.made.insert(names.get(class).to_ascii_lowercase());
+                }
+                BindingValue::Expression(expression) => {
+                    self.expressions(Node::Expression(expression), &names, true);
+                    let taken = binding.parameter_list.iter().flat_map(|list| list.parameters.iter());
+                    let taken: Vec<_> = taken.filter_map(|parameter| named(&names, parameter.hint.as_ref()?)).collect();
+                    self.taken.extend(taken);
+                }
+                BindingValue::Classes(_) => {}
+            }
+        }
+
+        binds
+    }
+
     /// The standard library's files of these classes: of each class it names after `:`, only an interface's or an
     /// abstract class's.
     fn files(&self, database: &Database<'_>) -> Vec<File> {
@@ -311,9 +379,21 @@ impl Named {
     }
 }
 
+/// The class the type names.
+fn named(names: &ResolvedNames<'_>, hint: &Hint<'_>) -> Option<Vec<u8>> {
+    match hint {
+        Hint::Identifier(name) => Some(names.get(name).to_ascii_lowercase()),
+        _ => None,
+    }
+}
+
 /// Makes each file of the standard library whose class the program names a source file, so it compiles into the
 /// program as the app's own do.
 fn compile_library(database: &mut Database<'_>) {
+    let module = database
+        .files()
+        .find(|file| file.is_standard_library && file.name.to_ascii_lowercase().ends_with(b"/sharp/module.sharp"))
+        .map(|file| (*file).clone());
     let mut named = Named::default();
     // A bare name of a class of the app's own namespace names that class, not the standard library's of its name.
     let declared: Vec<(Vec<u8>, bool)> = database
@@ -328,13 +408,12 @@ fn compile_library(database: &mut Database<'_>) {
     }
     // A library class the program compiles brings the classes it makes, reads, calls and names after `:`.
     let mut read = BTreeSet::new();
+    let mut binds = false;
     loop {
-        let followed = Named {
-            called: named.called.clone(),
-            made: named.made.clone(),
-            extended: named.extended.clone(),
-            ..Named::default()
-        };
+        if let Some(module) = &module {
+            binds |= named.bind(module);
+        }
+        let followed = Named { made: named.made.clone(), extended: named.extended.clone(), ..Named::default() };
         let found: Vec<File> =
             followed.files(database).into_iter().filter(|file| read.insert(file.name.clone())).collect();
         if found.is_empty() {
@@ -355,7 +434,7 @@ fn compile_library(database: &mut Database<'_>) {
         ];
         named.called.extend(extensions.map(<[u8]>::to_vec));
     }
-    for mut file in named.files(database) {
+    for mut file in named.files(database).into_iter().chain(module.filter(|_| binds)) {
         file.file_type = FileType::Host;
         database.add(file);
     }
