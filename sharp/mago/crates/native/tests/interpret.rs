@@ -1663,7 +1663,7 @@ class Made
 
     public static function start(int $n): int
     {
-        $refused = self::said('yield 1;');
+        $refused = self::said('goto there; there:');
         $stopped = self::said('$a = [1]; $b = $a + 1;');
         $all = $refused . ' ' . $stopped;
         eval('echo $all, PHP_EOL;');
@@ -2310,6 +2310,71 @@ class Made
          maybe(): Argument #1 ($held) must be of type ?Held, Other given\n\
          wrong(): Return value must be of type Held, Other returned\n\
          A value of type array where another type is taken\n0\n"
+    );
+
+    Ok(())
+}
+
+/// PHP 8.5 prints these lines.
+#[cfg(feature = "llvm")]
+#[test]
+fn compiled_php_runs_the_generators_of_a_text() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Made
+{
+    public static function start(string $text): int
+    {
+        eval($text);
+        return 0;
+    }
+}
+";
+    let text = r#"
+function counted(int $from): Generator {
+    $sum = 0;
+    for ($i = $from; $i < $from + 3; $i++) {
+        $sent = yield $i;
+        $sum += $sent ?? 1;
+    }
+    return $sum;
+}
+foreach (counted(5) as $key => $value) { echo "$key:$value "; }
+$run = counted(1);
+echo $run->current(), $run->send(10), $run->send(20), " ";
+$run->send(30);
+echo $run->valid() ? "open " : "done ", $run->getReturn(), PHP_EOL;
+
+function outer() {
+    $got = yield from counted(7);
+    yield 'k' => $got;
+    yield from ['a' => 1, 'b' => 2];
+}
+foreach (outer() as $key => $value) { echo "$key=$value "; }
+echo PHP_EOL;
+
+class Held {
+    private $step = 2;
+    public function steps() { yield $this->step; yield $this->step * 2; }
+}
+foreach ((new Held())->steps() as $value) { echo $value; }
+
+$guarded = function () {
+    try { yield 1; } catch (Exception $caught) { yield $caught->getMessage(); } finally { echo " finally "; }
+};
+$run = $guarded();
+echo " ", $run->current(), " ", $run->throw(new Exception("thrown in"));
+$run->next();
+try { $run->rewind(); } catch (Exception $caught) { echo $caught->getMessage(); }
+"#;
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(text.as_bytes().to_vec())]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    assert_eq!(
+        compiled(&program)?,
+        "0:5 1:6 2:7 123 done 60\n0=7 1=8 2=9 k=3 a=1 b=2 \n24 1 thrown in finally Cannot rewind a generator that was already run0\n"
     );
 
     Ok(())
