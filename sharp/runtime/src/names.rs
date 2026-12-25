@@ -435,7 +435,7 @@ pub unsafe extern "C" fn sharp_arguments(
 }
 
 /// What PHP's messages call the type of the value.
-fn type_name(value: &Mixed) -> String {
+pub(crate) fn type_name(value: &Mixed) -> String {
     match value {
         Mixed::Null => "null",
         Mixed::Bool(true) => "true",
