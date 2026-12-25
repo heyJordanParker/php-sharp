@@ -1,1 +1,0 @@
-- 12-16 php-http code laid out in the order a request runs it (#2851): 52,792 kB resident and 51,968 kB Pss after the load -> 47,445 kB and 46,624 kB (mean of 4 runs, 46,820 to 48,080 kB) with the engine on per-function sections and a symbol order from a profile of benchmark/runtime.sh; kept
