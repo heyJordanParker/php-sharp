@@ -1,1 +1,0 @@
-- 12-16 php-http's file mappings advised `MADV_RANDOM` at start, dropped (#2851, master b40f28a7700, engine of v0.16.116): `peak_rss_bytes` 54,001,664 with the packed relocations and the version script, and 53,493,760 with the advice on every file mapping at the start of `main`, 1 run each; dropped: 0.5 MB lower is inside the runs' spread.
