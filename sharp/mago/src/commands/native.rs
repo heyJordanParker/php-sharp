@@ -173,11 +173,14 @@ impl Named {
             Some(parameters.iter().filter_map(|parameter| named(&names, parameter.hint.as_ref()?)).collect::<Vec<_>>())
         });
         self.taken.extend(taken.into_iter().flatten());
-        let bound = Node::Program(program).filter_map(|node| match node {
-            Node::Binding(binding) => named(&names, &binding.service),
-            _ => None,
-        });
-        self.bound.extend(bound);
+        // Only a base module's binding with no `for` replaces the library's for every class.
+        if file.name.ends_with(b"/Module.sharp") {
+            let bound = Node::Program(program).filter_map(|node| match node {
+                Node::Binding(binding) if binding.target.is_none() => named(&names, &binding.service),
+                _ => None,
+            });
+            self.bound.extend(bound);
+        }
         // What a class names after `:`, whose interfaces and abstract classes the program compiles too.
         let heritage = Node::Program(program).filter_map(|node| match node {
             Node::Inheritance(inheritance) => Some(

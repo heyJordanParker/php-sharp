@@ -388,6 +388,12 @@ pub extern "C" fn sharp_command_line() -> List<Text> {
     List::new(ARGUMENTS.get().into_iter().flatten().map(|argument| Text::new(argument.clone())).collect())
 }
 
+/// Whether `SHARP_ENV` picks the environment modules of the name.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_is_environment(name: ManuallyDrop<Text>) -> bool {
+    process::getenv(b"SHARP_ENV").is_some_and(|environment| environment.as_slice() == &**name)
+}
+
 /// PHP's `getenv` of one name, or null where it gives `false`.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_getenv(name: ManuallyDrop<Text>) -> Option<Text> {

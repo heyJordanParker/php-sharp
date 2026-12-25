@@ -682,8 +682,12 @@ fn signature(method: &DeclaredMethod, arguments: Vec<(Vec<u8>, Concrete)>, id: m
 /// A binding of a service that a module of the program writes, spec section 32.
 #[derive(Debug, Clone)]
 pub struct Bound {
-    /// The class it binds, in lowercase.
-    service: Vec<u8>,
+    /// The type it binds.
+    service: Written,
+    /// The one class it serves, in lowercase, when it says `for`.
+    target: Option<Vec<u8>>,
+    /// The `SHARP_ENV` that picks its module, for an environment module.
+    environment: Option<Vec<u8>>,
     /// What it builds the service from, or why the native compiler builds none from it.
     value: Result<Value, &'static str>,
     lifetime: Lifetime,
@@ -696,6 +700,8 @@ pub struct Bound {
 enum Value {
     /// A class, in lowercase.
     Class(Vec<u8>),
+    /// The classes of a `List` service, each in lowercase.
+    List(Vec<Vec<u8>>),
     /// The expression the codebase names, which takes these services.
     Expression(Vec<u8>, Vec<Written>),
 }
@@ -710,10 +716,10 @@ pub fn bindings(checked: &CheckedProgram<'_>, codebase: &CodebaseMetadata) -> Re
     let mut bindings = Vec::new();
     for (kind, binding, written) in front.module_bindings() {
         let value = match &binding.value {
-            _ if kind != ModuleKind::Base => Err("An environment module"),
-            _ if binding.target.is_some() => Err("A binding `for` one class"),
             BindingValueMetadata::Class(class, _) => Ok(Value::Class(class.as_bytes().to_ascii_lowercase())),
-            BindingValueMetadata::Classes(_) => Err("A binding whose value is a list"),
+            BindingValueMetadata::Classes(classes) => {
+                Ok(Value::List(classes.iter().map(|(class, _)| class.as_bytes().to_ascii_lowercase()).collect()))
+            }
             BindingValueMetadata::Expression(name) => {
                 let mut parameters = Vec::new();
                 for parameter in written.parameter_list.iter().flat_map(|list| list.parameters.iter()) {
@@ -726,9 +732,14 @@ pub fn bindings(checked: &CheckedProgram<'_>, codebase: &CodebaseMetadata) -> Re
                 Ok(Value::Expression(name.as_bytes().to_vec(), parameters))
             }
         };
-        let service = binding.service_id.as_bytes().to_ascii_lowercase();
+        let service = front.written(&written.service, &[])?;
+        let target = binding.target.map(|target| target.as_bytes().to_ascii_lowercase());
+        let environment = match kind {
+            ModuleKind::Environment(name) => Some(name.as_bytes().to_vec()),
+            _ => None,
+        };
         let library = checked.file().is_standard_library;
-        bindings.push(Bound { service, value, lifetime: binding.lifetime, library });
+        bindings.push(Bound { service, target, environment, value, lifetime: binding.lifetime, library });
     }
 
     Ok(bindings)
@@ -745,8 +756,11 @@ struct Container<'tables> {
     web: bool,
     /// The locals of the function that builds them.
     locals: Vec<Type>,
-    /// The local that holds each service already built.
-    built: HashMap<Vec<u8>, mir::Local>,
+    /// The local that holds the service of each binding, by its place in `bindings`, and whether every path through
+    /// the code so far has built it.
+    built: HashMap<usize, (mir::Local, bool)>,
+    /// How many environment choices enclose the code being written.
+    choices: usize,
     /// Each `Disposable` service the run keeps, with its `dispose`, in the order they are built.
     disposed: Vec<(mir::Local, mir::FunctionId)>,
     /// The function of each binding's expression that builds a service, numbered from `next`.
@@ -776,61 +790,129 @@ impl Container<'_> {
         }
         let mut arguments = Vec::with_capacity(parameters.len());
         for parameter in &parameters {
-            arguments.push(self.service(&name, parameter)?);
+            arguments.push(self.service(Some(&instance.class), parameter)?);
         }
 
         Ok(mir::Expression::New(class, constructor, arguments))
     }
 
-    /// The service that the constructor of `consumer` takes as `parameter`.
-    fn service(&mut self, consumer: &str, parameter: &Written) -> Result<mir::Expression, String> {
-        let Written::Class(service, arguments) = parameter else {
-            return Err(format!("`{consumer}` takes a parameter that is no class, which is not compiled yet."));
+    /// The service that the constructor of `requester`, or else a binding's expression, takes as `parameter`: of the
+    /// environment module `SHARP_ENV` picks, or else of the base module.
+    fn service(&mut self, requester: Option<&[u8]>, parameter: &Written) -> Result<mir::Expression, String> {
+        let consumer = requester.map_or("A binding".into(), String::from_utf8_lossy);
+        let taken = match parameter {
+            Written::Class(class, _) => String::from_utf8_lossy(class).into_owned(),
+            Written::List(element) => match &**element {
+                Written::Class(class, _) => format!("List<{}>", String::from_utf8_lossy(class)),
+                _ => "List".to_owned(),
+            },
+            _ => return Err(format!("`{consumer}` takes a parameter that is no class, which is not compiled yet.")),
         };
-        let taken = String::from_utf8_lossy(service);
-        let candidates = self.bindings.iter().filter(|bound| bound.service == *service && arguments.is_empty());
-        let own = candidates.clone().any(|bound| !bound.library);
-        let mut bound = candidates.filter(|bound| bound.library != own);
-        let Some(binding) = bound.next() else {
-            return Err(format!("`{consumer}` takes a `{taken}` that no module binds."));
+        let bindings = self.bindings;
+        let mut candidates: Vec<usize> = (0..bindings.len())
+            .filter(|&index| {
+                let bound = &bindings[index];
+                bound.service == *parameter && bound.target.as_deref().is_none_or(|target| requester == Some(target))
+            })
+            .collect();
+        let own = candidates.iter().any(|&index| !bindings[index].library);
+        candidates.retain(|&index| bindings[index].library != own);
+        // Of one module, a binding for the class wins over one for any class.
+        let pick = |environment: Option<&[u8]>| {
+            let of = candidates.iter().copied().filter(|&index| bindings[index].environment.as_deref() == environment);
+            let targeted = of.clone().any(|index| bindings[index].target.is_some());
+            let mut of = of.filter(|&index| bindings[index].target.is_some() == targeted);
+            let first = of.next()?;
+            let differs = |index: usize| {
+                bindings[index].value != bindings[first].value || bindings[index].lifetime != bindings[first].lifetime
+            };
+
+            Some(if of.any(differs) { Err(()) } else { Ok(first) })
         };
-        if bound.any(|other| other.value != binding.value || other.lifetime != binding.lifetime) {
-            return Err(format!("A `{taken}` that two modules bind is not compiled yet."));
+        let twice = |()| format!("A `{taken}` that two modules bind is not compiled yet.");
+        let base = pick(None).ok_or_else(|| format!("`{consumer}` takes a `{taken}` that no module binds."))?;
+        let environments: BTreeSet<&[u8]> =
+            candidates.iter().filter_map(|&index| bindings[index].environment.as_deref()).collect();
+        self.choices += usize::from(!environments.is_empty());
+        let mut service = self.of_binding(base.map_err(twice)?, parameter, &taken)?;
+        for &environment in &environments {
+            let Some(chosen) = pick(Some(environment)) else {
+                continue;
+            };
+            let chosen = self.of_binding(chosen.map_err(twice)?, parameter, &taken)?;
+            let name = mir::Expression::Text(environment.to_vec());
+            let named = mir::Expression::Runtime("sharp_is_environment", Type::Bool, vec![name]);
+            service = mir::Expression::Conditional(Box::new(named), Box::new(chosen), Box::new(service));
         }
+        self.choices -= usize::from(!environments.is_empty());
+
+        Ok(service)
+    }
+
+    /// The service of the binding at `index`, built when its lifetime says.
+    fn of_binding(&mut self, index: usize, parameter: &Written, taken: &str) -> Result<mir::Expression, String> {
+        let binding = &self.bindings[index];
         let value = binding.value.as_ref().map_err(|construct| format!("{construct} is not compiled yet."))?;
-        let class = match value {
-            Value::Class(class) => class,
-            Value::Expression(..) => service,
+        let class = match (value, parameter) {
+            (Value::Class(class), _) => Some(class),
+            (Value::Expression(..), Written::Class(service, _)) => Some(service),
+            (Value::Expression(..), _) => {
+                return Err(format!("A binding that gives a `{taken}` by an expression is not compiled yet."));
+            }
+            (Value::List(_), _) => None,
         };
-        let disposes = self.disposes(class);
-        let may_dispose = || {
+        let disposes = class.is_some_and(|class| self.disposes(class));
+        let may_dispose = |service: &Vec<u8>| {
             self.templates.keys().any(|made| inheritance::is_a(self.templates, made, service) && self.disposes(made))
         };
-        if matches!(value, Value::Expression(..)) && !disposes && may_dispose() {
+        if matches!(value, Value::Expression(..)) && !disposes && class.is_some_and(may_dispose) {
             return Err(format!("A binding that may give a `Disposable` `{taken}` is not compiled yet."));
         }
         // The class that takes a `transient` service owns it, and disposes it.
         if binding.lifetime == Lifetime::Transient {
-            return self.build(value);
+            return self.build(value, false);
         }
         if self.web {
             return Err(format!("`{taken}`, a `singleton` or `scoped` service of a web app, is not compiled yet."));
         }
-        if let Some(local) = self.built.get(service) {
-            return Ok(mir::Expression::Local(*local));
+        let (local, built) = match self.built.get(&index) {
+            Some(&found) => found,
+            None => (self.local(), false),
+        };
+        if built {
+            return Ok(mir::Expression::Local(local));
         }
-        let object = self.build(value)?;
+        let certain = self.choices == 0;
+        let reached = self.built.insert(index, (local, certain)).is_some();
+        let object = mir::Expression::Assign(local, Box::new(self.build(value, true)?));
+        // Noted once the services it needs are, so each is disposed before them.
+        if let Some(class) = class.filter(|_| disposes && !reached) {
+            self.dispose_at_end(local, class)?;
+        }
+        if certain && !reached {
+            return Ok(object);
+        }
+        // An earlier choice may or may not have built it.
+        let missing = mir::Expression::IsNull(Box::new(mir::Expression::Local(local)));
+
+        Ok(mir::Expression::Conditional(Box::new(missing), Box::new(object), Box::new(mir::Expression::Local(local))))
+    }
+
+    fn local(&mut self) -> mir::Local {
         let local = mir::Local(self.locals.len());
         self.locals.push(Type::Object);
-        self.built.insert(service.clone(), local);
-        if disposes {
-            let instance = Instance { class: class.clone(), arguments: Vec::new() };
-            let dispose = inheritance::implementation(self.templates, self.signatures, &instance, b"dispose")
-                .ok_or_else(|| format!("The `dispose` of `{taken}` is not compiled yet."))?;
-            self.disposed.push((local, dispose.id));
-        }
 
-        Ok(mir::Expression::Assign(local, Box::new(object)))
+        local
+    }
+
+    /// Notes that the run disposes the object of the class that `local` holds when it ends.
+    fn dispose_at_end(&mut self, local: mir::Local, class: &[u8]) -> Result<(), String> {
+        let instance = Instance { class: class.to_vec(), arguments: Vec::new() };
+        let dispose = inheritance::implementation(self.templates, self.signatures, &instance, b"dispose")
+            .ok_or_else(|| format!("The `dispose` of `{}` is not compiled yet.", String::from_utf8_lossy(class)))?;
+        self.disposed.push((local, dispose.id));
+
+        Ok(())
     }
 
     /// Whether the class, or one above it, implements `Disposable`, by itself or by an interface that extends it.
@@ -842,13 +924,27 @@ impl Container<'_> {
     }
 
     /// A new service from a binding's value.
-    fn build(&mut self, value: &Value) -> Result<mir::Expression, String> {
+    fn build(&mut self, value: &Value, kept: bool) -> Result<mir::Expression, String> {
         match value {
+            Value::List(classes) => {
+                let mut elements = Vec::with_capacity(classes.len());
+                for class in classes {
+                    let mut element = self.object(&Instance { class: class.clone(), arguments: Vec::new() })?;
+                    if kept && self.disposes(class) {
+                        let local = self.local();
+                        self.dispose_at_end(local, class)?;
+                        element = mir::Expression::Assign(local, Box::new(element));
+                    }
+                    elements.push(element);
+                }
+
+                Ok(mir::Expression::List(mir::Element::Counted, elements))
+            }
             Value::Class(class) => self.object(&Instance { class: class.clone(), arguments: Vec::new() }),
             Value::Expression(name, parameters) => {
                 let mut arguments = Vec::with_capacity(parameters.len());
                 for parameter in parameters {
-                    arguments.push(self.service("A binding", parameter)?);
+                    arguments.push(self.service(None, parameter)?);
                 }
                 let function = *self.expressions.entry(name.clone()).or_insert_with(|| {
                     let number = mir::FunctionId(*self.next);
@@ -1148,6 +1244,7 @@ impl Tables {
                     web: entry != PROGRAM,
                     locals: Vec::new(),
                     built: HashMap::default(),
+                    choices: 0,
                     disposed: Vec::new(),
                     expressions: &mut expressions,
                     next: &mut next,
