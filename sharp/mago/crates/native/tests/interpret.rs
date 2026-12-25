@@ -2220,6 +2220,23 @@ class Made
             }
             $i++;
         }
+        // One line reads objects whose properties stand at different places, and reads them after an `unset`.
+        $first = new stdClass;
+        $first->a = 'a1';
+        $first->b = 'b1';
+        $second = new stdClass;
+        $second->b = 'b2';
+        $second->a = 'a2';
+        foreach ([$first, $second, $first] as $each) {
+            $said .= $each->a;
+            $said .= $each->b;
+        }
+        unset($first->a);
+        foreach ([$second, $first, $second] as $each) {
+            $said .= isset($each->a) ? $each->a : '-';
+            $said .= $each->b;
+        }
+        $said .= PHP_EOL;
         try {
             $o->name->a = 1;
         } catch (Error $e) {
@@ -2248,6 +2265,7 @@ class Made
          \nWarning: foreach() argument must be of type array|object, null given in Made.php on line 42\n\
          Ada 4 Ada!\nname;count;inner;Ada!\nyn\nnn\nab\n2\n\
          Only arrays and Traversables can be unpacked, int given\n\
+         a1b1a2b2a1b1a2b2-b1a2b2\n\
          Attempt to assign property \"a\" on string\n"
     );
 
