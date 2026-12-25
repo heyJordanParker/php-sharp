@@ -9093,6 +9093,38 @@ public class Stock
 }
 ```
 
+**A transaction's body makes no new value from an old one in an object from before the body,** since `transaction` can run the body again, and the change would count twice. `+=`, `++`, a value made from the field's own old value, `add`, `insert` or a `remove` of a list's element, and the same change in a method the body calls are each `async-shared-state`, on a field, on a static and on a local from outside the body. Return the value from the body, and add it after `transaction` returns. A value the body just read is the same on each run, so setting a field to it compiles, and so does any change to an object the body created or got from a call, such as a row it read from the database.
+
+<!-- example database-transaction -->
+```csharp
+// app/Shop/Till.sharp
+namespace App.Shop;
+
+import Sharp.Data.Database;
+
+public synchronized class Till
+{
+    private int sold = 0;
+
+    public Till(private Database database, private Stock stock) { }
+
+    public async void sell(string sku)
+    {
+        await this.database.transaction(async () => {
+            const left = await this.stock.reserve(sku);
+            this.sold += 1;                     // compile error: `transaction` can run the body again, so this counts twice
+            return left;
+        });
+    }
+
+    public async void sellOnce(string sku)
+    {
+        const left = await this.database.transaction(() => this.stock.reserve(sku));
+        this.sold += 1;                         // compiles: the transaction has committed
+    }
+}
+```
+
 **`Database.page(sql, parameters, index, size)` gives one page of a query's rows.** It returns a `Sharp.Data.Page<Map<string, Any?>>` that holds the page's `items`, its `index`, its `size`, the query's `total` row count, and `totalPages()`, `hasPreviousPage()` and `hasNextPage()`. `index` counts from 1, and an `index` or a `size` below 1 throws `ArgumentException` that names the argument and its value. The query orders its rows and has no `LIMIT` of its own: `page` appends `LIMIT size OFFSET (index - 1) * size` to it, with the two integers written into the SQL since MySQL refuses them bound, and counts the rows with `SELECT count(*) FROM (<the query>) AS page`. The query's own parameters stay bound for both statements. A count that is no `int` throws `UnexpectedValueException`. A list page's links to its other pages come from the route's own struct through `RoutePath` (section 27), as `Paths.orders.path(new OrdersRoute(page.index + 1))` does.
 
 **A lambda passed to a parameter typed `Expression<F>` compiles to SQL.** The compiler checks the lambda as an `F` and writes its SQL for SQLite, MySQL and PostgreSQL as text, a `?` for each value it captures, and the captured values, computed at the call. Nothing of the lambda's tree exists at run time. A lambda passed to any other parameter is a closure. `DbSet<T>` takes such lambdas in `filter(Expression<Function<bool(T)>>)`, `sortedBy` and `sortedByDescending(Expression<Function<V(T)>>)`, and each of these, `take(int)`, `skip(int)`, `ignoreQueryFilters` and `fromSql` gives a new `DbSet<T>`, so the set it started from stays as it was. `toList()`, `first()`, `firstOrNull()`, `any()`, `count()` and `page(index, size)` are the calls that read: each awaits one `Database` call, `first()` throws as a `List`'s `first` does where the set has no row, and `firstOrNull()` gives `null`. A lambda holds only what the database runs: the columns of its parameter, comparisons, `&&`, `||`, `!`, `== null` and `!= null`, `list.contains(column)` of a captured list, `startsWith`, `endsWith` and `contains` of a string column with or without `ignoreCase: true`, `any`, `all` and `isEmpty` of a relation, a column of a related row, `any` and `all` of a captured list, `property.get(entity)` of a `Property` the query captures, `regex.matches(column)`, a field or a list inside a `[ToJson]` column, `is` of a family's case, and values computed outside it. A lambda that reads a related row's column may bound its entity by a type parameter and read it through `Property` values alone, so one generic method searches the rows of any class. `regex.matches` follows the database's own regular expressions. A lambda that calls anything else, is a block, or is a stored `Function` is a compile error that names what to write instead, and so is a `sortedBy` that names a relation. A column that may be null compares as SQL does not: `note != value` also matches a row whose `note` is null, and a captured `null` makes `note == value` mean `note IS NULL`. A query that compares or orders a `Decimal` column on SQLite throws, since SQLite stores it as text.
