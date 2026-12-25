@@ -6,7 +6,7 @@ The language owner, 12-25:
 
 > right now php# can't natively render a browser on the backend
 
-- `Sharp.Browser`, a part of the standard library. PHP# code drives Chrome itself, with no Node, Bun or package between them.
+- `Sharp.Browser`, a package PHP# publishes. PHP# code drives Chrome itself, with no Node, Bun or other package between them.
 
 > how would that work & what is a good precedent
 
@@ -19,14 +19,14 @@ The language owner, 12-25:
 ## Related requests
 
 - **12-24, on npm packages:** "The point is I dind't expect to RUN a bun process." No JavaScript program runs beside the app here. Chrome is the only other program.
-- **12-19:** "if a dependency is SUPPORTED, it's just a depedency". Chrome is a line in `[dependencies]`.
-- **12-18:** "no fucking wrappers should be required OBVIOUSLY". The app writes no glue.
+- **12-24:** "we'd implement a second package system??" and "I definitely don't want us to be creating custom adapters & shit per framework." Chrome installs as every other dependency does, and nothing in `sharp` knows it is a browser.
+- **12-24:** "I want to write full stack apps on php# end to end, natively". And on npm components, "No SSR for them then": a page opened here renders none for the app.
 
 ## Problem
 
 A server program has to open a page as a visitor sees it: to save it, to photograph it, or to print an invoice as a PDF. PHP# can start a program and read its output, and can't hold a conversation with a browser.
 
-It happened in constructor. Its library is PHP#, and its design says of the part that saves web pages: "It stays TypeScript, because it drives Chrome." That part is 3,141 lines in a second language. It runs under Bun and hands each saved page over in a folder.
+Constructor's library is PHP#, and its design says of the part that saves web pages: "It stays TypeScript, because it drives Chrome." That part is 3,141 lines, and runs under Bun.
 
 ## Why
 
@@ -38,24 +38,24 @@ An app that needs a browser is written whole in PHP#, with the build checking th
 
 ## Current state
 
-`Process.run` can start Chrome once for one screenshot or PDF of one address. Nothing can click, wait, sign in, read the drawn page, or answer a request the page makes.
+`Process.run` can start Chrome once, for one screenshot or PDF of one address. Nothing can click, wait, or read the drawn page.
 
 ## Solution
 
-`Sharp.Browser` opens pages in a headless Chrome. The app lists Chrome in `sharp.toml`, and `sharp restore` installs it. One Chrome serves the whole app, and each page is a visitor of its own.
+`Sharp.Browser` opens pages in a headless Chrome. The app adds the package `sharp/browser`, which brings its Chrome. One Chrome serves the whole app, and each page is a visitor of its own.
 
 ## User's perspective
 
 - **They can** open any address or their own view, wait for it, read it, click, type, run a script in it, answer or refuse its requests, take a screenshot, and print a PDF.
 - **They no longer** need a TypeScript program, Node or Bun for that.
-- **Stays:** an app without the line, as it is.
-- **They give up** about 280 MB in the image of an app that lists Chrome, and about 100 MB of memory for each page while it is open. A script that runs inside a page is JavaScript, because the page belongs to its author. Firefox and Safari's engine are not driven.
+- **Stays:** an app without the package.
+- **They give up** about 520 MB in the image of an app with the package, and about 100 MB of memory for each open page. A script that runs inside a page is JavaScript. Firefox and Safari's engine are not driven.
 
 ## UX
 
 The invoice from the Problem:
 
-1. The developer runs `sharp add package chrome --chrome-for-testing`. It prints "Installed Chrome 159.0.8154.112."
+1. The developer runs `sharp add package sharp/browser`. It prints "Installed sharp/browser 1.0.0 and the packages it needs."
 2. In `app/Module.sharp`: `singleton Browser = SystemBrowser;`
 3. A service takes `Browser` in its constructor, and prints a view of the app:
 
@@ -69,58 +69,58 @@ public async Bytes invoice(Order order)
 }
 ```
 
-4. Without the `sharp.toml` line, `sharp build` names `SystemBrowser`, the line to add and the command that adds it.
+A page may be a stranger's, so Chrome's sandbox is on. A container started as root refuses it, and so does Docker's own profile. There the first page throws:
 
-UX.md of `sharp/mago`:
-
-```diff
- ## Install the packages
-+Sees: "Installed Chrome 159.0.8154.112." (not built)
+```text
+BrowserSandboxException: this container refuses Chrome's sandbox. Start it as a user other than root, with
+--security-opt seccomp=/app/lib/chrome/seccomp.json. For pages the app wrote itself, new BrowserOptions(sandbox: false)
+goes without it.
 ```
+
+UX.md: none. "Installed" is the line every package prints.
 
 ## Architecture
 
-```text
-BEFORE   app (PHP#) -> Process -> Bun -> Playwright's Node code -> Chrome -> files -> app
-
-AFTER    app (PHP#)
-           Sharp.Browser      Page, Locator, Route: what to do, when to wait       PHP#
-             sharp-runtime    one Chrome per app, one pipe, each answer to its call  Rust
-               Chrome         draws. One process per site, started with the app's first page
+```diff
+  app (PHP#)
+- Process -> Bun -> Playwright's Node code -> Chrome -> files -> app
++ Sharp.Browser      Page, Locator, Route: what to do, when to wait. PHP# alone
++   Process            starts Chrome, and holds its pipe
++   ClientWebSocket    one connection for each of the app's threads
++     Chrome           draws. One process per site, started with the app's first page
 ```
 
-- **The app talks to Chrome over a pipe,** in the DevTools protocol, as Playwright and Puppeteer do. No port is open.
-- **Each `newContext` is a visitor of its own** inside that Chrome: cookies, storage, size, language, time zone and proxy. It costs a call, where a second Chrome costs a start. `newPage` on the browser makes both, and disposing the page ends both.
-- **Chrome is a separate process.** A page that crashes throws in the code that holds it, and the app goes on. When all of Chrome dies, its open pages throw `BrowserClosedException` and the next page starts it again.
-- **It never outlives the app.** Chrome ends when its pipe closes. After `kill -9` of the parent, all 8 of its processes were gone within 2 seconds.
-- **`sharp-runtime` holds the process,** because a native web app builds its services once per thread, and there has to be one Chrome. It splits messages, gives each answer to the call that waits, and queues each page's events. It knows no DevTools command.
-- **Its cost** was measured over the pipe with no Node, in `prototype/measured.md`. A page drawn and photographed as a new visitor takes 47 ms on a Linux server.
-- **Checks that refuse:** only the missing `sharp.toml` line. Without it the app would fail at its first page, in production.
-- **An outsider's page can ask for addresses inside the network,** as in Playwright. `proxy` and `route` decide what it reaches.
+- **No part of `sharp` or `sharp-runtime` knows a browser.** `Process.start` and the WebSocket client that live connections bring do it all.
+- **One Chrome per app, though a web app builds its services once per thread.** The first page of any thread starts it, and holds a file only one thread can create. Chrome writes its address beside that file, and the other threads connect there. Chrome sends each answer to the connection that asked.
+- **It never outlives the app.** Chrome ends when the pipe that `Process.start` holds closes, so also after `kill -9`. When Chrome dies, its open pages throw `BrowserClosedException`, and the next page starts it again.
+- **The address answers this machine alone,** and holds a random id. Puppeteer connects the same way.
+- **Each `newContext` is a visitor of its own** inside that Chrome: cookies, storage, size, language, time zone and proxy. `newPage` on the browser makes both, and disposing the page ends both.
+- **With the sandbox on,** a break-in through a page stays in a process that reads no file and no key of the app. A page can still ask for addresses inside the network, as in Playwright. `proxy` and `route` decide what it reaches.
+- **Its cost:** a page drawn and photographed as a new visitor takes 47 ms on a Linux server. `prototype/measured.md` holds every run.
 
 The five questions:
 
 1. Playwright is the one Precedent.
-2. Each other Module's Precedent holds.
-3. The work needs one Chrome, its pipe, and which page each message belongs to. The runtime holds the first two. The library holds the pages.
-4. Today's Architecture supports it once the native build runs tasks and classes. It is built there only, so nothing is written for PHP's engine, which goes.
+2. pixi's stays `sharp`'s, and gives the platform table.
+3. The work needs one Chrome, its address, and which page each message belongs to. Chrome keeps the first two, and the library the pages.
+4. Today's Architecture supports it once a native program holds a WebSocket. Nothing is written for PHP's engine, which goes.
 5. An element has one way to be found and one call per action.
 
 Decision, new:
 
-```diff title="docs/decisions/109-a-browser-on-the-server-is-chrome.md"
-+# 109. A browser on the server is Chrome
+```diff title="docs/decisions/110-a-browser-on-the-server-is-chrome.md"
++# 110. A browser on the server is Chrome
 +
-+A PHP# program on the server opens web pages, and they have to look and work as a visitor's do. PHP# drives Chrome in its own process, and speaks the DevTools protocol itself, modelled on Playwright.
++A PHP# program on the server opens web pages, and they have to look and work as a visitor's do. PHP# drives Chrome in its own process, sandboxed, by the DevTools protocol, modelled on Playwright.
 +
-+Rejected: Servo, a browser engine in Rust that could be linked into the app. On 12-25 it passed 68% of the web platform tests, it can't pass Cloudflare's visitor check, and a crash or a break-in would be inside the app.
++Rejected: Servo, a browser engine in Rust that could be linked into the app. It passed 68% of the web platform tests on 12-25, and a crash or a break-in would be inside the app.
 +
-+Rejected: Playwright's own package. Outside JavaScript it runs a Node program beside the app, its .NET version too.
++Rejected: Playwright's own package, which runs a Node program beside the app in every language.
 ```
 
-## Sharp.Browser, `sharp/composer/library/Sharp/Browser`
+## Sharp.Browser, `packages/browser`
 
-New: `Module.md`, `Capabilities.md`, `Precedent.md`, and a `CLAUDE.md` that imports them.
+A PHP# library of its own, published as `sharp/browser`. New: `sharp.toml`, `Module.md`, `Capabilities.md`, `Precedent.md`, and a `CLAUDE.md` that imports them.
 
 ### Capabilities
 
@@ -144,19 +144,21 @@ New: `Module.md`, `Capabilities.md`, `Precedent.md`, and a `CLAUDE.md` that impo
 
 Playwright's library, with the names of its .NET version.
 
-- Deviation: PHP# speaks to Chrome itself. There a Node program does.
-- Deviation: only Chrome. Its Firefox and WebKit are builds that Playwright patches.
-- Deviation: the project's `sharp.lock` pins Chrome. There each Playwright release does.
-- Deviation: `Browser` is a service of the app, and Chrome starts with the first page. There the app calls `launch`.
-- Deviation: a page is acted on through a `Locator` alone. There `page.click(selector)` does it too, which its docs advise against.
-- Deviation: `evaluate<T>` checks the answer against `T`, as `Json.parse<T>` does, and throws when it differs.
+Deviations:
+
+- PHP# speaks to Chrome itself. There a Node program does.
+- Only Chrome is driven. Its Firefox and WebKit are builds that Playwright patches.
+- `Browser` is a service of the app, and Chrome starts with the first page. There the app calls `launch`.
+- A page is acted on through a `Locator` alone, as its docs advise.
+- `evaluate<T>` checks the answer against `T`, as `Json.parse<T>` does.
+- Chrome's sandbox is on. There it is off.
 - Left out: the test runner, traces, videos and visible windows.
 
 ### API
 
 ```diff
 +Browser           effect: newPage, newContext, version. SystemBrowser(BrowserOptions) is the real one
-+BrowserOptions    arguments, sandbox (off, as there, since Docker refuses it by default)
++BrowserOptions    arguments, sandbox (on)
 +BrowserContext    Disposable: newPage, pages, cookies, addCookies, clearCookies, storageState,
 +                  addInitScript, route, routeFromHar, request, clock, setOffline, onPage, newCdpSession
 +ContextOptions    device, viewport, scale, userAgent, locale, timezone, colorScheme, headers, proxy,
@@ -181,7 +183,7 @@ Playwright's library, with the names of its .NET version.
 +Clock             install, pauseAt, runFor, setFixedTime
 +CdpSession        Disposable: send<T>, on<T>
 +Download, Dialog, ConsoleMessage, Cookie, Role, Device, PdfOptions, ScreenshotOptions, PaperFormat
-+BrowserClosedException, PageCrashedException, NavigationException. A wait that ends throws TimeoutException
++BrowserClosedException, BrowserSandboxException, PageCrashedException, NavigationException. A wait that ends throws TimeoutException
 ```
 
 A page somebody else wrote:
@@ -198,8 +200,8 @@ const image = await page.screenshot(new ScreenshotOptions(fullPage: true));
 
 ### Depends on
 
-- sharp-runtime, for Chrome's process and pipe.
-- Sharp.Text, for a view, and Sharp.Encoding, for `evaluate<T>`.
+- Sharp.System, for `Process`. Sharp.Net, for `ClientWebSocket`. Sharp.Text, for a view, and Sharp.Encoding, for `evaluate<T>`.
+- In its `sharp.toml`: Chrome from Google's archives, and the libraries Chrome loads from conda-forge.
 
 ## sharp, `sharp/mago`
 
@@ -228,7 +230,7 @@ const image = await page.screenshot(new ScreenshotOptions(fullPage: true));
  - A PHP# developer can declare which packages a project conflicts with, replaces or provides.
  - A PHP# developer can list a project's packages in sharp.toml, and the packages of one feature alone.
  - A PHP# developer can take a package from a registry, a git repository, a folder or an archive.
-+- A PHP# developer can list Chrome in sharp.toml, and have each machine and image run the version sharp.lock pins. (not built)
++- A PHP# developer can list a package for one platform alone. (not built)
  - A PHP# developer can choose the registries and their order, and pin a package to one of them.
  - A PHP# developer can limit the version of a package the project doesn't list.
  - A PHP# developer can force the version of a package, whatever another package asks for.
@@ -309,7 +311,7 @@ const image = await page.screenshot(new ScreenshotOptions(fullPage: true));
 
 ### Precedent
 
-- `[dependencies]`: pixi's, unchanged. Google's Chrome for Testing is one more registry, with a build for Linux and macOS, x86-64 and arm64.
+- `[dependencies]`: pixi's. `[target.<platform>.dependencies]` is pixi's own table, which `sharp.toml` had left out.
 
 ### API
 
@@ -317,74 +319,46 @@ const image = await page.screenshot(new ScreenshotOptions(fullPage: true));
  - The commands `sharp --help` lists.
  - sharp.toml, the project's settings.
  - .sharp/, the compiled project the runtime reads.
-+- `chrome = { chrome-for-testing = "^159" }` in `[dependencies]`. `sharp.lock` holds the version and the SHA-256 of each platform's archive.
-+- `sharp add package chrome --chrome-for-testing`. Every other package command takes Chrome as it takes any other package.
-+- `sharp publish` puts Chrome in `lib/chrome` beside the app's file. `sharp publish --container` also installs the Debian packages that Chrome's own `deb.deps` lists.
-```
-
-### Depends on
-
-- What it uses today, and Google's Chrome for Testing downloads.
-
-## sharp-runtime, `sharp/runtime`
-
-### Capabilities
-
-```diff
- - None yet. A PHP# developer reaches the library through a native build, which no released sharp makes yet.
-```
-
-### Precedent
-
-- Swift's runtime, unchanged.
-
-### API
-
-```diff
- - PHP's functions, each answering as it does on PHP's engine: `string`, `number`, `math`, `bcmath`, `pcre`, `filter`, `format`, `pack`, `base64`, `child`, `stream`, `csv`, `date`, `process`, `hash`, `html`, `json`, `url`, `clock`, `file`, `network`, `random`, `resource`, `sort`, `ctype`, `mbstring`, `mt`, `var`, `ini`, `memory`, `version` and `array`.
- - PHP's `mixed` and `array`: `mixed` holds a value of any type, and an ordered array of them.
- - The values compiled code and these functions pass each other: `value` holds a `string`, a `List`, a `Map`, a `Set` and a closure, each one pointer to a counted object.
- - The functions compiled code calls: `value` joins and compares `string`s and builds and grows a `List`, a `Map` and a `Set`, `console` writes a line to standard output, or to PHP's output buffer when one is open, `record` writes the values a checked spec example claims, and `throw` names an exception's class, and ends the program on an exception no code catches, or when it has no memory left. `cycles` frees objects that only hold each other, and answers PHP's `gc_` functions. `builtin` holds PHP's functions as compiled code calls them.
- - The HTTP server, in `server`: `run` serves an `App`, such as a Rust function of a `Request` that returns a `Response`, over HTTP/1.1, and HTTP/2 on TLS. An app calls `flush`, `finish` and the rate limits while a request runs. php-http serves PHP's engine with it. `run_replaceable` serves it from a worker process, so the app's file can be replaced while it serves.
- - A native web program links `web`, which holds the library and the server, and calls `sharp_serve` with the function that answers a request. In such a program each function and each turn of a loop reads `sharp_ending`, and asks `sharp_request_ended` once it isn't 0, which ends a request past `request-timeout`, or one that allocates past `heap-hard-limit`.
-+- `browser` starts the app's one Chrome in a process group of its own, sends it a message and gives back its answer, and gives a page's next event. It ends Chrome when the app ends.
++- `[target.linux-64.dependencies]`, and the same for `linux-aarch64`, `osx-64` and `osx-arm64`: packages for that platform alone. `sharp.lock` pins each platform's archive by its SHA-256, as it pins every archive.
++- `Process` finds the programs of installed packages by their name, as `sharp task` does. `sharp publish` puts them in `lib/` beside the app's file, where conda-forge's libraries already go.
 ```
 
 ### Depends on
 
 - What it uses today.
 
+The package's `sharp.toml` lists, for each platform, Chrome's archive by its `url`, and by `conda` the libraries that Chrome's own list names. With them Chrome drew a page in a bare `debian:trixie-slim`.
+
 ## Related work
 
-Decisions:
-
-- `056-modules.md`: a class gets `Browser` through its constructor.
-- `106-the-browser-runs-webassembly.md`: what runs in a visitor's browser. This design is the browser on the server.
+Decisions: `056-modules.md`, and `106-the-browser-runs-webassembly.md`, which is about a visitor's browser.
 
 Designs:
 
-- `php-leaves-the-compiler/design.md`: the native build this is written for.
-- `packages-in-other-languages/design.md`: the shape of a `[dependencies]` line, and the `lib/` folder.
+- `packages-in-other-languages/design.md`: the shape of a `[dependencies]` line, conda-forge, and the `lib/` folder.
+- `php-sharp-packages/design.md`: the registry `sharp/browser` is published to. Until it is there, `sharp add package` takes it from git.
+- The design of live connections: `ClientWebSocket`.
 - `a-page-runs-php-sharp-in-the-browser/design.md`: its `TestBrowser` clicks through the app's own pages in a test.
 
 ## Overlaps
 
-- **Chrome and `Page`.** `TestBrowser` had a `TestPage` of its own and a Chrome that `sharp test` downloads. `Sharp.Browser` owns both now. `TestBrowser<Web>.open(path)` stays, and gives a `Page`. A project whose tests use it lists Chrome under `[feature.test.dependencies]`. That design changes with this one.
+- **Chrome and `Page`.** `TestBrowser` had both of its own. `Sharp.Browser` owns them now, and `TestBrowser<Web>.open(path)` gives its `Page`. A project whose tests use it lists `sharp/browser` under `[feature.test.dependencies]`.
 
 ## Plan
 
-1. Chrome as a dependency, and `browser` in the runtime.
+1. `[target.<platform>.dependencies]`, and `Process` finds a package's program.
 2. Contexts, pages, locators, scripts, screenshots and PDFs.
 3. Requests, recordings, the clock and `CdpSession`.
 4. `TestBrowser` on top. One release turns on all four.
 
-It starts once a native program runs tasks and classes.
+It starts once `ClientWebSocket` is on `master`, and ships in the first release after the one that deletes PHP's engine. Every PHP# app is native from that one on. So constructor's 3,141 lines of TypeScript end with this release.
 
 ## Verification
 
-- **Library:** each call has a test on a page the test serves itself, in `sharp/bin/native-program`, on Linux and macOS. Each passes.
-- **Install:** `sharp restore` in a project with the line, then again offline: both exit 0. A changed archive is refused by its SHA-256.
-- **Runtime:** `kill -9` of the app leaves no Chrome process 2 seconds later. A page sent to `chrome://crash` throws, and another open page still answers.
+- **Library:** each call has a test on a page the test serves itself, in `sharp/bin/native-program`, on Linux and macOS. 
+- **Install:** `sharp restore` in a project with the package, then again offline: both exit 0. A changed archive is refused by its SHA-256.
+- **Chrome:** `kill -9` of the app leaves no Chrome process 2 seconds later. A page sent to `chrome://crash` throws, and another open page still answers. A web app of 32 threads runs one Chrome.
+- **Sandbox:** in Docker as root, and as a user with Docker's own profile, the first page throws `BrowserSandboxException`. With the profile it names, the page opens.
 
 ## Done when
 
@@ -396,3 +370,4 @@ It starts once a native program runs tasks and classes.
 ## Revisions
 
 - 1: the first.
+- 2: Chrome is a dependency of a PHP# package, nothing in the runtime knows a browser, and the sandbox is on.
