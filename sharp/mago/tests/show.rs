@@ -460,3 +460,69 @@ fn a_view_prints_its_file_its_members_and_its_uses_at_their_lines_in_the_view() 
     assert!(property_shown.starts_with("app/Shop/Card.sharphtml:4\n"), "{property_shown}");
     assert!(property_shown.contains("app/Shop/Card.sharphtml:1"), "{property_shown}");
 }
+
+const PRICE: &str = r#"namespace App.Shop;
+
+public class Price
+{
+    public string cell(string? value, bool flag)
+    {
+        if (value == null) {
+            return "none";
+        }
+        if (flag) {
+            return value.trim();
+        }
+
+        return value.toUpper();
+    }
+}
+"#;
+
+const LABEL: &str = r#"namespace App.Shop;
+
+public class Label
+{
+    public string text(string? raw, bool short)
+    {
+        if (raw == null) {
+            return "none";
+        }
+        if (short) {
+            return raw.trim();
+        }
+
+        return raw.toLower();
+    }
+
+    public int count(List<int> sales)
+    {
+        let sum = 0;
+        for (const sale of sales) {
+            sum = sum + sale;
+        }
+
+        return sum;
+    }
+}
+"#;
+
+#[test]
+fn a_method_lists_the_methods_like_it_and_no_other() {
+    let project = shop();
+    write(project.path(), "app/Shop/Price.sharp", PRICE);
+    write(project.path(), "app/Shop/Label.sharp", LABEL);
+    let built = compile(project.path());
+    assert!(built.status.success(), "{}", printed(&built));
+
+    let output = show(project.path(), "Price.cell");
+
+    let shown = String::from_utf8_lossy(&output.stdout);
+    let (_, like) = shown.split_once("\nLike it:\n").unwrap_or_else(|| panic!("{}", printed(&output)));
+    let rows = like.lines().collect::<Vec<_>>();
+    assert_eq!(rows.len(), 1, "{shown}");
+    assert!(rows[0].ends_with("%  App.Shop.Label.text   app/Shop/Label.sharp:5"), "{shown}");
+
+    let alone = show(project.path(), "Label.count");
+    assert!(!String::from_utf8_lossy(&alone.stdout).contains("Like it:"), "{}", printed(&alone));
+}
