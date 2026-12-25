@@ -2,7 +2,7 @@
 //!
 //! Compiled code and interpreted code call each other through it. Compiled code declares its own when the program starts, and `eval` and `include` add theirs.
 
-use std::cell::RefCell;
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::sync::LazyLock;
@@ -692,18 +692,73 @@ pub(crate) fn type_name(value: &Mixed) -> String {
     .to_owned()
 }
 
-thread_local! {
-    /// The file and line of the text's call that runs.
-    static SITE: RefCell<(Vec<u8>, i64)> = const { RefCell::new((Vec::new(), 0)) };
+/// Where the running call is made: its file and line, the class whose code makes it, and the class `static` means
+/// there. A class is empty where no class holds the code.
+#[derive(Clone, Copy)]
+struct Site {
+    file: *const [u8],
+    line: i64,
+    class: *const [u8],
+    called: *const [u8],
 }
 
-/// Runs a call a text makes at the line of its file, where a warning the call raises is reported.
-pub fn calling_at<R>(file: &[u8], line: i64, call: impl FnOnce() -> R) -> R {
-    let outer = SITE.replace((file.to_vec(), line));
-    let returned = call();
-    SITE.replace(outer);
+const NOWHERE: Site = Site { file: &[], line: 0, class: &[], called: &[] };
 
-    returned
+thread_local! {
+    /// The site of the call that runs, whose names live while it does.
+    static SITE: Cell<Site> = const { Cell::new(NOWHERE) };
+}
+
+/// Puts the outer call's site back, also when the call unwinds.
+struct Outer(Site);
+
+impl Drop for Outer {
+    fn drop(&mut self) {
+        SITE.set(self.0);
+    }
+}
+
+/// Runs a call a text makes at the line of its file, where a warning the call raises is reported, from code of `class`
+/// where `static` means `called`.
+pub fn calling_at<R>(file: &[u8], line: i64, class: &[u8], called: &[u8], call: impl FnOnce() -> R) -> R {
+    let _outer = Outer(SITE.replace(Site { file, line, class, called }));
+
+    call()
+}
+
+/// Runs `used` with the class whose code makes the running call, and the class `static` means there.
+pub(crate) fn caller<R>(used: impl FnOnce(&[u8], &[u8]) -> R) -> R {
+    let site = SITE.get();
+    // SAFETY: `calling_at` holds the names while its call runs, and puts the outer ones back when it ends.
+    let class = unsafe { &*site.class };
+    // SAFETY: as above.
+    let called = unsafe { &*site.called };
+
+    used(class, called)
+}
+
+/// The class that `self`, `static` or `parent` names where the running call is made, or the name itself.
+pub(crate) fn scoped(name: &[u8]) -> Vec<u8> {
+    caller(|class, called| match folded(name).as_slice() {
+        b"self" if !class.is_empty() => class.to_vec(),
+        b"static" if !called.is_empty() => called.to_vec(),
+        b"parent" if !class.is_empty() => parent_of(class),
+        _ => name.to_vec(),
+    })
+}
+
+/// Whether code of the class `from`, or of none, reaches what `declared_by` declares with the visibility.
+#[must_use]
+pub fn reaches(visibility: Visibility, declared_by: &[u8], from: &[u8]) -> bool {
+    let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
+    let (declaring, from) = (names.named(declared_by), names.named(from));
+    match visibility {
+        Visibility::Public => true,
+        Visibility::Private => from == declaring,
+        Visibility::Protected => {
+            !from.is_empty() && (names.descends(&from, &declaring) || names.descends(&declaring, &from))
+        }
+    }
 }
 
 /// Raises PHP's warning at the text's call: the error handler takes it, or it is written to the output where
@@ -714,8 +769,10 @@ pub fn warn(message: &str) {
 
 /// Raises an error of `level` at the text's call.
 pub(crate) fn raise_error(level: i64, message: &str) {
-    let (file, line) = SITE.with_borrow(Clone::clone);
-    handlers::report(level, message, &file, line);
+    let site = SITE.get();
+    // SAFETY: as in `caller`. The copy outlives what a handler then calls.
+    let file = unsafe { &*site.file }.to_vec();
+    handlers::report(level, message, &file, site.line);
 }
 
 /// Whether a function of the name is declared.
@@ -1185,13 +1242,15 @@ pub fn invoke_method(method: &[u8], arguments: Vec<Mixed>, from: &[u8]) -> Mixed
 /// a method's name.
 #[must_use]
 pub fn call_value(callable: &Mixed, arguments: Vec<Mixed>) -> Option<Mixed> {
+    // A method is reached as the code that makes the call reaches it.
+    let from = caller(|class, _| class.to_vec());
     Some(match callable {
         Mixed::Object(_) => {
             let arguments = std::iter::once(callable.clone()).chain(arguments).collect();
-            invoke_method(b"__invoke", arguments, b"")
+            invoke_method(b"__invoke", arguments, &from)
         }
         Mixed::String(name) => match name.windows(2).position(|pair| pair == b"::") {
-            Some(at) => invoke_static(&name[..at], &name[at + 2..], arguments, b""),
+            Some(at) => invoke_static(&scoped(&name[..at]), &name[at + 2..], arguments, &from),
             None => invoke_function(name, arguments),
         },
         Mixed::Array(pair) => {
@@ -1200,9 +1259,9 @@ pub fn call_value(callable: &Mixed, arguments: Vec<Mixed>) -> Option<Mixed> {
             match holder {
                 object @ Mixed::Object(_) => {
                     let arguments = std::iter::once(object).chain(arguments).collect();
-                    invoke_method(&method, arguments, b"")
+                    invoke_method(&method, arguments, &from)
                 }
-                class => invoke_static(&text_of(&class, &mut |_| {}), &method, arguments, b""),
+                class => invoke_static(&scoped(&text_of(&class, &mut |_| {})), &method, arguments, &from),
             }
         }
         _ => return None,

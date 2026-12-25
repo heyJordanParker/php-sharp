@@ -43,3 +43,19 @@ fn a_class_constant_is_found_by_name_through_parents_and_interfaces() {
     assert!(names::class_constant(b"Base", b"SECRET").is_some());
     assert_eq!(names::class_constant(b"Order", b"PAID").map(|found| found.case), Some(true));
 }
+
+/// PHP reads a private constant from its own class alone, by `self` too.
+#[test]
+fn a_class_constant_is_reached_as_the_calling_class_reaches_it() {
+    declare(b"Vault", b"SECRET", Visibility::Private, 7, false);
+    declare(b"Vault", b"HALF", Visibility::Protected, 8, false);
+    names::declare_class(b"Safe", std::ptr::without_provenance(128), None, std::ptr::null(), b"Vault");
+
+    let from = |class: &[u8], name: &[u8]| names::calling_at(b"page.php", 1, class, class, || int(name));
+    assert_eq!(from(b"Vault", b"Vault::SECRET"), Some(7));
+    assert_eq!(from(b"Vault", b"self::SECRET"), Some(7));
+    assert_eq!(from(b"Vault", b"static::HALF"), Some(8));
+    assert_eq!(from(b"Safe", b"parent::HALF"), Some(8));
+    assert_eq!(from(b"Safe", b"Vault::SECRET"), None);
+    assert_eq!(from(b"", b"Vault::SECRET"), None);
+}
