@@ -59,6 +59,7 @@ use crate::mir;
 use crate::mir::MixedOperator;
 use crate::mir::Type;
 
+mod classes;
 mod closures;
 mod lambda;
 mod magic;
@@ -2233,6 +2234,9 @@ impl<'program> Front<'program> {
             },
             _ => return self.refuse(expression, "A statement of this expression"),
         };
+        if let Some(written) = self.loose_write(body, target, operator, value)? {
+            return Ok(written);
+        }
         let one = (mir::Expression::Int(1), Type::Int);
         match target {
             Expression::ArrayAccess(_) if operator == Some(Some(mir::Binary::Add)) && value.is_none() => {
@@ -2572,6 +2576,9 @@ impl<'program> Front<'program> {
                 None => self.class_constant(expression, access),
             },
             Expression::Access(access) => {
+                if let Some(read) = self.loose_read(body, access)? {
+                    return Ok(read);
+                }
                 if let Some(read) = self.case_read(body, access)? {
                     return Ok(read);
                 }
@@ -2825,6 +2832,9 @@ impl<'program> Front<'program> {
     ) -> Result<Value, Unsupported> {
         if matches!(new.class, Expression::Static(_)) && self.extended(self.class) {
             return self.refuse(expression, "`static` in a class that another extends");
+        }
+        if let Some(made) = self.built_in_new(body, new)? {
+            return Ok(made);
         }
         if let Some(called) = self.foreign_new(body, new)? {
             return Ok(called);

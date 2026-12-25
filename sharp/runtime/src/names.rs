@@ -9,6 +9,7 @@ use std::sync::LazyLock;
 use std::sync::PoisonError;
 use std::sync::RwLock;
 
+use crate::classes::std_class;
 use crate::compiled::with_key;
 use crate::console;
 use crate::ini;
@@ -235,6 +236,9 @@ fn table(object: *const c_void) -> usize {
 /// The class and the properties of an object of a declared class, none for any other.
 #[must_use]
 pub fn shape(object: &Reference) -> Option<Shape> {
+    if let Some(properties) = std_class::properties(object) {
+        return Some(dynamic_shape(&properties));
+    }
     let object = object.object();
     let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
     let class = names.classes.get(names.tables.get(&table(object))?)?;
@@ -246,6 +250,20 @@ pub fn shape(object: &Reference) -> Option<Shape> {
     });
 
     Some(Shape { class: class.name.clone(), properties: properties.collect() })
+}
+
+fn dynamic_shape(properties: &Array) -> Shape {
+    let properties = properties.iter().map(|(key, value)| Property {
+        name: match key {
+            Key::Text(name) => name.to_vec(),
+            Key::Word(word) => word.to_string().into_bytes(),
+        },
+        visibility: Visibility::Public,
+        declared_by: Vec::new(),
+        value,
+    });
+
+    Shape { class: std_class::NAME.to_vec(), properties: properties.collect() }
 }
 
 fn read(field: Read, object: *const c_void) -> Mixed {
@@ -436,7 +454,7 @@ pub unsafe extern "C" fn sharp_arguments(
 }
 
 /// What PHP's messages call the type of the value.
-fn type_name(value: &Mixed) -> String {
+pub(crate) fn type_name(value: &Mixed) -> String {
     match value {
         Mixed::Null => "null",
         Mixed::Bool(true) => "true",
@@ -501,6 +519,9 @@ pub fn class_of(value: &Mixed, of: &[u8]) -> Vec<u8> {
     let Mixed::Object(object) = value else {
         return of.to_vec();
     };
+    if std_class::properties(object).is_some() {
+        return std_class::NAME.to_vec();
+    }
     let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
     let held = match object.declared() {
         Some(declared) => names.interpreted.get(declared as usize),
@@ -645,6 +666,9 @@ pub fn is_a(value: &Mixed, class: &[u8]) -> bool {
     let Mixed::Object(object) = value else {
         return false;
     };
+    if std_class::properties(object).is_some() {
+        return folded(class) == folded(std_class::NAME);
+    }
     let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
     let held = match object.declared() {
         Some(declared) => names.interpreted.get(declared as usize),
@@ -718,6 +742,15 @@ pub fn new(class: &[u8], arguments: &[Words]) -> Words {
 
     match found {
         Some(callable) => run(callable, arguments),
+        // `stdClass` takes any arguments and reads none.
+        None if folded(class) == folded(std_class::NAME) => {
+            for argument in arguments {
+                // SAFETY: the caller gives one holder of each.
+                drop(unsafe { argument.take() });
+            }
+
+            Words::new(std_class::new())
+        }
         None => {
             let why = format!("Class \"{}\" not found", String::from_utf8_lossy(class));
 
