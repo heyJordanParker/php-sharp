@@ -6980,5 +6980,43 @@ found 500
 OUTPUT
 echo "The native program's nullable equality ran as expected."
 
+# A static method calls another on `Self`, spec section 25.
+cd "$project"
+"$sharp" new console self-call-app
+cd self-call-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        this.console.writeLine(Base.named());
+        this.console.writeLine(Base.twice());
+    }
+}
+SHARP
+cat > app/Base.sharp <<'SHARP'
+namespace App;
+
+internal class Base
+{
+    public static string named() => typeof(Self).name();
+
+    public static string twice() => `${Self.named()} twice`;
+}
+SHARP
+"$sharp" debug native "$project/self-call" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/self-call" > self-call.out
+diff - self-call.out <<'OUTPUT'
+App.Base
+App.Base twice
+OUTPUT
+echo "The native program's calls on Self ran as expected."
+
 cd "$root"
 "$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" sharp/bin/spec --native "$SHARP_RUNTIME_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES" "$sharp"
