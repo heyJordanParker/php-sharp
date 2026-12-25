@@ -351,6 +351,31 @@ fn main() {
     for (size, value) in [("short", 0.5), ("long", 0.123_456_789)] {
         case("sqrt", size, None, || math::sqrt(black_box(value)));
         case("sin", size, None, || math::sin(black_box(value)));
+        for (name, function) in [
+            ("acos", math::acos as fn(f64) -> f64),
+            ("asin", math::asin as fn(f64) -> f64),
+            ("atan", math::atan as fn(f64) -> f64),
+            ("atanh", math::atanh as fn(f64) -> f64),
+            ("cos", math::cos as fn(f64) -> f64),
+            ("cosh", math::cosh as fn(f64) -> f64),
+            ("exp", math::exp as fn(f64) -> f64),
+            ("log10", math::log10 as fn(f64) -> f64),
+            ("sinh", math::sinh as fn(f64) -> f64),
+            ("tan", math::tan as fn(f64) -> f64),
+            ("tanh", math::tanh as fn(f64) -> f64),
+            ("asinh", math::asinh as fn(f64) -> f64),
+            ("expm1", math::expm1 as fn(f64) -> f64),
+            ("log1p", math::log1p as fn(f64) -> f64),
+            ("deg2rad", math::deg2rad as fn(f64) -> f64),
+            ("rad2deg", math::rad2deg as fn(f64) -> f64),
+        ] {
+            case(name, size, None, || function(black_box(value)));
+        }
+        case("acosh", size, None, || math::acosh(black_box(value + 1.0)));
+        case("fmod", size, None, || math::fmod(black_box(100.5), black_box(value)));
+        case("fpow", size, None, || black_box(value).powf(black_box(3.5)));
+        case("hypot", size, None, || black_box(value).hypot(black_box(3.5)));
+        case("pi", size, None, || std::f64::consts::PI);
         case("log", size, None, || math::log(black_box(value), None).unwrap_or_default());
         answered!(
             "round",
@@ -363,6 +388,8 @@ fn main() {
     for (size, value) in [("short", 255), ("long", i64::MAX)] {
         answered!("intdiv", size, |v| text(v.unwrap_or_default()), math::intdiv(black_box(value), 7));
         answered!("dechex", size, |v| v, math::dechex(black_box(value)));
+        answered!("decbin", size, |v| v, math::decbin(black_box(value)));
+        answered!("decoct", size, |v| v, math::decoct(black_box(value)));
     }
     for (size, value) in [("short", "ff"), ("long", "7fffffffffffff")] {
         answered!("hexdec", size, |v| scalar(v), math::hexdec(black_box(value.as_bytes()), &mut |_| {}));
@@ -646,6 +673,7 @@ fn stored() {
         let words = Mixed::Array(Array::list((0..count).map(|at| Mixed::text(format!("it's {at}").as_bytes()))));
         let text = b"abcdefgh".repeat(count as usize);
         case("array_sum", size, None, || array::array_sum(black_box(&numbers), &mut |_| {}));
+        case("array_product", size, None, || array::array_product(black_box(&numbers), &mut |_| {}));
         case("md5", size, None, || hash::md5(black_box(&text), false));
         case("serialize", size, None, || sharp_runtime::var::serialize(black_box(&words)));
         case("var_export", size, None, || sharp_runtime::var::var_export(black_box(&words), true));

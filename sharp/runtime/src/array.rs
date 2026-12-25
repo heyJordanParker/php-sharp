@@ -10,6 +10,7 @@ use crate::mixed::Array;
 use crate::mixed::Mixed;
 use crate::mixed::key_of;
 use crate::mixed::text_of;
+use crate::names;
 use crate::number::is_numeric;
 use crate::number::numeric_prefix;
 use crate::value::Key;
@@ -468,10 +469,6 @@ pub fn array_key_first(array: &Array) -> Mixed {
 }
 
 /// PHP's `array_sum`, a `float` once a `float` is added or an int overflows.
-///
-/// # Panics
-///
-/// Panics for an object, whose number its class gives.
 #[must_use]
 pub fn array_sum(array: &Array, warn: &mut Warn<'_>) -> Mixed {
     if let Some(values) = array.listed() {
@@ -482,37 +479,75 @@ pub fn array_sum(array: &Array, warn: &mut Warn<'_>) -> Mixed {
         });
         let counted = ints.count();
 
-        return values[counted..].iter().fold(Mixed::Int(whole), |sum, value| summed(sum, value, warn));
+        return values[counted..].iter().fold(Mixed::Int(whole), |sum, value| folded(&SUM, sum, value, warn));
     }
 
-    array.iter().fold(Mixed::Int(0), |sum, (_, value)| summed(sum, &value, warn))
+    array.iter().fold(Mixed::Int(0), |sum, (_, value)| folded(&SUM, sum, &value, warn))
 }
 
-fn summed(sum: Mixed, value: &Mixed, warn: &mut Warn<'_>) -> Mixed {
-    let added = match value {
+/// PHP's `array_product`, a `float` once a `float` is multiplied in or an int overflows.
+#[must_use]
+pub fn array_product(array: &Array, warn: &mut Warn<'_>) -> Mixed {
+    array.iter().fold(Mixed::Int(1), |product, (_, value)| folded(&PRODUCT, product, &value, warn))
+}
+
+/// The operator `array_sum` or `array_product` folds an array with, and what PHP's warnings call both.
+struct Operator {
+    function: &'static str,
+    name: &'static str,
+    ints: fn(i64, i64) -> Option<i64>,
+    floats: fn(f64, f64) -> f64,
+}
+
+#[allow(clippy::float_arithmetic, reason = "PHP's `+` of two numbers")]
+const SUM: Operator =
+    Operator { function: "array_sum", name: "Addition", ints: i64::checked_add, floats: |one, two| one + two };
+
+#[allow(clippy::float_arithmetic, reason = "PHP's `*` of two numbers")]
+const PRODUCT: Operator = Operator {
+    function: "array_product",
+    name: "Multiplication",
+    ints: i64::checked_mul,
+    floats: |one, two| one * two,
+};
+
+/// `so_far` with `value` folded in, or `so_far` with PHP's warning for a value the operator does not take.
+fn folded(operator: &Operator, so_far: Mixed, value: &Mixed, warn: &mut Warn<'_>) -> Mixed {
+    let mut refused =
+        |kind: &str| warn(&format!("{}(): {} is not supported on type {kind}", operator.function, operator.name));
+    let number = match value {
         Mixed::Null => Mixed::Int(0),
         Mixed::Bool(value) => Mixed::Int(i64::from(*value)),
         Mixed::Int(value) => Mixed::Int(*value),
         Mixed::Float(value) => Mixed::Float(*value),
-        Mixed::String(text) => summed_text(text, warn),
-        Mixed::Array(_) | Mixed::Map(_) | Mixed::Set(_) => {
-            warn("array_sum(): Addition is not supported on type array");
-            return sum;
+        Mixed::String(text) => {
+            if numeric_prefix(text).is_none() {
+                refused("string");
+                Mixed::Int(0)
+            } else {
+                read_number(text, warn)
+            }
         }
-        Mixed::Object(_) => panic!("an object's number needs its class"),
+        Mixed::Array(_) | Mixed::Map(_) | Mixed::Set(_) => {
+            refused("array");
+            return so_far;
+        }
+        Mixed::Object(_) => {
+            refused(&String::from_utf8_lossy(&names::class_of(value, b"")));
+            return so_far;
+        }
         Mixed::Resource(resource) => {
-            warn("array_sum(): Addition is not supported on type resource");
+            refused("resource");
             Mixed::Int(resource.id())
         }
     };
 
-    add(&sum, &added)
+    applied(operator, &so_far, &number)
 }
 
-/// The number `+` reads in a `string`, with PHP's warnings for one that is none.
-fn summed_text(text: &[u8], warn: &mut Warn<'_>) -> Mixed {
+/// The number arithmetic reads in a `string` that starts with one, with PHP's warning where more follows it.
+fn read_number(text: &[u8], warn: &mut Warn<'_>) -> Mixed {
     let Some((number, float)) = numeric_prefix(text) else {
-        warn("array_sum(): Addition is not supported on type string");
         return Mixed::Int(0);
     };
     if !is_numeric(text) {
@@ -524,19 +559,18 @@ fn summed_text(text: &[u8], warn: &mut Warn<'_>) -> Mixed {
     }
 }
 
-#[allow(clippy::float_arithmetic, reason = "PHP's `+` of two numbers")]
-fn add(one: &Mixed, two: &Mixed) -> Mixed {
+fn applied(operator: &Operator, one: &Mixed, two: &Mixed) -> Mixed {
     let float = |value: &Mixed| match value {
         Mixed::Int(value) => *value as f64,
         Mixed::Float(value) => *value,
         _ => 0.0,
     };
-    match (one, two) {
-        (Mixed::Int(one), Mixed::Int(two)) => {
-            one.checked_add(*two).map_or_else(|| Mixed::Float(*one as f64 + *two as f64), Mixed::Int)
-        }
-        _ => Mixed::Float(float(one) + float(two)),
-    }
+    let ints = match (one, two) {
+        (Mixed::Int(one), Mixed::Int(two)) => (operator.ints)(*one, *two),
+        _ => None,
+    };
+
+    ints.map_or_else(|| Mixed::Float((operator.floats)(float(one), float(two))), Mixed::Int)
 }
 
 /// PHP's `array_count_values`: how many times each int and string is in `array`, with a warning for any other value.

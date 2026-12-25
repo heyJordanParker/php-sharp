@@ -125,3 +125,11 @@ fn writes_and_reads_numbers_as_php_does() {
     assert_eq!(number_format_int(12345, -2, b".", b","), b"12,300");
     assert_eq!(number_format_int(12, -1, b".", b","), b"10");
 }
+
+#[test]
+fn decbin_and_decoct_write_a_negative_int_as_its_bits() {
+    assert_eq!(sharp_runtime::math::decbin(5), b"101");
+    assert_eq!(sharp_runtime::math::decbin(-1), [b'1'; 64]);
+    assert_eq!(sharp_runtime::math::decoct(64), b"100");
+    assert_eq!(sharp_runtime::math::decoct(-1), b"1777777777777777777777");
+}

@@ -106,6 +106,7 @@ const FUNCTIONS: &[(&str, Function)] = &[
     }),
     ("intval(mixed $value, int $base=)", |a| Ok(Mixed::Int(int(at(a, 0))))),
     ("floatval(mixed $value)", |a| Ok(Mixed::Float(float(at(a, 0))))),
+    ("doubleval(mixed $value)", |a| Ok(Mixed::Float(float(at(a, 0))))),
     ("boolval(mixed $value)", |a| Ok(Mixed::Bool(at(a, 0).to_bool()))),
     ("strval(mixed $value)", |a| Ok(written(bytes(at(a, 0))))),
     ("strlen(string $string)", |a| Ok(Mixed::Int(string::strlen(&bytes(at(a, 0)))))),
@@ -135,6 +136,9 @@ const FUNCTIONS: &[(&str, Function)] = &[
         Ok(Mixed::text(string::ltrim(&bytes(at(a, 0)), optional(a, 1).as_deref(), &mut names::warn)))
     }),
     ("rtrim(string $string, string $characters=)", |a| {
+        Ok(Mixed::text(string::rtrim(&bytes(at(a, 0)), optional(a, 1).as_deref(), &mut names::warn)))
+    }),
+    ("chop(string $string, string $characters=)", |a| {
         Ok(Mixed::text(string::rtrim(&bytes(at(a, 0)), optional(a, 1).as_deref(), &mut names::warn)))
     }),
     ("str_contains(string $haystack, string $needle)", |a| {
@@ -170,6 +174,31 @@ const FUNCTIONS: &[(&str, Function)] = &[
     ("ord(string $character)", |a| Ok(Mixed::Int(string::ord(&bytes(at(a, 0)))))),
     ("chr(int $codepoint)", |a| Ok(written(vec![string::chr(int(at(a, 0)), &mut names::warn)]))),
     ("bin2hex(string $string)", |a| Ok(written(string::bin2hex(&bytes(at(a, 0)))))),
+    ("acos(float $num)", |a| Ok(Mixed::Float(math::acos(float(at(a, 0)))))),
+    ("acosh(float $num)", |a| Ok(Mixed::Float(math::acosh(float(at(a, 0)))))),
+    ("asin(float $num)", |a| Ok(Mixed::Float(math::asin(float(at(a, 0)))))),
+    ("asinh(float $num)", |a| Ok(Mixed::Float(math::asinh(float(at(a, 0)))))),
+    ("atan(float $num)", |a| Ok(Mixed::Float(math::atan(float(at(a, 0)))))),
+    ("atanh(float $num)", |a| Ok(Mixed::Float(math::atanh(float(at(a, 0)))))),
+    ("cos(float $num)", |a| Ok(Mixed::Float(math::cos(float(at(a, 0)))))),
+    ("cosh(float $num)", |a| Ok(Mixed::Float(math::cosh(float(at(a, 0)))))),
+    ("deg2rad(float $num)", |a| Ok(Mixed::Float(math::deg2rad(float(at(a, 0)))))),
+    ("exp(float $num)", |a| Ok(Mixed::Float(math::exp(float(at(a, 0)))))),
+    ("expm1(float $num)", |a| Ok(Mixed::Float(math::expm1(float(at(a, 0)))))),
+    ("log10(float $num)", |a| Ok(Mixed::Float(math::log10(float(at(a, 0)))))),
+    ("log1p(float $num)", |a| Ok(Mixed::Float(math::log1p(float(at(a, 0)))))),
+    ("rad2deg(float $num)", |a| Ok(Mixed::Float(math::rad2deg(float(at(a, 0)))))),
+    ("sin(float $num)", |a| Ok(Mixed::Float(math::sin(float(at(a, 0)))))),
+    ("sinh(float $num)", |a| Ok(Mixed::Float(math::sinh(float(at(a, 0)))))),
+    ("sqrt(float $num)", |a| Ok(Mixed::Float(math::sqrt(float(at(a, 0)))))),
+    ("tan(float $num)", |a| Ok(Mixed::Float(math::tan(float(at(a, 0)))))),
+    ("tanh(float $num)", |a| Ok(Mixed::Float(math::tanh(float(at(a, 0)))))),
+    ("fmod(float $num1, float $num2)", |a| Ok(Mixed::Float(math::fmod(float(at(a, 0)), float(at(a, 1)))))),
+    ("fpow(float $num, float $exponent)", |a| Ok(Mixed::Float(float(at(a, 0)).powf(float(at(a, 1)))))),
+    ("hypot(float $x, float $y)", |a| Ok(Mixed::Float(float(at(a, 0)).hypot(float(at(a, 1)))))),
+    ("pi()", |_| Ok(Mixed::Float(std::f64::consts::PI))),
+    ("decbin(int $num)", |a| Ok(written(math::decbin(int(at(a, 0)))))),
+    ("decoct(int $num)", |a| Ok(written(math::decoct(int(at(a, 0)))))),
     ("dechex(int $num)", |a| Ok(written(math::dechex(int(at(a, 0)))))),
     ("crc32(string $string)", |a| Ok(Mixed::Int(string::crc32(&bytes(at(a, 0)))))),
     ("md5(string $string, bool $binary=)", |a| {
@@ -196,6 +225,7 @@ const FUNCTIONS: &[(&str, Function)] = &[
     ("array_unique(array $array, int $flags=)", |a| {
         Ok(Mixed::Array(array::array_unique(&array_of(at(a, 0))?, &mut names::warn)))
     }),
+    ("array_product(array $array)", |a| Ok(array::array_product(&array_of(at(a, 0))?, &mut names::warn))),
     ("array_sum(array $array)", |a| Ok(array::array_sum(&array_of(at(a, 0))?, &mut names::warn))),
     ("array_merge(array ...$arrays)", |a| {
         let arrays = a.iter().map(array_of).collect::<Result<Vec<_>, _>>()?;
@@ -211,6 +241,7 @@ const FUNCTIONS: &[(&str, Function)] = &[
     ("array_is_list(array $array)", |a| Ok(Mixed::Bool(array::array_is_list(&array_of(at(a, 0))?)))),
     ("array_key_first(array $array)", |a| Ok(array::array_key_first(&array_of(at(a, 0))?))),
     ("array_key_exists($key, array $array)", |a| Ok(Mixed::Bool(array_of(at(a, 1))?.get(&key(at(a, 0))).is_some()))),
+    ("key_exists($key, array $array)", |a| Ok(Mixed::Bool(array_of(at(a, 1))?.get(&key(at(a, 0))).is_some()))),
     ("in_array(mixed $needle, array $haystack, bool $strict=)", |a| {
         let strict = a.get(2).is_some_and(Mixed::to_bool);
         Ok(Mixed::Bool(array::in_array(at(a, 0), &array_of(at(a, 1))?, strict)))
