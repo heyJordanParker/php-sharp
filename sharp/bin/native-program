@@ -4533,14 +4533,14 @@ echo "The native program's objects in templates ran as expected."
 # prints in the order above.
 jobs="$("$root/sharp/bin/jobs")"
 mkfifo "$project/slots"
-exec 3<> "$project/slots"
-for ((slot = 0; slot < jobs; slot++)); do echo >&3; done
+exec 9<> "$project/slots"
+for ((slot = 0; slot < jobs; slot++)); do echo >&9; done
 programs=(commands async cycles web inherit collections any transaction parse getters accessors values tuples backed union status power members json objects cases gstat named variants library indexer yield paused closing closed headers labels database unions equality numbers literals priority shown)
 running=()
 for program in "${programs[@]}"; do
-  read -r -u 3
+  read -r -u 9
   (
-    trap 'echo >&3' EXIT
+    trap 'echo >&9' EXIT
     "${program}_program"
   ) > "$project/log-$program" 2>&1 &
   running+=($!)
