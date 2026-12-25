@@ -60,8 +60,8 @@ struct Parameter {
 
 #[derive(Debug, Clone)]
 enum Typed {
-    /// A type named by the text of its class value: `void`, `never`, and those of a `parse` the compiler writes.
-    Named(&'static str),
+    /// A type named by the text of its class value: one that names no type parameter.
+    Named(Vec<u8>),
     /// None for a type that is not compiled.
     Written(Option<Written>),
 }
@@ -102,13 +102,13 @@ impl<'program> Front<'program, '_> {
             };
             let scope = [type_parameters, &names_of(method.type_parameters)].concat();
             let returns = match method.return_type_hint.as_ref().map(|hint| &hint.hint) {
-                Some(Hint::Void(_)) => Typed::Named("void"),
-                Some(Hint::Never(_)) => Typed::Named("never"),
-                hint => Typed::Written(hint.and_then(|hint| self.written(hint, &scope).ok())),
+                Some(Hint::Void(_)) => Typed::Named(b"void".to_vec()),
+                Some(Hint::Never(_)) => Typed::Named(b"never".to_vec()),
+                hint => self.typed(hint, &scope),
             };
             let parameters = method.parameter_list.parameters.iter().map(|parameter| Parameter {
                 name: variable_name(parameter.variable.name),
-                kind: Typed::Written(parameter.hint.as_ref().and_then(|hint| self.written(hint, &scope).ok())),
+                kind: self.typed(parameter.hint.as_ref(), &scope),
                 variadic: parameter.ellipsis.is_some(),
                 has_default: parameter.default_value.is_some(),
             });
@@ -136,10 +136,10 @@ impl<'program> Front<'program, '_> {
                 name: b"parse".to_vec(),
                 visibility: b"Public",
                 facts: [true, false, false, false],
-                returns: Typed::Named("Sharp\\Result"),
+                returns: Typed::Named(b"Sharp\\Result".to_vec()),
                 parameters: vec![Parameter {
                     name: b"value".to_vec(),
-                    kind: Typed::Named("Map<string, Any?>|Object"),
+                    kind: Typed::Named(b"Map<string, Any?>|Object".to_vec()),
                     variadic: false,
                     has_default: false,
                 }],
@@ -147,6 +147,13 @@ impl<'program> Front<'program, '_> {
         }
 
         methods
+    }
+
+    fn typed(&self, hint: Option<&Hint<'program>>, scope: &[Vec<u8>]) -> Typed {
+        match hint.and_then(|hint| self.hint_text(hint)) {
+            Some(text) => Typed::Named(text),
+            None => Typed::Written(hint.and_then(|hint| self.written(hint, scope).ok())),
+        }
     }
 
     /// The `Method`s of the class the value of `object` names, or the one `name` gives the name of, or null.
@@ -349,7 +356,7 @@ fn method_type_function(tables: &Tables) -> mir::FunctionId {
 /// The text of the class value of `typed`, with `arguments` for the class's type parameters.
 fn class_text(tables: &Tables, typed: &Typed, arguments: &[(Vec<u8>, Concrete)]) -> Option<Vec<u8>> {
     match typed {
-        Typed::Named(text) => Some(text.as_bytes().to_vec()),
+        Typed::Named(text) => Some(text.clone()),
         Typed::Written(written) => declared_text(tables, &written.as_ref()?.with(arguments)?),
     }
 }
