@@ -1902,6 +1902,12 @@ jobs:
         run: |
           # shellcheck disable=SC2086 # FORMULAE is a list of formulae.
           brew list --versions $FORMULAE
+      # This job's debug build holds the native compiler, so it compiles the workspace once: build-mago gives that build
+      # the folder mago-native, which every step below reads as mago.
+      - name: Keep the job's one debug build in one folder
+        run: |
+          mkdir -p sharp/build/darwin-arm64/mago-native
+          ln -s mago-native sharp/build/darwin-arm64/mago
       # Each library installs from its package, and a land run publishes the package of each one it built (#1023).
       - name: Build the debug engine mago links and the PHP# suite runs on
         env:
@@ -1912,15 +1918,22 @@ jobs:
       # (#1042): the build failed on a runner with no Lean yet, where a runner that kept an earlier job's Lean passed.
       - name: Install elan and Lean
         uses: ./.github/actions/setup-lean
+      - name: Install the LLVM the native compiler links
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MAGO_DEPS_PUBLISH: ${{ github.event_name == 'push' && '1' || '' }}
+        run: sharp/llvm/build
       # sharp and every test binary of the workspace, in the dev profile, which keeps the debug assertions and overflow
-      # checks the tests need, linked with the engine the step before last built, as BUILD_LINUX builds them.
+      # checks the tests need, linked with the engine the Mac's engine step built, as BUILD_LINUX builds them, and with
+      # the native compiler, whose own tests sharp/bin/native-program builds and runs with the libraries they link.
       # On the third-party crates' package, which a land run publishes when it built it (#1802).
       - name: Build mago and its test binaries
         env:
           GH_TOKEN: ${{ github.token }}
           MAGO_DEPS_PUBLISH: ${{ github.event_name == 'push' && '1' || '' }}
           MAGO_ENGINE: ${{ github.workspace }}/sharp/build/darwin-arm64/install
-        run: sharp/bin/build-mago --quiet
+          LLVM_SYS_231_PREFIX: ${{ github.workspace }}/sharp/build/darwin-arm64-llvm/install
+        run: sharp/bin/build-mago --quiet --features mago/native --exclude mago-native
       # The law checker reads its lists of modules and names from Sharp/Lean/Imports.lean, which generate-imports.lean
       # writes from Lean, PHP#'s Lean library and the translator, on the library the build above compiled.
       - name: Sharp/Lean/Imports.lean is what generate-imports.lean writes
@@ -1994,7 +2007,7 @@ jobs:
         run: |
           env -i HOME="$HOME" XDG_CACHE_HOME="$XDG_CACHE_HOME" PATH="$HOME/.elan/bin:/usr/bin:/bin" \
             .github/actions/archive/installer "$RUNNER_TEMP/install" "$GITHUB_WORKSPACE"
-      # Last, since it builds the debug sharp again with the native compiler, which no released sharp links yet.
+      # Last, since it builds the native compiler's libraries and its tests, which take features no step above does.
       - name: Compile a program with the native compiler
         timeout-minutes: 25
         env:
