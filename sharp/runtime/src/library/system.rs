@@ -10,6 +10,7 @@ use super::stat_array;
 use super::streamed;
 use super::written;
 use crate::file;
+use crate::handlers;
 use crate::ini;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
@@ -19,6 +20,12 @@ use crate::value::Key;
 use crate::value::Text;
 
 pub(super) const SYSTEM: &[(&str, Function)] = &[
+    ("error_get_last()", |_| Ok(handlers::error_get_last().map_or(Mixed::Null, last_error))),
+    ("error_clear_last()", |_| {
+        handlers::error_clear_last();
+
+        Ok(Mixed::Null)
+    }),
     ("proc_close($process)", |a| {
         let closed = process(a, "proc_close")?.close_process();
 
@@ -105,6 +112,20 @@ pub(super) const SYSTEM: &[(&str, Function)] = &[
         Ok(Mixed::Int(i64::from(left)))
     }),
 ];
+
+fn last_error(error: handlers::Reported) -> Mixed {
+    let mut told = Array::new();
+    for (name, value) in [
+        ("type", Mixed::Int(error.level)),
+        ("message", written(error.message)),
+        ("file", written(error.file)),
+        ("line", Mixed::Int(error.line)),
+    ] {
+        told.insert(Key::Text(Text::new(name.as_bytes().to_vec())), value);
+    }
+
+    Mixed::Array(told)
+}
 
 /// The resource a `proc_` function was given.
 fn process<'call>(a: &'call [Mixed], function: &str) -> Result<&'call Resource, (&'static [u8], String)> {
