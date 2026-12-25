@@ -110,24 +110,24 @@ where
         } else {
             field.width = number(&mut rest, "Width must be between 0 and 2147483647")?.unwrap_or(0);
         }
-        // `None` is no precision given, and `Some(None)` is -1, which asks a `%g` for the fewest digits.
-        let mut precision: Option<Option<usize>> = None;
+        // -1 asks a `%g` for the fewest digits.
+        let mut precision: Option<i64> = None;
         if let Some(after) = rest.strip_prefix(b".") {
             rest = after;
             if let Some(after) = rest.strip_prefix(b"*") {
                 rest = after;
                 let place = taken.named(&mut rest)?;
-                precision = Some(Some(0));
+                precision = Some(0);
                 if let Some(argument) = taken.take(place, arguments) {
                     let wanted = argument.count().ok_or_else(|| refused("Precision must be an integer"))?;
                     if wanted < -1 || wanted >= i64::from(i32::MAX) {
                         return Err(refused("Precision must be between -1 and 2147483647"));
                     }
-                    precision = Some(usize::try_from(wanted).ok());
+                    precision = Some(wanted);
                 }
             } else {
                 let wanted = number(&mut rest, "Precision must be between 0 and 2147483647")?;
-                precision = Some(Some(wanted.unwrap_or(0)));
+                precision = Some(wanted.map_or(0, |wanted| wanted as i64));
             }
         }
         rest = rest.strip_prefix(b"l").unwrap_or(rest);
@@ -135,7 +135,7 @@ where
             return Err(refused("Missing format specifier at end of string"));
         };
         rest = after;
-        if precision == Some(None) && !matches!(conversion, b'g' | b'G' | b'h' | b'H') {
+        if precision == Some(-1) && !matches!(conversion, b'g' | b'G' | b'h' | b'H') {
             return Err(refused("Precision -1 is only supported for %g, %G, %h and %H"));
         }
         let argument = taken.take(named, arguments);
@@ -150,7 +150,7 @@ where
         match conversion {
             b's' => {
                 let text = argument.text(warn);
-                let kept = precision.flatten().map_or(text.len(), |precision| precision.min(text.len()));
+                let kept = precision.map_or(text.len(), |precision| usize::try_from(precision).unwrap_or(0).min(text.len()));
                 field.pad(&mut out, &text[..kept], false);
             }
             b'd' => {
@@ -196,11 +196,12 @@ fn float(
     field: &Field,
     conversion: u8,
     value: f64,
-    precision: Option<Option<usize>>,
+    precision: Option<i64>,
     sign: bool,
     warn: &mut Warn<'_>,
 ) {
-    let precision = precision.unwrap_or(Some(6)).map(|precision| {
+    // `None` is -1, for the fewest digits.
+    let precision = usize::try_from(precision.unwrap_or(6)).ok().map(|precision| {
         if precision > MOST_PRECISION {
             warn(&format!(
                 "Requested precision of {precision} digits was truncated to PHP maximum of {MOST_PRECISION} digits"
