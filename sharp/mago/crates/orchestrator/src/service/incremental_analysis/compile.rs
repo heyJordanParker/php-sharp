@@ -25,6 +25,9 @@ use mago_analyzer::artifacts::LoweringInput;
 use mago_analyzer::code::IssueCode;
 use mago_analyzer::effects::EffectSummary;
 use mago_analyzer::effects::Effects;
+use mago_analyzer::effects::LibrarySummaries;
+use mago_analyzer::effects::groups::SolvedGroups;
+use mago_analyzer::effects::groups::SummaryName;
 use mago_analyzer::external::ExternalAnalysisSession;
 use mago_analyzer::external::Listing;
 use mago_codex::graph::strongly_connected_parts;
@@ -3011,12 +3014,38 @@ impl IncrementalAnalysisService {
                 self.count(|work| work.summaries_read += unread);
                 let read: Vec<&Arc<[EffectSummary]>> =
                     states.par_iter().map(|(_, state)| state.effect_summaries.read(objects)).collect();
+                let names: Vec<SummaryName> = states
+                    .iter()
+                    .zip(&read)
+                    .flat_map(|((_, state), summaries)| {
+                        let file = *state.effect_summaries.id.as_bytes();
+                        (0..).take(summaries.len()).map(move |at| (file, at))
+                    })
+                    .collect();
                 let summaries: Vec<&EffectSummary> = read.into_iter().flat_map(|summaries| summaries.iter()).collect();
-                self.count(|work| work.solves += 1);
-                let effects = match self.library.as_deref() {
-                    Some(library) => Effects::solve_reaching(&self.codebase, &summaries, library),
-                    None => Effects::solve(&self.codebase, &summaries),
-                };
+                let mut held = self.solved_groups.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                let stored = held.take().or_else(|| {
+                    let store = store.as_ref()?;
+
+                    store.objects.read_blob(store.effect_groups?).ok().map(Arc::from)
+                });
+                // An answer that doesn't read is solved again.
+                let previous: SolvedGroups = stored
+                    .and_then(|bytes| bincode::serde::decode_from_slice(&bytes, bincode::config::standard()).ok())
+                    .map_or_else(SolvedGroups::default, |(groups, _)| groups);
+                let (effects, next, solved) = Effects::solve_changed(
+                    &self.codebase,
+                    &summaries,
+                    &names,
+                    self.library.as_deref().map(|library| -> &dyn LibrarySummaries { library }),
+                    &previous,
+                );
+                // Held as the bytes the store writes, a tenth of what the answers take decoded.
+                *held = super::encode(&next).ok().map(Arc::from);
+                self.count(|work| {
+                    work.solves += 1;
+                    work.groups_solved += solved;
+                });
                 (name, effects)
             })
             .1
