@@ -198,3 +198,8 @@ pub unsafe extern "C" fn sharp_iterated(value: *const Slot) -> names::Words {
 
     names::Words::new(iterated(&value))
 }
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_std_class_new() -> names::Words {
+    names::Words::new(new())
+}
