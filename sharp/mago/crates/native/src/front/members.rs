@@ -325,7 +325,7 @@ fn property_type_function(tables: &Tables) -> mir::FunctionId {
 }
 
 /// Each class of the program a class value can name, with the text its class value holds.
-fn classes(tables: &Tables) -> Vec<(Instance, Vec<u8>)> {
+pub(super) fn classes(tables: &Tables) -> Vec<(Instance, Vec<u8>)> {
     let plain = |key: &Vec<u8>| Instance { class: key.clone(), arguments: Vec::new() };
     let declared = tables.templates.keys().chain(tables.interfaces.keys()).map(plain);
     let mut instances: Vec<Instance> = tables.classes.keys().cloned().chain(declared).collect();
@@ -376,7 +376,7 @@ fn runs_accessor(hooks: &PropertyHookList<'_>) -> bool {
     hooks.hooks.iter().any(runs)
 }
 
-fn thrown(message: &str, gives: Type) -> mir::Expression {
+pub(super) fn thrown(message: &str, gives: Type) -> mir::Expression {
     let message = Box::new(mir::Expression::Text(message.as_bytes().to_vec()));
     let error = mir::Expression::Exception(mir::Exception::Error, message);
 

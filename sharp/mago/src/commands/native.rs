@@ -216,7 +216,14 @@ impl Named {
             let classes: [&[u8]; 3] = [b"sharp\\constructor", b"sharp\\parameter", b"sharp\\visibility"];
             self.made.extend(classes.map(<[u8]>::to_vec));
         }
-        for (member, class) in [("properties", &b"sharp\\property"[..]), ("fields", &b"sharp\\field"[..])] {
+        let reflecting: [(&str, &[u8]); 5] = [
+            ("properties", b"sharp\\property"),
+            ("fields", b"sharp\\field"),
+            ("methods", b"sharp\\method"),
+            ("method", b"sharp\\method"),
+            ("parameters", b"sharp\\parameter"),
+        ];
+        for (member, class) in reflecting {
             let calls = Node::Program(program).filter_map(|node| match node {
                 Node::MethodCall(call) if members => match &call.method {
                     ClassLikeMemberSelector::Identifier(name) if name.value == member.as_bytes() => Some(()),

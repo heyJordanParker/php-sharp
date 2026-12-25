@@ -6589,5 +6589,97 @@ true false
 OUTPUT
 echo "The native program's properties and fields of a class value ran as expected."
 
+# `methods()`, `method(name)` and what each `Method` reads of itself, spec section 25.
+cd "$project"
+"$sharp" new console method-reads-app
+cd method-reads-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        const methods = typeof(Child).methods();
+        this.console.writeLine(methods.map(found => found.name).join(","));
+        for (const found of methods) {
+            this.console.writeLine(`${found.name} ${found.declaringClass.name()} ${found.type.name()}`);
+            this.console.writeLine(`${found.isStatic} ${found.isVirtual} ${found.isAbstract} ${found.isOverride}`);
+            const reach = found.visibility == Visibility.Public ? "public" : "narrower";
+            this.console.writeLine(reach);
+            for (const taken of found.parameters()) {
+                this.console.writeLine(`${taken.name} ${taken.type.name()} ${taken.isOptional}`);
+                this.console.writeLine(`${taken.isVariadic} ${taken.hasConstantDefault}`);
+            }
+        }
+        const walk = typeof(Child).method("walk");
+        this.console.writeLine(walk?.declaringClass.name() ?? "none");
+        this.console.writeLine(typeof(Child).method("Walk")?.name ?? "none");
+        this.console.writeLine(`${typeof(int).methods().count()} ${typeof(Empty).methods().count()}`);
+    }
+}
+SHARP
+cat > app/Base.sharp <<'SHARP'
+namespace App;
+
+internal class Base
+{
+    public virtual string walk(int steps, string? way = null) => "base";
+    private void rest() {}
+    protected static int count() => 1;
+}
+SHARP
+cat > app/Child.sharp <<'SHARP'
+namespace App;
+
+internal class Child : Base
+{
+    public Child() : super() {}
+    public override string walk(int steps, string? way = null) => "child";
+    internal List<int> sizes(float given) => [1];
+}
+SHARP
+cat > app/Empty.sharp <<'SHARP'
+namespace App;
+
+internal class Empty {}
+SHARP
+"$sharp" debug native "$project/method-reads" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/method-reads" > method-reads.out
+diff - method-reads.out <<'OUTPUT'
+walk,sizes,parse,rest,count
+walk App.Child string
+false true false true
+narrower
+steps int false
+false false
+way string? true
+false true
+sizes App.Child List<int>
+false false false false
+narrower
+given float false
+false false
+parse App.Child Sharp.Result
+true false false false
+public
+value Map<string, Any?>|Object false
+false false
+rest App.Base void
+false false false false
+narrower
+count App.Base int
+true false false false
+narrower
+App.Child
+none
+0 1
+OUTPUT
+echo "The native program's methods of a class value ran as expected."
+
 cd "$root"
 "$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" sharp/bin/spec --native "$SHARP_RUNTIME_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES" "$sharp"

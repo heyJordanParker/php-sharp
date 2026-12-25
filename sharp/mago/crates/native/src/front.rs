@@ -105,6 +105,7 @@ mod cycles;
 mod facts;
 mod inheritance;
 mod members;
+mod methods;
 mod parse;
 mod reflect;
 mod type_of;
@@ -570,6 +571,8 @@ pub struct Declared {
     reflected: Option<reflect::Reflected>,
     /// The properties and fields it declares, as reflection reads them.
     members: Vec<members::Member>,
+    /// The methods it declares, as reflection reads them.
+    reflected_methods: Vec<methods::Method>,
     /// Whether a backed struct computes its value, which its `==` then compares.
     computes_value: bool,
     /// The exception type of `Sharp` the class extends.
@@ -2839,6 +2842,7 @@ impl<'program> Front<'program, '_> {
             constructs: false,
             reflected: None,
             members: Vec::new(),
+            reflected_methods: Vec::new(),
             computes_value: false,
             value: None,
             exception: None,
@@ -3693,8 +3697,9 @@ impl<'program> Front<'program, '_> {
                 computes_value = true;
             }
         }
-        // Much of what a `Property` or a `Field` reads is not compiled yet, so each member compiles only where it is read.
-        if [b"sharp\\property".as_slice(), b"sharp\\field"].contains(&self.key(class).as_slice()) {
+        // Much of what a member's reflection reads is not compiled yet, so each member compiles only where it is read.
+        let reflects = [b"sharp\\property".as_slice(), b"sharp\\field", b"sharp\\method", b"sharp\\parameter"];
+        if reflects.contains(&self.key(class).as_slice()) {
             for method in &mut methods {
                 method.when_used = true;
             }
@@ -3711,6 +3716,7 @@ impl<'program> Front<'program, '_> {
         let bounds = self.bounds_of(class.type_parameters, &type_parameters);
         let reflected = self.reflected(class, &type_parameters)?;
         let members = self.declared_members(class, &type_parameters);
+        let reflected_methods = self.declared_reflected_methods(class, &type_parameters);
 
         Ok(Declared {
             file: self.checked.file().name.to_vec(),
@@ -3730,6 +3736,7 @@ impl<'program> Front<'program, '_> {
             constructs,
             reflected,
             members,
+            reflected_methods,
             exception,
             is_interface: false,
             is_abstract: class.is_abstract,
@@ -3973,6 +3980,7 @@ impl<'program> Front<'program, '_> {
                 constructs: false,
                 reflected: None,
                 members: Vec::new(),
+                reflected_methods: Vec::new(),
                 computes_value: false,
                 value: value.clone(),
                 variant: {
@@ -6538,6 +6546,9 @@ impl<'program> Front<'program, '_> {
                 }
                 self.listed(body, expression, element, &items)?
             }
+            Expression::ArrayAccess(access) if let Some((read_on, method, fact)) = self.method_facts(access) => {
+                self.method_fact(body, read_on, method, fact)?
+            }
             Expression::ArrayAccess(access) if matches!(self.type_of(body, access.array), Ok(Type::Tuple(_))) => {
                 let elements = tuple_of(self.type_of(body, access.array)?).unwrap_or_default();
                 let index = match access.index.unparenthesized() {
@@ -7420,16 +7431,22 @@ impl<'program> Front<'program, '_> {
             }
             if !names_global(object)
                 && name.value == b"defaultValue"
-                && let [Argument::Positional(declaring), Argument::Positional(_), Argument::Positional(position)] =
+                && let [Argument::Positional(declaring), Argument::Positional(method), Argument::Positional(position)] =
                     arguments.arguments.as_slice()
             {
-                return self.default_value(body, declaring.value, position.value);
+                return self.default_value(body, declaring.value, method.value, position.value);
             }
             if self.names_internal(object)
                 && name.value == b"propertyType"
                 && let [Argument::Positional(read_on), Argument::Positional(property)] = arguments.arguments.as_slice()
             {
                 return self.property_type(body, read_on.value, property.value);
+            }
+            if self.names_internal(object)
+                && matches!(name.value, b"methodType" | b"methodVisibility" | b"parameters")
+                && let [Argument::Positional(read_on), Argument::Positional(method)] = arguments.arguments.as_slice()
+            {
+                return self.method_read(body, name.value, read_on.value, method.value);
             }
             if self.names_internal(object) && name.value == b"parseAs" {
                 return self.parsed_as(body, expression, arguments);
@@ -8326,6 +8343,29 @@ impl<'program> Front<'program, '_> {
     }
 
     /// Whether `expression` is `Internal`, the class of the natives.
+    /// The class value, the method's name and the place of the fact that `Internal.methodFacts(…)[place]` reads.
+    fn method_facts(
+        &self,
+        access: &'program ArrayAccess<'program>,
+    ) -> Option<(&'program Expression<'program>, &'program Expression<'program>, usize)> {
+        let Expression::Call(Call::Method(call)) = access.array.unparenthesized() else {
+            return None;
+        };
+        let Expression::Literal(Literal::Integer(place)) = access.index else {
+            return None;
+        };
+        let ClassLikeMemberSelector::Identifier(name) = &call.method else {
+            return None;
+        };
+        let [Argument::Positional(read_on), Argument::Positional(method)] = call.argument_list.arguments.as_slice()
+        else {
+            return None;
+        };
+        let facts = name.value == b"methodFacts" && self.names_internal(call.object);
+
+        facts.then(|| Some((read_on.value, method.value, usize::try_from(place.value?).ok()?)))?
+    }
+
     fn names_internal(&self, expression: &Expression<'_>) -> bool {
         matches!(expression, Expression::ConstantAccess(name)
             if matches!(self.checked.names().binding(&name.name), Some(Binding::Class))
