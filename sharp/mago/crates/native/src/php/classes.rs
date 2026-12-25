@@ -193,14 +193,22 @@ impl Front<'_> {
         Ok(Some([object, mir::Expression::Text(name.value.to_vec())]))
     }
 
+    /// The read, with the file and line PHP's warning names where nothing holds the name.
+    fn property_read(&self, object: mir::Expression, name: mir::Expression, access: &Access<'_>) -> mir::Expression {
+        let file = mir::Expression::Text(self.file.as_bytes().to_vec());
+        let line = super::boxed(Type::Int, mir::Expression::Int(i64::from(self.line_of(access))));
+
+        mir::Expression::Runtime("sharp_property", Type::Mixed, vec![object, name, file, line])
+    }
+
     /// What `$object->name` reads from a value of any type.
     pub(super) fn loose_read(&mut self, body: &mut Body, access: &Access<'_>) -> Result<Option<Value>, Unsupported> {
-        let Access::Property(access) = access else {
+        let Access::Property(property) = access else {
             return Ok(None);
         };
-        let held = self.named_property(body, access)?;
+        let held = self.named_property(body, property)?;
 
-        Ok(held.map(|passed| (mir::Expression::Runtime("sharp_property", Type::Mixed, passed.into()), Type::Mixed)))
+        Ok(held.map(|[object, name]| (self.property_read(object, name, access), Type::Mixed)))
     }
 
     /// Runs a write to the property of a value of any type: `=` where there is no operator, else the operator over what
@@ -212,7 +220,7 @@ impl Front<'_> {
         operator: Option<Option<mir::Binary>>,
         value: Option<&Expression<'_>>,
     ) -> Result<Option<mir::Statement>, Unsupported> {
-        let Expression::Access(Access::Property(access)) = target else {
+        let Expression::Access(held @ Access::Property(access)) = target else {
             return Ok(None);
         };
         let Some([object, name]) = self.named_property(body, access)? else {
@@ -225,8 +233,7 @@ impl Front<'_> {
         let written = match operator {
             None => operand,
             Some(operator) => {
-                let read = vec![object.clone(), name.clone()];
-                let current = (mir::Expression::Runtime("sharp_property", Type::Mixed, read), Type::Mixed);
+                let current = (self.property_read(object.clone(), name.clone(), held), Type::Mixed);
                 self.combined(target, operator, current, operand)?
             }
         };
