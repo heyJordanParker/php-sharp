@@ -126,7 +126,7 @@ fn crypts() {
     let folder = "../../ext/standard";
     let mut build = cc::Build::new();
     build.include("src/engine").include(folder).warnings(false).flag("-include").flag("src/engine/engine.h");
-    build.define("_GNU_SOURCE", None).file("src/engine/crypt_des.c");
+    build.file("src/engine/crypt_des.c");
     let renamed = [
         "php_crypt_blowfish_rn",
         "php_sha256_crypt_r",
