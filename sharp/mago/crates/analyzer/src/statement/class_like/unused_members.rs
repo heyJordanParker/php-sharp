@@ -1288,8 +1288,7 @@ fn public_members(
 ) -> Vec<(Word, Word, Span, bool)> {
     let mut members = Vec::new();
     // The codex gives each case of a machine or of an enum whose case carries data a constant, or a factory method
-    // when the case carries data, with the case's span. A case takes no access modifier, spec section 20, since its
-    // reach is its type's.
+    // when the case carries data. A case takes no access modifier, spec section 20, since its reach is its type's.
     let case_spans: Vec<Span> = data_cases(codebase, class).iter().map(|case| case.span).collect();
 
     for (name, property) in &class.properties {
@@ -1297,6 +1296,7 @@ fn public_members(
             && class.declaring_property_ids.get(name) == Some(&class_name)
             && property.read_visibility.is_public()
             && !property.flags.is_internal_reach()
+            && !property.flags.contains(MetadataFlags::GENERATED)
             && !class.overridden_property_ids.contains_key(name)
             && let Some(span) = property.name_span.or(property.span)
         {
@@ -1308,10 +1308,9 @@ fn public_members(
     let methods =
         class.methods.iter().filter_map(|name| Some((name, codebase.function_likes.get(&(class_name, *name))?)));
     for (name, method) in methods {
-        // A method the codex gives the class, such as section 10's `parse`, spans the whole class, and nobody wrote it.
-        // PHP calls a magic method itself, and `new` calls the constructor, which takes the reach of its class.
-        if method.span != class.span
-            && !case_spans.contains(&method.span)
+        // Nobody wrote a member the codex gives the class, such as section 10's `parse` and a backed struct's `value`,
+        // so nobody can narrow it. PHP calls a magic method itself, and `new` calls the constructor, which takes the reach of its class.
+        if !method.flags.contains(MetadataFlags::GENERATED)
             && class.declaring_method_ids.get(name).is_none_or(|declaring| declaring.get_class_name() == class_name)
             && let Some(metadata) = method.method_metadata.as_ref()
             && metadata.visibility.is_public()
