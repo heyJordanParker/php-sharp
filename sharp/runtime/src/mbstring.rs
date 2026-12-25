@@ -957,6 +957,7 @@ fn trim_each(text: &[u8], trimmed: impl Fn(u32) -> bool, mut start: bool, end: b
 }
 
 /// [`trim_each`] of valid UTF-8, which reads only what it takes off.
+#[inline(always)]
 fn trim_valid(text: &str, trimmed: impl Fn(char) -> bool, start: bool, end: bool) -> Vec<u8> {
     let text = if start { text.trim_start_matches(&trimmed) } else { text };
     let text = if end { text.trim_end_matches(&trimmed) } else { text };
@@ -964,7 +965,7 @@ fn trim_valid(text: &str, trimmed: impl Fn(char) -> bool, start: bool, end: bool
     text.as_bytes().to_vec()
 }
 
-#[inline]
+#[inline(always)]
 fn trim<T>(chars: &T, characters: Option<&[u8]>, start: bool, end: bool, encoding: &Encoding) -> Vec<u8>
 where
     T: Chars + ?Sized,
