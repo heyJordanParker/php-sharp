@@ -325,6 +325,18 @@ const PLAIN: [bool; 256] = {
     plain
 };
 
+/// The bytes of a string a decoder passes over.
+const UNREAD: [bool; 256] = {
+    let mut unread = [false; 256];
+    let mut byte = 0x20;
+    while byte < 0x80 {
+        unread[byte] = !matches!(byte as u8, b'"' | b'\\');
+        byte += 1;
+    }
+
+    unread
+};
+
 /// PHP's `json_decode` of `json` with its objects as arrays, nested no deeper than `depth`.
 ///
 /// # Errors
@@ -548,7 +560,12 @@ impl<const KEEP: bool> Decoder<'_, KEEP> {
                     written = self.at;
                 }
                 0..0x20 => return Err(JsonError::ControlCharacter),
-                0x20..0x80 => self.at += 1,
+                0x20..0x80 => {
+                    // The run of bytes that need no look of their own.
+                    let rest = &self.json[self.at..];
+                    let run = rest.iter().position(|&byte| !UNREAD[usize::from(byte)]);
+                    self.at += run.unwrap_or(rest.len());
+                }
                 _ => self.at += self.character().ok_or(JsonError::Utf8)?,
             }
         }
