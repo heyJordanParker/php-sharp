@@ -3,6 +3,7 @@
 
 use std::ffi::c_void;
 
+use super::reflection_method;
 use crate::mixed::Mixed;
 use crate::names;
 use crate::names::BuiltIn;
@@ -30,6 +31,7 @@ pub(crate) static CLASS: BuiltIn = BuiltIn {
         (b"getNamespaceName", get_namespace_name),
         (b"getParentClass", get_parent_class),
         (b"hasMethod", has_method),
+        (b"getMethod", get_method),
         (b"isInstance", is_instance),
         (b"isSubclassOf", is_subclass_of),
         (b"newInstance", new_instance),
@@ -38,7 +40,7 @@ pub(crate) static CLASS: BuiltIn = BuiltIn {
     statics: &[],
 };
 
-fn mirror(class: Vec<u8>) -> Mixed {
+pub(super) fn mirror(class: Vec<u8>) -> Mixed {
     Mixed::Object(Reference::built_in(&TABLE, Mirror { class }))
 }
 
@@ -56,7 +58,7 @@ fn described(value: &Mixed) -> Option<Vec<u8>> {
 /// # Safety
 ///
 /// `arguments` points at `count` of them, as `names::Call` says.
-unsafe fn passed<'call>(arguments: *const Words, count: usize) -> &'call [Words] {
+pub(super) unsafe fn passed<'call>(arguments: *const Words, count: usize) -> &'call [Words] {
     if count == 0 {
         return &[];
     }
@@ -66,14 +68,14 @@ unsafe fn passed<'call>(arguments: *const Words, count: usize) -> &'call [Words]
 }
 
 /// The values the words hold, each with the holder the call gave up.
-fn taken(words: &[Words]) -> Vec<Mixed> {
+pub(super) fn taken(words: &[Words]) -> Vec<Mixed> {
     // SAFETY: a call gives one holder of each argument.
     words.iter().map(|words| unsafe { words.take() }).collect()
 }
 
-/// Throws PHP's `ReflectionException`, whose code is -1.
-fn refuse(message: &str) -> Words {
-    let Some(exception) = names::made_coded(b"reflectionexception", message, -1) else {
+/// Throws PHP's `ReflectionException`.
+pub(super) fn refuse(message: &str, code: i64) -> Words {
+    let Some(exception) = names::made_coded(b"reflectionexception", message, code) else {
         panic!("{message}");
     };
     assert!(names::throw(exception), "{message}");
@@ -82,7 +84,7 @@ fn refuse(message: &str) -> Words {
 }
 
 fn missing(class: &[u8]) -> Words {
-    refuse(&format!("Class \"{}\" does not exist", String::from_utf8_lossy(class)))
+    refuse(&format!("Class \"{}\" does not exist", String::from_utf8_lossy(class)), -1)
 }
 
 /// Calls `answer` with the class the method's object describes, and the values the call passes.
@@ -108,7 +110,7 @@ fn named(value: Option<&Mixed>) -> Result<Vec<u8>, Vec<u8>> {
     names::class_named(&name).ok_or(name)
 }
 
-fn text(bytes: &[u8]) -> Words {
+pub(super) fn text(bytes: &[u8]) -> Words {
     Words::new(Mixed::String(Text::new(bytes.to_vec())))
 }
 
@@ -166,6 +168,15 @@ unsafe extern "C" fn has_method(_: *const c_void, arguments: *const Words, count
     })
 }
 
+unsafe extern "C" fn get_method(_: *const c_void, arguments: *const Words, count: usize) -> Words {
+    // SAFETY: a method's call passes its arguments so.
+    method(unsafe { passed(arguments, count) }, |class, values| {
+        let name = values.first().map_or_else(Vec::new, |name| crate::mixed::text_of(name, &mut |_| {}).to_vec());
+
+        reflection_method::described(class, &name)
+    })
+}
+
 unsafe extern "C" fn is_instance(_: *const c_void, arguments: *const Words, count: usize) -> Words {
     // SAFETY: a method's call passes its arguments so.
     method(unsafe { passed(arguments, count) }, |class, values| {
@@ -194,7 +205,7 @@ fn instance(class: &[u8], arguments: &[Words]) -> Words {
         drop(taken(arguments));
         let class = String::from_utf8_lossy(class);
 
-        return refuse(&format!("Access to non-public constructor of class {class}"));
+        return refuse(&format!("Access to non-public constructor of class {class}"), -1);
     }
 
     names::new(class, arguments)

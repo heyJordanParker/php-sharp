@@ -27,7 +27,9 @@ pub(super) fn is_std_class(name: &[u8]) -> bool {
 pub(super) fn is_runtime_class(name: &[u8]) -> bool {
     let name = name.strip_prefix(b"\\").unwrap_or(name);
 
-    [b"Fiber".as_slice(), b"ReflectionClass", b"WeakMap", b"WeakReference"].iter().any(|class| name.eq_ignore_ascii_case(class))
+    [b"Fiber".as_slice(), b"ReflectionClass", b"ReflectionMethod", b"WeakMap", b"WeakReference"]
+        .iter()
+        .any(|class| name.eq_ignore_ascii_case(class))
 }
 
 /// Whether the argument is one value, written in its place.

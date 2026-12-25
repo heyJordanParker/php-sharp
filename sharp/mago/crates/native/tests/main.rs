@@ -927,6 +927,104 @@ class Mirrors
 }
 
 #[test]
+fn a_package_s_reflection_method_describes_and_calls_the_program_s_methods() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br"<?php
+
+namespace App;
+
+class Shape
+{
+    public function __construct(private int $side = 2) {}
+
+    public function area(int $scale = 1): int
+    {
+        return $this->side * $this->side * $scale;
+    }
+
+    protected function hidden(): string
+    {
+        return 'kept';
+    }
+
+    private static function make(string $word): string
+    {
+        return 'made ' . $word;
+    }
+}
+
+final class Square extends Shape {}
+
+class Methods
+{
+    public static function show(\ReflectionMethod $method): string
+    {
+        return $method->getName() . ' ' . $method->getDeclaringClass()->getShortName()
+            . ($method->isPublic() ? ' public' : '') . ($method->isProtected() ? ' protected' : '')
+            . ($method->isPrivate() ? ' private' : '') . ($method->isStatic() ? ' static' : '') . ';';
+    }
+
+    public static function run(int $turns): string
+    {
+        $seen = '';
+        $square = new Square(3);
+        $area = new \ReflectionMethod($square, 'AREA');
+        for ($i = 0; $i < $turns; $i++) {
+            $area = new \ReflectionMethod($square, 'AREA');
+            $seen = self::show($area) . $area->invoke($square) . ' ' . $area->invoke($square, 2) . ' '
+                . $area->invokeArgs($square, [10]) . ';';
+        }
+        $seen .= self::show(new \ReflectionMethod('App\\Square', 'hidden'));
+        $made = (new \ReflectionClass(Shape::class))->getMethod('make');
+        $seen .= self::show($made) . $made->invoke(null, 'now') . ';';
+        $seen .= (new \ReflectionMethod(Shape::class, 'hidden'))->invoke(new Shape()) . ';';
+        try {
+            new \ReflectionMethod(Shape::class, 'missing');
+        } catch (\ReflectionException $missing) {
+            $seen .= $missing->getMessage() . ' ' . $missing->getCode() . ';';
+        }
+        try {
+            new \ReflectionMethod('App\\Nothing', 'area');
+        } catch (\ReflectionException $missing) {
+            $seen .= $missing->getMessage() . ' ' . $missing->getCode() . ';';
+        }
+        try {
+            $area->invoke(null);
+        } catch (\ReflectionException $without) {
+            $seen .= $without->getMessage() . ';';
+        }
+        try {
+            $area->invoke(new Methods());
+        } catch (\ReflectionException $other) {
+            $seen .= $other->getMessage() . ';';
+        }
+
+        return $seen;
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(100)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) =
+        mago_native::php::lower(&[("Methods.php", &source[..])], b"App\\Methods", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0) })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    // PHP 8.5's own answer.
+    assert_eq!(
+        String::from_utf8(output.stdout)?,
+        "area Shape public;9 18 90;hidden Shape protected;make Shape private static;made now;kept;\
+         Method App\\Shape::missing() does not exist 0;Class \"App\\Nothing\" does not exist 0;\
+         Trying to invoke non static method App\\Shape::area() without an object;\
+         Given object is not an instance of the class this method was declared in;\n"
+    );
+
+    Ok(())
+}
+
+#[test]
 fn a_package_s_exceptions_give_php_s_answers() -> Result<(), Box<dyn std::error::Error>> {
     let source = br"<?php
 

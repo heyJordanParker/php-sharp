@@ -14,6 +14,7 @@ use std::sync::RwLock;
 
 use crate::classes::fiber;
 use crate::classes::reflection_class;
+use crate::classes::reflection_method;
 use crate::classes::std_class;
 use crate::classes::weak_map;
 use crate::classes::weak_reference;
@@ -172,6 +173,8 @@ struct Declaration {
 
 /// A method as it was declared, and who may call it.
 struct Method {
+    /// The name as it was declared.
+    name: Vec<u8>,
     callable: Callable,
     /// Whether it takes its object first.
     instance: bool,
@@ -247,6 +250,7 @@ pub(crate) struct BuiltIn {
 static NAMES: LazyLock<RwLock<Names>> = LazyLock::new(|| {
     let mut names = Names::default();
     names.declare_built_in(&reflection_class::CLASS);
+    names.declare_built_in(&reflection_method::CLASS);
     names.declare_built_in(&fiber::CLASS);
     names.declare_built_in(&weak_map::CLASS);
     names.declare_built_in(&weak_reference::CLASS);
@@ -335,7 +339,7 @@ pub fn declare_method(
         held.name = class.to_vec();
     }
     let callable = Callable { call, context };
-    let method_held = Method { callable, instance, visibility, declared_by: declared_by.to_vec() };
+    let method_held = Method { name: method.to_vec(), callable, instance, visibility, declared_by: declared_by.to_vec() };
     held.methods.insert(folded(method), method_held);
 }
 
@@ -553,7 +557,8 @@ impl Names {
         for (&(name, call), instance) in methods.chain(class.statics.iter().map(|method| (method, false))) {
             let callable = Callable { call, context: std::ptr::null() };
             let declared_by = class.name.to_vec();
-            let method = Method { callable, instance, visibility: Visibility::Public, declared_by };
+            let method =
+                Method { name: name.to_vec(), callable, instance, visibility: Visibility::Public, declared_by };
             held.methods.insert(folded(name), method);
         }
     }
@@ -938,6 +943,28 @@ pub fn has_method(class: &[u8], method: &[u8]) -> bool {
     let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
 
     names.classes.get(&names.named(class)).is_some_and(|held| held.methods.contains_key(&folded(method)))
+}
+
+/// How a method was declared, as reflection describes it.
+pub(crate) struct Reflected {
+    pub(crate) name: Vec<u8>,
+    pub(crate) declared_by: Vec<u8>,
+    pub(crate) visibility: Visibility,
+    /// Whether it takes its object first.
+    pub(crate) instance: bool,
+}
+
+/// How the class's method of the name was declared.
+pub(crate) fn method_declared(class: &[u8], method: &[u8]) -> Option<Reflected> {
+    let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
+    let held = names.classes.get(&names.named(class))?.methods.get(&folded(method))?;
+
+    Some(Reflected {
+        name: held.name.clone(),
+        declared_by: held.declared_by.clone(),
+        visibility: held.visibility,
+        instance: held.instance,
+    })
 }
 
 /// Whether `call_value` of it would call something where the running call is made, as PHP's `is_callable` asks.
