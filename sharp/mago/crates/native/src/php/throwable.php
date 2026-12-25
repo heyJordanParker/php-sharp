@@ -58,6 +58,12 @@ class Exception implements Throwable
     {
         return $this->line;
     }
+
+    public function __sharpSite(string $file, int $line): void
+    {
+        $this->file = $file;
+        $this->line = $line;
+    }
 }
 
 class ErrorException extends Exception {}
@@ -118,6 +124,12 @@ class Error implements Throwable
     public function getLine(): int
     {
         return $this->line;
+    }
+
+    public function __sharpSite(string $file, int $line): void
+    {
+        $this->file = $file;
+        $this->line = $line;
     }
 }
 

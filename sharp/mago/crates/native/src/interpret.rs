@@ -559,6 +559,8 @@ enum By {
     Look,
     /// The first value without the entry the others lead to.
     Unset,
+    /// The first value, an exception made at the file and line the others give.
+    Sited,
 }
 
 struct Code {
@@ -912,6 +914,10 @@ fn run_frames(
                             let base = given.next().unwrap_or(Mixed::Null);
                             names::unset_path(base, &given.collect::<Vec<_>>())
                         }
+                        (By::Sited, _) => match <[Mixed; 3]>::try_from(given) {
+                            Ok([made, file, line]) => names::sited(made, file, line),
+                            Err(_) => return Err(Fault::Form),
+                        },
                         (By::Static, [class, held, ..]) => names::invoke_static(class, held, given, from),
                         (By::Function, [held, ..]) => names::invoke_function(held, given),
                         (By::Object, [held, ..]) => names::invoke_method(held, given, from),
