@@ -1629,3 +1629,31 @@ pub fn quoted_printable_decode(text: &[u8]) -> Vec<u8> {
 
     written
 }
+
+/// PHP's `PATHINFO_ALL`.
+pub const PATHINFO_ALL: i64 = 15;
+
+/// The parts of `path` that `flags` ask of PHP's `pathinfo`, in PHP's order.
+#[must_use]
+pub fn pathinfo(path: &[u8], flags: i64) -> Vec<(&'static [u8], &[u8])> {
+    let mut parts: Vec<(&[u8], &[u8])> = Vec::with_capacity(4);
+    let folder = dirname(path, 1).unwrap_or_default();
+    if flags & 1 != 0 && !folder.is_empty() {
+        parts.push((b"dirname", folder));
+    }
+    let name = basename(path, b"");
+    if flags & 2 != 0 {
+        parts.push((b"basename", name));
+    }
+    let dot = memrchr(b'.', name);
+    if flags & 4 != 0
+        && let Some(dot) = dot
+    {
+        parts.push((b"extension", &name[dot + 1..]));
+    }
+    if flags & 8 != 0 {
+        parts.push((b"filename", &name[..dot.unwrap_or(name.len())]));
+    }
+
+    parts
+}

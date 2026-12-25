@@ -127,6 +127,41 @@ pub(crate) fn read_for(function: &str, path: &[u8], warn: &mut Warn<'_>) -> Opti
         .ok()
 }
 
+/// PHP's `GLOB_ONLYDIR`, which the C library's `glob` doesn't take.
+const GLOB_ONLYDIR: i64 = 1 << 30;
+
+/// PHP's `GLOB_AVAILABLE_FLAGS`.
+const GLOB_FLAGS: i64 = 1_073_746_108;
+
+/// PHP's `glob`: the paths the C library finds for the pattern, or `None` where it returns false.
+pub fn glob(pattern: &[u8], flags: i64, warn: &mut Warn<'_>) -> Option<Vec<Vec<u8>>> {
+    if flags & GLOB_FLAGS != flags {
+        warn("glob(): At least one of the passed flags is invalid or not supported on this platform");
+        return None;
+    }
+    let pattern = CString::new(pattern).ok()?;
+    // SAFETY: a `glob_t` of zeros is the empty one `glob` fills.
+    let mut found: libc::glob_t = unsafe { std::mem::zeroed() };
+    let asked = (flags & !GLOB_ONLYDIR) as libc::c_int;
+    // SAFETY: the pattern ends in a NUL, and `found` lives past the call.
+    let status = unsafe { libc::glob(pattern.as_ptr(), asked, None, &raw mut found) };
+    let paths = (status == 0).then(|| {
+        (0..found.gl_pathc)
+            .map(|at| {
+                // SAFETY: `gl_pathv` holds `gl_pathc` strings that end in a NUL.
+                let path = unsafe { *found.gl_pathv.add(at as usize) };
+                // SAFETY: as above.
+                unsafe { CStr::from_ptr(path) }.to_bytes().to_vec()
+            })
+            .filter(|path| flags & GLOB_ONLYDIR == 0 || std::fs::metadata(local(path)).is_ok_and(|held| held.is_dir()))
+            .collect()
+    });
+    // SAFETY: `found` is the one `glob` filled, freed once.
+    unsafe { libc::globfree(&raw mut found) };
+
+    paths.or_else(|| (status == libc::GLOB_NOMATCH).then(Vec::new))
+}
+
 /// PHP's `FILE_APPEND`.
 pub const FILE_APPEND: i64 = 8;
 

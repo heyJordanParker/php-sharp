@@ -302,6 +302,10 @@ fn main() {
             let text = std::fs::read(black_box(&file)).unwrap_or_default();
             ini_file::parse(&text, true, ini_file::Mode::Normal, b"Unknown", &mut |_| {})
         });
+        case("pathinfo", size, None, || string::pathinfo(black_box(data), string::PATHINFO_ALL));
+        case("readfile", size, None, || std::fs::read(black_box(&file)));
+        let named = file.as_os_str().as_encoded_bytes();
+        case("glob", size, None, || sharp_runtime::file::glob(black_box(named), 0, &mut |_| {}));
         answered!("strnatcmp", size, |v| text(v), string::natural_order(black_box(data), black_box(data), false));
         answered!("strnatcasecmp", size, |v| text(v), string::natural_order(black_box(data), black_box(data), true));
         answered!("quoted_printable_encode", size, |v| v, string::quoted_printable_encode(black_box(data)));
@@ -603,6 +607,7 @@ fn sorts() {
             copy
         });
         compared_cases(size, &ints);
+        case("array_rand", size, None, || array::array_rand(black_box(&ints), 2));
         let mut named = Array::new();
         for n in 0..count {
             named.insert(Key::Text(Text::new(format!("Key{n}").into_bytes())), Mixed::Int(n));
