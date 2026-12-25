@@ -1,0 +1,112 @@
+//! PHP's built-in classes, and the properties of an object the program doesn't hold by its class.
+
+use mago_syntax::cst::Access;
+use mago_syntax::cst::ClassLikeMemberSelector;
+use mago_syntax::cst::Expression;
+use mago_syntax::cst::Instantiation;
+use mago_syntax::cst::PropertyAccess;
+use mago_syntax::cst::Variable;
+
+use super::Body;
+use super::Front;
+use super::Value;
+use super::full_name;
+use crate::front::Unsupported;
+use crate::mir;
+use crate::mir::Type;
+
+impl Front<'_> {
+    /// `new` of a built-in class that no file declares in its place.
+    pub(super) fn built_in_new(
+        &mut self,
+        body: &mut Body,
+        new: &Instantiation<'_>,
+    ) -> Result<Option<Value>, Unsupported> {
+        let Expression::Identifier(name) = new.class else {
+            return Ok(None);
+        };
+        let Some(unit) = self.classes.get(self.text).and_then(|declared| self.names.get(declared.unit)) else {
+            return Ok(None);
+        };
+        let full = full_name(unit, name);
+        if !full.eq_ignore_ascii_case(b"stdClass") || self.class_at(name).is_some() {
+            return Ok(None);
+        }
+        let written = new.argument_list.as_ref().map_or(&[][..], |list| list.arguments.as_slice());
+        let arguments: Vec<_> = written.iter().map(|argument| argument.value()).collect();
+
+        self.named_call(body, "sharp_new", &[b"stdClass"], &arguments).map(Some)
+    }
+
+    /// Whether the expression holds a value of any type, so the program finds its property by name while it runs.
+    fn loose(&self, body: &Body, expression: &Expression<'_>) -> bool {
+        match expression {
+            Expression::Variable(Variable::Direct(variable)) => {
+                let held = body.names.get(variable.name).and_then(|local| body.locals.get(local.0));
+                variable.name != b"$this" && (self.dynamic() || held == Some(&Type::Mixed))
+            }
+            Expression::Access(Access::Property(access)) => self.loose(body, access.object),
+            Expression::ArrayAccess(_) => true,
+            _ => false,
+        }
+    }
+
+    /// The object and the name of a property that is found while the program runs.
+    fn named_property(
+        &mut self,
+        body: &mut Body,
+        access: &PropertyAccess<'_>,
+    ) -> Result<Option<[mir::Expression; 2]>, Unsupported> {
+        let ClassLikeMemberSelector::Identifier(name) = &access.property else {
+            return Ok(None);
+        };
+        if !self.loose(body, access.object) {
+            return Ok(None);
+        }
+        let object = self.value_of(body, access.object, Type::Mixed)?;
+
+        Ok(Some([object, mir::Expression::Text(name.value.to_vec())]))
+    }
+
+    /// What `$object->name` reads from a value of any type.
+    pub(super) fn loose_read(&mut self, body: &mut Body, access: &Access<'_>) -> Result<Option<Value>, Unsupported> {
+        let Access::Property(access) = access else {
+            return Ok(None);
+        };
+        let held = self.named_property(body, access)?;
+
+        Ok(held.map(|passed| (mir::Expression::Runtime("sharp_property", Type::Mixed, passed.into()), Type::Mixed)))
+    }
+
+    /// Runs a write to the property of a value of any type: `=` where there is no operator, else the operator over what
+    /// the property holds and the value, or 1 where `++` and `--` write none.
+    pub(super) fn loose_write(
+        &mut self,
+        body: &mut Body,
+        target: &Expression<'_>,
+        operator: Option<Option<mir::Binary>>,
+        value: Option<&Expression<'_>>,
+    ) -> Result<Option<mir::Statement>, Unsupported> {
+        let Expression::Access(Access::Property(access)) = target else {
+            return Ok(None);
+        };
+        let Some([object, name]) = self.named_property(body, access)? else {
+            return Ok(None);
+        };
+        let operand = match value {
+            Some(value) => self.value(body, value)?,
+            None => (mir::Expression::Int(1), Type::Int),
+        };
+        let written = match operator {
+            None => operand,
+            Some(operator) => {
+                let read = vec![object.clone(), name.clone()];
+                let current = (mir::Expression::Runtime("sharp_property", Type::Mixed, read), Type::Mixed);
+                self.combined(target, operator, current, operand)?
+            }
+        };
+        let passed = vec![object, name, super::boxed(written.1, written.0)];
+
+        Ok(Some(mir::Statement::Evaluate(mir::Expression::Runtime("sharp_property_set", Type::Mixed, passed))))
+    }
+}
