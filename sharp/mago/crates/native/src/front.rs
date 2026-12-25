@@ -5814,7 +5814,22 @@ impl<'program> Front<'program, '_> {
             Some(hint) => self.value_type(body, hint)?,
             None => self.type_of(body, declaration.value)?,
         };
-        let value = self.expression_as(body, declaration.value, Some(kind))?;
+        // A literal whose values are all `null` has no `Map`'s type of its own, so the written one gives it.
+        let value = match (declaration.hint, declaration.value.unparenthesized()) {
+            (Some(hint), Expression::Array(array)) if self.table_of(body, declaration.value)?.is_none() => {
+                let scope: Vec<Vec<u8>> = body.arguments.iter().map(|(name, _)| name.clone()).collect();
+                let written = self.written(hint, &scope)?.with(body.arguments);
+                let types = match written {
+                    Some(written) => self.table_types(body.tables, &written, declaration.value)?,
+                    None => None,
+                };
+                match types {
+                    Some(types) => self.entries(body, declaration.value, array, types)?,
+                    None => self.expression_as(body, declaration.value, Some(kind))?,
+                }
+            }
+            _ => self.expression_as(body, declaration.value, Some(kind))?,
+        };
 
         Ok(self.declare(body, name.value, name.span.start.offset, kind, value))
     }
@@ -7185,9 +7200,21 @@ impl<'program> Front<'program, '_> {
         array: &Array<'_>,
     ) -> Result<mir::Expression, Unsupported> {
         // An empty literal has no type of its own, and the checker gives the place it lands in one.
-        let Some((key, value)) = self.table_of(body, expression)? else {
+        let Some(types) = self.table_of(body, expression)? else {
             return self.refuse(expression, "A `Map` or `Set` literal whose types the checker does not give");
         };
+
+        self.entries(body, expression, array, types)
+    }
+
+    /// The `Map` of the key and value types, or the `Set` of the element type, that `array` writes.
+    fn entries(
+        &self,
+        body: &mut Body<'_>,
+        expression: &Expression<'_>,
+        array: &Array<'_>,
+        (key, value): (Type, Option<Type>),
+    ) -> Result<mir::Expression, Unsupported> {
         let mut entries = Vec::new();
         for element in array.elements.iter() {
             entries.push(match (element, value) {
