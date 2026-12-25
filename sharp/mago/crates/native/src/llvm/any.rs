@@ -12,6 +12,7 @@ use inkwell::values::IntValue;
 use inkwell::values::PointerValue;
 
 use super::COUNTED_TAG;
+use super::ExceptionLayout;
 use super::Failure;
 use super::Layout;
 use super::Writer;
@@ -91,6 +92,34 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             let held = self.builder.build_ptr_to_int(held, self.context.i64_type(), "")?;
             let table = self.builder.build_ptr_to_int(table, self.context.i64_type(), "")?;
             let same = self.builder.build_int_compare(IntPredicate::EQ, held, table, "")?;
+            one = self.builder.build_or(one, same, "")?;
+        }
+        self.builder.build_unconditional_branch(done)?;
+
+        self.builder.position_at_end(done);
+        let result = self.builder.build_phi(self.context.bool_type(), "")?;
+        result.add_incoming(&[(&self.context.bool_type().const_zero(), before), (&one, reads)]);
+        self.release(value)?;
+
+        Ok(result.as_basic_value().into_int_value())
+    }
+
+    /// Whether the exception is not null and holds one of `tags`.
+    pub(super) fn thrown_is(&mut self, tags: &[u64], value: &'body Expression) -> Result<IntValue<'context>, Failure> {
+        let value = self.value(value)?;
+        let exception = value.into_pointer_value();
+        let none = self.builder.build_is_null(exception, "")?;
+        let before = self.builder.get_insert_block().ok_or(Failure::new("no block to write"))?;
+        let (reads, done) = (self.block("reads"), self.block("tested"));
+        self.builder.build_conditional_branch(none, done, reads)?;
+
+        self.builder.position_at_end(reads);
+        let integer = self.context.i64_type();
+        let slot = self.builder.build_struct_gep(self.exception.object, exception, ExceptionLayout::KIND, "")?;
+        let kind = self.builder.build_load(integer, slot, "")?.into_int_value();
+        let mut one = self.context.bool_type().const_zero();
+        for tag in tags {
+            let same = self.builder.build_int_compare(IntPredicate::EQ, kind, integer.const_int(*tag, false), "")?;
             one = self.builder.build_or(one, same, "")?;
         }
         self.builder.build_unconditional_branch(done)?;

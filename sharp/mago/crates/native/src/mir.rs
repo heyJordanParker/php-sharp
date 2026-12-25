@@ -460,6 +460,8 @@ pub enum Expression {
     IsKind(Type, Box<Expression>),
     /// Whether a value of any type is an object of one of the classes.
     IsOf(Vec<ClassId>, Box<Expression>),
+    /// Whether the exception is there and holds one of the tags.
+    ThrownIs(Vec<u64>, Box<Expression>),
     /// A value of any type as the type it is, which a test or the checker proved.
     Unboxed(Type, Box<Expression>),
     /// A new `Map` or `Set` of the keys of the type, each with its value for a `Map`, which `counted` says is counted.

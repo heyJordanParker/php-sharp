@@ -5930,6 +5930,14 @@ public class Commands
         this.console.writeLine(`${found.count()}`);
         this.console.writeLine(`${this.mailer.send()} ${this.receipt.send()} ${this.store.name()}`);
         this.console.writeLine(`${this.mailer.send("now")} ${this.mailer.send(times: 3)}`);
+        try {
+            throw new ArgumentException("bad");
+        } catch (Throwable failure) {
+            this.console.writeLine(`${failure is ArgumentException} ${failure is InvalidOperationException}`);
+            if (failure is ArgumentException argument) {
+                this.console.writeLine(argument.getMessage());
+            }
+        }
         for (let i = 0; i < this.rules.count(); i++) {
             this.console.writeLine(this.rules[i].name());
         }
@@ -5938,7 +5946,7 @@ public class Commands
 SHARP
 "$sharp" debug native "$project/modules" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
 SHARP_HOME=/srv "$project/modules" > modules.out
-printf '%s\n' '1 1' '2 1 memory' 'memory label 2' /srv /srv SHARP_HOME gone / '1 true' 0 'sent 1 queued 2 memory' 'now 1 sent 3' tax discount \
+printf '%s\n' '1 1' '2 1 memory' 'memory label 2' /srv /srv SHARP_HOME gone / '1 true' 0 'sent 1 queued 2 memory' 'now 1 sent 3' 'true false' bad tax discount \
     'cursor closed' 'journal closed' | diff - modules.out
 SHARP_ENV=Production SHARP_HOME=/srv "$project/modules" > production.out
 grep -qx '2 1 disk' production.out
