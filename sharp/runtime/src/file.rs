@@ -94,6 +94,12 @@ pub fn is_writable(path: &[u8]) -> bool {
     access(path, libc::W_OK)
 }
 
+/// PHP's `is_executable`.
+#[must_use]
+pub fn is_executable(path: &[u8]) -> bool {
+    access(path, libc::X_OK)
+}
+
 fn access(path: &[u8], mode: libc::c_int) -> bool {
     let Ok(path) = CString::new(local(path).as_bytes()) else {
         return false;
