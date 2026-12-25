@@ -60,6 +60,7 @@ use crate::mir::MixedOperator;
 use crate::mir::Type;
 
 mod closures;
+mod lambda;
 mod magic;
 mod scope;
 mod script;
@@ -126,6 +127,7 @@ pub fn lower(
         runs_text: false,
         foreign: HashSet::default(),
         caught: Vec::new(),
+        lambdas: Vec::new(),
     };
     // The first function may be asked for by its class's last part, when one class has it.
     let by_last = || front.classes.iter().position(|declared| declared.name.eq_ignore_ascii_case(class));
@@ -377,6 +379,8 @@ struct Front<'program> {
     foreign: HashSet<usize>,
     /// The classes each `catch` of a script names, which its types count.
     caught: Vec<Vec<u8>>,
+    /// The closures a script writes.
+    lambdas: Vec<lambda::Lambda>,
 }
 
 /// The locals of the function being written.
@@ -398,6 +402,11 @@ struct Body {
 }
 
 impl Body {
+    /// Where the function holds `$this`, which a closure takes as it takes any variable.
+    fn this(&self) -> mir::Local {
+        self.names.get(b"$this".as_slice()).copied().unwrap_or(mir::Local(0))
+    }
+
     fn temporary(&mut self, kind: Kind) -> mir::Local {
         self.locals.push(kind.0);
         self.classes.push(kind.1);
@@ -1932,7 +1941,7 @@ impl<'program> Front<'program> {
         expression: &Expression<'_>,
     ) -> Result<(mir::Expression, usize), Unsupported> {
         let value = if is_this(expression) && body.names.contains_key(b"$this".as_slice()) {
-            mir::Expression::Local(mir::Local(0))
+            mir::Expression::Local(body.this())
         } else {
             self.value_of(body, expression, Type::Object)?
         };
@@ -1949,7 +1958,7 @@ impl<'program> Front<'program> {
         expression: &Expression<'_>,
     ) -> Result<(mir::Expression, Option<usize>), Unsupported> {
         if is_this(expression) && body.names.contains_key(b"$this".as_slice()) {
-            return Ok((mir::Expression::Local(mir::Local(0)), Some(self.class)));
+            return Ok((mir::Expression::Local(body.this()), Some(self.class)));
         }
 
         match self.value(body, expression)? {
@@ -2521,6 +2530,7 @@ impl<'program> Front<'program> {
                 (_, None) => self.refuse(expression, "A value of a method that gives none"),
             },
             Expression::Instantiation(new) => self.instantiation(body, expression, new),
+            Expression::Closure(_) | Expression::ArrowFunction(_) if self.script => self.lambda_value(body, expression),
             Expression::ConstantAccess(constant) => {
                 let name = constant.name.value();
                 let found = magic::constant(name.strip_prefix(b"\\").unwrap_or(name));
@@ -2605,7 +2615,7 @@ impl<'program> Front<'program> {
             Some((this, name, found)) => {
                 called = name;
                 if this {
-                    receiver = Some(mir::Expression::Local(mir::Local(0)));
+                    receiver = Some(mir::Expression::Local(body.this()));
                 }
                 Some(found)
             }
@@ -2630,7 +2640,7 @@ impl<'program> Front<'program> {
             {
                 return self.refuse(expression, "A call of an instance method by its class");
             }
-            receiver = Some(mir::Expression::Local(mir::Local(0)));
+            receiver = Some(mir::Expression::Local(body.this()));
         }
         if is_static == receiver.is_some() {
             return self.refuse(expression, "A call of a static method on an object, or the reverse");
@@ -2655,7 +2665,7 @@ impl<'program> Front<'program> {
             !(hands_out_this(Node::Method(method)) || scope::runs_text(Node::Method(method)))
                 || body.unset.iter().all(|index| *index < self.used[id.0].properties.len())
         };
-        if matches!(receiver, Some(mir::Expression::Local(mir::Local(0))))
+        if matches!(receiver, Some(mir::Expression::Local(local)) if local == body.this())
             && !body.unset.is_empty()
             && !kept
             && (by_object || reads_this(Node::Method(method)) || scope::runs_text(Node::Method(method)))
@@ -2818,6 +2828,10 @@ impl<'program> Front<'program> {
         call: &FunctionCall<'_>,
     ) -> Result<Value, Unsupported> {
         let Expression::Identifier(name) = call.function else {
+            if self.script {
+                let arguments = self.arguments(call.argument_list.arguments.as_slice())?;
+                return self.value_call(body, call.function, &arguments);
+            }
             return self.refuse(expression, "A call of a computed function");
         };
         let name = name.value().strip_prefix(b"\\").unwrap_or(name.value()).to_ascii_lowercase();
