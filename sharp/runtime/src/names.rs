@@ -456,6 +456,12 @@ fn type_name(value: &Mixed) -> String {
     .to_owned()
 }
 
+/// Whether a function of the name is declared.
+#[must_use]
+pub fn has_function(name: &[u8]) -> bool {
+    NAMES.read().unwrap_or_else(PoisonError::into_inner).functions.contains_key(&folded(name))
+}
+
 /// The class of the object, or else `of`.
 #[must_use]
 pub fn class_of(value: &Mixed, of: &[u8]) -> Vec<u8> {
