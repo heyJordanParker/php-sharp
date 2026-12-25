@@ -7163,7 +7163,6 @@ impl<'program> Front<'program, '_> {
                 builtins::internal(name.value)
             };
             let Some(mut builtin) = builtin else {
-                eprintln!("DBGN {} {}", String::from_utf8_lossy(name.value), arguments.arguments.len());
                 return self.refuse(expression, "A call of this PHP function or native");
             };
             if name.value == b"abs"
