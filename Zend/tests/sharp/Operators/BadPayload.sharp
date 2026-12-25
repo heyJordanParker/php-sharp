@@ -1,6 +1,0 @@
-namespace Billing;
-
-public class BadPayload : InvalidOperationException
-{
-    public BadPayload(string field) : super(field) {}
-}

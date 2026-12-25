@@ -1,5 +1,0 @@
-{
-    "type": "project",
-    "autoload": {"psr-4": {"App\\": "app/"}},
-    "config": {"allow-plugins": {"heyjordanparker/php-sharp-composer": true}}
-}
