@@ -508,8 +508,14 @@ function stubs(string $root): string
         fail('cannot create ' . dirname($folder) . '.');
     }
     $archive = "$folder.tar.gz";
+    // The folder is whole or absent: a run stopped while tar unpacks leaves its files here, which the next run writes
+    // over, and the rename is the last step.
+    $unpacking = "$folder.unpacking";
+    if (!is_dir($unpacking) && !mkdir($unpacking)) {
+        fail("cannot create $unpacking.");
+    }
     $url ='https://codeload.github.com/phpstan/php-8-stubs/tar.gz/refs/tags/' . STUBS_VERSION;
-    foreach ([["$root/sharp/bin/network", 'curl', '-sSfL', '-o', $archive, $url], ['tar', '-xzf', $archive, '-C', dirname($folder)]] as $command) {
+    foreach ([["$root/sharp/bin/network", 'curl', '-sSfL', '-o', $archive, $url], ['tar', '-xzf', $archive, '-C', $unpacking]] as $command) {
         if ($command[0] === 'tar' && hash_file('sha256', $archive) !== STUBS_SHA256) {
             fail("$url does not have the SHA-256 " . STUBS_SHA256 . '.');
         }
@@ -518,6 +524,10 @@ function stubs(string $root): string
             fail(implode(' ', $command) . ' failed.');
         }
     }
+    if (!rename("$unpacking/" . basename($folder), $folder)) {
+        fail("cannot move the unpacked stubs to $folder.");
+    }
+    rmdir($unpacking);
     unlink($archive);
 
     return $folder;
