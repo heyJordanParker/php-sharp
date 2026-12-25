@@ -7,6 +7,7 @@ use std::panic::catch_unwind;
 
 use crate::Scalar;
 use crate::array;
+use crate::child;
 use crate::clock;
 use crate::compiled;
 use crate::console;
@@ -481,7 +482,7 @@ const FUNCTIONS: &[(&str, Function)] = &[
             return Err((b"Error", String::new()));
         }
 
-        Ok(Mixed::Bool(names::has_class(name)))
+        Ok(Mixed::Bool(names::knows(name)))
     }),
     ("register_shutdown_function(callable $callback, mixed ...$args)", |a| {
         handlers::register_shutdown(at(a, 0).clone(), a.get(1..).unwrap_or_default().to_vec());
@@ -551,6 +552,37 @@ const FUNCTIONS: &[(&str, Function)] = &[
         unthrown(Mixed::Bool(found))
     }),
     ("constant(string $name)", |a| unthrown(defined::read(&bytes(at(a, 0))))),
+    ("class_alias(string $class, string $alias, bool $autoload=)", class_alias),
+    ("getmypid()", |_| Ok(Mixed::Int(process::getmypid()))),
+    ("sys_get_temp_dir()", |_| Ok(written(file::sys_get_temp_dir()))),
+    ("escapeshellarg(string $arg)", |a| {
+        let argument = bytes(at(a, 0));
+        if argument.contains(&0) {
+            let why = "escapeshellarg(): Argument #1 ($arg) must not contain any null bytes";
+
+            return Err((b"ValueError", why.to_owned()));
+        }
+
+        Ok(written(process::escapeshellarg(&argument)))
+    }),
+    ("shell_exec(string $command)", |a| {
+        let command = bytes(at(a, 0));
+        let why = match command.as_slice() {
+            [] => "shell_exec(): Argument #1 ($command) must not be empty",
+            held if held.contains(&0) => "shell_exec(): Argument #1 ($command) must not contain any null bytes",
+            held => {
+                let output = child::shell_exec(held, &mut names::warn);
+
+                return Ok(match output {
+                    Some(output) if output.is_empty() => Mixed::Null,
+                    Some(output) => written(output),
+                    None => Mixed::Bool(false),
+                });
+            }
+        };
+
+        Err((b"ValueError", why.to_owned()))
+    }),
 ];
 
 /// The argument at the place, which a function reads only where the table says it is given.
@@ -819,6 +851,29 @@ fn write_to(arguments: &[Mixed], function: &str) -> Given {
             Mixed::Bool(false)
         }
     })
+}
+
+fn class_alias(arguments: &[Mixed]) -> Given {
+    let (class, alias) = (bytes(at(arguments, 0)), bytes(at(arguments, 1)));
+    let class = class.strip_prefix(b"\\").unwrap_or(&class);
+    let alias = alias.strip_prefix(b"\\").unwrap_or(&alias);
+    if arguments.get(2).is_none_or(Mixed::to_bool) {
+        handlers::load_class(class);
+    }
+    if crate::throw::throwing() {
+        return Err((b"Error", String::new()));
+    }
+    if !names::knows(class) {
+        names::warn(&format!("Class \"{}\" not found", String::from_utf8_lossy(class)));
+
+        return Ok(Mixed::Bool(false));
+    }
+    let added = names::declare_alias(class, alias);
+    if !added {
+        names::warn(&format!("Cannot redeclare class {}", String::from_utf8_lossy(alias)));
+    }
+
+    Ok(Mixed::Bool(added))
 }
 
 /// What the function gives, unless what it called has thrown.
