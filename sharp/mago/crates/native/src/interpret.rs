@@ -481,6 +481,15 @@ enum Instruction {
         name: u32,
         to: u32,
     },
+    /// `$held->name` where the name is written out, with the line its warning names. It reads the object where it is,
+    /// with no holder of its own.
+    Property {
+        to: Register,
+        held: Register,
+        name: u32,
+        file: u32,
+        line: u32,
+    },
     /// Reads a variable of a text, which is null where it is unset.
     Defined {
         to: Register,
@@ -1143,6 +1152,13 @@ fn run_frames(
                     if names::is_a(&value!(exception), class) {
                         at = to as usize;
                     }
+                }
+                Instruction::Property { to, held, name, file, line } => {
+                    let held = &value!(held);
+                    let held = if is_unset(held) { &Mixed::Null } else { held };
+                    let (name, file) = (&written.texts[name as usize], &written.texts[file as usize]);
+                    let found = std_class::property(held, name, file, i64::from(line));
+                    value!(to) = called!(found);
                 }
                 Instruction::Defined { to, from } => {
                     value!(to) = if is_unset(&value!(from)) { Mixed::Null } else { value!(from).clone() };
