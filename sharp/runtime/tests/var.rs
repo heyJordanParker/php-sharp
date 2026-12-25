@@ -15,6 +15,15 @@ fn nested() -> Mixed {
 }
 
 #[test]
+fn serialize_writes_every_int_and_length_whole() {
+    let value = Mixed::Array(Array::list([i64::MIN, -10, 0, 9, i64::MAX].map(Mixed::Int)));
+    let stored = "a:5:{i:0;i:-9223372036854775808;i:1;i:-10;i:2;i:0;i:3;i:9;i:4;i:9223372036854775807;}";
+    assert_eq!(serialize(&value), stored.as_bytes());
+    let long = "a".repeat(100);
+    assert_eq!(serialize(&Mixed::text(long.as_bytes())), format!("s:100:\"{long}\";").as_bytes());
+}
+
+#[test]
 fn serialize_writes_phps_stored_form() {
     assert_eq!(serialize(&nested()), b"a:3:{i:0;b:1;i:1;a:2:{i:0;d:1;i:1;N;}i:2;s:3:\"a'\0\";}");
 }
