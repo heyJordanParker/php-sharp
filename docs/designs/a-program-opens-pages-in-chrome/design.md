@@ -6,7 +6,7 @@ The language owner, 12-25:
 
 > right now php# can't natively render a browser on the backend
 
-- `Sharp.Browser`, a package PHP# publishes. PHP# code drives Chrome itself, with no Node, Bun or other package between them.
+- `Sharp.Browser`, PHP# code that drives Chrome itself.
 
 > how would that work & what is a good precedent
 >
@@ -18,7 +18,7 @@ The same day, on that Proposal:
 
 > Why a package instead of in the core library? what's the benefit?
 
-- Chrome's security fixes reach an app by an update of the package, and wait for no release of PHP#. An app that opens no page carries none of its 520 MB.
+- Chrome changes the commands it takes, so the library's code and Chrome have to fit each other, as each version of Playwright fits one Chrome. One line in `sharp.toml` updates both. In the core library, a security fix of Chrome would wait for a release of PHP#, or run with code nobody tested on it.
 
 > Also how fast can we get this? Is Chromium the best base? Any other options?
 
@@ -30,13 +30,12 @@ The same day, on that Proposal:
 >
 > separate work goes in separate threads
 
-- One visitor costs 17 ms here and 152 ms in Playwright. Tests, screen validation, and packages for one platform are each a design of their own.
+- 1,000 visitors who click take 3.1 s here and 7 s in Playwright, with nothing to set. Tests, screen validation, and packages for one platform are designs of their own.
 
 ## Related requests
 
-- **12-24, on npm packages:** "The point is I dind't expect to RUN a bun process." No JavaScript program runs beside the app here. Chrome is the only other program.
-- **12-24:** "we'd implement a second package system??" Chrome installs as every other dependency does, and nothing in `sharp` knows it is a browser.
-- **12-24:** "I want to write full stack apps on php# end to end, natively".
+- **12-24, on npm packages:** "The point is I dind't expect to RUN a bun process." Chrome is the only program beside the app here.
+- **12-24:** "we'd implement a second package system??" Chrome installs as every other dependency does.
 
 ## Problem
 
@@ -58,14 +57,14 @@ The build checks the code that drives a browser, as it checks the rest of the ap
 
 ## Solution
 
-`Sharp.Browser` opens pages in a headless Chrome. The app adds the package `sharp/browser`, which brings its Chrome. One Chrome serves the whole app, and each page is a visitor of its own.
+`Sharp.Browser` opens pages in a headless Chrome, which its package brings. The library starts as many Chromes as the open pages need, and each page is a visitor of its own.
 
 ## User's perspective
 
-- **They can** open any address or their own view, wait for it, read it, click, type, run a script in it, answer or refuse its requests, take a screenshot, and print a PDF.
+- **They can** do each thing under `### Capabilities`.
 - **They no longer** need a TypeScript program, Node or Bun for that.
 - **Stays:** an app without the package.
-- **They give up** about 520 MB in the image of an app with the package, and about 100 MB of memory for each open page. Firefox and Safari's engine are not driven.
+- **They give up** about 520 MB in the image of an app with the package, and up to 100 MB of memory for each open page. Firefox and Safari's engine are not driven.
 
 ## UX
 
@@ -103,23 +102,32 @@ UX.md: none.
 + Sharp.Browser      Page, Locator, Route: what to do, when to wait. PHP# alone
 +   Process            starts Chrome, and holds its pipe
 +   ClientWebSocket    one connection for each of the app's threads
-+     Chrome           draws. One process per site, started with the app's first page
++     Chrome           draws. The first starts with the app's first page
 ```
 
-- **One Chrome per app, though a web app builds its services once per thread.** The first page of any thread starts it, and holds a file only one thread can create. Chrome writes its address, which answers this machine alone, beside that file. The other threads connect there.
-- **It never outlives the app.** Chrome ends when the pipe that `Process.start` holds closes, so also after `kill -9`. When Chrome dies, its open pages throw `BrowserClosedException`, and the next page starts it again.
-- **Each `newContext` is a visitor of its own** inside that Chrome: cookies, storage, size, language, time zone and proxy. `newPage` on the browser makes both, and disposing the page ends both.
-- **With the sandbox on,** a break-in through a page stays in a process that reads no file and no key of the app. `proxy` and `route` decide which addresses a page reaches.
-- **Its cost:** a visitor who opens a page, types, clicks and reads the answer takes 47 ms on a Linux server, where Playwright takes 152 with the same Chrome. 18 of the 47 make the visitor and its tab. So the library keeps a closed tab, emptied of cookies and storage, for the next visitor to the app's own pages. That one takes 17 ms. A stranger's page always gets a new tab.
-- **Many at once:** one Chrome gave 78 visitors a second, and 16 gave 261, because one process of each hands out all its work. A program that needs more makes another `SystemBrowser`. `prototype/measured.md` holds every run.
+- **A new visitor goes to the first Chrome with fewer than four.** When each has four, the library starts another, up to a quarter of the machine's processors, because one Chrome hands out all its work in one process. A Chrome after the first ends with its last visitor.
+- **The app's threads share them.** Each Chrome has a numbered folder that only one thread can create, and writes its address there, which answers this machine alone. Any thread asks a Chrome how many visitors it has, so nobody keeps a second count.
+- **It never outlives the app.** Each ends when the pipe that `Process.start` holds closes, so also after `kill -9`. When one dies, its open pages throw `BrowserClosedException`, and the next page starts it again.
+- **Each `newContext` is a visitor of its own** and starts from nothing, cached files and permissions too. `newPage` on the browser makes both, and disposing the page ends both. No tab is used twice.
+- **With the sandbox on,** a break-in through a page reads no file and no key of the app.
+- **Its cost,** for a visitor who opens a page, types, clicks and reads the answer, on Linux with 32 processors and the same Chrome for both:
+
+```text
+                                      Playwright            this design
+one visitor at a time                 83 ms                 33 ms
+1,000, 32 at once, load 14            146 a second          324 a second
+1,000, 32 at once, load 45 to 120     46 to 107 a second    257 to 278 a second
+```
+
+Playwright ran 32 workers, as its test runner does. `prototype/measured.md` holds every run.
 
 The five questions:
 
-1. Playwright is the one Precedent.
-2. No other Module changes.
-3. The work needs one Chrome, its address, and which page each message belongs to. Chrome keeps the first two, and the library the pages.
-4. Today's Architecture supports it once a native program holds a WebSocket.
-5. An element has one way to be found and one call per action.
+1. Yes, Playwright.
+2. Yes. No other Module changes.
+3. Each Chrome's address, how many visitors it has, and which page each message belongs to. Chrome keeps the first two, and the library the third.
+4. Yes, once a native program holds a WebSocket.
+5. Yes.
 
 Decision, new:
 
@@ -128,9 +136,9 @@ Decision, new:
 +
 +A PHP# program on the server opens web pages, and they have to look and work as a visitor's do. PHP# drives Chrome in its own process, sandboxed, by the DevTools protocol, modelled on Playwright.
 +
-+Rejected: Servo, a browser engine in Rust. It passed 68% of the web platform tests on 12-25, and linked into the app, a break-in would be inside it.
++Rejected: Servo, which passed 68% of the web platform tests on 12-25, and would put a break-in inside the app.
 +
-+Rejected: Lightpanda, a headless browser in Zig. It is several times lighter because it draws nothing, so it can't photograph or print. WebKit's WPE runs on Linux alone.
++Rejected: Lightpanda, which draws nothing, so it can't photograph or print. WebKit's WPE runs on Linux alone.
 +
 +Rejected: Playwright's own package, which runs a Node program beside the app in every language.
 ```
@@ -164,7 +172,7 @@ Playwright's library, with the names of its .NET version.
 Deviations:
 
 - PHP# speaks to Chrome itself, where a Node program does there. Only Chrome is driven, and its sandbox is on.
-- `Browser` is a service of the app, and Chrome starts with the first page. There the app calls `launch`.
+- `Browser` is a service of the app, and stands for as many Chromes as the pages need. There the app calls `launch` for each.
 - A page is acted on through a `Locator` alone, as its docs advise. `evaluate<T>` checks the answer against `T`.
 - Left out: the test runner, traces, videos and visible windows.
 
@@ -229,7 +237,7 @@ Designs:
 
 ## Overlaps
 
-- **Chrome and `Page`.** `TestBrowser` of `a-page-runs-php-sharp-in-the-browser/design.md` had both of its own. `Sharp.Browser` owns them now, and the design of tests in a browser uses it.
+- **Chrome and `Page`.** `Sharp.Browser` owns them, where `TestBrowser` of `a-page-runs-php-sharp-in-the-browser/design.md` had its own.
 
 ## Plan
 
@@ -242,18 +250,20 @@ It starts once packages for one platform and `ClientWebSocket` are on `master`, 
 
 - **Library:** each call has a test on a page the test serves itself, in `sharp/bin/native-program`, on Linux and macOS. 
 - **Install:** `sharp restore` in a project with the package, then again offline: both exit 0. A changed archive is refused by its SHA-256.
-- **Chrome:** `kill -9` of the app leaves no Chrome process 2 seconds later. A page that crashes throws, and another still answers. A web app of 32 threads runs one Chrome.
+- **Chrome:** `kill -9` of the app leaves no Chrome process 2 seconds later. A page that crashes throws, and another still answers. An app of 32 threads on 32 processors runs one Chrome for one page, eight for 32, and one again after they close.
+- **Visitors:** the cookies, storage, cached files, service workers and permissions of one are not there for the next.
 - **Sandbox:** in Docker as root, the first page throws `BrowserSandboxException`. With the user and the profile it names, the page opens.
 
 ## Done when
 
 - On Linux and macOS, the invoice of `## UX` is a PDF of one A4 page with the order's number in its text, and the program under `### API` gives the prices and a full-page PNG.
 - An image from `sharp publish --container` prints the same PDF, with no Node or Bun in it.
-- 1,000 visitors who each open a page, type, click and read the answer take at most a quarter of Playwright's time with 32 workers, with the same Chrome on the same Linux host.
+- 1,000 visitors who open a page, type, click and read the answer take at most half of the time of Playwright's 32 workers, with the same Chrome and host, starts included. The program creates one `SystemBrowser` and sets nothing.
 - Every browser call of those 3,141 lines has its call in `Sharp.Browser`, shown as a list of both.
 
 ## Revisions
 
-- 3: packages for one platform are a design of their own, and a closed tab serves the next visitor. The engines not taken are named.
-- 2: Chrome is a dependency of a PHP# package, nothing in the runtime knows a browser, and the sandbox is on.
+- 4: the library starts the Chromes itself, and every visitor starts from nothing. Refused in 3: a closed tab for the next visitor, and speed the developer had to build.
+- 3: packages for one platform left, and the engines not taken are named.
+- 2: Chrome is a dependency of a PHP# package, and its sandbox is on.
 - 1: the first.
