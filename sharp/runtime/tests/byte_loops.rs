@@ -46,7 +46,8 @@ impl Inputs {
         [start, middle, run(self)].concat()
     }
 
-    /// A host name of up to 5 labels, a few of them too long, and a few of its bytes not a name's.
+    /// A host name of up to 5 labels, a few of them too long, and a few of its bytes not a name's. All are ASCII, since
+    /// the C library of each system reads a higher byte its own way.
     fn name(&mut self) -> Vec<u8> {
         let mut name = Vec::new();
         for label in 0..self.below(6) {
@@ -55,7 +56,7 @@ impl Inputs {
             }
             let length = if self.below(16) == 0 { 60 + self.below(8) } else { self.below(6) };
             for _ in 0..length {
-                name.push(if self.below(24) == 0 { self.below(256) as u8 } else { b"ab0-"[self.below(4)] });
+                name.push(if self.below(24) == 0 { self.below(128) as u8 } else { b"ab0-"[self.below(4)] });
             }
         }
         if self.below(8) == 0 {
