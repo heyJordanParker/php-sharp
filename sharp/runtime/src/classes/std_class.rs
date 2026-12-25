@@ -34,6 +34,8 @@ pub fn property(object: &Mixed, name: &Text, file: &[u8], line: i64) -> Mixed {
 
     find(held, name).unwrap_or_else(|| {
         let class = names::class_of(object, b"");
+        // The warning can run the program's handler, which may drop the object.
+        let _held = held.clone();
         warn(format!("Undefined property: {}::${}", String::from_utf8_lossy(&class), shown(name)));
         Mixed::Null
     })

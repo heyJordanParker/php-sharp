@@ -168,7 +168,13 @@ impl Front<'_> {
         if returns == Type::Array {
             statements.push(mir::Statement::Set(out, mir::Expression::ArrayOf(Vec::new())));
         }
-        statements.push(mir::Statement::ForEach { array: walked, site: None, key: Some(key), value: entry, body: turn });
+        statements.push(mir::Statement::ForEach {
+            array: walked,
+            site: None,
+            key: Some(key),
+            value: entry,
+            body: turn,
+        });
         statements.push(after);
 
         // The number keeps each closure's name, and so its function, its own.

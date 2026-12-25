@@ -933,29 +933,24 @@ fn run_frames(
                             let base = given.next().unwrap_or(Mixed::Null);
                             names::look(base, &given.collect::<Vec<_>>(), from)
                         }
-                        (
-                            By::Property
-                            | By::Set
-                            | By::Isset
-                            | By::Remove
-                            | By::ToArray,
-                            _,
-                        ) => match (by, given.as_slice()) {
-                            (By::Property, [held, Mixed::String(name), Mixed::String(file), Mixed::Int(line)]) => {
-                                std_class::property(held, name, file, *line)
+                        (By::Property | By::Set | By::Isset | By::Remove | By::ToArray, _) => {
+                            match (by, given.as_slice()) {
+                                (By::Property, [held, Mixed::String(name), Mixed::String(file), Mixed::Int(line)]) => {
+                                    std_class::property(held, name, file, *line)
+                                }
+                                (By::Set, [held, Mixed::String(name), value]) => {
+                                    std_class::set_property(held, name, value.clone());
+                                    Mixed::Null
+                                }
+                                (By::Isset, [held, Mixed::String(name)]) => Mixed::Bool(std_class::isset(held, name)),
+                                (By::Remove, [held, Mixed::String(name)]) => {
+                                    std_class::unset(held, name);
+                                    Mixed::Null
+                                }
+                                (By::ToArray, [value]) => Mixed::Array(std_class::to_array(value)),
+                                _ => return Err(Fault::Form),
                             }
-                            (By::Set, [held, Mixed::String(name), value]) => {
-                                std_class::set_property(held, name, value.clone());
-                                Mixed::Null
-                            }
-                            (By::Isset, [held, Mixed::String(name)]) => Mixed::Bool(std_class::isset(held, name)),
-                            (By::Remove, [held, Mixed::String(name)]) => {
-                                std_class::unset(held, name);
-                                Mixed::Null
-                            }
-                            (By::ToArray, [value]) => Mixed::Array(std_class::to_array(value)),
-                            _ => return Err(Fault::Form),
-                        },
+                        }
                         (By::StdClass, _) => std_class::new(),
                         (By::Unpack, _) => {
                             given.iter().for_each(std_class::unpack);
