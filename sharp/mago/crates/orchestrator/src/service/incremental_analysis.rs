@@ -2684,7 +2684,7 @@ impl IncrementalAnalysisService {
         issues.extend(self.before_issues.iter().cloned());
         for (_, state) in states {
             if !state.analysis_issues.is_empty() {
-                issues.extend(state.analysis_issues.iter().cloned());
+                issues.extend(Effects::beside(&state.analysis_issues, &state.project_issues).cloned());
             }
 
             if !state.project_issues.is_empty() {
