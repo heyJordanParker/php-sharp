@@ -157,7 +157,7 @@ fn compile_library(database: &mut Database<'_>) {
         named.extend(heritage.into_iter().flatten());
         // A call of an extension's method names no class, so each method call takes the classes of `string`'s and
         // `List`'s.
-        if Node::Program(program).filter_map(|node| matches!(node, Node::MethodCall(_)).then_some(())).len() > 0 {
+        if !Node::Program(program).filter_map(|node| matches!(node, Node::MethodCall(_)).then_some(())).is_empty() {
             called.extend([b"sharp\\listmembers".to_vec(), b"sharp\\text\\stringmembers".to_vec()]);
         }
     }

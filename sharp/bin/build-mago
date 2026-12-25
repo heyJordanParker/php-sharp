@@ -1691,12 +1691,14 @@ case $mode in
     ;;
   crate)
     # The crate's tests, then its clippy, whose messages print nothing but JSON. Both run, and the build fails when
-    # either did.
+    # either did. A caller whose RUSTC_WORKSPACE_WRAPPER is clippy-driver had each crate linted as the tests' build
+    # compiled it, so no second compile runs.
     failed=()
     cargo_in_target test --workspace --test "${package#mago-}" "$@" -- --test-threads "$jobs" | messages_to_file \
       || failed+=("$package's tests")
     # With cargo's build.warnings = "deny", in the release profile (#977, #1394).
-    CARGO_BUILD_WARNINGS=deny cargo_in_target clippy --profile release -p "$package" --all-targets --keep-going "$@" >> "$messages.part.$$" \
+    [[ ${RUSTC_WORKSPACE_WRAPPER:-} == */clippy-driver ]] \
+      || CARGO_BUILD_WARNINGS=deny cargo_in_target clippy --profile release -p "$package" --all-targets --keep-going "$@" >> "$messages.part.$$" \
       || failed+=("$package's clippy")
     if ((${#failed[@]})); then
       printf 'Failed: %s\n' "${failed[@]}" >&2
