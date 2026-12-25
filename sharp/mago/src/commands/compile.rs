@@ -403,7 +403,7 @@ const COMPILE_LOCK: &str = "compile.lock";
 /// The file in the `.sharp` folder whose exclusive lock each run that writes the folder holds, from before it reads the
 /// folder's record to after it deletes what it did not write, so two runs of one tree take turns on it. It is not
 /// [`COMPILE_LOCK`], which the engine holds while the compile it runs takes this one. The compile keeps it.
-const WRITE_LOCK: &str = "write.lock";
+pub(crate) const WRITE_LOCK: &str = "write.lock";
 
 /// What this process holds of each hosts' folder it compiled into.
 static HOSTS_FOLDERS: Mutex<BTreeMap<PathBuf, HeldFolder>> = Mutex::new(BTreeMap::new());

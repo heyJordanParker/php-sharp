@@ -44,10 +44,10 @@ use mago_syntax::cst::UseItem;
 use mago_syntax::cst::UseItems;
 use mago_syntax::parser::parse_file_with_settings;
 
+use crate::commands::edit::Change;
+use crate::commands::edit::Project;
 use crate::config::Configuration;
 use crate::error::Error;
-use crate::utils::create_orchestrator;
-use crate::utils::write_by_rename;
 
 /// Move a PHP# class, or every class of a namespace, into another namespace.
 #[derive(Parser, Debug)]
@@ -63,8 +63,8 @@ use crate::utils::write_by_rename;
                   A moved namespace takes every PHP# file of its folder, its `Module.sharp` included, and every \
                   module `imports` line and `module :` that names it is rewritten. A folder the move empties is \
                   deleted.\n\n\
-                  A moved class's name inside a string is printed with its place and never rewritten. Run \
-                  `mago analyze` after the move: it reports an import cycle the move made."
+                  A moved class's name inside a string is printed with its place and never rewritten. A move the \
+                  build would refuse, as one that makes an import cycle, changes no file."
 )]
 pub struct MoveCommand {
     /// The full name of the class to move, as `App.Shop.Order`, or of a namespace, as `App.Shop`, to move each of
@@ -76,7 +76,7 @@ pub struct MoveCommand {
 }
 
 /// A project file as the move reads it.
-struct Source {
+pub(crate) struct Source {
     file: Arc<File>,
     is_sharp: bool,
     /// Whether the file is a `.sharphtml` view, which writes `@import` lines and takes its namespace from its folder.
@@ -92,7 +92,7 @@ struct Source {
     names: Vec<(Span, String, bool)>,
     /// Each namespace a module's `imports` line lists, and the module an environment or test module names after `:`.
     listed_namespaces: Vec<Span>,
-    strings: Vec<Span>,
+    pub(crate) strings: Vec<Span>,
     comments: Vec<Span>,
 }
 
@@ -112,9 +112,8 @@ struct Import {
 impl MoveCommand {
     /// Moves the classes the name names into the target namespace and rewrites every file that names them.
     pub fn execute(self, configuration: Configuration, color_choice: ColorChoice) -> Result<ExitCode, Error> {
-        let orchestrator = create_orchestrator(&configuration, color_choice, false, false);
-        let database = orchestrator.load_database(&configuration.source.workspace, false, None, None)?;
-        let files: Vec<Arc<File>> = database.files().filter(|file| file.file_type.is_host()).collect();
+        let mut project = Project::load(&configuration, color_choice)?;
+        let files: Vec<Arc<File>> = project.server.database().files().filter(|file| file.file_type.is_host()).collect();
         // A class's name never depends on how names resolve, so a first read finds every class, which the second
         // resolves each file's names against, as the analyzer scans twice.
         let scanned: Vec<Source> =
@@ -141,7 +140,7 @@ impl MoveCommand {
         });
         let workspace = &configuration.source.workspace;
         let mut manifests = Manifests::default();
-        let mut planned: Vec<(PathBuf, Option<PathBuf>, String)> = Vec::new();
+        let mut planned: Vec<(Arc<File>, PathBuf, Option<PathBuf>, String)> = Vec::new();
         let mut mentions: Vec<String> = Vec::new();
         let mut clashes: Vec<String> = Vec::new();
         for source in &sources {
@@ -184,7 +183,7 @@ impl MoveCommand {
             let shown = relative(workspace, destination.as_ref().unwrap_or(&path));
             mentions.extend(string_mentions(source, &shown, &edits, &rewritten, &moved));
             if destination.is_some() || rewritten != contents {
-                planned.push((path, destination, rewritten));
+                planned.push((Arc::clone(&source.file), path, destination, rewritten));
             }
         }
 
@@ -197,21 +196,28 @@ impl MoveCommand {
             )));
         }
 
+        let mut change = Change { files: Vec::new(), moved: Vec::new() };
+        let mut done = Vec::new();
         let mut left: BTreeSet<PathBuf> = BTreeSet::new();
-        for (path, destination, contents) in planned {
+        for (file, path, destination, contents) in planned {
+            change.files.push((file, contents.into_bytes()));
             match destination {
                 Some(destination) => {
-                    write_by_rename(&destination, contents.as_bytes())?;
-                    std::fs::remove_file(&path)
-                        .map_err(|error| DatabaseError::io(IOAction::DeleteFile, &path, error))?;
-                    println!("moved {} to {}", relative(workspace, &path), relative(workspace, &destination));
+                    done.push(format!("moved {} to {}", relative(workspace, &path), relative(workspace, &destination)));
                     left.extend(path.parent().map(Path::to_path_buf));
+                    change.moved.push((path, destination));
                 }
-                None => {
-                    write_by_rename(&path, contents.as_bytes())?;
-                    println!("rewrote {}", relative(workspace, &path));
-                }
+                None => done.push(format!("rewrote {}", relative(workspace, &path))),
             }
+        }
+        if let Some(refusal) = project.refusal(&configuration, &change)? {
+            eprintln!("{refusal}");
+
+            return Ok(ExitCode::FAILURE);
+        }
+        change.write()?;
+        for line in done {
+            println!("{line}");
         }
         for folder in left.iter().rev() {
             remove_emptied(workspace, folder)?;
@@ -219,6 +225,8 @@ impl MoveCommand {
         for mention in mentions {
             println!("{mention}");
         }
+        // The process ends here, so the analysis is left for the system to free.
+        std::mem::forget(project);
 
         Ok(ExitCode::SUCCESS)
     }
@@ -227,7 +235,7 @@ impl MoveCommand {
 /// Reads `file`: its namespace, the classes it declares, its imports, the names its code writes, each resolved as the
 /// analyzer resolves it, where a class of `namespace_classes` in the file's namespace wins over the standard library's
 /// class of its name (spec section 23), its strings and its comments.
-fn read(configuration: &Configuration, file: Arc<File>, namespace_classes: &NamespaceClasses) -> Source {
+pub(crate) fn read(configuration: &Configuration, file: Arc<File>, namespace_classes: &NamespaceClasses) -> Source {
     let arena = LocalArena::new();
     let program = parse_file_with_settings(&arena, &file, configuration.parser.to_settings());
     let resolved = NameResolver::new(&arena).resolve_in(
