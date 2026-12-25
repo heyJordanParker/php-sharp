@@ -284,7 +284,7 @@ mod text {
     /// The code point, or -1 where PHP gives `false`.
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_mb_ord(text: Taken, encoding: Taken) -> i64 {
-        quietly(|warn| mbstring::mb_ord(&text, Some(&encoding), warn)).ok().flatten().unwrap_or(-1)
+        quietly(|warn| mbstring::mb_ord(&text[..], Some(&encoding), warn)).ok().flatten().unwrap_or(-1)
     }
 
     #[unsafe(no_mangle)]
