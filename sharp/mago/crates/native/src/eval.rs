@@ -144,7 +144,7 @@ fn prepare(script: Script) -> Result<Rc<Prepared>, String> {
     }
     for (class, _, parent, above) in &made {
         if let (Some(identity), Some(held)) = (identities.get_mut(class.0), program.classes.get(class.0)) {
-            *identity = names::declare_interpreted(&held.name, parent, above);
+            *identity = names::declare_interpreted(&held.name, parent);
             names::declare_slots(&held.name, slots(held));
         }
     }
