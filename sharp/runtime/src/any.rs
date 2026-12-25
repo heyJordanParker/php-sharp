@@ -82,7 +82,7 @@ pub unsafe fn boxed(value: *const u8, shape: &[u8]) -> Mixed {
             let mut held = Keyed::of_mixed();
             for (entry, _) in table.iter() {
                 // SAFETY: a key is held as the element's shape says.
-                held.put(entry.clone(), unsafe { boxed_key(entry, element) }.into_slot());
+                held.put(entry.clone(), unsafe { boxed_key(&entry, element) }.into_slot());
             }
 
             Mixed::Set(held)
