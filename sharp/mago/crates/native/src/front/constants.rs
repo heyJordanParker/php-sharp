@@ -1,9 +1,13 @@
 //! `Class<T>.constants()` and `Constant.value()`: the constants a class declares and inherits, spec section 25.
 
+use super::any::any_shape;
+use mago_syntax::cst::ArrayElement;
 use mago_syntax::cst::ClassLikeMember;
+use mago_syntax::cst::ClassLikeMemberSelector;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::Literal;
 use mago_syntax::cst::ModifierSequenceExt;
+use mago_syntax::cst::Node;
 use mago_syntax::cst::Sequence;
 
 use super::Body;
@@ -45,6 +49,22 @@ enum Value {
     Int(i64),
     Float(f64),
     Text(Vec<u8>),
+    List(Vec<Value>),
+    Map(Vec<(Value, Value)>),
+    /// A private or a protected constant of a file that calls no `value()`, so every caller is refused: the word for
+    /// which it is.
+    Hidden(&'static str),
+}
+
+impl Constant {
+    /// A new `List` or `Map` of what a constant every caller reads holds.
+    pub(super) fn held(&self, name: &[u8]) -> Option<mir::Expression> {
+        let (_, value @ (Value::List(_) | Value::Map(_))) = self.value.as_ref()? else {
+            return None;
+        };
+
+        (self.name == name).then(|| collection(&self.written.as_ref()?.with(&[])?, value))?
+    }
 }
 
 impl<'program> Front<'program, '_> {
@@ -54,6 +74,16 @@ impl<'program> Front<'program, '_> {
             ClassLikeMember::Constant(constant) => Some(constant),
             _ => None,
         });
+        // Only its class and those that extend it reach one, so no call of `value()` here means every caller is refused.
+        let reads = !Node::Program(self.checked.program())
+            .filter_map(|node| match node {
+                Node::MethodCall(call) if call.argument_list.arguments.is_empty() => match &call.method {
+                    ClassLikeMemberSelector::Identifier(name) if name.value == b"value" => Some(()),
+                    _ => None,
+                },
+                _ => None,
+            })
+            .is_empty();
         let declared = constants.flat_map(|constant| {
             let spelled = match &constant.hint {
                 Some(hint) => self.hint_text(hint),
@@ -62,11 +92,17 @@ impl<'program> Front<'program, '_> {
             let written = constant.hint.as_ref().and_then(|hint| self.written(hint, &[]).ok());
             // Who calls `value()` is not known here, so only a constant every caller reads has its value.
             let read = !constant.modifiers.contains_private() && !constant.modifiers.contains_protected();
+            let hidden = if constant.modifiers.contains_private() { "private" } else { "protected" };
+            let refused = !read && !reads;
             constant.items.iter().map(move |item| Constant {
                 name: item.name.value.to_vec(),
                 spelled: spelled.clone(),
                 written: written.clone(),
-                value: read.then(|| literal(item.value)).flatten(),
+                value: if refused {
+                    Some((Type::Mixed, Value::Hidden(hidden)))
+                } else {
+                    read.then(|| literal(item.value)).flatten()
+                },
             })
         });
 
@@ -154,20 +190,28 @@ fn value_function(tables: &Tables) -> mir::FunctionId {
             continue;
         };
         let values = declared.reflected_constants.iter().map(|constant| {
-            let value = constant.value.as_ref().map(|(kind, value)| {
-                let value = match value {
-                    Value::Bool(value) => mir::Expression::Bool(*value),
-                    Value::Int(value) => mir::Expression::Int(*value),
-                    Value::Float(value) => mir::Expression::Float(*value),
-                    Value::Text(value) => mir::Expression::Text(value.clone()),
-                };
+            let value = constant.value.as_ref().and_then(|(kind, value)| match value {
+                Value::Hidden(hidden) => {
+                    let message = format!("Cannot access {hidden} constant ");
+                    let message = [message.as_bytes(), &text, b"::", &constant.name].concat();
+                    let message = Box::new(mir::Expression::Text(message));
+                    let error = mir::Expression::Exception(mir::Exception::Error, message);
 
-                mir::Expression::Boxed(*kind, Box::new(value))
+                    Some(mir::Expression::Throw(Box::new(error), Type::Mixed))
+                }
+                Value::List(_) | Value::Map(_) => {
+                    let written = constant.written.as_ref()?.with(&[])?;
+                    let held = collection(&written, value)?;
+
+                    Some(mir::Expression::Collected(any_shape(&written)?, Box::new(held)))
+                }
+                value => Some(mir::Expression::Boxed(*kind, Box::new(scalar(value)?))),
             });
 
             (constant.name.clone(), value.unwrap_or_else(unread))
         });
-        arms.push((text, by_text(values.collect(), name, &unread())));
+        let values = values.collect();
+        arms.push((text, by_text(values, name, &unread())));
     }
     let found = by_text(arms, held, &unread());
 
@@ -199,7 +243,55 @@ fn listed<'tables>(tables: &'tables Tables, declared: &'tables Declared) -> Vec<
     constants
 }
 
+fn scalar(value: &Value) -> Option<mir::Expression> {
+    Some(match value {
+        Value::Bool(value) => mir::Expression::Bool(*value),
+        Value::Int(value) => mir::Expression::Int(*value),
+        Value::Float(value) => mir::Expression::Float(*value),
+        Value::Text(value) => mir::Expression::Text(value.clone()),
+        Value::List(_) | Value::Map(_) | Value::Hidden(_) => return None,
+    })
+}
+
+/// The `List` or `Map` of built-in values that `value` writes, held as the type `written` says.
+fn collection(written: &Concrete, value: &Value) -> Option<mir::Expression> {
+    let built_in = |kind: &Concrete| matches!(kind, Concrete::Value(Type::Int | Type::Bool | Type::Text));
+    match (written, value) {
+        (Concrete::List(element), Value::List(values)) if built_in(element) => {
+            let values = values.iter().map(scalar).collect::<Option<Vec<_>>>()?;
+
+            Some(mir::Expression::List(element.kind().element(), values))
+        }
+        (Concrete::Map(key, held), Value::Map(entries)) if built_in(key) && built_in(held) => {
+            let entry = |(key, value): &(Value, Value)| Some((scalar(key)?, Some(scalar(value)?)));
+            let entries = entries.iter().map(entry).collect::<Option<Vec<_>>>()?;
+
+            Some(mir::Expression::Table { key: key.kind(), values: held.kind().element(), entries })
+        }
+        _ => None,
+    }
+}
+
 fn literal(value: &Expression<'_>) -> Option<(Type, Value)> {
+    if let Expression::Array(array) = value {
+        let element = |value: &Expression<'_>| literal(value).map(|(_, value)| value);
+        let keyed = matches!(array.elements.iter().next(), Some(ArrayElement::KeyValue(_)));
+        let found = if keyed {
+            let entry = |found: &ArrayElement<'_>| match found {
+                ArrayElement::KeyValue(found) => Some((element(found.key)?, element(found.value)?)),
+                _ => None,
+            };
+            Value::Map(array.elements.iter().map(entry).collect::<Option<Vec<_>>>()?)
+        } else {
+            let item = |found: &ArrayElement<'_>| match found {
+                ArrayElement::Value(found) => element(found.value),
+                _ => None,
+            };
+            Value::List(array.elements.iter().map(item).collect::<Option<Vec<_>>>()?)
+        };
+
+        return Some((Type::Mixed, found));
+    }
     let Expression::Literal(literal) = value else {
         return None;
     };

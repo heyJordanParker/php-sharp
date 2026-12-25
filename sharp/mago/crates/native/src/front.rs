@@ -3618,9 +3618,11 @@ impl<'program> Front<'program, '_> {
                     return None;
                 };
                 let class = self.checked.names().get(&name.name).to_ascii_lowercase();
-                let constants = &body.tables.templates.get(&class)?.constants;
+                let declared = body.tables.templates.get(&class)?;
+                let float = declared.constants.iter().find(|(held, _)| held == read.value);
+                let collection = || declared.reflected_constants.iter().find_map(|held| held.held(read.value));
 
-                constants.iter().find(|(held, _)| held == read.value).map(|(_, value)| mir::Expression::Float(*value))
+                float.map(|(_, value)| mir::Expression::Float(*value)).or_else(collection)
             })
     }
 
@@ -7299,7 +7301,7 @@ impl<'program> Front<'program, '_> {
         [lhs, rhs].into_iter().any(|side| {
             matches!(
                 self.concrete(self.checked.types().expression_type(side), body.arguments),
-                Some(Concrete::Nullable(held)) if matches!(*held, Concrete::Object(_))
+                Some(Concrete::Nullable(held)) if matches!(*held, Concrete::Object(_) | Concrete::Map(..))
             )
         })
     }
