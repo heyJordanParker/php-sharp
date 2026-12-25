@@ -1123,10 +1123,8 @@ docker_run_keeps_linux_builds_in_a_volume() {
   rm -rf "$folder"
   tree="$folder/tree"
   mkdir -p "$tree/sharp/docker/tools" "$folder/bin" "$folder/volumes"
-  cp "$root/sharp/docker/run" "$root/sharp/docker/Dockerfile" "$root/sharp/docker/closure.lean" "$tree/sharp/docker/"
+  cp "$root/sharp/docker/run" "$root/sharp/docker/Dockerfile" "$tree/sharp/docker/"
   cp "$root/sharp/docker/tools/Dockerfile" "$tree/sharp/docker/tools/"
-  printf '#!/bin/sh\n' > "$tree/sharp/docker/lean-imports"
-  chmod +x "$tree/sharp/docker/lean-imports"
   # shellcheck disable=SC2016 # The script is the stub's, whose $ the shell must not expand.
   printf '#!/bin/sh\necho "$*" >> %s/calls\ncase "$1 $2" in\n"volume inspect") test -e "%s/volumes/$3" ;;\n"volume create") touch "%s/volumes/$5" ;;\n"volume ls") echo "gone %s/no-tree"; echo "kept %s" ;;\nesac\n' \
     "$folder" "$folder" "$folder" "$folder" "$tree" > "$folder/bin/docker"
