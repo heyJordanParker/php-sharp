@@ -139,6 +139,10 @@ impl Front<'_> {
         let Some(scope) = body.scope else {
             return self.refuse(node, "Code that runs text outside a method");
         };
+        // The text gets `$this`, and could read a property that has no value yet.
+        if !body.unset.is_empty() {
+            return self.refuse(node, "A text run before every property is set");
+        }
         let this = body.names.get(b"$this".as_slice()).copied();
         let extended = self.extended(self.class);
         if this.is_none() && extended {
