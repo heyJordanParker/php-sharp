@@ -2166,6 +2166,52 @@ try { version_compare(\"1\", \"2\", \"no\"); } catch (ValueError $e) { echo $e->
     Ok(())
 }
 
+/// PHP 8.5 prints these.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_text_dumps_and_stores_its_objects_as_php_does() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Made
+{
+    public static function run(string $view): int
+    {
+        require $view;
+        return 0;
+    }
+}
+";
+    let text = "<?php
+class Held { public $a = 1; protected $b = [2.5, \"x\"]; private $c = null; public $o = null; }
+class Shown { private $secret = 1; public function __debugInfo() { return [\"seen\" => 2]; } }
+class Stored { public $a = 1; protected $b = 2; private $c = 3; public function __serialize() { return [\"k\" => $this->a]; } public function __unserialize(array $d) {} }
+class Slept { public $a = 1; protected $b = 2; private $c = 3; public function __sleep() { return [\"c\", \"a\"]; } }
+$h = new Held(); $h->o = new Held();
+var_dump($h); print_r($h); echo \"\\n\"; var_export($h); echo \"\\n\"; echo str_replace(\"\\0\", \"~\", serialize($h)), \"\\n\";
+var_export([$h->o]); echo \"\\n\"; var_dump([$h->o]);
+var_dump(new Shown()); print_r(new Shown()); echo \"\\n\"; var_export(new Shown()); echo \"\\n\";
+echo serialize(new Stored()), \"\\n\", str_replace(\"\\0\", \"~\", serialize(new Slept())), \"\\n\";
+$s = new stdClass(); $s->x = 1; var_dump($s); echo serialize([$s, $s, 5, $s]), \"\\n\"; echo serialize([1, [2], $h->o, $h->o]) === \"\" ? \"\" : str_replace(\"\\0\", \"~\", serialize([1, [2], $s, $s])), \"\\n\";
+$s->self = $s; var_dump($s); print_r($s); echo \"\\n\"; echo serialize($s), \"\\n\";
+function make() { $t = new stdClass(); return spl_object_id($t); }
+echo make() === make() ? \"same\" : \"other\", \";\", spl_object_id($h) < spl_object_id($h->o) ? \"lt\" : \"ge\", \";\", strlen(spl_object_hash($h)), \"\\n\";
+try { serialize(function () {}); } catch (Exception $e) { echo $e->getMessage(), \"\\n\"; }
+";
+    let folder = tempfile::tempdir()?;
+    let view = folder.path().join("view.php");
+    std::fs::write(&view, text)?;
+    let path = view.as_os_str().as_encoded_bytes().to_vec();
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(path)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"run", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    let said = "object(Held)#1 (4) {\n  [\"a\"]=>\n  int(1)\n  [\"b\":protected]=>\n  array(2) {\n    [0]=>\n    float(2.5)\n    [1]=>\n    string(1) \"x\"\n  }\n  [\"c\":\"Held\":private]=>\n  NULL\n  [\"o\"]=>\n  object(Held)#2 (4) {\n    [\"a\"]=>\n    int(1)\n    [\"b\":protected]=>\n    array(2) {\n      [0]=>\n      float(2.5)\n      [1]=>\n      string(1) \"x\"\n    }\n    [\"c\":\"Held\":private]=>\n    NULL\n    [\"o\"]=>\n    NULL\n  }\n}\nHeld Object\n(\n    [a] => 1\n    [b:protected] => Array\n        (\n            [0] => 2.5\n            [1] => x\n        )\n\n    [c:Held:private] => \n    [o] => Held Object\n        (\n            [a] => 1\n            [b:protected] => Array\n                (\n                    [0] => 2.5\n                    [1] => x\n                )\n\n            [c:Held:private] => \n            [o] => \n        )\n\n)\n\n\\Held::__set_state(array(\n   'a' => 1,\n   'b' => \n  array (\n    0 => 2.5,\n    1 => 'x',\n  ),\n   'c' => NULL,\n   'o' => \n  \\Held::__set_state(array(\n     'a' => 1,\n     'b' => \n    array (\n      0 => 2.5,\n      1 => 'x',\n    ),\n     'c' => NULL,\n     'o' => NULL,\n  )),\n))\nO:4:\"Held\":4:{s:1:\"a\";i:1;s:4:\"~*~b\";a:2:{i:0;d:2.5;i:1;s:1:\"x\";}s:7:\"~Held~c\";N;s:1:\"o\";O:4:\"Held\":4:{s:1:\"a\";i:1;s:4:\"~*~b\";a:2:{i:0;d:2.5;i:1;s:1:\"x\";}s:7:\"~Held~c\";N;s:1:\"o\";N;}}\narray (\n  0 => \n  \\Held::__set_state(array(\n     'a' => 1,\n     'b' => \n    array (\n      0 => 2.5,\n      1 => 'x',\n    ),\n     'c' => NULL,\n     'o' => NULL,\n  )),\n)\narray(1) {\n  [0]=>\n  object(Held)#2 (4) {\n    [\"a\"]=>\n    int(1)\n    [\"b\":protected]=>\n    array(2) {\n      [0]=>\n      float(2.5)\n      [1]=>\n      string(1) \"x\"\n    }\n    [\"c\":\"Held\":private]=>\n    NULL\n    [\"o\"]=>\n    NULL\n  }\n}\nobject(Shown)#3 (1) {\n  [\"seen\"]=>\n  int(2)\n}\nShown Object\n(\n    [seen] => 2\n)\n\n\\Shown::__set_state(array(\n   'secret' => 1,\n))\nO:6:\"Stored\":1:{s:1:\"k\";i:1;}\nO:5:\"Slept\":2:{s:8:\"~Slept~c\";i:3;s:1:\"a\";i:1;}\nobject(stdClass)#3 (1) {\n  [\"x\"]=>\n  int(1)\n}\na:4:{i:0;O:8:\"stdClass\":1:{s:1:\"x\";i:1;}i:1;r:2;i:2;i:5;i:3;r:2;}\na:4:{i:0;i:1;i:1;a:1:{i:0;i:2;}i:2;O:8:\"stdClass\":1:{s:1:\"x\";i:1;}i:3;r:5;}\nobject(stdClass)#3 (2) {\n  [\"x\"]=>\n  int(1)\n  [\"self\"]=>\n  *RECURSION*\n}\nstdClass Object\n(\n    [x] => 1\n    [self] => stdClass Object\n *RECURSION*\n)\n\nO:8:\"stdClass\":2:{s:1:\"x\";i:1;s:4:\"self\";r:1;}\nsame;lt;32\nSerialization of 'Closure' is not allowed\n0\n";
+    assert_eq!(compiled(&program)?, said);
+
+    Ok(())
+}
+
 /// PHP 8.5 prints this line.
 #[cfg(feature = "llvm")]
 #[test]
