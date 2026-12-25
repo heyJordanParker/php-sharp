@@ -11,4 +11,4 @@ PHP#'s command. It creates, checks, compiles, runs, tests and publishes a PHP# p
 - The engine, libexec/sharp/php-http, which runs programs, tests and Composer.
 - The standard library, sharp/composer/library, which ships beside sharp.
 - Composer, libexec/sharp/composer.phar, which resolves and installs packages.
-- Lean, which proves a project's laws on every build.
+- Lean, which PHP#'s build puts into sharp, and which proves a project's laws on every build.

@@ -2908,7 +2908,6 @@ dependencies = [
  "tar",
  "tempfile",
  "tracing",
- "ureq",
  "workspace-hack",
  "zstd",
 ]

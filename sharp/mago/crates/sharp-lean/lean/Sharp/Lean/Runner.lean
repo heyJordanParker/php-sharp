@@ -4,7 +4,7 @@
 Mago writes one `Check` request to standard input and reads the answer from standard output. The request holds the
 source of each generated module its checks reach, and checks, each the generated modules some laws of one `.sharp`
 file reach and the theorems of those laws, after the theorems of each law they call. The runner reads no file of the
-project. It imports the runtime library once, then answers the checks on as many threads as the request asks: for each
+project. It loads the runtime library once, from the memory `sharp-lean save` wrote, then answers the checks on as many threads as the request asks: for each
 check it elaborates the generated modules the check reaches, then each theorem: with its fixed steps when it has them,
 and with Lean's search of `Sharp.Lean.Proof` when it has none or they leave it unproven and the runner imported that
 search. It answers for each law: proven, each case and condition its proof left open with the goal, the law not proven
@@ -13,15 +13,16 @@ a fixed steps text smaller than its search. A generated
 module Lean rejects refuses its check, with the line of its first error. This elaboration is the only one a generated
 module gets: nothing builds the package.
 
-One runner answers every check of a request, so each check shares the one environment the runner imports: the modules
-of the runtime library its modules and checks name, which is all of Lean only when a check names `Sharp.Lean.Proof`. Each generated module is elaborated once per runner, whichever check reaches it first,
+One runner answers every check of a request, so each check shares the one environment the runner loads: the runtime
+library, all of Lean among it, whose search a runner uses only when a check names `Sharp.Lean.Proof`. Each generated module is elaborated once per runner, whichever check reaches it first,
 and a check that reaches it later waits for it. Generated modules are elaborated rather than imported. Each is
 elaborated on the runtime library with exactly the generated modules it imports, transitively, as Lean compiles a module
 from its imports alone, so whether Lean accepts it does not depend on the other modules of its check or of the request.
 A check's theorems are elaborated with exactly the modules the check names, and what they import. A theorem is
 elaborated once per runner when it can be: a later check that calls it gets the declaration Lean added for it, when the
 check's environment holds every constant that declaration uses, and the check that elaborated it goes on with that
-declaration too, so each theorem's heartbeats are the same whichever check elaborated the theorems before it.
+declaration too, so no theorem's heartbeats depend on the work an earlier one's elaboration left behind. They still move by
+a few thousand from run to run.
 
 The runner writes each check's answer as soon as it has it, with the check's index, and says on standard error what each
 check starts: `module <check> <module>` before it elaborates a generated module for it, and `theorems <check>` before it
@@ -226,9 +227,9 @@ def holdsAll (env : Environment) (names : NameSet) : Bool := Id.run do
 /-- The command state after each command of `input` from `parserState` on, elaborated from `commandState` on this
 thread, with the messages of `commandState` and of every command: Lean's frontend clears the messages before it
 elaborates each command, so its state after the last holds only the last one's. Nothing of it runs in a task, so a
-generated module is whole before any theorem elaborates in its environment, and each theorem's heartbeats are the same
-on every run, whichever threads elaborated the modules: with the modules elaborated in tasks, one law of 1,330 counted
-one thousand heartbeats fewer in one compile of two. -/
+generated module is whole before any theorem elaborates in its environment, and no theorem's heartbeats depend on which
+threads elaborated the modules: with the modules elaborated in tasks, one law of 1,330 counted one thousand heartbeats
+fewer in one compile of two. From run to run they still move by a few thousand. -/
 def elaborateCommands (input : Parser.InputContext) (parserState : Parser.ModuleParserState)
     (commandState : Command.State) : IO Command.State := do
   let mut state : Frontend.State := { commandState, parserState, cmdPos := parserState.pos }
@@ -604,10 +605,6 @@ partial def readAll (stream : IO.FS.Stream) (bytes : ByteArray := .empty) : IO B
   let chunk ← stream.read 65536
   if chunk.isEmpty then return bytes else readAll stream (bytes ++ chunk)
 
-/-- Whether the search path holds a build of `module`. -/
-def found (module : Name) : IO Bool := do
-  return (← (← searchPathRef.get).findModuleWithExt "olean" module).isSome
-
 /-- The name of the extension that holds the specialization cache, which the import leaves empty. -/
 def specializationCache : String :=
   "_private.Lean.Compiler.LCNF.Specialize.0.Lean.Compiler.LCNF.Specialize.specCacheExt"
@@ -669,11 +666,33 @@ def importLibrary (library : Array Name) : IO Environment := do
   env ← unsafe Runtime.markPersistent env
   return env
 
-/-- Reads the request to the end of standard input, imports the runtime library its modules and checks import, and
+/-- The modules of the runtime library a generated module or a check may name, in the order a request of Mago's names
+them: the header of a generated module, then Lean's search, which each check names. -/
+def roots : Array Name :=
+  #[`Sharp.Lean.Law, `Sharp.Lean.String, `Sharp.Lean.Map, `Sharp.Lean.Interface, `Sharp.Lean.Proof]
+
+/-- The file beside the runner that holds the memory of the runtime library it imported. -/
+def image : IO System.FilePath := return (← IO.appDir) / "library.image"
+
+/-- Imports the runtime library and writes its memory to [`image`], closures among it, so only the program that wrote
+the file reads it. -/
+unsafe def save : IO Unit := do
+  initSearchPath (← findSysroot)
+  enableInitializersExecution
+  let env ← importLibrary roots
+  let _ ← CompactedRegion.save (← image) `Sharp.Library env #[] none (allowClosures := true)
+
+/-- The environment of the runtime library [`save`] wrote, mapped from [`image`]. -/
+unsafe def load : IO Environment := do
+  enableInitializersExecution
+  let (env, _) ← CompactedRegion.read (α := Environment) (← image) #[]
+  return env
+
+/-- Reads the request to the end of standard input, loads the runtime library, and
 answers its checks on the threads it asks for, each taking the next check no thread took. Each answer is written to
 standard output as soon as its check has it, in the order the checks finish. Any other failure ends the runner with its
 message on standard error. -/
-def respond : IO Unit := do
+unsafe def respond : IO Unit := do
   let bytes ← readAll (← IO.getStdin)
   let decode {α : Type} (body : Decode α) : IO α :=
     IO.ofExcept <| (((do let _ ← kind; body).run' 0).run bytes).mapError IO.userError
@@ -681,24 +700,15 @@ def respond : IO Unit := do
   unless requested == checkRequest do throw <| IO.userError s!"unknown law request kind {requested}"
   let (threads, heartbeats, stepsHeartbeats, stopped, sources, checks) ←
     decode (do return ((← u32).toNat, (← u32).toNat, (← u32).toNat, ← many string, ← many source, ← many check))
-  -- The runtime library: each module outside `Code` that a generated module or a check names, and the search path
-  -- holds. A generated module that names one it does not hold is rejected alone.
-  let mut wanted : Array Name := #[]
   let mut imports : NameMap (Array Name) := {}
   for source in sources do
-    let imported := (← parse source).2.2.2
-    imports := imports.insert (nameOf source.name) (imported.filter isGenerated)
-    for module in imported do
-      unless isGenerated module || wanted.contains module do wanted := wanted.push module
-  for request in checks do
-    for module in request.modules do
-      unless isGenerated module || wanted.contains module do wanted := wanted.push module
-  let library ← wanted.filterM found
-  let env ← importLibrary library
+    imports := imports.insert (nameOf source.name) ((← parse source).2.2.2.filter isGenerated)
+  -- A generated module that imports a module the library does not hold is rejected alone.
+  let env ← load
   let shared : Shared := {
     sources := sources.foldl (fun sources source => sources.insert (nameOf source.name) source) {}
     library := env
-    searches := library.contains `Sharp.Lean.Proof
+    searches := checks.any (·.modules.contains `Sharp.Lean.Proof)
     stopped := stopped.foldl (fun stopped module => stopped.insert (nameOf module)) {}
     cyclic := cyclicModules imports
     heartbeats
@@ -739,7 +749,6 @@ def respond : IO Unit := do
 
 end Sharp.Runner
 
-unsafe def main : IO Unit := do
-  initSearchPath (← findSysroot)
-  enableInitializersExecution
-  Sharp.Runner.respond
+unsafe def main : List String → IO Unit
+  | ["save"] => Sharp.Runner.save
+  | _ => Sharp.Runner.respond

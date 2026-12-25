@@ -40,7 +40,7 @@ pub(crate) struct Theorem<'theorem> {
 }
 
 /// What the runner gave for one judged theorem: its judgment, how long it took to elaborate and judge it, and the
-/// thousands of heartbeats Lean counted elaborating it, which are the same on every run of the same request.
+/// thousands of heartbeats Lean counted elaborating it, which move by a few thousand between runs of the same request.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Judged {
     pub(crate) judgment: Judgment,
@@ -211,7 +211,7 @@ fn failure(output: &Output, waited: bool) -> io::Error {
 /// it exited, what it wrote, and whether Mago ended it at `library::deadline()`, which counts from the last thing it
 /// wrote.
 fn run(library: &Path, request: &[u8], threads: usize) -> io::Result<(Output, bool)> {
-    library::output_before_deadline(&mut library::runner_command(library, threads)?, request)
+    library::output_before_deadline(&mut library::runner_command(library, threads), request)
 }
 
 /// A `Check` request: the threads to answer on, the heartbeats of each attempt at a theorem and of its fixed steps in
@@ -412,17 +412,11 @@ mod tests {
     use std::path::PathBuf;
 
     use super::*;
-    use crate::library::Toolchain;
-    use crate::read_ahead;
 
     /// The runtime library, built for these tests in a folder of the system's temporary folder, once per library source
     /// and Lean version as Mago builds it, with the Lean a law runs on.
     fn library() -> io::Result<PathBuf> {
-        let Toolchain::Ready(lake) = library::toolchain(&std::env::vars_os().collect()) else {
-            return Err(io::Error::other("no Lean is installed for the law checker, and Mago could not install one"));
-        };
-
-        library::build_in(&std::env::temp_dir().join("mago-sharp-lean-tests"), &lake, &library::CHECKER)
+        library::build_in(&std::env::temp_dir().join("mago-sharp-lean-tests"), &library::CHECKER)
     }
 
     /// The threads, the heartbeats of each theorem and the heartbeats of its fixed steps, in thousands, the tests'
@@ -451,18 +445,6 @@ mod tests {
     /// A check of `modules` with no theorem, which only elaborates them.
     fn elaborating(modules: &[&str]) -> Check<'static> {
         Check { modules: modules.iter().map(|module| (*module).to_owned()).collect(), theorems: Vec::new() }
-    }
-
-    #[test]
-    fn every_file_read_ahead_is_in_the_library_or_in_its_lean() -> io::Result<()> {
-        let library = library()?;
-
-        let files = read_ahead::files(&library, &library::sysroot(&library)?);
-
-        assert!(files.len() > 1_000, "{} files", files.len());
-        assert_eq!(files.iter().filter(|file| !file.is_file()).collect::<Vec<_>>(), Vec::<&PathBuf>::new());
-
-        Ok(())
     }
 
     /// A proof that rests on an axiom outside Lean's three standard ones proves nothing, however it reaches the axiom:

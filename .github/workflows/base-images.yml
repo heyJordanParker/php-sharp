@@ -21,9 +21,6 @@ on:
       - .github/workflows/base-images.yml
       - sharp/docker/Dockerfile
       - sharp/docker/tools/Dockerfile
-      - sharp/docker/lean-imports
-      - sharp/docker/closure.lean
-      - sharp/mago/crates/sharp-lean/lean/Sharp/Lean/*.lean
   pull_request:
     branches:
       - master
@@ -31,9 +28,6 @@ on:
       - .github/workflows/base-images.yml
       - sharp/docker/Dockerfile
       - sharp/docker/tools/Dockerfile
-      - sharp/docker/lean-imports
-      - sharp/docker/closure.lean
-      - sharp/mago/crates/sharp-lean/lean/Sharp/Lean/*.lean
 permissions:
   contents: read
 concurrency:
