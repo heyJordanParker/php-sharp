@@ -1356,39 +1356,64 @@ pub fn str_split(text: &[u8], length: i64) -> Result<std::slice::Chunks<'_, u8>,
     Ok(text.chunks(length))
 }
 
-/// `text` with a backslash before each byte `escape` names, and the byte it gives in its place.
+/// The bytes `escaped` looks at before it decides whether one of them takes a backslash.
+const BLOCK: usize = 32;
+
+/// `text` with a backslash before each byte that `takes` one, and the byte `named` gives in its place.
 #[inline]
-fn escaped(text: &[u8], escape: impl Fn(u8) -> Option<u8>) -> Vec<u8> {
+fn escaped(text: &[u8], takes: impl Fn(u8) -> bool, named: impl Fn(u8) -> u8) -> Vec<u8> {
     let mut written = Vec::with_capacity(text.len() + text.len() / 4);
-    let mut from = 0;
-    for (at, &byte) in text.iter().enumerate() {
-        if let Some(named) = escape(byte) {
-            written.extend_from_slice(&text[from..at]);
-            written.extend_from_slice(&[b'\\', named]);
-            from = at + 1;
+    let escape = |written: &mut Vec<u8>, text: &[u8]| {
+        let mut from = 0;
+        for (at, &byte) in text.iter().enumerate() {
+            if takes(byte) {
+                written.extend_from_slice(&text[from..at]);
+                written.extend_from_slice(&[b'\\', named(byte)]);
+                from = at + 1;
+            }
+        }
+        written.extend_from_slice(&text[from..]);
+    };
+    let (blocks, rest) = text.as_chunks::<BLOCK>();
+    for block in blocks {
+        // With no early return the whole block is compared at once, so a block with nothing to escape is one copy.
+        if block.iter().fold(false, |any, &byte| any | takes(byte)) {
+            escape(&mut written, block);
+        } else {
+            written.extend_from_slice(block);
         }
     }
-    written.extend_from_slice(&text[from..]);
+    escape(&mut written, rest);
 
     written
 }
 
 /// PHP's `addslashes`, which writes a NUL byte as `\0`.
 #[must_use]
+#[allow(clippy::needless_bitwise_bool, reason = "a branch a byte keeps a block from being compared at once")]
 pub fn addslashes(text: &[u8]) -> Vec<u8> {
-    escaped(text, |byte| match byte {
-        0 => Some(b'0'),
-        b'\'' | b'"' | b'\\' => Some(byte),
-        _ => None,
-    })
+    // The compiler compares these four bytes one byte at a time, and `memchr` many.
+    if memchr3(b'\'', b'"', b'\\', text).is_none() && memchr(0, text).is_none() {
+        return text.to_vec();
+    }
+
+    escaped(
+        text,
+        |byte| (byte == 0) | (byte == b'\'') | (byte == b'"') | (byte == b'\\'),
+        |byte| if byte == 0 { b'0' } else { byte },
+    )
 }
 
 /// PHP's `quotemeta`.
 #[must_use]
+#[allow(clippy::needless_bitwise_bool, reason = "a branch a byte keeps a block from being compared at once")]
 pub fn quotemeta(text: &[u8]) -> Vec<u8> {
-    escaped(text, |byte| {
-        matches!(byte, b'.' | b'\\' | b'+' | b'*' | b'?' | b'[' | b'^' | b']' | b'$' | b'(' | b')').then_some(byte)
-    })
+    // `[`, `\`, `]` and `^` are one run of bytes, and `(`, `)`, `*` and `+` another.
+    let takes = |byte: u8| {
+        (byte == b'.') | (byte == b'?') | (byte == b'$') | (byte.wrapping_sub(b'[') < 4) | (byte.wrapping_sub(b'(') < 4)
+    };
+
+    escaped(text, takes, |byte| byte)
 }
 
 /// PHP's `stripslashes`: each backslash is dropped and the byte after it kept, `\0` as a NUL byte.

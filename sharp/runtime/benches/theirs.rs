@@ -489,9 +489,20 @@ fn main() {
         });
         case("soundex", size, None, || {
             let mut code = *b"0000";
-            for (place, letter) in code.iter_mut().zip(black_box(data).iter().filter(|byte| byte.is_ascii_alphabetic()))
-            {
-                *place = letter.to_ascii_uppercase();
+            let (mut written, mut last) = (0, b'0');
+            for letter in black_box(data).iter().filter(|byte| byte.is_ascii_alphabetic()).map(u8::to_ascii_uppercase) {
+                let sound = b"01230120022455012623010202"[usize::from(letter - b'A')];
+                if written == 0 {
+                    code[0] = letter;
+                    written = 1;
+                } else if sound != b'0' && sound != last {
+                    code[written] = sound;
+                    written += 1;
+                }
+                last = sound;
+                if written == code.len() {
+                    break;
+                }
             }
             code
         });
