@@ -31,7 +31,9 @@ const VALUE: &str = "constantValue";
 #[derive(Debug, Clone)]
 pub(super) struct Constant {
     name: Vec<u8>,
-    /// The type it is declared with, or none for one that is not compiled, as that of a constant declared without one.
+    /// The text of the class value of its type, `Any?` for one declared without a type, where the checker keeps it.
+    spelled: Option<Vec<u8>>,
+    /// The type it is written with, none for one that is not compiled.
     written: Option<Written>,
     /// What `value()` gives: none for a value that is not compiled, and for a constant not everyone reads.
     value: Option<(Type, Value)>,
@@ -47,21 +49,22 @@ enum Value {
 
 impl<'program> Front<'program, '_> {
     /// The constants `members` declare, in the order they declare them.
-    pub(super) fn declared_constants(
-        &self,
-        members: &Sequence<'program, ClassLikeMember<'program>>,
-        type_parameters: &[Vec<u8>],
-    ) -> Vec<Constant> {
+    pub(super) fn declared_constants(&self, members: &Sequence<'program, ClassLikeMember<'program>>) -> Vec<Constant> {
         let constants = members.iter().filter_map(|member| match member {
             ClassLikeMember::Constant(constant) => Some(constant),
             _ => None,
         });
         let declared = constants.flat_map(|constant| {
-            let written = constant.hint.as_ref().and_then(|hint| self.written(hint, type_parameters).ok());
+            let spelled = match &constant.hint {
+                Some(hint) => self.hint_text(hint),
+                None => Some(b"Any?".to_vec()),
+            };
+            let written = constant.hint.as_ref().and_then(|hint| self.written(hint, &[]).ok());
             // Who calls `value()` is not known here, so only a constant every caller reads has its value.
             let read = !constant.modifiers.contains_private() && !constant.modifiers.contains_protected();
             constant.items.iter().map(move |item| Constant {
                 name: item.name.value.to_vec(),
+                spelled: spelled.clone(),
                 written: written.clone(),
                 value: read.then(|| literal(item.value)).flatten(),
             })
@@ -122,8 +125,8 @@ impl<'program> Front<'program, '_> {
                 let declaring = Concrete::Object(Instance { class: declaring.to_vec(), arguments: Vec::new() });
                 let declaring = type_text(&tables.templates, &tables.interfaces, &declaring)?;
                 // A constant's type names no type parameter.
-                let kind = constant.written.as_ref()?.with(&[])?;
-                let kind = declared_text(tables, &kind)?;
+                let read = || declared_text(tables, &constant.written.as_ref()?.with(&[])?);
+                let kind = constant.spelled.clone().or_else(read)?;
                 let values = vec![
                     mir::Expression::Text(declaring),
                     mir::Expression::Text(constant.name.clone()),

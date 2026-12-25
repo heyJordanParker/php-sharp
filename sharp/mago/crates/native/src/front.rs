@@ -2819,7 +2819,7 @@ impl<'program> Front<'program, '_> {
                 _ => return self.refuse(member, "An interface member that is not a method or a property to read"),
             }
         }
-        let reflected_constants = self.declared_constants(&interface.members, &type_parameters);
+        let reflected_constants = self.declared_constants(&interface.members);
         // An interface names the interfaces it extends after `:`.
         let implements = self.heritage(interface.inheritance.as_ref(), &type_parameters)?;
 
@@ -3723,7 +3723,7 @@ impl<'program> Front<'program, '_> {
         let reflected = self.reflected(class, &type_parameters)?;
         let members = self.declared_members(class, &type_parameters);
         let reflected_methods = self.declared_reflected_methods(class, &type_parameters);
-        let reflected_constants = self.declared_constants(class.members, &type_parameters);
+        let reflected_constants = self.declared_constants(class.members);
 
         Ok(Declared {
             file: self.checked.file().name.to_vec(),
