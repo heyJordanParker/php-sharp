@@ -343,6 +343,13 @@ struct Field<'program> {
     classes: Vec<u8>,
 }
 
+impl Field<'_> {
+    /// Whether a new object's property holds null before anything sets it, as one with no type does.
+    fn starts_null(&self) -> bool {
+        self.written.is_empty()
+    }
+}
+
 /// What a call by name takes for each method function of each used class.
 type Signatures = HashMap<usize, Vec<(mir::FunctionId, Vec<mir::Taken>)>>;
 
@@ -1793,6 +1800,9 @@ impl<'program> Front<'program> {
         for index in 0..self.used[id.0].properties.len() {
             let property = Rc::clone(&self.used[id.0].properties[index]);
             let Some(default) = property.default else {
+                if property.starts_null() {
+                    continue;
+                }
                 // The constructor that runs checks the ones its own class declares.
                 let held = constructor.map(|(held, _)| self.use_class(held)).transpose()?;
                 if held.is_none_or(|held| index >= self.used[held.0].properties.len()) {
@@ -1860,7 +1870,7 @@ impl<'program> Front<'program> {
                     let set = mir::Expression::SetField(object, id, index, value);
                     statements.push(mir::Statement::Evaluate(set));
                 }
-                None if property.default.is_none() => {
+                None if property.default.is_none() && !property.starts_null() => {
                     body.unset.insert(index);
                 }
                 None => {}
