@@ -50,6 +50,7 @@ use mago_word::word;
 use crate::analyzable::Analyzable;
 use crate::artifacts::AnalysisArtifacts;
 use crate::artifacts::get_expression_range;
+use crate::async_call::expect_value;
 use crate::code::IssueCode;
 use crate::context::Context;
 use crate::context::block::BlockContext;
@@ -497,6 +498,7 @@ pub fn verify_argument_type<'arena>(
     input_expression: &Expression<'arena>,
     invocation_target: &InvocationTarget<'_>,
 ) -> bool {
+    expect_value(context, input_expression.span(), parameter_type);
     let target_kind_str = invocation_target.guess_kind(context);
     let effective_parameter_name = invocation_target.get_effective_parameter_name(argument_offset);
     let argument_label = effective_parameter_name.map_or_else(
