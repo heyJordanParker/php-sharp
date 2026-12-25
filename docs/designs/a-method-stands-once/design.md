@@ -74,9 +74,8 @@ The agent makes `DbContext.columnOf` internal, calls it, and deletes its own. Th
 A block:
 
 ```text
-error[same-block]: these 14 lines of `Worker.handleAnalyzerLifecycleRequest` also stand in
-`Worker.handleProviderRequest`.
-  app/Analysis/Worker.sharp:212
+error[same-block]: these 14 lines of `Refunds.export` also stand in `Orders.export`.
+  app/Refunds/Refunds.sharp:58
   = Help: Move them into one method, and call it from both places.
 ```
 
@@ -139,7 +138,7 @@ PHP#'s library              1,676             3                                 
 the large test project      9,541      35 to 59                                    60
 ```
 
-I read every case in the library, which agents write, and none was two rules that only look equal today. The three methods are `columnOf` and `columnName`, `readComplete` and `readUnion`, and `readDescribeRequest` in two classes. Six more pairs share 60 tokens, and each is one rule in two places. The large project is counted and never read.
+I read every case in the library, which agents write, and none was two rules that only look equal today. The three methods are `columnOf` and `columnName`, `readComplete` and `readUnion`, and `readDescribeRequest` in two classes. Five more pairs share 60 tokens, and each is one rule in two places. None reaches 100. The large project is counted and never read.
 
 **Most copies there are shorter than a block.** It holds 1,672 exact copies of 5 lines or more, tests included, and 62 of 20 lines or more. SonarQube's size stays, because its users run it on every language.
 
