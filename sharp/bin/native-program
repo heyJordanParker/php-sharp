@@ -2059,7 +2059,8 @@ fi
 echo "The native program's properties that run code ran as expected."
 
 # A property's `set` body and `field`, spec section 6.1: every write runs `set`, a constructor's and an initializer's
-# included, and the initial value fills the storage without it.
+# included, and the initial value fills the storage without it. Its observers, spec section 6.2, run only once the
+# object is built.
 cd "$project"
 "$sharp" new console accessors-app
 cd accessors-app
@@ -2097,6 +2098,17 @@ public class Commands
             written += 1;
         }
         this.console.writeLine(`[${loud.code}] [${loud.name}] ${box.held ?? "none"} [${label.code}]`);
+        const gauge = new Gauge() { level: 3 };
+        gauge.level = 3;
+        gauge.level = 5;
+        gauge.level += 1;
+        const copy = gauge with { level: 9 };
+        this.console.writeLine(`${gauge.log()} ${copy.level}`);
+        this.console.writeLine(copy.log());
+        const deep = new Deep();
+        deep.level = 4;
+        deep.depth = 7;
+        this.console.writeLine(`${deep.log()} ${deep.dives}`);
     }
 }
 SHARP
@@ -2150,6 +2162,65 @@ internal class Box<T>
     } = null;
 }
 SHARP
+cat > app/Gauge.sharp <<'SHARP'
+namespace App;
+
+internal class Gauge
+{
+    private List<string> seen = [];
+
+    public int level {
+        get;
+        set;
+        willSet {
+            if (field == value) {
+                return;
+            }
+            this.note(`will ${field} ${value}`);
+        }
+        didSet => this.note(`did ${field} ${value}`);
+    } = 1;
+
+    public Gauge()
+    {
+        this.level = 2;
+    }
+
+    public string log()
+    {
+        let log = "";
+        for (const line of this.seen) {
+            log = `${log}${line};`;
+        }
+        return log;
+    }
+
+    private void note(string line)
+    {
+        this.seen.add(line);
+    }
+}
+SHARP
+cat > app/Deep.sharp <<'SHARP'
+namespace App;
+
+internal class Deep : Gauge
+{
+    public int dives { get; private set; } = 0;
+
+    public int depth { get; set; didSet => this.dive(); } = 0;
+
+    public Deep() : super()
+    {
+        this.depth = 1;
+    }
+
+    private void dive()
+    {
+        this.dives += 1;
+    }
+}
+SHARP
 "$sharp" debug native "$project/accessors" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
 "$project/accessors" > accessors.out
 diff - accessors.out <<'OUTPUT'
@@ -2157,6 +2228,9 @@ diff - accessors.out <<'OUTPUT'
 [b] 8 <t> m
 10 [c] 2
 [e] [loud] kept [99999]
+did 3 3;will 3 5;did 5 5;will 5 6;did 6 6; 9
+did 3 3;will 3 5;did 5 5;will 5 6;did 6 6;
+will 2 4;did 4 4; 1
 OUTPUT
 echo "The native program's set accessors ran as expected."
 
