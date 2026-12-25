@@ -544,6 +544,16 @@ fn hold_again(values: &[Mixed]) -> bool {
     cyclic
 }
 
+/// Whether the array at `object` holds its entries in a table of their own.
+///
+/// # Safety
+///
+/// `object` is a live `Array`, and nothing else writes it now.
+pub(crate) unsafe fn stands_over_a_table(object: NonNull<Header>) -> bool {
+    // SAFETY: the caller's contract above.
+    matches!(unsafe { value::body_of::<Store>(object) }, Store::Table(_))
+}
+
 /// Whether a value is one a cycle can run through.
 pub(crate) fn can_cycle(value: &Mixed) -> bool {
     matches!(value, Mixed::Array(_) | Mixed::Map(_) | Mixed::Set(_) | Mixed::Object(_))
