@@ -144,7 +144,9 @@ pub fn walk(subject: &Mixed, from: usize, keyed: bool, file: &[u8], line: i64) -
         Mixed::Array(array) => entry(array),
         Mixed::Object(object) => {
             object.with_properties(entry).unwrap_or_else(|| {
-                classes::walked(object, from).unwrap_or_else(|| panic!("a `foreach` over a declared class"))
+                classes::walked(object, from)
+                    .or_else(|| classes::iterator::walked(subject, from, keyed))
+                    .unwrap_or_else(|| panic!("a `foreach` over a declared class"))
             })
         }
         _ => {
