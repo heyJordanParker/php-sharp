@@ -776,6 +776,8 @@ pub struct Bound {
     target: Option<Vec<u8>>,
     /// The `SHARP_ENV` that picks its module, for an environment module.
     environment: Option<Vec<u8>>,
+    /// The test file that declares its module, whose tests it serves.
+    test: Option<Vec<u8>>,
     /// What it builds the service from, or why the native compiler builds none from it.
     value: Result<Value, &'static str>,
     lifetime: Lifetime,
@@ -831,7 +833,8 @@ pub fn bindings(
             _ => None,
         };
         let library = checked.file().is_standard_library;
-        bindings.push(Bound { service, target, environment, value, lifetime: binding.lifetime, library });
+        let test = (kind == ModuleKind::Test).then(|| checked.file().name.to_vec());
+        bindings.push(Bound { service, target, environment, test, value, lifetime: binding.lifetime, library });
     }
 
     Ok(bindings)
@@ -905,6 +908,8 @@ struct Container<'tables> {
     choices: usize,
     /// Each `Disposable` service the run keeps, with its `dispose`, in the order they are built.
     disposed: Vec<(mir::Local, mir::FunctionId)>,
+    /// The test file whose test is being built for.
+    test: Option<Vec<u8>>,
     /// The function of each binding's expression that builds a service, numbered from `next`.
     expressions: &'tables mut HashMap<Vec<u8>, mir::FunctionId>,
     next: &'tables mut usize,
@@ -988,9 +993,18 @@ impl Container<'_> {
         let mut candidates: Vec<usize> = (0..bindings.len())
             .filter(|&index| {
                 let bound = &bindings[index];
-                bound.service == *parameter && bound.target.as_deref().is_none_or(|target| requester == Some(target))
+                bound.service == *parameter
+                    && bound.target.as_deref().is_none_or(|target| requester == Some(target))
+                    && bound.test.as_deref().is_none_or(|file| self.test.as_deref() == Some(file))
             })
             .collect();
+        // A test's services are its test module's over the base modules, with no environment module.
+        if self.test.is_some() {
+            candidates.retain(|&index| bindings[index].environment.is_none());
+        }
+        if candidates.iter().any(|&index| bindings[index].test.is_some()) {
+            candidates.retain(|&index| bindings[index].test.is_some());
+        }
         let own = candidates.iter().any(|&index| !bindings[index].library);
         candidates.retain(|&index| bindings[index].library != own);
         // Of one module, a binding for the class wins over one for any class.
@@ -1440,6 +1454,7 @@ impl Tables {
                                 instance: instance.clone(),
                                 class: template.name.clone(),
                                 method: method.name.clone(),
+                                file: template.file.clone(),
                                 label: format!("{name}({label})").into_bytes(),
                                 arguments: given,
                                 function,
@@ -1608,6 +1623,7 @@ impl Tables {
                     locals: Vec::new(),
                     built: HashMap::default(),
                     choices: 0,
+                    test: None,
                     disposed: Vec::new(),
                     expressions: &mut expressions,
                     next: &mut next,
@@ -1649,6 +1665,7 @@ impl Tables {
                 locals: Vec::new(),
                 built: HashMap::default(),
                 choices: 0,
+                test: None,
                 disposed: Vec::new(),
                 expressions: &mut expressions,
                 next: &mut next,
@@ -2877,6 +2894,8 @@ struct TestMethod {
     instance: Instance,
     class: Vec<u8>,
     method: Vec<u8>,
+    /// The file that declares the class, whose test module serves it.
+    file: Vec<u8>,
     /// How `sharp test` shows this run, as `adds(1)`.
     label: Vec<u8>,
     arguments: Vec<mir::Expression>,
@@ -2904,7 +2923,13 @@ fn test_run(container: &mut Container<'_>, tested: &[TestMethod]) -> Result<mir:
     body.push(told("sharp_test_list", Vec::new()));
     let mut runs = Vec::new();
     for test in tested {
+        // Each run gets its own services, as its own object.
+        container.built.clear();
+        container.test = Some(test.file.clone());
         let receiver = container.object(&test.instance)?;
+        if !container.disposed.is_empty() {
+            return Err("A test that takes a `Disposable` service is not compiled yet.".to_owned());
+        }
         let passed = std::iter::once(receiver).chain(test.arguments.iter().cloned()).collect();
         let call = mir::Expression::Call(test.function, passed);
         let call = match test.gives {
@@ -9037,9 +9062,7 @@ impl<'program, 'check> Front<'program, 'check> {
         self.codebase
             .modules
             .iter()
-            .filter(|module| {
-                module.kind != ModuleKind::Test && module.file.as_bytes() == self.checked.file().name.as_ref()
-            })
+            .filter(|module| module.file.as_bytes() == self.checked.file().name.as_ref())
             .flat_map(|module| module.bindings.iter().map(move |binding| (module.kind, binding)))
             .filter_map(|(kind, binding)| {
                 let written = written.iter().find(|written| written.span() == binding.span)?;
