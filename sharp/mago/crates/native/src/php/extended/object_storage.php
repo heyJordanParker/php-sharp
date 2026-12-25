@@ -2,89 +2,89 @@
 
 class SharpSplObjectStorage implements Countable, Iterator, ArrayAccess
 {
-    private $held = null;
+    private $sharpHeld = null;
 
-    private function held()
+    private function sharpHeld()
     {
-        if ($this->held === null) {
-            $this->held = new \SplObjectStorage();
+        if ($this->sharpHeld === null) {
+            $this->sharpHeld = new \SplObjectStorage();
         }
 
-        return $this->held;
+        return $this->sharpHeld;
     }
 
     public function offsetExists($object): bool
     {
-        return $this->held()->offsetExists($object);
+        return $this->sharpHeld()->offsetExists($object);
     }
 
     public function offsetGet($object): mixed
     {
-        return $this->held()->offsetGet($object);
+        return $this->sharpHeld()->offsetGet($object);
     }
 
     public function offsetSet($object, mixed $info = null): void
     {
-        $this->held()->offsetSet($object, $info);
+        $this->sharpHeld()->offsetSet($object, $info);
     }
 
     public function offsetUnset($object): void
     {
-        $this->held()->offsetUnset($object);
+        $this->sharpHeld()->offsetUnset($object);
     }
 
     public function attach(object $object, mixed $info = null): void
     {
-        $this->held()->offsetSet($object, $info);
+        $this->sharpHeld()->offsetSet($object, $info);
     }
 
     public function contains(object $object): bool
     {
-        return $this->held()->offsetExists($object);
+        return $this->sharpHeld()->offsetExists($object);
     }
 
     public function detach(object $object): void
     {
-        $this->held()->offsetUnset($object);
+        $this->sharpHeld()->offsetUnset($object);
     }
 
     public function count(): int
     {
-        return $this->held()->count();
+        return $this->sharpHeld()->count();
     }
 
     public function rewind(): void
     {
-        $this->held()->rewind();
+        $this->sharpHeld()->rewind();
     }
 
     public function valid(): bool
     {
-        return $this->held()->valid();
+        return $this->sharpHeld()->valid();
     }
 
     public function current(): object
     {
-        return $this->held()->current();
+        return $this->sharpHeld()->current();
     }
 
     public function key(): int
     {
-        return $this->held()->key();
+        return $this->sharpHeld()->key();
     }
 
     public function next(): void
     {
-        $this->held()->next();
+        $this->sharpHeld()->next();
     }
 
     public function getInfo(): mixed
     {
-        return $this->held()->getInfo();
+        return $this->sharpHeld()->getInfo();
     }
 
     public function setInfo(mixed $info): void
     {
-        $this->held()->setInfo($info);
+        $this->sharpHeld()->setInfo($info);
     }
 }

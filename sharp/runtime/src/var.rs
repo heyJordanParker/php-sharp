@@ -157,6 +157,25 @@ fn store_object(value: &Mixed, object: &Reference, once: bool, stored: &mut Stor
         };
         store_header(name, held.len(), written);
         store_entries(&held, true, stored, written);
+    } else if let Some(held) = class.form.properties.iter().position(|(name, ..)| name == b"sharpHeld") {
+        let Some(mut data) = extended(value, &class.form.properties[held].2) else {
+            return;
+        };
+        let others = class.form.properties.iter().enumerate().filter(|(at, _)| *at != held);
+        let members = others.map(|(at, (name, visibility, declared_by))| {
+            let key = key_of(&Text::new(mangled(name, *visibility, declared_by)));
+
+            (key, field(at).unwrap_or(Mixed::Null))
+        });
+        let mut array = Array::new();
+        for (key, value) in members {
+            array.insert(key, value);
+        }
+        // A storage writes its properties second, and a list or an array third.
+        let place = if data.len() == 2 { 1 } else { 2 };
+        data.insert(Key::Word(place), Mixed::Array(array));
+        store_header(name, data.len(), written);
+        store_entries(&data, true, stored, written);
     } else if class.form.sleeps {
         let Mixed::Array(wanted) = call(b"__sleep") else {
             let _ = names::raise(b"Error", "serialize() of what __sleep() gave is not answered yet");
@@ -192,6 +211,20 @@ fn store_object(value: &Mixed, object: &Reference, once: bool, stored: &mut Stor
         }
     }
     written.push(b'}');
+}
+
+/// What the built-in object writes that an object of a class extending a built-in class keeps, read in the scope of
+/// the class written in the built-in's place.
+fn extended(value: &Mixed, scope: &[u8]) -> Option<Array> {
+    let held = names::invoke_method(b"sharpHeld", vec![value.clone()], scope);
+    let Mixed::Object(_) = &held else {
+        return None;
+    };
+    let held_class = names::class_of(&held, b"");
+    match names::invoke_method(b"__serialize", vec![held], &held_class) {
+        Mixed::Array(data) => Some(data),
+        _ => None,
+    }
 }
 
 impl Stored {
