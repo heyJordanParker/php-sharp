@@ -237,7 +237,9 @@ fn compile_library(database: &mut Database<'_>) {
     }
     // Added last, so no class an extension's method makes is followed: most of them the app never calls.
     if named.calls_members {
-        named.called.extend([b"sharp\\listmembers".to_vec(), b"sharp\\text\\stringmembers".to_vec()]);
+        let extensions: [&[u8]; 4] =
+            [b"sharp\\listmembers", b"sharp\\text\\stringmembers", b"sharp\\int", b"sharp\\float"];
+        named.called.extend(extensions.map(<[u8]>::to_vec));
     }
     for mut file in named.files(database) {
         file.file_type = FileType::Host;
