@@ -139,6 +139,7 @@ mod text {
 
     use crate::Warn;
     use crate::csv;
+    use crate::hash;
     use crate::json;
     use crate::mbstring;
     use crate::mixed::Mixed;
@@ -189,6 +190,18 @@ mod text {
                 None
             }
         }
+    }
+
+    /// `Internal.hashValue`: the Argon2id hash of a `Hashed` value's stored text.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_hash_value(stored: Taken) -> Text {
+        Text::new(hash::password_hash(&stored).into_bytes())
+    }
+
+    /// `Internal.verifyHash`: whether `hashed` is the hash of the stored text `stored`.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_verify_hash(hashed: Taken, stored: Taken) -> bool {
+        hash::password_verify(&stored, &hashed)
     }
 
     /// Why `sharp_json_encode` gave none.
