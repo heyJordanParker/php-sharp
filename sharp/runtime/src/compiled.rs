@@ -580,6 +580,10 @@ pub(crate) fn argument(value: Mixed, mask: u64) -> Result<Mixed, Mixed> {
     read_as(value, mask)
 }
 
+/// The value as a place of the types takes it, or the value back where PHP throws a `TypeError`.
+///
+/// # Errors
+///
 /// Gives back a value the types don't take.
 pub fn read_as(value: Mixed, mask: u64) -> Result<Mixed, Mixed> {
     let takes = |bit: u64| mask & bit != 0;
