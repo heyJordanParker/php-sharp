@@ -2275,10 +2275,12 @@ impl<'program> Front<'program, '_> {
                     defaults.push(declared.name.clone());
                     methods.push(declared);
                 }
+                // `init` writes only while a class's object is made, so an interface's read is all it adds.
                 ClassLikeMember::Property(read @ Property::Hooked(property))
-                    if property.hook_list.hooks.len() == 1
+                    if property.hook_list.hooks.iter().any(|hook| hook.name.value.eq_ignore_ascii_case(b"get"))
                         && property.hook_list.hooks.iter().all(|hook| {
-                            hook.name.value.eq_ignore_ascii_case(b"get")
+                            (hook.name.value.eq_ignore_ascii_case(b"get")
+                                || hook.name.value.eq_ignore_ascii_case(b"init"))
                                 && matches!(hook.body, PropertyHookBody::Abstract(_))
                         }) =>
                 {
@@ -2695,6 +2697,11 @@ impl<'program> Front<'program, '_> {
             && let Some(owner) = self.one_enum(found.types.iter(), arguments)
         {
             return Some(owner);
+        }
+        // A union of built-in types holds a value of any type.
+        let built_in = |atomic: &TAtomic| matches!(atomic, TAtomic::Scalar(_) | TAtomic::Array(_));
+        if found.types.len() > 1 && found.types.iter().all(built_in) {
+            return Some(Concrete::Value(Type::Mixed));
         }
         let cases = found.get_enum_cases();
         let (name, _) = *cases.first()?;
@@ -3361,6 +3368,16 @@ impl<'program> Front<'program, '_> {
     }
 
     /// The type `hint` writes, where `scope` names the type parameters in reach.
+    /// Whether `hint` writes a built-in type, or a union of them.
+    fn is_built_in(&self, hint: &Hint<'_>) -> bool {
+        match hint {
+            Hint::Integer(_) | Hint::Float(_) | Hint::Bool(_) | Hint::String(_) => true,
+            Hint::Generic(generic) => matches!(generic.name.value, b"List" | b"Map" | b"Set"),
+            Hint::Union(union) => self.is_built_in(union.left) && self.is_built_in(union.right),
+            _ => false,
+        }
+    }
+
     fn written(&self, hint: &Hint<'_>, scope: &[Vec<u8>]) -> Result<Written, Unsupported> {
         Ok(match hint {
             Hint::Integer(_) => Written::Value(Type::Int),
@@ -3372,6 +3389,10 @@ impl<'program> Front<'program, '_> {
             // What may not be written through a value changes nothing about how it is held.
             Hint::Readonly(readonly) => self.written(readonly.hint, scope)?,
             Hint::Nullable(nullable) => Written::Nullable(Box::new(self.written(nullable.hint, scope)?)),
+            // A union of built-in types holds a value of any type, which its tests tell apart.
+            Hint::Union(union) if self.is_built_in(union.left) && self.is_built_in(union.right) => {
+                Written::Value(Type::Mixed)
+            }
             Hint::Tuple(tuple) => {
                 let elements = tuple.elements.iter().map(|element| self.written(&element.hint, scope));
 
