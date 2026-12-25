@@ -27,7 +27,9 @@ fn unpack_reads_each_code_from_an_offset() {
     let mut warn = |warning: &str| warnings.push(warning.to_owned());
 
     let mut values = |format: &[u8], data: &[u8], offset| {
-        let found = unpack(format, data, offset, &mut warn).ok().flatten().expect("values");
+        let Some(found) = unpack(format, data, offset, &mut warn).ok().flatten() else {
+            panic!("unpack() gave no values");
+        };
 
         let int = |value| if let Mixed::Int(value) = value { value } else { i64::MIN };
 
