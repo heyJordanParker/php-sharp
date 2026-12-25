@@ -442,6 +442,12 @@ fn check_behavior(
         Hint::Generic(_) => display_sharp_type(context, &behavior_type),
         _ => display_class_like_name(context, class.original_name).to_string(),
     };
+    // The property creates its behavior with no arguments, so it reads the constructor's parameters.
+    artifacts.symbol_references.add_reference_to_class_member(
+        &block_context.scope,
+        (class.name, word("__construct")),
+        false,
+    );
     let required = context
         .codebase
         .get_method(class.name, word("__construct"))

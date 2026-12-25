@@ -289,6 +289,8 @@ pub(crate) fn analyze_bindings<'ctx, 'arena>(
     }
     for class in classes {
         artifacts.symbol_references.add_reference(origin, (class, empty_word()), true);
+        // The module reads the constructor's parameters, which change apart from the class.
+        artifacts.symbol_references.add_reference(origin, (class, word("__construct")), true);
     }
 
     Ok(())

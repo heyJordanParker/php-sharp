@@ -4412,10 +4412,32 @@ impl IncrementalAnalysisService {
                     .map(|(symbol, _)| *symbol),
             )
             .collect();
+        // A subclass checks its own declaration against the constructor it inherits, which changes apart from the class.
+        let reconstructed: WordSet = diff
+            .get_changed()
+            .iter()
+            .filter(|(class, member)| {
+                member.as_bytes() == b"__construct" && !diff.get_changed().contains(&(*class, mago_word::empty_word()))
+            })
+            .map(|(class, _)| merged_codebase.class_key(*class))
+            .collect();
+        let subclasses = merged_codebase
+            .class_likes
+            .values()
+            .filter(|class| {
+                !reconstructed.is_empty()
+                    && class
+                        .all_parent_classes
+                        .iter()
+                        .chain(&class.used_traits)
+                        .any(|parent| reconstructed.contains(parent))
+            })
+            .map(|class| ReferenceOrigin::Symbol((class.name, mago_word::empty_word())));
         let readers_of_changed: HashSet<ReferenceOrigin> = changed_symbols
             .iter()
             .flat_map(|symbol| previous_native_symbol_references.referrers_of(symbol))
             .chain(diff.get_changed().iter().map(|symbol| ReferenceOrigin::Symbol(*symbol)))
+            .chain(subclasses)
             .collect();
         let reads_changed = |name: mago_word::Word, file_id: &FileId| {
             readers_of_changed.contains(&ReferenceOrigin::File(name))

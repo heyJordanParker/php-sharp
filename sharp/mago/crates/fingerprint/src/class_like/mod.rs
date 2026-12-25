@@ -958,6 +958,13 @@ impl Fingerprintable for MethodBody<'_> {
     }
 }
 
+/// Whether `method` is its class's constructor: `__construct`, or a PHP# method that names no return type and is not
+/// static, spec section 9.
+fn is_constructor(method: &Method<'_>) -> bool {
+    method.name.value.eq_ignore_ascii_case(b"__construct")
+        || method.function.is_none() && method.return_type_hint.is_none() && !method.is_static()
+}
+
 impl Fingerprintable for Class<'_> {
     #[inline]
     fn fingerprint_with_hasher<H>(
@@ -986,7 +993,21 @@ impl Fingerprintable for Class<'_> {
         self.implements.fingerprint_with_hasher(hasher, resolved_names, options);
         self.inheritance.fingerprint_with_hasher(hasher, resolved_names, options);
         for member in &self.members {
-            member.fingerprint_with_hasher(hasher, resolved_names, options);
+            // A class's signature says of its constructor only that it has it: the constructor's own signature says the
+            // rest, so a change to it reaches the code that creates the class and no other code that names it.
+            match member {
+                ClassLikeMember::Method(method) if options.signature_only && is_constructor(method) => {
+                    "constructor".hash(hasher);
+                    crate::modifier::fingerprint_modifiers(method.modifiers.iter(), hasher, resolved_names, options);
+                    // A promoted parameter declares a property of the class.
+                    for parameter in &method.parameter_list.parameters {
+                        if parameter.is_promoted_property() {
+                            parameter.fingerprint_with_hasher(hasher, resolved_names, options);
+                        }
+                    }
+                }
+                _ => member.fingerprint_with_hasher(hasher, resolved_names, options),
+            }
         }
     }
 }
