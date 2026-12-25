@@ -3440,7 +3440,9 @@ impl<'program> Front<'program, '_> {
                 Type::Int => mir::Expression::IntToText(Box::new(mir::Expression::Local(held))),
                 _ => mir::Expression::Local(held),
             };
-            let rest = [quote, b" is not a valid backing value for enum ", &template.name].concat();
+            // PHP's `ValueError` writes the name with `\`.
+            let full: Vec<u8> = template.name.iter().map(|&byte| if byte == b'.' { b'\\' } else { byte }).collect();
+            let rest = [quote, b" is not a valid backing value for enum ", &full].concat();
             let message = vec![mir::Expression::Text(quote.to_vec()), written, mir::Expression::Text(rest)];
             let thrown = mir::Expression::Exception(mir::Exception::Error, Box::new(mir::Expression::Join(message)));
 
