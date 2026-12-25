@@ -122,10 +122,7 @@ pub enum RoundingMode {
 pub fn round(value: f64, places: i64, mode: RoundingMode) -> f64 {
     let half = matches!(
         mode,
-        RoundingMode::HalfAwayFromZero
-            | RoundingMode::HalfTowardsZero
-            | RoundingMode::HalfEven
-            | RoundingMode::HalfOdd
+        RoundingMode::HalfAwayFromZero | RoundingMode::HalfTowardsZero | RoundingMode::HalfEven | RoundingMode::HalfOdd
     );
 
     half.then(|| round_clear(value, places)).flatten().unwrap_or_else(|| round_checked(value, places, mode))
