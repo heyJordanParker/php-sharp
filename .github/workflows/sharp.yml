@@ -21,11 +21,10 @@ permissions:
 # run uses no Mac, since MAC_TESTS runs only in a land run, so runs at once cost only hosted runners. Each land branch's
 # runs share a group, so a new head pushed to land/<thread id> cancels the branch's earlier run, running or queued: that
 # head was landed again because master moved, so it can never reach master, and 12 such runs held the one Mac for 106 of
-# the 320 minutes after 12-19 00:00Z while 4 changes landed (#2427). A failed job cancels its land run, which can no
-# longer land, so the Mac takes the next land run, as .github/actions/cancel-failed-run explains. A pull request's run
-# runs every job to its end, so one run reports every failure: each of PR #972's runs reported one failed test, as its
-# cancel stopped the jobs that would have printed the rest, and a newer push still cancels it through this group
-# (#983). Each other push and each dispatch runs in a group of its own.
+# the 320 minutes after 12-19 00:00Z while 4 changes landed (#2427). A failed job cancels nothing: every run runs each
+# job to its end, a matrix's too, and skips only a job that needs a failed one, so one run reports every failure, where
+# PR #972's cancelled runs reported one failed test each (#983). Each other push and each dispatch runs in a group of
+# its own.
 concurrency:
   group: >-
     ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.url
@@ -437,6 +436,7 @@ jobs:
   PACKAGES:
     if: *checked
     strategy:
+      fail-fast: false
       matrix:
         runner: [ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.runner }}
@@ -485,6 +485,7 @@ jobs:
   BUILD_MAGO_ENGINE:
     needs: [CHANGES, PACKAGES]
     strategy:
+      fail-fast: false
       matrix:
         include:
           - runner: ubuntu-24.04
@@ -1195,8 +1196,8 @@ jobs:
   # Zend/tests/sharp, which the LINUX slices run in every mode: with it, its fixtures' compile and the tests took 281 s
   # of UPSTREAM's 361 on run 45051337556, the slowest Linux job. UPSTREAM and HOSTS were two jobs of about 2.7 minutes
   # each, and one job asks for one slot of the 8 the test jobs after BUILD_LINUX take, as LINUX's explain. A failed
-  # upstream step fails the job, and FAIL_FAST cancels the run at once, as it did when HOSTS was its own job (#957). It runs only in a land run,
-  # as LINUX's explain (#1345).
+  # upstream step fails the job, as when HOSTS was its own job (#957). It runs only in a land run, as LINUX's explain
+  # (#1345).
   UPSTREAM_AND_HOSTS:
     needs: [CHANGES, BUILD_LINUX]
     if: github.event_name != 'pull_request'
@@ -1954,7 +1955,7 @@ jobs:
       # reclaims stayed the same and its kernel time rose from 261.9 to 516.0 CPU-s (#1394).
       - name: Test PHP# and mago's workspace
         # The last 5 green staging runs' test step took 7 to 9 minutes, so a test that waits forever, as a watch test
-        # whose file event FSEvents lost (#1042), fails the step at 20, and FAIL_FAST ends the run (#1387).
+        # whose file event FSEvents lost (#1042), fails the step at 20 (#1387).
         timeout-minutes: 20
         env:
           MAGO_ENGINE: ${{ github.workspace }}/sharp/build/darwin-arm64/install
@@ -2036,36 +2037,6 @@ jobs:
               echo "$pid had already ended."
             fi
           done < "$RUNNER_TEMP/left"
-  # A land run can no longer land once a job failed, so this cancels the run when one does, as .github/actions/cancel-failed-run
-  # explains: it runs from the run's start, beside every job, names the first failed job's step and output, then cancels
-  # the run after that job ended, so that job keeps its failure conclusion, as GitHub's fail-fast leaves a matrix's.
-  # The jobs of image.yml's IMAGE are jobs of this run, so it watches them too. A pull request's run runs every job to
-  # its end, so its steps skip and the job passes, which CI_PASSED needs.
-  FAIL_FAST:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 240
-    permissions:
-      actions: write
-      contents: read
-    steps:
-      - name: git checkout
-        id: checkout
-        if: *land
-        timeout-minutes: 1 # its longest: 4 s
-        continue-on-error: true
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: &fail-fast-checkout
-          filter: blob:none
-          sparse-checkout-cone-mode: false
-          sparse-checkout: |
-            /.github/
-            /sharp/bin/
-      - name: git checkout, again after a failed first attempt
-        if: steps.checkout.outcome == 'failure'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: *fail-fast-checkout
-      - if: *land
-        uses: ./.github/actions/cancel-failed-run
   # This workflow's one required check. It needs every check job, and fails unless each of them passed, MAC_TESTS,
   # ARCHIVE, IMAGE, LINUX, SPEC and UPSTREAM_AND_HOSTS skipped on a pull request alone: Mago's among them, MAGO_CHECKS and
   # PLAIN_PHP, which runs sharp from Composer on plain PHP. SPEED, which counts what proving and compiling cost (#853),
@@ -2093,7 +2064,6 @@ jobs:
       - MAC_TESTS
       - NATIVE
       - IMAGE
-      - FAIL_FAST
     runs-on: ubuntu-24.04
     permissions:
       actions: write
@@ -2122,10 +2092,9 @@ jobs:
         with: *ci-passed-checkout
       - name: Measure the job's CPU-seconds and peak memory
         uses: ./.github/actions/usage
-      # In a land run FAIL_FAST cancels the jobs still running once a job failed, as .github/actions/cancel-failed-run
-      # explains, and a job cancelled by a run's cancel reads cancelled with only its step failed: run 45507834999 listed
-      # only CI_PASSED as failed, where MAGO (3/5) had failed its step 8. So this names each failed step of the run, with
-      # its job, before the needed jobs' results. It lists the run's jobs from its head commit's check runs, kept to this run, and reads
+      # A job cancelled by a run's cancel reads cancelled with only its step failed: run 45507834999 listed only CI_PASSED
+      # as failed, where MAGO (3/5) had failed its step 8. So this names each failed step of the run, with its job, before
+      # the needed jobs' results. It lists the run's jobs from its head commit's check runs, kept to this run, and reads
       # each failed or cancelled job by its own request, each through sharp/bin/network, which reads again on a server
       # error: the listing of staging run 47235176246's jobs got "HTTP 502: Server Error" on most tries, and failed the
       # run, whose jobs had all passed (#1635). A cancelled job with no failed step is named in the summary as cancelled.
