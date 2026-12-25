@@ -258,7 +258,7 @@ impl Front<'_> {
         let ClassLikeMemberSelector::Identifier(name) = &access.property else {
             return Ok(None);
         };
-        if !self.loose(body, access.object) {
+        if !self.loose(body, access.object) && !self.hooked(access) {
             return Ok(None);
         }
         let object = self.value_of(body, access.object, Type::Mixed)?;
