@@ -63,6 +63,7 @@ use crate::mir::Type;
 mod assign;
 mod classes;
 mod closures;
+mod computed;
 mod constant;
 mod generator;
 mod included;
@@ -73,6 +74,7 @@ mod scope;
 mod script;
 mod switch;
 
+pub use included::REST;
 pub use magic::EVALUATED;
 pub use script::Compiled;
 pub use script::Declaring;
@@ -2880,6 +2882,11 @@ impl<'program> Front<'program> {
             Expression::Identifier(name) => Ok((mir::Expression::Text(name.value().to_vec()), Type::Text)),
             Expression::Closure(_) | Expression::ArrowFunction(_) => self.lambda_value(body, expression),
             Expression::ConstantAccess(constant) => Ok(self.bare_constant(constant)),
+            Expression::Access(Access::ClassConstant(access))
+                if self.script && computed::asks_class_of_value(access) =>
+            {
+                self.class_of_value(body, expression, access.class)
+            }
             Expression::Access(Access::ClassConstant(access)) => match self.scope_class(access) {
                 Some(named) => Ok((named, Type::Mixed)),
                 None => self.class_constant(expression, access),
@@ -3192,6 +3199,9 @@ impl<'program> Front<'program> {
         let arguments = self.arguments(call.argument_list.arguments.as_slice())?;
         if let Some(scope) = body.scope.filter(|_| name == b"extract") {
             return self.extract(body, expression, &arguments, scope);
+        }
+        if self.script && name.eq_ignore_ascii_case(b"get_defined_vars") && arguments.is_empty() {
+            return Ok((self.defined_variables(body), Type::Mixed));
         }
         if let Some(called) = self.script_call(body, expression, &name, &arguments)? {
             return Ok(called);
