@@ -2,14 +2,17 @@
 //! `=` after it is only written, so a call doesn't read what its variable held.
 
 use super::Given;
+use super::array_of;
 use super::at;
 use super::bytes;
+use super::call;
 use super::called;
 use super::int;
 use super::value_error;
 use super::written;
 use crate::ValueError;
 use crate::array;
+use crate::compiled::key_value;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
 use crate::mt;
@@ -26,6 +29,7 @@ pub(super) type Writer = fn(&mut [Mixed]) -> Given;
 const PATTERN_ORDER: i64 = 1;
 const SET_ORDER: i64 = 2;
 const OFFSET_CAPTURE: i64 = 256;
+const SPLIT_OFFSET_CAPTURE: i64 = 4;
 const UNMATCHED_AS_NULL: i64 = 512;
 
 pub(super) const WRITERS: &[(&str, Writer)] = &[
@@ -51,6 +55,19 @@ pub(super) const WRITERS: &[(&str, Writer)] = &[
     ("str_ireplace(array|string $search, array|string $replace, string|array $subject, &$count=)", str_ireplace),
     ("preg_match(string $pattern, string $subject, &$matches=, int $flags=, int $offset=)", preg_match),
     ("preg_match_all(string $pattern, string $subject, &$matches=, int $flags=, int $offset=)", preg_match_all),
+    (
+        "preg_replace(array|string $pattern, array|string $replacement, array|string $subject, int $limit=, &$count=)",
+        preg_replace,
+    ),
+    (
+        "preg_replace_callback(array|string $pattern, callable $callback, array|string $subject, int $limit=, &$count=, \
+         int $flags=)",
+        preg_replace_callback,
+    ),
+    (
+        "preg_replace_callback_array(array $pattern, array|string $subject, int $limit=, &$count=, int $flags=)",
+        preg_replace_callback_array,
+    ),
 ];
 
 /// The array the first argument holds, which the function changes.
@@ -307,4 +324,177 @@ fn preg_match_all(arguments: &mut [Mixed]) -> Given {
     filled(arguments, matches);
 
     Ok(Mixed::Int(count as i64))
+}
+
+/// PHP's `preg_split`, which gives each piece's byte beside it where `$flags` ask.
+pub(super) fn preg_split(arguments: &[Mixed]) -> Given {
+    let (pattern, subject) = (bytes(at(arguments, 0)), bytes(at(arguments, 1)));
+    let limit = arguments.get(2).map_or(-1, int);
+    let flags = arguments.get(3).map_or(0, int);
+    let Ok(pieces) = pcre::preg_split_pieces(&pattern, &subject, limit, flags, &mut names::warn) else {
+        return Ok(Mixed::Bool(false));
+    };
+    let shape = if flags & SPLIT_OFFSET_CAPTURE == 0 { 0 } else { OFFSET_CAPTURE };
+
+    Ok(Mixed::Array(Array::list(pieces.into_iter().map(|piece| captured(piece, &subject, shape)))))
+}
+
+/// What a replacement left, and how many matches it replaced.
+type Replaced = (Vec<u8>, i64);
+
+/// The class and the message of an error a function throws.
+type Thrown = (&'static [u8], String);
+
+/// The limit a replacement was given, which is none below 0.
+fn replacements_allowed(arguments: &[Mixed], place: usize) -> i64 {
+    arguments.get(place).map_or(-1, int)
+}
+
+/// Replaces in the subject at `place`, or in each of the subjects it holds, and writes how many matches were replaced
+/// to the argument at `counted`. A subject whose replacement failed answers null, and is left out of an array.
+fn in_subjects(
+    arguments: &mut [Mixed],
+    (place, counted): (usize, usize),
+    mut replaced: impl FnMut(Vec<u8>) -> Result<Option<Replaced>, Thrown>,
+) -> Given {
+    let mut total = 0;
+    let mut one = |subject: &Mixed| {
+        let answer = replaced(bytes(subject))?.map(|(text, count)| {
+            total += count;
+
+            written(text)
+        });
+
+        Ok::<_, (&'static [u8], String)>(answer)
+    };
+    let answer = match at(arguments, place) {
+        Mixed::Array(subjects) => {
+            let mut answers = Array::new();
+            for (key, subject) in subjects.iter() {
+                if let Some(answer) = one(&subject)? {
+                    answers.insert(key, answer);
+                }
+            }
+
+            Mixed::Array(answers)
+        }
+        subject => one(subject)?.unwrap_or(Mixed::Null),
+    };
+    if let Some(wanted) = arguments.get_mut(counted) {
+        *wanted = Mixed::Int(total);
+    }
+
+    Ok(answer)
+}
+
+/// The patterns a replacement was given: one, or each value of an array.
+fn patterns(pattern: &Mixed) -> Vec<Vec<u8>> {
+    match pattern {
+        Mixed::Array(patterns) => patterns.iter().map(|(_, pattern)| bytes(&pattern)).collect(),
+        pattern => vec![bytes(pattern)],
+    }
+}
+
+/// Replaces each pattern in turn in what the one before it left, or `None` where one failed.
+fn replaced_in_turn<Pattern>(
+    subject: Vec<u8>,
+    patterns: &[Pattern],
+    mut one: impl FnMut(&Pattern, &[u8]) -> Result<Option<Replaced>, Thrown>,
+) -> Result<Option<Replaced>, Thrown> {
+    let mut text = subject;
+    let mut total = 0;
+    for pattern in patterns {
+        let Some((replaced, count)) = one(pattern, &text)? else {
+            return Ok(None);
+        };
+        text = replaced;
+        total += count;
+    }
+
+    Ok(Some((text, total)))
+}
+
+fn preg_replace(arguments: &mut [Mixed]) -> Given {
+    let replacements = match (at(arguments, 0), at(arguments, 1)) {
+        (Mixed::Array(_), Mixed::Array(replacements)) => {
+            replacements.iter().map(|(_, replacement)| bytes(&replacement)).collect()
+        }
+        (_, Mixed::Array(_)) => {
+            let why = "preg_replace(): Argument #1 ($pattern) must be of type array when argument #2 ($replacement) is \
+                       an array, string given";
+
+            return Err((b"TypeError", why.to_owned()));
+        }
+        (Mixed::Array(patterns), replacement) => vec![bytes(replacement); patterns.len()],
+        (_, replacement) => vec![bytes(replacement)],
+    };
+    // A pattern past the last replacement is replaced by nothing.
+    let pairs: Vec<_> = patterns(at(arguments, 0))
+        .into_iter()
+        .enumerate()
+        .map(|(place, pattern)| (pattern, replacements.get(place).cloned().unwrap_or_default()))
+        .collect();
+    let limit = replacements_allowed(arguments, 3);
+
+    in_subjects(arguments, (2, 4), |subject| {
+        replaced_in_turn(subject, &pairs, |(pattern, replacement), text| {
+            Ok(pcre::preg_replace(pattern, replacement, text, limit, &mut names::warn).ok())
+        })
+    })
+}
+
+/// Replaces each match of `pattern` in `subject` by what `callback` answers of it.
+fn replaced_by(
+    pattern: &[u8],
+    callback: &Mixed,
+    subject: &[u8],
+    limit: i64,
+    flags: i64,
+) -> Result<Option<Replaced>, Thrown> {
+    let groups = if flags & UNMATCHED_AS_NULL != 0 { pcre::preg_groups(pattern).len() } else { 0 };
+    let mut thrown = None;
+    let answer = pcre::preg_replace_callback(pattern, subject, limit, &mut names::warn, &mut |matched| {
+        let set = one_set(&matched, subject, groups, flags);
+        match call(callback, vec![Mixed::Array(set)]) {
+            Ok(replacement) => Some(bytes(&replacement)),
+            Err(error) => {
+                thrown = Some(error);
+
+                None
+            }
+        }
+    });
+
+    thrown.map_or_else(|| Ok(answer.ok().flatten()), Err)
+}
+
+fn preg_replace_callback(arguments: &mut [Mixed]) -> Given {
+    let patterns = patterns(at(arguments, 0));
+    let callback = at(arguments, 1).clone();
+    let limit = replacements_allowed(arguments, 3);
+    let flags = arguments.get(5).map_or(0, int);
+
+    in_subjects(arguments, (2, 4), |subject| {
+        replaced_in_turn(subject, &patterns, |pattern, text| replaced_by(pattern, &callback, text, limit, flags))
+    })
+}
+
+fn preg_replace_callback_array(arguments: &mut [Mixed]) -> Given {
+    let mut pairs = Vec::new();
+    for (key, callback) in array_of(at(arguments, 0))?.iter() {
+        if matches!(key, Key::Word(_)) {
+            let why = "preg_replace_callback_array(): Argument #1 ($pattern) must contain only string patterns as keys";
+
+            return Err((b"TypeError", why.to_owned()));
+        }
+        pairs.push((bytes(&key_value(&key)), callback));
+    }
+    let limit = replacements_allowed(arguments, 2);
+    let flags = arguments.get(4).map_or(0, int);
+
+    in_subjects(arguments, (1, 3), |subject| {
+        replaced_in_turn(subject, &pairs, |(pattern, callback), text| {
+            replaced_by(pattern, callback, text, limit, flags)
+        })
+    })
 }
