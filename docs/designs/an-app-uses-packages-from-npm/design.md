@@ -45,12 +45,11 @@ The language owner, 12-24:
 >
 > the goal is to make the CORRECT way to do shit the ONLY way in php# & reduce agentic mistakes. Does this design do that? HOW do we do that?
 
-- `prototype/usage.md` lists what the developer writes, what PHP# works out, and what the build says to each mistake.
+- `prototype/usage.md` answers all three.
 
 ## Related requests
 
 - **12-18:** "the point of this is FLEXIBILITY. I import the BEST package available no matter the language." and "no fucking wrappers should be required OBVIOUSLY". No component from npm needs a file of the developer's own, also one that only works inside another, as Stripe's card field does.
-- **12-19:** "if a dependency is SUPPORTED, it's just a depedency". So is an npm package.
 - **12-12:** "we should support frontend frameworks". Components of each framework with an Astro integration, and custom elements, are tags.
 - **12-12:** "we do NOT want to cover ANY typescript logic ourselves". PHP# reads TypeScript's types and compiles no TypeScript.
 
@@ -79,18 +78,18 @@ A view can load scripts.
 - **They can** use a React, Svelte or Vue component, or any functions from npm, with the build checking each use.
 - **They no longer** write glue or types.
 - **Stays:** an app without an npm package, as it is.
-- **They give up** a component in the first HTML: its place is empty until its JavaScript has loaded. Once the app lists an npm package, its pages load pictures, fonts and scripts only from servers in `sharp.toml`. A React hook is React's own code, so a component that calls one is written in React, in the developer's own folder. Svelte components that share data are nested in a Svelte file there, because Svelte reads no JSX.
+- **They give up** a component in the first HTML: its place is empty until its JavaScript has loaded. Once the app lists an npm package, its pages load pictures, fonts and scripts only from servers in `sharp.toml`. A React hook is React's own code, so a component that calls one is written in React, in the developer's own folder. So are Svelte components that share data, because Svelte reads no JSX.
 
 ## UX
 
 The case from the Problem, on `prototype/app.md`:
 
-1. The developer runs `sharp add package react-day-picker --npm`. It prints "Installed react-day-picker 9, and @astrojs/react, which draws it." and names the stylesheet to import in `app/Web.css`. The first npm package also prints "Pages now load only from this app and from [browser] servers."
-2. They write `<DayPicker mode="single" onSelect=@this.pick />`. A typo in it is a compile error with the name that fits.
+1. The developer runs `sharp add package react-day-picker --npm`. It prints "Installed react-day-picker 9, and @astrojs/react, which draws it." and names the stylesheet to import in `app/Web.css`. The first npm package also prints that pages now load only from this app and [browser] servers.
+2. They write `<DayPicker mode="single" onSelect=@this.pick />`. A typo is a compile error.
 3. They save, and the calendar stands in the open page. A click on a day calls `pick` with that `Date`, in every time zone.
 4. A map stays empty on its first try, and `sharp run` prints "mapbox-gl was refused api.mapbox.com. Add it to [browser] servers in sharp.toml." They add it, and the map draws.
 
-UX.md: none, because the Module's User meets text and code only.
+UX.md: none.
 
 ## Architecture
 
@@ -107,12 +106,11 @@ AFTER   sharp.toml -> Bun installs -> TypeScript reads the types -> declarations
 
 - **It is the importer of `packages-in-other-languages`,** with a reader for TypeScript.
 - **Where the calling code runs decides where the package runs.** A handler, a job or a service calls it on the server. A view's first HTML is drawn on the server, so a function in its markup, as `DateFns.format(day, "PPP")`, runs there first, and then in the page if that runs in the browser. Only a component waits for the browser.
-- **Tags copy Astro, and use its integrations as they are.** An integration gives its Vite plugins and a client file through Astro's documented Renderer API. PHP# calls that file to draw a component, and again to update it, which Astro's docs leave out and our test holds. It sends its element `astro:unmount` to remove it. `prototype/tags/host.js` is that call, whole.
-- **Nested tags of one framework become one component,** so they share data as its own do. The build writes them as JSX, the format that frameworks share. It holds no list of who reads it: a framework does when it ships a `jsx-runtime`, or when its integration compiles one line of JSX. `prototype/tags/reads-jsx.mjs` is that check, whole.
+- **Tags copy Astro, and use its integrations as they are.** Each gives Vite plugins and a client file through Astro's Renderer API. PHP# calls that file to draw a component and to update it. Astro's docs leave the second out, and our test holds it. `prototype/tags/host.js` is that call, whole.
+- **Nested tags of one framework become one component,** so they share data as its own do. The build writes them as JSX, the format that frameworks share, for each framework that reads it. `prototype/tags/reads-jsx.mjs` finds that out with no list of names.
 - **PHP# content inside such a component** is an element of the browser's own, `<sharp-part>`, which the page fills and keeps current.
 - **A component finds its integration by a peer.** Both `react-day-picker` and `@astrojs/react` name `react` in `peerDependencies`.
 - **The server runs one package program for each processor core,** outside the app, as Node's `cluster` does. A crash there doesn't end the app.
-
 - **Its cost** is in `prototype/measured.md`.
 
 The five questions:
@@ -137,6 +135,8 @@ The five questions:
  - A PHP# developer can set a project's name, version, namespace and excluded paths in sharp.toml.
  - A PHP# developer can set the web server in sharp.toml.
  - A PHP# developer can set the extension hosts in sharp.toml.
+ - A PHP# developer can write checks of their own, which run in every build.
+ - A PHP# developer can name any class, method, property or enum case of the app in a check, and a rename that forgets the check stops the build.
  - A PHP# developer can move a composer.json project to a sharp.toml, once.
  - A PHP# developer can list a project's packages in a composer.json beside sharp.toml.
  - A PHP# developer can pin each package's version in composer.lock.
@@ -178,8 +178,6 @@ The five questions:
  - A PHP# developer can see the smallest value tried that breaks a law. (not built)
  - A PHP# developer can have the build refuse a method that reads a table and then writes it outside a transaction. (not built)
  - A PHP# developer can compile a project.
- - A PHP# developer can write checks of their own, which run in every build.
- - A PHP# developer can name any class, method, property or enum case of the app in a check, and a rename that forgets the check stops the build.
  - A PHP# developer can have a project checked and compiled again after each save.
  - A PHP# developer can format a project.
  - A PHP# developer can apply a project's fixes.
@@ -223,6 +221,7 @@ The five questions:
  - A PHP# developer can see a file's syntax tree.
  - A developer can write a highlighter from what each word of a file is.
  - A PHP# developer can see a file's outline.
+ - A PHP# developer can see what a declaration is, by its name, and every use of it.
  - A PHP# developer can draw a machine's graph.
  - A PHP# developer can check the effects a project declares against what its tests ran.
  - A PHP# developer can inspect the configured extensions.
@@ -274,11 +273,12 @@ The five questions:
 +- A tag is drawn in the browser only. The first HTML holds an empty place for it, or what stands in its `slot="fallback"`, as in Astro.
 +- A tag that throws in the browser is replaced by nothing. The error reaches the app's `Logger`, and the rest of the page stays.
 +- A stylesheet is an `@import` in `app/Web.css`. One that a package imports itself comes with it.
-+- **Where a package can run is known before the app is built.** `sharp restore` packs each package for the browser and loads it in Bun, once for each version. A call from the wrong place is a compile error that names what is missing and where the call belongs, and `sharp list package` shows the places.
++- **Where a package can run is read from its code, and no package's code runs for it.** `sharp restore` packs each version once for each side. A package that doesn't pack for the browser, because it needs a part of Node, runs on the server only. One that uses a name only a page has, such as `document`, without asking `typeof` first, runs in the browser only, also when it uses it no earlier than a call. Any other runs in both. A call from the wrong place is a compile error that names what is missing and where the call belongs, and `sharp list package` shows the places.
++- `exceljs = { npm = "^4", server = true }`: the developer says that a package runs on a server too, though its code names a part of the page. Of 22 packages tried, two need it: exceljs and jspdf.
 +- **A test reaches no real server through a package.** The package's program on the server has no network in `sharp test`, and a call out throws with the class that made it. The app's own class around it is bound to a fake, as today.
-+- **JavaScript stands in a package.** A `.js` file in `public/`, and a `<script>` with code in a view, are compile errors in an app with a page in the browser. Each says to move the code into a folder with a `package.json`, where its types are read.
++- A `<script>` that a developer pastes into the `<head>`, such as a chat widget's or an analytics tag, works as before. The page's policy allows that text by its hash, and the servers it loads from stand in `[browser] servers`.
 +- A page in the browser may call an npm package, because it runs in that page. A package in another language there is a compile error.
-+- No install script of a package runs, which is Bun's default.
++- No code of a package runs on the developer's machine before the app or a test calls it. Its install scripts don't either, which is Bun's default.
 +- `[browser] servers = ["images.shop.com", "api.stripe.com"]` lists every other server that the app's pages load or send anything from or to: pictures, fonts, scripts, frames and requests. It applies once the app lists an npm package, through the page's Content-Security-Policy. An address in a view or in `app/Web.css` that it lacks is a compile error. One that only shows while the page runs is blocked, and `sharp run` and the app's log name the server and the package or view.
 ```
 
@@ -305,12 +305,12 @@ Designs:
 
 1. The npm line, the install, and the TypeScript reader.
 2. Calls in the browser, then tags.
-3. Calls on the server. One release then turns on all three.
+3. Calls on the server. One release turns on all three.
 
 ## Verification
 
 - **The reader:** import the 15 packages the discussion counted, and each export is imported or named with its reason.
-- **Tags:** `prototype/tags/` drew, updated and removed components of React, Svelte, Vue and Solid in a headless Chrome, and each called back. Nested ones of React, Vue and Solid shared their data, Stripe's card in its `<Elements>` among them. So did Svelte's in a Svelte file. PHP#'s buttons inside them were pressed. The build's test does the same from PHP#, and a day crosses in six time zones for 800 days.
+- **Tags:** `prototype/tags/` drew, updated and removed components of React, Svelte, Vue and Solid in a headless Chrome, and each called back. Nested ones of React, Vue and Solid shared their data, Stripe's card in its `<Elements>` among them. So did Svelte's in a Svelte file. The build's test does the same from PHP#.
 - **Server:** 64 clients each set a language and format a date at once, and each gets its own, also while one program is ended and another never returns.
 
 ## Done when
@@ -318,14 +318,14 @@ Designs:
 - The app of `prototype/app.md` builds and passes its tests by `sharp test`.
 - Each mistake of `prototype/usage.md` gives its message, at the time it says.
 - A Solid component works in that app once `@astrojs/solid-js` is listed, and `grep -riE "react|svelte|solid-js|vue" sharp/mago/crates sharp/runtime` finds only tests.
+- `sharp list package` gives the place `prototype/where-it-runs.mjs` does for its 22 packages.
 - At least 501 of the 670 functions of the 15 packages need no type named, by `sharp list package`.
 - An app without an npm package builds to the same bytes as before.
-- An app that only shows components starts no Bun process, by the list of its processes under load, and its published files hold no Bun.
-- A sign-in page that formats a date with date-fns holds the date in its HTML and sends no script, by `curl`.
+- An app that only shows components starts no Bun process, and its published files hold no Bun.
+- `curl` of a sign-in page that formats a date with date-fns gives the date and no script.
 
 ## Revisions
 
-- 12: usage, what is explicit, and a build error for each mistake that was silent: a package in the wrong place, a test that reaches a real server, and JavaScript that nothing checks.
-- 11: nested tags have one format, JSX, and `sharp` names no framework. Refused in 10: a line for Svelte alone.
-- 10: nested components share data, and the first HTML holds a function's answer.
-- 9: Astro's integrations draw components. Refused in 8: an adapter for each framework.
+- 13: a package's place is read from its code, so chart.js in a job is a compile error and `sharp restore` runs nothing. Scripts in a view stay. Refused in 12: loading each package in Bun, and an error for every script.
+- 12: usage, what is explicit, and a build error for a package in the wrong place and a test that reaches a real server.
+- 11: nested tags have one format, JSX. Refused in 10: a line for Svelte alone.
