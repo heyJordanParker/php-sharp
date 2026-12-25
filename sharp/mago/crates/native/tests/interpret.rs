@@ -1931,3 +1931,52 @@ print_r([2]); echo call_user_func('max', 1, 9), ';', gettype($a), ';', abs(-4), 
 
     Ok(())
 }
+
+/// PHP 8.5 prints `int(2) string(1) "4"` for the methods, and `count` gives an `int` of each.
+#[cfg(feature = "llvm")]
+#[test]
+fn count_of_an_object_gives_an_int_whatever_its_count_declares() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Untyped implements Countable
+{
+    public function count()
+    {
+        return 2;
+    }
+}
+
+class Loose implements Countable
+{
+    public function count(): mixed
+    {
+        return '4';
+    }
+}
+
+class Made
+{
+    private static function said(): string
+    {
+        $untyped = new Untyped();
+        $loose = new Loose();
+        return count($untyped) + 1 . ' ' . count($loose) + 1;
+    }
+
+    public static function start(int $n): int
+    {
+        $all = self::said();
+        eval('echo $all, PHP_EOL;');
+        return 0;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    assert_eq!(compiled(&program)?, "3 5\n0\n");
+
+    Ok(())
+}
