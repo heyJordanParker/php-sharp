@@ -297,7 +297,12 @@ fn what_a_class_extends(file: &File) -> Option<Extended> {
 
 /// Whether the class of this name in `Sharp` is an exception the compiler writes.
 fn is_built_in(name: &[u8]) -> bool {
-    mago_native::mir::Exception::ALL.iter().any(|kind| kind.name().as_bytes().eq_ignore_ascii_case(name))
+    // `Error` is PHP's own, and `Sharp.Error` is an interface.
+    let named = |kind: &mago_native::mir::Exception| {
+        *kind != mago_native::mir::Exception::Error && kind.name().as_bytes().eq_ignore_ascii_case(name)
+    };
+
+    mago_native::mir::Exception::ALL.iter().any(named)
 }
 
 fn refuse_all(issues: &IssueCollection) -> ExitCode {

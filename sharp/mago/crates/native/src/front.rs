@@ -431,6 +431,20 @@ fn class_value(found: &TUnion) -> bool {
     !found.types.is_empty() && found.types.iter().all(class)
 }
 
+/// The names of the static methods among `members` that read `Self`.
+fn late_methods(members: &Sequence<'_, ClassLikeMember<'_>>) -> Vec<Vec<u8>> {
+    let reads = |node: &Node<'_, '_>| matches!(node, Node::Hint(Hint::Self_(_))).then_some(());
+    let methods = members.iter().filter_map(|member| match member {
+        ClassLikeMember::Method(method) if is_static(method) => Some(method),
+        _ => None,
+    });
+
+    methods
+        .filter(|method| !Node::Method(method).filter_map(reads).is_empty())
+        .map(|method| method.name.value.to_vec())
+        .collect()
+}
+
 fn yield_in(node: &Node<'_, '_>) -> Option<()> {
     matches!(node, Node::Yield(_)).then_some(())
 }
@@ -541,6 +555,8 @@ pub struct Declared {
     methods: Vec<DeclaredMethod>,
     /// The methods and properties of an interface that have a body.
     defaults: Vec<Vec<u8>>,
+    /// The static methods that read `Self`, which is the class they are called on.
+    late: Vec<Vec<u8>>,
     /// The interfaces the declaration names after `:`, with the type arguments it writes.
     implements: Heritage,
     /// The class of the program it extends.
@@ -2629,6 +2645,18 @@ impl<'program> Front<'program, '_> {
         Ok(())
     }
 
+    /// The class whose declaration holds the offset.
+    fn enclosing(&self, offset: u32) -> Option<Vec<u8>> {
+        let classes = Node::Program(self.checked.program()).filter_map(|node| match node {
+            Node::Class(class) => Some((class.span(), &class.name)),
+            _ => None,
+        });
+        let holds = |(span, _): &&(Span, _)| span.start.offset <= offset && offset < span.end.offset;
+        let (_, name) = classes.iter().find(holds)?;
+
+        Some(self.checked.names().get(name).to_ascii_lowercase())
+    }
+
     fn classes(&self, statements: &'program [Statement<'program>]) -> Result<Vec<Item<'program>>, Unsupported> {
         let mut classes = Vec::new();
         for statement in statements {
@@ -2781,6 +2809,7 @@ impl<'program> Front<'program, '_> {
             static_constructor: false,
             methods,
             defaults,
+            late: Vec::new(),
             implements,
             base: None,
             constructs: false,
@@ -3633,6 +3662,7 @@ impl<'program> Front<'program, '_> {
             static_constructor,
             methods,
             defaults: Vec::new(),
+            late: late_methods(class.members),
             implements,
             base: None,
             constructs,
@@ -3793,6 +3823,7 @@ impl<'program> Front<'program, '_> {
                 static_constructor: false,
                 methods,
                 defaults: Vec::new(),
+                late: Vec::new(),
                 // A case is what its enum is, so it implements the enum's interfaces.
                 implements: self.heritage(class.inheritance, &type_parameters)?,
                 base: None,
@@ -4052,6 +4083,11 @@ impl<'program> Front<'program, '_> {
             Hint::Identifier(name) if scope.iter().any(|parameter| parameter == name.value()) => {
                 Written::Parameter(name.value().to_vec())
             }
+            // The class that declares what `Self` is written in.
+            Hint::Self_(keyword) => match self.enclosing(keyword.span.start.offset) {
+                Some(class) => Written::Class(class, Vec::new()),
+                None => return self.refuse(hint, "`Self` outside a class"),
+            },
             // A class value is held as its class's name, whatever class it names.
             Hint::Generic(generic) if generic.name.value == b"Class" => Written::Value(Type::Text),
             // A name the resolver gives no class, as a built-in type's.
@@ -6055,6 +6091,9 @@ impl<'program> Front<'program, '_> {
                 if instantiation.constructor.is_some() {
                     return self.refuse(expression, "A `new` with a name");
                 }
+                if let Expression::Parenthesized(value) = instantiation.class {
+                    return self.new_of_value(body, expression, value.expression, instantiation);
+                }
                 let found = self.class_of(body, expression).and_then(|instance| {
                     let class = self.info(body.tables, &instance)?;
                     let constructor = self.method_of(body.tables, &instance, CONSTRUCTOR, Vec::new())?;
@@ -7725,6 +7764,18 @@ impl<'program> Front<'program, '_> {
             matches!(object, Expression::ConstantAccess(name)
                 if matches!(self.checked.names().binding(&name.name), Some(Binding::This)))
         };
+        // `Self` is the class the method is called on, and the method is compiled for the class that declares it.
+        let late = signature.is_static
+            && target
+                .as_ref()
+                .and_then(|class| tables.templates.get(class))
+                .is_some_and(|template| template.late.iter().any(|method| method == name.value));
+        let calls_its_own = matches!(object, Some(Expression::ConstantAccess(called))
+            if matches!(self.checked.names().binding(&called.name), Some(Binding::Class))
+                && target.as_deref() == Some(&*self.checked.names().get(&called.name).to_ascii_lowercase()));
+        if late && !calls_its_own {
+            return self.refuse(expression, "A call of a method that reads `Self` on other than its own class");
+        }
         let mut values = Vec::new();
         // An extension's method takes the value it is called on as its first argument.
         let extends = object.is_some_and(|object| !names_a_class(object))
@@ -8582,7 +8633,11 @@ fn writes_built_in(hint: &Hint<'_>) -> bool {
 fn exception_of(class: &[u8]) -> Option<mir::Exception> {
     let name = class.strip_prefix(b"sharp\\")?;
 
-    mir::Exception::ALL.into_iter().find(|kind| kind.name().as_bytes().eq_ignore_ascii_case(name))
+    // `Error` is PHP's own, and `Sharp.Error` is an interface.
+    let named =
+        |kind: &mir::Exception| *kind != mir::Exception::Error && kind.name().as_bytes().eq_ignore_ascii_case(name);
+
+    mir::Exception::ALL.into_iter().find(named)
 }
 
 fn interfaces_of<'program>(statements: &'program [Statement<'program>]) -> Vec<&'program Interface<'program>> {
