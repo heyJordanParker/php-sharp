@@ -4,7 +4,7 @@
 // what passes. It reads `SKIPIF`, `INI`, `ENV` and `ARGS` as PHP's run-tests.php does, and a skipped test is never a
 // pass. An `INI` setting is set as the test starts, by `ini_set`. A large folder takes several minutes, so a run starts no
 // test after its time is up, and the next run goes on. Each test's outcome is one line of sharp/build/phpt/<folder>.tsv.
-// It runs on macOS, after sharp/llvm/build.
+// It runs on macOS and Linux.
 
 const WORKERS = 6;
 const RUN_SECONDS = 230;
@@ -12,7 +12,7 @@ const TEST_SECONDS = 20;
 
 $root = dirname(__DIR__, 2);
 $folder = realpath($argv[1] ?? '') ?: exit("usage: sharp/bin/phpt <folder of tests>\n");
-PHP_OS_FAMILY === 'Darwin' || exit("sharp/bin/phpt runs on macOS\n");
+in_array(PHP_OS, ['Darwin', 'Linux'], true) || exit("sharp/bin/phpt runs on macOS and Linux\n");
 $build = "$root/sharp/build/phpt";
 $name = trim(str_replace('/', '-', str_replace($root, '', $folder)), '-');
 $report = "$build/$name.tsv";
@@ -34,17 +34,33 @@ foreach (is_file($report) ? file($report) : [] as $line) {
 if ($done === [] || count($done) >= count($tests)) {
     $done = [];
     is_dir($build) || mkdir($build, 0777, true);
-    $platform = 'darwin-' . php_uname('m');
+    $platform = strtolower(PHP_OS) . '-' . php_uname('m');
     $mago = "$root/sharp/build/$platform/mago";
+    $archive = "$mago/release/libmago_native.a";
+    $for = '';
     putenv("CARGO_TARGET_DIR=$mago");
     putenv("LLVM_SYS_231_PREFIX=$root/sharp/build/$platform-llvm/install");
-    putenv('SHARP_SYSTEM_LIBRARIES=' . trim(shell_exec('xcrun --show-sdk-path')));
-    putenv("SHARP_EVAL_ARCHIVE=$mago/release/libmago_native.a");
-    foreach ([
-        'cargo rustc -q --release -p mago-native --features interpret --lib --crate-type staticlib',
-        'cargo build -q --release -p mago-native --features llvm,interpret --example phpt_host',
-        escapeshellarg("$mago/release/examples/phpt_host") . ' ' . escapeshellarg($host),
-    ] as $command) {
+    $commands = [escapeshellarg("$root/sharp/llvm/build")];
+    if (PHP_OS === 'Linux') {
+        // The program links musl whole, as sharp/bin/native-program builds it, with a toolchain of the build folder.
+        $triple = php_uname('m') . '-unknown-linux-musl';
+        preg_match('/^channel = "(.*)"$/m', file_get_contents("$root/rust-toolchain.toml"), $channel);
+        putenv("RUSTUP_HOME=$root/sharp/build/rustup");
+        putenv('CC_' . str_replace('-', '_', $triple) . '=gcc');
+        $commands[] = escapeshellarg("$root/sharp/bin/network") . " rustup toolchain install $channel[1] "
+            . "--profile minimal --component clippy --target $triple";
+        $archive = "$mago/$triple/release/libmago_native.a";
+        $for = " --target $triple";
+        $libraries = "\"$(rustc --print sysroot)/lib/rustlib/$triple/lib/self-contained\"";
+    } else {
+        $libraries = '"$(xcrun --show-sdk-path)"';
+    }
+    putenv("SHARP_EVAL_ARCHIVE=$archive");
+    $commands[] = "cargo rustc -q --release -p mago-native --features interpret --lib --crate-type staticlib$for";
+    $commands[] = 'cargo build -q --release -p mago-native --features llvm,interpret --example phpt_host';
+    $commands[] = "SHARP_SYSTEM_LIBRARIES=$libraries " . escapeshellarg("$mago/release/examples/phpt_host") . ' '
+        . escapeshellarg($host);
+    foreach ($commands as $command) {
         passthru('cd ' . escapeshellarg("$root/sharp/mago") . " && $command", $failed);
         $failed === 0 || exit($failed);
     }
