@@ -64,6 +64,10 @@ impl<'program> Front<'_, 'program> {
         argument: Option<&Expression<'program>>,
     ) -> Result<Option<mir::Expression>, Unsupported> {
         if let Some(argument) = argument {
+            // The text the compiler gives the library is a class value already.
+            if name == b"classValue" {
+                return self.expression(body, argument).map(Some);
+            }
             if name != b"withTag" {
                 return Ok(None);
             }
@@ -75,6 +79,9 @@ impl<'program> Front<'_, 'program> {
         }
         if name == b"enumCases" {
             return self.enum_cases(body, object).map(Some);
+        }
+        if name == b"properties" || name == b"fields" {
+            return self.member_list(body, name, object).map(Some);
         }
         if name == b"constructor" {
             return self.constructor_of(body, object).map(Some);
