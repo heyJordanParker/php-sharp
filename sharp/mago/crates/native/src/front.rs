@@ -647,6 +647,8 @@ struct Added {
     functions: Vec<Option<mir::Function>>,
     /// The function that is the `==` of each enum with data that a comparison has asked for.
     enum_equalities: HashMap<Instance, mir::FunctionId>,
+    /// The function of the program that reads each thing a class value's class says, by what it reads.
+    reflections: HashMap<&'static str, mir::FunctionId>,
 }
 
 #[derive(Debug)]
