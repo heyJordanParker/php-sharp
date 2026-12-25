@@ -1,0 +1,30 @@
+# Runs the upload-artifact the action above names, with its inputs and their defaults. A JavaScript action, since the
+# runner gives the token that uploads to such an action alone.
+name: Upload an artifact again after a network failure
+description: Run actions/upload-artifact through sharp/bin/network.
+inputs:
+  name:
+    description: The artifact's name.
+  path:
+    description: The file, folder or pattern to upload.
+    required: true
+  if-no-files-found:
+    description: warn, error or ignore.
+    default: warn
+  retention-days:
+    description: How many days the artifact is kept.
+  compression-level:
+    description: 0 to 9.
+    default: '6'
+  overwrite:
+    description: Whether an artifact of the same name is deleted first.
+    default: 'false'
+  include-hidden-files:
+    description: Whether hidden files are uploaded.
+    default: 'false'
+  archive:
+    description: Whether the files are zipped.
+    default: 'true'
+runs:
+  using: node24
+  main: retry.js
