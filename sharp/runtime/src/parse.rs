@@ -114,7 +114,7 @@ impl Reader {
             ([b'S', element @ ..], Mixed::Array(_) | Mixed::Set(_)) => {
                 let entries: Vec<Mixed> = match value {
                     Mixed::Array(array) => array.iter().map(|(_, each)| each).collect(),
-                    Mixed::Set(table) => table.iter().map(|(key, _)| of_key(key)).collect(),
+                    Mixed::Set(table) => table.iter().map(|(key, _)| of_key(&key)).collect(),
                     _ => Vec::new(),
                 };
                 let mut table = Keyed::new(false);
