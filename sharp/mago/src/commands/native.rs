@@ -21,6 +21,7 @@ use mago_reporting::IssueCollection;
 use mago_server::Server;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::Hint;
+use mago_syntax::cst::ModifierSequenceExt;
 use mago_syntax::cst::Node;
 use mago_syntax::parser::parse_file;
 
@@ -117,32 +118,47 @@ impl NativeCommand {
     }
 }
 
-/// Makes each file of the standard library whose class the app calls a static method of, or reads a member of, a
-/// source file, so it compiles into the program as the app's own do.
-fn compile_library(database: &mut Database<'_>) {
-    let mut called = BTreeSet::new();
-    let mut named = BTreeSet::new();
-    for file in database.files().filter(|file| file.name.starts_with(b"app/")) {
+/// The standard library's classes the program names: each one the app calls a static method of or reads a member of,
+/// each one it makes, and each one a class of it names after `:`.
+#[derive(Default)]
+struct Named {
+    called: BTreeSet<Vec<u8>>,
+    made: BTreeSet<Vec<u8>>,
+    extended: BTreeSet<Vec<u8>>,
+    /// Whether the app calls a method, which may be an extension's.
+    calls_members: bool,
+}
+
+impl Named {
+    fn read(&mut self, file: &File, members: bool) {
         let arena = LocalArena::new();
-        let program = parse_file(&arena, &file);
+        let program = parse_file(&arena, file);
         let names = NameResolver::new(&arena).resolve(program);
         let classes = Node::Program(program).filter_map(|node| {
-            let object = match node {
-                Node::MethodCall(call) => call.object,
-                Node::PropertyAccess(access) => access.object,
-                Node::Instantiation(instantiation) => instantiation.class,
+            let (made, object) = match node {
+                Node::MethodCall(call) if members => (false, call.object),
+                Node::PropertyAccess(access) if members => (false, access.object),
+                Node::Instantiation(instantiation) => (true, instantiation.class),
                 _ => return None,
             };
-            match object {
+            let name = match object {
                 Expression::ConstantAccess(class) if matches!(names.binding(&class.name), Some(Binding::Class)) => {
-                    Some(names.get(&class.name).to_ascii_lowercase())
+                    names.get(&class.name)
                 }
-                Expression::Identifier(class) => Some(names.get(class).to_ascii_lowercase()),
-                _ => None,
-            }
+                Expression::Identifier(class) => names.get(class),
+                _ => return None,
+            };
+
+            Some((made, name.to_ascii_lowercase()))
         });
-        called.extend(classes);
-        // What a class names after `:`, whose interfaces the program compiles too.
+        for (made, class) in classes {
+            if made {
+                self.made.insert(class);
+            } else {
+                self.called.insert(class);
+            }
+        }
+        // What a class names after `:`, whose interfaces and abstract classes the program compiles too.
         let heritage = Node::Program(program).filter_map(|node| match node {
             Node::Inheritance(inheritance) => Some(
                 inheritance
@@ -156,51 +172,94 @@ fn compile_library(database: &mut Database<'_>) {
             ),
             _ => None,
         });
-        named.extend(heritage.into_iter().flatten());
+        self.extended.extend(heritage.into_iter().flatten());
         // A call of an extension's method names no class, so each method call takes the classes of `string`'s and
         // `List`'s.
-        if Node::Program(program).filter_map(|node| matches!(node, Node::MethodCall(_)).then_some(())).len() > 0 {
-            called.extend([b"sharp\\listmembers".to_vec(), b"sharp\\text\\stringmembers".to_vec()]);
+        let calls = Node::Program(program).filter_map(|node| matches!(node, Node::MethodCall(_)).then_some(()));
+        if members && !calls.is_empty() {
+            self.calls_members = true;
         }
     }
-    // A library class's file sits at its name under the library's folder.
-    let paths = |classes: &BTreeSet<Vec<u8>>| -> Vec<Vec<u8>> {
-        classes
-            .iter()
-            // The compiler writes the exceptions itself.
-            .filter(|class| class.strip_prefix(b"sharp\\").is_some_and(|name| !is_built_in(name)))
-            .map(|class| {
-                let path = class.split(|&byte| byte == b'\\').collect::<Vec<_>>().join(&b'/');
 
-                [b"/".as_slice(), &path, b".sharp"].concat()
+    /// The standard library's files of these classes: of each class it names after `:`, only an interface's or an
+    /// abstract class's.
+    fn files(&self, database: &Database<'_>) -> Vec<File> {
+        // A library class's file sits at its name under the library's folder.
+        let paths = |classes: &BTreeSet<Vec<u8>>| -> Vec<Vec<u8>> {
+            classes
+                .iter()
+                // The compiler writes the exceptions itself.
+                .filter(|class| class.strip_prefix(b"sharp\\").is_some_and(|name| !is_built_in(name)))
+                .map(|class| {
+                    let path = class.split(|&byte| byte == b'\\').collect::<Vec<_>>().join(&b'/');
+
+                    [b"/".as_slice(), &path, b".sharp"].concat()
+                })
+                .collect()
+        };
+        let called = paths(&self.called.union(&self.made).cloned().collect());
+        let extended = paths(&self.extended);
+
+        database
+            .files()
+            .filter(|file| file.is_standard_library)
+            .filter(|file| {
+                let name = file.name.to_ascii_lowercase();
+                called.iter().any(|path| name.ends_with(path))
+                    || extended.iter().any(|path| name.ends_with(path)) && what_a_class_extends(file).is_some()
             })
+            .map(|file| (*file).clone())
             .collect()
-    };
-    let (called, named) = (paths(&called), paths(&named));
-    let library: Vec<File> = database
-        .files()
-        .filter(|file| file.is_standard_library)
-        .filter(|file| {
-            let name = file.name.to_ascii_lowercase();
-            called.iter().any(|path| name.ends_with(path))
-                || named.iter().any(|path| name.ends_with(path)) && declares_an_interface(file)
-        })
-        .map(|file| {
-            let mut file = (*file).clone();
-            file.file_type = FileType::Host;
-            file
-        })
-        .collect();
-    for file in library {
+    }
+}
+
+/// Makes each file of the standard library whose class the program names a source file, so it compiles into the
+/// program as the app's own do.
+fn compile_library(database: &mut Database<'_>) {
+    let mut named = Named::default();
+    for file in database.files().filter(|file| file.name.starts_with(b"app/")) {
+        named.read(&file, true);
+    }
+    // A library class the program compiles brings the classes it makes and names after `:`.
+    let mut read = BTreeSet::new();
+    loop {
+        let followed = Named { made: named.made.clone(), extended: named.extended.clone(), ..Named::default() };
+        let found: Vec<File> =
+            followed.files(database).into_iter().filter(|file| read.insert(file.name.clone())).collect();
+        if found.is_empty() {
+            break;
+        }
+        for file in &found {
+            named.read(file, false);
+        }
+    }
+    // Added last, so no class an extension's method makes is followed: most of them the app never calls.
+    if named.calls_members {
+        named.called.extend([b"sharp\\listmembers".to_vec(), b"sharp\\text\\stringmembers".to_vec()]);
+    }
+    for mut file in named.files(database) {
+        file.file_type = FileType::Host;
         database.add(file);
     }
 }
 
-fn declares_an_interface(file: &File) -> bool {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Extended {
+    Interface,
+    AbstractClass,
+}
+
+/// What the file declares that a class can name after `:`, if it declares such a thing.
+fn what_a_class_extends(file: &File) -> Option<Extended> {
     let arena = LocalArena::new();
     let program = parse_file(&arena, file);
+    let extended = Node::Program(program).filter_map(|node| match node {
+        Node::Interface(_) => Some(Extended::Interface),
+        Node::Class(class) => class.modifiers.contains_abstract().then_some(Extended::AbstractClass),
+        _ => None,
+    });
 
-    !Node::Program(program).filter_map(|node| matches!(node, Node::Interface(_)).then_some(())).is_empty()
+    extended.first().copied()
 }
 
 /// Whether the class of this name in `Sharp` is an exception the compiler writes.

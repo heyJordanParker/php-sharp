@@ -160,6 +160,7 @@ impl App for Program {
     fn handle(&self, _request: &Request<'_>, end: &mut dyn FnMut(c_int, &[u8], &[u8])) {
         let mut thrown = None;
         RESPONSE.with_borrow_mut(Vec::clear);
+        sharp_runtime::compiled::end_scopes();
         ANSWERING.set(true);
         // SAFETY: `sharp_serve`'s caller gives a `handle` that writes its exception to `thrown`.
         unsafe { (self.handle)(&raw mut thrown) };

@@ -4801,6 +4801,19 @@ impl<'program> Front<'program, '_> {
         let Some(arguments) = &instantiation.argument_list else {
             return self.refuse(expression, "An exception with no message");
         };
+        // A cause held in a variable is dropped, since no compiled code reads an exception's cause yet.
+        let caused: Vec<&Argument<'_>> = arguments.arguments.iter().collect();
+        if kind != mir::Exception::ArgumentOutOfRange
+            && let [Argument::Positional(message), Argument::Positional(cause)] = caused.as_slice()
+            && matches!(cause.value, Expression::Variable(_) | Expression::ConstantAccess(_))
+        {
+            if self.type_of(body, message.value)? != Type::Text {
+                return self.refuse(message.value, "A message that is no `string`");
+            }
+            let message = self.expression(body, message.value)?;
+
+            return Ok(self.at(expression, mir::Expression::Exception(kind, Box::new(message))));
+        }
         let message = match (kind, arguments.arguments.len()) {
             (mir::Exception::ArgumentOutOfRange, 2) | (_, 1) => self.message(body, arguments, expression)?,
             _ => return self.refuse(expression, "An exception with other than a message"),
@@ -6164,6 +6177,11 @@ impl<'program> Front<'program, '_> {
 
                 return Ok(mir::Expression::Call(function, values));
             }
+            if !names_global(object)
+                && let Some(value) = self.scope_native(body, expression, name.value, arguments)?
+            {
+                return Ok(value);
+            }
             let builtin = if names_global(object) {
                 builtins::function(name.value, arguments.arguments.len())
             } else {
@@ -6921,6 +6939,89 @@ impl<'program> Front<'program, '_> {
             }
             _ => None,
         }
+    }
+
+    /// What a call of a native of `Database.transaction` gives, or none for any other native. No compiled program has
+    /// an `emit` yet, so the natives that hold, release and drop what a transaction emits do nothing.
+    fn scope_native(
+        &self,
+        body: &mut Body<'_>,
+        expression: &Expression<'_>,
+        name: &[u8],
+        arguments: &ArgumentList<'_>,
+    ) -> Result<Option<mir::Expression>, Unsupported> {
+        let tables = body.tables;
+        let read = |local| mir::Expression::Local(mir::Local(local));
+        let nothing = |name: &str, asynchronous| {
+            let number = tables.number_function();
+            let function = mir::Function {
+                name: format!("{name}${}", number.0).into_bytes(),
+                parameters: 0,
+                locals: Vec::new(),
+                returns: None,
+                asynchronous,
+                yields: None,
+                body: Vec::new(),
+            };
+            tables.write_function(number, function);
+
+            mir::Expression::Call(number, Vec::new())
+        };
+
+        Ok(Some(match name {
+            b"holdEmits" => nothing("holdEmits", false),
+            b"dropEmits" => nothing("dropEmits", false),
+            b"releaseEmits" => nothing("releaseEmits", true),
+            b"scopeValue" => {
+                let key = self.arguments(body, expression, arguments, &[Type::Text], None, &[])?;
+
+                mir::Expression::Runtime("sharp_scope_value", Type::Mixed, key)
+            }
+            // The scope holds for as long as the call runs, so an `Async` of the compiler's own enters it, awaits the
+            // call, and leaves it.
+            b"scoped" => {
+                let call = arguments.arguments.iter().nth(2).and_then(|argument| match argument {
+                    Argument::Positional(argument) => Some(argument.value),
+                    _ => None,
+                });
+                let found =
+                    call.and_then(|call| Self::concrete(self.checked.types().expression_type(call), body.arguments));
+                let Some(Concrete::Async(gives)) = found else {
+                    return self.refuse(expression, "This call of `Internal.scoped`");
+                };
+                let gives = gives.as_deref().map(Concrete::kind);
+                let parameters = vec![Type::Text, Type::Bool, Type::Async];
+                let values = self.arguments(body, expression, arguments, &parameters, None, &[])?;
+                let awaited = mir::Expression::Await(Box::new(read(2)), gives);
+                let ran = match gives {
+                    Some(_) => vec![mir::Statement::Return(Some(awaited))],
+                    None => vec![mir::Statement::Evaluate(awaited), mir::Statement::Return(None)],
+                };
+                let enter = mir::Expression::Runtime("sharp_scope_enter", Type::Bool, vec![read(0), read(1)]);
+                let leave = mir::Expression::Runtime("sharp_scope_leave", Type::Bool, Vec::new());
+                let number = tables.number_function();
+                let function = mir::Function {
+                    name: format!("scoped${}", number.0).into_bytes(),
+                    parameters: parameters.len(),
+                    locals: parameters,
+                    returns: gives,
+                    asynchronous: true,
+                    yields: None,
+                    body: vec![
+                        mir::Statement::Evaluate(enter),
+                        mir::Statement::Try {
+                            body: ran,
+                            catches: Vec::new(),
+                            finally: vec![mir::Statement::Evaluate(leave)],
+                        },
+                    ],
+                };
+                tables.write_function(number, function);
+
+                mir::Expression::Call(number, values)
+            }
+            _ => return Ok(None),
+        }))
     }
 
     /// Whether `expression` calls the native `name`.

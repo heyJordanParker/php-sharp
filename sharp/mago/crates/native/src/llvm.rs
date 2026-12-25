@@ -702,6 +702,28 @@ impl<'context, 'module> Counting<'context, 'module> {
         Ok(Self { context, module, retain, release, free: runtime.free, forget: runtime.cycle_forget })
     }
 
+    /// Releases the object the value of any type in the field holds, if it holds one.
+    fn release_any(
+        &self,
+        builder: &Builder<'context>,
+        object: StructType<'context>,
+        held: PointerValue<'context>,
+        index: u32,
+    ) -> Result<(), Failure> {
+        let pointer = self.context.ptr_type(AddressSpace::default());
+        let slot = builder.build_struct_gep(object, held, index, "")?;
+        let value = builder.build_load(value_type(self.context, Type::Mixed), slot, "")?.into_struct_value();
+        let word = builder.build_extract_value(value, 0, "")?.into_int_value();
+        let tag = builder.build_extract_value(value, 1, "")?.into_int_value();
+        let first = self.context.i64_type().const_int(COUNTED_TAG, false);
+        let counted = builder.build_int_compare(IntPredicate::UGE, tag, first, "")?;
+        let word = builder.build_int_to_ptr(word, pointer, "")?;
+        let field = builder.build_select(counted, word, pointer.const_null(), "")?;
+        builder.build_call(self.release, &[field.into()], "")?;
+
+        Ok(())
+    }
+
     /// The layout of a class's objects, and the function that releases its object fields and frees one.
     fn class(&self, name: &str, before: u32, fields: &[Type], cyclic: bool) -> Result<Layout<'context>, Failure> {
         let pointer = self.context.ptr_type(AddressSpace::default());
@@ -727,16 +749,7 @@ impl<'context, 'module> Counting<'context, 'module> {
         };
         for (index, kind) in message.into_iter().chain((before..).zip(fields.iter().copied())) {
             if kind == Type::Mixed {
-                let integer = self.context.i64_type();
-                let slot = builder.build_struct_gep(object, held, index, "")?;
-                let value = builder.build_load(value_type(self.context, kind), slot, "")?.into_struct_value();
-                let word = builder.build_extract_value(value, 0, "")?.into_int_value();
-                let tag = builder.build_extract_value(value, 1, "")?.into_int_value();
-                let first = integer.const_int(COUNTED_TAG, false);
-                let counted = builder.build_int_compare(IntPredicate::UGE, tag, first, "")?;
-                let word = builder.build_int_to_ptr(word, pointer, "")?;
-                let field = builder.build_select(counted, word, pointer.const_null(), "")?;
-                builder.build_call(self.release, &[field.into()], "")?;
+                self.release_any(&builder, object, held, index)?;
             } else if kind.is_counted() {
                 let slot = builder.build_struct_gep(object, held, index, "")?;
                 let field = builder.build_load(pointer, slot, "")?;
@@ -827,9 +840,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             self.builder.build_store(local, parameter)?;
         }
         if function.asynchronous {
-            // An `Async` holds each value in one word.
-            if function.returns == Some(Type::Mixed) || function.locals[..function.parameters].contains(&Type::Mixed) {
-                return Err(Failure::new("an `async` method that takes or gives an `Any`"));
+            // An `Async` takes each value in one word.
+            if function.locals[..function.parameters].contains(&Type::Mixed) {
+                return Err(Failure::new("an `async` method that takes an `Any`"));
             }
             let given: Vec<(PointerValue<'context>, Type)> = self.locals[..function.parameters]
                 .iter()
