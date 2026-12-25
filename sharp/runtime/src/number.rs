@@ -7,6 +7,7 @@ use crate::Warn;
 
 /// PHP's `strval`.
 #[must_use]
+#[inline]
 pub fn strval(value: Scalar<'_>, warn: &mut Warn<'_>) -> Vec<u8> {
     value.to_text(warn)
 }
