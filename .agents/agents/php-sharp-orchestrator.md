@@ -36,7 +36,8 @@ history: linear
   - tasks: agent aa7e5b80 php-sharp-builder, tasks, attributes and cyclic objects in the native build
   - data: agent d4b400c8 php-sharp-builder, `Sharp.Data`
   - commands: agent 4eb5ebfc php-sharp-builder, what `sharp` runs and prints in `sharp/mago/src/commands`: `run`, `watch`, `test`, `move` and `debug`. Its test host is the Linux one
-- The last seven stand until about 2027-01-04, when the doubled Claude limits end. Then each finishes its thread and gets no other.
+  - checker: agent dab2d313 php-sharp-builder, the law checker's program and how it starts, in `sharp/mago/crates/sharp-lean`. Its test host is the Linux one
+- The last eight stand until about 2027-01-04, when the doubled Claude limits end. Then each finishes its thread and gets no other.
 - A Board mention reaches only a running session. In the turn a lane has a ready thread and its builder runs no process, run `cmod sessions open <its id>` before the post that @mentions it. Each builder stays pinned with `cmod sessions update <its id> --pinned true`, so cmod never releases it.
 - Bugs takes a red check first, then a bug a project hit, then the oldest bug. Engine and laws take no bug but one their own unreleased change made, and build the async Capabilities and the unified `sharp` command, then plain PHP run through PHP#. A bug in a file another builder has an open change to waits for that push.
 - A defect's brief leads with its root cause, a speed brief with SPEED's scenario in `benchmark/speed.php` and its bar, never a cause or a cut. Speed is raw speed: no cache, skip, fewer threads, resident server or more machines. Each merge is counted after it lands, into `benchmark/experiments/`, and a rise is a thread that reverts or cuts it.
