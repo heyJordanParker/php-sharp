@@ -339,6 +339,70 @@ pub fn fileperms(path: &[u8], warn: &mut Warn<'_>) -> Option<i64> {
     stat("fileperms", path, warn).map(|found| i64::from(found.mode()))
 }
 
+/// PHP's `filegroup`.
+pub fn filegroup(path: &[u8], warn: &mut Warn<'_>) -> Option<i64> {
+    stat("filegroup", path, warn).map(|found| i64::from(found.gid()))
+}
+
+/// PHP's `stat` of a local path, or `lstat` where `link` is read and not what it points at: the thirteen numbers in
+/// PHP's order, with the names it gives them.
+pub fn stat_entries(path: &[u8], link: bool, warn: &mut Warn<'_>) -> Option<[(&'static [u8], i64); 13]> {
+    let found = if link {
+        let found = std::fs::symlink_metadata(local(path)).ok();
+        if found.is_none() {
+            warn(&format!("lstat(): Lstat failed for {}", String::from_utf8_lossy(path)));
+        }
+        found
+    } else {
+        stat("stat", path, warn)
+    }?;
+
+    Some([
+        (b"dev", found.dev() as i64),
+        (b"ino", found.ino() as i64),
+        (b"mode", i64::from(found.mode())),
+        (b"nlink", found.nlink() as i64),
+        (b"uid", i64::from(found.uid())),
+        (b"gid", i64::from(found.gid())),
+        (b"rdev", found.rdev() as i64),
+        (b"size", found.size() as i64),
+        (b"atime", found.atime()),
+        (b"mtime", found.mtime()),
+        (b"ctime", found.ctime()),
+        (b"blksize", found.blksize() as i64),
+        (b"blocks", found.blocks() as i64),
+    ])
+}
+
+/// PHP's `linkinfo`: the device of the path's own entry, or -1 once it has warned that there is none.
+pub fn linkinfo(path: &[u8], warn: &mut Warn<'_>) -> i64 {
+    match std::fs::symlink_metadata(local(path)) {
+        Ok(found) => found.dev() as i64,
+        Err(error) => {
+            warn(&format!("linkinfo(): {}", reason(&error)));
+            -1
+        }
+    }
+}
+
+/// PHP's `disk_total_space`, or `disk_free_space` where `free` is asked, of the filesystem `path` is on.
+#[allow(clippy::float_arithmetic, reason = "PHP answers a float")]
+pub fn disk_space(path: &[u8], free: bool, warn: &mut Warn<'_>) -> Option<f64> {
+    let function = if free { "disk_free_space" } else { "disk_total_space" };
+    let path = CString::new(local(path).as_bytes()).ok()?;
+    // SAFETY: a `statvfs` of zeros is one the call fills.
+    let mut found: libc::statvfs = unsafe { std::mem::zeroed() };
+    // SAFETY: the path ends in a NUL, and `found` lives past the call.
+    if unsafe { libc::statvfs(path.as_ptr(), &raw mut found) } != 0 {
+        warn(&format!("{function}(): {}", reason(&std::io::Error::last_os_error())));
+        return None;
+    }
+    let block = if found.f_frsize == 0 { found.f_bsize } else { found.f_frsize };
+    let blocks = if free { found.f_bavail } else { found.f_blocks };
+
+    Some(block as f64 * blocks as f64)
+}
+
 /// PHP's `filesize`.
 pub fn filesize(path: &[u8], warn: &mut Warn<'_>) -> Option<i64> {
     stat("filesize", path, warn).map(|found| found.size() as i64)

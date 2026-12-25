@@ -1138,6 +1138,34 @@ const FUNCTIONS: &[(&str, Function)] = &[
 
         Ok(or_false(paths.map(|paths| Mixed::Array(Array::list(paths.into_iter().map(written))))))
     }),
+    ("metaphone(string $string, int $max_phonemes=)", |a| {
+        let most = a.get(1).map_or(0, int);
+        let Ok(most) = usize::try_from(most) else {
+            let why = "metaphone(): Argument #2 ($max_phonemes) must be greater than or equal to 0";
+
+            return Err((b"ValueError", why.to_owned()));
+        };
+
+        Ok(written(string::metaphone(&bytes(at(a, 0)), most)))
+    }),
+    ("strtok(string $string, ?string $token=)", |a| {
+        let (text, delimiters) = match given(a, 1) {
+            Some(delimiters) => (Some(bytes(at(a, 0))), bytes(delimiters)),
+            None => (None, bytes(at(a, 0))),
+        };
+
+        Ok(or_false(string::strtok(text.as_deref(), &delimiters, &mut names::warn).map(written)))
+    }),
+    ("escapeshellcmd(path $command)", |a| Ok(written(process::escapeshellcmd(&bytes(at(a, 0)))))),
+    ("filegroup(string $filename)", |a| {
+        Ok(or_false(file::filegroup(&bytes(at(a, 0)), &mut names::warn).map(Mixed::Int)))
+    }),
+    ("stat(string $filename)", |a| Ok(stat_told(&bytes(at(a, 0)), false))),
+    ("lstat(string $filename)", |a| Ok(stat_told(&bytes(at(a, 0)), true))),
+    ("linkinfo(path $path)", |a| Ok(Mixed::Int(file::linkinfo(&bytes(at(a, 0)), &mut names::warn)))),
+    ("disk_total_space(path $directory)", |a| Ok(disk_told(&bytes(at(a, 0)), false))),
+    ("disk_free_space(path $directory)", |a| Ok(disk_told(&bytes(at(a, 0)), true))),
+    ("diskfreespace(path $directory)", |a| Ok(disk_told(&bytes(at(a, 0)), true))),
     ("chunk_split(string $string, int $length=, string $separator=)", |a| {
         let length = a.get(1).map_or(76, int);
         let end = optional(a, 2).unwrap_or_else(|| b"\r\n".to_vec());
@@ -1609,6 +1637,22 @@ fn parsed_ini(text: &[u8], arguments: &[Mixed], file: &[u8]) -> Mixed {
     };
 
     or_false(ini_file::parse(text, sections, mode, file, &mut names::warn).map(Mixed::Array))
+}
+
+/// `stat`'s array: the thirteen numbers under their places, and then under their names.
+fn stat_told(path: &[u8], link: bool) -> Mixed {
+    or_false(file::stat_entries(path, link, &mut names::warn).map(|entries| {
+        let mut told = Array::list(entries.iter().map(|&(_, number)| Mixed::Int(number)));
+        for (name, number) in entries {
+            told.insert(Key::Text(Text::new(name.to_vec())), Mixed::Int(number));
+        }
+
+        Mixed::Array(told)
+    }))
+}
+
+fn disk_told(path: &[u8], free: bool) -> Mixed {
+    or_false(file::disk_space(path, free, &mut names::warn).map(Mixed::Float))
 }
 
 fn trigger_error(arguments: &[Mixed]) -> Given {

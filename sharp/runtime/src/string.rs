@@ -1,6 +1,7 @@
 //! ext/standard/string.c and crc32.c.
 
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::mem::MaybeUninit;
 use std::ops::Range;
 
@@ -317,6 +318,22 @@ fn rfind(text: &[u8], needle: &[u8], first: u8) -> Option<usize> {
 #[must_use]
 pub fn str_replace(search: &[&[u8]], replace: &[&[u8]], subject: &[u8]) -> Vec<u8> {
     str_replace_counting(search, replace, subject, &mut 0)
+}
+
+/// PHP's `str_ireplace`: [`str_replace_counting`], whose ASCII letters match in either case.
+#[must_use]
+pub fn str_ireplace_counting(search: &[&[u8]], replace: &[&[u8]], subject: &[u8], count: &mut usize) -> Vec<u8> {
+    let mut text = Cow::Borrowed(subject);
+    for (at, needle) in search.iter().enumerate().filter(|(_, needle)| !needle.is_empty()) {
+        let replacement = replace.get(at).copied().unwrap_or_default();
+        let (lowered, needle) = (text.to_ascii_lowercase(), needle.to_ascii_lowercase());
+        let found = memmem::find_iter(&lowered, &needle);
+        if let Some(replaced) = replaced(&text, found, needle.len(), replacement, count) {
+            text = Cow::Owned(replaced);
+        }
+    }
+
+    text.into_owned()
 }
 
 /// [`str_replace`], which adds to `count` each text it gave way.
@@ -1656,4 +1673,139 @@ pub fn pathinfo(path: &[u8], flags: i64) -> Vec<(&'static [u8], &[u8])> {
     }
 
     parts
+}
+
+thread_local! {
+    /// The string `strtok` cuts, and where its next token starts, or past its end once it has none.
+    static CUT: RefCell<Option<(Vec<u8>, usize)>> = const { RefCell::new(None) };
+}
+
+/// PHP's `strtok`, which starts on `text` or goes on with the string it started on.
+pub fn strtok(text: Option<&[u8]>, delimiters: &[u8], warn: &mut Warn<'_>) -> Option<Vec<u8>> {
+    CUT.with_borrow_mut(|cut| {
+        if let Some(text) = text {
+            *cut = Some((text.to_vec(), 0));
+        }
+        let Some((held, next)) = cut else {
+            warn("strtok(): Both arguments must be provided when starting tokenization");
+            return None;
+        };
+        if *next >= held.len() {
+            return None;
+        }
+        let mut delimits = [false; 256];
+        for &byte in delimiters {
+            delimits[usize::from(byte)] = true;
+        }
+        let rest = &held[*next..];
+        let Some(start) = rest.iter().position(|&byte| !delimits[usize::from(byte)]) else {
+            *cut = None;
+            return None;
+        };
+        let length = rest[start..].iter().position(|&byte| delimits[usize::from(byte)]);
+        let end = length.map_or(rest.len(), |length| start + length);
+        let token = rest[start..end].to_vec();
+        *next += end + 1;
+
+        Some(token)
+    })
+}
+
+/// PHP's `metaphone`: how `word` sounds in English, up to `most` sounds, or all of them for 0.
+#[must_use]
+pub fn metaphone(word: &[u8], most: usize) -> Vec<u8> {
+    // The word ends at its first NUL.
+    let word = word.split(|&byte| byte == 0).next().unwrap_or_default();
+    let raw = |at: usize| word.get(at).copied().unwrap_or(0);
+    let upper = |at: usize| raw(at).to_ascii_uppercase();
+    let vowel = |letter: u8| matches!(letter, b'A' | b'E' | b'I' | b'O' | b'U');
+    let softens = |letter: u8| matches!(letter, b'E' | b'I' | b'Y');
+    let mut sounds = Vec::with_capacity(word.len());
+    let Some(mut at) = word.iter().position(u8::is_ascii_alphabetic) else {
+        return sounds;
+    };
+    let (first, next) = (upper(at), upper(at + 1));
+    let (sound, taken): (Option<u8>, usize) = match first {
+        b'A' if next == b'E' => (Some(b'E'), 2),
+        b'G' | b'K' | b'P' if next == b'N' => (Some(b'N'), 2),
+        b'W' if next == b'R' => (Some(b'R'), 2),
+        b'W' if next == b'H' || vowel(next) => (Some(b'W'), 2),
+        b'X' => (Some(b'S'), 1),
+        b'A' | b'E' | b'I' | b'O' | b'U' => (Some(first), 1),
+        _ => (None, 0),
+    };
+    sounds.extend(sound);
+    at += taken;
+    while raw(at) != 0 && (most == 0 || sounds.len() < most) {
+        let letter = upper(at);
+        let back = |by: usize| at.checked_sub(by).map_or(0, upper);
+        let (previous, next) = (back(1), upper(at + 1));
+        let after = if raw(at + 1) == 0 { 0 } else { upper(at + 2) };
+        let third = upper(at + 3);
+        let mut skipped = 0;
+        if letter.is_ascii_alphabetic() && (letter != previous || letter == b'C') {
+            let sound = match letter {
+                b'B' => (previous != b'M').then_some(b'B'),
+                b'C' if softens(next) => {
+                    if next == b'I' && after == b'A' {
+                        Some(b'X')
+                    } else {
+                        (previous != b'S').then_some(b'S')
+                    }
+                }
+                b'C' if next == b'H' => {
+                    skipped = 1;
+                    Some(b'X')
+                }
+                b'C' | b'Q' => Some(b'K'),
+                b'D' if next == b'G' && softens(after) => {
+                    skipped = 1;
+                    Some(b'J')
+                }
+                b'D' => Some(b'T'),
+                b'G' if next == b'H' => {
+                    if matches!(back(3), b'B' | b'D' | b'H') || back(4) == b'H' {
+                        None
+                    } else {
+                        skipped = 1;
+                        Some(b'F')
+                    }
+                }
+                b'G' if next == b'N' => {
+                    let ends = !after.is_ascii_alphabetic() || after == b'E' && third == b'D';
+                    (!ends).then_some(b'K')
+                }
+                b'G' if softens(next) && previous != b'G' => Some(b'J'),
+                b'G' => Some(b'K'),
+                b'H' => (vowel(next) && !matches!(previous, b'C' | b'G' | b'P' | b'S' | b'T')).then_some(b'H'),
+                b'K' => (previous != b'C').then_some(b'K'),
+                b'P' => Some(if next == b'H' { b'F' } else { b'P' }),
+                b'S' if next == b'I' && matches!(after, b'O' | b'A') => Some(b'X'),
+                b'S' if next == b'H' => {
+                    skipped = 1;
+                    Some(b'X')
+                }
+                b'S' => Some(b'S'),
+                b'T' if next == b'I' && matches!(after, b'O' | b'A') => Some(b'X'),
+                b'T' if next == b'H' => {
+                    skipped = 1;
+                    Some(b'0')
+                }
+                b'T' => (!(next == b'C' && after == b'H')).then_some(b'T'),
+                b'V' => Some(b'F'),
+                b'W' | b'Y' => vowel(next).then_some(letter),
+                b'X' => {
+                    sounds.push(b'K');
+                    Some(b'S')
+                }
+                b'Z' => Some(b'S'),
+                b'F' | b'J' | b'L' | b'M' | b'N' | b'R' => Some(letter),
+                _ => None,
+            };
+            sounds.extend(sound);
+        }
+        at += 1 + skipped;
+    }
+
+    sounds
 }

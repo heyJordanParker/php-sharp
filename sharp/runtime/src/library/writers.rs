@@ -48,6 +48,7 @@ pub(super) const WRITERS: &[(&str, Writer)] = &[
     ("array_splice(array &$array, int $offset, ?int $length=, mixed $replacement=)", array_splice),
     ("settype(mixed &$var, string $type)", settype),
     ("str_replace(array|string $search, array|string $replace, string|array $subject, &$count=)", str_replace),
+    ("str_ireplace(array|string $search, array|string $replace, string|array $subject, &$count=)", str_ireplace),
     ("preg_match(string $pattern, string $subject, &$matches=, int $flags=, int $offset=)", preg_match),
     ("preg_match_all(string $pattern, string $subject, &$matches=, int $flags=, int $offset=)", preg_match_all),
 ];
@@ -151,6 +152,18 @@ fn settype(arguments: &mut [Mixed]) -> Given {
 }
 
 fn str_replace(arguments: &mut [Mixed]) -> Given {
+    replacing(arguments, string::str_replace_counting)
+}
+
+fn str_ireplace(arguments: &mut [Mixed]) -> Given {
+    replacing(arguments, string::str_ireplace_counting)
+}
+
+/// How one subject's texts give way, which counts them.
+type Replacing = fn(&[&[u8]], &[&[u8]], &[u8], &mut usize) -> Vec<u8>;
+
+/// `str_replace` or `str_ireplace` of `replace`, which counts what it gives way.
+fn replacing(arguments: &mut [Mixed], replace_in: Replacing) -> Given {
     let list = |value: &Mixed| match value {
         Mixed::Array(array) => array.iter().map(|(_, value)| bytes(&value)).collect(),
         other => vec![bytes(other)],
@@ -164,8 +177,7 @@ fn str_replace(arguments: &mut [Mixed]) -> Given {
     let search: Vec<&[u8]> = search.iter().map(Vec::as_slice).collect();
     let replace: Vec<&[u8]> = replace.iter().map(Vec::as_slice).collect();
     let mut count = 0;
-    let mut replaced =
-        |subject: &Mixed| written(string::str_replace_counting(&search, &replace, &bytes(subject), &mut count));
+    let mut replaced = |subject: &Mixed| written(replace_in(&search, &replace, &bytes(subject), &mut count));
     let answer = match at(arguments, 2) {
         Mixed::Array(subjects) => {
             let mut held = subjects.clone();

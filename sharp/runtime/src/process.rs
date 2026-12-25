@@ -1,5 +1,6 @@
 //! What PHP's functions ask of the running process: its environment, its id and its signals.
 
+use memchr::memchr;
 use std::ffi::CString;
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
@@ -60,6 +61,40 @@ pub fn escapeshellarg(argument: &[u8]) -> Vec<u8> {
     quoted.push(b'\'');
 
     quoted
+}
+
+/// PHP's `escapeshellcmd` of a command with no NUL: a backslash before each byte a shell reads as its own, and before
+/// a quote that no other closes.
+///
+/// A byte that is no part of a UTF-8 character is left out, as [`escapeshellarg`] leaves it out.
+#[must_use]
+pub fn escapeshellcmd(command: &[u8]) -> Vec<u8> {
+    let mut escaped = Vec::with_capacity(command.len());
+    // Where the quote that is open closes.
+    let mut closes = None;
+    let mut at = 0;
+    for chunk in command.utf8_chunks() {
+        for byte in chunk.valid().bytes() {
+            if matches!(byte, b'"' | b'\'') {
+                if closes == Some(at) {
+                    closes = None;
+                } else {
+                    let found = closes.is_none().then(|| memchr(byte, &command[at + 1..])).flatten();
+                    match found {
+                        Some(found) => closes = Some(at + 1 + found),
+                        None => escaped.push(b'\\'),
+                    }
+                }
+            } else if b"#&;`|*?~<>^()[]{}$\\\n".contains(&byte) {
+                escaped.push(b'\\');
+            }
+            escaped.push(byte);
+            at += 1;
+        }
+        at += chunk.invalid().len();
+    }
+
+    escaped
 }
 
 /// PHP's `getmypid`.
