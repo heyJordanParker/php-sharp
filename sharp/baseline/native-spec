@@ -1,9 +1,0 @@
-capture-by-reference
-copy-on-write
-decision-004-chosen
-enum-operators
-function-calls
-integer-division
-internal-struct
-one-body-per-method
-static-constructor
