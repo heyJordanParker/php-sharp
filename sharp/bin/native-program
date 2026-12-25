@@ -4928,13 +4928,126 @@ OUTPUT
 echo "The native program's self-written JSON ran as expected."
 }
 
+# A struct that holds a machine or an enum with data, itself or in a struct, compares what each holds.
+unioneq_program() {
+cd "$project"
+"$sharp" new console unioneq-app
+cd unioneq-app
+cat > app/Stage.sharp <<'SHARP'
+namespace App;
+
+internal machine Stage : int
+{
+    case Draft = 1
+    {
+        internal Stage.Paid pay(int cents)
+        {
+            if (cents <= 0) {
+                throw new ArgumentException("A payment is positive.");
+            }
+            return Stage.Paid(cents);
+        }
+    }
+
+    case Paid(int cents) = 2
+    {
+        internal int doubled => this.cents * 2;
+        internal Stage.Shipped ship() => Stage.Shipped;
+    }
+
+    final case Shipped = 3;
+
+    public static Stage.Draft open() => Stage.Draft;
+
+    law paidIsPositive(Stage.Paid paid) => paid.cents > 0;
+}
+SHARP
+cat > app/Shape.sharp <<'SHARP'
+namespace App;
+
+internal enum Shape
+{
+    case Empty;
+    case Box(Point corner, List<int> sides);
+    case Pair(Shape first, Shape second);
+}
+SHARP
+cat > app/Point.sharp <<'SHARP'
+namespace App;
+
+internal struct Point
+{
+    public int x { get; init; } = 0;
+}
+SHARP
+cat > app/Line.sharp <<'SHARP'
+namespace App;
+
+internal struct Line
+{
+    public Stage stage { get; init; } = Stage.open();
+    public Shape shape { get; init; } = Shape.Empty;
+}
+SHARP
+cat > app/Page.sharp <<'SHARP'
+namespace App;
+
+internal struct Page
+{
+    public Line line { get; init; } = new Line();
+    public int number { get; init; } = 1;
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    private Shape box(int x, int side) => Shape.Box(new Point() with { x: x }, [side, 2]);
+
+    public void main()
+    {
+        const plain = new Line();
+        const boxed = plain with { shape: this.box(1, 1) };
+        const same = plain with { shape: this.box(1, 1) };
+        const moved = plain with { shape: this.box(2, 1) };
+        const long = plain with { shape: this.box(1, 3) };
+        const pair = plain with { shape: Shape.Pair(this.box(1, 1), Shape.Empty) };
+        const paired = plain with { shape: Shape.Pair(this.box(1, 1), Shape.Empty) };
+        this.console.writeLine(`${boxed == same} ${boxed == moved} ${boxed == long} ${pair == paired} ${plain != boxed}`);
+
+        if (plain.stage is Stage.Draft draft) {
+            const paid = plain with { stage: draft.pay(5) };
+            const again = plain with { stage: draft.pay(5) };
+            const more = plain with { stage: draft.pay(6) };
+            this.console.writeLine(`${paid == again} ${paid == more} ${paid == plain}`);
+        }
+        const page = new Page();
+        this.console.writeLine(`${page == new Page()} ${page == page with { line: boxed }} ${page with { line: boxed } == page with { line: same }}`);
+    }
+}
+SHARP
+"$sharp" debug native "$project/unioneq" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/unioneq" > unioneq.out
+diff - unioneq.out <<'OUTPUT'
+true false false true true
+true false false
+true false true
+OUTPUT
+echo "The native program's struct equality ran as expected."
+}
+
 # Each program above is a project of its own, so they run at once, as many as sharp/bin/jobs prints. What each said
 # prints in the order above.
 jobs="$("$root/sharp/bin/jobs")"
 mkfifo "$project/slots"
 exec 9<> "$project/slots"
 for ((slot = 0; slot < jobs; slot++)); do echo >&9; done
-programs=(commands async cycles web inherit collections any transaction parse getters accessors values tuples backed union status power members json objects cases gstat named variants library indexer yield paused closing closed headers labels database unions equality numbers literals priority shown plain enumeq events machine serialize)
+programs=(commands async cycles web inherit collections any transaction parse getters accessors values tuples backed union status power members json objects cases gstat named variants library indexer yield paused closing closed headers labels database unions equality numbers literals priority shown plain enumeq events machine serialize unioneq)
 running=()
 for program in "${programs[@]}"; do
   read -r -u 9
