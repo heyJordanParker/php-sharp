@@ -414,6 +414,7 @@ enum Instruction {
         to: Register,
         from: Register,
         told: u32,
+        classes: u32,
     },
     Null {
         to: Register,
@@ -1046,12 +1047,20 @@ fn run_frames(
                     }
                     value!(to) = compiled::operator(u64::from(operator), &value!(left), &value!(right));
                 }
-                Instruction::Check { mask, to, from, told } => {
-                    let told = written.texts.get(told as usize).ok_or(Fault::Form)?;
-                    match compiled::read_as(value!(from).clone(), u64::from(mask)) {
-                        Some(read) => value!(to) = read,
-                        None => {
-                            let why = compiled::refusal(&value!(from), told);
+                Instruction::Check { mask, to, from, told, classes } => {
+                    let classes = written.texts.get(classes as usize).ok_or(Fault::Form)?;
+                    let held = value!(from).clone();
+                    let other = matches!(held, Mixed::Object(_))
+                        && !classes.is_empty()
+                        && classes
+                            .split(|byte| *byte == b'|')
+                            .all(|class| names::knows(class) && !names::is_a(&held, class));
+                    let read = if other { Err(held) } else { compiled::read_as(held, u64::from(mask)) };
+                    match read {
+                        Ok(read) => value!(to) = read,
+                        Err(held) => {
+                            let told = written.texts.get(told as usize).ok_or(Fault::Form)?;
+                            let why = compiled::refusal(&held, told);
                             let Some(error) = names::made(b"TypeError", &why) else {
                                 return Err(Fault::Form);
                             };
