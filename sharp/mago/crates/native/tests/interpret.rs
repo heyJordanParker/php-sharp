@@ -775,6 +775,64 @@ fn a_request_that_has_to_end_stops_a_text_in_its_loop_and_its_recursion() -> Res
     Ok(())
 }
 
+#[test]
+fn runs_inside_runs_end_before_the_native_stack_does() -> Result<(), Box<dyn std::error::Error>> {
+    let folder = tempfile::tempdir()?;
+    let main_file = folder.path().join("main.php");
+    std::fs::write(&main_file, "<?php function down() { yield from down(); } foreach (down() as $one) {}")?;
+
+    let ran = mago_native::eval::include(&main_file, false, &mut Vec::new());
+
+    let why = ran.err().map(|why| why.to_string()).unwrap_or_default();
+    assert!(why.contains("Maximum call stack size reached"), "{why}");
+
+    Ok(())
+}
+
+/// The lines PHP 8.5 prints for the same code.
+#[test]
+fn an_included_file_sets_a_variable_the_next_one_reads_without_the_includer_naming_it()
+-> Result<(), Box<dyn std::error::Error>> {
+    let folder = tempfile::tempdir()?;
+    std::fs::write(folder.path().join("a.php"), b"<?php $x = 'set by a';")?;
+    std::fs::write(folder.path().join("b.php"), b"<?php return $x . ';' . count(get_defined_vars()) . ' ';")?;
+    let main_file = folder.path().join("main.php");
+    std::fs::write(
+        &main_file,
+        b"<?php
+function load() { include __DIR__ . '/a.php'; echo include __DIR__ . '/b.php'; echo count(get_defined_vars()); }
+include __DIR__ . '/a.php';
+echo include __DIR__ . '/b.php';
+load();
+",
+    )?;
+    let mut output = Vec::new();
+
+    mago_native::eval::include(&main_file, false, &mut output)?;
+
+    assert_eq!(String::from_utf8(output)?, "set by a;1 set by a;1 1");
+
+    Ok(())
+}
+
+/// The lines PHP 8.5 prints for the same code.
+#[test]
+fn a_text_asks_the_class_of_a_value() -> Result<(), Box<dyn std::error::Error>> {
+    let folder = tempfile::tempdir()?;
+    let main_file = folder.path().join("main.php");
+    std::fs::write(
+        &main_file,
+        b"<?php class Box {} $box = new Box; $held = [$box]; echo $box::class, ' ', $held[0]::class;",
+    )?;
+    let mut output = Vec::new();
+
+    mago_native::eval::include(&main_file, false, &mut output)?;
+
+    assert_eq!(String::from_utf8(output)?, "Box Box");
+
+    Ok(())
+}
+
 /// Each call PHP 8.5 answers this way: who reaches a private and a protected method, and what `__call` takes.
 #[test]
 fn a_call_by_name_reaches_what_php_lets_the_caller_reach() -> Result<(), Box<dyn std::error::Error>> {
