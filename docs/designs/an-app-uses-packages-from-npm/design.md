@@ -41,13 +41,13 @@ The language owner, 12-24:
 >
 > the goal is to make the CORRECT way to do shit the ONLY way in php# & reduce agentic mistakes.
 
-- `prototype/usage.md` answers both.
+- `usage.md` answers both.
 
 12-25, on revision 13:
 
 > hmm, shift left & cover the high level too; also I want a high quality state diagram;
 
-- A server that a package calls is found when it is added, and `### A package's states` draws the whole.
+- A server that a package calls shows in `sharp test`, before any visitor. `### A package's states` draws the whole.
 
 > and if our core plan is to use web assembly, what do those packages use?
 
@@ -87,12 +87,12 @@ A view can load scripts.
 
 ## UX
 
-The case from the Problem, on `prototype/app.md`:
+The case from the Problem, on `app.md`:
 
 1. The developer runs `sharp add package react-day-picker --npm`. It prints "Installed react-day-picker 9, and @astrojs/react, which draws it." and names the stylesheet to import in `app/Web.css`. The first npm package also prints that pages now load only from this app and the servers `sharp.toml` names.
 2. They write `<DayPicker mode="single" onSelect=@this.pick />`. A typo is a compile error.
 3. They save, and the calendar stands in the open page. A click on a day calls `pick` with that `Date`, in every time zone.
-4. They add a map. `sharp build` stops: "mapbox-gl's code names 7 servers, and its line in sharp.toml doesn't say which it may reach", with the 7 names. They write `servers = ["api.mapbox.com", "events.mapbox.com"]` on that line, and the map draws on its first try.
+4. They add a map. `sharp add package` prints that its code names api.mapbox.com and six more. Their test opens the page and fails: "mapbox-gl asks api.mapbox.com, which [browser] servers lacks. Add it there, and answer it here with page.route." They do both, and the map draws on its first visit.
 
 UX.md: none.
 
@@ -112,22 +112,30 @@ the visitor's browser                       the server
 
 ```mermaid
 stateDiagram-v2
-  direction LR
   [*] --> Listed: sharp add package
-  Listed --> Installed: sharp restore
-  Installed --> Known: types, places and servers are read from its code
-  Known --> Refused: the build finds a mistake
-  Refused --> Known: the line is fixed
-  Known --> Packed: sharp build passes
-  Packed --> Tested: sharp test runs it for real, with no real server
-  Tested --> Refused: its answer has another type than its types say
-  Tested --> InPage: sharp publish, called by a page
-  Tested --> InBun: sharp publish, called by the server
-  InPage --> Listed: sharp update
-  InBun --> Listed: sharp update
+  Listed --> Known: sharp restore reads its types, its places and the servers it names
+  Known --> Refused: sharp build finds a wrong name, value, type or place
+  Refused --> Known: the code is fixed
+  Known --> Built: sharp build finds none
+  Built --> Failed: sharp test meets a wrong answer or an unlisted server
+  Failed --> Known: the code or the list is fixed
+  Built --> Tested: sharp test passes
+  Tested --> Running: sharp publish
+  Running --> Listed: sharp update
+  state Running {
+    [*] --> Empty: a page that calls it
+    Empty --> Drawn: its JavaScript has loaded
+    Drawn --> Gone: it threw, and the page stays
+    --
+    [*] --> Ready: the server, if it calls it
+    Ready --> Busy: a call
+    Busy --> Ready: an answer, or its own error
+    Busy --> Restarted: a crash, or no end after 30 s
+    Restarted --> Ready
+  }
 ```
 
-Two mistakes can still pass all of that, and each stops at its call with the package's name: an answer of a wrong type that no test asked for, and a server whose name the package puts together while it runs.
+A package used on both sides, as date-fns, is in both at once. A mistake no test meets stops at its call, and the app's log names the package.
 
 ### WebAssembly and JavaScript
 
@@ -292,7 +300,7 @@ The five questions:
 +- A type PHP# can't write, or no types at all: the call names the type it expects, as `rules.parse<Signup>(form)`.
 +- A component's attributes are its props, under the package's own names. TypeScript names them through the framework's JSX types, or its `ComponentProps` type where it has no JSX.
 +- Content between the tags is `children`: components of the same package or framework, PHP#'s own markup and components with their handlers, or both. Content for another prop that is drawn stands there too, marked `slot="footer"`, as in Astro.
-+- Tags of a framework that reads no JSX hold PHP#'s markup, and not each other. `prototype/app.md` has the compile error that says so.
++- Tags of a framework that reads no JSX hold PHP#'s markup, and not each other. `app.md` has the compile error that says so.
 +- A function that draws, as a table's `cell` or a chart's `label`, is a lambda that gives a view: `cell=@((Row row) => new PriceCell(row: row))`. A component that takes such a function as its content takes the lambda between its tags.
 +- A React hook is React's own code, so a component that calls one is written in React, in the developer's own folder. So are Svelte components that share data, because Svelte reads no JSX.
 +- A tag is drawn in the browser only. The first HTML holds an empty place for it, or what stands in its `slot="fallback"`, as in Astro.
@@ -300,12 +308,12 @@ The five questions:
 +- A stylesheet is an `@import` in `app/Web.css`. One that a package imports itself comes with it.
 +- **Where a package can run is read from its code, and no package's code runs for it.** `sharp restore` packs each version once for each side. A package that doesn't pack for the browser, because it needs a part of Node, runs on the server only. One that uses a name only a page has, such as `document`, without asking `typeof` first, runs in the browser only, also when it uses it no earlier than a call. Any other runs in both. A call from the wrong place is a compile error that names what is missing and where the call belongs, and `sharp list package` shows the places.
 +- `exceljs = { npm = "^4", server = true }`: the developer says that a package runs on a server too, though its code names a part of the page. Of 22 packages tried, two need it: exceljs and jspdf.
-+- **A test reaches no real server through a package.** The package's program on the server has no network in `sharp test`, and a call out throws with the class that made it. The app's own class around it is bound to a fake, as today.
++- **A test reaches no real server through a package,** on either side. The program on the server has no network in `sharp test`, and a call out throws with the class that made it. The app's own class around it is bound to a fake, as today. A page that a test opens fails it at the first server the test doesn't answer, and the message names the package and whether `[browser] servers` lacks it.
 +- A `<script>` that a developer pastes into the `<head>`, such as a chat widget's or an analytics tag, works as before. The page's policy allows that text by its hash, and the servers it loads from stand in `[browser] servers`.
 +- A page in the browser may call an npm package, because it runs in that page. A package in another language there is a compile error.
 +- No code of a package runs on the developer's machine before the app or a test calls it. Its install scripts don't either, which is Bun's default.
-+- `mapbox-gl = { npm = "^3", servers = ["api.mapbox.com"] }` lists the servers a package may reach from a page. `sharp restore` reads the names from the code it packs for the browser, and runs none of it. A package used in a page whose code names a server, and whose line has no `servers`, is a compile error that lists the names. `servers = []` refuses them all. An update that names a new server is the same error.
-+- `[browser] servers = ["images.shop.com"]` lists every other server that the app's pages load or send anything from or to: pictures, fonts, scripts, frames and requests. Both lists apply once the app lists an npm package, through the page's Content-Security-Policy. An address in a view or in `app/Web.css` that it lacks is a compile error. One that a package puts together while the page runs is blocked, and `sharp run` and the app's log name the server and the package or view.
++- The servers a package's code names are printed by `sharp add package` and `sharp list package`, as a hint. A name can be a link in an error text, so none is an error by itself. `sharp restore` reads them and runs nothing.
++- `[browser] servers = ["api.mapbox.com", "images.shop.com"]` lists every other server that the app's pages load or send anything from or to: pictures, fonts, scripts, frames and requests. It applies once the app lists an npm package, through the page's Content-Security-Policy, in `sharp test` as in a visitor's browser. The limit is the page's, so every package in a page may reach every server on it. An address in a view or in `app/Web.css` that it lacks is a compile error. One that a package puts together while the page runs is blocked, and `sharp run` and the app's log name the server and the package or view.
 ```
 
 ### Depends on
@@ -334,9 +342,9 @@ Designs:
 
 ## Done when
 
-- The app of `prototype/app.md` builds and passes its tests by `sharp test`.
-- Each mistake of `prototype/usage.md` gives its message, at the time it says.
-- Adding mapbox-gl with no `servers` stops the build and names api.mapbox.com and events.mapbox.com. date-fns, react-day-picker, chart.js, lodash-es and dayjs, whose code names no server, build with no such line.
+- The app of `app.md` builds and passes its tests by `sharp test`.
+- Each mistake of `usage.md` gives its message, at the time it says.
+- A test that opens a page with mapbox-gl fails while api.mapbox.com is not on the list, and names both. With it listed and answered, the test passes, and `sharp run` draws the map on its first visit.
 - A Solid component works in that app once `@astrojs/solid-js` is listed, and `grep -riE "react|svelte|solid-js|vue" sharp/mago/crates sharp/runtime` finds only tests.
 - `sharp list package` gives the place `prototype/where-it-runs.mjs` does for its 22 packages.
 - The 15 packages the discussion counted are imported whole, and at least 501 of their 670 functions need no type named, by `sharp list package`.
@@ -346,6 +354,6 @@ Designs:
 
 ## Revisions
 
-- 14: the servers a package calls are read from its code when it is added, and stand on its own line, so a page no longer finds them by breaking. The whole is drawn as states, and says what is WebAssembly and what is JavaScript.
-- 13: a package's place is read from its code, so chart.js in a job is a compile error and `sharp restore` runs nothing. Scripts in a view stay. Refused in 12: loading each package in Bun, and an error for every script.
-- 11, 12: one format for nested tags, JSX, and a build error for a package in the wrong place.
+- 15: a test shows a server that is missing, from the one list. Refused in 14, as [shaping.md](shaping.md) says: a second list on the package's line.
+- 14: the whole drawn as states, and what is WebAssembly and what is JavaScript.
+- 11 to 13: one format for nested tags, JSX, and a build error for a package in the wrong place, read from its code.
