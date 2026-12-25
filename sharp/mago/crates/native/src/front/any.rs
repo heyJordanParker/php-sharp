@@ -54,6 +54,21 @@ impl<'program> Front<'program, '_> {
 
                 Ok(Some(mir::Expression::Table { key, values: mir::Element::Mixed, entries }))
             }
+            // A literal whose values are of different types is a `List` or a `Map` of values of any type.
+            Type::Mixed => {
+                let keyed =
+                    array.colon.is_some() || array.elements.iter().any(|it| matches!(it, ArrayElement::KeyValue(_)));
+                let (inner, shape): (_, &[u8]) = match array.elements.iter().next() {
+                    _ if !keyed => (Type::List(mir::Element::Mixed), b"La"),
+                    Some(ArrayElement::KeyValue(first)) if self.type_of(body, first.key)? == Type::Int => {
+                        (Type::Table { text: false, values: mir::Element::Mixed }, b"Mia")
+                    }
+                    _ => (Type::Table { text: true, values: mir::Element::Mixed }, b"Msa"),
+                };
+                let literal = self.any_literal(body, expression, array, inner)?;
+
+                Ok(literal.map(|literal| mir::Expression::Collected(shape.to_vec(), Box::new(literal))))
+            }
             _ => Ok(None),
         }
     }
