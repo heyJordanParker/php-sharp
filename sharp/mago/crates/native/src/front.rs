@@ -7256,7 +7256,7 @@ impl<'program> Front<'program, '_> {
                     _ => None,
                 });
                 let found =
-                    call.and_then(|call| Self::concrete(self.checked.types().expression_type(call), body.arguments));
+                    call.and_then(|call| self.concrete(self.checked.types().expression_type(call), body.arguments));
                 let Some(Concrete::Async(gives)) = found else {
                     return self.refuse(expression, "This call of `Internal.scoped`");
                 };
