@@ -19,6 +19,7 @@ use mago_native::front;
 use mago_native::link::System;
 use mago_reporting::IssueCollection;
 use mago_server::Server;
+use mago_syntax::cst::ClassLikeMemberSelector;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::Hint;
 use mago_syntax::cst::ModifierSequenceExt;
@@ -185,6 +186,17 @@ impl Named {
             });
             self.made.extend(hints);
         }
+        // `enumCases` builds each `EnumCase`, which the app may never name.
+        let cases = Node::Program(program).filter_map(|node| match node {
+            Node::MethodCall(call) if members => match &call.method {
+                ClassLikeMemberSelector::Identifier(name) if name.value == b"enumCases" => Some(()),
+                _ => None,
+            },
+            _ => None,
+        });
+        if !cases.is_empty() {
+            self.made.insert(b"sharp\\enumcase".to_vec());
+        }
         // A call of an extension's method names no class, so each method call takes the classes of `string`'s and
         // `List`'s.
         let calls = Node::Program(program).filter_map(|node| matches!(node, Node::MethodCall(_)).then_some(()));
@@ -249,8 +261,13 @@ fn compile_library(database: &mut Database<'_>) {
     }
     // Added last, so no class an extension's method makes is followed: most of them the app never calls.
     if named.calls_members {
-        let extensions: [&[u8]; 5] =
-            [b"sharp\\listmembers", b"sharp\\text\\stringmembers", b"sharp\\int", b"sharp\\float", b"sharp\\classmembers"];
+        let extensions: [&[u8]; 5] = [
+            b"sharp\\listmembers",
+            b"sharp\\text\\stringmembers",
+            b"sharp\\int",
+            b"sharp\\float",
+            b"sharp\\classmembers",
+        ];
         named.called.extend(extensions.map(<[u8]>::to_vec));
     }
     for mut file in named.files(database) {

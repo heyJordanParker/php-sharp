@@ -4796,6 +4796,15 @@ internal class Crate<TItem : Shape> : Held<List<TItem>>
 {
 }
 SHARP
+cat > app/Rank.sharp <<'SHARP'
+namespace App;
+
+internal enum Rank : int
+{
+    case First = 1;
+    case Second = 2;
+}
+SHARP
 cat > app/Box.sharp <<'SHARP'
 namespace App;
 
@@ -4872,6 +4881,23 @@ public class Commands
         this.parts(typeof(Box).interfaces()[2]);
         this.parts(typeof(Box).interfaces()[2].typeArguments()[0]);
         this.parts(typeof(Crate).interfaces()[0]);
+        // An enum's cases, and the case each holds. A class that is no enum has none.
+        this.cases(typeof(Level));
+        this.cases(typeof(Tone));
+        this.cases(typeof(Rank));
+        this.cases(typeof(Counted));
+        this.console.writeLine(`${typeof(Rank).enumCases()[1].value as Rank == Rank.Second}`);
+    }
+
+    private void cases(Class<Any?> type)
+    {
+        const found = type.enumCases();
+        this.console.writeLine(found.map(one => one.name).join(","));
+        this.console.writeLine(
+            found
+                .map(one => one.backingValue is int number ? `int ${number}` : (one.backingValue is string text ? text : "-"))
+                .join(","),
+        );
     }
 
     private void parts(Class<Any?> type)
@@ -4973,6 +4999,15 @@ TItem [] -
   false TItem
 App.Held [List<TItem : App.Shape>] App.Held
   false App.Held
+Low
+l
+Low
+-
+First,Second
+int 1,int 2
+
+
+true
 OUTPUT
 echo "The native program's class names ran as expected."
 
