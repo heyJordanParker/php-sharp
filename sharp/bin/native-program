@@ -7655,5 +7655,72 @@ App.Counter.owner is read before its first write.
 OUTPUT
 echo "The native program's reads and writes of a class value's properties ran as expected."
 
+# `isAssignableTo` of class values, spec section 25.
+cd "$project"
+"$sharp" new console fits-app
+cd fits-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        this.console.writeLine(`${typeof(Card).isAssignableTo(typeof(Payment))}`);
+        this.console.writeLine(`${typeof(Card).isAssignableTo(typeof(Card))}`);
+        this.console.writeLine(`${typeof(Card).isAssignableTo(typeof(Object))}`);
+        this.console.writeLine(`${typeof(Card).isAssignableTo(typeof(Any?))}`);
+        this.console.writeLine(`${typeof(Card).isAssignableTo(typeof(Card?))}`);
+        this.console.writeLine(`${typeof(Card).isAssignableTo(typeof(Payment?))}`);
+        this.console.writeLine(`${typeof(Card).isAssignableTo(typeof(Base))}`);
+        this.console.writeLine(`${typeof(Base).isAssignableTo(typeof(Card))}`);
+        this.console.writeLine(`${typeof(Payment).isAssignableTo(typeof(Card))}`);
+        this.console.writeLine(`${typeof(List<int>).isAssignableTo(typeof(Iterable<Any?>))}`);
+        this.console.writeLine(`${typeof(int).isAssignableTo(typeof(int))}`);
+    }
+}
+SHARP
+cat > app/Payment.sharp <<'SHARP'
+namespace App;
+
+internal interface Payment
+{
+}
+SHARP
+cat > app/Base.sharp <<'SHARP'
+namespace App;
+
+internal class Base
+{
+}
+SHARP
+cat > app/Card.sharp <<'SHARP'
+namespace App;
+
+internal class Card : Base, Payment
+{
+}
+SHARP
+"$sharp" debug native "$project/fits" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/fits" > fits.out
+diff - fits.out <<'OUTPUT'
+true
+true
+true
+true
+true
+true
+true
+false
+false
+true
+true
+OUTPUT
+echo "The native program's assignable class values ran as expected."
+
 cd "$root"
 "$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" sharp/bin/spec --native "$SHARP_RUNTIME_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES" "$sharp"
