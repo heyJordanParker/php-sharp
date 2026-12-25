@@ -3490,6 +3490,91 @@ class Read
     Ok(())
 }
 
+#[cfg(feature = "llvm")]
+#[test]
+fn compiled_php_holds_a_closure_as_a_value_and_calls_it() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br#"<?php
+
+class Keeps
+{
+    private Closure $held;
+
+    private array $all = [];
+
+    private int $base = 10;
+
+    private ?Closure $later = null;
+
+    public function __construct()
+    {
+        $this->held = fn (int $x): int => $x + $this->base;
+    }
+
+    private static function make(int $by): Closure
+    {
+        return function (int $x) use ($by): int {
+            $twice = $x * $by;
+
+            return $twice;
+        };
+    }
+
+    private function held(int $x): int
+    {
+        return ($this->held)($x);
+    }
+
+    private function add(string $name, callable $run): void
+    {
+        $this->all[$name] = $run;
+    }
+
+    public static function start(int $n): int
+    {
+        $keeps = new Keeps();
+        $greet = static fn (string $name = "you"): string => "hi $name";
+        $triple = self::make(3);
+        $keeps->add('greet', $greet);
+        $keeps->add('triple', $triple);
+        $said = $greet("a") . " " . $greet() . " " . $triple($n) . " " . $keeps->held(5) . "\n";
+        foreach ($keeps->all as $name => $run) {
+            $said = $said . $name . "=" . ($name === 'greet' ? $run("b") : $run(4)) . " ";
+        }
+        $said = $said . call_user_func($triple, 7) . " " . $keeps->all['triple'](8) . "\n";
+        $said = $said . ($greet instanceof Closure ? "closure" : "other") . "\n";
+        $keeps->later = fn (int $a): Closure => fn (int $b): int => $a * $b + $keeps->base;
+        $said = $said . (($keeps->later)(2))(3) . " " . (($keeps->later)(4))(5) . "\n";
+        for ($i = 0; $i < 1000; $i++) {
+            $again = fn (): string => $said;
+            $keeps->add('again', $again);
+        }
+        $said = '' . $keeps->all['again']();
+        try {
+            $triple("x");
+        } catch (TypeError $error) {
+            $said = $said . "refused\n";
+        }
+        self::say($said);
+
+        return 0;
+    }
+
+    private static function say(string $said): void
+    {
+        eval('echo $said;');
+    }
+}
+"#;
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(2)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Keeps.php", source)], b"Keeps", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    assert_eq!(compiled(&program)?, "hi a hi you 6 15\ngreet=hi b triple=12 21 24\nclosure\n16 30\nrefused\n0\n");
+
+    Ok(())
+}
+
 /// PHP 8.5 prints these lines.
 #[cfg(feature = "llvm")]
 #[test]

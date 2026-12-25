@@ -367,8 +367,15 @@ fn emit<'context>(
     // is called by name. `main` declares the names before anything else, since not every platform runs a list of
     // constructors.
     let mut names_declared = None;
-    let by_name =
-        ["sharp_eval", "sharp_include", "sharp_require", "sharp_call_method", "sharp_property_set", "sharp_unpack"];
+    let by_name = [
+        "sharp_eval",
+        "sharp_include",
+        "sharp_require",
+        "sharp_call_method",
+        "sharp_call_value",
+        "sharp_property_set",
+        "sharp_unpack",
+    ];
     let checks_classes = ["sharp_check_classes", "sharp_instance_of_named"].iter().any(|name| {
         let held = module.get_function(name);
         held.is_some_and(|held| held.as_global_value().as_pointer_value().get_first_use().is_some())
@@ -2434,6 +2441,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 let call = self.builder.build_call(function, &passed, "")?;
                 return Ok(call.try_as_basic_value().basic());
             }
+            Expression::Runtime("sharp_call_value", _, arguments) => self.value_called(arguments)?,
             Expression::Runtime(symbol, returns, arguments) => {
                 let mark = self.kept.len();
                 let arguments = self.values(arguments)?;
@@ -2587,7 +2595,31 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         self.keep(name);
         let values = self.values(arguments)?;
         self.kept.truncate(mark);
+        let result = self.called_by_name("sharp_call_method", Some(name), values)?;
+        self.release(name)?;
+        self.crossed()?;
 
+        Ok(result)
+    }
+
+    /// Calls what the first of the values is, a closure or a callable's name or pair, with the others.
+    fn value_called(&mut self, arguments: &'body [Expression]) -> Result<BasicValueEnum<'context>, Failure> {
+        let mark = self.kept.len();
+        let values = self.values(arguments)?;
+        self.kept.truncate(mark);
+        let result = self.called_by_name("sharp_call_value", None, values)?;
+        self.crossed()?;
+
+        Ok(result)
+    }
+
+    /// A call the table of names answers, which takes the holder of each value.
+    fn called_by_name(
+        &mut self,
+        symbol: &str,
+        name: Option<BasicValueEnum<'context>>,
+        values: Vec<BasicValueEnum<'context>>,
+    ) -> Result<BasicValueEnum<'context>, Failure> {
         let value = value_type(self.context, Type::Mixed);
         let count = u32::try_from(values.len()).map_err(|_| Failure::new("a call has too many arguments"))?;
         let run = value.array_type(count);
@@ -2599,22 +2631,22 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             let slot = unsafe { self.builder.build_in_bounds_gep(run, held, &index, "") }?;
             self.builder.build_store(slot, argument)?;
         }
-        let function = self.module.get_function("sharp_call_method").unwrap_or_else(|| {
-            let pointer = self.context.ptr_type(AddressSpace::default());
-            let signature = value.fn_type(&[pointer.into(), pointer.into(), integer.into(), pointer.into()], false);
-            self.module.add_function("sharp_call_method", signature, None)
-        });
+        let pointer = self.context.ptr_type(AddressSpace::default());
         // The class whose method this code is, which decides what it may call.
         let written = self.function.get_name().to_bytes();
         let from = written.windows(2).position(|pair| pair == b"::").map_or(&[][..], |at| &written[..at]);
         let from = self.literal(from);
         let count = integer.const_int(u64::from(count), false);
-        let passed = [name.into(), held.into(), count.into(), from.into()];
-        let result = self.called(function, &passed)?;
-        self.release(name)?;
-        self.crossed()?;
+        let mut passed: Vec<BasicMetadataValueEnum<'context>> = Vec::with_capacity(4);
+        passed.extend(name.map(BasicMetadataValueEnum::from));
+        passed.extend([BasicMetadataValueEnum::from(held), count.into(), from.into()]);
+        let function = self.module.get_function(symbol).unwrap_or_else(|| {
+            let mut taken: Vec<BasicMetadataTypeEnum<'context>> = vec![pointer.into(); usize::from(name.is_some())];
+            taken.extend([BasicMetadataTypeEnum::from(pointer), integer.into(), pointer.into()]);
+            self.module.add_function(symbol, value.fn_type(&taken, false), None)
+        });
 
-        Ok(result)
+        self.called(function, &passed)
     }
 
     fn array_of(&mut self, items: &'body [Item]) -> Result<BasicValueEnum<'context>, Failure> {
