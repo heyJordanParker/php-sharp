@@ -5,6 +5,7 @@ use std::panic::AssertUnwindSafe;
 use std::panic::catch_unwind;
 
 use crate::array;
+use crate::compiled;
 use crate::console;
 use crate::format;
 use crate::hash;
@@ -30,153 +31,178 @@ type Given = Result<Mixed, (&'static [u8], String)>;
 
 type Function = fn(&[Mixed]) -> Given;
 
-/// Each function a text calls, with how many arguments it needs at least.
-const FUNCTIONS: &[(&str, usize, Function)] = &[
-    ("var_dump", 1, var_dump),
-    ("var_export", 1, var_export),
-    ("print_r", 1, print_r),
-    ("printf", 1, printf),
-    ("sprintf", 1, |a| Ok(written(sprintf(a)?))),
-    ("json_encode", 1, json_encode),
-    ("serialize", 1, |a| Ok(written(var::serialize(at(a, 0))))),
-    ("gettype", 1, |a| Ok(Mixed::text(at(a, 0).gettype()))),
-    ("get_debug_type", 1, get_debug_type),
-    ("get_class", 1, get_class),
-    ("function_exists", 1, |a| Ok(Mixed::Bool(names::has_function(&bytes(at(a, 0)))))),
-    ("call_user_func", 1, |a| call(at(a, 0), a[1..].to_vec())),
-    ("call_user_func_array", 2, |a| call(at(a, 0), values(at(a, 1))?)),
-    ("array_map", 2, array_map),
-    ("is_null", 1, |a| Ok(Mixed::Bool(matches!(at(a, 0), Mixed::Null)))),
-    ("is_bool", 1, |a| Ok(Mixed::Bool(matches!(at(a, 0), Mixed::Bool(_))))),
-    ("is_int", 1, |a| Ok(Mixed::Bool(matches!(at(a, 0), Mixed::Int(_))))),
-    ("is_integer", 1, |a| Ok(Mixed::Bool(matches!(at(a, 0), Mixed::Int(_))))),
-    ("is_float", 1, |a| Ok(Mixed::Bool(matches!(at(a, 0), Mixed::Float(_))))),
-    ("is_string", 1, |a| Ok(Mixed::Bool(matches!(at(a, 0), Mixed::String(_))))),
-    ("is_array", 1, |a| Ok(Mixed::Bool(matches!(at(a, 0), Mixed::Array(_))))),
-    ("is_object", 1, |a| Ok(Mixed::Bool(matches!(at(a, 0), Mixed::Object(_))))),
-    ("is_scalar", 1, |a| {
+/// Each function a text calls, by the parameters PHP's stubs declare it with, a `=` after each one a call may leave
+/// out.
+const FUNCTIONS: &[(&str, Function)] = &[
+    ("var_dump(mixed $value, mixed ...$values)", var_dump),
+    ("var_export(mixed $value, bool $return=)", var_export),
+    ("print_r(mixed $value, bool $return=)", print_r),
+    ("printf(string $format, mixed ...$values)", printf),
+    ("sprintf(string $format, mixed ...$values)", |a| Ok(written(sprintf(a)?))),
+    ("json_encode(mixed $value, int $flags=, int $depth=)", json_encode),
+    ("serialize(mixed $value)", |a| Ok(written(var::serialize(at(a, 0))))),
+    ("gettype(mixed $value)", |a| Ok(Mixed::text(at(a, 0).gettype()))),
+    ("get_debug_type(mixed $value)", get_debug_type),
+    ("get_class(object $object=)", get_class),
+    ("function_exists(string $function)", |a| Ok(Mixed::Bool(names::has_function(&bytes(at(a, 0)))))),
+    ("call_user_func(callable $callback, mixed ...$args)", |a| call(at(a, 0), a[1..].to_vec())),
+    ("call_user_func_array(callable $callback, array $args)", |a| call(at(a, 0), values(at(a, 1))?)),
+    ("array_map(?callable $callback, array $array, array ...$arrays)", array_map),
+    ("is_null(mixed $value)", |a| Ok(Mixed::Bool(matches!(at(a, 0), Mixed::Null)))),
+    ("is_bool(mixed $value)", |a| Ok(Mixed::Bool(matches!(at(a, 0), Mixed::Bool(_))))),
+    ("is_int(mixed $value)", |a| Ok(Mixed::Bool(matches!(at(a, 0), Mixed::Int(_))))),
+    ("is_integer(mixed $value)", |a| Ok(Mixed::Bool(matches!(at(a, 0), Mixed::Int(_))))),
+    ("is_float(mixed $value)", |a| Ok(Mixed::Bool(matches!(at(a, 0), Mixed::Float(_))))),
+    ("is_string(mixed $value)", |a| Ok(Mixed::Bool(matches!(at(a, 0), Mixed::String(_))))),
+    ("is_array(mixed $value)", |a| Ok(Mixed::Bool(matches!(at(a, 0), Mixed::Array(_))))),
+    ("is_object(mixed $value)", |a| Ok(Mixed::Bool(matches!(at(a, 0), Mixed::Object(_))))),
+    ("is_scalar(mixed $value)", |a| {
         let scalar = matches!(at(a, 0), Mixed::Bool(_) | Mixed::Int(_) | Mixed::Float(_) | Mixed::String(_));
         Ok(Mixed::Bool(scalar))
     }),
-    ("is_numeric", 1, |a| {
+    ("is_numeric(mixed $value)", |a| {
         Ok(Mixed::Bool(match at(a, 0) {
             Mixed::Int(_) | Mixed::Float(_) => true,
             Mixed::String(text) => number::is_numeric(text),
             _ => false,
         }))
     }),
-    ("intval", 1, |a| Ok(Mixed::Int(int(at(a, 0))))),
-    ("floatval", 1, |a| Ok(Mixed::Float(float(at(a, 0))))),
-    ("boolval", 1, |a| Ok(Mixed::Bool(at(a, 0).to_bool()))),
-    ("strval", 1, |a| Ok(written(bytes(at(a, 0))))),
-    ("strlen", 1, |a| Ok(Mixed::Int(string::strlen(&bytes(at(a, 0)))))),
-    ("count", 1, |a| Ok(Mixed::Int(array_of(at(a, 0))?.len() as i64))),
-    ("sizeof", 1, |a| Ok(Mixed::Int(array_of(at(a, 0))?.len() as i64))),
-    ("str_repeat", 2, |a| string::str_repeat(&bytes(at(a, 0)), int(at(a, 1))).map(written).map_err(value_error)),
-    ("str_replace", 3, str_replace),
-    ("implode", 1, implode),
-    ("join", 1, implode),
-    ("explode", 2, |a| {
+    ("intval(mixed $value, int $base=)", |a| Ok(Mixed::Int(int(at(a, 0))))),
+    ("floatval(mixed $value)", |a| Ok(Mixed::Float(float(at(a, 0))))),
+    ("boolval(mixed $value)", |a| Ok(Mixed::Bool(at(a, 0).to_bool()))),
+    ("strval(mixed $value)", |a| Ok(written(bytes(at(a, 0))))),
+    ("strlen(string $string)", |a| Ok(Mixed::Int(string::strlen(&bytes(at(a, 0)))))),
+    ("count(Countable|array $value, int $mode=)", |a| Ok(Mixed::Int(array_of(at(a, 0))?.len() as i64))),
+    ("sizeof(Countable|array $value, int $mode=)", |a| Ok(Mixed::Int(array_of(at(a, 0))?.len() as i64))),
+    ("str_repeat(string $string, int $times)", |a| {
+        string::str_repeat(&bytes(at(a, 0)), int(at(a, 1))).map(written).map_err(value_error)
+    }),
+    ("str_replace(array|string $search, array|string $replace, string|array $subject, &$count=)", str_replace),
+    ("implode(string|array $separator, ?array $array=)", implode),
+    ("join(string|array $separator, ?array $array=)", implode),
+    ("explode(string $separator, string $string, int $limit=)", |a| {
         let (separator, text) = (bytes(at(a, 0)), bytes(at(a, 1)));
         let limit = a.get(2).map_or(i64::MAX, int);
         let parts = string::explode(&separator, &text, limit).map_err(value_error)?;
         Ok(Mixed::Array(Array::list(parts.into_iter().map(Mixed::text))))
     }),
-    ("strtolower", 1, |a| Ok(written(string::strtolower(&bytes(at(a, 0)))))),
-    ("strtoupper", 1, |a| Ok(written(string::strtoupper(&bytes(at(a, 0)))))),
-    ("ucfirst", 1, |a| Ok(written(string::ucfirst(&bytes(at(a, 0)))))),
-    ("ucwords", 1, |a| Ok(written(string::ucwords(&bytes(at(a, 0)), None, &mut |_| {})))),
-    ("trim", 1, |a| Ok(Mixed::text(string::trim(&bytes(at(a, 0)), optional(a, 1).as_deref(), &mut |_| {})))),
-    ("ltrim", 1, |a| Ok(Mixed::text(string::ltrim(&bytes(at(a, 0)), optional(a, 1).as_deref(), &mut |_| {})))),
-    ("rtrim", 1, |a| Ok(Mixed::text(string::rtrim(&bytes(at(a, 0)), optional(a, 1).as_deref(), &mut |_| {})))),
-    ("str_contains", 2, |a| Ok(Mixed::Bool(string::str_contains(&bytes(at(a, 0)), &bytes(at(a, 1)))))),
-    ("str_starts_with", 2, |a| Ok(Mixed::Bool(string::str_starts_with(&bytes(at(a, 0)), &bytes(at(a, 1)))))),
-    ("str_ends_with", 2, |a| Ok(Mixed::Bool(string::str_ends_with(&bytes(at(a, 0)), &bytes(at(a, 1)))))),
-    ("substr", 2, |a| {
+    ("strtolower(string $string)", |a| Ok(written(string::strtolower(&bytes(at(a, 0)))))),
+    ("strtoupper(string $string)", |a| Ok(written(string::strtoupper(&bytes(at(a, 0)))))),
+    ("ucfirst(string $string)", |a| Ok(written(string::ucfirst(&bytes(at(a, 0)))))),
+    ("ucwords(string $string, string $separators=)", |a| {
+        Ok(written(string::ucwords(&bytes(at(a, 0)), None, &mut |_| {})))
+    }),
+    ("trim(string $string, string $characters=)", |a| {
+        Ok(Mixed::text(string::trim(&bytes(at(a, 0)), optional(a, 1).as_deref(), &mut |_| {})))
+    }),
+    ("ltrim(string $string, string $characters=)", |a| {
+        Ok(Mixed::text(string::ltrim(&bytes(at(a, 0)), optional(a, 1).as_deref(), &mut |_| {})))
+    }),
+    ("rtrim(string $string, string $characters=)", |a| {
+        Ok(Mixed::text(string::rtrim(&bytes(at(a, 0)), optional(a, 1).as_deref(), &mut |_| {})))
+    }),
+    ("str_contains(string $haystack, string $needle)", |a| {
+        Ok(Mixed::Bool(string::str_contains(&bytes(at(a, 0)), &bytes(at(a, 1)))))
+    }),
+    ("str_starts_with(string $haystack, string $needle)", |a| {
+        Ok(Mixed::Bool(string::str_starts_with(&bytes(at(a, 0)), &bytes(at(a, 1)))))
+    }),
+    ("str_ends_with(string $haystack, string $needle)", |a| {
+        Ok(Mixed::Bool(string::str_ends_with(&bytes(at(a, 0)), &bytes(at(a, 1)))))
+    }),
+    ("substr(string $string, int $offset, ?int $length=)", |a| {
         let length = a.get(2).filter(|held| !matches!(held, Mixed::Null)).map(int);
         Ok(Mixed::text(string::substr(&bytes(at(a, 0)), int(at(a, 1)), length)))
     }),
-    ("mb_substr", 2, |a| {
+    ("mb_substr(string $string, int $start, ?int $length=, ?string $encoding=)", |a| {
         let length = a.get(2).filter(|held| !matches!(held, Mixed::Null)).map(int);
         mbstring::mb_substr(&bytes(at(a, 0)), int(at(a, 1)), length, None, &mut |_| {})
             .map(written)
             .map_err(|error| (b"ValueError".as_slice(), error.0))
     }),
-    ("strpos", 2, |a| {
+    ("strpos(string $haystack, string $needle, int $offset=)", |a| {
         let found = string::strpos(&bytes(at(a, 0)), &bytes(at(a, 1)), a.get(2).map_or(0, int)).map_err(value_error)?;
         Ok(found.map_or(Mixed::Bool(false), Mixed::Int))
     }),
-    ("strrpos", 2, |a| Ok(string::strrpos(&bytes(at(a, 0)), &bytes(at(a, 1))).map_or(Mixed::Bool(false), Mixed::Int))),
-    ("strcmp", 2, |a| Ok(Mixed::Int(bytes(at(a, 0)).cmp(&bytes(at(a, 1))) as i64))),
-    ("strcasecmp", 2, |a| Ok(Mixed::Int(string::strcasecmp(&bytes(at(a, 0)), &bytes(at(a, 1)))))),
-    ("ord", 1, |a| Ok(Mixed::Int(string::ord(&bytes(at(a, 0)))))),
-    ("chr", 1, |a| Ok(written(vec![string::chr(int(at(a, 0)), &mut |_| {})]))),
-    ("bin2hex", 1, |a| Ok(written(string::bin2hex(&bytes(at(a, 0)))))),
-    ("dechex", 1, |a| Ok(written(math::dechex(int(at(a, 0)))))),
-    ("crc32", 1, |a| Ok(Mixed::Int(string::crc32(&bytes(at(a, 0)))))),
-    ("md5", 1, |a| Ok(written(hash::md5(&bytes(at(a, 0)), a.get(1).is_some_and(Mixed::to_bool))))),
-    ("urlencode", 1, |a| Ok(written(url::urlencode(&bytes(at(a, 0)))))),
-    ("rawurlencode", 1, |a| Ok(written(url::rawurlencode(&bytes(at(a, 0)))))),
-    ("htmlspecialchars", 1, htmlspecialchars),
-    ("array_keys", 1, |a| {
+    ("strrpos(string $haystack, string $needle, int $offset=)", |a| {
+        Ok(string::strrpos(&bytes(at(a, 0)), &bytes(at(a, 1))).map_or(Mixed::Bool(false), Mixed::Int))
+    }),
+    ("strcmp(string $string1, string $string2)", |a| Ok(Mixed::Int(bytes(at(a, 0)).cmp(&bytes(at(a, 1))) as i64))),
+    ("strcasecmp(string $string1, string $string2)", |a| {
+        Ok(Mixed::Int(string::strcasecmp(&bytes(at(a, 0)), &bytes(at(a, 1)))))
+    }),
+    ("ord(string $character)", |a| Ok(Mixed::Int(string::ord(&bytes(at(a, 0)))))),
+    ("chr(int $codepoint)", |a| Ok(written(vec![string::chr(int(at(a, 0)), &mut |_| {})]))),
+    ("bin2hex(string $string)", |a| Ok(written(string::bin2hex(&bytes(at(a, 0)))))),
+    ("dechex(int $num)", |a| Ok(written(math::dechex(int(at(a, 0)))))),
+    ("crc32(string $string)", |a| Ok(Mixed::Int(string::crc32(&bytes(at(a, 0)))))),
+    ("md5(string $string, bool $binary=)", |a| {
+        Ok(written(hash::md5(&bytes(at(a, 0)), a.get(1).is_some_and(Mixed::to_bool))))
+    }),
+    ("urlencode(string $string)", |a| Ok(written(url::urlencode(&bytes(at(a, 0)))))),
+    ("rawurlencode(string $string)", |a| Ok(written(url::rawurlencode(&bytes(at(a, 0)))))),
+    ("htmlspecialchars(string $string, int $flags=, ?string $encoding=, bool $double_encode=)", htmlspecialchars),
+    ("array_keys(array $array, mixed $filter_value=, bool $strict=)", |a| {
         let strict = a.get(2).is_some_and(Mixed::to_bool);
         Ok(Mixed::Array(array::array_keys(&array_of(at(a, 0))?, a.get(1), strict)))
     }),
-    ("array_values", 1, |a| Ok(Mixed::Array(array::array_values(&array_of(at(a, 0))?)))),
-    ("array_reverse", 1, |a| {
+    ("array_values(array $array)", |a| Ok(Mixed::Array(array::array_values(&array_of(at(a, 0))?)))),
+    ("array_reverse(array $array, bool $preserve_keys=)", |a| {
         let preserved = a.get(1).is_some_and(Mixed::to_bool);
         Ok(Mixed::Array(array::array_reverse(&array_of(at(a, 0))?, preserved)))
     }),
-    ("array_slice", 2, |a| {
+    ("array_slice(array $array, int $offset, ?int $length=, bool $preserve_keys=)", |a| {
         let length = a.get(2).filter(|held| !matches!(held, Mixed::Null)).map(int);
         let preserved = a.get(3).is_some_and(Mixed::to_bool);
         Ok(Mixed::Array(array::array_slice(&array_of(at(a, 0))?, int(at(a, 1)), length, preserved)))
     }),
-    ("array_flip", 1, |a| Ok(Mixed::Array(array::array_flip(&array_of(at(a, 0))?, &mut |_| {})))),
-    ("array_unique", 1, |a| Ok(Mixed::Array(array::array_unique(&array_of(at(a, 0))?, &mut |_| {})))),
-    ("array_sum", 1, |a| Ok(array::array_sum(&array_of(at(a, 0))?, &mut |_| {}))),
-    ("array_merge", 0, |a| {
+    ("array_flip(array $array)", |a| Ok(Mixed::Array(array::array_flip(&array_of(at(a, 0))?, &mut |_| {})))),
+    ("array_unique(array $array, int $flags=)", |a| {
+        Ok(Mixed::Array(array::array_unique(&array_of(at(a, 0))?, &mut |_| {})))
+    }),
+    ("array_sum(array $array)", |a| Ok(array::array_sum(&array_of(at(a, 0))?, &mut |_| {}))),
+    ("array_merge(array ...$arrays)", |a| {
         let arrays = a.iter().map(array_of).collect::<Result<Vec<_>, _>>()?;
         Ok(Mixed::Array(array::array_merge(&arrays)))
     }),
-    ("array_combine", 2, |a| {
+    ("array_combine(array $keys, array $values)", |a| {
         let combined = array::array_combine(&array_of(at(a, 0))?, &array_of(at(a, 1))?, &mut |_| {});
         combined.map(Mixed::Array).map_err(value_error)
     }),
-    ("array_fill", 3, |a| {
+    ("array_fill(int $start_index, int $count, mixed $value)", |a| {
         array::array_fill(int(at(a, 0)), int(at(a, 1)), at(a, 2)).map(Mixed::Array).map_err(value_error)
     }),
-    ("array_is_list", 1, |a| Ok(Mixed::Bool(array::array_is_list(&array_of(at(a, 0))?)))),
-    ("array_key_first", 1, |a| Ok(array::array_key_first(&array_of(at(a, 0))?))),
-    ("array_key_exists", 2, |a| Ok(Mixed::Bool(array_of(at(a, 1))?.get(&key(at(a, 0))).is_some()))),
-    ("in_array", 2, |a| {
+    ("array_is_list(array $array)", |a| Ok(Mixed::Bool(array::array_is_list(&array_of(at(a, 0))?)))),
+    ("array_key_first(array $array)", |a| Ok(array::array_key_first(&array_of(at(a, 0))?))),
+    ("array_key_exists($key, array $array)", |a| Ok(Mixed::Bool(array_of(at(a, 1))?.get(&key(at(a, 0))).is_some()))),
+    ("in_array(mixed $needle, array $haystack, bool $strict=)", |a| {
         let strict = a.get(2).is_some_and(Mixed::to_bool);
         Ok(Mixed::Bool(array::in_array(at(a, 0), &array_of(at(a, 1))?, strict)))
     }),
-    ("array_search", 2, |a| {
+    ("array_search(mixed $needle, array $haystack, bool $strict=)", |a| {
         let strict = a.get(2).is_some_and(Mixed::to_bool);
         Ok(array::array_search(at(a, 0), &array_of(at(a, 1))?, strict).unwrap_or(Mixed::Bool(false)))
     }),
-    ("range", 2, range),
-    ("max", 1, |a| extreme(a, std::cmp::Ordering::Greater)),
-    ("min", 1, |a| extreme(a, std::cmp::Ordering::Less)),
-    ("abs", 1, |a| {
+    ("range(string|int|float $start, string|int|float $end, int|float $step=)", range),
+    ("max(mixed $value, mixed ...$values)", |a| extreme(a, std::cmp::Ordering::Greater)),
+    ("min(mixed $value, mixed ...$values)", |a| extreme(a, std::cmp::Ordering::Less)),
+    ("abs(int|float $num)", |a| {
         Ok(match at(a, 0) {
             Mixed::Float(value) => Mixed::Float(value.abs()),
             other => int(other).checked_abs().map_or_else(|| Mixed::Float(float(other).abs()), Mixed::Int),
         })
     }),
-    ("floor", 1, |a| Ok(Mixed::Float(float(at(a, 0)).floor()))),
-    ("ceil", 1, |a| Ok(Mixed::Float(float(at(a, 0)).ceil()))),
-    ("intdiv", 2, |a| {
+    ("floor(int|float $num)", |a| Ok(Mixed::Float(float(at(a, 0)).floor()))),
+    ("ceil(int|float $num)", |a| Ok(Mixed::Float(float(at(a, 0)).ceil()))),
+    ("intdiv(int $num1, int $num2)", |a| {
         let divided = math::intdiv(int(at(a, 0)), int(at(a, 1)));
         divided.map(Mixed::Int).map_err(|error| match error {
             math::DivisionError::ByZero => (b"DivisionByZeroError".as_slice(), "Division by zero".to_owned()),
             _ => (b"ArithmeticError".as_slice(), "Division of PHP_INT_MIN by -1 is not an integer".to_owned()),
         })
     }),
-    ("fdiv", 2, |a| Ok(Mixed::Float(float(at(a, 0)) / float(at(a, 1))))),
-    ("pow", 2, |a| {
+    ("fdiv(float $num1, float $num2)", |a| Ok(Mixed::Float(float(at(a, 0)) / float(at(a, 1))))),
+    ("pow(mixed $num, mixed $exponent)", |a| {
         let whole = match (at(a, 0), at(a, 1)) {
             (Mixed::Int(base), Mixed::Int(exponent)) => {
                 u32::try_from(*exponent).ok().and_then(|exponent| base.checked_pow(exponent))
@@ -192,17 +218,86 @@ fn at(arguments: &[Mixed], place: usize) -> &Mixed {
     arguments.get(place).unwrap_or(&Mixed::Null)
 }
 
+/// A function of the table, with its parameters as a call is checked against them.
+struct Row {
+    name: &'static str,
+    parameters: Vec<Parameter>,
+    required: usize,
+    most: usize,
+    function: Function,
+}
+
+struct Parameter {
+    name: &'static str,
+    /// Its type as PHP's messages write it.
+    written: &'static str,
+    mask: u64,
+}
+
+impl Row {
+    fn read(signature: &'static str, function: Function) -> Self {
+        let (name, listed) = signature.split_once('(').unwrap_or((signature, ""));
+        let listed = listed.strip_suffix(')').unwrap_or(listed);
+        let (mut parameters, mut required, mut most) = (Vec::new(), 0, 0);
+        for parameter in listed.split(", ").filter(|parameter| !parameter.is_empty()) {
+            let declared = parameter.trim_end_matches('=');
+            let (written, name) = declared.split_once(' ').unwrap_or(("mixed", declared));
+            most += 1;
+            if name.contains("...") {
+                most = usize::MAX;
+            } else if !parameter.ends_with('=') {
+                required = most;
+            }
+            let name = name.trim_start_matches(['&', '.']);
+            parameters.push(Parameter { name, written, mask: compiled::mask(written) });
+        }
+
+        Self { name, parameters, required, most, function }
+    }
+
+    /// Reads each argument as its parameter's type takes it, and refuses a call as PHP does.
+    fn check(&self, arguments: &mut [Mixed]) -> Result<(), (&'static [u8], String)> {
+        let (name, passed) = (self.name, arguments.len());
+        if passed < self.required || passed > self.most {
+            let (bound, count) =
+                if passed < self.required { ("at least", self.required) } else { ("at most", self.most) };
+            let bound = if self.required == self.most { "exactly" } else { bound };
+            let plural = if count == 1 { "" } else { "s" };
+            let why = format!("{name}() expects {bound} {count} argument{plural}, {passed} given");
+
+            return Err((b"ArgumentCountError", why));
+        }
+        for (place, argument) in arguments.iter_mut().enumerate() {
+            // Those past the last parameter are more of a variadic one.
+            let Some(parameter) = self.parameters.get(place).or_else(|| self.parameters.last()) else {
+                break;
+            };
+            let value = std::mem::replace(argument, Mixed::Null);
+            *argument = compiled::argument(value, parameter.mask).map_err(|value| {
+                let (position, held, written) = (place + 1, parameter.name, parameter.written);
+                let given = names::type_name(&value);
+                let why = format!("{name}(): Argument #{position} ({held}) must be of type {written}, {given} given");
+
+                (b"TypeError".as_slice(), why)
+            })?;
+        }
+
+        Ok(())
+    }
+}
+
 /// Puts each function in the table of names, where a call by name finds it.
 pub fn declare() {
-    for entry in FUNCTIONS {
-        names::declare_function(entry.0.as_bytes(), run, std::ptr::from_ref(entry).cast());
+    for (signature, function) in FUNCTIONS {
+        let row: &'static Row = Box::leak(Box::new(Row::read(signature, *function)));
+        names::declare_function(row.name.as_bytes(), run, std::ptr::from_ref(row).cast());
     }
 }
 
 unsafe extern "C" fn run(context: *const c_void, arguments: *const Words, count: usize) -> Words {
-    // SAFETY: `declare` gave the context, an entry of `FUNCTIONS`.
-    let (name, needed, function) = unsafe { *context.cast::<(&str, usize, Function)>() };
-    let given: Vec<Mixed> = (0..count)
+    // SAFETY: `declare` gave the context, a row that lives as long as the program.
+    let row = unsafe { &*context.cast::<Row>() };
+    let mut given: Vec<Mixed> = (0..count)
         .map(|at| {
             // SAFETY: the caller gives `count` values.
             let argument = unsafe { arguments.add(at) };
@@ -212,22 +307,19 @@ unsafe extern "C" fn run(context: *const c_void, arguments: *const Words, count:
             unsafe { words.take() }
         })
         .collect();
-    let returned = if given.len() < needed {
-        let why = format!("{name}() expects at least {needed} arguments, {count} given");
-
-        Err((b"ArgumentCountError".as_slice(), why))
-    } else {
-        catch_unwind(AssertUnwindSafe(|| function(&given))).unwrap_or_else(|payload| {
+    let returned = row.check(&mut given).and_then(|()| {
+        catch_unwind(AssertUnwindSafe(|| (row.function)(&given))).unwrap_or_else(|payload| {
+            let name = row.name;
             let why = payload.downcast_ref::<String>().cloned().unwrap_or_else(|| format!("{name}() stopped"));
 
             Err((b"Error".as_slice(), why))
         })
-    };
+    });
     match returned {
         Ok(value) => Words::new(value),
         Err((class, why)) => {
             // A function a call of this one threw is thrown already.
-            assert!(!why.is_empty() || crate::throw::throwing(), "{name}() failed");
+            assert!(!why.is_empty() || crate::throw::throwing(), "{}() failed", row.name);
             assert!(why.is_empty() || names::raise(class, &why), "{why}");
 
             Words::default()
@@ -334,38 +426,9 @@ fn var_export(arguments: &[Mixed]) -> Given {
 }
 
 fn print_r(arguments: &[Mixed]) -> Given {
-    let mut text = Vec::new();
-    printed(at(arguments, 0), 0, &mut text);
-    if arguments.get(1).is_some_and(Mixed::to_bool) {
-        return Ok(written(text));
-    }
-    console::write(|output| output.write_all(&text));
+    let printed = var::print_r(at(arguments, 0), arguments.get(1).is_some_and(Mixed::to_bool));
 
-    Ok(Mixed::Bool(true))
-}
-
-fn printed(value: &Mixed, indent: usize, text: &mut Vec<u8>) {
-    let Mixed::Array(array) = value else {
-        text.extend_from_slice(&bytes(value));
-        return;
-    };
-    let pad = |text: &mut Vec<u8>, width| text.resize(text.len() + width, b' ');
-    text.extend_from_slice(b"Array\n");
-    pad(text, indent);
-    text.extend_from_slice(b"(\n");
-    for (key, value) in array.iter() {
-        pad(text, indent + 4);
-        text.push(b'[');
-        match &key {
-            Key::Word(word) => text.extend_from_slice(word.to_string().as_bytes()),
-            Key::Text(name) => text.extend_from_slice(name),
-        }
-        text.extend_from_slice(b"] => ");
-        printed(&value, indent + 8, text);
-        text.push(b'\n');
-    }
-    pad(text, indent);
-    text.extend_from_slice(b")\n");
+    Ok(printed.map_or(Mixed::Bool(true), written))
 }
 
 fn sprintf(arguments: &[Mixed]) -> Result<Vec<u8>, (&'static [u8], String)> {
@@ -464,19 +527,9 @@ fn htmlspecialchars(arguments: &[Mixed]) -> Given {
 }
 
 fn range(arguments: &[Mixed]) -> Given {
-    let (first, last) = (int(at(arguments, 0)), int(at(arguments, 1)));
-    let step = arguments.get(2).map_or(1, int).unsigned_abs().max(1);
-    let whole = |value: &Mixed| !matches!(value, Mixed::Float(_) | Mixed::String(_));
-    if !arguments.iter().all(whole) || last.abs_diff(first) / step >= 1 << 24 {
-        return Err((b"ValueError", "range() of these values is not answered yet".to_owned()));
-    }
-    let count = last.abs_diff(first) / step;
-    let numbers = (0..=count).map(|at| {
-        let by = at.wrapping_mul(step).cast_signed();
-        Mixed::Int(if first <= last { first.wrapping_add(by) } else { first.wrapping_sub(by) })
-    });
-
-    Ok(Mixed::Array(Array::list(numbers)))
+    array::range(at(arguments, 0), at(arguments, 1), arguments.get(2), &mut |_| {})
+        .map(Mixed::Array)
+        .map_err(|error| (b"ValueError".as_slice(), error.0))
 }
 
 fn extreme(arguments: &[Mixed], wanted: std::cmp::Ordering) -> Given {

@@ -442,6 +442,54 @@ pub fn check(value: Mixed, mask: u64) -> Mixed {
     read_as(value, mask).unwrap_or_else(|| panic!("TypeError: a value of a type its place does not take"))
 }
 
+/// The mask of a type as PHP's stubs write it.
+pub(crate) fn mask(written: &str) -> u64 {
+    const ANY: u64 = NULL | BOOL | INT | FLOAT | STRING | ARRAY | OBJECT;
+    if let Some(rest) = written.strip_prefix('?') {
+        return NULL | mask(rest);
+    }
+
+    written.split('|').fold(0, |held, named| {
+        held | match named {
+            "null" => NULL,
+            "bool" | "false" | "true" => BOOL,
+            "int" => INT,
+            "float" => FLOAT,
+            "string" => STRING,
+            "array" => ARRAY,
+            // What is callable is found out by the call.
+            "mixed" | "callable" => ANY,
+            _ => OBJECT,
+        }
+    })
+}
+
+/// The value as a parameter of one of PHP's own functions takes it, or the value back where PHP throws a `TypeError`.
+pub(crate) fn argument(value: Mixed, mask: u64) -> Result<Mixed, Mixed> {
+    // A value of any type, a resource among them.
+    if mask == self::mask("mixed") {
+        return Ok(value);
+    }
+    // PHP's own functions read a null as the zero of a scalar they take, which user functions don't.
+    if matches!(value, Mixed::Null) && mask & NULL == 0 {
+        if mask & STRING != 0 {
+            return Ok(Mixed::String(Text::new(Vec::new())));
+        }
+        if mask & INT != 0 {
+            return Ok(Mixed::Int(0));
+        }
+        if mask & FLOAT != 0 {
+            return Ok(Mixed::Float(0.0));
+        }
+        if mask & BOOL != 0 {
+            return Ok(Mixed::Bool(false));
+        }
+    }
+    let kept = value.clone();
+
+    read_as(value, mask).ok_or(kept)
+}
+
 /// The value as a place of the types takes it, or none where PHP throws a `TypeError`.
 #[must_use]
 pub fn read_as(value: Mixed, mask: u64) -> Option<Mixed> {
