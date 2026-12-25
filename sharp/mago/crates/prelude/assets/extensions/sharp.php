@@ -1100,6 +1100,12 @@ function write(?object $receiver, string $class, string $property, mixed $value)
 function fill(object $receiver, string $class, string $property, mixed $value): void {}
 
 /**
+ * The value of the instance property `$property` that `$class` declares on `$receiver`, a column of an entity, read as
+ * `Property.get` reads it. Only the code of `Sharp.Data` calls it, which declares it with no effects.
+ */
+function readColumn(object $receiver, string $class, string $property): mixed {}
+
+/**
  * The value the storage of the field or auto-property `$field` that `$class` declares holds on `$receiver`, or the
  * static `$field`'s, reached as a direct read from the caller's code would reach it, with no accessor, no initializer
  * of a lazy object and no initial value of statics run. The standard library's `Field.get` returns it.

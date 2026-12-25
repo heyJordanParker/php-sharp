@@ -294,7 +294,12 @@ pub fn analyze_and_store_argument_type<'ctx, 'arena>(
             .and_then(|metadata| metadata.original_name.as_str())
             .unwrap_or_default()
             .to_owned();
-        argument_type = query_lambda::argument_type(context, artifacts, &method, argument_expression, argument_type);
+        let parameter = invocation_target
+            .get_parameter(argument_offset)
+            .and_then(|parameter| parameter.get_name().and_then(|name| name.0.as_str()))
+            .unwrap_or_default();
+        argument_type =
+            query_lambda::argument_type(context, artifacts, &method, parameter, argument_expression, argument_type);
     }
 
     if requires_referenceable_argument(invocation_target, referenced_parameter)

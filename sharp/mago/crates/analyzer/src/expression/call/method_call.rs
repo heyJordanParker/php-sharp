@@ -591,6 +591,16 @@ fn analyze_method_call<'ctx, 'ast, 'arena>(
             )
         });
 
+    let query_filter = context.dialect.is_sharp()
+        && invocation_targets.iter().any(|target| {
+            matches!(
+                target,
+                InvocationTarget::FunctionLike { identifier: FunctionLikeIdentifier::Method(class, method), .. }
+                    if class.as_bytes().eq_ignore_ascii_case(b"Sharp\\Data\\EntityTypeBuilder")
+                        && method.as_bytes().eq_ignore_ascii_case(b"hasQueryFilter")
+            )
+        });
+
     record_external_method_call(context, artifacts, &invocation_targets, span);
     if !method_resolution.undocumented_methods.is_empty() {
         record_external_method_call_targets(
@@ -652,6 +662,23 @@ fn analyze_method_call<'ctx, 'ast, 'arena>(
 
     if context.dialect.is_sharp() {
         query_lambda::check_include_chain(context, artifacts, object, selector, argument_list);
+    }
+
+    if query_filter
+        && let Some(name) =
+            artifacts.inferred_type_arguments.get(&(span.start.offset, span.end.offset)).and_then(|t| t.first())
+        && !name.has_template_types()
+        && !name.is_mixed()
+        && !name.is_enum()
+    {
+        let written = display_sharp_type(context, name);
+        context.collector.report_with_code(
+            IssueCode::InvalidTemplateParameter,
+            Issue::error(format!(
+                "`hasQueryFilter` names a filter by a case of an enum, so `ignoreQueryFilters` can name it too. `{written}` is none."
+            ))
+            .with_annotation(Annotation::primary(span).with_message("Declared here.")),
+        );
     }
 
     if (column_type.is_some() || entity_type)
