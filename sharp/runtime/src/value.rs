@@ -1350,6 +1350,15 @@ pub extern "C" fn sharp_set_equals(one: ManuallyDrop<Keyed>, two: ManuallyDrop<K
     one.len() == two.len() && one.iter().all(|(key, _)| two.find(key).is_some())
 }
 
+/// Whether two `List`s of values of any type hold identical values, in order.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_any_list_equals(one: ManuallyDrop<List<Held>>, two: ManuallyDrop<List<Held>>) -> bool {
+    // SAFETY: compiled code gives two `List`s of values of any type.
+    let held = |list: &ManuallyDrop<List<Held>>| unsafe { boxed(std::ptr::from_ref(list).cast(), b"La") };
+
+    held(&one).identical(&held(&two))
+}
+
 /// Whether two `Map`s hold the same keys, in any order, each with an equal value, where `kind` is 0 for `int` values,
 /// 1 for `float`, 2 for `bool` and 3 for `string`.
 #[unsafe(no_mangle)]

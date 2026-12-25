@@ -7063,5 +7063,87 @@ Hello
 OUTPUT
 echo "The native program's parameter defaults ran as expected."
 
+# Attributes of a class and of its members, built and as written, spec section 25.
+cd "$project"
+"$sharp" new console attributes-app
+cd attributes-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        const marks = typeof(Actions).attributes<Access>();
+        this.console.writeLine(`${marks.count()} ${marks[0].level as string ?? "?"}`);
+        const method = typeof(Actions).method("publish") ?? throw new ArgumentOutOfRangeException("name", "publish");
+        this.console.writeLine(`${method.attributes<Access>().count()} ${method.attributes<Named>().count()}`);
+        const written = method.attributeData<Access>();
+        this.console.writeLine(`${written[0].type == typeof(Access)} ${written[0].arguments == [Level.Edit]}`);
+        this.console.writeLine(`${written[1].arguments == [typeof(Actions)]} ${written[0].type.name()}`);
+        const review = typeof(Actions).method("review") ?? throw new ArgumentOutOfRangeException("name", "review");
+        this.console.writeLine(`${review.attributeData<Access>()[0].arguments == [Level.View]}`);
+        const size = typeof(Actions).property("size") ?? throw new ArgumentOutOfRangeException("name", "size");
+        const tags = size.attributes<Named>();
+        this.console.writeLine(`${tags[0].name} ${tags[0].weight} ${tags[0].inner.count()}`);
+    }
+}
+SHARP
+cat > app/Access.sharp <<'SHARP'
+namespace App;
+
+[Attribute(Attribute.TARGET_ALL | Attribute.IS_REPEATABLE)]
+internal class Access
+{
+    public Access(public Any? level { get; }) { }
+}
+SHARP
+cat > app/Named.sharp <<'SHARP'
+namespace App;
+
+[Attribute]
+internal class Named
+{
+    public Named(public string name { get; }, public int weight { get; } = 3, public List<string> inner { get; } = []) { }
+}
+SHARP
+cat > app/Level.sharp <<'SHARP'
+namespace App;
+
+internal enum Level { case Edit; case View; }
+SHARP
+cat > app/Actions.sharp <<'SHARP'
+namespace App;
+
+[Access("top")]
+internal class Actions
+{
+    [Named("size", inner: ["a", "b"])]
+    public int size { get; } = 1;
+
+    [Access(Level.Edit)]
+    [Access(typeof(Actions))]
+    public void publish() { }
+
+    [Access(level: Level.View)]
+    public void review() { }
+}
+SHARP
+"$sharp" debug native "$project/attributes" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/attributes" > attributes.out
+diff - attributes.out <<'OUTPUT'
+1 top
+2 0
+true true
+true App.Access
+true
+size 3 2
+OUTPUT
+echo "The native program's attributes ran as expected."
+
 cd "$root"
 "$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" sharp/bin/spec --native "$SHARP_RUNTIME_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES" "$sharp"

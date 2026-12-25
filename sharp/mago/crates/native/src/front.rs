@@ -32,6 +32,7 @@ use mago_syntax::cst::Array;
 use mago_syntax::cst::ArrayAccess;
 use mago_syntax::cst::ArrayElement;
 use mago_syntax::cst::AssignmentOperator;
+use mago_syntax::cst::AttributeList;
 use mago_syntax::cst::Binary;
 use mago_syntax::cst::BinaryOperator;
 use mago_syntax::cst::Block;
@@ -100,6 +101,7 @@ use crate::mir::Type;
 use crate::web;
 
 mod any;
+mod attributes;
 mod awaits;
 mod constants;
 mod cycles;
@@ -522,6 +524,7 @@ enum Kind {
 #[derive(Clone, Copy)]
 struct Item<'program> {
     name: &'program LocalIdentifier<'program>,
+    attributes: &'program Sequence<'program, AttributeList<'program>>,
     members: &'program Sequence<'program, ClassLikeMember<'program>>,
     inheritance: Option<&'program Inheritance<'program>>,
     kind: Kind,
@@ -576,6 +579,8 @@ pub struct Declared {
     members: Vec<members::Member>,
     /// The methods it declares, as reflection reads them.
     reflected_methods: Vec<methods::Method>,
+    /// The attributes written on it and on its members.
+    attributes: Vec<attributes::Attributed>,
     /// The constants it declares, as reflection reads them.
     reflected_constants: Vec<constants::Constant>,
     /// Whether a backed struct computes its value, which its `==` then compares.
@@ -2705,6 +2710,7 @@ impl<'program> Front<'program, '_> {
                 Statement::Namespace(namespace) => classes.extend(self.classes(namespace.statements().as_slice())?),
                 Statement::Class(class) => classes.push(Item {
                     name: &class.name,
+                    attributes: &class.attribute_lists,
                     members: &class.members,
                     inheritance: class.inheritance.as_ref(),
                     kind: Kind::Class,
@@ -2717,6 +2723,7 @@ impl<'program> Front<'program, '_> {
                 Statement::Enum(r#enum) => {
                     classes.push(Item {
                         name: &r#enum.name,
+                        attributes: &r#enum.attribute_lists,
                         members: &r#enum.members,
                         inheritance: r#enum.inheritance.as_ref(),
                         kind: Kind::Enum,
@@ -2730,6 +2737,7 @@ impl<'program> Front<'program, '_> {
                 Statement::Struct(r#struct) => {
                     classes.push(Item {
                         name: &r#struct.name,
+                        attributes: &r#struct.attribute_lists,
                         members: &r#struct.members,
                         inheritance: r#struct.inheritance.as_ref(),
                         kind: Kind::Struct,
@@ -2742,6 +2750,7 @@ impl<'program> Front<'program, '_> {
                 }
                 Statement::Event(event) => classes.push(Item {
                     name: &event.name,
+                    attributes: &event.attribute_lists,
                     members: NO_MEMBERS,
                     inheritance: event.inheritance.as_ref(),
                     kind: Kind::Class,
@@ -2831,6 +2840,7 @@ impl<'program> Front<'program, '_> {
             }
         }
         let reflected_constants = self.declared_constants(&interface.members);
+        let attributes = self.declared_attributes(&interface.name, &interface.attribute_lists, &interface.members);
         // An interface names the interfaces it extends after `:`.
         let implements = self.heritage(interface.inheritance.as_ref(), &type_parameters)?;
 
@@ -2858,6 +2868,7 @@ impl<'program> Front<'program, '_> {
             reflected: None,
             members: Vec::new(),
             reflected_methods: Vec::new(),
+            attributes,
             reflected_constants,
             computes_value: false,
             value: None,
@@ -3759,6 +3770,7 @@ impl<'program> Front<'program, '_> {
             reflected,
             members,
             reflected_methods,
+            attributes: self.declared_attributes(class.name, class.attributes, class.members),
             reflected_constants,
             exception,
             is_interface: false,
@@ -4004,6 +4016,7 @@ impl<'program> Front<'program, '_> {
                 reflected: None,
                 members: Vec::new(),
                 reflected_methods: Vec::new(),
+                attributes: Vec::new(),
                 reflected_constants: Vec::new(),
                 computes_value: false,
                 value: value.clone(),
@@ -6397,6 +6410,20 @@ impl<'program> Front<'program, '_> {
                     BinaryOperator::And(_) => mir::Expression::And(Box::new(lhs), Box::new(rhs)),
                     BinaryOperator::Or(_) => mir::Expression::Or(Box::new(lhs), Box::new(rhs)),
                     operator @ (BinaryOperator::Equal(_) | BinaryOperator::NotEqual(_))
+                        if self.compares_with_written_list(body, binary.lhs, binary.rhs) =>
+                    {
+                        let list = Some(Type::List(mir::Element::Mixed));
+                        let sides = vec![
+                            self.expression_as(body, binary.lhs, list)?,
+                            self.expression_as(body, binary.rhs, list)?,
+                        ];
+                        let equal = mir::Expression::Runtime("sharp_any_list_equals", Type::Bool, sides);
+                        match operator {
+                            BinaryOperator::NotEqual(_) => mir::Expression::Unary(mir::Unary::Not, Box::new(equal)),
+                            _ => equal,
+                        }
+                    }
+                    operator @ (BinaryOperator::Equal(_) | BinaryOperator::NotEqual(_))
                         if self.compares_by_value(body, binary.lhs, binary.rhs) =>
                     {
                         let side = |side: &Expression<'_>| match self
@@ -7100,6 +7127,29 @@ impl<'program> Front<'program, '_> {
         })
     }
 
+    /// Whether `==` compares a `List<Any?>` with a list written beside it whose elements the identity of a value of
+    /// any type compares as `==` does: each a written value, a class value or an enum's case.
+    fn compares_with_written_list(&self, body: &Body<'_>, lhs: &Expression<'_>, rhs: &Expression<'_>) -> bool {
+        let any = Concrete::List(Box::new(Concrete::Value(Type::Mixed)));
+        let concrete = |of: &Expression<'_>| self.concrete(self.checked.types().expression_type(of), body.arguments);
+        let identical = |element: &Expression<'_>| match element.unparenthesized() {
+            Expression::Literal(_) | Expression::TypeOf(_) => true,
+            element => matches!(concrete(element), Some(Concrete::Object(held))
+                if body.tables.templates.get(&held.class).is_some_and(|template| template.kind == Kind::Enum)),
+        };
+        let written = |of: &Expression<'_>| match of.unparenthesized() {
+            Expression::Array(array) => array
+                .elements
+                .iter()
+                .all(|element| matches!(element, ArrayElement::Value(value) if identical(value.value))),
+            _ => false,
+        };
+
+        [(lhs, rhs), (rhs, lhs)]
+            .into_iter()
+            .any(|(held, beside)| written(beside) && concrete(held).as_ref() == Some(&any))
+    }
+
     /// Whether `==` compares these two by what they hold: tuples, `List`s, and a struct that may be null.
     fn compares_by_value(&self, body: &Body<'_>, lhs: &Expression<'_>, rhs: &Expression<'_>) -> bool {
         if matches!(self.type_of(body, lhs), Ok(Type::Tuple(_) | Type::List(_))) {
@@ -7526,6 +7576,21 @@ impl<'program> Front<'program, '_> {
                     arguments.arguments.as_slice()
             {
                 return self.constant_value(body, declaring.value, constant.value);
+            }
+            if self.names_internal(object) && matches!(name.value, b"attributes" | b"attributeData") {
+                let read: Vec<_> = arguments
+                    .arguments
+                    .iter()
+                    .filter_map(|argument| match argument {
+                        Argument::Positional(value) => Some(value.value),
+                        Argument::Named(_) => None,
+                    })
+                    .collect();
+                if let &[declaring, kind, member, index, wanted, ..] = read.as_slice() {
+                    let data = name.value == b"attributeData";
+
+                    return self.attributes_read(body, expression, data, [declaring, kind, member, index, wanted]);
+                }
             }
             if self.names_internal(object) && name.value == b"parseAs" {
                 return self.parsed_as(body, expression, arguments);
@@ -8018,6 +8083,12 @@ impl<'program> Front<'program, '_> {
             let value = self.expression(body, object)?;
 
             return Ok(mir::Expression::Runtime("sharp_class_name", Type::Text, vec![value]));
+        }
+        if target.as_deref() == Some(b"sharp\\classmembers")
+            && name.value == b"declared"
+            && let [Argument::Positional(value)] = arguments.arguments.as_slice()
+        {
+            return self.declared_class(body, value.value);
         }
         let given = match arguments.arguments.as_slice() {
             [] => Some(None),
