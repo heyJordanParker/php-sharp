@@ -5889,5 +5889,134 @@ App.Done
 OUTPUT
 echo "The native program's class names ran as expected."
 
+# The constructor of each class value, its parameters and their defaults.
+cd "$project"
+"$sharp" new console constructors-app
+cd constructors-app
+cat > app/Plain.sharp <<'SHARP'
+namespace App;
+
+internal class Plain { }
+SHARP
+cat > app/Base.sharp <<'SHARP'
+namespace App;
+
+internal class Base
+{
+    public Base(public string label { get; }, int count = 3, float rate = 1.5, bool on = true, string? note = null) { }
+}
+SHARP
+cat > app/Child.sharp <<'SHARP'
+namespace App;
+
+internal class Child : Base { }
+SHARP
+cat > app/Spot.sharp <<'SHARP'
+namespace App;
+
+internal struct Spot
+{
+    private Spot(public int x { get; }, string ...rest) { }
+
+    public static Spot origin() => new Spot(0);
+}
+SHARP
+cat > app/Holder.sharp <<'SHARP'
+namespace App;
+
+internal class Holder<T>
+{
+    public Holder(T? item = null, List<T> items = []) { }
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.Visibility;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        this.show(typeof(Plain));
+        this.show(typeof(Base));
+        this.show(typeof(Child));
+        this.show(typeof(Spot));
+        this.show(typeof(Holder<int>));
+        const first = typeof(Base).constructor();
+        const second = typeof(Child).constructor();
+        if (first != null && second != null) {
+            this.console.writeLine(`${first == second}`);
+        }
+        this.console.writeLine(`${Spot.origin().x}`);
+        const parameters = typeof(Base).constructor()?.parameters() ?? [];
+        this.console.writeLine(`${parameters[1].defaultValue() as int ?? 0}`);
+        this.console.writeLine(`${parameters[2].defaultValue() is float}`);
+        this.console.writeLine(`${parameters[3].defaultValue() as bool ?? false}`);
+        this.console.writeLine(`${parameters[4].defaultValue() == null}`);
+        try
+        {
+            parameters[0].defaultValue();
+        }
+        catch (ArgumentOutOfRangeException error)
+        {
+            this.console.writeLine(error.getMessage());
+        }
+    }
+
+    private void show(Class<Any?> type)
+    {
+        const found = type.constructor();
+        if (found == null) {
+            this.console.writeLine(`${type.name()} -`);
+            return;
+        }
+        const open = found.visibility == Visibility.Public;
+        const inside = found.visibility == Visibility.Internal;
+        const own = found.visibility == Visibility.Private;
+        this.console.writeLine(`${type.name()} ${open} ${inside} ${own}`);
+        for (const one of found.parameters()) {
+            this.console.writeLine(
+                `  ${one.name} ${one.type.name()} ${one.isOptional} ${one.isVariadic} ${one.hasConstantDefault}`,
+            );
+        }
+    }
+}
+SHARP
+"$sharp" debug native "$project/constructors" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/constructors" > constructors.out
+diff - constructors.out <<'OUTPUT'
+App.Plain -
+App.Base false true false
+  label string false false false
+  count int true false true
+  rate float true false true
+  on bool true false true
+  note string? true false true
+App.Child false true false
+  label string false false false
+  count int true false true
+  rate float true false true
+  on bool true false true
+  note string? true false true
+App.Spot false false true
+  x int false false false
+  rest string true true false
+App.Holder false true false
+  item int? true false true
+  items List<int> true false true
+true
+0
+3
+true
+true
+true
+`defaultValue` reads a parameter that has a default, and `label` of `__construct` has none.
+OUTPUT
+echo "The native program's constructors ran as expected."
+
 cd "$root"
 "$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" sharp/bin/spec --native "$SHARP_RUNTIME_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES" "$sharp"
