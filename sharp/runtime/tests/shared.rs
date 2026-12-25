@@ -9,12 +9,14 @@ use sharp_runtime::shared::sharp_shared_set;
 
 #[test]
 fn every_holder_of_a_shared_value_reads_what_any_of_them_wrote() {
-    // SAFETY: `Words::new` gives one holder.
-    let one = unsafe { sharp_shared_new(Words::new(Mixed::text(b"first"))) };
+    let first = Words::new(Mixed::text(b"first"));
+    // SAFETY: the words are a value's.
+    let one = unsafe { sharp_shared_new(&raw const first) };
     let two = one.clone();
 
+    let second = Words::new(Mixed::text(b"second"));
     // SAFETY: as above.
-    unsafe { sharp_shared_set(ManuallyDrop::new(two.clone()), Words::new(Mixed::text(b"second"))) };
+    unsafe { sharp_shared_set(ManuallyDrop::new(two.clone()), &raw const second) };
 
     // SAFETY: the function gives one holder.
     let read = unsafe { sharp_shared_get(ManuallyDrop::new(one)).take() };

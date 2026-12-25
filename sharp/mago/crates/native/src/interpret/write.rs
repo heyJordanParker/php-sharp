@@ -230,6 +230,14 @@ impl Writer<'_> {
         self.locals.get(local.0).copied().ok_or_else(|| "A local the function does not have".to_owned())
     }
 
+    /// The register of the values file that holds a part of a call on a shared value.
+    fn shared_part(&mut self, part: Option<&Expression>) -> Result<Register, String> {
+        let at = self.take(File::Value)?;
+        self.write_to(part.ok_or("A shared value's call of no value")?, Slot { file: File::Value, at })?;
+
+        Ok(at)
+    }
+
     /// The file the expression's value goes in.
     fn file_of(&self, expression: &Expression) -> Result<File, String> {
         Ok(match expression {
@@ -267,7 +275,7 @@ impl Writer<'_> {
                 ..,
             )
             | Expression::Named(..)
-            | Expression::Runtime("sharp_unset" | "sharp_defined", ..)
+            | Expression::Runtime("sharp_unset" | "sharp_defined" | "sharp_shared_new" | "sharp_shared_get", ..)
             | Expression::New(..)
             | Expression::Allocate(_)
             | Expression::Initialize(..) => File::Value,
@@ -1027,6 +1035,20 @@ impl Writer<'_> {
                 };
                 let (named, arguments) = passed.split_at_checked(parts).ok_or("A call of no name")?;
                 self.call_named(named.iter(), by, arguments, to)?;
+            }
+            Expression::Runtime("sharp_shared_new", _, passed) => {
+                let from = self.shared_part(passed.first())?;
+                self.instructions.push(Instruction::SharedNew { to, from });
+            }
+            Expression::Runtime("sharp_shared_get", _, passed) => {
+                let from = self.shared_part(passed.first())?;
+                self.instructions.push(Instruction::SharedRead { to, from });
+            }
+            Expression::Runtime("sharp_shared_set", _, passed) => {
+                let shared = self.shared_part(passed.first())?;
+                let from = self.shared_part(passed.get(1))?;
+                self.instructions.push(Instruction::SharedWrite { shared, from });
+                self.instructions.push(Instruction::Constant { to, word: 1 });
             }
             Expression::Runtime("sharp_unset", ..) => self.instructions.push(Instruction::Unset { to }),
             Expression::Runtime("sharp_defined", _, read) => {
