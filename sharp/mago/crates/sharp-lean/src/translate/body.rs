@@ -113,6 +113,8 @@ pub(crate) struct Body<'body, 'program> {
     place: String,
     pub(crate) uses: Vec<Use>,
     pub(crate) unmodeled: Vec<Unmodeled>,
+    /// The first assignment of a list pattern's rest, which is then no smaller value, with why a recursion says so.
+    pub(super) reassigned_rest: Option<(Span, String)>,
     pub(super) lines: Vec<String>,
     temporaries: u32,
     /// Each local whose type takes `null`, by where its declaration's name starts.
@@ -146,6 +148,7 @@ impl<'body, 'program> Body<'body, 'program> {
             class,
             place,
             uses: Vec::new(),
+            reassigned_rest: None,
             unmodeled: Vec::new(),
             lines: Vec::new(),
             temporaries: 0,
@@ -401,6 +404,12 @@ impl<'body, 'program> Body<'body, 'program> {
     /// The `do` statements of a block body. A body that may end without `return` ends in `pure ()`.
     pub(crate) fn block_body(mut self, block: &Block, void: bool) -> (Vec<String>, Vec<Use>, Vec<Unmodeled>) {
         self.statements(&block.statements);
+
+        self.end_block(void)
+    }
+
+    /// What [`Self::block_body`] gives, after the block's statements.
+    pub(super) fn end_block(mut self, void: bool) -> (Vec<String>, Vec<Use>, Vec<Unmodeled>) {
         if void || self.lines.is_empty() {
             self.lines.push("pure ()".to_owned());
         }
@@ -609,9 +618,17 @@ impl<'body, 'program> Body<'body, 'program> {
             self.unmodeled(assignment.lhs.span(), what.to_owned(), issues::PROPERTY_WRITE);
             return;
         };
-        if !matches!(self.checked.names().binding(&target.name), Some(Binding::Local(_))) {
+        let Some(Binding::Local(bound)) = self.checked.names().binding(&target.name) else {
             self.unmodeled(assignment.lhs.span(), "an assignment".to_owned(), issues::LOCAL_ASSIGNMENT);
             return;
+        };
+        if self.reassigned_rest.is_none() && self.path.rest_bound(&bound).is_some() {
+            let reason = format!(
+                "`{}` assigns `{}` again, so it is no longer the rest of the list. Pass the rest as the list pattern binds it, and give a new value a local of its own.",
+                self.source(assignment.span()),
+                String::from_utf8_lossy(target.name.value()),
+            );
+            self.reassigned_rest = Some((assignment.span(), reason));
         }
 
         let local = names::identifier(target.name.value());

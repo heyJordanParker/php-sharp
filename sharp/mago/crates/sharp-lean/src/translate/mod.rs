@@ -193,6 +193,8 @@ pub(crate) struct Declaration {
     /// A type's Lean text where its own text has a problem and laws only name it: the values of an interface of its
     /// name, of which Lean knows nothing, then its coercions.
     pub(crate) opaque: Option<String>,
+    /// The assignment of a list pattern's rest in a method's body, with why a recursion says so.
+    pub(crate) reassigned_rest: Option<(Span, String)>,
 }
 
 /// What a declaration is in Lean.
@@ -787,6 +789,7 @@ impl Translator<'_, '_> {
             role: Role::Constructor,
             measure: None,
             opaque: None,
+            reassigned_rest: None,
         });
     }
 
@@ -849,6 +852,7 @@ impl Translator<'_, '_> {
             role: Role::Definition,
             measure: None,
             opaque: None,
+            reassigned_rest: None,
         });
     }
 
@@ -1399,8 +1403,13 @@ impl Translator<'_, '_> {
             }
         }
 
+        let mut reassigned_rest = None;
         let translated = match &method.body {
-            MethodBody::Concrete(block) => body.block_body(block, void),
+            MethodBody::Concrete(block) => {
+                body.statements(&block.statements);
+                reassigned_rest = body.reassigned_rest.take();
+                body.end_block(void)
+            }
             MethodBody::Expression(expression) => body.expression_body(expression.expression),
             MethodBody::Abstract(_)
                 if self.checked.types().class_declaration(word(full)).kind == DeclarationKind::Interface =>
@@ -1417,6 +1426,9 @@ impl Translator<'_, '_> {
         let names: Vec<String> = method.parameter_list.parameters.iter().map(parameter_name).collect();
         let measure = receiver.is_none().then(|| Measure::of(&translated.1, &names)).flatten();
         self.define(key, method.name.span, &parameters, &returns, translated, measure);
+        if let Some(declared) = self.translation.declarations.last_mut() {
+            declared.reassigned_rest = reassigned_rest;
+        }
     }
 
     /// Each parameter default of the method `key`, spec section 7, as the constant [`names::default`] names, which a
@@ -1797,6 +1809,7 @@ impl Translator<'_, '_> {
                 role: Role::Definition,
                 measure: None,
                 opaque: None,
+                reassigned_rest: None,
             });
         }
     }
@@ -1975,6 +1988,7 @@ impl Translator<'_, '_> {
             role: Role::Definition,
             measure: None,
             opaque: None,
+            reassigned_rest: None,
         });
     }
 
@@ -1993,6 +2007,7 @@ impl Translator<'_, '_> {
             role,
             measure: None,
             opaque: None,
+            reassigned_rest: None,
         });
     }
 
@@ -2021,6 +2036,7 @@ impl Translator<'_, '_> {
             role,
             measure: None,
             opaque: Some(opaque),
+            reassigned_rest: None,
         });
     }
 }
@@ -2086,7 +2102,17 @@ fn definition(
         indented(&lines, 2).collect::<Vec<_>>().join("\n")
     );
 
-    Declaration { key, span, text, uses, unmodeled, role: Role::Definition, measure, opaque: None }
+    Declaration {
+        key,
+        span,
+        text,
+        uses,
+        unmodeled,
+        role: Role::Definition,
+        measure,
+        opaque: None,
+        reassigned_rest: None,
+    }
 }
 
 /// `parameter` as the binder `(name : Type)`, with its Lean type as `body` translates it.
