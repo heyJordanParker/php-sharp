@@ -946,7 +946,9 @@ fn run_frames(
                             | By::EntryValue,
                             _,
                         ) => match (by, given.as_slice()) {
-                            (By::Property, [held, Mixed::String(name)]) => std_class::property(held, name),
+                            (By::Property, [held, Mixed::String(name), Mixed::String(file), Mixed::Int(line)]) => {
+                                names::calling_at(file, *line, || std_class::property(held, name))
+                            }
                             (By::Set, [held, Mixed::String(name), value]) => {
                                 std_class::set_property(held, name, value.clone());
                                 Mixed::Null
