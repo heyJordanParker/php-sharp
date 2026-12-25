@@ -69,6 +69,45 @@ pub fn run_in(
     Ok(prepared.evaluate_in(scope, this, class, output)?)
 }
 
+/// Which of PHP's constructs a text runs other code by.
+#[derive(Clone, Copy)]
+pub(crate) enum Runs {
+    Eval,
+    Include,
+    Require,
+}
+
+/// Runs what a text's `eval`, `include` or `require` names, with the variables the text holds. It gives what that
+/// returns, and leaves what it throws on its way out.
+pub(crate) fn run_from_text(
+    runs: Runs,
+    run: &[u8],
+    once: bool,
+    file: &str,
+    scope: &mut Array,
+    this: Mixed,
+    class: &[u8],
+) -> Mixed {
+    let returned = guarded(|| {
+        if matches!(runs, Runs::Eval) {
+            return run_in(run, file, scope, this, class, &mut Console);
+        }
+        let path = Path::new(OsStr::from_bytes(run));
+        if let Some(found) = included(path, once, |prepared| prepared.evaluate_in(scope, this, class, &mut Console))? {
+            return Ok(found);
+        }
+        let path = String::from_utf8_lossy(run);
+        if matches!(runs, Runs::Require) {
+            return Err(format!("require: no file at {path}").into());
+        }
+        names::warn(&format!("include({path}): Failed to open stream: No such file or directory"));
+
+        Ok(Mixed::Bool(false))
+    });
+    // SAFETY: the words hold the one holder that was just written into them.
+    unsafe { ended(returned.map(Words::new)).take() }
+}
+
 /// A text or a file that does not parse, with what PHP's `ParseError` says of it.
 #[derive(Debug)]
 struct Unparsed {

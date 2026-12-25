@@ -36,6 +36,7 @@ use super::THROWABLE;
 use super::Unit;
 use super::find;
 use super::full_name;
+use super::included::declare_assigned;
 use super::lambda;
 use crate::front::Unsupported;
 use crate::mir;
@@ -216,6 +217,7 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
     };
     let mut body = Body { returns: Some((mir::Type::Mixed, None)), ..Body::default() };
     let mut written = Vec::new();
+    declare_assigned(&mut body, statements);
     front.top_level(&mut body, statements, &mut written)?;
     let variables = body.names.iter();
     let variables = variables.map(|(name, local)| (name.strip_prefix(b"$").unwrap_or(name).to_vec(), *local)).collect();
@@ -738,7 +740,9 @@ impl Front<'_> {
             body.told = super::told_return(function.name.value, &hint.hint);
             body.returned = self.script_classes(Some(&hint.hint))?;
         }
-        for statement in function.body.statements.iter() {
+        let block = function.body.statements.as_slice();
+        declare_assigned(&mut body, block);
+        for statement in block {
             self.statement(&mut body, statement, &mut statements)?;
         }
         let returned = function.return_type_hint.as_ref().map(|hint| &hint.hint);
