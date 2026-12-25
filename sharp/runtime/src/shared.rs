@@ -1,16 +1,23 @@
 //! PHP's reference: one value that every holder of the object reads and writes.
 
 use std::cell::Cell;
+use std::ffi::c_void;
 use std::mem::ManuallyDrop;
+use std::ptr::NonNull;
 
 use crate::compiled;
+use crate::cycles::Each;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
 use crate::mixed::borrowed;
+use crate::mixed::can_cycle;
 use crate::names::Words;
+use crate::value;
 use crate::value::Body;
+use crate::value::Header;
 use crate::value::Reference;
 use crate::value::Slot;
+use crate::value::Tables;
 
 /// One holder of a shared value. Compiled code holds it as it holds any counted object.
 #[repr(transparent)]
@@ -20,7 +27,22 @@ pub struct Shared(Reference);
 /// What follows the header: the value's word, then what the word is.
 struct Held(Cell<Slot>);
 
-impl Body for Held {}
+impl Body for Held {
+    const TABLES: Option<&'static Tables> = Some(&SHARED);
+}
+
+pub(crate) static SHARED: Tables = Tables::of::<Held>(visit_held);
+
+/// Visits the array or object the shared value holds.
+unsafe extern "C" fn visit_held(object: NonNull<Header>, each: Each, context: *mut c_void) {
+    // SAFETY: only a `Shared` has this visit in its table, and only the collector reads it now.
+    let held = unsafe { value::body_of::<Held>(object) };
+    let slot = held.0.get_mut();
+    if can_cycle(&borrowed(slot)) {
+        // SAFETY: the first word of an array's or object's slot is its object.
+        unsafe { each(slot.as_mut_ptr().cast::<*mut Header>(), context) };
+    }
+}
 
 impl Drop for Held {
     fn drop(&mut self) {
@@ -31,7 +53,11 @@ impl Drop for Held {
 impl Shared {
     #[must_use]
     pub fn new(value: Mixed) -> Self {
-        Self(Reference::new(Held(Cell::new(value.into_slot()))))
+        let cyclic = can_cycle(&value);
+        let shared = Self(Reference::new(Held(Cell::new(value.into_slot()))));
+        shared.colour(cyclic);
+
+        shared
     }
 
     /// The value, as another holder of it.
@@ -41,6 +67,7 @@ impl Shared {
     }
 
     pub fn set(&self, value: Mixed) {
+        self.colour(can_cycle(&value));
         let old = self.held().replace(value.into_slot());
         // The new value stands in its place before the old one goes, whose destructor may read this one.
         drop(ManuallyDrop::into_inner(borrowed(&old)));
@@ -62,6 +89,13 @@ impl Shared {
         match value {
             Mixed::Object(held) => Some(Self(held.clone())),
             _ => None,
+        }
+    }
+
+    /// A shared value that holds an array or an object can be in a cycle from then on.
+    fn colour(&self, cyclic: bool) {
+        if cyclic {
+            self.0.colour_as(&SHARED);
         }
     }
 
