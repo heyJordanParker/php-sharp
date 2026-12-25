@@ -142,11 +142,12 @@ impl<'program> Front<'_, 'program> {
             None => return self.refuse(expression, "A call that leaves arguments out"),
         };
         // Only an abstract class is left when no class below it matches.
-        let Some(abstracted) = type_text(&tables.templates, &tables.interfaces, &Concrete::Object(base.clone())) else {
-            return self.refuse(expression, unknown);
-        };
-        let message = [b"Cannot instantiate abstract class ".as_slice(), &abstracted].concat();
-        let message = Box::new(mir::Expression::Text(message));
+        let named_class = mir::Expression::Local(held);
+        let message = mir::Expression::Join(vec![
+            mir::Expression::Text(b"Cannot instantiate abstract class ".to_vec()),
+            named_class,
+        ]);
+        let message = Box::new(message);
         let error = self.at(expression, mir::Expression::Exception(mir::Exception::Error, message));
         let mut found = mir::Expression::Throw(Box::new(error), Type::Object);
         let mut candidates: Vec<&Declared> = tables
