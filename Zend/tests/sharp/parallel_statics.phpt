@@ -12,8 +12,8 @@ opcache.enable_cli=1
 opcache.file_update_protection=0
 --FILE--
 <?php
-require __DIR__ . '/../vendor/autoload.php';
-require __DIR__ . '/onThreads.inc';
+require __DIR__ . '/vendor/autoload.php';
+require __DIR__ . '/ParallelList/onThreads.inc';
 
 $results = onThreads(1000, static fn (int $count): array =>
     Sharp\Internal\parallelMap(range(1, $count), static function (int $n): array {
