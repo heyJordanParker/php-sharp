@@ -7,7 +7,7 @@ use std::panic::catch_unwind;
 use std::sync::Once;
 use std::time::Duration;
 
-use crate::Scalar;
+use crate::classes::std_class;
 use crate::array;
 use crate::base64;
 use crate::child;
@@ -1465,7 +1465,39 @@ fn var_export(arguments: &[Mixed]) -> Given {
 fn print_r(arguments: &[Mixed]) -> Given {
     let printed = var::print_r(at(arguments, 0), arguments.get(1).is_some_and(Mixed::to_bool));
 
-    unthrown(printed.map_or(Mixed::Bool(true), written))
+    Ok(Mixed::Bool(true))
+}
+
+fn printed(value: &Mixed, indent: usize, text: &mut Vec<u8>) {
+    let properties = match value {
+        Mixed::Object(object) => std_class::properties(object),
+        _ => None,
+    };
+    let (array, header): (&Array, &[u8]) = match (value, &properties) {
+        (Mixed::Array(array), _) => (array, b"Array\n"),
+        (_, Some(properties)) => (properties, b"stdClass Object\n"),
+        _ => {
+            text.extend_from_slice(&bytes(value));
+            return;
+        }
+    };
+    let pad = |text: &mut Vec<u8>, width| text.resize(text.len() + width, b' ');
+    text.extend_from_slice(header);
+    pad(text, indent);
+    text.extend_from_slice(b"(\n");
+    for (key, value) in array.iter() {
+        pad(text, indent + 4);
+        text.push(b'[');
+        match &key {
+            Key::Word(word) => text.extend_from_slice(word.to_string().as_bytes()),
+            Key::Text(name) => text.extend_from_slice(name),
+        }
+        text.extend_from_slice(b"] => ");
+        printed(&value, indent + 8, text);
+        text.push(b'\n');
+    }
+    pad(text, indent);
+    text.extend_from_slice(b")\n");
 }
 
 fn sprintf(arguments: &[Mixed]) -> Result<Vec<u8>, (&'static [u8], String)> {
