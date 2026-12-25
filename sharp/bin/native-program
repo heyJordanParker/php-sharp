@@ -4,11 +4,15 @@ set -euo pipefail
 # Builds sharp with its native compiler, which no released sharp links, lints and tests that compiler, then compiles a
 # console project into a native program and runs it, then the same project with numbers, control flow, methods, objects, interfaces, structs, enums and generics, async lambdas, backed structs, enums with data that name an interface, and a web project into a server that answers a request. Last, sharp/bin/spec --native counts the spec examples that give the same on it. sharp/llvm/build installs the LLVM it links. MAGO_ENGINE names the
 # engine sharp links, as sharp/bin/build-mago takes it.
+#
+# --library runtime|interpreter|web builds that one library a native program links into sharp/build/<os>-<arch>/native-libraries,
+# and nothing else, as each of CI's Linux library jobs does. SHARP_NATIVE_LIBRARIES names a folder that already holds the
+# three, which the script then links and builds none of.
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 platform="$(uname -s | tr '[:upper:]' '[:lower:]')-$(uname -m)"
 build="$root/sharp/build/$platform"
 runtime_target=()
-runtime="$build/native/debug/libsharp_runtime.a"
+profile=debug
 if [[ "$(uname -s)" == Linux ]]; then
   # The program links musl whole, so it runs on any Linux. The toolchain that carries musl's libraries installs in a
   # RUSTUP_HOME of the build folder, since sharp/docker's image keeps its own read-only.
@@ -17,20 +21,57 @@ if [[ "$(uname -s)" == Linux ]]; then
   export RUSTUP_HOME="$root/sharp/build/rustup"
   "$root/sharp/bin/network" rustup toolchain install "$channel" --profile minimal --component clippy --target "$triple"
   runtime_target=(--target "$triple")
-  runtime="$build/native/$triple/debug/libsharp_runtime.a"
+  profile=$triple/debug
   # The C that sharp/runtime compiles for musl has no compiler named after musl here.
   export "CC_${triple//-/_}=gcc"
 fi
 
-"$root/sharp/llvm/build"
-export LLVM_SYS_231_PREFIX="$root/sharp/build/$platform-llvm/install"
-
 cd "$root/sharp/mago"
-cargo rustc -p sharp-runtime --lib --crate-type staticlib --target-dir "$build/native" ${runtime_target[@]+"${runtime_target[@]}"}
-export SHARP_RUNTIME_ARCHIVE="$runtime"
-# The interpreter with the runtime, which a program that evals links in the runtime's place.
-cargo rustc -p mago-native --features interpret --lib --crate-type staticlib --target-dir "$build/native" ${runtime_target[@]+"${runtime_target[@]}"}
-export SHARP_EVAL_ARCHIVE="${runtime%libsharp_runtime.a}libmago_native.a"
+
+# Builds one library a native program links: the runtime, the interpreter with the runtime, which a program that evals
+# links in the runtime's place, or sharp/runtime/web, which holds the HTTP server of a web program. Each has a target
+# folder of its own, so no build waits on another's lock.
+build_library() {
+  local target="$build/native-$1" archive
+  case $1 in
+    runtime)
+      cargo rustc -p sharp-runtime --lib --crate-type staticlib --target-dir "$target" ${runtime_target[@]+"${runtime_target[@]}"}
+      archive=libsharp_runtime.a
+      ;;
+    interpreter)
+      cargo rustc -p mago-native --features interpret --lib --crate-type staticlib --target-dir "$target" ${runtime_target[@]+"${runtime_target[@]}"}
+      archive=libmago_native.a
+      ;;
+    web)
+      MACOSX_DEPLOYMENT_TARGET=12.0 RUSTFLAGS="--cfg tokio_unstable" cargo build --locked --manifest-path "$root/sharp/runtime/web/Cargo.toml" \
+        --target-dir "$target" ${runtime_target[@]+"${runtime_target[@]}"}
+      archive=libsharp_web.a
+      ;;
+    *)
+      echo "sharp/bin/native-program builds no library named $1." >&2
+      exit 1
+      ;;
+  esac
+  mkdir -p "$build/native-libraries"
+  cp "$target/$profile/$archive" "$build/native-libraries/$archive"
+}
+
+if [[ ${1:-} == --library ]]; then
+  build_library "$2"
+  exit
+fi
+
+libraries=${SHARP_NATIVE_LIBRARIES:-}
+if [[ -z $libraries ]]; then
+  for library in runtime interpreter web; do
+    build_library "$library"
+  done
+  libraries=$build/native-libraries
+fi
+export SHARP_RUNTIME_ARCHIVE="$libraries/libsharp_runtime.a"
+export SHARP_EVAL_ARCHIVE="$libraries/libmago_native.a"
+export SHARP_WEB_ARCHIVE="$libraries/libsharp_web.a"
+web_runtime=$SHARP_WEB_ARCHIVE
 if [[ "$(uname -s)" == Darwin ]]; then
   SHARP_SYSTEM_LIBRARIES="$(xcrun --show-sdk-path)"
 else
@@ -38,12 +79,8 @@ else
 fi
 export SHARP_SYSTEM_LIBRARIES
 
-# A web program links sharp/runtime/web, which holds the HTTP server.
-MACOSX_DEPLOYMENT_TARGET=12.0 RUSTFLAGS="--cfg tokio_unstable" cargo build --locked --manifest-path "$root/sharp/runtime/web/Cargo.toml" \
-  --target-dir "$build/native-web" ${runtime_target[@]+"${runtime_target[@]}"}
-web_runtime="${runtime/\/native\//\/native-web\/}"
-web_runtime="${web_runtime/libsharp_runtime.a/libsharp_web.a}"
-export SHARP_WEB_ARCHIVE="$web_runtime"
+"$root/sharp/llvm/build"
+export LLVM_SYS_231_PREFIX="$root/sharp/build/$platform-llvm/install"
 
 # The bin first: it installs the third-party crates' package, which replaces units other builds compiled here, so a crate
 # built before it could no longer load them. clippy-driver compiles each workspace crate as rustc does and lints it, so

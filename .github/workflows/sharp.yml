@@ -1418,11 +1418,53 @@ jobs:
         with:
           end: true
 
+  # Each library a native program links, on each Linux platform, built beside the others and handed to NATIVE, which
+  # links all three, so none of them waits for sharp to compile.
+  NATIVE_LIBRARY:
+    name: NATIVE_LIBRARY (${{ matrix.library }}, ${{ matrix.architecture }})
+    needs: CHANGES
+    if: *land
+    strategy:
+      fail-fast: false
+      matrix:
+        library: [runtime, interpreter, web]
+        architecture: [x86_64, aarch64]
+        include:
+          - { architecture: x86_64, runner: ubuntu-24.04 }
+          - { architecture: aarch64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    permissions:
+      actions: write
+      contents: read
+      packages: read
+    env:
+      BASE_IMAGE: ghcr.io/heyjordanparker/debian:trixie
+    steps:
+      - *linux-checkout
+      - *linux-checkout-again
+      - name: Measure the job's CPU-seconds and peak memory
+        uses: ./.github/actions/usage
+      - *log-in-to-ghcr
+      - name: Build the library
+        run: sharp/docker/run sharp/bin/native-program --library ${{ matrix.library }}
+      - name: Pack the library
+        run: tar --zstd -cf "$RUNNER_TEMP/native-library.tar.zst" sharp/build/linux-${{ matrix.architecture }}/native-libraries
+      - name: Upload the library
+        uses: ./.github/actions/upload-artifact
+        with:
+          name: native-library-${{ matrix.library }}-linux-${{ matrix.architecture }}
+          path: ${{ runner.temp }}/native-library.tar.zst
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+      - *write-usage
+
   # The native compiler, which no released sharp links yet, built, linted and tested on each Linux platform, as
   # sharp/bin/native-program explains. MAC_TESTS runs the same script on macOS.
   NATIVE:
     name: NATIVE (${{ matrix.architecture }})
-    needs: CHANGES
+    needs: [CHANGES, NATIVE_LIBRARY]
     if: *land
     strategy:
       fail-fast: false
@@ -1448,12 +1490,21 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: sharp/docker/run sharp/bin/build-mago --engine --debug
+      - name: Download the libraries NATIVE_LIBRARY built
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for library in runtime interpreter web; do
+            sharp/bin/download-artifact "native-library-$library-linux-${{ matrix.architecture }}" "$RUNNER_TEMP/$library"
+            tar --zstd -xf "$RUNNER_TEMP/$library/native-library.tar.zst"
+          done
       - name: Compile a program with the native compiler
         env:
           GH_TOKEN: ${{ github.token }}
           MAGO_DEPS_PUBLISH: ${{ github.event_name == 'push' && '1' || '' }}
         run: >-
           sharp/docker/run env MAGO_ENGINE=/src/sharp/build/linux-${{ matrix.architecture }}/install
+          SHARP_NATIVE_LIBRARIES=/src/sharp/build/linux-${{ matrix.architecture }}/native-libraries
           sharp/bin/native-program
       - *write-usage
 
@@ -2056,6 +2107,7 @@ jobs:
       - PHP_HTTP
       - ARCHIVE
       - MAC_TESTS
+      - NATIVE_LIBRARY
       - NATIVE
       - IMAGE
     runs-on: ubuntu-24.04
@@ -2154,7 +2206,7 @@ jobs:
         if: always()
         uses: re-actors/alls-green@b5b5b37504aa4183270bd3d855c52a67f212be35 # v1.3.0
         with:
-          allowed-skips: ${{ github.event_name == 'pull_request' && 'BUILD_LINUX_PACKAGES, MAC_TESTS, NATIVE, ARCHIVE, IMAGE, BOOT_IMAGE, UPSTREAM_AND_HOSTS' || 'BUILD_LINUX_PACKAGES' }}
+          allowed-skips: ${{ github.event_name == 'pull_request' && 'BUILD_LINUX_PACKAGES, MAC_TESTS, NATIVE_LIBRARY, NATIVE, ARCHIVE, IMAGE, BOOT_IMAGE, UPSTREAM_AND_HOSTS' || 'BUILD_LINUX_PACKAGES' }}
           jobs: ${{ toJSON(needs) }}
       - name: Write the job's CPU-seconds and peak memory
         if: always()
