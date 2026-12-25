@@ -6828,5 +6828,63 @@ true true
 OUTPUT
 echo "The native program's constants of a class value ran as expected."
 
+# A class value is spelled the one way PHP# writes its type, spec section 25.
+cd "$project"
+"$sharp" new console spelled-app
+cd spelled-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        this.console.writeLine(typeof(List<Any?>).name());
+        this.console.writeLine(typeof(Map<string, Any?>).name());
+        this.console.writeLine(typeof(List<int|string>).name());
+        this.console.writeLine(typeof(List<(int|string)?>).name());
+        this.console.writeLine(typeof(Class<Any?>).name());
+        this.console.writeLine(typeof(List<Class<int>>).name());
+        this.console.writeLine(typeof(List<Class<Object>>).name());
+        this.console.writeLine(typeof(List<Object>).name());
+        this.console.writeLine(typeof(int?).name());
+        this.console.writeLine(typeof(List<Function<int(string)>>).name());
+        const holder = typeof(Holder).fields();
+        this.console.writeLine(holder.map(stored => stored.type.name()).join("; "));
+        this.console.writeLine(`${holder[0].type == typeof(Any?)} ${holder[1].type == typeof(List<Any?>)}`);
+    }
+}
+SHARP
+cat > app/Holder.sharp <<'SHARP'
+namespace App;
+
+internal class Holder
+{
+    private Any? loose = null;
+    private List<Any?> many = [];
+}
+SHARP
+"$sharp" debug native "$project/spelled" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/spelled" > spelled.out
+diff - spelled.out <<'OUTPUT'
+List<Any?>
+Map<string, Any?>
+List<int|string>
+List<(int|string)?>
+Class<Any?>
+List<Class<int>>
+List<Class<Object>>
+List<Object>
+int?
+List<Function<int(string)>>
+Any?; List<Any?>
+true true
+OUTPUT
+echo "The native program's type spellings ran as expected."
+
 cd "$root"
 "$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" sharp/bin/spec --native "$SHARP_RUNTIME_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES" "$sharp"
