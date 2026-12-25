@@ -23,7 +23,7 @@ pub fn measured() -> Result<Vec<Measured>, String> {
     let (_, machine) = super::machine()?;
     let target = machine.get_target_data();
     let exception = context.struct_type(&exception(&context), false);
-    let objects: [(&'static str, BasicTypeEnum<'_>); 9] = [
+    let objects: [(&'static str, BasicTypeEnum<'_>); 10] = [
         ("header", header(&context).into()),
         ("table", table(&context).into()),
         ("handles", handles(&context).into()),
