@@ -31,6 +31,11 @@ name = "interpret"
 path = "tests/interpret.rs"
 required-features = ["interpret"]
 
+# The program `sharp/bin/phpt` runs PHP's tests through.
+[[example]]
+name = "phpt_host"
+required-features = ["llvm", "interpret"]
+
 [dependencies]
 inkwell = { version = "0.11", default-features = false, features = [
     "llvm23-1-force-static",
