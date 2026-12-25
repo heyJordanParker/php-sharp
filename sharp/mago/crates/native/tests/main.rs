@@ -1485,6 +1485,15 @@ namespace App {
             } catch (\UnexpectedValueException $gone) {
                 $seen .= ';' . $gone->getMessage();
             }
+            $other = new \SplObjectStorage();
+            $other[$second] = 'two';
+            $other[$third] = 'three';
+            $seen .= ';' . $storage->addAll($other) . $storage[$third] . $storage[$second];
+            $storage->next();
+            $seen .= $storage->removeAll($other) . $storage->key() . $storage->current()->name;
+            $storage->addAll($other);
+            $seen .= $storage->removeAllExcept($other) . $storage->current()->name;
+            $seen .= $storage->addAll($storage) . $storage->removeAll($storage);
 
             return $seen;
         }
@@ -1502,7 +1511,7 @@ namespace App {
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     // PHP 8.5's own answer.
-    assert_eq!(String::from_utf8(output.stdout)?, "0a3,1b2,2c,0a31b22c;33yyy;2setset access iterator;Object not found\n");
+    assert_eq!(String::from_utf8(output.stdout)?, "0a3,1b2,2c,0a31b22c;33yyy;2setset access iterator;Object not found;3threetwo10a2b20\n");
 
     Ok(())
 }
