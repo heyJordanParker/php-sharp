@@ -76,7 +76,7 @@ pub struct MoveCommand {
 }
 
 /// A project file as the move reads it.
-struct Source {
+pub(crate) struct Source {
     file: Arc<File>,
     is_sharp: bool,
     /// Whether the file is a `.sharphtml` view, which writes `@import` lines and takes its namespace from its folder.
@@ -92,7 +92,7 @@ struct Source {
     names: Vec<(Span, String, bool)>,
     /// Each namespace a module's `imports` line lists, and the module an environment or test module names after `:`.
     listed_namespaces: Vec<Span>,
-    strings: Vec<Span>,
+    pub(crate) strings: Vec<Span>,
     comments: Vec<Span>,
 }
 
@@ -227,7 +227,7 @@ impl MoveCommand {
 /// Reads `file`: its namespace, the classes it declares, its imports, the names its code writes, each resolved as the
 /// analyzer resolves it, where a class of `namespace_classes` in the file's namespace wins over the standard library's
 /// class of its name (spec section 23), its strings and its comments.
-fn read(configuration: &Configuration, file: Arc<File>, namespace_classes: &NamespaceClasses) -> Source {
+pub(crate) fn read(configuration: &Configuration, file: Arc<File>, namespace_classes: &NamespaceClasses) -> Source {
     let arena = LocalArena::new();
     let program = parse_file_with_settings(&arena, &file, configuration.parser.to_settings());
     let resolved = NameResolver::new(&arena).resolve_in(

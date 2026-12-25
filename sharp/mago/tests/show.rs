@@ -48,7 +48,7 @@ public class Invoice
 }
 "#;
 
-fn shop() -> tempfile::TempDir {
+pub(crate) fn shop() -> tempfile::TempDir {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
     write(root, "composer.json", COMPOSER);
@@ -64,7 +64,7 @@ fn show(root: &Path, name: &str) -> Output {
     sharp(root, &["show", name])
 }
 
-fn sharp(root: &Path, arguments: &[&str]) -> Output {
+pub(crate) fn sharp(root: &Path, arguments: &[&str]) -> Output {
     let cache: PathBuf = Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache");
 
     process::output(
