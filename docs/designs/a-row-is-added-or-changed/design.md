@@ -24,7 +24,7 @@ The language owner, 12-25:
 
 ## Problem
 
-An app counts the visits of a page for each day. The first visit of a day adds a row, and every later one changes it. `Sharp.Data` can't say that, so the developer writes `INSERT … ON CONFLICT` as text, which the build can't check, and writes it again for MySQL. One app does it in five places. Loading the row first and then adding it fails when two visits come at once.
+An app counts the visits of a page for each day. The first visit of a day adds a row, and every later one changes it. `Sharp.Data` can't say that, so the developer writes `INSERT … ON CONFLICT` as text, which the build can't check, and writes it again for MySQL. One app does it in five places, each with the `ON CONFLICT` of PostgreSQL. Loading the row first and then adding it fails when two visits come at once.
 
 ## Why
 
@@ -55,8 +55,11 @@ none
 // Count a visit. Two at once count as two.
 await data.dailyVisits.executeUpsert(
     [new DailyVisits(page: page.id, day: today, visits: 1)],
-    key: row => [row.page, row.day],
-    whenMatched: change => change.set(row => row.visits, (old, added) => old.visits + added.visits),
+    match => match
+        .match(old => old.page, added => added.page)
+        .match(old => old.day, added => added.day),
+    upsert => upsert.whenMatched(change => change
+        .set(row => row.visits, (old, added) => old.visits + added.visits)),
 );
 
 // Save settings by their primary key. Every other column takes the new value.
@@ -65,7 +68,7 @@ await data.settings.executeUpsert(settings);
 // Handle a webhook once. 0 says it was here before.
 const isNew = await data.webhooks.executeUpsert(
     [new Webhook(id: event.id)],
-    whenMatched: change => change.doNothing(),
+    buildUpsert: upsert => upsert.whenMatched(change => change.doNothing()),
 ) == 1;
 ```
 
@@ -80,30 +83,31 @@ UX.md: none, because the Module's User meets code only.
   sharp/mago
     query_lambda.rs   writes a lambda's SQL
 +     a lambda of two rows, the one that is there and the added one
-+     a key of one or several columns, checked against the class's unique indexes
++     each `match` of an `executeUpsert`, checked together against the class's unique indexes
   Sharp.Data
     DbSet             what a developer asks for
 +     executeUpsert
     Query             its SQL
 +     PostgreSQL, SQLite   INSERT … ON CONFLICT (key) DO UPDATE SET … WHERE the class's filter, or DO NOTHING
-+     MySQL                INSERT … AS added ON DUPLICATE KEY UPDATE column = IF(the class's filter, new, old)
++     MySQL                INSERT … AS added ON DUPLICATE KEY UPDATE column = IF(the class's filter, new, old),
++                          and an error when another unique index than the key found the row
 ```
 
 - **A class's own filter holds.** A row that `hasQueryFilter` hides is never changed, so one company's save can't reach another's row.
 - **It gives how many rows it added or changed.** MySQL counts a changed row twice, and says in the same answer how many it changed, so one subtraction gives the number. Run on MySQL 8.4 and SQLite 3.54 with four rows, one of them hidden by a filter, both gave 3.
-- **On MySQL any unique index decides,** and not only the key. So a class with a second unique index throws there before any SQL runs. A primary key that the database fills in is no second one.
+- **A row that breaks another unique index is an error, on all three databases.** PostgreSQL and SQLite refuse it themselves. MySQL would change the row that the other index found, so its statement compares the key first and fails when it differs. Run on MySQL 8.4, with a table of an id, a unique mail and a unique code: a match on the mail changed its row, a new mail with a taken code gave an error, and no wrong row changed.
 - **Many rows** go in as few statements as the database's limit on values allows, in one transaction.
 - **Cost:** none for a call that exists.
 
 The five questions:
 
 1. One Precedent, Entity Framework Core.
-2. It holds. Version 12 will have the same call.
+2. It holds. The names, their order and their nesting are those of the design its team posted for version 12.
 3. A unique index is stored once, in the class. The call names it, and the database decides.
 4. `executeUpdate` has the setters and the lambdas that this needs.
 5. One call. What happens to a row that is there is its argument.
 
-**Left out:** giving the rows back, a condition on the change, and `MERGE`, which EF has as calls of their own. No one asked for them.
+**Left out,** because no one asked for them: `whenNotMatched`, `where` and `executeUpsertReturning`. Each has its place in EF's shape, so it can come later without a change to this call. `ExecuteMerge` is another call there.
 
 No Decision is added.
 
@@ -149,7 +153,7 @@ No Decision is added.
   - `transactionCommitting` takes every change of the transaction as `TransactionChanges`. There each save clears the changes, and the event data doesn't hold them.
   - Code after the commit listens to an event. There it is `TransactionCommitted`.
   - `fromSql` takes its values as a list, as `Database.query` does. There it takes an interpolated string.
-+ - `executeUpsert` is Entity Framework Core 12's, from its design, since 10 has none. Its two builders are two named arguments, `key` and `whenMatched`, and the build checks the key.
++ - `executeUpsert` is version 12's, from the design its team posted, since 10 has none. There it is two overloads. A PHP# class has one method per name, so here one method takes `buildMatch` as an argument that may be left out.
 
   A `Regex` in a lambda follows the database's own rules, as there.
 
@@ -163,12 +167,14 @@ No Decision is added.
   DbSet<T>: add, remove, toList, first, firstOrNull, count, page, any
   DbSet<T>: executeUpdate, executeDelete, ignoreQueryFilters, fromSql
 + async int executeUpsert(
-+     List<T> rows,
-+     Expression<Function<Any(T)>>? key = null,                              the primary key
-+     Function<UpsertSetters<T>(UpsertSetters<T>)>? whenMatched = null,      every other column takes the new value
++     List<T> source,
++     Function<UpsertMatchBuilder<T>(UpsertMatchBuilder<T>)>? buildMatch = null,    the primary key
++     Function<UpsertBuilder<T>(UpsertBuilder<T>)>? buildUpsert = null,             every other column takes the new value
 + )
-+ UpsertSetters<T>.set<V>(Expression<Function<V(T)>> property, Expression<Function<V(T, T)>> value)
-+ UpsertSetters<T>.doNothing()
++ UpsertMatchBuilder<T>.match<V>(Expression<Function<V(T)>> target, Expression<Function<V(T)>> source)
++ UpsertBuilder<T>.whenMatched(Function<UpsertUpdateBuilder<T>(UpsertUpdateBuilder<T>)> buildAction)
++ UpsertUpdateBuilder<T>.set<V>(Expression<Function<V(T)>> property, Expression<Function<V(T, T)>> value)
++ UpsertUpdateBuilder<T>.doNothing()
 ```
 
 Every other type of the Module stays as it is. What throws:
@@ -176,7 +182,7 @@ Every other type of the Module stays as it is. What throws:
 ```text
 executeUpsert after filter, take, skip, include or fromSql    InvalidOperationException
 set and doNothing in one whenMatched                          InvalidOperationException
-on MySQL, a class with a unique index besides the key         InvalidOperationException
+a row that breaks another unique index                        the database's own error, as `saveChanges`
 ```
 
 It runs no interceptor and changes no tracked entity, as `executeUpdate`. An empty list runs no SQL and gives 0. A key that the database fills in and the row leaves unset is not sent, as with `add`.
@@ -335,8 +341,10 @@ none
 - 20 processes that each count 50 visits of one page at once leave 1,000, on all three databases.
 - `executeUpsert` of four rows, one new, two changed and one hidden, gives 3 on all three.
 - A key without a unique index stops the build with the message of `## UX`.
+- A new mail with a taken code fails on all three, and changes no row.
 - 1,000 rows on PostgreSQL take one statement.
 
 ## Revisions
 
+- 2: EF's own shape, and one behavior on MySQL. Refused in 1: named arguments of our own, and an error at run time on MySQL.
 - 1: the first.
