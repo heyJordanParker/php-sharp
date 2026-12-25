@@ -108,6 +108,7 @@ pub unsafe extern "C" fn sharp_class_interfaces(records: *const Records, value: 
 /// What `name()` gives: the text with PHP#'s dots, and a generic class without its type arguments, as PHP's engine
 /// names it.
 fn name(value: &[u8]) -> Vec<u8> {
+    let value = parameter(value).unwrap_or(value);
     let named = match arguments_of_a_class(value) {
         Some(start) => &value[..start],
         None => value,
@@ -148,6 +149,14 @@ fn arguments_start(value: &[u8]) -> Option<usize> {
     None
 }
 
+/// The name of the type parameter a class value names, which its text writes before a colon and its bound.
+fn parameter(value: &[u8]) -> Option<&[u8]> {
+    let end = value.windows(3).position(|bytes| bytes == b" : ")?;
+    let name = &value[..end];
+
+    (!name.iter().any(|byte| matches!(byte, b'<' | b'(' | b'['))).then_some(name)
+}
+
 /// The type without the `?` that lets it take null.
 fn without_null(value: &[u8]) -> &[u8] {
     let Some(bare) = value.strip_suffix(b"?") else {
@@ -160,6 +169,9 @@ fn without_null(value: &[u8]) -> &[u8] {
 
 /// The type arguments of the class value, each whole.
 fn arguments(value: &[u8]) -> Vec<&[u8]> {
+    if parameter(value).is_some() {
+        return Vec::new();
+    }
     let value = without_null(value);
     let Some(start) = arguments_start(value) else {
         return Vec::new();
@@ -187,13 +199,17 @@ fn arguments(value: &[u8]) -> Vec<&[u8]> {
 /// Whether the type takes null.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_class_is_nullable(value: ManuallyDrop<Text>) -> bool {
-    value.ends_with(b"?") || &value[..] == b"null"
+    parameter(&value).is_none() && (value.ends_with(b"?") || &value[..] == b"null")
 }
 
 /// The class value of the type without null.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_class_non_nullable(value: ManuallyDrop<Text>) -> Text {
-    let bare = if &value[..] == b"null" { b"never" } else { without_null(&value) };
+    let bare = match &value[..] {
+        b"null" => b"never",
+        value if parameter(value).is_some() => value,
+        value => without_null(value),
+    };
 
     Text::new(bare.to_vec())
 }
@@ -211,6 +227,9 @@ pub extern "C" fn sharp_class_arguments(value: ManuallyDrop<Text>) -> List<Text>
 /// `records` is the table compiled code writes.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sharp_class_definition(records: *const Records, value: ManuallyDrop<Text>) -> Option<Text> {
+    if parameter(&value).is_some() {
+        return None;
+    }
     let bare = without_null(&value);
     if let Some(start) = arguments_start(bare) {
         return Some(Text::new(bare[..start].to_vec()));
@@ -233,6 +252,7 @@ pub extern "C" fn sharp_class_name(value: ManuallyDrop<Text>) -> Text {
 mod tests {
     use super::arguments;
     use super::name;
+    use super::parameter;
     use super::without_null;
 
     #[test]
@@ -242,6 +262,8 @@ mod tests {
         assert_eq!(name(br"App\Square<int>?"), b"App.Square<int>?");
         assert_eq!(name(br"Sharp\Async<int>"), b"Sharp.Async<int>");
         assert_eq!(name(b"int|string"), b"int|string");
+        assert_eq!(name(br"TItem : App\Shape"), b"TItem");
+        assert_eq!(name(br"App\Held<TItem : Any?>"), b"App.Held");
     }
 
     #[test]
@@ -251,5 +273,7 @@ mod tests {
         assert_eq!(arguments(b"Function<void(int, string)>"), [] as [&[u8]; 0]);
         assert_eq!(arguments(b"[int, List<int>]"), [] as [&[u8]; 0]);
         assert_eq!(without_null(b"(int|string)?"), b"int|string");
+        assert_eq!(parameter(b"TItem : Any?"), Some(&b"TItem"[..]));
+        assert_eq!(parameter(b"List<TItem : Any?>"), None);
     }
 }
