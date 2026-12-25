@@ -1434,6 +1434,77 @@ echo PHP_EOL;
     Ok(())
 }
 
+/// PHP 8.5 gives these.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_call_of_php_s_function_is_checked_as_php_checks_it() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Made
+{
+    public static function run(string $view): int
+    {
+        require $view;
+        return 0;
+    }
+}
+";
+    let text = "<?php
+try {
+    strlen();
+} catch (TypeError $e) {
+    echo $e->getMessage(), ';';
+}
+try {
+    strlen('a', 'b');
+} catch (TypeError $e) {
+    echo $e->getMessage(), ';';
+}
+try {
+    str_repeat('a');
+} catch (TypeError $e) {
+    echo $e->getMessage(), ';';
+}
+try {
+    strlen([]);
+} catch (TypeError $e) {
+    echo $e->getMessage(), ';';
+}
+try {
+    str_repeat('a', 'b');
+} catch (TypeError $e) {
+    echo $e->getMessage(), ';';
+}
+try {
+    array_values(1);
+} catch (TypeError $e) {
+    echo $e->getMessage(), ';';
+}
+echo strlen(null), str_repeat('a', '2'), print_r([1], true), count(range('a', 'c')), PHP_EOL;
+";
+    let folder = tempfile::tempdir()?;
+    let view = folder.path().join("view.php");
+    std::fs::write(&view, text)?;
+    let path = view.as_os_str().as_encoded_bytes().to_vec();
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(path)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"run", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    let said = concat!(
+        "strlen() expects exactly 1 argument, 0 given;",
+        "strlen() expects exactly 1 argument, 2 given;",
+        "str_repeat() expects exactly 2 arguments, 1 given;",
+        "strlen(): Argument #1 ($string) must be of type string, array given;",
+        "str_repeat(): Argument #2 ($times) must be of type int, string given;",
+        "array_values(): Argument #1 ($array) must be of type array, int given;",
+        "0aaArray\n(\n    [0] => 1\n)\n3\n0\n",
+    );
+    assert_eq!(compiled(&program)?, said);
+
+    Ok(())
+}
+
 /// PHP 8.5 prints this line.
 #[cfg(feature = "llvm")]
 #[test]
