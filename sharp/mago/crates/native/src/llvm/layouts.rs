@@ -31,6 +31,7 @@ pub fn measured() -> Result<Vec<Measured>, String> {
         ("List", list(&context).into()),
         ("Map and Set", keyed(&context).into()),
         ("Map value's slot", slot(&context)),
+        ("Any", any(&context).into()),
         ("exception's text", text(&context).into()),
         ("exception", exception.into()),
     ];
@@ -99,6 +100,11 @@ pub(super) fn keyed(context: &Context) -> StructType<'_> {
 /// The bytes compiled code writes a value of a `Map` in.
 pub(super) fn slot(context: &Context) -> BasicTypeEnum<'_> {
     context.i64_type().array_type(2).into()
+}
+
+/// A value of any type: its two words.
+pub(super) fn any(context: &Context) -> StructType<'_> {
+    context.struct_type(&[context.i64_type().into(), context.i64_type().into()], false)
 }
 
 /// A `string` an exception holds without counting: its bytes and their length.
