@@ -21,6 +21,12 @@ pub(super) fn is_std_class(name: &[u8]) -> bool {
     name.strip_prefix(b"\\").unwrap_or(name).eq_ignore_ascii_case(b"stdClass")
 }
 
+/// Whether a declared type or a `new` names a built-in class sharp/runtime writes, whose objects the program uses by
+/// name, as values of any type.
+pub(super) fn is_runtime_class(name: &[u8]) -> bool {
+    name.strip_prefix(b"\\").unwrap_or(name).eq_ignore_ascii_case(b"ReflectionClass")
+}
+
 impl Front<'_> {
     /// `new` of a built-in class that no file declares in its place.
     pub(super) fn built_in_new(
@@ -35,10 +41,28 @@ impl Front<'_> {
             return Ok(None);
         };
         let full = full_name(unit, name);
-        if !is_std_class(full) || self.class_at(name).is_some() {
+        let runtime = is_runtime_class(full);
+        if !(runtime || is_std_class(full)) || self.class_at(name).is_some() {
             return Ok(None);
         }
         let written = new.argument_list.as_ref().map_or(&[][..], |list| list.arguments.as_slice());
+        // A text makes it as it makes any class it does not declare.
+        if runtime && self.script {
+            return Ok(None);
+        }
+        if runtime {
+            let plain =
+                |argument: &Argument<'_>| matches!(argument, Argument::Positional(one) if one.ellipsis.is_none());
+            if !written.iter().all(plain) {
+                return Err(self.unsupported("A spread or named argument of a built-in class"));
+            }
+            // It names any class, calls its methods by name, and throws the program's exception classes.
+            (self.runs_text, self.raises, self.reflects) = (true, true, true);
+            let arguments: Vec<_> = written.iter().map(|argument| argument.value()).collect();
+            let (made, _) = self.named_call(body, "sharp_new_built_in", &[full], &arguments)?;
+
+            return Ok(Some((made, Type::Mixed)));
+        }
         // PHP runs each argument in the order written and reads none.
         let mut arguments = Vec::with_capacity(written.len());
         for argument in written {

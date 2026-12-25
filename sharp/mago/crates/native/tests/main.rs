@@ -647,6 +647,96 @@ class Reads
 }
 
 #[test]
+fn a_package_s_reflection_class_describes_and_makes_the_program_s_classes() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br"<?php
+
+namespace App;
+
+class Shape
+{
+    public string $made = '';
+
+    public function __construct(string $made = 'none')
+    {
+        $this->made = $made;
+    }
+
+    public function area(): int
+    {
+        return 1;
+    }
+}
+
+final class Square extends Shape {}
+
+class Sealed
+{
+    private function __construct() {}
+}
+
+class Mirrors
+{
+    private static function make(string $name): string
+    {
+        $mirror = new \ReflectionClass($name);
+        $made = $mirror->newInstance('new');
+        $listed = $mirror->newInstanceArgs(['list']);
+        $plain = new \stdClass();
+        $plain->name = $mirror->getShortName();
+        $parent = $mirror->getParentClass();
+
+        return $mirror->getName() . ' ' . $plain->name . ' ' . $mirror->getNamespaceName() . ' ' . $made->made
+            . ' ' . $listed->made . ' ' . ($parent === false ? '-' : $parent->getName())
+            . ($mirror->hasMethod('AREA') ? ' area' : ' flat')
+            . ($mirror->isInstance($made) ? ' own' : ' other')
+            . ($mirror->isSubclassOf('App\\Shape') ? ' below' : ' top');
+    }
+
+    public static function run(int $turns): string
+    {
+        $seen = '';
+        for ($i = 0; $i < $turns; $i++) {
+            $seen = self::make('App\\Square') . ';' . self::make('\\app\\shape') . ';';
+        }
+        $object = new \ReflectionClass(new Square('held'));
+        $seen = $seen . $object->getName() . ';';
+        try {
+            new \ReflectionClass('App\\Missing');
+        } catch (\ReflectionException $missing) {
+            $seen = $seen . $missing->getMessage() . ' ' . $missing->getCode() . ';';
+        }
+        try {
+            (new \ReflectionClass(Sealed::class))->newInstance();
+        } catch (\ReflectionException $hidden) {
+            $seen = $seen . $hidden->getMessage() . ';';
+        }
+
+        return $seen;
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(100)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) =
+        mago_native::php::lower(&[("Mirrors.php", &source[..])], b"App\\Mirrors", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0) })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    // PHP 8.5's own answer.
+    assert_eq!(
+        String::from_utf8(output.stdout)?,
+        "App\\Square Square App new list App\\Shape area own below;App\\Shape Shape App new list - area own top;\
+         App\\Square;Class \"App\\Missing\" does not exist -1;\
+         Access to non-public constructor of class App\\Sealed;\n"
+    );
+
+    Ok(())
+}
+
+#[test]
 fn a_package_s_exceptions_give_php_s_answers() -> Result<(), Box<dyn std::error::Error>> {
     let source = br"<?php
 

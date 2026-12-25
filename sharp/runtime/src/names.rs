@@ -12,6 +12,7 @@ use std::sync::LazyLock;
 use std::sync::PoisonError;
 use std::sync::RwLock;
 
+use crate::classes::reflection_class;
 use crate::classes::std_class;
 use crate::compiled::with_key;
 use crate::handlers;
@@ -20,6 +21,7 @@ use crate::mixed::Mixed;
 use crate::mixed::text_of;
 use crate::value::Key;
 use crate::value::Reference;
+use crate::value::Table;
 use crate::value::Text;
 
 /// A value of any type as a slot holds it, with its holder.
@@ -227,7 +229,22 @@ struct Names {
     above: HashSet<Vec<u8>>,
 }
 
-static NAMES: LazyLock<RwLock<Names>> = LazyLock::new(RwLock::default);
+/// One of PHP's built-in classes that Rust writes, which every program's names hold from its start.
+pub(crate) struct BuiltIn {
+    pub(crate) name: &'static [u8],
+    /// The table each of its objects holds.
+    pub(crate) table: &'static Table,
+    pub(crate) make: Call,
+    /// Its public methods, each of which takes its object first.
+    pub(crate) methods: &'static [(&'static [u8], Call)],
+}
+
+static NAMES: LazyLock<RwLock<Names>> = LazyLock::new(|| {
+    let mut names = Names::default();
+    names.declare_built_in(&reflection_class::CLASS);
+
+    RwLock::new(names)
+});
 
 /// PHP finds a function, a class and a method without the case of ASCII letters.
 fn folded(name: &[u8]) -> Vec<u8> {
@@ -518,6 +535,20 @@ enum Found {
 }
 
 impl Names {
+    fn declare_built_in(&mut self, class: &BuiltIn) {
+        let key = folded(class.name);
+        self.tables.insert(std::ptr::from_ref(class.table).addr(), key.clone());
+        let held = self.classes.entry(key).or_default();
+        held.name = class.name.to_vec();
+        held.make = Some(Callable { call: class.make, context: std::ptr::null() });
+        for &(name, call) in class.methods {
+            let callable = Callable { call, context: std::ptr::null() };
+            let declared_by = class.name.to_vec();
+            let method = Method { callable, instance: true, visibility: Visibility::Public, declared_by };
+            held.methods.insert(folded(name), method);
+        }
+    }
+
     /// The class of an object the interpreter runs, by the name it is declared under.
     fn interpreted_class(&self, object: &Reference) -> Option<(&[u8], &Class)> {
         let key = self.interpreted.get(object.declared()? as usize)?;
@@ -880,7 +911,7 @@ pub fn class_of(value: &Mixed, of: &[u8]) -> Vec<u8> {
     let Some(key) = held else {
         return of.to_vec();
     };
-    let written = object.declared().and_then(|_| names.classes.get(key)).map(|class| &class.name);
+    let written = names.classes.get(key).map(|class| &class.name).filter(|name| !name.is_empty());
 
     written.unwrap_or(key).clone()
 }
@@ -939,6 +970,38 @@ pub fn parent_of(class: &[u8]) -> Vec<u8> {
     let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
 
     names.classes.get(&names.named(class)).map_or_else(Vec::new, |class| class.parent.clone())
+}
+
+/// The name the class of the name declares, where one is declared or the program can load it.
+pub(crate) fn class_named(class: &[u8]) -> Option<Vec<u8>> {
+    if class.is_empty() {
+        return None;
+    }
+    handlers::load_class(class);
+    if folded(class) == folded(std_class::NAME) {
+        return Some(std_class::NAME.to_vec());
+    }
+    let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
+    let held = names.classes.get(&names.named(class))?;
+
+    Some(if held.name.is_empty() { class.to_vec() } else { held.name.clone() })
+}
+
+/// Whether the class extends or implements the other.
+pub(crate) fn is_below(class: &[u8], above: &[u8]) -> bool {
+    let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
+    let (class, above) = (names.named(class), names.named(above));
+
+    class != above && names.descends(&class, &above)
+}
+
+/// Whether the class declares a constructor that only its own code may call.
+pub(crate) fn constructor_is_hidden(class: &[u8]) -> bool {
+    let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
+    let held = names.classes.get(&names.named(class));
+    let constructor = held.and_then(|held| held.methods.get(b"__construct".as_slice()));
+
+    constructor.is_some_and(|method| method.visibility != Visibility::Public)
 }
 
 /// The name as the class declares it.
@@ -1069,6 +1132,13 @@ pub fn made(class: &[u8], message: &str) -> Option<Mixed> {
     let message = Mixed::String(Text::new(message.as_bytes().to_vec()));
 
     makes(class).then(|| invoke_new(class, vec![message]))
+}
+
+/// As `made`, with the exception's code.
+pub(crate) fn made_coded(class: &[u8], message: &str, code: i64) -> Option<Mixed> {
+    let message = Mixed::String(Text::new(message.as_bytes().to_vec()));
+
+    makes(class).then(|| invoke_new(class, vec![message, Mixed::Int(code)]))
 }
 
 /// Whether the value is an object of the class of the name, or of one below it.
@@ -1626,6 +1696,22 @@ pub unsafe extern "C" fn sharp_call_static(
 /// `arguments` points at `count` values.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sharp_new(class: Text, arguments: *const Words, count: usize) -> Words {
+    // SAFETY: the caller's contract above.
+    new(&std::mem::ManuallyDrop::new(class), unsafe { given(arguments, count) })
+}
+
+/// `new` of a built-in class as compiled code calls it, which no scope changes.
+///
+/// # Safety
+///
+/// As [`sharp_new`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_new_built_in(
+    class: Text,
+    arguments: *const Words,
+    count: usize,
+    _from: *const u8,
+) -> Words {
     // SAFETY: the caller's contract above.
     new(&std::mem::ManuallyDrop::new(class), unsafe { given(arguments, count) })
 }

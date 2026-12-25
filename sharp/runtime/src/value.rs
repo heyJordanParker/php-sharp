@@ -154,6 +154,30 @@ pub(crate) unsafe fn body_of<'object, T>(object: NonNull<Header>) -> &'object mu
     unsafe { &mut object.cast::<Object<T>>().as_mut().body }
 }
 
+/// The body of an object of one of PHP's built-in classes, which PHP numbers as any object.
+struct Numbered<T> {
+    number: Number,
+    held: T,
+}
+
+impl<T> Body for Numbered<T> where T: 'static {}
+
+impl<T> Drop for Numbered<T> {
+    fn drop(&mut self) {
+        self.number.give();
+    }
+}
+
+impl Table {
+    /// The table of a built-in class whose objects hold a `T`, which no cycle goes through.
+    pub(crate) const fn built_in<T>() -> Self
+    where
+        T: 'static,
+    {
+        Self { free: Object::<Numbered<T>>::free, visit: None, numbered: 1 }
+    }
+}
+
 /// One holder of a counted object.
 #[repr(transparent)]
 #[derive(Debug)]
@@ -168,6 +192,26 @@ impl Reference {
         let header = Header { holders: Cell::new(1), table: Cell::new(table) };
 
         Self(NonNull::from(Box::leak(Box::new(Object { header, body }))).cast())
+    }
+
+    /// A new object of the built-in class the table is of.
+    pub(crate) fn built_in<T>(table: &'static Table, held: T) -> Self
+    where
+        T: 'static,
+    {
+        let header = Header { holders: Cell::new(1), table: Cell::new(table) };
+        let object = Object { header, body: Numbered { number: Number::take(), held } };
+
+        Self(NonNull::from(Box::leak(Box::new(object))).cast())
+    }
+
+    /// What an object `built_in` made with the table holds, or none for any other object.
+    pub(crate) fn held_by<T>(&self, table: &'static Table) -> Option<&T>
+    where
+        T: 'static,
+    {
+        // SAFETY: only `built_in` gives an object this table, with a `T`, as `Table::built_in` says.
+        std::ptr::eq(self.header().table.get(), table).then(|| unsafe { &self.body::<Numbered<T>>().held })
     }
 
     /// How many hold the object.

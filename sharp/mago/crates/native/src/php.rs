@@ -137,6 +137,7 @@ pub fn lower(
         closures: HashMap::default(),
         named: HashSet::default(),
         runs_text: false,
+        reflects: false,
         writes: |_| (0, 0),
         raises: false,
         foreign: HashSet::default(),
@@ -304,7 +305,9 @@ fn type_written(hint: &Hint<'_>) -> Vec<u8> {
 /// Whether a declared type is held as a value of any type, which is checked where it is declared.
 fn is_checked(hint: &Hint<'_>) -> bool {
     if let Hint::Identifier(name) = hint {
-        return classes::is_std_class(name.value()) || is_closure(name.value());
+        return classes::is_std_class(name.value())
+            || classes::is_runtime_class(name.value())
+            || is_closure(name.value());
     }
     matches!(
         hint,
@@ -403,6 +406,8 @@ struct Front<'program> {
     named: HashSet<Vec<u8>>,
     /// Whether the program runs text, which calls any method by name.
     runs_text: bool,
+    /// Whether the program describes classes by name, so every class it declares can be named and made.
+    reflects: bool,
     /// Which arguments PHP's functions write, which a text asks the program it runs in.
     writes: Writes,
     /// Whether the runtime throws one of PHP's exceptions, which it finds by its class's name.
@@ -848,10 +853,17 @@ impl<'program> Front<'program> {
         // A text or the runtime makes PHP's exceptions from the program's own classes, so a `catch` of the program takes them.
         if self.runs_text || self.raises {
             for declared in 0..self.classes.len() {
-                if self.classes[declared].file != BUILT_IN || self.classes[declared].class.is_none() {
+                let described = self.reflects && self.classes[declared].file != BUILT_IN;
+                let Some(node) = self.classes[declared].class else {
+                    continue;
+                };
+                if !(described || self.classes[declared].file == BUILT_IN) {
                     continue;
                 }
                 self.use_class(declared)?;
+                if described && node.modifiers.iter().any(Modifier::is_abstract) {
+                    continue;
+                }
                 self.made.insert(declared);
                 self.function_of(declared, NEW);
             }
@@ -953,7 +965,7 @@ impl<'program> Front<'program> {
             Some(Hint::Identifier(name)) if is_closure(name.value()) => Type::Mixed,
             Some(Hint::Identifier(name)) => match self.class_at(name) {
                 Some(class) => return Ok((Type::Object, Some(class))),
-                None if classes::is_std_class(name.value()) => Type::Mixed,
+                None if classes::is_std_class(name.value()) || classes::is_runtime_class(name.value()) => Type::Mixed,
                 None => return self.refuse(node, "A class that no file declares"),
             },
             None | Some(Hint::Mixed(_) | Hint::Never(_)) => Type::Mixed,

@@ -391,6 +391,7 @@ fn emit<'context>(
         "sharp_include",
         "sharp_require",
         "sharp_call_method",
+        "sharp_new_built_in",
         "sharp_call_value",
         "sharp_property_set",
         "sharp_unpack",
@@ -2587,6 +2588,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 return Ok(call.try_as_basic_value().basic());
             }
             Expression::Runtime("sharp_call_value", _, arguments) => self.value_called(arguments)?,
+            Expression::Runtime("sharp_new_built_in", _, arguments) => self.made_by_name(arguments)?,
             Expression::Runtime(symbol, returns, arguments) => {
                 // A read of a property runs none of the program's code until it warns, so it reads a local where it is:
                 // the local stays the one holder, and the cycle collector hears of no holder lost.
@@ -2945,6 +2947,21 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let values = self.values(arguments)?;
         self.kept.truncate(mark);
         let result = self.called_by_name("sharp_call_method", Some(name), values)?;
+        self.release(name)?;
+        self.crossed()?;
+
+        Ok(result)
+    }
+
+    /// `new` of a class the runtime writes, by its name, the first argument, with the others as one run of values.
+    fn made_by_name(&mut self, arguments: &'body [Expression]) -> Result<BasicValueEnum<'context>, Failure> {
+        let (name, arguments) = arguments.split_first().ok_or(Failure::new("a `new` names no class"))?;
+        let mark = self.kept.len();
+        let name = self.value(name)?;
+        self.keep(name);
+        let values = self.values(arguments)?;
+        self.kept.truncate(mark);
+        let result = self.called_by_name("sharp_new_built_in", Some(name), values)?;
         self.release(name)?;
         self.crossed()?;
 
