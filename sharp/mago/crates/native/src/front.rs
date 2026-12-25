@@ -9,6 +9,7 @@ use std::sync::PoisonError;
 
 use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::metadata::module::BindingValueMetadata;
+use mago_codex::metadata::module::Lifetime;
 use mago_codex::metadata::module::ModuleKind;
 use mago_codex::ttype::atomic::TAtomic;
 use mago_codex::ttype::atomic::array::TArray;
@@ -110,6 +111,7 @@ mod type_of;
 const ASYNC: &[u8] = b"Sharp\\Async";
 const CONSOLE: &str = "Sharp\\IO\\Console";
 const SYSTEM_CONSOLE: &str = "Sharp\\IO\\SystemConsole";
+const DISPOSABLE: &[u8] = b"sharp\\disposable";
 
 /// What the front end does not compile yet, and the file and offset that write it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -742,6 +744,118 @@ fn signature(method: &DeclaredMethod, arguments: Vec<(Vec<u8>, Concrete)>, id: m
     })
 }
 
+/// A binding of a service that a module of the program writes, spec section 32.
+#[derive(Debug, Clone)]
+pub struct Bound {
+    /// The class it binds, in lowercase.
+    service: Vec<u8>,
+    /// The class it builds the service from, in lowercase, or why the native compiler builds none from it.
+    class: Result<Vec<u8>, &'static str>,
+    lifetime: Lifetime,
+}
+
+/// The bindings of the modules the checked file declares, a test module's left out.
+#[must_use]
+pub fn bindings(checked: &CheckedProgram<'_>, codebase: &CodebaseMetadata) -> Vec<Bound> {
+    codebase
+        .modules
+        .iter()
+        .filter(|module| module.kind != ModuleKind::Test && module.file.as_bytes() == checked.file().name.as_ref())
+        .flat_map(|module| module.bindings.iter().map(move |binding| (module.kind, binding)))
+        .map(|(kind, binding)| {
+            let class = match &binding.value {
+                _ if kind != ModuleKind::Base => Err("An environment module"),
+                _ if binding.target.is_some() => Err("A binding `for` one class"),
+                BindingValueMetadata::Class(class, _) => Ok(class.as_bytes().to_ascii_lowercase()),
+                _ => Err("A binding whose value is a list or an expression"),
+            };
+
+            Bound { service: binding.service_id.as_bytes().to_ascii_lowercase(), class, lifetime: binding.lifetime }
+        })
+        .collect()
+}
+
+/// Builds the services the program's class takes, and theirs, as the container does when the program starts, so a
+/// `singleton` is one object, and so is a `scoped` service, whose scope is the run of a console program.
+struct Container<'tables> {
+    bindings: &'tables [Bound],
+    templates: &'tables HashMap<Vec<u8>, Declared>,
+    signatures: &'tables Signatures,
+    classes: &'tables HashMap<Instance, Arc<ClassInfo>>,
+    web: bool,
+    /// The locals of the function that builds them.
+    locals: Vec<Type>,
+    /// The local that holds each service already built.
+    built: HashMap<Vec<u8>, mir::Local>,
+}
+
+impl Container<'_> {
+    /// An object of the class, built with the services its constructor takes.
+    fn object(&mut self, instance: &Instance) -> Result<mir::Expression, String> {
+        let name = String::from_utf8_lossy(&instance.class);
+        let constructor = (instance.clone(), CONSTRUCTOR.to_vec(), Vec::new());
+        let (Some(info), Some(signature), Some(template)) =
+            (self.classes.get(instance), self.signatures.get(&constructor), self.templates.get(&instance.class))
+        else {
+            return Err(format!("A service of the class `{name}` is not compiled yet."));
+        };
+        let (class, constructor) = (info.id, signature.id);
+        let parameters = template
+            .methods
+            .iter()
+            .find(|method| method.name == CONSTRUCTOR)
+            .map(|method| method.parameters.clone())
+            .unwrap_or_default();
+        if parameters.len() != signature.parameters.len() {
+            return Err(format!("The constructor `{name}` takes from its base is not compiled for a service yet."));
+        }
+        let mut arguments = Vec::with_capacity(parameters.len());
+        for parameter in &parameters {
+            arguments.push(self.service(&name, parameter)?);
+        }
+
+        Ok(mir::Expression::New(class, constructor, arguments))
+    }
+
+    /// The service that the constructor of `consumer` takes as `parameter`.
+    fn service(&mut self, consumer: &str, parameter: &Written) -> Result<mir::Expression, String> {
+        let Written::Class(service, arguments) = parameter else {
+            return Err(format!("`{consumer}` takes a parameter that is no class, which is not compiled yet."));
+        };
+        let taken = String::from_utf8_lossy(service);
+        let mut bound = self.bindings.iter().filter(|bound| bound.service == *service && arguments.is_empty());
+        let Some(binding) = bound.next() else {
+            return Err(format!(
+                "`{consumer}` takes a `{taken}` that no module of the app binds. A service the standard library binds \
+                 is not compiled yet."
+            ));
+        };
+        if bound.any(|other| other.class != binding.class || other.lifetime != binding.lifetime) {
+            return Err(format!("A `{taken}` that two modules bind is not compiled yet."));
+        }
+        let class = binding.class.as_ref().map_err(|construct| format!("{construct} is not compiled yet."))?;
+        let instance = Instance { class: class.clone(), arguments: Vec::new() };
+        if inheritance::is_a(self.templates, class, DISPOSABLE) {
+            return Err(format!("`{}`, a `Disposable` service, is not compiled yet.", String::from_utf8_lossy(class)));
+        }
+        if binding.lifetime == Lifetime::Transient {
+            return self.object(&instance);
+        }
+        if self.web {
+            return Err(format!("`{taken}`, a `singleton` or `scoped` service of a web app, is not compiled yet."));
+        }
+        if let Some(local) = self.built.get(service) {
+            return Ok(mir::Expression::Local(*local));
+        }
+        let object = self.object(&instance)?;
+        let local = mir::Local(self.locals.len());
+        self.locals.push(Type::Object);
+        self.built.insert(service.clone(), local);
+
+        Ok(mir::Expression::Assign(local, Box::new(object)))
+    }
+}
+
 impl Tables {
     /// Numbers the classes of every file and their methods, in the order of their names: each generic class and
     /// method once for each set of type arguments in `used`.
@@ -754,6 +868,7 @@ impl Tables {
         declared: Vec<Declared>,
         used: &BTreeSet<Specialization>,
         records: Option<&str>,
+        bindings: &[Bound],
     ) -> Result<Self, String> {
         let unknown = |name: &[u8]| format!("The type of `{}` is not compiled yet.", String::from_utf8_lossy(name));
         let (interfaces, declared): (Vec<Declared>, Vec<Declared>) =
@@ -821,7 +936,7 @@ impl Tables {
         let mut structs = Vec::new();
         let mut holds = Vec::new();
         let mut equality_functions = Vec::new();
-        let mut start = None;
+        let mut entry_point = None;
         let mut next = 0;
         let count = instances.len();
         let mut statics_layouts = Vec::new();
@@ -948,14 +1063,8 @@ impl Tables {
                     signatures.insert((instance.clone(), method.name.clone(), types), Arc::new(taken));
                 }
             }
-            if let (Some((main, gives, returns, is_static)), Some(constructor)) = (main, constructor) {
-                let receiver =
-                    if is_static { Vec::new() } else { vec![mir::Expression::New(id, constructor, Vec::new())] };
-                let call = mir::Expression::Call(main, receiver);
-                start = Some(match gives {
-                    Some(gives) => start_of(mir::Expression::Await(Box::new(call), gives), gives),
-                    None => start_of(call, returns),
-                });
+            if let (Some(main), Some(_)) = (main, constructor) {
+                entry_point = Some((instance.clone(), main));
             }
             let implemented = closure(&interfaces, &template.implements, &arguments);
             for ((interface, name), slot) in &ordered {
@@ -1090,6 +1199,29 @@ impl Tables {
             layout.json = json;
             layout.writes = writes;
         }
+        let start = match entry_point {
+            Some((instance, (main, gives, returns, is_static))) => {
+                let mut container = Container {
+                    bindings,
+                    templates: &templates,
+                    signatures: &signatures,
+                    classes: &classes,
+                    web: entry != PROGRAM,
+                    locals: Vec::new(),
+                    built: HashMap::default(),
+                };
+                let receiver = if is_static { Vec::new() } else { vec![container.object(&instance)?] };
+                let call = mir::Expression::Call(main, receiver);
+                let mut start = match gives {
+                    Some(gives) => start_of(mir::Expression::Await(Box::new(call), gives), gives),
+                    None => start_of(call, returns),
+                };
+                start.locals = container.locals;
+
+                Some(start)
+            }
+            None => None,
+        };
         for (class, slot, owner, name) in inherited {
             let method = inheritance::implementation(&templates, &signatures, &owner, &name);
             let method = method.ok_or_else(|| unknown(&name))?;
