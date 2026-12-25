@@ -16,3 +16,5 @@
 - How an error reads: the Rust compiler. The message, the file and line, the line of code with a mark under each part, then the note and the help. An agent gets what a person gets.
 - Questions about the code: gopls. A name is written as the code writes it, `go_symbol_references` gives each use with its line, and `go_package_api` gives what a package offers.
 - Edits to the code: gopls's Rename. It checks that the code still builds before it changes a file.
+- Code that stands twice: SonarQube. Its rule S4144 for two methods with one code, and its duplicated block, 100 tokens in a row over at least 10 lines.
+- Methods that are alike: Aroma, Facebook's code search.
