@@ -15,6 +15,7 @@ use crate::resource::Resource;
 use crate::value;
 use crate::value::Body;
 use crate::value::COUNTED_TAG;
+use crate::value::Entry;
 use crate::value::Header;
 use crate::value::Key;
 use crate::value::Keyed;
@@ -420,11 +421,59 @@ enum Store {
     Table(Keyed),
 }
 
+/// Most lists hold no counted value, and such a one is freed whole, with no step a value.
+impl Drop for Store {
+    fn drop(&mut self) {
+        if let Store::List(values) = self
+            && !any_counted(values)
+        {
+            // SAFETY: none of the values owns anything, so forgetting them leaks nothing.
+            unsafe { values.set_len(0) };
+        }
+    }
+}
+
 impl Body for Store {
     const TABLES: Option<&'static Tables> = Some(&ARRAYS);
 }
 
 pub(crate) static ARRAYS: Tables = Tables::of::<Store>(visit_store);
+
+/// Whether a value of `values` is counted, which this asks without a branch a value.
+fn any_counted(values: &[Mixed]) -> bool {
+    values.iter().fold(false, |counted, value| {
+        counted | !matches!(value, Mixed::Null | Mixed::Bool(_) | Mixed::Int(_) | Mixed::Float(_))
+    })
+}
+
+/// Gives each counted value of `values` the holder a copy of their bytes is, and says whether one of them is an array or
+/// an object.
+fn hold_again(values: &[Mixed]) -> bool {
+    let mut cyclic = false;
+    if any_counted(values) {
+        for value in values {
+            match value {
+                Mixed::Null | Mixed::Bool(_) | Mixed::Int(_) | Mixed::Float(_) => {}
+                Mixed::String(text) => std::mem::forget(text.clone()),
+                Mixed::Resource(resource) => std::mem::forget(resource.clone()),
+                Mixed::Array(array) => {
+                    cyclic = true;
+                    std::mem::forget(array.clone());
+                }
+                Mixed::Object(object) => {
+                    cyclic = true;
+                    std::mem::forget(object.clone());
+                }
+                Mixed::Map(table) | Mixed::Set(table) => {
+                    cyclic = true;
+                    std::mem::forget(table.clone());
+                }
+            }
+        }
+    }
+
+    cyclic
+}
 
 /// Whether a value is one a cycle can run through.
 fn can_cycle(value: &Mixed) -> bool {
@@ -527,6 +576,7 @@ impl Array {
         unsafe { self.0.body() }
     }
 
+    #[inline]
     fn own(&mut self) -> &mut Store {
         // SAFETY: an `Array` refers to an object whose body is `Store`.
         unsafe { self.0.own() }
@@ -540,6 +590,7 @@ impl Array {
     }
 
     /// What `value` is written into: an array that takes an array or an object can be in a cycle from then on.
+    #[inline]
     fn taking(&mut self, value: &Mixed) -> &mut Store {
         // The copy of a shared array comes first, so it is the copy that is colored.
         self.own();
@@ -549,46 +600,32 @@ impl Array {
         self.own()
     }
 
-    /// The list of a second holder of each of `values`, made in one pass and one copy of the bytes, as
-    /// `zend_hash_copy` makes it. A clone of each value on its own takes twice as long.
+    /// The list of a second holder of each of `values`.
     pub(crate) fn copy_of(values: &[Mixed]) -> Self {
+        Self::joined(&[values])
+    }
+
+    /// The list of a second holder of each value of each of `lists`, in their order, made in one pass and one copy of
+    /// the bytes each, as `zend_hash_copy` makes it. A clone of each value on its own takes twice as long.
+    pub(crate) fn joined(lists: &[&[Mixed]]) -> Self {
+        let length = lists.iter().map(|values| values.len()).sum();
+        let mut joined = Vec::<Mixed>::with_capacity(length);
         let mut cyclic = false;
-        // Most lists hold no counted value, which this asks without a branch a value.
-        let counted = values.iter().fold(false, |counted, value| {
-            counted | !matches!(value, Mixed::Null | Mixed::Bool(_) | Mixed::Int(_) | Mixed::Float(_))
-        });
-        if counted {
-            for value in values {
-                match value {
-                    Mixed::Null | Mixed::Bool(_) | Mixed::Int(_) | Mixed::Float(_) => {}
-                    Mixed::String(text) => std::mem::forget(text.clone()),
-                    Mixed::Resource(resource) => std::mem::forget(resource.clone()),
-                    Mixed::Array(array) => {
-                        cyclic = true;
-                        std::mem::forget(array.clone());
-                    }
-                    Mixed::Object(object) => {
-                        cyclic = true;
-                        std::mem::forget(object.clone());
-                    }
-                    Mixed::Map(table) | Mixed::Set(table) => {
-                        cyclic = true;
-                        std::mem::forget(table.clone());
-                    }
-                }
-            }
-        }
-        let mut copy = Vec::<Mixed>::with_capacity(values.len());
-        // SAFETY: the copy has room for every value, and does not overlap them.
-        unsafe { std::ptr::copy_nonoverlapping(values.as_ptr(), copy.as_mut_ptr(), values.len()) };
-        // SAFETY: each value is written, and each counted one gained the holder its bytes are above.
-        unsafe { copy.set_len(values.len()) };
-        let array = Reference::new(Store::List(copy));
-        if cyclic {
-            array.colour_as(&ARRAYS);
+        for values in lists {
+            cyclic |= hold_again(values);
+            let room = joined.spare_capacity_mut().as_mut_ptr().cast::<Mixed>();
+            // SAFETY: the list has room for every value of every list, and does not overlap them.
+            unsafe { std::ptr::copy_nonoverlapping(values.as_ptr(), room, values.len()) };
+            // SAFETY: each value is written, and each counted one gained the holder its bytes are above.
+            unsafe { joined.set_len(joined.len() + values.len()) };
         }
 
-        Self(array)
+        Self::of_list(joined, cyclic)
+    }
+
+    /// An empty array with room for `entries` of a list, or of the table it becomes.
+    pub(crate) fn with_room(entries: usize) -> Self {
+        Self::of_list(Vec::with_capacity(entries), false)
     }
 
     /// The list of `values`, none of which is an array or an object, so no value is read to see.
@@ -730,6 +767,7 @@ impl Array {
         let store = self.own();
         if let Store::List(values) = store {
             let mut table = Keyed::of_mixed();
+            table.reserve(values.capacity());
             for (at, value) in (0..).zip(std::mem::take(values)) {
                 table.put(Key::Word(at), value.into_slot());
             }
@@ -741,18 +779,32 @@ impl Array {
         }
     }
 
+    #[inline]
     pub fn insert(&mut self, key: Key, value: Mixed) {
-        if let (Store::List(values), Key::Word(word)) = (self.taking(&value), &key)
-            && let Ok(at) = usize::try_from(*word)
-            && at <= values.len()
-        {
-            match values.get_mut(at) {
-                Some(held) => drop(std::mem::replace(held, value)),
-                None => values.push(value),
+        let cyclic = can_cycle(&value);
+        // The copy of a shared array comes first, so it is the copy that is colored.
+        match (self.own(), key) {
+            // The next entry of a list, which every loop that fills one writes.
+            (Store::List(values), Key::Word(word)) if word.cast_unsigned() == values.len() as u64 => values.push(value),
+            (Store::Table(table), key) => {
+                table.put(key, value.into_slot());
             }
-            return;
+            (Store::List(_), key) => self.put_elsewhere(key, value),
         }
-        self.table().put(key, value.into_slot());
+        self.colour(cyclic);
+    }
+
+    /// [`Array::insert`] into a list of a key that is not its next one, out of line, so the loop that fills one is small.
+    #[inline(never)]
+    fn put_elsewhere(&mut self, key: Key, value: Mixed) {
+        match (self.own(), key) {
+            (Store::List(values), Key::Word(word)) if usize::try_from(word).is_ok_and(|at| at < values.len()) => {
+                drop(std::mem::replace(&mut values[word as usize], value));
+            }
+            (_, key) => {
+                self.table().put(key, value.into_slot());
+            }
+        }
     }
 
     /// Writes what `change` makes of the key's value, none when the array lacks the key, looking the key up once.
@@ -833,6 +885,31 @@ impl Array {
         }
     }
 
+    /// [`Array::entry_from`] written into the two slots a compiled `foreach` reads, each as another holder, with no
+    /// value made and read again on the way.
+    #[inline]
+    pub(crate) fn entry_into(&self, position: usize, key_out: &mut Slot, value_out: &mut Slot) -> Option<usize> {
+        match self.store() {
+            Store::List(values) => {
+                *value_out = values.get(position)?.clone().into_slot();
+                *key_out = [position as u64, INT];
+
+                Some(position + 1)
+            }
+            Store::Table(table) => {
+                let (found, key, slot) = table.entry_from(position)?;
+                *key_out = match key {
+                    Key::Word(word) => [word.cast_unsigned(), INT],
+                    Key::Text(text) => Mixed::String(text.clone()).into_slot(),
+                };
+                value::hold(*slot);
+                *value_out = *slot;
+
+                Some(found + 1)
+            }
+        }
+    }
+
     /// The value of the first entry at or after `position`, and the position after it.
     #[must_use]
     #[inline]
@@ -844,6 +921,7 @@ impl Array {
     }
 
     /// PHP's `$array[] = $value`.
+    #[inline]
     pub fn push(&mut self, value: Mixed) {
         match self.taking(&value) {
             Store::List(values) => values.push(value),
@@ -957,16 +1035,46 @@ impl Array {
     }
 
     /// The entries, in the order they were added.
-    pub fn iter(&self) -> impl Iterator<Item = (Key, Mixed)> {
-        let (list, table) = match self.store() {
-            Store::List(values) => (Some(values), None),
-            Store::Table(table) => (None, Some(table)),
-        };
-        let listed = list.into_iter().flatten().zip(0..).map(|(value, at)| (Key::Word(at), value.clone()));
+    #[must_use]
+    pub fn iter(&self) -> Iter<'_> {
+        match self.store() {
+            Store::List(values) => Iter(Walk::List(values.iter().enumerate())),
+            Store::Table(table) => Iter(Walk::Table(table.places())),
+        }
+    }
+}
 
-        listed.chain(
-            table.into_iter().flat_map(|table| table.iter().map(|(key, slot)| (key.clone(), Mixed::of_slot(slot)))),
-        )
+impl<'array> IntoIterator for &'array Array {
+    type Item = (Key, Mixed);
+    type IntoIter = Iter<'array>;
+
+    fn into_iter(self) -> Iter<'array> {
+        self.iter()
+    }
+}
+
+/// The entries of an array, in the order they were added. It asks which of the two an array is once, and each entry is
+/// one step of that one's own walk.
+pub struct Iter<'array>(Walk<'array>);
+
+enum Walk<'array> {
+    List(std::iter::Enumerate<std::slice::Iter<'array, Mixed>>),
+    Table(std::slice::Iter<'array, Option<Entry>>),
+}
+
+impl Iterator for Iter<'_> {
+    type Item = (Key, Mixed);
+
+    #[inline(always)]
+    fn next(&mut self) -> Option<(Key, Mixed)> {
+        match &mut self.0 {
+            Walk::List(values) => values.next().map(|(at, value)| (Key::Word(at as i64), value.clone())),
+            Walk::Table(places) => places.find_map(Option::as_ref).map(|entry| {
+                let (key, slot) = entry.pair();
+
+                (key.clone(), Mixed::of_slot(slot))
+            }),
+        }
     }
 }
 

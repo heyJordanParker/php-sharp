@@ -21,6 +21,10 @@ pub fn case<T>(name: &str, size: &str, answer: Option<&[u8]>, mut call: impl FnM
     if ROWS.as_deref().is_some_and(|rows| !rows.split(' ').any(|row| row.split_once('/') == Some((name, size)))) {
         return;
     }
+    // `SHARP_BENCH` times the rows of one name alone, for a profile.
+    if std::env::var("SHARP_BENCH").is_ok_and(|wanted| wanted != name) {
+        return;
+    }
     let mut calls = 1u64;
     let mut best = f64::MAX;
     let mut round = 0;
