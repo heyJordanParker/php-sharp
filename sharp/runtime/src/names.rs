@@ -11,8 +11,7 @@ use std::sync::RwLock;
 
 use crate::classes::std_class;
 use crate::compiled::with_key;
-use crate::console;
-use crate::ini;
+use crate::handlers;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
 use crate::mixed::text_of;
@@ -34,6 +33,11 @@ impl Words {
         let [word, tag] = value.into_slot();
 
         Self { word, tag }
+    }
+
+    /// The words of the object `header` starts.
+    pub(crate) fn object(header: *const c_void) -> Self {
+        Self { word: header as u64, tag: crate::mixed::OBJECT }
     }
 
     /// The value, with the holder these words had.
@@ -615,19 +619,16 @@ pub fn calling_at<R>(file: &[u8], line: i64, call: impl FnOnce() -> R) -> R {
     returned
 }
 
-/// Writes PHP's warning to the output, at the text's call that raises it, where `error_reporting` asks for warnings.
+/// Raises PHP's warning at the text's call: the error handler takes it, or it is written to the output where
+/// `error_reporting` asks for warnings.
 pub fn warn(message: &str) {
-    // `E_WARNING`.
-    if ini::error_reporting(None) & 2 == 0 {
-        return;
-    }
-    SITE.with_borrow(|(file, line)| {
-        console::write(|output| {
-            write!(output, "\nWarning: {message} in ")?;
-            output.write_all(file)?;
-            writeln!(output, " on line {line}")
-        });
-    });
+    raise_error(handlers::E_WARNING, message);
+}
+
+/// Raises an error of `level` at the text's call.
+pub(crate) fn raise_error(level: i64, message: &str) {
+    let (file, line) = SITE.with_borrow(Clone::clone);
+    handlers::report(level, message, &file, line);
 }
 
 /// Whether a function of the name is declared.
