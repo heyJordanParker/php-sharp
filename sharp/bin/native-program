@@ -7875,5 +7875,70 @@ List<int> takes 0 type arguments, and makeGenericType gave it 1
 OUTPUT
 echo "The native program's generic types ran as expected."
 
+# The properties of a generic class named without its arguments, typed by its parameters, spec section 25.
+cd "$project"
+"$sharp" new console definition-app
+cd definition-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.TypeKind;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        const properties = typeof(Holder).properties();
+        for (const property of properties) {
+            this.said(property.name, property.type);
+        }
+        this.said("plain", properties[1].type.nonNullable());
+        this.console.writeLine(`${properties[1].type == typeof(Holder).typeParameters()[0]}`);
+        this.console.writeLine(`${typeof(Holder<int>).properties().count()}`);
+        for (const property of typeof(Holder<int>).properties()) {
+            this.said(property.name, property.type);
+        }
+    }
+
+    private void said(string name, Class<Any?> type)
+    {
+        this.console.writeLine(`${name} ${type.name()} ${type.isNullable()} ${type.kind() == TypeKind.TypeParameter} ${type.kind() == TypeKind.Named} ${type.nonNullable().name()}`);
+    }
+}
+SHARP
+cat > app/Holder.sharp <<'SHARP'
+namespace App;
+
+internal class Holder<TItem>
+{
+    public TItem? item { get; set; } = null;
+    public TItem? other { get; set; } = null;
+    public List<TItem> items { get; set; } = [];
+    public Function<int(string)>? reader { get; set; } = null;
+    public int count { get; set; } = 0;
+}
+SHARP
+"$sharp" debug native "$project/definition" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/definition" > definition.out
+diff - definition.out <<'OUTPUT'
+item (TItem : Any?)? true true false TItem
+other (TItem : Any?)? true true false TItem
+items List<TItem : Any?> false false true List<TItem : Any?>
+reader Function<int(string)>? true false false Function<int(string)>
+count int false false true int
+plain TItem false true false TItem
+false
+5
+item int? true false true int
+other int? true false true int
+items List<int> false false true List<int>
+reader Function<int(string)>? true false false Function<int(string)>
+count int false false true int
+OUTPUT
+echo "The native program's generic definition ran as expected."
+
 cd "$root"
 "$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" sharp/bin/spec --native "$SHARP_RUNTIME_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES" "$sharp"
