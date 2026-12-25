@@ -11,6 +11,7 @@ use crate::Warn;
 use crate::cycles::Each;
 use crate::number;
 use crate::resource::Resource;
+use crate::shared::Shared;
 use crate::value;
 use crate::value::Body;
 use crate::value::COUNTED_TAG;
@@ -59,6 +60,8 @@ pub(crate) const OBJECT: u64 = COUNTED_TAG + 2;
 const RESOURCE: u64 = COUNTED_TAG + 3;
 const MAP: u64 = COUNTED_TAG + 4;
 const SET: u64 = COUNTED_TAG + 5;
+/// A table's entry that holds a shared value, which every read of the entry reads through. A list holds none.
+const SHARED: u64 = COUNTED_TAG + 6;
 
 /// The pointer a counted value is, as the word a slot holds, which takes its holder.
 fn word<T>(value: T) -> u64 {
@@ -86,8 +89,41 @@ where
     T::clone(&value)
 }
 
+/// The words of the value the slot gives: its own, or those of the shared value it holds.
+fn through(slot: Slot) -> Slot {
+    if slot[1] != SHARED {
+        return slot;
+    }
+    // SAFETY: the tag says the word is a shared value, which the slot holds.
+    ManuallyDrop::new(unsafe { std::mem::transmute_copy::<u64, Shared>(&slot[0]) }).words()
+}
+
+/// Writes into the shared value `held` holds the value `given` holds, taking its holder, and says whether `held` holds
+/// one. A shared value given in its place replaces it instead.
+pub(crate) fn written_through(held: Slot, given: Slot) -> bool {
+    let through = held[1] == SHARED && given[1] != SHARED;
+    if through {
+        // SAFETY: the tag says the word is a shared value, which the slot holds.
+        let shared = ManuallyDrop::new(unsafe { std::mem::transmute_copy::<u64, Shared>(&held[0]) });
+        shared.set(ManuallyDrop::into_inner(borrowed(&given)));
+    }
+
+    through
+}
+
+/// Writes a table's entry: into the shared value it holds, or in place of what it holds.
+fn write(slot: &mut Slot, value: Mixed) {
+    if slot[1] == SHARED {
+        // SAFETY: as in `through`.
+        ManuallyDrop::new(unsafe { std::mem::transmute_copy::<u64, Shared>(&slot[0]) }).set(value);
+    } else {
+        give_up(std::mem::replace(slot, value.into_slot()));
+    }
+}
+
 /// The value a slot holds, read in place: the slot stays its holder, so the value is never dropped.
-pub(crate) fn borrowed(&[value, tag]: &Slot) -> ManuallyDrop<Mixed> {
+pub(crate) fn borrowed(slot: &Slot) -> ManuallyDrop<Mixed> {
+    let [value, tag] = through(*slot);
     ManuallyDrop::new(match tag {
         // SAFETY: the tag says what `into_slot` wrote, and the value dropped never.
         STRING => Mixed::String(unsafe { std::mem::transmute_copy::<u64, Text>(&value) }),
@@ -130,7 +166,8 @@ impl Mixed {
     }
 
     /// The value a slot holds, as another holder of it.
-    pub(crate) fn of_slot(&[value, tag]: &Slot) -> Self {
+    pub(crate) fn of_slot(slot: &Slot) -> Self {
+        let [value, tag] = through(*slot);
         match tag {
             NULL => Mixed::Null,
             BOOL => Mixed::Bool(value != 0),
@@ -726,7 +763,7 @@ impl Array {
             Store::List(_) => self.is_set(key),
             Store::Table(table) => {
                 let mut place = kept.load(std::sync::atomic::Ordering::Relaxed);
-                let set = table.find_near(key, &mut place).is_some_and(|slot| slot[1] != NULL);
+                let set = table.find_near(key, &mut place).is_some_and(|slot| through(*slot)[1] != NULL);
                 kept.store(place, std::sync::atomic::Ordering::Relaxed);
 
                 set
@@ -743,7 +780,7 @@ impl Array {
                 .and_then(|at| values.get(at))
                 .is_some_and(|value| !matches!(value, Mixed::Null)),
             (Store::List(_), Key::Text(_)) => false,
-            (Store::Table(table), _) => table.find(key).is_some_and(|slot| slot[1] != NULL),
+            (Store::Table(table), _) => table.find(key).is_some_and(|slot| through(*slot)[1] != NULL),
         }
     }
 
@@ -859,7 +896,7 @@ impl Array {
         let cyclic = if let Some(slot) = table.find_mut(key) {
             let changed = change(Some(Mixed::of_slot(slot)));
             let cyclic = can_cycle(&changed);
-            give_up(std::mem::replace(slot, changed.into_slot()));
+            write(slot, changed);
             cyclic
         } else {
             let changed = change(None);
@@ -891,15 +928,45 @@ impl Array {
                 return true;
             }
         };
-        let Some(slot) = slot.filter(|slot| slot[1] != NULL) else {
+        let Some(slot) = slot.filter(|slot| through(**slot)[1] != NULL) else {
             return false;
         };
         let changed = change(&borrowed(slot));
         let cyclic = can_cycle(&changed);
-        give_up(std::mem::replace(slot, changed.into_slot()));
+        write(slot, changed);
         self.colour(cyclic);
 
         true
+    }
+
+    /// The shared value the key's entry holds, which it makes of the entry's value on the first call, as `&$array[$key]`
+    /// does. A missing key is added as null. The array is a table from now on.
+    pub fn share(&mut self, key: &Key) -> Shared {
+        let table = self.table();
+        if table.find(key).is_none() {
+            table.put(key.clone(), Mixed::Null.into_slot());
+        }
+        let Some(slot) = table.find_mut(key) else {
+            unreachable!("the key was added above");
+        };
+        if slot[1] == SHARED {
+            // SAFETY: the tag says the word is a shared value, which the slot holds.
+            return unsafe { held(slot[0]) };
+        }
+        let shared = Shared::new(ManuallyDrop::into_inner(borrowed(slot)));
+        *slot = [word(shared.clone()), SHARED];
+
+        shared
+    }
+
+    /// Makes the key's entry hold the shared value, as `$array[$key] = &$value` does. The array is a table from now on.
+    pub fn bind(&mut self, key: Key, shared: Shared) {
+        let table = self.table();
+        if let Some(slot) = table.find_mut(&key) {
+            give_up(std::mem::replace(slot, [word(shared), SHARED]));
+        } else {
+            table.put(key, [word(shared), SHARED]);
+        }
     }
 
     /// The first entry at or after `position`, and the position after it.
@@ -934,8 +1001,9 @@ impl Array {
                     Key::Word(word) => [word.cast_unsigned(), INT],
                     Key::Text(text) => Mixed::String(text.clone()).into_slot(),
                 };
-                value::hold(*slot);
-                *value_out = *slot;
+                let slot = through(*slot);
+                value::hold(slot);
+                *value_out = slot;
 
                 Some(found + 1)
             }
