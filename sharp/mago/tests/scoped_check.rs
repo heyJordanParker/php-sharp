@@ -77,11 +77,21 @@ fn first_watch_report(workspace: &Path, arguments: &[&str]) -> Vec<Value> {
     report["issues"].as_array().expect("an issue list").clone()
 }
 
+/// The issues of every report the run printed: a project with a PHP# file prints its compile's report first.
 fn issues(output: &Output) -> Vec<Value> {
-    let report: Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
-        panic!("{error}: {}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr))
-    });
-    report["issues"].as_array().expect("an issue list").clone()
+    serde_json::Deserializer::from_slice(&output.stdout)
+        .into_iter::<Value>()
+        .flat_map(|report| {
+            let report = report.unwrap_or_else(|error| {
+                panic!(
+                    "{error}: {}{}",
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr)
+                )
+            });
+            report["issues"].as_array().expect("an issue list").clone()
+        })
+        .collect()
 }
 
 fn primary_file(issue: &Value) -> Option<&str> {
@@ -213,4 +223,71 @@ fn a_host_that_logs_to_stderr_while_it_loads_runs_and_its_log_reaches_mago_s_std
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{stderr}");
     assert!(stderr.contains("acme loads its rules"), "{stderr}");
+}
+
+/// A project with an extension host, built: the route `/home` declared twice from before, an old error of the host in
+/// `Second.php`, `/x` and `/y` once each, and `Third.php` asking the host whether the class `Gone` exists.
+fn built_with_an_old_error(repository: &Path) -> tempfile::TempDir {
+    let directory = workspace(repository);
+    // The build keeps its analysis for a project with a PHP# file, as a project that checks a pending text has.
+    let composer = directory.path().join("composer.json");
+    let manifest = std::fs::read_to_string(&composer).expect("composer.json");
+    let manifest = manifest.replace(r#""classmap":["src/"]"#, r#""classmap":["src/"],"psr-4":{"App\\":"app/"}"#);
+    std::fs::write(&composer, manifest).expect("composer.json");
+    std::fs::create_dir_all(directory.path().join("app")).expect("app directory");
+    std::fs::write(directory.path().join("app/Price.sharp"), "namespace App;\n\nclass Price {\n}\n")
+        .expect("PHP# file");
+    std::fs::write(
+        directory.path().join("app/Bad.sharp"),
+        "namespace App;\n\nclass Bad {\n    public int wrong() {\n        return \"no\";\n    }\n}\n",
+    )
+    .expect("old error");
+    std::fs::write(
+        directory.path().join("src/Third.php"),
+        "<?php\n\n// route: /x\n// finds: Gone\nfunction third(): int { return 1; }\n",
+    )
+    .expect("third file");
+    std::fs::write(
+        directory.path().join("src/Fourth.php"),
+        "<?php\n\n// route: /y\nfunction fourth(): int { return 1; }\n",
+    )
+    .expect("fourth file");
+    let saved = issues(&analyze(directory.path(), &[]));
+    assert!(reports_the_duplicate_route_in(&saved, "src/Second.php"), "{saved:#?}");
+    assert!(saved.iter().any(|issue| primary_file(issue) == Some("app/Bad.sharp")), "{saved:#?}");
+
+    directory
+}
+
+#[test]
+fn a_pending_text_prints_no_old_error_of_an_extension_in_another_file() {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
+    common::require_php_sdk(repository);
+    let directory = built_with_an_old_error(repository);
+
+    let checked = issues(&analyze_stdin(
+        directory.path(),
+        &["--stdin-input", "src/Third.php"],
+        "<?php\n\n// route: /z\nfunction third(): int { return 1; }\n",
+    ));
+
+    for old in ["src/Second.php", "app/Bad.sharp"] {
+        assert!(!checked.iter().any(|issue| primary_file(issue) == Some(old)), "{checked:#?}");
+    }
+}
+
+#[test]
+fn a_pending_text_prints_the_extension_error_it_adds_to_another_file() {
+    let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
+    common::require_php_sdk(repository);
+    let directory = built_with_an_old_error(repository);
+
+    let checked =
+        issues(&analyze_stdin(directory.path(), &["--stdin-input", "src/Fourth.php"], "<?php\n\nclass Gone {}\n"));
+
+    assert!(
+        checked.iter().any(|issue| primary_file(issue) == Some("src/Third.php")
+            && issue["message"].as_str().is_some_and(|message| message.ends_with("`Gone` is found."))),
+        "the text changes what the host says of Third.php: {checked:#?}"
+    );
 }

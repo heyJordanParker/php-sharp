@@ -412,6 +412,11 @@ impl Server {
         self.service.checked_programs(selected, output).map_err(ServerError::from)
     }
 
+    /// Every issue the analysis the server holds keeps, as [`IncrementalAnalysisService::kept_issues`] gives them.
+    pub fn kept_issues(&mut self) -> IssueCollection {
+        self.service.kept_issues()
+    }
+
     /// The issues that refuse the laws of the last analysis, as `mago compile` reports them: the refusals of each law
     /// file that `in_scope` holds or whose laws reach a file it holds, with each proof `lean` judges for them.
     ///
