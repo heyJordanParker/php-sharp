@@ -578,6 +578,8 @@ fn builtin(name: &[u8], count: usize) -> Option<(&'static str, &'static [Type], 
         (b"array_sum", 1) => ("sharp_array_sum", &[Array], Mixed),
         (b"array_key_first", 1) => ("sharp_array_key_first", &[Array], Mixed),
         (b"array_is_list", 1) => ("sharp_array_is_list", &[Array], Bool),
+        (b"spl_object_id", 1) => ("sharp_spl_object_id", &[Mixed], Int),
+        (b"gc_collect_cycles", 0) => ("sharp_gc_collect_cycles", &[], Int),
         (b"array_unique", 1) => ("sharp_array_unique", &[Array], Array),
         (b"array_combine", 2) => ("sharp_array_combine", &[Array, Array], Array),
         (b"array_fill", 3) => ("sharp_array_fill", &[Int, Int, Mixed], Array),
@@ -674,6 +676,7 @@ impl<'program> Front<'program> {
                         cases,
                         exception,
                         cyclic,
+                        numbered: false,
                         properties,
                         inherited,
                         parent,
@@ -682,7 +685,7 @@ impl<'program> Front<'program> {
                     };
                 }
                 // A property that holds an object, or an array of any, may reach the object that has it.
-                let cyclic = fields.iter().any(|kind| matches!(kind, Type::Object | Type::Array));
+                let cyclic = fields.iter().copied().any(Type::may_hold_objects);
                 // An exception object has a header for its message, whichever of `Sharp`'s types this says it is.
                 let exception = self.thrown_class(used.declared).then_some(mir::Exception::InvalidOperation);
 
@@ -711,6 +714,7 @@ impl<'program> Front<'program> {
                     cases,
                     exception,
                     cyclic,
+                    numbered: true,
                     properties,
                     inherited,
                     parent,

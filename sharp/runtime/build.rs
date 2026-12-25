@@ -116,6 +116,13 @@ fn main() {
     build.compile("sharp_pcre2");
     entity_tables();
     multibyte();
+    handles();
+}
+
+/// The list of the numbers PHP gives its objects, which compiled code reads as a thread local of C's.
+fn handles() {
+    println!("cargo::rerun-if-changed=src/handles.c");
+    cc::Build::new().file("src/handles.c").compile("sharp_handles");
 }
 
 /// PHP's entity tables, ext/standard/html_tables.h, which src/html_tables.c reads for `html`.

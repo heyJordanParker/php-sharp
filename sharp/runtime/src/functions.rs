@@ -451,6 +451,29 @@ pub extern "C" fn sharp_array_is_list(array: Array) -> bool {
     array::array_is_list(&array)
 }
 
+/// # Panics
+///
+/// Panics where the program has no compiled `TypeError`.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_spl_object_id(word: u64, tag: u64) -> i64 {
+    let value = owned(word, tag);
+    if let Mixed::Object(object) = &value
+        && let Some(handle) = object.handle()
+    {
+        return handle.into();
+    }
+    let given = crate::names::type_name(&value);
+    let message = format!("spl_object_id(): Argument #1 ($object) must be of type object, {given} given");
+    assert!(crate::names::raise(b"typeerror", &message), "{message}");
+
+    0
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_gc_collect_cycles() -> i64 {
+    crate::cycles::gc_collect_cycles()
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_array_unique(array: Array) -> Array {
     array::array_unique(&array, &mut |_| {})
