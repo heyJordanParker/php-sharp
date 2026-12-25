@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::Hint;
+use mago_syntax::cst::Instantiation;
 use mago_syntax::cst::TypeParameterList;
 
 use super::Body;
@@ -19,6 +20,7 @@ use super::Written;
 use super::bound;
 use super::closure;
 use super::enum_of;
+use super::inheritance::is_a;
 use super::type_of::Declarations;
 use super::type_of::type_text;
 use crate::mir;
@@ -103,6 +105,75 @@ impl<'program> Front<'_, 'program> {
         arguments.extend(flag.map(|flag| mir::Expression::Int(flag.cast_signed())));
 
         Ok(Some(mir::Expression::Runtime(symbol, returns, arguments)))
+    }
+
+    /// `new (value)(…)`, where `value` is a class value: the object of the class it names, which extends or is the
+    /// class the `new` gives. Each takes the parameters of that class's `required` constructor.
+    pub(super) fn new_of_value(
+        &self,
+        body: &mut Body<'_>,
+        expression: &Expression<'program>,
+        value: &Expression<'program>,
+        instantiation: &Instantiation<'program>,
+    ) -> Result<mir::Expression, Unsupported> {
+        let tables = body.tables;
+        let unknown = "A `new` of a class value of this class";
+        let Some(base) = self.class_of(body, expression).filter(|base| base.arguments.is_empty()) else {
+            return self.refuse(expression, unknown);
+        };
+        if !tables.templates.contains_key(&base.class) || instantiation.initializer.is_some() {
+            return self.refuse(expression, unknown);
+        }
+        let constructor = |instance: &Instance| {
+            let class = self.info(tables, instance)?;
+            let constructor = self.method_of(tables, instance, CONSTRUCTOR, Vec::new())?;
+            let plain = !constructor.takes_console && constructor.variadic.is_none() && constructor.optional.is_empty();
+
+            plain.then_some((class.id, constructor))
+        };
+        let Some((_, taken)) = constructor(&base) else {
+            return self.refuse(expression, unknown);
+        };
+        let held = body.temporary(Type::Text);
+        let named = mir::Expression::Assign(held, Box::new(self.expression_as(body, value, Some(Type::Text))?));
+        let values = match &instantiation.argument_list {
+            Some(arguments) => self.arguments(body, expression, arguments, &taken.parameters, None, &[])?,
+            None if taken.parameters.is_empty() => Vec::new(),
+            None => return self.refuse(expression, "A call that leaves arguments out"),
+        };
+        // Only an abstract class is left when no class below it matches.
+        let Some(abstracted) = type_text(&tables.templates, &tables.interfaces, &Concrete::Object(base.clone())) else {
+            return self.refuse(expression, unknown);
+        };
+        let message = [b"Cannot instantiate abstract class ".as_slice(), &abstracted].concat();
+        let message = Box::new(mir::Expression::Text(message));
+        let error = self.at(expression, mir::Expression::Exception(mir::Exception::Error, message));
+        let mut found = mir::Expression::Throw(Box::new(error), Type::Object);
+        let mut candidates: Vec<&Declared> = tables
+            .templates
+            .values()
+            .filter(|class| !class.is_abstract && is_a(&tables.templates, &class.key, &base.class))
+            .collect();
+        candidates.sort_by(|left, right| left.key.cmp(&right.key));
+        for candidate in candidates {
+            let instance = Instance { class: candidate.key.clone(), arguments: Vec::new() };
+            let made = constructor(&instance).filter(|(_, made)| made.parameters == taken.parameters);
+            let text = type_text(&tables.templates, &tables.interfaces, &Concrete::Object(instance));
+            let (Some((class, made)), Some(text), true) = (made, text, candidate.type_parameters.is_empty()) else {
+                return self.refuse(expression, "A `new` of a class value whose classes are made differently");
+            };
+            let same = mir::Expression::Binary(
+                mir::Binary::Equal,
+                Type::Text,
+                Box::new(mir::Expression::Local(held)),
+                Box::new(mir::Expression::Text(text)),
+            );
+            let new = mir::Expression::New(class, made.id, values.clone());
+            found = mir::Expression::Conditional(Box::new(same), Box::new(new), Box::new(found));
+        }
+        let object = mir::Expression::Then(Box::new(named), Box::new(found));
+
+        Ok(self.set_built(body, expression, object, true))
     }
 
     /// `value as Level` of the case an `EnumCase` holds as an `Object`: the object where its class is the enum, which
