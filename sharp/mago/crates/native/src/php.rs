@@ -247,6 +247,7 @@ const STRING: u64 = 16;
 const ARRAY: u64 = 32;
 const OBJECT: u64 = 64;
 const STRICT: u64 = 128;
+const STD_CLASS: u64 = 256;
 
 /// The types a declared type takes, none for one that takes any.
 fn mask(hint: &Hint<'_>) -> Option<u64> {
@@ -262,6 +263,7 @@ fn mask(hint: &Hint<'_>) -> Option<u64> {
         Hint::Array(_) => ARRAY,
         Hint::Iterable(_) => ARRAY | OBJECT,
         Hint::Callable(_) => STRING | ARRAY | OBJECT,
+        Hint::Identifier(name) if classes::is_std_class(name.value()) => STD_CLASS,
         Hint::Object(_) | Hint::Identifier(_) | Hint::Self_(_) | Hint::Static(_) | Hint::Intersection(_) => OBJECT,
         _ => return None,
     })
@@ -293,6 +295,9 @@ fn type_written(hint: &Hint<'_>) -> Vec<u8> {
 
 /// Whether a declared type is held as a value of any type, which is checked where it is declared.
 fn is_checked(hint: &Hint<'_>) -> bool {
+    if let Hint::Identifier(name) = hint {
+        return classes::is_std_class(name.value());
+    }
     matches!(
         hint,
         Hint::Parenthesized(_)
@@ -942,6 +947,7 @@ impl<'program> Front<'program> {
             Some(Hint::Self_(_) | Hint::Static(_)) => return Ok((Type::Object, Some(self.class))),
             Some(Hint::Identifier(name)) => match self.class_at(name) {
                 Some(class) => return Ok((Type::Object, Some(class))),
+                None if classes::is_std_class(name.value()) => Type::Mixed,
                 None => return self.refuse(node, "A class that no file declares"),
             },
             None | Some(Hint::Mixed(_)) => Type::Mixed,
@@ -1789,6 +1795,11 @@ impl<'program> Front<'program> {
         match statement {
             Statement::Block(block) => written.append(&mut self.statements(body, block.statements.as_slice())?),
             Statement::Noop(_) => {}
+            Statement::Unset(unset) if unset.values.iter().all(|value| self.loose_property(body, value)) => {
+                for value in unset.values.iter() {
+                    written.extend(self.loose_unset(body, value)?);
+                }
+            }
             Statement::Unset(unset) if self.interpreted() => {
                 for value in unset.values.iter() {
                     written.push(self.script_unset(body, value)?);
@@ -2046,7 +2057,11 @@ impl<'program> Front<'program> {
     ) -> Result<(), Unsupported> {
         // A text's subject may be a generator.
         let subject = if self.script { Type::Mixed } else { Type::Array };
-        let array = self.value_of(body, each.expression, subject)?;
+        let array = if self.script {
+            self.value_of(body, each.expression, subject)?
+        } else {
+            self.iterated(body, each.expression)?
+        };
         let held = body.temporary((subject, None));
         written.push(mir::Statement::Set(held, array));
         let before = body.set.clone();
@@ -2624,6 +2639,9 @@ impl<'program> Front<'program> {
 
                     return Ok((held, Type::Bool));
                 }
+                if isset.values.iter().all(|value| self.loose_property(body, value)) {
+                    return Ok((self.loose_isset(body, isset.values.iter().copied())?, Type::Bool));
+                }
                 let mut values = isset.values.iter();
                 let (Some(Expression::ArrayAccess(access)), None) = (values.next().copied(), values.next()) else {
                     return self.refuse(expression, "An `isset` of anything but one array's entry");
@@ -2671,6 +2689,7 @@ impl<'program> Front<'program> {
                     self.cast(body, unary.operand, Type::Int)
                 }
                 UnaryPrefixOperator::StringCast(..) => self.cast(body, unary.operand, Type::Text),
+                UnaryPrefixOperator::ArrayCast(..) => self.array_cast(body, unary.operand),
                 UnaryPrefixOperator::FloatCast(..) | UnaryPrefixOperator::DoubleCast(..) => {
                     self.cast(body, unary.operand, Type::Float)
                 }
