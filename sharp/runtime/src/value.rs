@@ -1928,7 +1928,7 @@ pub extern "C" fn sharp_table_keys(table: ManuallyDrop<Keyed>, text: bool) -> Re
 /// Whether two `Set`s hold the same elements, in any order.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_set_equals(one: ManuallyDrop<Keyed>, two: ManuallyDrop<Keyed>) -> bool {
-    one.len() == two.len() && one.iter().all(|(key, _)| two.find(key).is_some())
+    one.len() == two.len() && one.iter().all(|(key, _)| two.find(&key).is_some())
 }
 
 /// Whether two `Map`s hold the same keys, in any order, each with an equal value, where `kind` is 0 for `int` values,
@@ -1946,7 +1946,7 @@ pub extern "C" fn sharp_map_equals(one: ManuallyDrop<Keyed>, two: ManuallyDrop<K
 
     one.len() == two.len()
         && one.iter().all(|(key, first)| {
-            two.find(key).is_some_and(|second| match (value(first), value(second)) {
+            two.find(&key).is_some_and(|second| match (value(first), value(second)) {
                 (Mixed::Int(first), Mixed::Int(second)) => first == second,
                 (Mixed::Float(first), Mixed::Float(second)) => first == second,
                 (Mixed::Bool(first), Mixed::Bool(second)) => first == second,
