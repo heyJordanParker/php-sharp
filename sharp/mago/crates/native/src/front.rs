@@ -809,6 +809,7 @@ pub fn bindings(checked: &CheckedProgram<'_>, codebase: &CodebaseMetadata) -> Re
 struct Container<'tables> {
     bindings: &'tables [Bound],
     templates: &'tables HashMap<Vec<u8>, Declared>,
+    interfaces: &'tables HashMap<Vec<u8>, Declared>,
     signatures: &'tables Signatures,
     classes: &'tables HashMap<Instance, Arc<ClassInfo>>,
     web: bool,
@@ -816,6 +817,8 @@ struct Container<'tables> {
     locals: Vec<Type>,
     /// The local that holds each service already built.
     built: HashMap<Vec<u8>, mir::Local>,
+    /// Each `Disposable` service the run keeps, with its `dispose`, in the order they are built.
+    disposed: Vec<(mir::Local, mir::FunctionId)>,
     /// The function of each binding's expression that builds a service, numbered from `next`.
     expressions: &'tables mut HashMap<Vec<u8>, mir::FunctionId>,
     next: &'tables mut usize,
@@ -869,9 +872,14 @@ impl Container<'_> {
             Value::Class(class) => class,
             Value::Expression(..) => service,
         };
-        if inheritance::is_a(self.templates, class, DISPOSABLE) {
-            return Err(format!("`{}`, a `Disposable` service, is not compiled yet.", String::from_utf8_lossy(class)));
+        let disposes = self.disposes(class);
+        let may_dispose = || {
+            self.templates.keys().any(|made| inheritance::is_a(self.templates, made, service) && self.disposes(made))
+        };
+        if matches!(value, Value::Expression(..)) && !disposes && may_dispose() {
+            return Err(format!("A binding that may give a `Disposable` `{taken}` is not compiled yet."));
         }
+        // The class that takes a `transient` service owns it, and disposes it.
         if binding.lifetime == Lifetime::Transient {
             return self.build(value);
         }
@@ -885,8 +893,22 @@ impl Container<'_> {
         let local = mir::Local(self.locals.len());
         self.locals.push(Type::Object);
         self.built.insert(service.clone(), local);
+        if disposes {
+            let instance = Instance { class: class.clone(), arguments: Vec::new() };
+            let dispose = inheritance::implementation(self.templates, self.signatures, &instance, b"dispose")
+                .ok_or_else(|| format!("The `dispose` of `{taken}` is not compiled yet."))?;
+            self.disposed.push((local, dispose.id));
+        }
 
         Ok(mir::Expression::Assign(local, Box::new(object)))
+    }
+
+    /// Whether the class, or one above it, implements `Disposable`, by itself or by an interface that extends it.
+    fn disposes(&self, class: &[u8]) -> bool {
+        inheritance::lineage(self.templates, class)
+            .iter()
+            .flat_map(|class| closure(self.interfaces, &class.implements, &[]))
+            .any(|interface| interface.class == DISPOSABLE)
     }
 
     /// A new service from a binding's value.
@@ -1041,7 +1063,8 @@ impl Tables {
                     return Err(unknown(&held.class));
                 }
             }
-            let built_in = |base: &[u8]| base == JSON_SERIALIZABLE || interfaces.contains_key(base);
+            // The engine declares `Disposable` and `JsonSerializable`, so no file of the program does.
+            let built_in = |base: &[u8]| base == DISPOSABLE || base == JSON_SERIALIZABLE || interfaces.contains_key(base);
             if let Some(base) = template.implements.iter().find(|(base, _)| !built_in(base)) {
                 return Err(format!(
                     "`{}` extends `{}`, and inheriting from a class is not compiled yet.",
@@ -1260,11 +1283,13 @@ impl Tables {
                 let mut container = Container {
                     bindings,
                     templates: &templates,
+                    interfaces: &interfaces,
                     signatures: &signatures,
                     classes: &classes,
                     web: entry != PROGRAM,
                     locals: Vec::new(),
                     built: HashMap::default(),
+                    disposed: Vec::new(),
                     expressions: &mut expressions,
                     next: &mut next,
                 };
@@ -1275,6 +1300,23 @@ impl Tables {
                     None => start_of(call, returns),
                 };
                 start.locals = container.locals;
+                // Each is disposed when the run ends, newest first, also after a throw, and only once it is built.
+                for (local, dispose) in container.disposed.into_iter().rev() {
+                    let held = || mir::Expression::Local(local);
+                    let disposing = mir::Statement::If {
+                        condition: mir::Expression::Unary(
+                            mir::Unary::Not,
+                            Box::new(mir::Expression::IsNull(Box::new(held()))),
+                        ),
+                        then: vec![mir::Statement::Evaluate(mir::Expression::Call(dispose, vec![held()]))],
+                        otherwise: Vec::new(),
+                    };
+                    start.body = vec![mir::Statement::Try {
+                        body: std::mem::take(&mut start.body),
+                        catches: Vec::new(),
+                        finally: vec![disposing],
+                    }];
+                }
 
                 Some(start)
             }
