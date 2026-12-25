@@ -835,13 +835,13 @@ impl KeyRef<'_> {
 }
 
 impl Entry {
-    /// The entry of the key and the value, whose holder it becomes.
+    /// The entry of the key, whose hash is `hash`, and the value, whose holder it becomes.
     #[inline]
-    fn new(key: Key, value: Slot, next: u32) -> Self {
+    fn new(hash: u64, key: Key, value: Slot, next: u32) -> Self {
         let (word, mark) = match key {
             Key::Word(word) => (word.cast_unsigned(), 0),
             Key::Text(text) => {
-                let mark = (text.key_hash() as u32) | TEXT_KEY;
+                let mark = (hash as u32) | TEXT_KEY;
                 let text = ManuallyDrop::new(text);
 
                 (text.0.0.as_ptr() as u64, mark)
@@ -997,7 +997,7 @@ impl Entries {
         }
         let chain = self.chain(hash);
         let place = self.listed.len();
-        self.listed.push(Entry::new(key, value, self.heads[chain]));
+        self.listed.push(Entry::new(hash, key, value, self.heads[chain]));
         self.heads[chain] = place as u32;
         self.length += 1;
 
@@ -1555,7 +1555,7 @@ impl Keyed {
             let hash = Entries::hash(&key);
             let chain = table.chain(hash);
             let place = table.listed.len() as u32;
-            table.listed.push(Entry::new(key, value, table.heads[chain]));
+            table.listed.push(Entry::new(hash, key, value, table.heads[chain]));
             table.heads[chain] = place;
         }
         table.length = table.listed.len();
