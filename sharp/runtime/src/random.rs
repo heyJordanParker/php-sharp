@@ -11,6 +11,7 @@ use crate::ValueError;
 /// # Panics
 ///
 /// Panics when the system gives no random bytes, where PHP throws.
+#[inline]
 pub fn random_bytes(length: i64) -> Result<Vec<u8>, ValueError> {
     let Some(length) = usize::try_from(length).ok().filter(|&length| length > 0) else {
         return Err(ValueError("random_bytes(): Argument #1 ($length) must be greater than 0"));
@@ -57,6 +58,7 @@ fn fill(bytes: &mut [u8]) {
 }
 
 #[cfg(not(target_vendor = "apple"))]
+#[inline]
 fn fill(mut bytes: &mut [u8]) {
     while !bytes.is_empty() {
         // SAFETY: the call writes at most the length of `bytes`.
