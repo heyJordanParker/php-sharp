@@ -197,7 +197,7 @@ impl<'program> Front<'program, '_> {
     }
 
     /// The class `class` and each class that extends it.
-    fn classes_extending(&self, tables: &Tables, class: &[u8]) -> Option<Vec<mir::ClassId>> {
+    pub(super) fn classes_extending(&self, tables: &Tables, class: &[u8]) -> Option<Vec<mir::ClassId>> {
         let templates = &tables.templates;
         templates.get(class).filter(|template| matches!(template.kind, Kind::Class | Kind::Struct))?;
         let mut keys: Vec<&Vec<u8>> = templates.keys().filter(|key| inheritance::is_a(templates, key, class)).collect();
