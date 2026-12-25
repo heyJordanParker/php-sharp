@@ -3,13 +3,10 @@
 //! `sharp test` builds the project and runs its tests.
 
 use std::collections::BTreeMap;
-use std::io::Read;
 use std::path::Path;
 use std::path::PathBuf;
-use std::process::Command;
 use std::process::ExitCode;
-use std::process::Output;
-use std::process::Stdio;
+use std::time::Duration;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 
@@ -17,12 +14,12 @@ use clap::ColorChoice;
 use clap::Parser;
 use clap::Subcommand;
 
-use mago_analyzer::reach::TestHash;
-use mago_extension_api::ProcessGroup;
+use mago_database::clock::SystemClock;
 
 use crate::commands::build::BuildCommand;
 use crate::commands::restore::Install;
 use crate::commands::run::run_generated;
+use crate::commands::test_run::TestRun;
 use crate::commands::test_store::Passed;
 use crate::commands::test_store::project_key;
 use crate::config::Configuration;
@@ -384,6 +381,25 @@ pub struct TestCommand {
     /// Compile, but don't run tests.
     #[arg(long)]
     pub no_run: bool,
+
+    /// End and fail a test that runs longer than this.
+    #[arg(long, value_name = "SECONDS", default_value_t = 60, value_parser = clap::value_parser!(u64).range(1..))]
+    pub test_timeout: u64,
+
+    /// Stop the run once this many tests failed.
+    #[arg(long, value_name = "N", default_value_t = 20)]
+    pub maximum_failed_tests: usize,
+
+    /// How much of a failed test to print: `detailed` cuts nothing.
+    #[arg(long, value_enum, default_value_t)]
+    pub output: TestOutput,
+}
+
+#[derive(clap::ValueEnum, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TestOutput {
+    #[default]
+    Normal,
+    Detailed,
 }
 
 impl TestCommand {
@@ -417,9 +433,16 @@ impl TestCommand {
         let mut passed = Passed::read(&root, project_key(&root, &sources));
         // A developer who names a test wants it run.
         let skipped = if self.all || self.filter.is_some() { BTreeMap::new() } else { passed.unchanged(&tests) };
-        let run = TestRun { install: &install, root: &root, threads };
+        let run = TestRun {
+            install: &install,
+            root: &root,
+            threads,
+            limit: Duration::from_secs(self.test_timeout),
+            maximum_failed: self.maximum_failed_tests,
+            detailed: self.output == TestOutput::Detailed,
+        };
 
-        let exit_code = run.methods(self.filter.as_deref(), &tests, &skipped, &mut passed);
+        let exit_code = run.methods(self.filter.as_deref(), &tests, &skipped, &mut passed, &SystemClock);
         if let Err(error) = passed.write(&root) {
             tracing::warn!("sharp can't keep which tests passed, so the next run runs them again: {error}.");
         }
@@ -428,238 +451,9 @@ impl TestCommand {
     }
 }
 
-/// What a process reports, one line each: the cases it was dealt, before it runs the first, then how each ran.
-#[derive(serde::Deserialize)]
-#[serde(untagged)]
-enum Reported {
-    Named { cases: Vec<Case> },
-    Ran { at: usize, failure: Option<String> },
-}
-
-/// One case of a test: its position among all of them, what it is called, and its test as `Class::method`.
-#[derive(serde::Deserialize)]
-struct Case {
-    at: usize,
-    label: String,
-    test: String,
-}
-
-/// Runs `command` to its end in a process group of its own and returns what it wrote, so stopping `sharp` ends it and
-/// every process it started in the group.
-fn output_of_group(command: &mut Command) -> std::io::Result<Output> {
-    let mut group = ProcessGroup::spawn(command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()))?;
-    let mut read = (group.leader().stdout.take(), group.leader().stderr.take());
-    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
-    // Both pipes are read at once, so a process that fills one never waits on the other.
-    std::thread::scope(|scope| {
-        let errors = scope.spawn(|| read.1.as_mut().map_or(Ok(0), |pipe| pipe.read_to_end(&mut stderr)));
-        read.0.as_mut().map_or(Ok(0), |pipe| pipe.read_to_end(&mut stdout))?;
-        errors.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))
-    })?;
-
-    Ok(Output { status: group.leader().wait()?, stdout, stderr })
-}
-
-/// What one process of a run left behind.
-#[derive(Default)]
-struct Share {
-    /// The cases it was dealt, or `None` when it ended before it named them.
-    cases: Option<Vec<Case>>,
-    /// The line and message of each case it ran that failed, and `None` of each that passed.
-    failures: BTreeMap<usize, Option<String>>,
-    /// Every other line it printed, and what it wrote to stderr.
-    printed: String,
-    errors: String,
-}
-
-impl Share {
-    fn of(output: std::io::Result<std::process::Output>) -> Self {
-        let mut share = Self::default();
-        let output = match output {
-            Ok(output) => output,
-            Err(error) => {
-                share.errors = format!("the engine host could not run: {error}");
-
-                return share;
-            }
-        };
-        for line in String::from_utf8_lossy(&output.stdout).lines() {
-            match serde_json::from_str::<Reported>(line) {
-                Ok(Reported::Named { cases }) => share.cases = Some(cases),
-                Ok(Reported::Ran { at, failure }) => {
-                    share.failures.insert(at, failure);
-                }
-                Err(_) if line.is_empty() => {}
-                Err(_) => {
-                    share.printed.push_str(line);
-                    share.printed.push('\n');
-                }
-            }
-        }
-        share.errors = String::from_utf8_lossy(&output.stderr).trim_end().to_owned();
-
-        share
-    }
-}
-
-/// The script that runs the listed `[Test]` methods, written to the project's compiled folder, from where the engine
-/// finds the project's extensions.
-const TEST_RUNNER: &str = include_str!("tests.php");
-
-/// The environment variable that hands the runner the path of the file listing the tests to run, each as
-/// `Class::method`, in JSON. A large project's list is longer than the system lets one variable be.
-const TEST_LIST: &str = "SHARP_TEST_LIST";
-
-/// The file of one run's list, removed when the run ends.
-struct ListFile(PathBuf);
-
-impl Drop for ListFile {
-    fn drop(&mut self) {
-        // A file that stays behind is one the next build removes.
-        let _ = std::fs::remove_file(&self.0);
-    }
-}
-
-/// Where and how one `sharp test` runs its tests.
-struct TestRun<'run> {
-    install: &'run Install,
-    root: &'run Path,
-    threads: usize,
-}
-
-impl TestRun<'_> {
-    /// Runs each test of `tests` that `skipped` does not name, on a fresh object for each case, in at most `threads`
-    /// processes of the install's engine host, each running its share of the cases in turn. It prints what failed and how the run ended, records in `passed` what each test of `tests` did, and succeeds when
-    /// every case did.
-    fn methods(
-        &self,
-        filter: Option<&str>,
-        tests: &[TestHash],
-        skipped: &BTreeMap<String, usize>,
-        passed: &mut Passed,
-    ) -> ExitCode {
-        let Self { install, root, threads } = *self;
-        let cases: usize = skipped.values().sum();
-        let unreached = format!("Skipped {} this edit can't reach.", count_of(cases, "test"));
-        // With every test skipped, no engine process starts.
-        if !tests.is_empty() && skipped.len() == tests.len() {
-            println!("No test to run. {unreached}");
-
-            return ExitCode::SUCCESS;
-        }
-        let listed: Vec<&TestHash> = tests
-            .iter()
-            .filter(|test| !skipped.contains_key(&test.name))
-            .filter(|test| filter.is_none_or(|filter| test.name.contains(filter)))
-            .collect();
-        // Only a test with arguments has more than one case.
-        let workers = if listed.iter().any(|test| test.takes_arguments) { threads } else { threads.min(listed.len()) };
-        let runner = root.join(".sharp/tests.php");
-        if !std::fs::read_to_string(&runner).is_ok_and(|current| current == TEST_RUNNER)
-            && let Err(error) = std::fs::write(&runner, TEST_RUNNER)
-        {
-            eprintln!("error: sharp can't write {}: {error}.", runner.display());
-
-            return ExitCode::FAILURE;
-        }
-        // Each run has its own file, so two runs of one project don't read each other's.
-        let list = ListFile(root.join(format!(".sharp/tests-{}.json", std::process::id())));
-        let names: Vec<&str> = listed.iter().map(|test| test.name.as_str()).collect();
-        if let Err(error) = std::fs::write(&list.0, serde_json::Value::from(names).to_string()) {
-            eprintln!("error: sharp can't write {}: {error}.", list.0.display());
-
-            return ExitCode::FAILURE;
-        }
-        let started = std::time::Instant::now();
-        let shares: Vec<Share> = std::thread::scope(|scope| {
-            let running: Vec<_> = (0..workers)
-                .map(|share| {
-                    let (runner, list) = (&runner, &list.0);
-                    scope.spawn(move || {
-                        let mut command = install.program();
-                        command.current_dir(root).env(TEST_LIST, list).arg(runner).args([
-                            "run",
-                            &share.to_string(),
-                            &workers.to_string(),
-                        ]);
-
-                        Share::of(output_of_group(&mut command))
-                    })
-                })
-                .collect();
-
-            running
-                .into_iter()
-                .map(|share| share.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
-                .collect()
-        });
-
-        // Each case by its place among all of them, with the process it was dealt to.
-        let mut dealt: BTreeMap<usize, (&Share, &Case)> = BTreeMap::new();
-        for share in &shares {
-            dealt.extend(share.cases.iter().flatten().map(|case| (case.at, (share, case))));
-        }
-        let mut issues = 0;
-        let mut ran: BTreeMap<String, Option<usize>> = BTreeMap::new();
-        for (at, (share, case)) in &dealt {
-            let failure = match share.failures.get(at) {
-                Some(failure) => failure.clone(),
-                None => Some(format!("{}: its process ended before it ran. {}", root.display(), share.errors)),
-            };
-            let of_test = ran.entry(case.test.clone()).or_insert(Some(0));
-            *of_test = if failure.is_none() { of_test.map(|cases| cases + 1) } else { None };
-            if let Some(failure) = failure {
-                issues += 1;
-                println!("✘ Test {} recorded an issue at {failure}", case.label);
-            }
-        }
-        for share in shares.iter().filter(|share| share.cases.is_none()) {
-            issues += 1;
-            println!("✘ A test process ended before it named its tests. {}{}", share.printed, share.errors);
-            // Which tests it held is unknown, so no test is known to have passed every one of its cases.
-            ran = listed.iter().map(|test| (test.name.clone(), None)).collect();
-        }
-        passed.record(tests, &ran);
-        let count = count_of(dealt.len(), "test");
-        let unreached = if cases == 0 { String::new() } else { format!(" {unreached}") };
-        let seconds = started.elapsed().as_secs_f64();
-        if issues == 0 {
-            println!("✔ Test run with {count} passed after {seconds:.3} seconds.{unreached}");
-
-            return ExitCode::SUCCESS;
-        }
-        let found = count_of(issues, "issue");
-        println!("✘ Test run with {count} failed after {seconds:.3} seconds with {found}.{unreached}");
-
-        ExitCode::FAILURE
-    }
-}
-
-/// `count` of `noun`, as `1 test` and `9,998 tests`.
-fn count_of(count: usize, noun: &str) -> String {
-    let digits = count.to_string();
-    let mut grouped = String::new();
-    for (at, digit) in digits.chars().enumerate() {
-        if at > 0 && (digits.len() - at).is_multiple_of(3) {
-            grouped.push(',');
-        }
-        grouped.push(digit);
-    }
-    let plural = if count == 1 { "" } else { "s" };
-
-    format!("{grouped} {noun}{plural}")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_count_groups_its_thousands() {
-        assert_eq!(count_of(1, "test"), "1 test");
-        assert_eq!(count_of(998, "test"), "998 tests");
-        assert_eq!(count_of(10_001, "test"), "10,001 tests");
-    }
 
     fn template_paths(kind: &str) -> Vec<String> {
         let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("templates").join(kind);

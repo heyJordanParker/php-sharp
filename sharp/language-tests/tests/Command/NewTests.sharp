@@ -132,13 +132,11 @@ public class ExpectTests
         const result = await hello.sharp(["test"]);
 
         Expect.that(result.exitCode == 1);
-        Expect.that(result.output.contains("Test requireOfNullFails() recorded an issue at "));
-        Expect.that(result.output.contains(
-            "tests/ExpectTests.sharp:19: Expectation failed: a value was required, and it is null",
-        ));
-        Expect.that(result.output.contains("tests/ExpectTests.sharp:32: Expectation failed: the body threw nothing"));
+        Expect.that(result.output.contains("failed ExpectTests.requireOfNullFails ("));
+        Expect.that(result.output.contains("tests/ExpectTests.sharp:19: a value was required, and it is null"));
+        Expect.that(result.output.contains("tests/ExpectTests.sharp:32: the body threw nothing"));
         Expect.that(result.output.contains("Test run with 5 tests failed"));
-        Expect.that(result.output.contains("with 2 issues."));
+        Expect.that(result.output.contains(": 2 failed, 3 passed."));
         await folder.remove();
     }
 
@@ -209,16 +207,12 @@ public class OperandsTests
 
         Expect.that(result.exitCode == 1);
         Expect.that(result.output.contains(
-            `OperandsTests.sharp:13: Expectation failed: (OperandsTests.format(123456) → "123-654") == (this.expected() → "123-456")`,
+            `OperandsTests.sharp:13: (OperandsTests.format(123456) → "123-654") == (this.expected() → "123-456")`,
         ));
-        Expect.that(result.output.contains(
-            "OperandsTests.sharp:19: Expectation failed: (this.five() → 5) < (this.three() → 3)",
-        ));
-        Expect.that(result.output.contains(
-            "OperandsTests.sharp:25: Expectation failed: (this.five() → 5) == (this.five() → 6)",
-        ));
+        Expect.that(result.output.contains("OperandsTests.sharp:19: (this.five() → 5) < (this.three() → 3)"));
+        Expect.that(result.output.contains("OperandsTests.sharp:25: (this.five() → 5) == (this.five() → 6)"));
         Expect.that(result.output.contains("Test run with 5 tests failed"));
-        Expect.that(result.output.contains("with 3 issues."));
+        Expect.that(result.output.contains(": 3 failed, 2 passed."));
         await folder.remove();
     }
 
@@ -235,7 +229,7 @@ public class OperandsTests
 
         Expect.that(result.exitCode == 1);
         Expect.that(result.output.contains(
-            `CommandsTests.sharp:15: Expectation failed: (console.written → ["Hello from hello.\\n"]) == (["Goodbye from hello.\\n"] → ["Goodbye from hello.\\n"])`,
+            `CommandsTests.sharp:15: (console.written → ["Hello from hello.\\n"]) == (["Goodbye from hello.\\n"] → ["Goodbye from hello.\\n"])`,
         ));
         await folder.remove();
     }
