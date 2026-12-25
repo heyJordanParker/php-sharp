@@ -3682,5 +3682,55 @@ HttpRequest: the headers `Host` and `host` differ only in case
 OUTPUT
 echo "The native program's headers ran as expected."
 
+# A `break` or a `continue` that names an outer loop leaves it, running the `finally` blocks on its way.
+cd "$project"
+"$sharp" new console labels-app
+cd labels-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public void main()
+    {
+        int seen = 0;
+        rows: for (int row = 0; row < 4; row += 1) {
+            cells: for (const cell of [1, 2, 3]) {
+                if (row == 1) {
+                    continue rows;
+                }
+                if (row == 3) {
+                    break rows;
+                }
+                if (cell == 2) {
+                    continue cells;
+                }
+                try {
+                    if (cell == 3) {
+                        continue rows;
+                    }
+                    seen += cell * 10;
+                } finally {
+                    seen += 1;
+                }
+            }
+        }
+        this.console.writeLine(`${seen} ${nameof(Commands)}`);
+    }
+}
+SHARP
+"$sharp" debug native "$project/labels" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/labels" > labels.out
+diff - labels.out <<'OUTPUT'
+24 Commands
+OUTPUT
+echo "The native program's labelled loops ran as expected."
+
 cd "$root"
 "$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" sharp/bin/spec --native "$SHARP_RUNTIME_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES" "$sharp"
