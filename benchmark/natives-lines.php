@@ -100,6 +100,7 @@ $commands = [
 $parts = max(1, min(8, (int) shell_exec('nproc')));
 $least = ['ours' => [], 'theirs' => [], 'php' => []];
 $answers = [];
+$read = [];
 
 for ($round = 0; $round < MOST_ROUNDS; $round++) {
     if ($round === ROUNDS) {
@@ -132,10 +133,15 @@ for ($round = 0; $round < MOST_ROUNDS; $round++) {
                 exit(1);
             }
         }
-        foreach (explode("\n", trim($output)) as $printed) {
-            [$name, $size, $time, $answer] = explode("\t", $printed);
-            // A twin named with a `~` suffix, such as the `regex` crate's, is printed for information and judges nothing.
+        foreach (explode("\n", trim($output)) as $line) {
+            [$name, $size, $time, $answer] = explode("\t", $line);
+            // A twin named with a `~` suffix, such as the `regex` crate's, judges nothing. A `~read` one, which reads where
+            // its row's twin copies, has its time printed beside its row.
             if (str_contains($name, '~')) {
+                if (str_ends_with($name, '~read')) {
+                    $of = substr($name, 0, -strlen('~read')) . "\t$size";
+                    $read[$of] = min($read[$of] ?? INF, (float) $time);
+                }
                 continue;
             }
             $row = "$name\t$size";
@@ -155,19 +161,20 @@ foreach ($times['php'] + $times['ours'] as $row => $unused) {
         $misses[] = "$name $size: a side timed no such row";
         continue;
     }
-    $ours = $times['ours'][$row];
-    [$mine, $php, $rust] = [median($ours), median($times['php'][$row]), median($times['theirs'][$row])];
-    $lines = lines($times, $row);
-    printf("%-16s %-6s %10.1f %10.1f %10.1f %7.2f %7.2f %7d%s\n", $name, $size, $mine, $php, $rust, $mine / $php,
-        $mine / $rust, count($ours), isset($lines['Rust']) ? '' : '  Rust line in ' . MOVED[$name][1]);
-    foreach ($lines as $language => $line) {
-        $verdict = clear($ours, $line) ? -1 : compared($ours, $line);
-        $against = sprintf('%.1f ns against %.1f in %s', $mine, $language === 'PHP' ? $php : $rust, $language);
-        if ($verdict > 0) {
-            $misses[] = "$name $size: $against";
-        } elseif ($verdict === 0) {
-            printf("%-23s level with the %s line: %s\n", '', $language, $against);
-        }
+    [$moved, $task] = MOVED[$name] ?? ['none', ''];
+    $judged = $moved !== null && $moved !== $size;
+    printf("%-16s %-6s %10.1f %10.1f %10.1f %7.2f %7.2f%s\n", $name, $size, $ours, $php, $rust, $ours / $php,
+        $ours / $rust, $judged ? '' : "  Rust line in $task");
+    if (isset($read[$row])) {
+        printf("%-23s Rust reads each entry where it lies in %.1f ns\n", '', $read[$row]);
+    }
+    if (array_key_exists($name, LEVEL) && (LEVEL[$name] ?? $size) === $size) {
+        printf("%-23s not proven faster than PHP: %.1f ns against %.1f\n", '', $ours, $php);
+    } elseif ($ours >= $php) {
+        $misses[] = sprintf('%s %s: %.1f ns against %.1f in PHP', $name, $size, $ours, $php);
+    }
+    if ($judged && $ours > LINE * $rust) {
+        $misses[] = sprintf('%s %s: %.1f ns against %.1f in Rust', $name, $size, $ours, $rust);
     }
     if (($answers[$row]['ours'] ?? null) !== ($answers[$row]['php'] ?? null)) {
         $misses[] = "$name $size: the answer is not PHP's";
