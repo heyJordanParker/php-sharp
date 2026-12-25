@@ -659,7 +659,8 @@ impl Row {
 }
 
 /// The functions whose answer depends on the class that calls them: those that call what they are given, and those
-/// that read a class's name. Compiled code says where it calls these alone.
+/// that read a class's name, or that keep what they are given to call later. Compiled code says where it calls these
+/// alone.
 const READ_CALLER: &[&str] = &[
     "array_all",
     "array_any",
@@ -670,6 +671,8 @@ const READ_CALLER: &[&str] = &[
     "call_user_func_array",
     "constant",
     "defined",
+    "register_shutdown_function",
+    "spl_autoload_register",
 ];
 
 /// Whether the function of the name reads the class that calls it, as `calling_at` says it.
