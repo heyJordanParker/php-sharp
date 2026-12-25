@@ -2443,7 +2443,13 @@ impl<'program> Front<'program, '_> {
         Ok(Declared {
             file: self.checked.file().name.to_vec(),
             key: self.checked.names().get(&interface.name).to_ascii_lowercase(),
-            name: interface.name.value.to_vec(),
+            name: self
+                .checked
+                .names()
+                .get(&interface.name)
+                .split(|byte| *byte == b'\\')
+                .collect::<Vec<_>>()
+                .join(&b'.'),
             type_parameters,
             fields: Vec::new(),
             statics: Vec::new(),
@@ -3224,6 +3230,7 @@ impl<'program> Front<'program, '_> {
                             b"sharp\\encoding\\json",
                             b"sharp\\int",
                             b"sharp\\float",
+                            b"sharp\\classmembers",
                         ]
                         .contains(&key.as_slice());
                         // An interface's slot takes each argument as written, so it has no `...`.
