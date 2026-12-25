@@ -13,6 +13,7 @@ use std::marker::PhantomData;
 use std::mem::ManuallyDrop;
 use std::mem::offset_of;
 use std::ops::Deref;
+use std::ops::DerefMut;
 use std::ops::Range;
 use std::ptr::NonNull;
 use std::sync::LazyLock;
@@ -458,9 +459,11 @@ pub extern "C" fn sharp_text_compare(left: ManuallyDrop<Text>, right: ManuallyDr
     left.cmp(right) as i64
 }
 
-/// What a `List` object holds, the parts of a `Vec`, which compiled code reads its elements and its length from.
+/// The parts of a `Vec` at fixed places, which compiled code reads the elements and the length from: what a `List`
+/// object holds, the values of an array that is a list, and the entries of a table.
+#[derive(Debug)]
 #[repr(C)]
-struct Elements<T> {
+pub(crate) struct Elements<T> {
     start: NonNull<T>,
     length: usize,
     capacity: usize,
@@ -478,12 +481,70 @@ pub const LIST: Layout = Layout {
 };
 
 impl<T> Elements<T> {
-    fn new(elements: Vec<T>) -> Self {
+    pub(crate) fn new(elements: Vec<T>) -> Self {
         let mut elements = ManuallyDrop::new(elements);
         // SAFETY: a `Vec`'s pointer is never null.
         let start = unsafe { NonNull::new_unchecked(elements.as_mut_ptr()) };
 
         Self { start, length: elements.len(), capacity: elements.capacity() }
+    }
+
+    /// The elements there is room for.
+    pub(crate) fn capacity(&self) -> usize {
+        self.capacity
+    }
+
+    /// Changes the elements as a `Vec`'s.
+    pub(crate) fn change<R>(&mut self, change: impl FnOnce(&mut Vec<T>) -> R) -> R {
+        // SAFETY: the parts are a `Vec`'s, which go back into `self` once it has changed. `change` unwinds only out of a
+        // process that ends, as no runtime function returns from a panic.
+        let mut held = unsafe { Vec::from_raw_parts(self.start.as_ptr(), self.length, self.capacity) };
+        let given = change(&mut held);
+        std::mem::forget(std::mem::replace(self, Self::new(held)));
+
+        given
+    }
+
+    /// Adds `element` at the end.
+    #[inline]
+    pub(crate) fn push(&mut self, element: T) {
+        if self.length == self.capacity {
+            self.change(|held| held.reserve(1));
+        }
+        // SAFETY: there is room for one more past the `length` elements.
+        let end = unsafe { self.start.add(self.length) };
+        // SAFETY: the place is in the room, and holds no element.
+        unsafe { end.write(element) };
+        self.length += 1;
+    }
+
+    /// Forgets every element, so a drop frees their room with no step an element. The caller knows none has one to drop.
+    pub(crate) fn forget(&mut self) {
+        self.length = 0;
+    }
+}
+
+impl<T> Deref for Elements<T> {
+    type Target = [T];
+
+    #[inline]
+    fn deref(&self) -> &[T] {
+        // SAFETY: `start` points at `length` elements.
+        unsafe { std::slice::from_raw_parts(self.start.as_ptr(), self.length) }
+    }
+}
+
+impl<T> DerefMut for Elements<T> {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut [T] {
+        // SAFETY: as above, and `self` is held alone.
+        unsafe { std::slice::from_raw_parts_mut(self.start.as_ptr(), self.length) }
+    }
+}
+
+impl<T: Clone> Clone for Elements<T> {
+    fn clone(&self) -> Self {
+        Self::new(self.to_vec())
     }
 }
 
@@ -543,10 +604,7 @@ impl<T: 'static> List<T> {
     where
         T: Clone,
     {
-        let elements = self.own();
-        // SAFETY: `start` points at `length` elements, which this holder alone reads.
-        let held = unsafe { std::slice::from_raw_parts_mut(elements.start.as_ptr(), elements.length) };
-        held[index] = element;
+        self.own()[index] = element;
     }
 
     /// What the object holds, once no other holder reads it: a list with other holders becomes a copy first.
@@ -574,13 +632,7 @@ impl<T: 'static> List<T> {
     where
         T: Clone,
     {
-        let elements = self.own();
-        // SAFETY: the parts are a `Vec`'s, and go back into the object once it has changed.
-        let mut held = unsafe { Vec::from_raw_parts(elements.start.as_ptr(), elements.length, elements.capacity) };
-        let given = change(&mut held);
-        std::mem::forget(std::mem::replace(elements, Elements::new(held)));
-
-        given
+        self.own().change(change)
     }
 }
 
@@ -594,11 +646,11 @@ impl<T: 'static> Deref for List<T> {
     type Target = [T];
 
     fn deref(&self) -> &[T] {
-        // SAFETY: a `List<T>` refers to an object whose body is `Elements<T>`.
+        // SAFETY: a `List<T>` refers to an object whose body is `Elements<T>`, whose elements change only while one holder
+        // writes them.
         let elements: &Elements<T> = unsafe { self.0.body() };
 
-        // SAFETY: `start` points at `length` elements, which change only while one holder writes them.
-        unsafe { std::slice::from_raw_parts(elements.start.as_ptr(), elements.length) }
+        elements
     }
 }
 
@@ -725,21 +777,134 @@ pub type Slot = [u64; 2];
 
 pub const SLOT: Layout = Layout { name: "Map value's slot", offsets: &[], size: Some(size_of::<Slot>()) };
 
-/// One entry of a `Map`, or one element of a `Set`, whose slot is unused: zend_hash.c's `Bucket`.
-#[derive(Debug, Clone)]
+/// One entry of a `Map`, a `Set` or an array that is no list: zend_hash.c's `Bucket`, 32 bytes as PHP's. Compiled code
+/// reads it where it lies, so its places are fixed.
+#[derive(Debug)]
+#[repr(C)]
 pub(crate) struct Entry {
-    /// An int key itself, or the hash of a `string` key.
-    hash: u64,
-    key: Key,
+    /// The value's slot, which a `Set` leaves unused.
     value: Slot,
-    /// The entry after this one in its chain, or [`END`].
+    /// An int key itself, or the object of a `string` key.
+    word: u64,
+    /// 0 for an int key. A `string` key's is the low 31 bits of its hash, under [`TEXT_KEY`].
+    mark: u32,
+    /// The entry after this one in its chain, [`END`], or [`GONE`] for one that was removed.
     next: u32,
 }
 
-impl Entry {
+const _: () = assert!(size_of::<Entry>() == 32, "an entry is as large as PHP's");
+
+/// The bit of an entry's mark that says its key is a `string`.
+const TEXT_KEY: u32 = 1 << 31;
+
+/// The `next` of an entry that was removed, whose place stays until the table makes room again.
+const GONE: u32 = u32::MAX - 1;
+
+/// The key of an entry, read where it lies: the entry stays its holder, so it is never dropped. A clone of the key it
+/// gives is another holder.
+pub(crate) struct KeyRef<'entry>(ManuallyDrop<Key>, PhantomData<&'entry Entry>);
+
+impl Deref for KeyRef<'_> {
+    type Target = Key;
+
     #[inline]
-    pub(crate) fn pair(&self) -> (&Key, &Slot) {
-        (&self.key, &self.value)
+    fn deref(&self) -> &Key {
+        &self.0
+    }
+}
+
+impl PartialEq for KeyRef<'_> {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        *self.0 == *other.0
+    }
+}
+
+impl KeyRef<'_> {
+    /// The key as it is held, which the reader never drops.
+    #[inline]
+    pub(crate) fn held(self) -> ManuallyDrop<Key> {
+        self.0
+    }
+}
+
+impl Entry {
+    /// The entry of the key and the value, whose holder it becomes.
+    #[inline]
+    fn new(key: Key, value: Slot, next: u32) -> Self {
+        let (word, mark) = match key {
+            Key::Word(word) => (word.cast_unsigned(), 0),
+            Key::Text(text) => {
+                let mark = (text.key_hash() as u32) | TEXT_KEY;
+                let text = ManuallyDrop::new(text);
+
+                (text.0.0.as_ptr() as u64, mark)
+            }
+        };
+
+        Self { value, word, mark, next }
+    }
+
+    /// The place an entry that was removed leaves.
+    fn gone() -> Self {
+        Self { value: [0; 2], word: 0, mark: 0, next: GONE }
+    }
+
+    #[inline]
+    fn is_gone(&self) -> bool {
+        self.next == GONE
+    }
+
+    #[inline]
+    fn key(&self) -> KeyRef<'_> {
+        let key = match NonNull::new(self.word as *mut Header) {
+            Some(object) if self.mark != 0 => Key::Text(Text(Reference(object))),
+            _ => Key::Word(self.word.cast_signed()),
+        };
+
+        KeyRef(ManuallyDrop::new(key), PhantomData)
+    }
+
+    #[inline]
+    pub(crate) fn pair(&self) -> Option<(KeyRef<'_>, &Slot)> {
+        (!self.is_gone()).then(|| (self.key(), &self.value))
+    }
+
+    /// What picks the entry's chain, whose low bits are those of its key's hash.
+    #[inline]
+    fn chained(&self) -> u64 {
+        if self.mark == 0 { self.word } else { u64::from(self.mark) }
+    }
+
+    /// Whether the entry's key is `key`, whose hash is `hash`.
+    #[inline]
+    fn is(&self, hash: u64, key: &Key) -> bool {
+        match key {
+            Key::Word(word) => self.mark == 0 && self.word == word.cast_unsigned(),
+            Key::Text(text) => {
+                self.mark == ((hash as u32) | TEXT_KEY)
+                    && (self.word == text.0.0.as_ptr() as u64
+                        || matches!(&*self.key(), Key::Text(held) if **held == **text))
+            }
+        }
+    }
+}
+
+impl Clone for Entry {
+    fn clone(&self) -> Self {
+        if self.mark != 0 {
+            std::mem::forget(Key::clone(&self.key()));
+        }
+
+        Self { ..*self }
+    }
+}
+
+impl Drop for Entry {
+    fn drop(&mut self) {
+        if self.mark != 0 {
+            drop(ManuallyDrop::into_inner(self.key().held()));
+        }
     }
 }
 
@@ -756,7 +921,7 @@ const LEAST: usize = 8;
 struct Entries {
     /// How many entries there are, which compiled code reads.
     length: usize,
-    listed: Vec<Option<Entry>>,
+    listed: Elements<Entry>,
     /// The place in `listed` of the first entry of each chain of hashes that end the same way, a power of two of them,
     /// and none until the first entry.
     heads: Vec<u32>,
@@ -797,8 +962,8 @@ impl Entries {
     fn place(&self, hash: u64, key: &Key) -> Option<usize> {
         let mut place = *self.heads.get(self.chain(hash))?;
         while place != END {
-            let entry = self.listed[place as usize].as_ref()?;
-            if entry.hash == hash && entry.key == *key {
+            let entry = &self.listed[place as usize];
+            if entry.is(hash, key) {
                 return Some(place as usize);
             }
             place = entry.next;
@@ -811,11 +976,9 @@ impl Entries {
     fn put(&mut self, key: Key, value: Slot) -> bool {
         let hash = Self::hash(&key);
         if let Some(place) = self.place(hash, &key) {
-            if let Some(entry) = &mut self.listed[place] {
-                let held = std::mem::replace(&mut entry.value, value);
-                if counts(self.counted, self.mixed, held) {
-                    release(held);
-                }
+            let held = std::mem::replace(&mut self.listed[place].value, value);
+            if counts(self.counted, self.mixed, held) {
+                release(held);
             }
 
             return false;
@@ -828,7 +991,7 @@ impl Entries {
         }
         let chain = self.chain(hash);
         let place = self.listed.len();
-        self.listed.push(Some(Entry { hash, key, value, next: self.heads[chain] }));
+        self.listed.push(Entry::new(key, value, self.heads[chain]));
         self.heads[chain] = place as u32;
         self.length += 1;
 
@@ -840,17 +1003,17 @@ impl Entries {
     #[cold]
     fn make_room(&mut self) {
         if self.listed.len() > self.length + (self.length >> 5) {
-            self.listed.retain(Option::is_some);
+            self.listed.change(|listed| listed.retain(|entry| !entry.is_gone()));
         } else {
             let room = (self.heads.len() * 2).max(LEAST);
             self.heads.resize(room, END);
-            self.listed.reserve_exact(room - self.listed.len());
+            self.listed.change(|listed| listed.reserve_exact(room - listed.len()));
         }
         self.heads.fill(END);
         let mask = self.heads.len() - 1;
         for (place, entry) in self.listed.iter_mut().enumerate() {
-            if let Some(entry) = entry {
-                let head = &mut self.heads[entry.hash as usize & mask];
+            if !entry.is_gone() {
+                let head = &mut self.heads[entry.chained() as usize & mask];
                 entry.next = std::mem::replace(head, place as u32);
             }
         }
@@ -864,12 +1027,10 @@ impl Entries {
         };
         let (mut before, mut place) = (END, first);
         while place != END {
-            let Some(entry) = &self.listed[place as usize] else {
-                return false;
-            };
-            if entry.hash == hash && entry.key == *key {
+            let entry = &self.listed[place as usize];
+            if entry.is(hash, key) {
                 let after = entry.next;
-                match self.listed.get_mut(before as usize).and_then(Option::as_mut) {
+                match self.listed.get_mut(before as usize) {
                     Some(before) => before.next = after,
                     None => self.heads[chain] = after,
                 }
@@ -885,14 +1046,15 @@ impl Entries {
 
     /// Leaves a gap where the entry was, and takes off the gaps that then end the list.
     fn drop_at(&mut self, place: usize) {
-        if let Some(entry) = self.listed[place].take() {
+        if !self.listed[place].is_gone() {
+            let entry = std::mem::replace(&mut self.listed[place], Entry::gone());
             self.length -= 1;
             if counts(self.counted, self.mixed, entry.value) {
                 release(entry.value);
             }
         }
-        while matches!(self.listed.last(), Some(None)) {
-            self.listed.pop();
+        while self.listed.last().is_some_and(Entry::is_gone) {
+            self.listed.change(Vec::pop);
         }
     }
 }
@@ -906,7 +1068,7 @@ unsafe extern "C" fn visit_entries(object: NonNull<Header>, each: Each, context:
     // SAFETY: only a `Map` or a `Set` has this visit in its table, and only the collector reads it now.
     let entries = unsafe { &mut object.cast::<Object<Entries>>().as_mut().body };
     let (counted, mixed) = (entries.counted, entries.mixed);
-    for entry in entries.listed.iter_mut().flatten().filter(|entry| counts(counted, mixed, entry.value)) {
+    for entry in entries.listed.iter_mut().filter(|entry| !entry.is_gone() && counts(counted, mixed, entry.value)) {
         // SAFETY: the first word of a counted value's slot is its object or null.
         unsafe { each(entry.value.as_mut_ptr().cast::<*mut Header>(), context) };
     }
@@ -914,7 +1076,7 @@ unsafe extern "C" fn visit_entries(object: NonNull<Header>, each: Each, context:
 
 impl Clone for Entries {
     fn clone(&self) -> Self {
-        for entry in self.listed.iter().flatten() {
+        for entry in self.listed.iter().filter(|entry| !entry.is_gone()) {
             if counts(self.counted, self.mixed, entry.value) {
                 retain(entry.value);
             }
@@ -933,7 +1095,7 @@ impl Clone for Entries {
 
 impl Drop for Entries {
     fn drop(&mut self) {
-        for entry in self.listed.iter().flatten() {
+        for entry in self.listed.iter().filter(|entry| !entry.is_gone()) {
             if counts(self.counted, self.mixed, entry.value) {
                 release(entry.value);
             }
@@ -1331,7 +1493,7 @@ impl Keyed {
     pub fn new(counted: bool) -> Self {
         Self(Reference::new(Entries {
             length: 0,
-            listed: Vec::new(),
+            listed: Elements::new(Vec::new()),
             heads: Vec::new(),
             counted,
             mixed: false,
@@ -1372,22 +1534,26 @@ impl Keyed {
     }
 
     /// The first entry, or the last.
-    pub(crate) fn end(&self, last: bool) -> Option<(&Key, &Slot)> {
-        let mut entries = self.entries().listed.iter().flatten();
-        let entry = if last { entries.next_back() } else { entries.next() };
+    pub(crate) fn end(&self, last: bool) -> Option<(KeyRef<'_>, &Slot)> {
+        let mut entries = self.entries().listed.iter().filter_map(Entry::pair);
 
-        entry.map(|entry| (&entry.key, &entry.value))
+        if last { entries.next_back() } else { entries.next() }
     }
 
     /// The first entry at or after `position`, and where it is.
     #[inline]
-    pub(crate) fn entry_from(&self, position: usize) -> Option<(usize, &Key, &Slot)> {
+    pub(crate) fn entry_from(&self, position: usize) -> Option<(usize, KeyRef<'_>, &Slot)> {
         let listed = self.entries().listed.get(position..)?;
 
         listed
             .iter()
             .enumerate()
-            .find_map(|(offset, entry)| entry.as_ref().map(|entry| (position + offset, &entry.key, &entry.value)))
+            .find_map(|(offset, entry)| entry.pair().map(|(key, value)| (position + offset, key, value)))
+    }
+
+    /// The entries as they lie, those removed among them.
+    pub(crate) fn listed(&self) -> &[Entry] {
+        &self.entries().listed
     }
 
     fn entries(&self) -> &Entries {
@@ -1409,7 +1575,7 @@ impl Keyed {
         let entries = self.entries();
         let place = entries.place(Entries::hash(key), key)?;
 
-        entries.listed[place].as_ref().map(|entry| &entry.value)
+        Some(&entries.listed[place].value)
     }
 
     /// [`Keyed::find`], which looks at `place` first and leaves the key's place there. Tables of one shape, as the rows
@@ -1417,19 +1583,20 @@ impl Keyed {
     #[inline(always)]
     pub(crate) fn find_near(&self, key: &Key, place: &mut usize) -> Option<&Slot> {
         let entries = self.entries();
-        if let Some(Some(entry)) = entries.listed.get(*place)
-            && entry.key == *key
+        if let Some(entry) = entries.listed.get(*place)
+            && !entry.is_gone()
+            && *entry.key() == *key
         {
             return Some(&entry.value);
         }
         *place = entries.place(Entries::hash(key), key)?;
 
-        entries.listed[*place].as_ref().map(|entry| &entry.value)
+        Some(&entries.listed[*place].value)
     }
 
     /// The entries, in the order they were added.
-    pub fn iter(&self) -> impl Iterator<Item = (&Key, &Slot)> {
-        self.entries().listed.iter().flatten().map(|entry| (&entry.key, &entry.value))
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (KeyRef<'_>, &Slot)> {
+        self.entries().listed.iter().filter_map(Entry::pair)
     }
 
     /// Makes room for `entries` in an empty table.
@@ -1439,13 +1606,8 @@ impl Keyed {
             debug_assert!(table.listed.is_empty(), "only an empty table has no chain to build again");
             let room = entries.next_power_of_two().max(LEAST);
             table.heads = vec![END; room];
-            table.listed.reserve_exact(room);
+            table.listed.change(|listed| listed.reserve_exact(room));
         }
-    }
-
-    /// The places of the entries, with a gap where one was removed.
-    pub(crate) fn places(&self) -> std::slice::Iter<'_, Option<Entry>> {
-        self.entries().listed.iter()
     }
 
     /// The value of the key, when the table has it. A table with other holders becomes a copy first.
@@ -1453,7 +1615,7 @@ impl Keyed {
         let entries = self.own();
         let place = entries.place(Entries::hash(key), key)?;
 
-        entries.listed[place].as_mut().map(|entry| &mut entry.value)
+        Some(&mut entries.listed[place].value)
     }
 
     /// Fills an empty table with entries whose keys all differ, at their whole size, so no key is looked up. The table
@@ -1464,7 +1626,7 @@ impl Keyed {
         debug_assert!(table.listed.is_empty(), "only an empty table is filled");
         let room = entries.len().next_power_of_two().max(LEAST);
         table.heads = vec![END; room];
-        table.listed.reserve_exact(room);
+        table.listed.change(|listed| listed.reserve_exact(room));
         for (key, value) in entries {
             // Past the tag of a `string` come an array and an object.
             cyclic |= value[1] > COUNTED_TAG;
@@ -1474,7 +1636,7 @@ impl Keyed {
             let hash = Entries::hash(&key);
             let chain = table.chain(hash);
             let place = table.listed.len() as u32;
-            table.listed.push(Some(Entry { hash, key, value, next: table.heads[chain] }));
+            table.listed.push(Entry::new(key, value, table.heads[chain]));
             table.heads[chain] = place;
         }
         table.length = table.listed.len();
@@ -1602,14 +1764,14 @@ pub extern "C" fn sharp_table_clear(table: &mut Keyed) {
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_table_keys(table: ManuallyDrop<Keyed>, text: bool) -> Reference {
     if text {
-        let keys = table.iter().filter_map(|(key, _)| match key {
+        let keys = table.iter().filter_map(|(key, _)| match &*key {
             Key::Text(text) => Some(text.0.clone()),
             Key::Word(_) => None,
         });
 
         return List::new(keys.collect::<Vec<_>>()).0;
     }
-    let keys = table.iter().filter_map(|(key, _)| match key {
+    let keys = table.iter().filter_map(|(key, _)| match &*key {
         Key::Word(word) => Some(*word),
         Key::Text(_) => None,
     });

@@ -6,6 +6,8 @@ declare(strict_types=1);
  * Judges each of PHP's functions that sharp-runtime replaces against its two speed lines: less CPU time than PHP's
  * function, and at most 1.2 times the CPU time of the same work in Rust. `php natives-lines.php <ours> <theirs>` takes
  * the two bench binaries of sharp/runtime/benches. Each round runs ours, theirs and benchmarks/natives.php in turn.
+ * Each side's rows are split over one process a core, up to eight, which run side by side, so a round stays short as
+ * rows are added.
  *
  * A row whose least time is under two thirds of its line after 4 rounds passes, and every other row runs until it has
  * 20 rounds. It misses a line only when its times are proven slower than the line's in the Mann-Whitney U test at
@@ -99,6 +101,7 @@ $commands = [
     'php' => [PHP_BINARY, '-d', 'opcache.enable_cli=1', '-d', 'opcache.jit=tracing', '-d', 'opcache.jit_buffer_size=64M',
         __DIR__ . '/natives.php'],
 ];
+$parts = max(1, min(8, (int) shell_exec('nproc')));
 $times = ['ours' => [], 'theirs' => [], 'php' => []];
 $answers = [];
 
@@ -120,11 +123,18 @@ for ($round = 0; $round < MOST_ROUNDS; $round++) {
         putenv('SPEED_ROWS=' . implode(' ', $unsettled));
     }
     foreach ($commands as $side => $command) {
-        $process = proc_open($command, [1 => ['pipe', 'w']], $pipes);
-        $output = stream_get_contents($pipes[1]);
-        if (proc_close($process) !== 0) {
-            fwrite(STDERR, implode(' ', $command) . " failed.\n");
-            exit(1);
+        $running = [];
+        for ($part = 0; $part < $parts; $part++) {
+            $process = proc_open($command, [1 => ['pipe', 'w']], $pipes, null, ['SHARP_PART' => "$part/$parts"] + getenv());
+            $running[] = [$process, $pipes[1]];
+        }
+        $output = '';
+        foreach ($running as [$process, $pipe]) {
+            $output .= stream_get_contents($pipe);
+            if (proc_close($process) !== 0) {
+                fwrite(STDERR, implode(' ', $command) . " failed.\n");
+                exit(1);
+            }
         }
         foreach (explode("\n", trim($output)) as $printed) {
             [$name, $size, $time, $answer] = explode("\t", $printed);

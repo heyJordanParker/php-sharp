@@ -69,7 +69,7 @@ fn text(value: i64) -> Vec<u8> {
 /// The functions of a file, on one of 18 bytes and one of 4 kB.
 fn file_cases() {
     for (size, data) in [("short", SHORT.to_vec()), ("long", measure::long())] {
-        let path = format!("/tmp/sharp-runtime-bench-{size}").into_bytes();
+        let path = format!("/tmp/sharp-runtime-bench-{size}-{}", measure::part().0).into_bytes();
         let other = [path.as_slice(), b".copy"].concat();
         answered!("file_put_contents", size, |v| text(v.unwrap()), file::file_put_contents(&path, black_box(&data), 0));
         answered!("file_get_contents", size, |v| v.unwrap(), file::file_get_contents(black_box(&path)));

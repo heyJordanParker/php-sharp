@@ -17,6 +17,11 @@ function cpu(): int
 }
 
 // Each case is compiled into its own loop, so the loop calls the function itself, with no closure around each call.
+// `SHARP_PART`, as `part/parts`, names the part of the rows this process times, as benches/measure.rs reads it.
+[$part, $parts] = array_map(intval(...), explode('/', getenv('SHARP_PART') ?: '0/1'));
+define('PART', $part);
+define('PARTS', $parts);
+
 // `$answer` is what `$code` leaves to show, where `$code` is statements and not the call alone.
 function run(string $name, string $size, string $code, array $given = [], ?Closure $shown = null, string $answer = ''): void
 {
@@ -26,6 +31,10 @@ function run(string $name, string $size, string $code, array $given = [], ?Closu
     }
     $rounds = eval("return static function (int \$calls, array \$given) { extract(\$given); while (\$calls--) { $code; } };");
     $value = eval('extract($given); ' . ($answer === '' ? "return $code;" : "$code; return $answer;"));
+    // A row of another part has run once, so what it leaves behind is there for a later row.
+    if (crc32($name) % PARTS !== PART) {
+        return;
+    }
     $calls = 1;
     $best = INF;
     for ($round = 0; $round < 6;) {
@@ -186,7 +195,7 @@ foreach (['short' => 'D, d M Y H:i:s \\G\\M\\T', 'long' => str_repeat('D, d M Y 
 }
 
 foreach (['short' => $short, 'long' => $long] as $size => $data) {
-    $path = "/tmp/sharp-runtime-bench-$size";
+    $path = "/tmp/sharp-runtime-bench-$size-" . PART;
     $given = ['path' => $path, 'data' => $data];
     run('file_put_contents', $size, 'file_put_contents($path, $data)', $given, $same);
     run('file_get_contents', $size, 'file_get_contents($path)', $given, $same);
