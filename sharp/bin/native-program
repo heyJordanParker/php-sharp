@@ -4752,6 +4752,24 @@ public class Commands
         this.facts(typeof(Box));
         this.facts(typeof(Held<string>));
         this.console.writeLine(`${typeof(Box).interfaces()[2] == typeof(Held)}`);
+        // What a type says of itself.
+        this.parts(typeof(Map<string, Square<int>?>));
+        this.parts(typeof(List<int>?));
+        this.parts(typeof(List));
+        this.parts(typeof(int?));
+        this.parts(typeof(Function<void(int, string)>));
+        this.parts(typeof(Box<[int, List<int>]>));
+        this.parts(typeof(Counted));
+        this.console.writeLine(`${typeof(Box<int>).genericDefinition() == typeof(Box)}`);
+        this.console.writeLine(`${typeof(List<int>).genericDefinition() == typeof(List)}`);
+    }
+
+    private void parts(Class<Any?> type)
+    {
+        const given = type.typeArguments().map(found => found.name()).join("; ");
+        const definition = type.genericDefinition()?.name() ?? "-";
+        this.console.writeLine(`${type.name()} [${given}] ${definition}`);
+        this.console.writeLine(`  ${type.isNullable()} ${type.nonNullable().name()}`);
     }
 
     // What each class's declaration states, read of its class value.
@@ -4823,6 +4841,22 @@ App.Box base=App.Figure backing=- [App.Named,App.Polygon,App.Held,App.Shape]
 App.Held base=- backing=- []
   true true false false
 false
+Map<string, App.Square<int>?> [string; App.Square<int>?] Map
+  false Map<string, App.Square<int>?>
+List<int>? [int] List
+  true List<int>
+List [] List
+  false List
+int? [] -
+  true int
+Function<void(int, string)> [] -
+  false Function<void(int, string)>
+App.Box [[int, List<int>]] App.Box
+  false App.Box
+App.Orders.Counted [] -
+  false App.Orders.Counted
+true
+true
 OUTPUT
 echo "The native program's class names ran as expected."
 
