@@ -2087,6 +2087,27 @@ impl CodebaseMetadata {
         }
     }
 
+    /// The texts of the list an attribute's argument at `position`, or the one `name` names, writes, as
+    /// `additionalProperties: ["day"]` of `Index`. Empty for an argument the attribute leaves out.
+    #[must_use]
+    pub fn attribute_texts(&self, attribute: &AttributeMetadata, position: usize, name: &[u8]) -> Vec<String> {
+        let Some(ConstantExpression::Array(elements)) = attribute.argument(position, name) else {
+            return Vec::new();
+        };
+
+        elements
+            .iter()
+            .filter_map(|(_, element)| match element {
+                ConstantExpression::String(text) => Some(text.to_string()),
+                ConstantExpression::MemberRead(class, member, span) => self
+                    .member_value(*class, *member, *span)?
+                    .get_literal_string_value()
+                    .map(|text| String::from_utf8_lossy(text).into_owned()),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// Whether the attribute's argument at `position`, or the one `name` names, is `true`: the literal, or a class
     /// constant or a namespace's constant whose value it is, as `omitNull` of `Key(omitNull: true)` and of
     /// `Key(omitNull: Order.OMIT)` where `Order.OMIT` is `true`, spec sections 1 and 10.
