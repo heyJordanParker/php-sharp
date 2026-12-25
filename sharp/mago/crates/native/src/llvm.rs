@@ -1356,7 +1356,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Statement::Yield(value) => self.yielded(value)?,
             Statement::Start(local) => self.start_reading(*local)?,
             Statement::Resume(local) => self.resume(*local)?,
-            Statement::Line(_) => {}
+            Statement::Line(_) | Statement::Global(_) => {}
             Statement::Set(local, value) => {
                 let value = self.value(value)?;
                 self.store(self.locals[local.0], value)?;
