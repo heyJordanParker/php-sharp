@@ -187,6 +187,7 @@ struct Runtime<'context> {
     cycle_root: FunctionValue<'context>,
     cycle_forget: FunctionValue<'context>,
     uncaught: FunctionValue<'context>,
+    shutdown: FunctionValue<'context>,
     out_of_memory: FunctionValue<'context>,
     allocate: FunctionValue<'context>,
     free: FunctionValue<'context>,
@@ -258,6 +259,7 @@ fn emit<'context>(
         cycle_root: module.add_function("sharp_cycle_root", nothing.fn_type(&[pointer.into()], false), None),
         cycle_forget: module.add_function("sharp_cycle_forget", nothing.fn_type(&[pointer.into()], false), None),
         uncaught: module.add_function("sharp_uncaught", nothing.fn_type(&[pointer.into()], false), None),
+        shutdown: module.add_function("sharp_shutdown", nothing.fn_type(&[], false), None),
         out_of_memory: module.add_function("sharp_out_of_memory", nothing.fn_type(&[], false), None),
         allocate: module.add_function(calloc, pointer.fn_type(&[integer.into(), integer.into()], false), None),
         free: module.add_function(free, nothing.fn_type(&[pointer.into()], false), None),
@@ -499,6 +501,7 @@ fn emit<'context>(
     builder.build_call(runtime.uncaught, &[thrown.into()], "")?;
     builder.build_unreachable()?;
     builder.position_at_end(returns);
+    builder.build_call(runtime.shutdown, &[], "")?;
     let code = match code {
         Some(code) => builder.build_int_truncate(code, status, "status")?,
         None => status.const_zero(),
