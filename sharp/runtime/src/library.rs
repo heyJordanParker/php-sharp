@@ -538,58 +538,6 @@ const FUNCTIONS: &[(&str, Function)] = &[
 
         Ok(or_false(streamed(a, "fgets", Stream::fgets)?.map(written)))
     }),
-    ("fseek($stream, int $offset, int $whence=)", |a| {
-        let (offset, whence) = (int(at(a, 1)), a.get(2).map_or(0, int));
-
-        Ok(Mixed::Int(if streamed(a, "fseek", |open| open.fseek(offset, whence))? { 0 } else { -1 }))
-    }),
-    ("ftell($stream)", |a| Ok(or_false(streamed(a, "ftell", Stream::ftell)?.map(Mixed::Int)))),
-    ("fgetc($stream)", |a| Ok(or_false(streamed(a, "fgetc", Stream::fgetc)?.map(written)))),
-    ("fpassthru($stream)", |a| {
-        let rest = streamed(a, "fpassthru", Stream::stream_get_contents)?;
-        console::write(|output| output.write_all(&rest));
-
-        Ok(Mixed::Int(rest.len() as i64))
-    }),
-    ("ftruncate($stream, int $size)", |a| {
-        let Ok(size) = u64::try_from(int(at(a, 1))) else {
-            let why = "ftruncate(): Argument #2 ($size) must be greater than or equal to 0";
-
-            return Err((b"ValueError", why.to_owned()));
-        };
-
-        Ok(Mixed::Bool(streamed(a, "ftruncate", |open| open.ftruncate(size))?))
-    }),
-    ("opendir(string $directory, $context=)", |a| {
-        let opened = stream::opendir(&bytes(at(a, 0)), &mut names::warn);
-
-        Ok(or_false(opened.map(|opened| Mixed::Resource(Resource::new(opened)))))
-    }),
-    ("readdir($dir_handle)", |a| Ok(or_false(streamed(a, "readdir", Stream::readdir)?.map(written)))),
-    ("rewinddir($dir_handle)", |a| {
-        streamed(a, "rewinddir", Stream::rewinddir)?;
-
-        Ok(Mixed::Null)
-    }),
-    ("closedir($dir_handle)", |a| {
-        streamed(a, "closedir", |_| ())?;
-        if let Mixed::Resource(open) = at(a, 0) {
-            open.close();
-        }
-
-        Ok(Mixed::Null)
-    }),
-    ("scandir(string $directory, int $sorting_order=, $context=)", |a| {
-        let path = bytes(at(a, 0));
-        if path.is_empty() {
-            let why = "scandir(): Argument #1 ($directory) must not be empty";
-
-            return Err((b"ValueError", why.to_owned()));
-        }
-        let names = stream::scandir(&path, a.get(1).map_or(0, int), &mut names::warn);
-
-        Ok(or_false(names.map(|names| Mixed::Array(Array::list(names.into_iter().map(written))))))
-    }),
     ("feof($stream)", |a| Ok(Mixed::Bool(streamed(a, "feof", |open| open.feof())?))),
     ("rewind($stream)", |a| Ok(Mixed::Bool(streamed(a, "rewind", Stream::rewind)?))),
     // What is written is the file's at once.
@@ -813,7 +761,13 @@ const FUNCTIONS: &[(&str, Function)] = &[
     ("pack(string $format, mixed ...$values)", |a| {
         let values: Vec<Scalar<'_>> = a.iter().skip(1).map(borrowed).collect();
 
-        pack::pack(&bytes(at(a, 0)), &values, &mut names::warn).map(written).map_err(value_error)
+        pack::pack(&bytes(at(a, 0)), &values, &mut names::warn).map(written).map_err(refused_code)
+    }),
+    ("unpack(string $format, string $string, int $offset=)", |a| {
+        let offset = a.get(2).map_or(0, int);
+        let found = pack::unpack(&bytes(at(a, 0)), &bytes(at(a, 1)), offset, &mut names::warn).map_err(refused_code)?;
+
+        Ok(or_false(found.map(Mixed::Array)))
     }),
     ("tempnam(string $directory, string $prefix)", |a| {
         Ok(or_false(file::tempnam(&bytes(at(a, 0)), &bytes(at(a, 1))).map(written)))
@@ -1248,6 +1202,10 @@ fn answered(row: &Row, returned: Given) -> Words {
     }
 }
 
+fn refused_code(refused: pack::Refused) -> Refusal {
+    (b"ValueError", refused.0)
+}
+
 fn value_error(error: crate::ValueError) -> (&'static [u8], String) {
     (b"ValueError", error.0.to_owned())
 }
@@ -1377,9 +1335,7 @@ fn streamed<R>(
     function: &str,
     used: impl FnOnce(&mut Stream) -> R,
 ) -> Result<R, (&'static [u8], String)> {
-    let parameter = if function.ends_with("dir") { "dir_handle" } else { "stream" };
-    let refused =
-        |why: String| (b"TypeError".as_slice(), format!("{function}(): Argument #1 (${parameter}) must be {why}"));
+    let refused = |why: String| (b"TypeError".as_slice(), format!("{function}(): Argument #1 ($stream) must be {why}"));
     match at(arguments, 0) {
         Mixed::Resource(resource) => resource.with(used).ok_or_else(|| refused("an open stream resource".to_owned())),
         other => Err(refused(format!("of type resource, {} given", names::type_name(other)))),

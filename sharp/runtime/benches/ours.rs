@@ -392,7 +392,13 @@ fn main() {
         answered!(
             "unpack",
             size,
-            |v| joined(&v.unwrap().unwrap().iter().map(i64::to_string).collect::<Vec<_>>()),
+            |v| joined(
+                &v.unwrap()
+                    .unwrap()
+                    .iter()
+                    .map(|(_, value)| if let Mixed::Int(value) = value { value.to_string() } else { String::new() })
+                    .collect::<Vec<_>>()
+            ),
             pack::unpack(format.as_bytes(), black_box(&packed), 0, &mut |_| {})
         );
     }
