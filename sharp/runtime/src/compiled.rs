@@ -425,14 +425,16 @@ fn refused(given: &Mixed, told: &[u8]) {
     assert!(crate::names::raise(b"typeerror", &why), "{why}");
 }
 
-/// What PHP's `TypeError` says of the value.
+/// What PHP's `TypeError` says of the value, which goes where `told` holds a zero byte.
 #[must_use]
 pub fn refusal(given: &Mixed, told: &[u8]) -> String {
-    let given = crate::names::type_name(given);
     let mut parts = told.splitn(2, |byte| *byte == 0).map(String::from_utf8_lossy);
     let before = parts.next().unwrap_or_default();
 
-    format!("{before}{given}{}", parts.next().unwrap_or_default())
+    match parts.next() {
+        Some(after) => format!("{before}{}{after}", crate::names::type_name(given)),
+        None => before.into_owned(),
+    }
 }
 
 /// PHP's check of a value against a class type: the object the value holds, whose table is one of `tables`. It takes the
