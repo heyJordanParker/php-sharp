@@ -948,15 +948,16 @@ impl Writer<'_> {
                 let right = self.operand(right)?;
                 self.instructions.push(Instruction::Operator { operator, to, left, right });
             }
-            Expression::Instance(value, _, class) => {
+            Expression::Instance(value, _, class, told) => {
                 let from = self.operand(value)?;
-                let name = self.text(class);
-                self.instructions.push(Instruction::Instance { to, from, name });
+                let (name, told) = (self.text(class), self.text(told));
+                self.instructions.push(Instruction::Instance { to, from, name, told });
             }
-            Expression::Checked(types, value) => {
+            Expression::Checked(types, value, told) => {
                 let types = u16::try_from(*types).map_err(|_| "A check of more types than PHP has")?;
                 let from = self.operand(value)?;
-                self.instructions.push(Instruction::Check { mask: types, to, from });
+                let told = self.text(told);
+                self.instructions.push(Instruction::Check { mask: types, to, from, told });
             }
             Expression::ArrayOf(items) => {
                 // The array is built apart, since a value may read the local it goes to.

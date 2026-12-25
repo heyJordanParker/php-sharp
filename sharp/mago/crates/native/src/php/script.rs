@@ -203,6 +203,8 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
         closures: HashMap::default(),
         named: HashSet::default(),
         runs_text: false,
+        checks: false,
+        told: super::UNTOLD.to_vec(),
         foreign,
         caught: Vec::new(),
         lambdas: Vec::new(),
@@ -670,18 +672,20 @@ impl Front<'_> {
 
     /// Writes the parameters of a script's function, each checked against the type it declares.
     pub(super) fn script_parameters(
-        &self,
+        &mut self,
+        of: &[u8],
         body: &mut Body,
         list: &FunctionLikeParameterList<'_>,
         statements: &mut Vec<mir::Statement>,
     ) -> Result<(), Unsupported> {
-        for parameter in list.parameters.iter() {
+        for (position, parameter) in list.parameters.iter().enumerate() {
             if parameter.ampersand.is_some() || parameter.ellipsis.is_some() {
                 return self.refuse(parameter, "A parameter by reference or variadic");
             }
             let local = self.store(body, parameter, parameter.variable.name, (mir::Type::Mixed, None))?;
-            if let Some(mask) = self.check_of(parameter.hint.as_ref()) {
-                let checked = mir::Expression::Checked(mask, Box::new(mir::Expression::Local(local)));
+            if let Some(mask) = self.script_check_of(parameter.hint.as_ref()) {
+                self.told = super::told_argument(of, parameter, position);
+                let checked = self.check(mask, mir::Expression::Local(local));
                 statements.push(mir::Statement::Set(local, checked));
             }
         }
@@ -698,9 +702,12 @@ impl Front<'_> {
         };
         let mut body = Body { returns: Some((mir::Type::Mixed, None)), ..Body::default() };
         let mut statements = Vec::new();
-        self.script_parameters(&mut body, &function.parameter_list, &mut statements)?;
+        self.script_parameters(function.name.value, &mut body, &function.parameter_list, &mut statements)?;
         let parameters = body.locals.len();
-        body.checked = self.check_of(function.return_type_hint.as_ref().map(|hint| &hint.hint));
+        body.checked = self.script_check_of(function.return_type_hint.as_ref().map(|hint| &hint.hint));
+        if let Some(hint) = &function.return_type_hint {
+            body.told = super::told_return(function.name.value, &hint.hint);
+        }
         for statement in function.body.statements.iter() {
             self.statement(&mut body, statement, &mut statements)?;
         }

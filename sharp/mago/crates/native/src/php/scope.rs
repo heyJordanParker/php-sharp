@@ -162,7 +162,8 @@ impl Front<'_> {
         arguments.push(mir::Expression::Text(class));
         arguments.push(mir::Expression::Text(called));
 
-        let left = mir::Expression::Checked(ARRAY, Box::new(mir::Expression::Local(scope.slot)));
+        let left =
+            mir::Expression::Checked(ARRAY, Box::new(mir::Expression::Local(scope.slot)), super::UNTOLD.to_vec());
         let mut after = vec![mir::Statement::Set(scope.held, mir::Expression::Cast(Type::Array, Box::new(left)))];
         after.extend(read_back(body, scope));
         forget(body);
