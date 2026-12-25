@@ -910,6 +910,38 @@ pub unsafe extern "C" fn sharp_list_set_mixed(list: &mut List<Held>, index: usiz
     list.set(index, Held(unsafe { value.read() }));
 }
 
+/// Takes the value at an index the list the slot holds has out of it.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_list_remove_at_mixed(list: &mut List<Held>, index: usize) -> bool {
+    list.change(|values| values.remove(index));
+
+    true
+}
+
+/// Puts a null at an index the list the slot holds has, or just past its last.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_list_insert_null_mixed(list: &mut List<Held>, index: usize) -> bool {
+    list.change(|values| values.insert(index, Held([0, 0])));
+
+    true
+}
+
+/// The index of the first value of `list` identical to the one `value` holds, or -1.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_list_index_of_mixed(list: ManuallyDrop<List<Held>>, value: ManuallyDrop<List<Held>>) -> i64 {
+    // SAFETY: compiled code gives two `List`s of values of any type.
+    let read = |list: &ManuallyDrop<List<Held>>| unsafe { boxed(std::ptr::from_ref(list).cast(), b"La") };
+    let (Mixed::Array(values), Mixed::Array(wanted)) = (read(&list), read(&value)) else {
+        return -1;
+    };
+    let Some((_, wanted)) = wanted.iter().next() else {
+        return -1;
+    };
+    let found = values.iter().position(|(_, held)| held.identical(&wanted));
+
+    found.and_then(|index| i64::try_from(index).ok()).unwrap_or(-1)
+}
+
 /// The `List` of the `int`s, or the bits of the `float`s, of `left`, then of `right`.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_list_join_words(left: List<i64>, right: List<i64>) -> List<i64> {
