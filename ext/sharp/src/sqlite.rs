@@ -7,6 +7,7 @@ use std::sync::Mutex;
 
 use rusqlite::Connection;
 use rusqlite::ErrorCode;
+use rusqlite::functions::FunctionFlags;
 use rusqlite::types::Value;
 use rusqlite::types::ValueRef;
 
@@ -103,11 +104,34 @@ fn open(mut rest: &[u8]) -> Result<Vec<u8>, Failure> {
     // PDO's sqlite driver waits 60 seconds for another connection's lock before it fails with SQLITE_BUSY.
     connection.busy_timeout(std::time::Duration::from_secs(60))?;
     connection.execute_batch("PRAGMA foreign_keys = 1")?;
+    add_regexp(&connection)?;
 
     Ok(CONNECTIONS
         .open(Mutex::new(connection))
         .to_string()
         .into_bytes())
+}
+
+/// SQLite reads `text REGEXP pattern` as a call of `regexp(pattern, text)`, which it leaves to its caller to define. A
+/// null text matches nothing.
+fn add_regexp(connection: &Connection) -> rusqlite::Result<()> {
+    connection.create_scalar_function(
+        "regexp",
+        2,
+        FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+        |context| {
+            let pattern = context.get_or_create_aux(0, |value| {
+                Ok::<_, Box<dyn std::error::Error + Send + Sync>>(regex::Regex::new(
+                    value.as_str()?,
+                )?)
+            })?;
+
+            Ok(context
+                .get_raw(1)
+                .as_str_or_null()?
+                .map(|text| pattern.is_match(text)))
+        },
+    )
 }
 
 /// Each parameter as PHP gave it: `n` null, `b` a bool, `i` an int, `d` a float or `s` a string, then its field.
