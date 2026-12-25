@@ -2176,6 +2176,9 @@ land_fixture() {
   # The fixture holds no examples for Spec guard to compare.
   rm "$folder/tree/sharp/bin/spec"
   cp "$root/rust-toolchain.toml" "$folder/tree/"
+  mkdir -p "$folder/tree/sharp/docker/tools"
+  cp "$root/sharp/docker/publish" "$root/sharp/docker/Dockerfile" "$folder/tree/sharp/docker/"
+  cp "$root/sharp/docker/tools/Dockerfile" "$folder/tree/sharp/docker/tools/"
   cp "$root/sharp/mago/.rustfmt.toml" "$folder/tree/sharp/mago/"
   printf '[package]\nname = "fixture"\nversion = "0.0.0"\nedition = "2024"\n\n[workspace]\n' > "$folder/tree/sharp/mago/Cargo.toml"
   printf 'pub fn one() -> i32 {\n    1\n}\n' > "$folder/tree/sharp/mago/src/lib.rs"
@@ -2189,7 +2192,7 @@ land_fixture() {
   # call of curl is logged, so a test counts the downloads.
   printf '#!/bin/sh\nfor file in "$@"; do case $file in *.sharp) grep -q UNFORMATTED "$file" && echo "would change $file" >&2 && exit 1 ;; esac; done\nexit 0\n' > "$folder/bin/fake-sharp"
   printf '#!/bin/sh\necho "$*" >> "$(dirname "$0")/gh.log"\ncase "$*" in\n  *branch=*) [ ! -x "$(dirname "$0")/during" ] || "$(dirname "$0")/during" ;;\n  *actions/workflows*) [ ! -f "$(dirname "$0")/runs" ] || cat "$(dirname "$0")/runs" ;;\n  */jobs*) [ ! -f "$(dirname "$0")/failed-jobs" ] || cat "$(dirname "$0")/failed-jobs" ;;\n  *) printf "v0.1.0\\n" ;;\nesac\n' > "$folder/bin/gh"
-  printf '#!/bin/sh\necho "$*" >> "$(dirname "$0")/curl.log"\nbin=$(cd "$(dirname "$0")" && pwd)\nwhile [ $# -gt 0 ]; do case $1 in -o) out=$2 ;; https:*) url=$1 ;; esac; shift; done\ncase $url in\n  */releases/latest) printf "https://github.com/heyJordanParker/php-sharp/releases/tag/v0.1.0" ;;\n  *)\n    dir=$(dirname "$out")\n    name=$(basename "$out" .tar.gz)\n    mkdir -p "$dir/$name/bin"\n    cp "$bin/fake-sharp" "$dir/$name/bin/sharp"\n    chmod +x "$dir/$name/bin/sharp"\n    tar -czf "$out" -C "$dir" "$name"\n    rm -rf "$dir/$name" ;;\nesac\n' > "$folder/bin/curl"
+  printf '#!/bin/sh\necho "$*" >> "$(dirname "$0")/curl.log"\nbin=$(cd "$(dirname "$0")" && pwd)\nwhile [ $# -gt 0 ]; do case $1 in -o) out=$2 ;; https:*) url=$1 ;; esac; shift; done\ncase $url in\n  https://ghcr.io/token*) jq -nc "{token:1}" ;;\n  https://ghcr.io/v2/*) name=${url#*/v2/heyjordanparker/}; if grep -qx "${name%%%%/*}" "$bin/unpublished" 2> /dev/null; then printf 404; else printf 200; fi ;;\n  */releases/latest) printf "https://github.com/heyJordanParker/php-sharp/releases/tag/v0.1.0" ;;\n  *)\n    dir=$(dirname "$out")\n    name=$(basename "$out" .tar.gz)\n    mkdir -p "$dir/$name/bin"\n    cp "$bin/fake-sharp" "$dir/$name/bin/sharp"\n    chmod +x "$dir/$name/bin/sharp"\n    tar -czf "$out" -C "$dir" "$name"\n    rm -rf "$dir/$name" ;;\nesac\n' > "$folder/bin/curl"
   chmod +x "$folder/bin/gh" "$folder/bin/curl"
 }
 # sharp/bin/check pre-land in the fixture's tree, with the steps that read the whole repository left out.
@@ -2415,6 +2418,27 @@ not_pushed() {
     echo "sharp/bin/land pushed land/$2, where it should have refused first." >&2
     return 1
   fi
+}
+# sharp.yml's CHANGES stops at 2 minutes, long before it could build an image ghcr.io lacks, so sharp/bin/land refuses
+# such a commit, holding no turn, and names the command that publishes its images.
+land_refuses_an_unpublished_image() {
+  local folder="$TMPDIR/land-image" printed commit
+  land_fixture "$folder"
+  git -C "$folder/tree" commit -q --allow-empty -m "chore: one"
+  note_passed "$folder" imaged
+  commit="$(git -C "$folder/tree" rev-parse --short=12 HEAD)"
+  echo php-sharp-linux-test > "$folder/bin/unpublished"
+  if printed="$(land_in "$folder" imaged "chore: one")"; then
+    echo "sharp/bin/land landed a commit whose test image ghcr.io lacks, and printed: $printed" >&2
+    return 1
+  fi
+  not_pushed "$folder" imaged
+  if [[ $printed != *"lacks php-sharp-linux-test:"*"git push origin HEAD:refs/heads/image/$commit && gh workflow run base-images.yml --ref image/$commit"* ]]; then
+    echo "sharp/bin/land refused a missing image without naming the command that publishes it: $printed" >&2
+    return 1
+  fi
+  : > "$folder/bin/unpublished"
+  land_in "$folder" imaged "chore: one"
 }
 # sharp/bin/land takes only a commit that passed sharp/bin/check pre-land, which its note says, since BUILD_LINUX's step
 # that verifies the generated files would fail the land run 15 minutes after its jobs started. A commit with no
@@ -2707,6 +2731,7 @@ gate_mago_checks() {
   step rustup run "$rust" cargo fmt --all -- --check
   step pre_land_refuses_unformatted_rust
   step land_refuses_a_commit_with_no_note
+  step land_refuses_an_unpublished_image
   step land_refuses_what_spec_guard_refuses
   step land_refuses_while_a_run_is_ahead
   step land_lets_one_of_two_at_once_push
