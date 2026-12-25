@@ -38,7 +38,8 @@ pub(super) fn declare_assigned(body: &mut Body, statements: &[Statement<'_>]) {
     }
 }
 
-/// Gives each variable that `$one = &$other` names a value the two hold together, in a local of its own. No plain local
+/// Gives each variable that `$one = &$other`, `$one = &$array[$key]` or `$array[$key] = &$other` names a value it holds
+/// together with the others, in a local of its own. No plain local
 /// holds such a variable, so every other use of it that reads none is refused.
 pub(super) fn declare_shared(body: &mut Body, statements: &[Statement<'_>], written: &mut Vec<mir::Statement>) {
     if statements
@@ -69,12 +70,17 @@ pub(super) fn declare_shared(body: &mut Body, statements: &[Statement<'_>], writ
 fn referenced<'arena>(node: Node<'_, 'arena>, names: &mut Vec<&'arena [u8]>) {
     if let Node::Assignment(assignment) = node
         && matches!(assignment.operator, AssignmentOperator::Assign(_))
-        && let (Expression::Variable(Variable::Direct(one)), Expression::UnaryPrefix(prefix)) =
-            (assignment.lhs, assignment.rhs)
-        && let Expression::Variable(Variable::Direct(other)) = prefix.operand
+        && let Expression::UnaryPrefix(prefix) = assignment.rhs
         && matches!(prefix.operator, UnaryPrefixOperator::Reference(_))
     {
-        names.extend([one.name, other.name]);
+        match (assignment.lhs, prefix.operand) {
+            (Expression::Variable(Variable::Direct(one)), Expression::Variable(Variable::Direct(other))) => {
+                names.extend([one.name, other.name]);
+            }
+            (Expression::Variable(Variable::Direct(one)), Expression::ArrayAccess(_)) => names.push(one.name),
+            (Expression::ArrayAccess(_), Expression::Variable(Variable::Direct(other))) => names.push(other.name),
+            _ => {}
+        }
     }
     node.visit_children(&mut |child| referenced(child, names));
 }

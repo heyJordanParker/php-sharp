@@ -2410,6 +2410,39 @@ impl<'program> Front<'program> {
         Ok((place, key))
     }
 
+    /// `$one = &$array[$key]`, which makes the entry hold a shared value and gives it to `$one`, and
+    /// `$array[$key] = &$one`, which gives the entry the value `$one` holds.
+    fn referenced_entry(
+        &mut self,
+        body: &mut Body,
+        expression: &Expression<'_>,
+        target: &Expression<'_>,
+        source: &Expression<'_>,
+    ) -> Result<mir::Statement, Unsupported> {
+        let (name, access, binds) = match (target, source) {
+            (Expression::Variable(Variable::Direct(one)), Expression::ArrayAccess(access)) => (one.name, access, false),
+            (Expression::ArrayAccess(access), Expression::Variable(Variable::Direct(one))) => (one.name, access, true),
+            _ => return self.refuse(expression, "A reference of this form"),
+        };
+        let Some(&holder) = body.shared.get(name) else {
+            return self.refuse(expression, "A reference of this form");
+        };
+        let place = self.array_place(body, access.array)?;
+        let any = matches!(place, mir::Place::Local(local) if body.locals[local.0] == Type::Mixed);
+        let key = self.value_of(body, access.index, Type::Mixed)?;
+        body.set.insert(name.to_vec());
+
+        Ok(if binds {
+            let symbol = if any { "sharp_mixed_bind" } else { "sharp_array_bind" };
+            let given = vec![key, mir::Expression::Local(holder)];
+            mir::Statement::Evaluate(mir::Expression::Mutate(symbol, Box::new(place), given, None))
+        } else {
+            let symbol = if any { "sharp_mixed_share" } else { "sharp_array_share" };
+            let shared = mir::Expression::Mutate(symbol, Box::new(place), vec![key], Some(Type::Object));
+            mir::Statement::Set(holder, shared)
+        })
+    }
+
     /// What `+=` and its like write: the current value with the operand, or with `.` for none.
     fn combined(
         &self,
@@ -2481,6 +2514,13 @@ impl<'program> Front<'program> {
             {
                 body.set.extend([one.name.to_vec(), other.name.to_vec()]);
                 return Ok(mir::Statement::Set(holder, mir::Expression::Local(held)));
+            }
+            Expression::Assignment(assignment)
+                if assignment.operator.is_assign()
+                    && let Expression::UnaryPrefix(prefix) = assignment.rhs
+                    && matches!(prefix.operator, UnaryPrefixOperator::Reference(_)) =>
+            {
+                return self.referenced_entry(body, expression, assignment.lhs, prefix.operand);
             }
             Expression::Assignment(assignment) => {
                 let operator = match assignment.operator {

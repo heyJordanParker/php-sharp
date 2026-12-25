@@ -3,6 +3,8 @@
 use std::cell::Cell;
 use std::mem::ManuallyDrop;
 
+use crate::compiled;
+use crate::mixed::Array;
 use crate::mixed::Mixed;
 use crate::mixed::borrowed;
 use crate::names::Words;
@@ -101,6 +103,47 @@ pub unsafe extern "C" fn sharp_shared_set(shared: ManuallyDrop<Shared>, value: *
     shared.set(unsafe { read(value) });
 
     true
+}
+
+/// `&$array[$key]` on a local or property that holds an array.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_array_share(array: &mut Array, word: u64, tag: u64) -> Shared {
+    array.share(&compiled::key(&borrowed(&[word, tag])))
+}
+
+/// `&$array[$key]` on a variable of a value of any type.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_mixed_share(slot: &mut Slot, word: u64, tag: u64) -> Shared {
+    within(slot, |array| sharp_array_share(array, word, tag))
+}
+
+/// `$array[$key] = &$value` on a local or property that holds an array.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_array_bind(array: &mut Array, word: u64, tag: u64, shared: ManuallyDrop<Shared>) {
+    array.bind(compiled::key(&borrowed(&[word, tag])), Shared::clone(&shared));
+}
+
+/// `$array[$key] = &$value` on a variable of a value of any type.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_mixed_bind(slot: &mut Slot, word: u64, tag: u64, shared: ManuallyDrop<Shared>) {
+    within(slot, |array| sharp_array_bind(array, word, tag, shared));
+}
+
+/// Runs `write` on the array the slot holds, which null becomes first, as PHP's write does.
+///
+/// # Panics
+///
+/// Panics for any other value, as PHP's `Error` does.
+fn within<T>(slot: &mut Slot, write: impl FnOnce(&mut Array) -> T) -> T {
+    let mut array = match ManuallyDrop::into_inner(borrowed(slot)) {
+        Mixed::Null => Array::new(),
+        Mixed::Array(array) => array,
+        _ => panic!("Cannot use a scalar value as an array"),
+    };
+    let written = write(&mut array);
+    *slot = Mixed::Array(array).into_slot();
+
+    written
 }
 
 /// The value the words hold, as another holder of it.
