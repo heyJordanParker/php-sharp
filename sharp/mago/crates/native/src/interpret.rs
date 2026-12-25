@@ -21,6 +21,7 @@ use sharp_runtime::mixed::Array;
 use sharp_runtime::mixed::Mixed;
 use sharp_runtime::names;
 use sharp_runtime::shared::Shared;
+use sharp_runtime::statics;
 use sharp_runtime::throw;
 use sharp_runtime::value::Key;
 use sharp_runtime::value::Reference;
@@ -682,6 +683,10 @@ enum By {
     Look,
     /// `$class::method()`, given the class, the method's name and the arguments.
     Computed,
+    /// A `static` variable's value, given its key, or null before a call gave it one.
+    StaticFound,
+    /// Keeps the value a `static` variable starts with, given its key and the value.
+    StaticKeep,
     /// PHP's `clone`.
     Clone,
     /// A `match` none of whose arms holds the subject.
@@ -1317,6 +1322,19 @@ fn turns(
                                 None if names::raise(b"Error", "Value not callable") => Mixed::Null,
                                 None => return Err(Fault::Form),
                             }
+                        }
+                        (By::StaticFound, _) => {
+                            let key = compiled::text(given.first().ok_or(Fault::Form)?);
+                            statics::found(&key).map_or(Mixed::Null, Shared::into_value)
+                        }
+                        (By::StaticKeep, _) => {
+                            let [key, held] = given.as_slice() else {
+                                return Err(Fault::Form);
+                            };
+                            // SAFETY: the front gives the local it made a shared value in.
+                            let held = unsafe { Shared::of_value(held) }.ok_or(Fault::Form)?;
+                            statics::keep(compiled::text(key).to_vec(), held);
+                            Mixed::Null
                         }
                         (By::Computed, _) => {
                             let mut given = given.into_iter();

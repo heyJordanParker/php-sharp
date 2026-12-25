@@ -452,6 +452,8 @@ struct Body {
     held: HashMap<(u32, u32), (mir::Local, Type)>,
     /// The local that holds the shared value of each variable held by reference.
     shared: HashMap<Vec<u8>, mir::Local>,
+    /// The name of the script's function or method, which keys its `static` variables. A closure has none.
+    named: Vec<u8>,
 }
 
 impl Body {
@@ -1730,6 +1732,9 @@ impl<'program> Front<'program> {
         let MethodBody::Concrete(block) = &method.body else {
             return self.refuse(method, "A method with no body");
         };
+        if self.script {
+            body.named = method.name.value.to_vec();
+        }
         self.scoped = !self.script && scope::runs_text(Node::Method(method));
         if self.scoped {
             scope::open(&mut body, Node::Method(method), &mut statements);
@@ -1936,6 +1941,7 @@ impl<'program> Front<'program> {
             written.push(mir::Statement::Line(mir::Site { file: self.file.to_owned(), line: self.line_of(statement) }));
         }
         match statement {
+            Statement::Static(declared) if self.script => self.declare_static(body, declared, written)?,
             Statement::Block(block) => written.append(&mut self.statements(body, block.statements.as_slice())?),
             Statement::Noop(_) => {}
             Statement::Constant(constant) => written.extend(self.declared_constants(body, constant)?),

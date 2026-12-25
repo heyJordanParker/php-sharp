@@ -4,6 +4,8 @@ use mago_syntax::cst::AssignmentOperator;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::Node;
 use mago_syntax::cst::Statement;
+use mago_syntax::cst::Static;
+use mago_syntax::cst::StaticItem;
 use mago_syntax::cst::UnaryPrefixOperator;
 use mago_syntax::cst::Variable;
 
@@ -11,6 +13,7 @@ use super::Body;
 use super::Front;
 use super::boxed;
 use super::scope;
+use crate::front::Unsupported;
 use crate::mir;
 
 /// The name of the local that holds, as an array, the variables a text's code never names, which the code it runs set.
@@ -38,7 +41,7 @@ pub(super) fn declare_assigned(body: &mut Body, statements: &[Statement<'_>]) {
     }
 }
 
-/// Gives each variable that `$one = &$other` names a value the two hold together, in a local of its own. No plain local
+/// Gives each variable that `$one = &$other` or `static` names a value its holders hold together, in a local of its own. No plain local
 /// holds such a variable, so every other use of it that reads none is refused.
 pub(super) fn declare_shared(body: &mut Body, statements: &[Statement<'_>], written: &mut Vec<mir::Statement>) {
     if statements
@@ -76,6 +79,9 @@ fn referenced<'arena>(node: Node<'_, 'arena>, names: &mut Vec<&'arena [u8]>) {
     {
         names.extend([one.name, other.name]);
     }
+    if let Node::Static(declared) = node {
+        names.extend(declared.items.iter().map(|item| item.variable().name));
+    }
     node.visit_children(&mut |child| referenced(child, names));
 }
 
@@ -90,6 +96,43 @@ fn lists_variables(node: Node<'_, '_>) -> bool {
 }
 
 impl Front<'_> {
+    /// `static $name = value`: the variable holds the one value of this declaration, which the first call here makes.
+    pub(super) fn declare_static(
+        &mut self,
+        body: &mut Body,
+        declared: &Static<'_>,
+        written: &mut Vec<mir::Statement>,
+    ) -> Result<(), Unsupported> {
+        for item in declared.items.iter() {
+            let variable = item.variable();
+            let Some(&holder) = body.shared.get(variable.name).filter(|_| !body.named.is_empty()) else {
+                return self.refuse(declared, "A `static` variable here");
+            };
+            let class = self.classes.get(self.text).map_or(b"".as_slice(), |class| class.name);
+            let offset = variable.span.start.offset.to_string();
+            let key = [self.file.as_bytes(), class, &body.named, offset.as_bytes()].join(&0);
+            let key = super::boxed(mir::Type::Text, mir::Expression::Text(key));
+
+            let found = mir::Expression::Runtime("sharp_static_found", mir::Type::Object, vec![key.clone()]);
+            written.push(mir::Statement::Set(holder, found));
+            let value = match item {
+                StaticItem::Concrete(item) => self.value_of(body, item.value, mir::Type::Mixed)?,
+                StaticItem::Abstract(_) => mir::Expression::Null(mir::Type::Mixed),
+            };
+            let made = mir::Expression::Runtime("sharp_shared_new", mir::Type::Object, vec![value]);
+            let held = vec![key, mir::Expression::Local(holder)];
+            let kept = mir::Expression::Runtime("sharp_static_keep", mir::Type::Bool, held);
+            written.push(mir::Statement::If {
+                condition: mir::Expression::IsNull(Box::new(mir::Expression::Local(holder))),
+                then: vec![mir::Statement::Set(holder, made), mir::Statement::Evaluate(kept)],
+                otherwise: Vec::new(),
+            });
+            body.set.insert(variable.name.to_vec());
+        }
+
+        Ok(())
+    }
+
     /// What the interpreter runs the code with: what it runs, then each variable by its name and its local.
     pub(super) fn run_from_text(
         &self,
