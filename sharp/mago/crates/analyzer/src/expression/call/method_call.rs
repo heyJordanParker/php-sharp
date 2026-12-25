@@ -662,6 +662,7 @@ fn analyze_method_call<'ctx, 'ast, 'arena>(
 
     if context.dialect.is_sharp() {
         query_lambda::check_include_chain(context, artifacts, object, selector, argument_list);
+        query_lambda::check_upsert_key(context, artifacts, object, selector, argument_list);
     }
 
     if query_filter
