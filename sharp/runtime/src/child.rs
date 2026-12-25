@@ -1,6 +1,7 @@
 //! ext/standard's `proc_open`, for a program given as a list of arguments, with pipes to its input and from its output.
 
 use std::ffi::OsStr;
+use std::io::Write;
 use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::CommandExt;
@@ -37,6 +38,28 @@ pub struct Status {
 /// PHP's `proc_open` of `command`, its standard error written to `errors`, with `create_process_group` as `group`.
 ///
 /// Returns `None`, with PHP's warning, where the program can't start.
+/// PHP's `shell_exec`: what `/bin/sh` writes to standard output running the command, or none with a warning where it
+/// doesn't start. The command reads the program's standard input and writes to its standard error.
+pub fn shell_exec(command: &[u8], warn: &mut Warn<'_>) -> Option<Vec<u8>> {
+    // What the command writes to standard error goes after what `echo` wrote. With standard output closed, there is
+    // nothing to tell it.
+    let _ = std::io::stdout().flush();
+    let shell = Command::new("/bin/sh")
+        .arg("-c")
+        .arg(OsStr::from_bytes(command))
+        .stdin(Stdio::inherit())
+        .stderr(Stdio::inherit())
+        .output();
+
+    let Ok(output) = shell else {
+        warn(&format!("shell_exec(): Unable to execute '{}'", String::from_utf8_lossy(command)));
+
+        return None;
+    };
+
+    Some(output.stdout)
+}
+
 #[must_use]
 pub fn proc_open(command: &[&[u8]], errors: &Stream, group: bool, warn: &mut Warn<'_>) -> Option<Opened> {
     // As PHP does, a program that writes to a closed pipe gets an error, and not a signal.

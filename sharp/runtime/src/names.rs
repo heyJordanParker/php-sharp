@@ -2,18 +2,19 @@
 //!
 //! Compiled code and interpreted code call each other through it. Compiled code declares its own when the program starts, and `eval` and `include` add theirs.
 
-use std::cell::RefCell;
+use std::borrow::Cow;
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::ffi::c_void;
+use std::rc::Rc;
 use std::sync::LazyLock;
 use std::sync::PoisonError;
 use std::sync::RwLock;
 
 use crate::classes::std_class;
 use crate::compiled::with_key;
-use crate::console;
-use crate::ini;
+use crate::handlers;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
 use crate::mixed::text_of;
@@ -35,6 +36,11 @@ impl Words {
         let [word, tag] = value.into_slot();
 
         Self { word, tag }
+    }
+
+    /// The words of the object `header` starts.
+    pub(crate) fn object(header: *const c_void) -> Self {
+        Self { word: header as u64, tag: crate::mixed::OBJECT }
     }
 
     /// The value, with the holder these words had.
@@ -169,6 +175,25 @@ struct Method {
     declared_by: Vec<u8>,
 }
 
+/// A class constant as it was declared. An enum case is one, as in PHP.
+struct Constant {
+    visibility: Visibility,
+    /// The class that declares it, as that class is named.
+    declared_by: Vec<u8>,
+    case: bool,
+    /// Gives the value, when it is asked for.
+    callable: Callable,
+}
+
+/// A class's constant as `class_constant` finds it.
+pub struct ClassConstant {
+    pub visibility: Visibility,
+    pub declared_by: Vec<u8>,
+    /// Whether it is an enum's case.
+    pub case: bool,
+    pub value: Mixed,
+}
+
 #[derive(Default)]
 struct Class {
     /// The name as the class declares it.
@@ -181,6 +206,10 @@ struct Class {
     slots: Vec<Slot>,
     make: Option<Callable>,
     methods: HashMap<Vec<u8>, Method>,
+    /// The constants, by their names, which PHP reads in their own case.
+    constants: HashMap<Vec<u8>, Constant>,
+    /// The interfaces it implements, or that it extends where it is one.
+    interfaces: Vec<Vec<u8>>,
     /// Whether the interpreter runs it, so its objects are no compiled ones.
     interpreted: bool,
 }
@@ -191,6 +220,8 @@ struct Names {
     classes: HashMap<Vec<u8>, Class>,
     /// The class whose objects hold each table, by the table's address.
     tables: HashMap<usize, Vec<u8>>,
+    /// The class each other name `class_alias` gave stands for, both folded.
+    aliases: HashMap<Vec<u8>, Vec<u8>>,
     /// The classes the interpreter runs, whose objects all hold one table, so each object says its class by its place
     /// here.
     interpreted: Vec<Vec<u8>>,
@@ -222,10 +253,11 @@ pub fn declare_class(
     let key = folded(name);
     names.tables.insert(table.addr(), key.clone());
     let above = names.listed(above);
+    let parent = names.named(parent);
     let held = names.classes.entry(key).or_default();
     held.above = above;
     held.name = name.to_vec();
-    held.parent = folded(parent);
+    held.parent = parent;
     held.make = make.map(|call| Callable { call, context });
 }
 
@@ -240,10 +272,11 @@ pub fn declare_interpreted(name: &[u8], parent: &[u8], above: &[Vec<u8>]) -> u32
     let declared = u32::try_from(names.interpreted.len()).unwrap_or_else(|_| panic!("too many classes are declared"));
     names.interpreted.push(key.clone());
     let above = names.listed(above);
+    let parent = names.named(parent);
     let held = names.classes.entry(key).or_default();
     held.above = above;
     held.name = name.to_vec();
-    held.parent = folded(parent);
+    held.parent = parent;
     held.interpreted = true;
 
     declared
@@ -292,6 +325,53 @@ pub fn declare_fields(class: &[u8], fields: &[Field]) {
     });
     let mut names = NAMES.write().unwrap_or_else(PoisonError::into_inner);
     names.classes.entry(folded(class)).or_default().fields = declarations.collect();
+}
+
+/// Declares a constant or an enum case of a class, which `declared_by` declares.
+pub fn declare_constant(
+    class: &[u8],
+    name: &[u8],
+    visibility: Visibility,
+    declared_by: &[u8],
+    case: bool,
+    call: Call,
+    context: *const c_void,
+) {
+    let mut names = NAMES.write().unwrap_or_else(PoisonError::into_inner);
+    let held = names.classes.entry(folded(class)).or_default();
+    if held.name.is_empty() {
+        held.name = class.to_vec();
+    }
+    let callable = Callable { call, context };
+    let constant = Constant { visibility, declared_by: declared_by.to_vec(), case, callable };
+    held.constants.insert(name.to_vec(), constant);
+}
+
+/// Declares the interfaces a class implements, or an interface extends.
+pub fn declare_interfaces(class: &[u8], interfaces: &[&[u8]]) {
+    let mut names = NAMES.write().unwrap_or_else(PoisonError::into_inner);
+    let held = names.classes.entry(folded(class)).or_default();
+    if held.name.is_empty() {
+        held.name = class.to_vec();
+    }
+    held.interfaces = interfaces.iter().map(|interface| folded(interface)).collect();
+}
+
+/// The class's constant of the name: its own, or one it has from a parent or an interface, which a private one is not.
+#[must_use]
+pub fn class_constant(class: &[u8], name: &[u8]) -> Option<ClassConstant> {
+    let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
+    let (visibility, declared_by, case, callable) = {
+        let held = names.constant(&names.named(class), name, true)?;
+
+        (held.visibility, held.declared_by.clone(), held.case, held.callable)
+    };
+    // The value may be what reads another name.
+    drop(names);
+    // SAFETY: what gives a constant's value gives one holder of it.
+    let value = unsafe { run(callable, &[]).take() };
+
+    Some(ClassConstant { visibility, declared_by, case, value })
 }
 
 /// The address of the table the object holds after its count.
@@ -443,6 +523,19 @@ impl Names {
         self.above.extend(above.iter().cloned());
 
         above
+    }
+
+    /// The constant of the name that the class of the folded name `key` declares, or takes from above it.
+    fn constant(&self, key: &[u8], name: &[u8], own: bool) -> Option<&Constant> {
+        let class = self.classes.get(key)?;
+        if let Some(found) = class.constants.get(name)
+            && (own || found.visibility != Visibility::Private)
+        {
+            return Some(found);
+        }
+        let above = std::iter::once(&class.parent).filter(|parent| !parent.is_empty()).chain(&class.interfaces);
+
+        above.into_iter().find_map(|above| self.constant(above, name, false))
     }
 
     /// The highest class above `class` that has the method for classes below it, which a protected call is checked
@@ -622,33 +715,112 @@ pub(crate) fn type_name(value: &Mixed) -> String {
     .to_owned()
 }
 
+/// Where the running call is made: its file and line, the class whose code makes it, and the class `static` means
+/// there. A class is empty where no class holds the code.
+#[derive(Clone, Copy)]
+struct Site {
+    file: *const [u8],
+    line: i64,
+    class: *const [u8],
+    called: *const [u8],
+}
+
+const NOWHERE: Site = Site { file: &[], line: 0, class: &[], called: &[] };
+
 thread_local! {
-    /// The file and line of the text's call that runs.
-    static SITE: RefCell<(Vec<u8>, i64)> = const { RefCell::new((Vec::new(), 0)) };
+    /// The site of the call that runs, whose names live while it does.
+    static SITE: Cell<Site> = const { Cell::new(NOWHERE) };
 }
 
-/// Runs a call a text makes at the line of its file, where a warning the call raises is reported.
-pub fn calling_at<R>(file: &[u8], line: i64, call: impl FnOnce() -> R) -> R {
-    let outer = SITE.replace((file.to_vec(), line));
-    let returned = call();
-    SITE.replace(outer);
+/// Puts the outer call's site back, also when the call unwinds.
+struct Outer(Site);
 
-    returned
-}
-
-/// Writes PHP's warning to the output, at the text's call that raises it, where `error_reporting` asks for warnings.
-pub fn warn(message: &str) {
-    // `E_WARNING`.
-    if ini::error_reporting(None) & 2 == 0 {
-        return;
+impl Drop for Outer {
+    fn drop(&mut self) {
+        SITE.set(self.0);
     }
-    SITE.with_borrow(|(file, line)| {
-        console::write(|output| {
-            write!(output, "\nWarning: {message} in ")?;
-            output.write_all(file)?;
-            writeln!(output, " on line {line}")
-        });
-    });
+}
+
+/// Runs a call a text makes at the line of its file, where a warning the call raises is reported, from code of `class`
+/// where `static` means `called`.
+pub fn calling_at<R>(file: &[u8], line: i64, class: &[u8], called: &[u8], call: impl FnOnce() -> R) -> R {
+    let _outer = Outer(SITE.replace(Site { file, line, class, called }));
+
+    call()
+}
+
+/// Runs `used` with the class whose code makes the running call, and the class `static` means there.
+pub(crate) fn caller<R>(used: impl FnOnce(&[u8], &[u8]) -> R) -> R {
+    let site = SITE.get();
+    // SAFETY: `calling_at` holds the names while its call runs, and puts the outer ones back when it ends.
+    let class = unsafe { &*site.class };
+    // SAFETY: as above.
+    let called = unsafe { &*site.called };
+
+    used(class, called)
+}
+
+/// The class that `self`, `static` or `parent` names in code of `class` where `static` means `called`, or the name
+/// itself.
+fn scope<'held>(name: &'held [u8], class: &'held [u8], called: &'held [u8]) -> Cow<'held, [u8]> {
+    match folded(name).as_slice() {
+        b"self" if !class.is_empty() => Cow::Borrowed(class),
+        b"static" if !called.is_empty() => Cow::Borrowed(called),
+        b"parent" if !class.is_empty() => Cow::Owned(parent_of(class)),
+        _ => Cow::Borrowed(name),
+    }
+}
+
+/// The class that the name stands for where the running call is made.
+pub(crate) fn scoped(name: &[u8]) -> Vec<u8> {
+    caller(|class, called| scope(name, class, called).into_owned())
+}
+
+/// What PHP keeps to call later, with the class that gave it, whose private methods it may name.
+#[derive(Clone)]
+pub(crate) struct Kept {
+    pub callable: Mixed,
+    class: Rc<[u8]>,
+}
+
+impl Kept {
+    /// Keeps what the running call gives.
+    pub fn new(callable: Mixed) -> Self {
+        Self { callable, class: caller(|class, _| Rc::from(class)) }
+    }
+
+    /// As `call_value`, from the class that gave it.
+    pub fn call(&self, arguments: Vec<Mixed>) -> Option<Mixed> {
+        call_from(&self.callable, arguments, &self.class, &self.class)
+    }
+}
+
+/// Whether code of the class `from`, or of none, reaches what `declared_by` declares with the visibility.
+#[must_use]
+pub fn reaches(visibility: Visibility, declared_by: &[u8], from: &[u8]) -> bool {
+    let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
+    let (declaring, from) = (names.named(declared_by), names.named(from));
+    match visibility {
+        Visibility::Public => true,
+        Visibility::Private => from == declaring,
+        Visibility::Protected => {
+            !from.is_empty() && (names.descends(&from, &declaring) || names.descends(&declaring, &from))
+        }
+    }
+}
+
+/// Raises PHP's warning at the text's call: the error handler takes it, or it is written to the output where
+/// `error_reporting` asks for warnings.
+pub fn warn(message: &str) {
+    raise_error(handlers::E_WARNING, message);
+}
+
+/// Raises an error of `level` at the text's call.
+pub(crate) fn raise_error(level: i64, message: &str) {
+    let site = SITE.get();
+    // SAFETY: as in `caller`. The copy outlives what a handler then calls.
+    let file = unsafe { &*site.file }.to_vec();
+    handlers::report(level, message, &file, site.line);
 }
 
 /// Whether a function of the name is declared.
@@ -680,19 +852,67 @@ pub fn class_of(value: &Mixed, of: &[u8]) -> Vec<u8> {
     written.unwrap_or(key).clone()
 }
 
+/// Whether the class has the method, whoever may call it.
+#[must_use]
+pub fn has_method(class: &[u8], method: &[u8]) -> bool {
+    let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
+
+    names.classes.get(&names.named(class)).is_some_and(|held| held.methods.contains_key(&folded(method)))
+}
+
+/// Whether `call_value` of it would call something where the running call is made, as PHP's `is_callable` asks.
+#[must_use]
+pub fn is_callable(value: &Mixed) -> bool {
+    caller(|from, called| {
+        let reached = |class: &[u8], method: &[u8], on_object: bool| {
+            let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
+            let key = names.named(class);
+            let magic: &[u8] = if on_object { b"__call" } else { b"__callstatic" };
+            // With no object, a method that takes one is not called.
+            let takes_object =
+                |held: &Class| held.methods.get(&folded(method)).is_some_and(|held| held.instance) && !on_object;
+            if names.classes.get(&key).is_some_and(takes_object) {
+                return false;
+            }
+
+            !matches!(names.method(&key, method, from, magic), Found::Refused(_))
+        };
+        let of_class = |class: &[u8], method: &[u8]| reached(&scope(class, from, called), method, false);
+        match value {
+            Mixed::Object(_) => reached(&class_of(value, b""), b"__invoke", true),
+            Mixed::String(name) => match name.windows(2).position(|pair| pair == b"::") {
+                Some(at) => of_class(&name[..at], &name[at + 2..]),
+                None => has_function(name),
+            },
+            Mixed::Array(pair) if pair.len() == 2 => {
+                let (Some(holder), Some(Mixed::String(method))) = (pair.get(&Key::Word(0)), pair.get(&Key::Word(1)))
+                else {
+                    return false;
+                };
+                match &holder {
+                    Mixed::Object(_) => reached(&class_of(&holder, b""), &method, true),
+                    Mixed::String(class) => of_class(class, &method),
+                    _ => false,
+                }
+            }
+            _ => false,
+        }
+    })
+}
+
 /// The class the class of the name extends, or nothing.
 #[must_use]
 pub fn parent_of(class: &[u8]) -> Vec<u8> {
     let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
 
-    names.classes.get(&folded(class)).map_or_else(Vec::new, |class| class.parent.clone())
+    names.classes.get(&names.named(class)).map_or_else(Vec::new, |class| class.parent.clone())
 }
 
 /// The name as the class declares it.
 #[must_use]
 pub fn written(class: &[u8]) -> Vec<u8> {
     let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
-    let held = names.classes.get(&folded(class)).filter(|held| !held.name.is_empty());
+    let held = names.classes.get(&names.named(class)).filter(|held| !held.name.is_empty());
 
     held.map_or_else(|| class.to_vec(), |held| held.name.clone())
 }
@@ -710,7 +930,7 @@ pub fn no_scope(word: &[u8]) -> Mixed {
 #[must_use]
 pub fn invoke_scoped(class: &[u8], method: &[u8], this: Mixed, arguments: Vec<Mixed>, from: &[u8]) -> Mixed {
     let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
-    let held = names.classes.get(&folded(class)).and_then(|held| held.methods.get(&folded(method)));
+    let held = names.classes.get(&names.named(class)).and_then(|held| held.methods.get(&folded(method)));
     let instance = held.is_some_and(|held| held.instance) && matches!(this, Mixed::Object(_));
     drop(names);
     let arguments = if instance { std::iter::once(this).chain(arguments).collect() } else { arguments };
@@ -833,15 +1053,14 @@ pub fn is_a(value: &Mixed, class: &[u8]) -> bool {
         None => names.tables.get(&table(object.object())),
     };
 
-    held.is_some_and(|held| names.descends(held, &folded(class)))
+    held.is_some_and(|held| names.descends(held, &names.named(class)))
 }
 
 #[must_use]
 pub fn knows(class: &[u8]) -> bool {
     let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
-    let key = folded(class);
 
-    names.classes.contains_key(&key) || names.above.contains(&key)
+    names.classes.contains_key(&names.named(class)) || names.above.contains(&folded(class))
 }
 
 #[must_use]
@@ -893,8 +1112,9 @@ pub fn call_function(name: &[u8], arguments: &[Words]) -> Words {
 ///
 /// Panics where no class has the name, or it has no such method the caller reaches, nor `__callStatic`.
 pub fn call_static(class: &[u8], method: &[u8], arguments: &[Words], from: &[u8]) -> Words {
+    handlers::load_class(class);
     let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
-    let found = names.method(&folded(class), method, from, b"__callstatic");
+    let found = names.method(&names.named(class), method, from, b"__callstatic");
     drop(names);
 
     match found {
@@ -904,14 +1124,29 @@ pub fn call_static(class: &[u8], method: &[u8], arguments: &[Words], from: &[u8]
     }
 }
 
+/// PHP's `class_alias`: whether the other name was free to stand for the class, which is declared.
+#[must_use]
+pub fn declare_alias(class: &[u8], alias: &[u8]) -> bool {
+    let mut names = NAMES.write().unwrap_or_else(PoisonError::into_inner);
+    let (class, alias) = (names.named(class), folded(alias));
+    if names.classes.contains_key(&alias) || names.aliases.contains_key(&alias) {
+        return false;
+    }
+    names.aliases.insert(alias, class);
+
+    true
+}
+
 /// Makes an object of the class.
 ///
 /// # Panics
 ///
 /// Panics where no class has the name.
 pub fn new(class: &[u8], arguments: &[Words]) -> Words {
-    let found =
-        NAMES.read().unwrap_or_else(PoisonError::into_inner).classes.get(&folded(class)).and_then(|class| class.make);
+    handlers::load_class(class);
+    let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
+    let found = names.classes.get(&names.named(class)).and_then(|class| class.make);
+    drop(names);
 
     match found {
         Some(callable) => run(callable, arguments),
@@ -937,10 +1172,17 @@ pub fn new(class: &[u8], arguments: &[Words]) -> Words {
 pub fn makes(class: &[u8]) -> bool {
     let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
 
-    names.classes.get(&folded(class)).is_some_and(|held| held.make.is_some())
+    names.classes.get(&names.named(class)).is_some_and(|held| held.make.is_some())
 }
 
 impl Names {
+    /// The folded name of the class that the name stands for.
+    fn named(&self, class: &[u8]) -> Vec<u8> {
+        let key = folded(class);
+
+        self.aliases.get(&key).cloned().unwrap_or(key)
+    }
+
     /// The closest class at or above the one of the folded name that is compiled, where PHP throws it.
     fn compiled_above(&self, key: &[u8]) -> Option<Vec<u8>> {
         let mut key = key.to_vec();
@@ -1102,13 +1344,21 @@ pub fn invoke_method(method: &[u8], arguments: Vec<Mixed>, from: &[u8]) -> Mixed
 /// a method's name.
 #[must_use]
 pub fn call_value(callable: &Mixed, arguments: Vec<Mixed>) -> Option<Mixed> {
+    // A method is reached as the code that makes the call reaches it.
+    caller(|class, called| call_from(callable, arguments, class, called))
+}
+
+/// As `call_value`, from code of the class `from`, or of none, where `static` means `called`.
+fn call_from(callable: &Mixed, arguments: Vec<Mixed>, from: &[u8], called: &[u8]) -> Option<Mixed> {
+    let of_class =
+        |class: &[u8], method: &[u8], arguments| invoke_static(&scope(class, from, called), method, arguments, from);
     Some(match callable {
         Mixed::Object(_) => {
             let arguments = std::iter::once(callable.clone()).chain(arguments).collect();
-            invoke_method(b"__invoke", arguments, b"")
+            invoke_method(b"__invoke", arguments, from)
         }
         Mixed::String(name) => match name.windows(2).position(|pair| pair == b"::") {
-            Some(at) => invoke_static(&name[..at], &name[at + 2..], arguments, b""),
+            Some(at) => of_class(&name[..at], &name[at + 2..], arguments),
             None => invoke_function(name, arguments),
         },
         Mixed::Array(pair) => {
@@ -1117,9 +1367,9 @@ pub fn call_value(callable: &Mixed, arguments: Vec<Mixed>) -> Option<Mixed> {
             match holder {
                 object @ Mixed::Object(_) => {
                     let arguments = std::iter::once(object).chain(arguments).collect();
-                    invoke_method(&method, arguments, b"")
+                    invoke_method(&method, arguments, from)
                 }
-                class => invoke_static(&text_of(&class, &mut |_| {}), &method, arguments, b""),
+                class => of_class(&text_of(&class, &mut |_| {}), &method, arguments),
             }
         }
         _ => return None,
@@ -1200,14 +1450,53 @@ pub extern "C" fn sharp_declare_method(
 ) {
     let (class, method) = (std::mem::ManuallyDrop::new(class), std::mem::ManuallyDrop::new(method));
 
-    let visibility = match shape & !INSTANCE {
-        1 => Visibility::Protected,
-        2 => Visibility::Private,
-        _ => Visibility::Public,
-    };
+    let visibility = visibility_of(shape & !INSTANCE);
     let (declared_by, instance) = (std::mem::ManuallyDrop::new(declared_by), shape & INSTANCE != 0);
 
     declare_method(&class, &method, call, context, visibility, &declared_by, instance);
+}
+
+/// The visibility a declaration's number says.
+fn visibility_of(number: u8) -> Visibility {
+    match number {
+        1 => Visibility::Protected,
+        2 => Visibility::Private,
+        _ => Visibility::Public,
+    }
+}
+
+/// The bit of `sharp_declare_constant`'s shape that says the constant is an enum's case.
+pub const CASE: u8 = 0x80;
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_declare_constant(
+    class: Text,
+    name: Text,
+    // The visibility's number, with the high bit set for an enum's case.
+    shape: u8,
+    declared_by: Text,
+    call: Call,
+    context: *const c_void,
+) {
+    let (class, name) = (std::mem::ManuallyDrop::new(class), std::mem::ManuallyDrop::new(name));
+    let declared_by = std::mem::ManuallyDrop::new(declared_by);
+
+    declare_constant(&class, &name, visibility_of(shape & !CASE), &declared_by, shape & CASE != 0, call, context);
+}
+
+/// # Safety
+///
+/// `interfaces` points at `count` names.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_declare_interfaces(class: Text, interfaces: *const Text, count: usize) {
+    let interfaces = if count == 0 {
+        &[]
+    } else {
+        // SAFETY: the caller's contract above.
+        unsafe { std::slice::from_raw_parts(interfaces, count) }
+    };
+    let interfaces: Vec<&[u8]> = interfaces.iter().map(|interface| &**interface).collect();
+    declare_interfaces(&std::mem::ManuallyDrop::new(class), &interfaces);
 }
 
 /// # Safety
