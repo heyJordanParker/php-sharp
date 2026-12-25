@@ -919,7 +919,11 @@ fn run_frames(
                             Err(_) => return Err(Fault::Form),
                         },
                         (By::Static, [class, held, ..]) => names::invoke_static(class, held, given, from),
-                        (By::Function, [held, ..]) => names::invoke_function(held, given),
+                        (By::Function, [held, file, line, ..]) => {
+                            let line =
+                                str::from_utf8(line).ok().and_then(|line| line.parse().ok()).ok_or(Fault::Form)?;
+                            names::calling_at(file, line, || names::invoke_function(held, given))
+                        }
                         (By::Object, [held, ..]) => names::invoke_method(held, given, from),
                         _ => return Err(Fault::Form),
                     };

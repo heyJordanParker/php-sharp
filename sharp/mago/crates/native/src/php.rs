@@ -2833,7 +2833,9 @@ impl<'program> Front<'program> {
             if writes_argument(&name) {
                 return self.refuse(expression, "A call of a function that writes its argument");
             }
-            return self.named_call(body, "sharp_call_function", &[&name], &arguments);
+            let line = self.line_of(expression).to_string();
+            let site = [&name, self.file.as_bytes(), line.as_bytes()];
+            return self.named_call(body, "sharp_call_function", &site, &arguments);
         }
         if let Some(over) = closures::Over::named(&name) {
             return self.over(body, expression, &arguments, over);

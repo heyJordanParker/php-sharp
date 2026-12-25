@@ -2,6 +2,7 @@
 //!
 //! Compiled code and interpreted code call each other through it. Compiled code declares its own when the program starts, and `eval` and `include` add theirs.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::sync::LazyLock;
@@ -9,6 +10,8 @@ use std::sync::PoisonError;
 use std::sync::RwLock;
 
 use crate::compiled::with_key;
+use crate::console;
+use crate::ini;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
 use crate::value::Key;
@@ -454,6 +457,35 @@ fn type_name(value: &Mixed) -> String {
         }
     }
     .to_owned()
+}
+
+thread_local! {
+    /// The file and line of the text's call that runs.
+    static SITE: RefCell<(Vec<u8>, i64)> = const { RefCell::new((Vec::new(), 0)) };
+}
+
+/// Runs a call a text makes at the line of its file, where a warning the call raises is reported.
+pub fn calling_at<R>(file: &[u8], line: i64, call: impl FnOnce() -> R) -> R {
+    let outer = SITE.replace((file.to_vec(), line));
+    let returned = call();
+    SITE.replace(outer);
+
+    returned
+}
+
+/// Writes PHP's warning to the output, at the text's call that raises it, where `error_reporting` asks for warnings.
+pub fn warn(message: &str) {
+    // `E_WARNING`.
+    if ini::error_reporting(None) & 2 == 0 {
+        return;
+    }
+    SITE.with_borrow(|(file, line)| {
+        console::write(|output| {
+            write!(output, "\nWarning: {message} in ")?;
+            output.write_all(file)?;
+            writeln!(output, " on line {line}")
+        });
+    });
 }
 
 /// Whether a function of the name is declared.

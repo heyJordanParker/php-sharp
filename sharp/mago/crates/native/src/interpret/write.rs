@@ -834,6 +834,8 @@ impl Writer<'_> {
                 let parts = match by {
                     By::Look | By::Unset | By::Sited => 0,
                     By::Static | By::Scoped => 2,
+                    // The function's name, then the file and line of the call.
+                    By::Function => 3,
                     _ => 1,
                 };
                 let (named, arguments) = passed.split_at_checked(parts).ok_or("A call of no name")?;
