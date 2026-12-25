@@ -1,6 +1,7 @@
 //! PHP's built-in classes, and the properties of an object the program doesn't hold by its class.
 
 use mago_syntax::cst::Access;
+use mago_syntax::cst::Argument;
 use mago_syntax::cst::ClassLikeMemberSelector;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::Foreach;
@@ -40,12 +41,23 @@ impl Front<'_> {
             return Ok(None);
         }
         let written = new.argument_list.as_ref().map_or(&[][..], |list| list.arguments.as_slice());
-        let mut made = mir::Expression::Runtime("sharp_std_class_new", Type::Mixed, Vec::new());
-        // PHP runs each argument and reads none.
-        for argument in written.iter().rev() {
-            let (argument, _) = self.value(body, argument.value())?;
-            made = mir::Expression::Then(Box::new(argument), Box::new(made));
+        // PHP runs each argument in the order written and reads none.
+        let mut arguments = Vec::with_capacity(written.len());
+        for argument in written {
+            let (value, kind) = self.value(body, argument.value())?;
+            arguments.push(match argument {
+                Argument::Positional(positional) if positional.ellipsis.is_some() => {
+                    self.raises = true;
+                    mir::Expression::Runtime("sharp_unpack", Type::Mixed, vec![super::boxed(kind, value)])
+                }
+                _ => value,
+            });
         }
+        let made = mir::Expression::Runtime("sharp_std_class_new", Type::Mixed, Vec::new());
+        let made = arguments
+            .into_iter()
+            .rev()
+            .fold(made, |made, argument| mir::Expression::Then(Box::new(argument), Box::new(made)));
 
         Ok(Some((made, Type::Mixed)))
     }
@@ -245,6 +257,7 @@ impl Front<'_> {
             }
         };
         let passed = vec![object, name, super::boxed(written.1, written.0)];
+        self.raises = true;
 
         Ok(Some(mir::Statement::Evaluate(mir::Expression::Runtime("sharp_property_set", Type::Mixed, passed))))
     }
