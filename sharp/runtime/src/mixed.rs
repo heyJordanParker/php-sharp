@@ -426,6 +426,39 @@ impl Body for Store {
 
 pub(crate) static ARRAYS: Tables = Tables::of::<Store>(visit_store);
 
+/// Gives each counted value of `values` the holder a copy of their bytes is, and says whether one of them is an array or
+/// an object.
+fn hold_again(values: &[Mixed]) -> bool {
+    let mut cyclic = false;
+    // Most lists hold no counted value, which this asks without a branch a value.
+    let counted = values.iter().fold(false, |counted, value| {
+        counted | !matches!(value, Mixed::Null | Mixed::Bool(_) | Mixed::Int(_) | Mixed::Float(_))
+    });
+    if counted {
+        for value in values {
+            match value {
+                Mixed::Null | Mixed::Bool(_) | Mixed::Int(_) | Mixed::Float(_) => {}
+                Mixed::String(text) => std::mem::forget(text.clone()),
+                Mixed::Resource(resource) => std::mem::forget(resource.clone()),
+                Mixed::Array(array) => {
+                    cyclic = true;
+                    std::mem::forget(array.clone());
+                }
+                Mixed::Object(object) => {
+                    cyclic = true;
+                    std::mem::forget(object.clone());
+                }
+                Mixed::Map(table) | Mixed::Set(table) => {
+                    cyclic = true;
+                    std::mem::forget(table.clone());
+                }
+            }
+        }
+    }
+
+    cyclic
+}
+
 /// Whether a value is one a cycle can run through.
 fn can_cycle(value: &Mixed) -> bool {
     matches!(value, Mixed::Array(_) | Mixed::Map(_) | Mixed::Set(_) | Mixed::Object(_))
@@ -550,46 +583,31 @@ impl Array {
         self.own()
     }
 
-    /// The list of a second holder of each of `values`, made in one pass and one copy of the bytes, as
-    /// `zend_hash_copy` makes it. A clone of each value on its own takes twice as long.
+    /// The list of a second holder of each of `values`.
     pub(crate) fn copy_of(values: &[Mixed]) -> Self {
+        Self::joined(&[values])
+    }
+
+    /// The list of a second holder of each value of each of `lists`, in their order, made in one pass and one copy of
+    /// the bytes each, as `zend_hash_copy` makes it. A clone of each value on its own takes twice as long.
+    pub(crate) fn joined(lists: &[&[Mixed]]) -> Self {
+        let length = lists.iter().map(|values| values.len()).sum();
+        let mut joined = Vec::<Mixed>::with_capacity(length);
         let mut cyclic = false;
-        // Most lists hold no counted value, which this asks without a branch a value.
-        let counted = values.iter().fold(false, |counted, value| {
-            counted | !matches!(value, Mixed::Null | Mixed::Bool(_) | Mixed::Int(_) | Mixed::Float(_))
-        });
-        if counted {
-            for value in values {
-                match value {
-                    Mixed::Null | Mixed::Bool(_) | Mixed::Int(_) | Mixed::Float(_) => {}
-                    Mixed::String(text) => std::mem::forget(text.clone()),
-                    Mixed::Resource(resource) => std::mem::forget(resource.clone()),
-                    Mixed::Array(array) => {
-                        cyclic = true;
-                        std::mem::forget(array.clone());
-                    }
-                    Mixed::Object(object) => {
-                        cyclic = true;
-                        std::mem::forget(object.clone());
-                    }
-                    Mixed::Map(table) | Mixed::Set(table) => {
-                        cyclic = true;
-                        std::mem::forget(table.clone());
-                    }
-                }
-            }
-        }
-        let mut copy = Vec::<Mixed>::with_capacity(values.len());
-        // SAFETY: the copy has room for every value, and does not overlap them.
-        unsafe { std::ptr::copy_nonoverlapping(values.as_ptr(), copy.as_mut_ptr(), values.len()) };
-        // SAFETY: each value is written, and each counted one gained the holder its bytes are above.
-        unsafe { copy.set_len(values.len()) };
-        let array = Reference::new(Store::List(copy));
-        if cyclic {
-            array.colour_as(&ARRAYS);
+        for values in lists {
+            cyclic |= hold_again(values);
+            // SAFETY: the list has room for every value of every list, and does not overlap them.
+            unsafe { std::ptr::copy_nonoverlapping(values.as_ptr(), joined.as_mut_ptr().add(joined.len()), values.len()) };
+            // SAFETY: each value is written, and each counted one gained the holder its bytes are above.
+            unsafe { joined.set_len(joined.len() + values.len()) };
         }
 
-        Self(array)
+        Self::of_list(joined, cyclic)
+    }
+
+    /// An empty array with room for `entries` of a list, or of the table it becomes.
+    pub(crate) fn with_room(entries: usize) -> Self {
+        Self::of_list(Vec::with_capacity(entries), false)
     }
 
     /// The list of `values`, none of which is an array or an object, so no value is read to see.
@@ -699,6 +717,7 @@ impl Array {
         let store = self.own();
         if let Store::List(values) = store {
             let mut table = Keyed::of_mixed();
+            table.reserve(values.capacity());
             for (at, value) in (0..).zip(std::mem::take(values)) {
                 table.put(Key::Word(at), value.into_slot());
             }
