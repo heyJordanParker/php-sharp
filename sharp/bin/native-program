@@ -6017,5 +6017,288 @@ true
 OUTPUT
 echo "The native program's constructors ran as expected."
 
+# `parse` of a value of any type: a class, a struct, enums with and without data, a family and collections, each
+# bad part under its path, and a class value's own class.
+cd "$project"
+"$sharp" new console parsed-app
+cd parsed-app
+cat > app/Base.sharp <<'SHARP'
+namespace App;
+
+internal class Base
+{
+    public Base(public int id { get; }) { }
+
+    public virtual string told() => `base ${this.id}`;
+}
+SHARP
+cat > app/Cart.sharp <<'SHARP'
+namespace App;
+
+internal class Cart
+{
+    public Cart(
+        public Level level { get; },
+        public Level? other { get; },
+        public Line? line { get; },
+        public Map<string, Line> named { get; },
+        public List<List<Line>> grid { get; },
+        public List<Payment> methods { get; },
+        public List<Shape> shapes { get; },
+        public Cart? next { get; } = null,
+    ) { }
+}
+SHARP
+cat > app/Child.sharp <<'SHARP'
+namespace App;
+
+internal final class Child : Base
+{
+    public Child(int id, public string name { get; }) : super(id) { }
+
+    public override string told() => `child ${this.id} ${this.name}`;
+}
+SHARP
+cat > app/Color.sharp <<'SHARP'
+namespace App;
+
+internal enum Color
+{
+    case Red;
+    case Green;
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        this.show([
+            "level": 2,
+            "named": ["a": ["sku": "x"], "b": ["sku": "y", "count": 3]],
+            "grid": [[["sku": "g"]], []],
+            "methods": [["type": "card", "last4": "42"], ["type": "bank", "iban": "I"], ["type": "cash"]],
+            "shapes": [["kind": "square", "side": 2], ["kind": "disc", "radius": 1]],
+        ]);
+        this.show([
+            "level": 3,
+            "other": "1",
+            "line": 4,
+            "named": ["a": 1],
+            "grid": [[["sku": 1], 2], 3, ["a": 1]],
+            "methods": [["type": "gold"], [], ["type": "card"], 4, ["type": 5]],
+            "shapes": [["kind": "blob"], ["kind": "square"]],
+            "next": ["level": 1],
+        ]);
+        this.one(typeof(Color).parse("Red").ok() == null);
+        this.console.writeLine(match (typeof(Color).parse("Red")) {
+            Result.Ok(Color color) => "ok",
+            Result.Err(ParseError error) => error.message,
+        });
+        this.console.writeLine(match (typeof(List<Line>).parse([["sku": "a"], ["count": 1]])) {
+            Result.Ok(List<Line> lines) => `${lines.count()}`,
+            Result.Err(ParseError error) => error.message,
+        });
+        this.console.writeLine(Store.read<Line>(["sku": "s"]).sku + (typeof(Disc) == typeof(Square) ? "?" : ""));
+        this.order(["customerId": "abc"]);
+        this.order([
+            "customerId": 1,
+            "plan_code": "gold",
+            "coupon": 5,
+            "lines": [["sku": "a"], ["count": "x"], 3],
+            "total": 2,
+            "tags": ["a": "b"],
+        ]);
+        this.order(["customerId": 7, "plan_code": "pro", "lines": [["sku": "a", "count": 2]], "note": "n", "extra": 1]);
+        this.order(5);
+        this.order(null);
+        Base plain = new Base(1);
+        Base child = new Child(2, "two");
+        this.based(plain, ["id": 3, "name": "three"]);
+        this.based(child, ["id": 4, "name": "four"]);
+        this.based(child, ["id": 5]);
+    }
+
+    private void one(bool value)
+    {
+        this.console.writeLine(`${value}`);
+    }
+
+    private void show(Any? value)
+    {
+        this.console.writeLine(match (typeof(Cart).parse(value)) {
+            Result.Ok(Cart cart) => this.print(cart),
+            Result.Err(ParseError error) => error.message,
+        });
+    }
+
+    private string print(Cart cart)
+    {
+        const named = cart.named.values().map(line => `${line.sku}${line.count}`).join(",");
+        const methods = cart.methods.map(method => match (method) {
+            Payment.Card(string last4) => `card ${last4}`,
+            Payment.Bank(string iban, int? branch) => `bank ${iban} ${branch ?? 0}`,
+            Payment.Cash => "cash",
+        }).join(",");
+        const shapes = cart.shapes.map(shape => shape.name()).join(",");
+
+        return `${cart.level == Level.High} ${cart.other == null} ${named} ${cart.grid.count()} [${methods}] ${shapes}`;
+    }
+
+    private void order(Any? value)
+    {
+        this.console.writeLine(this.shown(typeof(Order).parse(value)));
+    }
+
+    private string shown(Result<Order, ParseError> read) => match (read) {
+        Result.Ok(Order order) => this.told(order),
+        Result.Err(ParseError error) => error.message,
+    };
+
+    private string told(Order order)
+    {
+        const lines = order.lines.map(line => `${line.sku}x${line.count}`).join(",");
+        return `${order.customerId} ${order.plan == Plan.Pro} ${order.coupon ?? "-"} [${lines}] ${order.total == 0.5} ${order.note}`;
+    }
+
+    private void based(Base held, Map<string, Any?> data)
+    {
+        this.console.writeLine(match (Class.of(held).parse(data)) {
+            Result.Ok(Base read) => read.told(),
+            Result.Err(ParseError error) => error.message,
+        });
+    }
+}
+SHARP
+cat > app/Disc.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Key;
+
+[Key("disc")]
+internal final class Disc : Shape
+{
+    public Disc(public float radius { get; }) { }
+
+    public override string name() => "disc";
+}
+SHARP
+cat > app/Level.sharp <<'SHARP'
+namespace App;
+
+internal enum Level : int
+{
+    case Low = 1;
+    case High = 2;
+}
+SHARP
+cat > app/Line.sharp <<'SHARP'
+namespace App;
+
+internal struct Line
+{
+    public Line(public string sku { get; }, public int count { get; } = 1) { }
+}
+SHARP
+cat > app/Order.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Key;
+
+internal class Order
+{
+    public Order(
+        public int customerId { get; },
+        [Key("plan_code")] public Plan plan { get; },
+        public string? coupon { get; },
+        public List<Line> lines { get; },
+        public float total { get; } = 0.5,
+    ) { }
+
+    public string note { get; private set; } = "none";
+    public Map<string, int> tags { get; set; } = [:];
+}
+SHARP
+cat > app/Payment.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Key;
+import Sharp.Tag;
+
+[Tag("type")]
+internal enum Payment
+{
+    [Key("card")] case Card(string last4);
+    [Key("bank")] case Bank(string iban, int? branch);
+    [Key("cash")] case Cash;
+}
+SHARP
+cat > app/Plan.sharp <<'SHARP'
+namespace App;
+
+internal enum Plan : string
+{
+    case Basic = "basic";
+    case Pro = "pro";
+}
+SHARP
+cat > app/Shape.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Tag;
+
+[Tag("kind")]
+internal abstract class Shape
+{
+    public abstract string name();
+}
+SHARP
+cat > app/Square.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Key;
+
+[Key("square")]
+internal final class Square : Shape
+{
+    public Square(public int side { get; }) { }
+
+    public override string name() => "square";
+}
+SHARP
+cat > app/Store.sharp <<'SHARP'
+namespace App;
+
+internal final class Store
+{
+    public static T read<T : Object>(Any? value) => typeof(T).parse(value).unwrap();
+}
+SHARP
+"$sharp" debug native "$project/parsed" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/parsed" > parsed.out
+diff - parsed.out <<'OUTPUT'
+true true x1,y3 2 [card 42,bank I 0,cash] square,disc
+level: expected 1 or 2, got int 3; other: expected 1, 2 or null, got string '1'; line: expected App.Line?, got int 4; named["a"]: expected App.Line, got int 1; grid[0][0].sku: expected string, got int 1; grid[0][1]: expected App.Line, got int 2; grid[1]: expected List<App.Line>, got int 3; grid[2]: expected List<App.Line>, got object Sharp.Map; methods[0].type: expected bank, card or cash, got string 'gold'; methods[1].type: missing; methods[2].last4: missing; methods[4].type: expected bank, card or cash, got int 5; methods[3]: expected App.Payment, got int 4; shapes[0].kind: expected disc or square, got string 'blob'; shapes[1].side: missing; next.named: missing; next.grid: missing; next.methods: missing; next.shapes: missing
+true
+expected App.Color, got string 'Red'
+[1].sku: missing
+s
+customerId: expected int, got string 'abc'; plan_code: missing; lines: missing
+plan_code: expected basic or pro, got string 'gold'; coupon: expected string?, got int 5; lines[1].sku: missing; lines[1].count: expected int, got string 'x'; lines[2]: expected App.Line, got int 3; tags["a"]: expected int, got string 'b'
+7 true - [ax2] true n
+expected App.Order, got int 5
+expected App.Order, got null
+base 3
+child 4 four
+name: missing
+OUTPUT
+echo "The native program's reading of values ran as expected."
+
 cd "$root"
 "$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" sharp/bin/spec --native "$SHARP_RUNTIME_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES" "$sharp"

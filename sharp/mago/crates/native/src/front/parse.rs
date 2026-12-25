@@ -1,19 +1,175 @@
-//! `List<T>.parse`, `Map<K, V>.parse` and `Set<T>.parse`: the collection a value of any type holds, or each part that
-//! doesn't fit, as a `Result`, spec section 10.
+//! `parse(value)`, spec section 10: the value of a type that a value of any type holds, or one `ParseError` that lists
+//! each bad part under its path, as a `Result`.
+//!
+//! Each type the program reads has one function, its reader. A reader takes the value, the path it stands at, and two
+//! `ParseError`s: one for the problems of the structs and classes it reads, and one for the problems of the value
+//! itself, which the caller adds after those.
 
+use std::fmt::Write;
+
+use mago_span::HasSpan;
 use mago_syntax::cst::Argument;
 use mago_syntax::cst::ArgumentList;
 use mago_syntax::cst::Expression;
+use mago_word::word;
 
 use super::Body;
 use super::CONSTRUCTOR;
 use super::Concrete;
+use super::Declared;
 use super::Front;
 use super::Instance;
+use super::Kind;
+use super::Tables;
 use super::Unsupported;
 use super::any::any_shape;
+use super::reflect::by_text;
 use crate::mir;
 use crate::mir::Type;
+
+/// The parameters of a reader.
+const INPUT: mir::Local = mir::Local(0);
+const PATH: mir::Local = mir::Local(1);
+const PROBLEMS: mir::Local = mir::Local(2);
+const WALK: mir::Local = mir::Local(3);
+
+/// The library's `ParseError`, as a reader makes and fills one.
+#[derive(Clone, Copy)]
+struct Errors {
+    class: mir::ClassId,
+    build: mir::FunctionId,
+    fields: usize,
+}
+
+impl Errors {
+    fn new_one(self) -> mir::Expression {
+        let empty = mir::Expression::Table { key: Type::Text, values: mir::Element::Counted, entries: Vec::new() };
+
+        mir::Expression::New(self.class, self.build, vec![empty])
+    }
+
+    fn fields(self, holder: mir::Local) -> mir::Expression {
+        mir::Expression::Field(Box::new(local(holder)), self.class, self.fields)
+    }
+
+    fn place(self, holder: mir::Local) -> mir::Place {
+        mir::Place::Field(local(holder), self.class, self.fields)
+    }
+
+    /// Records `problem` at `path` in the holder.
+    fn note(self, holder: mir::Local, path: mir::Expression, problem: mir::Expression) -> mir::Statement {
+        let put =
+            mir::Expression::Put(Box::new(self.place(holder)), Box::new(path), Some(Box::new(problem)), Type::Text);
+
+        mir::Statement::Evaluate(put)
+    }
+
+    /// Adds each problem of the `Map` `found` to the holder, under `path`.
+    fn merge(self, holder: mir::Local, found: mir::Expression, path: mir::Expression) -> mir::Statement {
+        let merge = mir::Expression::Mutate("sharp_parse_merge", Box::new(self.place(holder)), vec![found, path], None);
+
+        mir::Statement::Evaluate(merge)
+    }
+}
+
+/// A function being written.
+struct Written {
+    locals: Vec<Type>,
+    body: Vec<mir::Statement>,
+}
+
+impl Written {
+    fn local(&mut self, kind: Type) -> mir::Local {
+        self.locals.push(kind);
+
+        mir::Local(self.locals.len() - 1)
+    }
+
+    /// Records in the walk's problems that the value is not what `expected` names, and gives `nothing`.
+    fn refuse(&mut self, errors: Errors, expected: &str, nothing: mir::Expression) {
+        let given = vec![local(INPUT), text(expected)];
+        let problem = mir::Expression::Runtime("sharp_parse_problem", Type::Text, given);
+        self.body.push(errors.note(WALK, local(PATH), problem));
+        self.body.push(mir::Statement::Return(Some(nothing)));
+    }
+}
+
+fn local(held: mir::Local) -> mir::Expression {
+    mir::Expression::Local(held)
+}
+
+fn text(written: impl AsRef<[u8]>) -> mir::Expression {
+    mir::Expression::Text(written.as_ref().to_vec())
+}
+
+fn number(written: i64) -> mir::Expression {
+    mir::Expression::Int(written)
+}
+
+fn equal(kind: Type, left: mir::Expression, right: mir::Expression) -> mir::Expression {
+    mir::Expression::Binary(mir::Binary::Equal, kind, Box::new(left), Box::new(right))
+}
+
+fn when(condition: mir::Expression, then: Vec<mir::Statement>) -> mir::Statement {
+    mir::Statement::If { condition, then, otherwise: Vec::new() }
+}
+
+fn give(value: mir::Expression) -> mir::Statement {
+    mir::Statement::Return(Some(value))
+}
+
+/// What a reader that read nothing gives, which no code reads.
+fn nothing(kind: Type) -> mir::Expression {
+    match kind {
+        Type::Int => number(0),
+        Type::Float => mir::Expression::Float(0.0),
+        Type::Bool => mir::Expression::Bool(false),
+        kind => mir::Expression::Null(kind),
+    }
+}
+
+fn not_compiled(written: &str, kind: Type) -> mir::Expression {
+    let message = text(format!("`parse` of {written} is not compiled yet."));
+    let error = mir::Expression::Exception(mir::Exception::Error, Box::new(message));
+
+    mir::Expression::Throw(Box::new(error), kind)
+}
+
+/// The path of the key below the path of the value being read, as "lines.sku", or "sku" for the whole value's.
+fn below(key: &[u8]) -> mir::Expression {
+    let whole = equal(Type::Text, local(PATH), text(""));
+    let joined = mir::Expression::Join(vec![local(PATH), text("."), text(key)]);
+
+    mir::Expression::Conditional(Box::new(whole), Box::new(text(key)), Box::new(joined))
+}
+
+/// The names as a problem lists them: "h1, h2 or null".
+fn listed(names: &[String]) -> String {
+    let mut written = String::new();
+    for (at, name) in names.iter().enumerate() {
+        let joint = match at {
+            0 => "",
+            _ if at + 1 == names.len() => " or ",
+            _ => ", ",
+        };
+        let _ = write!(written, "{joint}{name}");
+    }
+
+    written
+}
+
+/// Whether `sharp_parse` reads the type whole: it holds no object, its `Map`s have `string` keys, and its `Set`s hold
+/// `int`s or `string`s.
+fn scalars(kind: &Concrete) -> bool {
+    match kind {
+        Concrete::Value(Type::Int | Type::Float | Type::Bool | Type::Text | Type::Mixed) => true,
+        Concrete::Nullable(held) => scalars(held),
+        Concrete::List(element) => scalars(element),
+        Concrete::Map(key, value) => key.kind() == Type::Text && scalars(value),
+        Concrete::Set(element) => matches!(**element, Concrete::Value(Type::Int | Type::Text)),
+        _ => false,
+    }
+}
 
 impl Front<'_, '_> {
     /// Whether `class` is `List`, `Map` or `Set`.
@@ -28,7 +184,7 @@ impl Front<'_, '_> {
         matches!(name.as_slice(), b"sharp\\list" | b"sharp\\map" | b"sharp\\set")
     }
 
-    /// The `Result` the call of `parse` gives, which is `Ok` of the collection or `Err` of a `ParseError`.
+    /// `List<T>.parse(value)`, whose `Result` the call gives.
     pub(super) fn parsed(
         &self,
         body: &mut Body<'_>,
@@ -39,37 +195,604 @@ impl Front<'_, '_> {
         let (Some(Argument::Positional(value)), None) = (given.next(), given.next()) else {
             return self.refuse(expression, "A `parse` with named arguments");
         };
+        let value = self.expression_as(body, value.value, Some(Type::Mixed))?;
+
+        self.parse_of(body, expression, None, value)
+    }
+
+    /// `Internal.parseAs(type, value, false)`, which the library's `parse` methods call.
+    pub(super) fn parsed_as(
+        &self,
+        body: &mut Body<'_>,
+        expression: &Expression<'_>,
+        arguments: &ArgumentList<'_>,
+    ) -> Result<mir::Expression, Unsupported> {
+        let mut given = arguments.arguments.iter();
+        let (Some(Argument::Positional(class)), Some(Argument::Positional(value)), Some(Argument::Positional(read))) =
+            (given.next(), given.next(), given.next())
+        else {
+            return self.refuse(expression, "A `parse` with named arguments");
+        };
+        if !matches!(self.expression(body, read.value)?, mir::Expression::Bool(false)) {
+            return self.refuse(expression, "A `parse` of text, as `Query.parse` is");
+        }
+        let class = self.expression(body, class.value)?;
+        let value = self.expression_as(body, value.value, Some(Type::Mixed))?;
+
+        self.parse_of(body, expression, Some(class), value)
+    }
+
+    /// The `Result` the call gives for `value`: its type's, or the type's of the class value `class` when the class
+    /// value can name one below it.
+    fn parse_of(
+        &self,
+        body: &Body<'_>,
+        expression: &Expression<'_>,
+        class: Option<mir::Expression>,
+        value: mir::Expression,
+    ) -> Result<mir::Expression, Unsupported> {
         let tables = body.tables;
         let read = self.class_of(body, expression).and_then(|result| result.arguments.into_iter().next());
-        let shape = read.as_ref().filter(|read| parses(read)).and_then(any_shape);
-        let (Some(read), Some(shape)) = (read, shape) else {
-            return self.refuse(expression, "A `parse` into a collection of these values");
+        let Some(read) = read else {
+            return self.refuse(expression, "A `parse` whose `Result` has no known type");
         };
         let ok = self.data_case(body, expression, b"sharp\\result", b"Ok");
         let err = self.data_case(body, expression, b"sharp\\result", b"Err");
-        let error = Instance { class: b"sharp\\parseerror".to_vec(), arguments: Vec::new() };
-        let (Some((ok, _)), Some((err, _)), Some(error_class)) = (ok, err, self.info(tables, &error)) else {
+        let (Some((ok, _)), Some((err, _)), Some(errors)) = (ok, err, self.errors(tables)) else {
             return self.refuse(expression, "A `parse` without the library's `Result`");
         };
-        let ok_instance = case_of(b"ok", &ok.arguments);
-        let err_instance = case_of(b"err", &err.arguments);
-        let (Some(ok_made), Some(err_made), Some(error_made)) = (
-            self.method_of(tables, &ok_instance, CONSTRUCTOR, Vec::new()),
-            self.method_of(tables, &err_instance, CONSTRUCTOR, Vec::new()),
-            self.method_of(tables, &error, CONSTRUCTOR, Vec::new()),
-        ) else {
+        let made = |instance: Instance| self.method_of(tables, &instance, CONSTRUCTOR, Vec::new());
+        let (Some(ok_made), Some(err_made)) =
+            (made(case_of(b"ok", &ok.arguments)), made(case_of(b"err", &err.arguments)))
+        else {
             return self.refuse(expression, "A `parse` without the library's `Result`");
         };
-        let value = self.expression_as(body, value.value, Some(Type::Mixed))?;
-        let collection = body.temporary(read.kind());
-        let problems = body.temporary(Type::Table { text: true, values: mir::Element::Counted });
-        let fits = mir::Expression::Parsed(shape, Box::new(value), collection, problems);
-        let fitted = mir::Expression::New(ok.id, ok_made.id, vec![mir::Expression::Local(collection)]);
-        let failure = mir::Expression::New(error_class.id, error_made.id, vec![mir::Expression::Local(problems)]);
-        let failed = mir::Expression::New(err.id, err_made.id, vec![failure]);
+        let below = class.is_some().then(|| self.classes_below(tables, &read)).flatten();
+        let name = format!("parse {read:?} {}", below.is_some());
+        let call = |function, class: Option<mir::Expression>, value| {
+            let arguments = match class {
+                Some(class) if below.is_some() => vec![class, value],
+                Some(class) => return then(class, mir::Expression::Call(function, vec![value])),
+                None => vec![value],
+            };
 
-        Ok(mir::Expression::Conditional(Box::new(fits), Box::new(fitted), Box::new(failed)))
+            mir::Expression::Call(function, arguments)
+        };
+        if let Some(function) = tables.reflection(&name) {
+            return Ok(call(function, class, value));
+        }
+
+        let parameters = if below.is_some() { vec![Type::Text, Type::Mixed] } else { vec![Type::Mixed] };
+        let taken = parameters.len();
+        let mut written = Written { locals: parameters, body: Vec::new() };
+        let input = mir::Local(taken - 1);
+        let problems = written.local(Type::Object);
+        let walk = written.local(Type::Object);
+        written.body.push(mir::Statement::Set(problems, errors.new_one()));
+        written.body.push(mir::Statement::Set(walk, errors.new_one()));
+        let reading =
+            |function| mir::Expression::Call(function, vec![local(input), text(""), local(problems), local(walk)]);
+        let held = match &below {
+            None => {
+                let reader = self
+                    .reader(tables, &read, false)
+                    .map_err(|construct| self.unsupported(expression.span().start.offset, construct))?;
+
+                reading(reader)
+            }
+            Some(classes) => {
+                let mut arms = Vec::new();
+                for (class_text, instance) in classes {
+                    let reader = self.reader(tables, &Concrete::Object(instance.clone()), false);
+                    let named = String::from_utf8_lossy(class_text);
+                    let arm = reader.map_or_else(|_| not_compiled(&named, Type::Object), &reading);
+                    arms.push((class_text.clone(), arm));
+                }
+
+                by_text(arms, mir::Local(0), &not_compiled("this class", Type::Object))
+            }
+        };
+        let out = written.local(read.kind());
+        written.body.push(mir::Statement::Set(out, held));
+        written.body.push(errors.merge(problems, errors.fields(walk), text("")));
+        let sound = equal(Type::Int, mir::Expression::Size(Box::new(errors.fields(problems))), number(0));
+        written.body.push(when(sound, vec![give(mir::Expression::New(ok.id, ok_made.id, vec![local(out)]))]));
+        written.body.push(give(mir::Expression::New(err.id, err_made.id, vec![local(problems)])));
+        let function = tables.number_function();
+        tables.keep_reflection(name, function);
+        tables.write_reflection("parse", function, taken, written.locals, Type::Object, written.body);
+
+        Ok(call(function, class, value))
     }
+
+    /// Each class a class value of the type can name, by its text, when it can name more than the type itself.
+    fn classes_below(&self, tables: &Tables, read: &Concrete) -> Option<Vec<(Vec<u8>, Instance)>> {
+        let bound = match read {
+            Concrete::Value(Type::Object) => None,
+            Concrete::Object(instance) if instance.arguments.is_empty() => Some(instance.class.clone()),
+            _ => return None,
+        };
+        // The codebase keys a PHP# class by its name as written.
+        let keyed = |template: &Declared| {
+            let written = template.name.iter().map(|byte| if *byte == b'.' { b'\\' } else { *byte });
+
+            self.codebase.class_key(word(written.collect::<Vec<_>>().as_slice()))
+        };
+        let parent = bound.as_ref().and_then(|class| tables.templates.get(class)).map(keyed);
+        let mut found = Vec::new();
+        for (key, template) in &tables.templates {
+            if !template.type_parameters.is_empty() || template.is_abstract || template.variant.is_some() {
+                continue;
+            }
+            if parent.is_some_and(|parent| !self.codebase.is_instance_of(keyed(template), parent)) {
+                continue;
+            }
+            let instance = Instance { class: key.clone(), arguments: Vec::new() };
+            let class = Concrete::Object(instance.clone());
+            if let Some(text) = super::type_of::type_text(&tables.templates, &tables.interfaces, &class) {
+                found.push((text, instance));
+            }
+        }
+        let only_itself = found.len() == 1 && found.iter().all(|(_, instance)| bound.as_ref() == Some(&instance.class));
+        let is_family = bound.as_ref().is_some_and(|class| !variants(tables, class).is_empty());
+
+        (!only_itself && !is_family).then_some(found)
+    }
+
+    fn errors(&self, tables: &Tables) -> Option<Errors> {
+        let instance = Instance { class: b"sharp\\parseerror".to_vec(), arguments: Vec::new() };
+        let info = self.info(tables, &instance)?;
+        let build = self.method_of(tables, &instance, CONSTRUCTOR, Vec::new())?;
+        let fields = info.fields.get(b"fields".as_slice())?.0;
+
+        Some(Errors { class: info.id, build: build.id, fields })
+    }
+
+    /// The reader of the type, or of its `T?` when `nullable`, or what it holds that is not compiled.
+    fn reader(&self, tables: &Tables, read: &Concrete, nullable: bool) -> Result<mir::FunctionId, &'static str> {
+        if let Concrete::Nullable(held) = read {
+            return self.reader(tables, held, true);
+        }
+        let name = format!("read {read:?} {nullable}");
+        if let Some(function) = tables.reflection(&name) {
+            return Ok(function);
+        }
+        // The number is kept before the body is written, so a class that holds its own kind reads itself.
+        let function = tables.number_function();
+        tables.keep_reflection(name, function);
+        let kind = if nullable { read.kind().maybe() } else { read.kind() };
+        let parameters = vec![Type::Mixed, Type::Text, Type::Object, Type::Object];
+        let mut written = Written { locals: parameters, body: Vec::new() };
+        let done = self.read_into(tables, read, nullable, &mut written);
+        if done.is_err() {
+            written.body = vec![give(not_compiled("this type", kind))];
+        }
+        tables.write_reflection("read", function, 4, written.locals, kind, written.body);
+
+        done.map(|()| function)
+    }
+
+    fn read_into(
+        &self,
+        tables: &Tables,
+        read: &Concrete,
+        nullable: bool,
+        written: &mut Written,
+    ) -> Result<(), &'static str> {
+        const UNREAD: &str = "A `parse` of this type";
+
+        let errors = self.errors(tables).ok_or("A `parse` without the library's `ParseError`")?;
+        let kind = if nullable { read.kind().maybe() } else { read.kind() };
+        let some = |value| match kind {
+            Type::MaybeInt | Type::MaybeFloat | Type::MaybeBool => mir::Expression::Some(Box::new(value)),
+            _ => value,
+        };
+        if nullable {
+            let null = mir::Expression::IsNull(Box::new(local(INPUT)));
+            written.body.push(when(null, vec![give(mir::Expression::Null(kind))]));
+        }
+        let mut expected = spelled(tables, read).ok_or(UNREAD)?;
+        if nullable {
+            expected.push('?');
+        }
+        let is = |kind| mir::Expression::IsKind(kind, Box::new(local(INPUT)));
+        let unboxed = |kind| mir::Expression::Unboxed(kind, Box::new(local(INPUT)));
+        match read {
+            Concrete::Value(Type::Mixed) => written.body.push(give(local(INPUT))),
+            Concrete::Value(scalar @ (Type::Int | Type::Float | Type::Bool | Type::Text)) => {
+                written.body.push(when(is(*scalar), vec![give(some(unboxed(*scalar)))]));
+                if *scalar == Type::Float {
+                    let widened = mir::Expression::IntToFloat(Box::new(unboxed(Type::Int)));
+                    written.body.push(when(is(Type::Int), vec![give(some(widened))]));
+                }
+                written.refuse(errors, &expected, nothing(kind));
+            }
+            Concrete::List(_) | Concrete::Map(..) | Concrete::Set(_) if scalars(read) => {
+                let whole = if nullable { Concrete::Nullable(Box::new(read.clone())) } else { read.clone() };
+                let shape = any_shape(&whole).ok_or(UNREAD)?;
+                let out = written.local(kind);
+                let found = written.local(Type::Table { text: true, values: mir::Element::Counted });
+                let fits = mir::Expression::Parsed(shape, Box::new(local(INPUT)), out, found);
+                written.body.push(when(fits, vec![give(local(out))]));
+                written.body.push(errors.merge(WALK, local(found), local(PATH)));
+                written.body.push(give(nothing(kind)));
+            }
+            Concrete::List(element) => self.read_elements(tables, errors, element, None, &expected, written)?,
+            Concrete::Map(key, value) if key.kind() == Type::Text => {
+                self.read_elements(tables, errors, value, Some(read.kind()), &expected, written)?;
+            }
+            Concrete::Object(instance) => self.read_object(tables, errors, instance, nullable, &expected, written)?,
+            _ => return Err(UNREAD),
+        }
+
+        Ok(())
+    }
+
+    /// Reads each element of a `List`, or each value of the `Map` of the type `table`.
+    fn read_elements(
+        &self,
+        tables: &Tables,
+        errors: Errors,
+        element: &Concrete,
+        table: Option<Type>,
+        expected: &str,
+        written: &mut Written,
+    ) -> Result<(), &'static str> {
+        let reader = self.reader(tables, element, false)?;
+        let held = element.kind();
+        let shaped = written.local(Type::Int);
+        let asked = mir::Expression::Runtime("sharp_parse_kind", Type::Int, vec![local(INPUT)]);
+        written.body.push(mir::Statement::Set(shaped, asked));
+        let wrong = match table {
+            // An array, a list or not.
+            Some(_) => mir::Expression::Or(
+                Box::new(equal(Type::Int, local(shaped), number(0))),
+                Box::new(equal(Type::Int, local(shaped), number(2))),
+            ),
+            None => mir::Expression::Binary(mir::Binary::Less, Type::Int, Box::new(local(shaped)), Box::new(number(3))),
+        };
+        let kind = table.unwrap_or(Type::List(held.element()));
+        let mut refused = Written { locals: Vec::new(), body: Vec::new() };
+        refused.refuse(errors, expected, nothing(kind));
+        written.body.push(when(wrong, refused.body));
+
+        let (symbol, key) = match table {
+            Some(_) => ("sharp_parse_keys", Type::Text),
+            None => ("sharp_parse_entries", Type::Mixed),
+        };
+        let entries = written.local(Type::List(key.element()));
+        let index = written.local(Type::Int);
+        let each = written.local(key);
+        let path = written.local(Type::Text);
+        let before = written.local(Type::Int);
+        let item = written.local(held);
+        let out = written.local(kind);
+        let asked = mir::Expression::Runtime(symbol, Type::List(key.element()), vec![local(INPUT)]);
+        written.body.push(mir::Statement::Set(entries, asked));
+        written.body.push(mir::Statement::Set(index, number(0)));
+        let empty = match table {
+            Some(_) => mir::Expression::Table { key: Type::Text, values: held.element(), entries: Vec::new() },
+            None => mir::Expression::List(held.element(), Vec::new()),
+        };
+        written.body.push(mir::Statement::Set(out, empty));
+
+        let count = || {
+            let size = |holder| Box::new(mir::Expression::Size(Box::new(errors.fields(holder))));
+
+            mir::Expression::Binary(mir::Binary::Add, Type::Int, size(PROBLEMS), size(WALK))
+        };
+        let at = mir::Expression::Index(Box::new(local(entries)), Box::new(local(index)), key);
+        let (value, named) = match table {
+            Some(_) => {
+                let given = vec![local(INPUT), local(each)];
+                let value = mir::Expression::Runtime("sharp_parse_get", Type::Mixed, given);
+
+                (value, mir::Expression::Join(vec![local(PATH), text("[\""), local(each), text("\"]")]))
+            }
+            None => {
+                let place = mir::Expression::IntToText(Box::new(local(index)));
+
+                (local(each), mir::Expression::Join(vec![local(PATH), text("["), place, text("]")]))
+            }
+        };
+        let read = mir::Expression::Call(reader, vec![value, local(path), local(PROBLEMS), local(WALK)]);
+        let kept = match table {
+            Some(_) => {
+                let place = Box::new(mir::Place::Local(out));
+                let value = Some(Box::new(local(item)));
+
+                mir::Statement::Evaluate(mir::Expression::Put(place, Box::new(local(each)), value, Type::Text))
+            }
+            None => mir::Statement::Append(mir::Place::Local(out), local(item)),
+        };
+        let turn = vec![
+            mir::Statement::Set(each, at),
+            mir::Statement::Set(path, named),
+            mir::Statement::Set(before, count()),
+            mir::Statement::Set(item, read),
+            when(equal(Type::Int, count(), local(before)), vec![kept]),
+        ];
+        let next = mir::Expression::Binary(mir::Binary::Add, Type::Int, Box::new(local(index)), Box::new(number(1)));
+        written.body.push(mir::Statement::Loop {
+            condition: mir::Expression::Binary(
+                mir::Binary::Less,
+                Type::Int,
+                Box::new(local(index)),
+                Box::new(mir::Expression::Count(Box::new(local(entries)))),
+            ),
+            body: turn,
+            step: vec![mir::Statement::Set(index, next)],
+            test_first: true,
+        });
+        written.body.push(give(local(out)));
+
+        Ok(())
+    }
+
+    /// Reads an enum, a family's variant, or a struct or class.
+    fn read_object(
+        &self,
+        tables: &Tables,
+        errors: Errors,
+        instance: &Instance,
+        nullable: bool,
+        expected: &str,
+        written: &mut Written,
+    ) -> Result<(), &'static str> {
+        const UNREAD: &str = "A `parse` of this class";
+
+        // The bugs builder writes what a field that is a `Hashed` or a `Secret` reads.
+        if instance.class.starts_with(b"sharp\\security\\") {
+            return self.read_sealed();
+        }
+        if !instance.arguments.is_empty() {
+            return Err("A `parse` of a generic class");
+        }
+        let variants = variants(tables, &instance.class);
+        if !variants.is_empty() {
+            return self.read_family(tables, errors, &variants, expected, written);
+        }
+        let template = tables.templates.get(&instance.class).ok_or(UNREAD)?;
+        let info = self.info(tables, instance).ok_or(UNREAD)?;
+        let already = mir::Expression::IsOf(vec![info.id], Box::new(local(INPUT)));
+        let same = mir::Expression::Unboxed(Type::Object, Box::new(local(INPUT)));
+        written.body.push(when(already, vec![give(same)]));
+        if template.kind == Kind::Enum {
+            let mut values = Vec::new();
+            let cases = template.cases.iter().filter(|_| template.backed);
+            for (name, value) in cases {
+                let case = *info.cases.get(name).ok_or(UNREAD)?;
+                let (kind, held, shown) = match value {
+                    Some(mir::CaseValue::Int(int)) => (Type::Int, number(*int), int.to_string()),
+                    Some(mir::CaseValue::Text(held)) => {
+                        (Type::Text, text(held), String::from_utf8_lossy(held).into_owned())
+                    }
+                    None => return Err(UNREAD),
+                };
+                let is = mir::Expression::IsKind(kind, Box::new(local(INPUT)));
+                let unboxed = mir::Expression::Unboxed(kind, Box::new(local(INPUT)));
+                let matches = mir::Expression::And(Box::new(is), Box::new(equal(kind, unboxed, held)));
+                written.body.push(when(matches, vec![give(mir::Expression::Case(info.id, case))]));
+                values.push(shown);
+            }
+            if nullable && !values.is_empty() {
+                values.push("null".to_owned());
+            }
+            let expected = if values.is_empty() { expected.to_owned() } else { listed(&values) };
+            written.refuse(errors, &expected, mir::Expression::Null(Type::Object));
+
+            return Ok(());
+        }
+
+        self.read_fields(tables, errors, instance, template, info.id, expected, written)
+    }
+
+    /// Reads a struct, a class or an enum's case with data from an array, each field under its key.
+    #[allow(clippy::too_many_arguments)]
+    fn read_fields(
+        &self,
+        tables: &Tables,
+        errors: Errors,
+        instance: &Instance,
+        template: &Declared,
+        class: mir::ClassId,
+        expected: &str,
+        written: &mut Written,
+    ) -> Result<(), &'static str> {
+        const UNREAD: &str = "A `parse` of this class";
+
+        let Some(mir::Json::Object { fields, .. }) = &template.json else {
+            return Err(UNREAD);
+        };
+        let signature = self.method_of(tables, instance, CONSTRUCTOR, Vec::new()).ok_or(UNREAD)?;
+        let shaped = written.local(Type::Int);
+        let asked = mir::Expression::Runtime("sharp_parse_kind", Type::Int, vec![local(INPUT)]);
+        written.body.push(mir::Statement::Set(shaped, asked));
+        let object = equal(Type::Int, local(shaped), number(2));
+        written.body.push(when(object, vec![give(not_compiled("an object", Type::Object))]));
+        let mut refused = Written { locals: Vec::new(), body: Vec::new() };
+        refused.refuse(errors, expected, mir::Expression::Null(Type::Object));
+        written.body.push(when(equal(Type::Int, local(shaped), number(0)), refused.body));
+        let count = || mir::Expression::Size(Box::new(errors.fields(PROBLEMS)));
+        let before = written.local(Type::Int);
+        written.body.push(mir::Statement::Set(before, count()));
+
+        // What the main constructor takes, by name: its type's place and its default.
+        let taken: Vec<Vec<u8>> = match &template.reflected {
+            Some(reflected) => reflected.parameters.iter().map(|parameter| parameter.name.clone()).collect(),
+            None => {
+                template.fields.iter().map(|(name, _)| name.clone()).filter(|name| !name.starts_with(b"#")).collect()
+            }
+        };
+        let constructor = template.methods.iter().find(|method| method.name == CONSTRUCTOR);
+        let types = constructor.map(|method| method.parameters.as_slice()).unwrap_or_default();
+        let mut arguments = vec![None; types.len()];
+        let mut writes = Vec::new();
+        for (key, name, omits_null) in fields {
+            let position = taken.iter().take(types.len()).position(|taken| taken == name);
+            let kind = match position {
+                Some(position) => types.get(position),
+                None => template.fields.iter().find(|(field, _)| field == name).map(|(_, kind)| kind),
+            };
+            let kind = kind.and_then(|kind| kind.with(&[])).ok_or(UNREAD)?;
+            let reader = self.reader(tables, &kind, false)?;
+            let held = written.local(kind.kind());
+            let has = written.local(Type::Bool);
+            let walk = written.local(Type::Object);
+            let asked = vec![local(INPUT), text(key)];
+            let present = mir::Expression::Runtime("sharp_parse_has", Type::Bool, asked.clone());
+            let value = mir::Expression::Runtime("sharp_parse_get", Type::Mixed, asked);
+            let read = mir::Expression::Call(reader, vec![value, below(key), local(PROBLEMS), local(walk)]);
+            written.body.push(mir::Statement::Set(has, present));
+            let then = vec![
+                mir::Statement::Set(walk, errors.new_one()),
+                mir::Statement::Set(held, read),
+                errors.merge(PROBLEMS, errors.fields(walk), text("")),
+            ];
+            let default =
+                position.and_then(|position| template.reflected.as_ref()?.parameters.get(position)?.default.as_ref());
+            let nullable = *omits_null || matches!(kind, Concrete::Nullable(_) | Concrete::Value(Type::Mixed));
+            let otherwise = match default {
+                Some(default) => vec![mir::Statement::Set(held, default.value(kind.kind()).ok_or(UNREAD)?)],
+                None if position.is_none() && template.initialized.contains(name) => Vec::new(),
+                None if nullable => {
+                    let null = mir::Statement::Set(held, mir::Expression::Null(kind.kind()));
+                    let mut statements = vec![null];
+                    if position.is_none() {
+                        statements.push(mir::Statement::Set(has, mir::Expression::Bool(true)));
+                    }
+
+                    statements
+                }
+                None => vec![errors.note(PROBLEMS, below(key), text("missing"))],
+            };
+            written.body.push(mir::Statement::If { condition: local(has), then, otherwise });
+            match position {
+                Some(position) => {
+                    if let Some(argument) = arguments.get_mut(position) {
+                        *argument = Some(local(held));
+                    }
+                }
+                None => writes.push((name, has, held)),
+            }
+        }
+        let failed = mir::Expression::Binary(mir::Binary::Less, Type::Int, Box::new(local(before)), Box::new(count()));
+        written.body.push(when(failed, vec![give(mir::Expression::Null(Type::Object))]));
+        let arguments =
+            arguments.into_iter().collect::<Option<Vec<_>>>().ok_or("A `parse` of a class that takes a service")?;
+        let built = written.local(Type::Object);
+        written.body.push(mir::Statement::Set(built, mir::Expression::New(class, signature.id, arguments)));
+        let info = self.info(tables, instance).ok_or(UNREAD)?;
+        for (name, has, held) in writes {
+            let slot = info.fields.get(name.as_slice()).ok_or(UNREAD)?.0;
+            let set = mir::Expression::SetField(Box::new(local(built)), class, slot, Box::new(local(held)));
+            written.body.push(when(local(has), vec![mir::Statement::Evaluate(set)]));
+        }
+        written.body.push(give(local(built)));
+
+        Ok(())
+    }
+
+    /// Reads the variant of a family whose name the input holds under the tag's key.
+    fn read_family(
+        &self,
+        tables: &Tables,
+        errors: Errors,
+        variants: &[(&Vec<u8>, &Declared)],
+        expected: &str,
+        written: &mut Written,
+    ) -> Result<(), &'static str> {
+        const UNREAD: &str = "A `parse` of this family";
+
+        let tag = variants.iter().find_map(|(_, template)| match &template.json {
+            Some(mir::Json::Object { tag: Some((key, _)), .. }) => Some(key.clone()),
+            _ => None,
+        });
+        let tag = tag.ok_or(UNREAD)?;
+        let shaped = written.local(Type::Int);
+        let asked = mir::Expression::Runtime("sharp_parse_kind", Type::Int, vec![local(INPUT)]);
+        written.body.push(mir::Statement::Set(shaped, asked));
+        let readable = mir::Expression::Or(
+            Box::new(equal(Type::Int, local(shaped), number(1))),
+            Box::new(equal(Type::Int, local(shaped), number(3))),
+        );
+        let held = written.local(Type::Mixed);
+        let mut inside = Vec::new();
+        let asked = vec![local(INPUT), text(&tag)];
+        let present = mir::Expression::Runtime("sharp_parse_has", Type::Bool, asked.clone());
+        let mut missing = vec![errors.note(PROBLEMS, below(&tag), text("missing"))];
+        missing.push(give(mir::Expression::Null(Type::Object)));
+        inside.push(mir::Statement::If { condition: present, then: Vec::new(), otherwise: missing });
+        inside.push(mir::Statement::Set(held, mir::Expression::Runtime("sharp_parse_get", Type::Mixed, asked)));
+        let mut names = Vec::new();
+        for (key, template) in variants {
+            let Some((_, name)) = &template.variant else { continue };
+            let instance = Instance { class: (*key).clone(), arguments: Vec::new() };
+            let info = self.info(tables, &instance).ok_or(UNREAD)?;
+            let is = mir::Expression::IsKind(Type::Text, Box::new(local(held)));
+            let unboxed = mir::Expression::Unboxed(Type::Text, Box::new(local(held)));
+            let matched = mir::Expression::And(Box::new(is), Box::new(equal(Type::Text, unboxed, text(name))));
+            let constructs = template.methods.iter().any(|method| method.name == CONSTRUCTOR);
+            let made = if constructs || template.kind != Kind::Union {
+                let reader = self.reader(tables, &Concrete::Object(instance), false)?;
+
+                mir::Expression::Call(reader, vec![local(INPUT), local(PATH), local(PROBLEMS), local(WALK)])
+            } else {
+                mir::Expression::Case(info.id, 0)
+            };
+            inside.push(when(matched, vec![give(made)]));
+            names.push(String::from_utf8_lossy(name).into_owned());
+        }
+        let given = vec![local(held), text(listed(&names))];
+        let problem = mir::Expression::Runtime("sharp_parse_problem", Type::Text, given);
+        inside.push(errors.note(PROBLEMS, below(&tag), problem));
+        inside.push(give(mir::Expression::Null(Type::Object)));
+        written.body.push(when(readable, inside));
+        written.refuse(errors, expected, mir::Expression::Null(Type::Object));
+
+        Ok(())
+    }
+
+    /// The one call for a field that is a `Hashed` or a `Secret`.
+    #[allow(clippy::unused_self)]
+    fn read_sealed(&self) -> Result<(), &'static str> {
+        Err("A `parse` of a `Hashed` or a `Secret`")
+    }
+}
+
+/// The variants of the family `class`, in the order of their names.
+fn variants<'tables>(tables: &'tables Tables, class: &[u8]) -> Vec<(&'tables Vec<u8>, &'tables Declared)> {
+    let below =
+        |(_, template): &(&Vec<u8>, &Declared)| template.variant.as_ref().is_some_and(|(family, _)| family == class);
+    let mut found: Vec<_> = tables.templates.iter().filter(below).collect();
+    found.sort_by_key(|(_, template)| template.variant.as_ref().map(|(_, name)| name.clone()));
+
+    found
+}
+
+/// The type as a problem names it.
+fn spelled(tables: &Tables, kind: &Concrete) -> Option<String> {
+    Some(match kind {
+        Concrete::Value(Type::Int) => "int".to_owned(),
+        Concrete::Value(Type::Float) => "float".to_owned(),
+        Concrete::Value(Type::Bool) => "bool".to_owned(),
+        Concrete::Value(Type::Text) => "string".to_owned(),
+        Concrete::Value(Type::Mixed) => "Any?".to_owned(),
+        Concrete::Object(instance) => {
+            let template = tables.templates.get(&instance.class).or_else(|| tables.interfaces.get(&instance.class))?;
+
+            String::from_utf8_lossy(&template.name).into_owned()
+        }
+        Concrete::List(element) => format!("List<{}>", spelled(tables, element)?),
+        Concrete::Map(key, value) => format!("Map<{}, {}>", spelled(tables, key)?, spelled(tables, value)?),
+        Concrete::Set(element) => format!("Set<{}>", spelled(tables, element)?),
+        Concrete::Nullable(held) => format!("{}?", spelled(tables, held)?),
+        _ => return None,
+    })
+}
+
+fn then(first: mir::Expression, second: mir::Expression) -> mir::Expression {
+    mir::Expression::Then(Box::new(first), Box::new(second))
 }
 
 /// The class of `Result`'s case `name`, with the case's type arguments.
@@ -77,23 +800,5 @@ fn case_of(name: &[u8], arguments: &[(Vec<u8>, Concrete)]) -> Instance {
     Instance {
         class: [b"sharp\\result\\", name].concat(),
         arguments: arguments.iter().map(|(_, argument)| argument.clone()).collect(),
-    }
-}
-
-/// Whether `sharp_parse` reads the collection: no object, a `Map` of `string` keys, and a `Set` of `int`s or `string`s.
-fn parses(kind: &Concrete) -> bool {
-    match kind {
-        Concrete::List(element) => element_parses(element),
-        Concrete::Map(key, value) => key.kind() == Type::Text && element_parses(value),
-        Concrete::Set(element) => matches!(**element, Concrete::Value(Type::Int | Type::Text)),
-        _ => false,
-    }
-}
-
-fn element_parses(kind: &Concrete) -> bool {
-    match kind {
-        Concrete::Value(Type::Int | Type::Float | Type::Bool | Type::Text | Type::Mixed) => true,
-        Concrete::Nullable(held) => element_parses(held),
-        held => parses(held),
     }
 }
