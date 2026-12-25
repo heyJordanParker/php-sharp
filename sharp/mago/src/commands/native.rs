@@ -14,7 +14,10 @@ use mago_database::DatabaseReader;
 use mago_database::file::File;
 use mago_database::file::FileType;
 use mago_names::binding::Binding;
+use mago_names::resolver::ChangingMembers;
+use mago_names::resolver::ExternNamespaces;
 use mago_names::resolver::NameResolver;
+use mago_names::resolver::NamespaceClasses;
 use mago_native::front;
 use mago_native::link::System;
 use mago_reporting::IssueCollection;
@@ -131,10 +134,15 @@ struct Named {
 }
 
 impl Named {
-    fn read(&mut self, file: &File, members: bool) {
+    fn read(&mut self, file: &File, members: bool, app: &NamespaceClasses) {
         let arena = LocalArena::new();
         let program = parse_file(&arena, file);
-        let names = NameResolver::new(&arena).resolve(program);
+        let names = NameResolver::new(&arena).resolve_in(
+            program,
+            app,
+            &ChangingMembers::default(),
+            &ExternNamespaces::default(),
+        );
         let classes = Node::Program(program).filter_map(|node| {
             let (made, object) = match node {
                 Node::MethodCall(call) if members => (false, call.object),
@@ -254,8 +262,16 @@ impl Named {
 /// program as the app's own do.
 fn compile_library(database: &mut Database<'_>) {
     let mut named = Named::default();
+    // A bare name of a class of the app's own namespace names that class, not the standard library's of its name.
+    let declared: Vec<(Vec<u8>, bool)> = database
+        .files()
+        .filter(|file| file.name.starts_with(b"app/"))
+        .flat_map(|file| declared_classes(&file))
+        .map(|name| (name, true))
+        .collect();
+    let app = NamespaceClasses::new(declared);
     for file in database.files().filter(|file| file.name.starts_with(b"app/")) {
-        named.read(&file, true);
+        named.read(&file, true, &app);
     }
     // A library class the program compiles brings the classes it makes and names after `:`.
     let mut read = BTreeSet::new();
@@ -267,7 +283,7 @@ fn compile_library(database: &mut Database<'_>) {
             break;
         }
         for file in &found {
-            named.read(file, false);
+            named.read(file, false, &app);
         }
     }
     // Added last, so no class an extension's method makes is followed: most of them the app never calls.
@@ -285,6 +301,25 @@ fn compile_library(database: &mut Database<'_>) {
         file.file_type = FileType::Host;
         database.add(file);
     }
+}
+
+/// The full name of each class-like the file declares.
+fn declared_classes(file: &File) -> Vec<Vec<u8>> {
+    let arena = LocalArena::new();
+    let program = parse_file(&arena, file);
+    let names = NameResolver::new(&arena).resolve(program);
+    Node::Program(program).filter_map(|node| {
+        let name = match node {
+            Node::Class(class) => &class.name,
+            Node::Enum(r#enum) => &r#enum.name,
+            Node::Struct(r#struct) => &r#struct.name,
+            Node::Interface(interface) => &interface.name,
+            Node::Event(event) => &event.name,
+            _ => return None,
+        };
+
+        Some(names.get(name).to_vec())
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

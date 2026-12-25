@@ -6425,5 +6425,45 @@ id: missing; email: missing; slug: missing; discount: missing; code: missing; id
 OUTPUT
 echo "The native program's reading of unions ran as expected."
 
+# A class of the app's own that shares its name with one of the standard library's.
+cd "$project"
+"$sharp" new console shadowing-app
+cd shadowing-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        const methods = [Method.Card("42"), Method.Cash];
+        const told = methods.map(method => match (method) {
+            Method.Card(string last4) => `card ${last4}`,
+            Method.Cash => "cash",
+        }).join(",");
+        this.console.writeLine(told);
+    }
+}
+SHARP
+cat > app/Method.sharp <<'SHARP'
+namespace App;
+
+internal enum Method
+{
+    case Card(string last4);
+    case Cash;
+}
+SHARP
+"$sharp" debug native "$project/shadowing" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/shadowing" > shadowing.out
+diff - shadowing.out <<'OUTPUT'
+card 42,cash
+OUTPUT
+echo "The native program's own class of a library name ran as expected."
+
 cd "$root"
 "$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" sharp/bin/spec --native "$SHARP_RUNTIME_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES" "$sharp"
