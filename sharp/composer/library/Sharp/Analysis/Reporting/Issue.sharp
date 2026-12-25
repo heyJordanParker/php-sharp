@@ -14,7 +14,7 @@ public struct Issue
         public List<TextEdit> edits { get; },
     ) {}
 
-    public static Issue new(string message, Span primarySpan, string? annotationMessage = null) =>
+    public static Issue new(string message, Span primarySpan, string? annotationMessage = null) when !message.isEmpty() =>
         new Issue(
             Issue.filled(message, "An issue message cannot be empty."),
             [],
@@ -24,7 +24,7 @@ public struct Issue
             [],
         );
 
-    public static Issue at(string message, SourceLocation location, string? annotationMessage = null) =>
+    public static Issue at(string message, SourceLocation location, string? annotationMessage = null) when !message.isEmpty() =>
         new Issue(
             Issue.filled(message, "An issue message cannot be empty."),
             [],
@@ -34,7 +34,7 @@ public struct Issue
             [],
         );
 
-    public Issue withNote(string note) =>
+    public Issue withNote(string note) when !note.isEmpty() =>
         new Issue(
             this.message,
             [...this.notes, Issue.filled(note, "An issue note cannot be empty.")],
@@ -44,7 +44,7 @@ public struct Issue
             this.edits,
         );
 
-    public Issue withHelp(string help) =>
+    public Issue withHelp(string help) when !help.isEmpty() =>
         new Issue(
             this.message,
             this.notes,
@@ -54,7 +54,7 @@ public struct Issue
             this.edits,
         );
 
-    public Issue withLink(string link) =>
+    public Issue withLink(string link) when !link.isEmpty() =>
         new Issue(
             this.message,
             this.notes,
@@ -87,6 +87,6 @@ public struct Issue
     public Issue withEdit(TextEdit edit) =>
         new Issue(this.message, this.notes, this.help, this.link, this.annotations, [...this.edits, edit]);
 
-    private static string filled(string text, string refusal) =>
+    private static string filled(string text, string refusal) when !text.isEmpty() =>
         text.isEmpty() ? throw new ArgumentException(refusal) : text;
 }

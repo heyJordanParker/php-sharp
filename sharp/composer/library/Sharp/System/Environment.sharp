@@ -8,7 +8,7 @@ public effect abstract class Environment
 
     public abstract Map<string, string> variables();
 
-    public abstract void setVariable(string name, string value);
+    public abstract void setVariable(string name, string value) when name != "" && !name.contains("=");
 
     public abstract string currentDirectory();
 

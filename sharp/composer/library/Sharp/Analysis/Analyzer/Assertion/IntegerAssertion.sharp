@@ -5,7 +5,7 @@ public struct IntegerAssertion : Assertion
     public IntegerAssertion(
         public IntegerAssertionKind kind { get; },
         public int value { get; },
-    ) {
+    ) when !kind.isCount() || value >= 0 {
         if (kind.isCount() && value < 0) {
             throw new ArgumentOutOfRangeException("value", "An assertion count cannot be negative.");
         }

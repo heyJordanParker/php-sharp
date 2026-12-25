@@ -48,44 +48,44 @@ public class Codebase
         return AnalyzerProtocol.readParseResponse(response, generation, name, this.phpVersion, this.nodeKinds);
     }
 
-    public bool classExists(string name) => this.checkMultipleClassesExist([name])[0];
+    public bool classExists(string name) when !name.isEmpty() => this.checkMultipleClassesExist([name])[0];
 
-    public List<bool> checkMultipleClassesExist(List<string> names) =>
+    public List<bool> checkMultipleClassesExist(List<string> names) when names.all(name => !name.isEmpty()) =>
         this.checkExistence(AnalyzerProtocol.EXISTS_CLASS, names);
 
-    public bool interfaceExists(string name) => this.checkMultipleInterfacesExist([name])[0];
+    public bool interfaceExists(string name) when !name.isEmpty() => this.checkMultipleInterfacesExist([name])[0];
 
-    public List<bool> checkMultipleInterfacesExist(List<string> names) =>
+    public List<bool> checkMultipleInterfacesExist(List<string> names) when names.all(name => !name.isEmpty()) =>
         this.checkExistence(AnalyzerProtocol.EXISTS_INTERFACE, names);
 
-    public bool traitExists(string name) => this.checkMultipleTraitsExist([name])[0];
+    public bool traitExists(string name) when !name.isEmpty() => this.checkMultipleTraitsExist([name])[0];
 
-    public List<bool> checkMultipleTraitsExist(List<string> names) =>
+    public List<bool> checkMultipleTraitsExist(List<string> names) when names.all(name => !name.isEmpty()) =>
         this.checkExistence(AnalyzerProtocol.EXISTS_TRAIT, names);
 
-    public bool enumExists(string name) => this.checkMultipleEnumsExist([name])[0];
+    public bool enumExists(string name) when !name.isEmpty() => this.checkMultipleEnumsExist([name])[0];
 
-    public List<bool> checkMultipleEnumsExist(List<string> names) =>
+    public List<bool> checkMultipleEnumsExist(List<string> names) when names.all(name => !name.isEmpty()) =>
         this.checkExistence(AnalyzerProtocol.EXISTS_ENUM, names);
 
-    public bool classLikeExists(string name) => this.checkMultipleClassLikesExist([name])[0];
+    public bool classLikeExists(string name) when !name.isEmpty() => this.checkMultipleClassLikesExist([name])[0];
 
-    public List<bool> checkMultipleClassLikesExist(List<string> names) =>
+    public List<bool> checkMultipleClassLikesExist(List<string> names) when names.all(name => !name.isEmpty()) =>
         this.checkExistence(AnalyzerProtocol.EXISTS_CLASS_LIKE, names);
 
-    public bool classOrTraitExists(string name) => this.checkMultipleClassesOrTraitsExist([name])[0];
+    public bool classOrTraitExists(string name) when !name.isEmpty() => this.checkMultipleClassesOrTraitsExist([name])[0];
 
-    public List<bool> checkMultipleClassesOrTraitsExist(List<string> names) =>
+    public List<bool> checkMultipleClassesOrTraitsExist(List<string> names) when names.all(name => !name.isEmpty()) =>
         this.checkExistence(AnalyzerProtocol.EXISTS_CLASS_OR_TRAIT, names);
 
-    public bool classOrInterfaceExists(string name) => this.checkMultipleClassesOrInterfacesExist([name])[0];
+    public bool classOrInterfaceExists(string name) when !name.isEmpty() => this.checkMultipleClassesOrInterfacesExist([name])[0];
 
-    public List<bool> checkMultipleClassesOrInterfacesExist(List<string> names) =>
+    public List<bool> checkMultipleClassesOrInterfacesExist(List<string> names) when names.all(name => !name.isEmpty()) =>
         this.checkExistence(AnalyzerProtocol.EXISTS_CLASS_OR_INTERFACE, names);
 
-    public bool namespaceExists(string name) => this.checkMultipleNamespacesExist([name])[0];
+    public bool namespaceExists(string name) when !name.isEmpty() => this.checkMultipleNamespacesExist([name])[0];
 
-    public List<bool> checkMultipleNamespacesExist(List<string> names) =>
+    public List<bool> checkMultipleNamespacesExist(List<string> names) when names.all(name => !name.isEmpty()) =>
         this.checkExistence(AnalyzerProtocol.EXISTS_NAMESPACE, names);
 
     public List<string> classNames() =>
@@ -103,66 +103,66 @@ public class Codebase
     public List<string> classLikeNames() =>
         this.listNames(AnalyzerProtocol.LIST_CLASS_LIKES, AnalyzerProtocol.ANY_CLASS_LIKE);
 
-    public List<string> directClassDescendants(string name) => this.multipleDirectClassDescendants([name])[0];
+    public List<string> directClassDescendants(string name) when !name.isEmpty() => this.multipleDirectClassDescendants([name])[0];
 
-    public List<List<string>> multipleDirectClassDescendants(List<string> names) =>
+    public List<List<string>> multipleDirectClassDescendants(List<string> names) when names.all(name => !name.isEmpty()) =>
         this.relations(AnalyzerProtocol.DIRECT_DESCENDANTS, names);
 
-    public List<string> classDescendants(string name) => this.multipleClassDescendants([name])[0];
+    public List<string> classDescendants(string name) when !name.isEmpty() => this.multipleClassDescendants([name])[0];
 
-    public List<List<string>> multipleClassDescendants(List<string> names) =>
+    public List<List<string>> multipleClassDescendants(List<string> names) when names.all(name => !name.isEmpty()) =>
         this.relations(AnalyzerProtocol.ALL_DESCENDANTS, names);
 
-    public List<string> classAncestors(string name) => this.multipleClassAncestors([name])[0];
+    public List<string> classAncestors(string name) when !name.isEmpty() => this.multipleClassAncestors([name])[0];
 
-    public List<List<string>> multipleClassAncestors(List<string> names) =>
+    public List<List<string>> multipleClassAncestors(List<string> names) when names.all(name => !name.isEmpty()) =>
         this.relations(AnalyzerProtocol.ALL_ANCESTORS, names);
 
-    public ClassLikeMetadata? class(string name) => this.multipleClasses([name])[0];
+    public ClassLikeMetadata? class(string name) when !name.isEmpty() => this.multipleClasses([name])[0];
 
-    public List<ClassLikeMetadata?> multipleClasses(List<string> names) =>
+    public List<ClassLikeMetadata?> multipleClasses(List<string> names) when names.all(name => !name.isEmpty()) =>
         this.queryNames(AnalyzerProtocol.GET_CLASS_LIKES, names, AnalyzerProtocol.CLASS_LIKE_CLASS).map(
             found => found as ClassLikeMetadata,
         );
 
-    public ClassLikeMetadata? interface(string name) => this.multipleInterfaces([name])[0];
+    public ClassLikeMetadata? interface(string name) when !name.isEmpty() => this.multipleInterfaces([name])[0];
 
-    public List<ClassLikeMetadata?> multipleInterfaces(List<string> names) =>
+    public List<ClassLikeMetadata?> multipleInterfaces(List<string> names) when names.all(name => !name.isEmpty()) =>
         this.queryNames(AnalyzerProtocol.GET_CLASS_LIKES, names, AnalyzerProtocol.CLASS_LIKE_INTERFACE).map(
             found => found as ClassLikeMetadata,
         );
 
-    public ClassLikeMetadata? trait(string name) => this.multipleTraits([name])[0];
+    public ClassLikeMetadata? trait(string name) when !name.isEmpty() => this.multipleTraits([name])[0];
 
-    public List<ClassLikeMetadata?> multipleTraits(List<string> names) =>
+    public List<ClassLikeMetadata?> multipleTraits(List<string> names) when names.all(name => !name.isEmpty()) =>
         this.queryNames(AnalyzerProtocol.GET_CLASS_LIKES, names, AnalyzerProtocol.CLASS_LIKE_TRAIT).map(
             found => found as ClassLikeMetadata,
         );
 
-    public ClassLikeMetadata? enum(string name) => this.multipleEnums([name])[0];
+    public ClassLikeMetadata? enum(string name) when !name.isEmpty() => this.multipleEnums([name])[0];
 
-    public List<ClassLikeMetadata?> multipleEnums(List<string> names) =>
+    public List<ClassLikeMetadata?> multipleEnums(List<string> names) when names.all(name => !name.isEmpty()) =>
         this.queryNames(AnalyzerProtocol.GET_CLASS_LIKES, names, AnalyzerProtocol.CLASS_LIKE_ENUM).map(
             found => found as ClassLikeMetadata,
         );
 
-    public ClassLikeMetadata? classLike(string name) => this.multipleClassLikes([name])[0];
+    public ClassLikeMetadata? classLike(string name) when !name.isEmpty() => this.multipleClassLikes([name])[0];
 
-    public List<ClassLikeMetadata?> multipleClassLikes(List<string> names) =>
+    public List<ClassLikeMetadata?> multipleClassLikes(List<string> names) when names.all(name => !name.isEmpty()) =>
         this.queryNames(AnalyzerProtocol.GET_CLASS_LIKES, names, AnalyzerProtocol.ANY_CLASS_LIKE).map(
             found => found as ClassLikeMetadata,
         );
 
-    public FunctionLikeMetadata? function(string name) => this.multipleFunctions([name])[0];
+    public FunctionLikeMetadata? function(string name) when !name.isEmpty() => this.multipleFunctions([name])[0];
 
-    public bool functionExists(string name) => this.checkMultipleFunctionsExist([name])[0];
+    public bool functionExists(string name) when !name.isEmpty() => this.checkMultipleFunctionsExist([name])[0];
 
-    public List<bool> checkMultipleFunctionsExist(List<string> names) =>
+    public List<bool> checkMultipleFunctionsExist(List<string> names) when names.all(name => !name.isEmpty()) =>
         this.checkExistence(AnalyzerProtocol.EXISTS_FUNCTION, names);
 
     public List<string> functionNames() => this.listNames(AnalyzerProtocol.LIST_FUNCTIONS);
 
-    public List<FunctionLikeMetadata?> multipleFunctions(List<string> names) =>
+    public List<FunctionLikeMetadata?> multipleFunctions(List<string> names) when names.all(name => !name.isEmpty()) =>
         this.queryNames(AnalyzerProtocol.GET_FUNCTIONS, names, null).map(found => found as FunctionLikeMetadata);
 
     public FunctionLikeMetadata? functionLike(FunctionLikeIdentifier identifier) =>
@@ -214,7 +214,11 @@ public class Codebase
         List<string> withAnyAttribute = [],
         int fields = MethodFields.ALL,
         bool declaredOnly = false,
-    ) {
+    ) when fields >= 0 && (fields & ~MethodFields.ALL) == 0
+        && (className == null || !className.isEmpty()) && (descendantsOf == null || !descendantsOf.isEmpty())
+        && (className == null || descendantsOf == null)
+        && !name.isEmpty() && (name.indexOf("*") == null || name.indexOf("*") == name.length() - 1)
+        && withAnyAttribute.all(attribute => !attribute.isEmpty()) {
         if ((className != null && className.isEmpty()) || (descendantsOf != null && descendantsOf.isEmpty())) {
             throw new ArgumentException("A method search class name cannot be empty.");
         }
@@ -258,16 +262,16 @@ public class Codebase
         return methods;
     }
 
-    public ConstantMetadata? constant(string name) => this.multipleConstants([name])[0];
+    public ConstantMetadata? constant(string name) when !name.isEmpty() => this.multipleConstants([name])[0];
 
-    public bool constantExists(string name) => this.checkMultipleConstantsExist([name])[0];
+    public bool constantExists(string name) when !name.isEmpty() => this.checkMultipleConstantsExist([name])[0];
 
-    public List<bool> checkMultipleConstantsExist(List<string> names) =>
+    public List<bool> checkMultipleConstantsExist(List<string> names) when names.all(name => !name.isEmpty()) =>
         this.checkExistence(AnalyzerProtocol.EXISTS_CONSTANT, names);
 
     public List<string> constantNames() => this.listNames(AnalyzerProtocol.LIST_CONSTANTS);
 
-    public List<ConstantMetadata?> multipleConstants(List<string> names) =>
+    public List<ConstantMetadata?> multipleConstants(List<string> names) when names.all(name => !name.isEmpty()) =>
         this.queryNames(AnalyzerProtocol.GET_CONSTANTS, names, null).map(found => found as ConstantMetadata);
 
     public PropertyMetadata? property(string className, string property) =>

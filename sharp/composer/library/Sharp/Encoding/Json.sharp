@@ -33,7 +33,7 @@ public static class Json
         bool keepZeroFraction = true,
         int indent = 0,
         bool escapeHtml = true,
-    ) {
+    ) when indent >= 0 {
         if (indent < 0) {
             throw new ArgumentException(`Json.encode: indent is ${indent}, and it must be 0 or more`);
         }

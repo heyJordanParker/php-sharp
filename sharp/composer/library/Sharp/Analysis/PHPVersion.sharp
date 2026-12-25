@@ -4,13 +4,14 @@ public struct PHPVersion
 {
     public PHPVersion(
         public int id { get; },
-    ) {
+    ) when id >= 0 && id <= 4_294_967_295 {
         if (id < 0 || id > 4_294_967_295) {
             throw new ArgumentException("A PHP version identifier must fit in an unsigned 32-bit integer.");
         }
     }
 
-    public static PHPVersion fromParts(int major, int minor, int patch = 0) =>
+    public static PHPVersion fromParts(int major, int minor, int patch = 0)
+        when major >= 0 && major <= 65_535 && minor >= 0 && minor <= 255 && patch >= 0 && patch <= 255 =>
         major < 0 || major > 65_535 || minor < 0 || minor > 255 || patch < 0 || patch > 255
             ? throw new ArgumentException("PHP version parts are outside their supported ranges.")
             : new PHPVersion((major << 16) | (minor << 8) | patch);

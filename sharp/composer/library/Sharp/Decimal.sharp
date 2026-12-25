@@ -58,7 +58,7 @@ public struct Decimal : string
 
     public int hash() => global.crc32(Decimal.trimmed(this.text));
 
-    public Decimal divide(Decimal divisor, int scale, RoundingMode mode = RoundingMode.HalfEven)
+    public Decimal divide(Decimal divisor, int scale, RoundingMode mode = RoundingMode.HalfEven) when scale >= 0
     {
         if (scale < 0) {
             throw new ArgumentException(`Decimal.divide takes a scale of 0 or more, and ${scale} is not one.`);
@@ -75,7 +75,7 @@ public struct Decimal : string
         return Decimal.from(decided.round(scale, Decimal.phpMode(mode)));
     }
 
-    public Decimal round(int scale, RoundingMode mode = RoundingMode.HalfEven)
+    public Decimal round(int scale, RoundingMode mode = RoundingMode.HalfEven) when scale >= 0
     {
         if (scale < 0) {
             throw new ArgumentException(`Decimal.round takes a scale of 0 or more, and ${scale} is not one.`);

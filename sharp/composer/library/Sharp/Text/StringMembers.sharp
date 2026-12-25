@@ -24,7 +24,7 @@ public static class StringMembers
 
         public bool isNotEmpty() => global.strlen(text) != 0;
 
-        public string substring(int start, int? end = null)
+        public string substring(int start, int? end = null) when start >= 0 && start <= (end ?? text.length()) && (end ?? text.length()) <= text.length()
         {
             const stop = end ?? text.length();
             if (start < 0 || stop < start || stop > text.length()) {
@@ -36,7 +36,7 @@ public static class StringMembers
             return global.mb_substr(text, start, stop - start, "UTF-8");
         }
 
-        public int? indexOf(string other, int from = 0, bool ignoreCase = false) =>
+        public int? indexOf(string other, int from = 0, bool ignoreCase = false) when from >= 0 && from <= text.length() =>
             from < 0 || from > text.length()
                 ? throw new ArgumentOutOfRangeException(
                     "from",
@@ -108,12 +108,12 @@ public static class StringMembers
         public string removeSuffix(string suffix) =>
             suffix != "" && global.str_ends_with(text, suffix) ? global.substr(text, 0, -global.strlen(suffix)) : text;
 
-        public string padStart(int length, string padding = " ") =>
+        public string padStart(int length, string padding = " ") when padding != "" =>
             padding == ""
                 ? throw new ArgumentException("`padStart` needs text to pad with, and it is empty.")
                 : global.mb_str_pad(text, length, padding, global.STR_PAD_LEFT, "UTF-8");
 
-        public string padEnd(int length, string padding = " ") =>
+        public string padEnd(int length, string padding = " ") when padding != "" =>
             padding == ""
                 ? throw new ArgumentException("`padEnd` needs text to pad with, and it is empty.")
                 : global.mb_str_pad(text, length, padding, global.STR_PAD_RIGHT, "UTF-8");
@@ -126,12 +126,12 @@ public static class StringMembers
 
         public string decapitalized() => global.mb_lcfirst(text, "UTF-8");
 
-        public string repeat(int times) =>
+        public string repeat(int times) when times >= 0 =>
             times < 0
                 ? throw new ArgumentException("`repeat` takes a count of 0 or more, and it is negative.")
                 : global.str_repeat(text, times);
 
-        public string replace(string old, string @new, int? limit = null)
+        public string replace(string old, string @new, int? limit = null) when limit == null || limit >= 0
         {
             if (limit is int count) {
                 if (count < 0) {
@@ -158,7 +158,7 @@ public static class StringMembers
             return index < replaced ? written + @new : written;
         }
 
-        public List<string> split(string delimiter, int limit = 0)
+        public List<string> split(string delimiter, int limit = 0) when limit >= 0
         {
             if (limit < 0) {
                 throw new ArgumentException("`split` takes a limit of 0 or more, and it is negative.");

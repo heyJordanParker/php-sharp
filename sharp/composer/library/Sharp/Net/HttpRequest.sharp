@@ -21,7 +21,7 @@ public struct HttpRequest
         public IpAddress? connectTo { get; } = null,
         public Duration? connectTimeout { get; } = null,
         public bool allowAutoRedirect { get; } = false,
-    ) {
+    ) when connectTo == null || !allowAutoRedirect {
         if (connectTo != null && allowAutoRedirect) {
             throw new ArgumentException(
                 "HttpRequest: `connectTo` with `allowAutoRedirect` would follow a redirect to an address nobody checked. "

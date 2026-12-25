@@ -6,7 +6,7 @@ public struct ArrayKey
         public ArrayKeyKind kind { get; },
         public (int|string)? value { get; },
         public string? constant { get; } = null,
-    ) {
+    ) when (kind == ArrayKeyKind.Integer && value is int && constant == null) || (kind == ArrayKeyKind.String && value is string && constant == null) || (kind == ArrayKeyKind.ClassLikeConstant && value is string name && !name.isEmpty() && constant is string member && !member.isEmpty()) {
         const valid = match (kind) {
                 ArrayKeyKind.Integer => value is int && constant == null,
                 ArrayKeyKind.String => value is string && constant == null,

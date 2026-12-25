@@ -30,7 +30,7 @@ public static class Float
     {
         public float abs() => global.abs(value);
 
-        public float clamp(float min, float max) =>
+        public float clamp(float min, float max) when min <= max =>
             min > max
                 ? throw new ArgumentException(
                     "`clamp` needs a minimum no larger than its maximum, and the minimum is larger.",

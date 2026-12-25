@@ -6,7 +6,7 @@ public struct ClassLikeTarget
 {
     private ClassLikeTarget(
         public string ancestor { get; },
-    ) {
+    ) when !ancestor.isEmpty() {
         if (ancestor.isEmpty()) {
             throw new ArgumentException("A class-like analysis target ancestor cannot be empty.", "ancestor");
         }

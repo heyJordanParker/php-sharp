@@ -20,7 +20,7 @@ public struct InvocationAssertions
     public bool isEmpty() =>
         this.assertions.isEmpty() && this.ifTrueAssertions.isEmpty() && this.ifFalseAssertions.isEmpty();
 
-    private static void validate(Map<string, List<Assertion>> assertions)
+    private static void validate(Map<string, List<Assertion>> assertions) when assertions.values().all(facts => !facts.isEmpty())
     {
         for (const [target, facts] of assertions) {
             DefinitionName.assertVariable(target, "An invocation assertion target");

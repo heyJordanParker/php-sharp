@@ -5,7 +5,7 @@ public struct CallableType : AtomicType
     public CallableType(
         public CallableSignature? signature { get; },
         public FunctionLikeIdentifier? alias { get; },
-    ) {
+    ) when (signature == null) != (alias == null) {
         if ((signature == null) == (alias == null)) {
             throw new ArgumentException("A callable type requires exactly one signature or alias.");
         }

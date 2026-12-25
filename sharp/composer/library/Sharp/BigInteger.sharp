@@ -58,14 +58,14 @@ public struct BigInteger : string
 
     public int hash() => global.crc32(this.digits);
 
-    public BigInteger pow(int exponent) =>
+    public BigInteger pow(int exponent) when exponent >= 0 =>
         exponent < 0
             ? throw new OverflowException(
                 `BigInteger.pow: ${exponent} is a negative exponent, and an integer raised to it is no integer`,
             )
             : BigInteger.from(this.number.pow(exponent));
 
-    public string toString(int radix = 10)
+    public string toString(int radix = 10) when radix >= 2 && radix <= 36
     {
         if (radix < 2 || radix > 36) {
             throw new ArgumentException(`BigInteger.toString takes a base from 2 to 36, and ${radix} is not one.`);

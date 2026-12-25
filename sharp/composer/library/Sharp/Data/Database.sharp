@@ -117,6 +117,7 @@ public effect abstract class Database
     }
 
     public async Page<Map<string, Any?>> page(string sql, List<Any?> parameters, int index, int size)
+        when index >= 1 && size >= 1
     {
         if (index < 1) {
             throw new ArgumentException(`Database.page: the index is ${index}, and it counts from 1`);

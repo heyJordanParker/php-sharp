@@ -10,7 +10,7 @@ public class WorkerReductionContext
         private Function<void(Level, string, Issue)> reportIssue { get; },
     ) {}
 
-    public void report(Level level, string code, Issue issue)
+    public void report(Level level, string code, Issue issue) when !code.isEmpty()
     {
         if (code.isEmpty()) {
             throw new ArgumentException("A worker reducer issue code cannot be empty.", "code");

@@ -4,7 +4,7 @@ public struct ClassTarget
 {
     public ClassTarget(
         public string className { get; },
-    ) {
+    ) when !className.isEmpty() && (className.indexOf("*") == null || className.indexOf("*") == className.length() - 1) {
         if (className.isEmpty()) {
             throw new ArgumentException("Analyzer class target cannot be empty.", "className");
         }

@@ -5,7 +5,7 @@ public struct PropertyTarget
     public PropertyTarget(
         public string className { get; },
         public string property { get; },
-    ) {
+    ) when !className.isEmpty() && !property.isEmpty() && !property.startsWith("$") && (className.indexOf("*") == null || className.indexOf("*") == className.length() - 1) && (property.indexOf("*") == null || property.indexOf("*") == property.length() - 1) {
         if (className.isEmpty() || property.isEmpty()) {
             throw new ArgumentException("Analyzer property target class and property cannot be empty.");
         }

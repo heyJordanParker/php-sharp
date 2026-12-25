@@ -11,7 +11,7 @@ public class InitializationContext
         private Function<void(string, string)> receiveStub { get; },
     ) {}
 
-    public void addStub(string filename, string bytes)
+    public void addStub(string filename, string bytes) when !filename.isEmpty() && !filename.contains("\0")
     {
         if (filename.isEmpty() || filename.contains("\0")) {
             throw new ArgumentException(

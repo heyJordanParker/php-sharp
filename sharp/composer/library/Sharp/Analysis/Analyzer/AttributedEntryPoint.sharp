@@ -7,7 +7,7 @@ public struct AttributedEntryPoint
     public AttributedEntryPoint(
         string|ClassTarget target,
         public string attribute { get; },
-    ) {
+    ) when !attribute.isEmpty() {
         if (attribute.isEmpty()) {
             throw new ArgumentException("An attributed entry point requires an attribute class name.", "attribute");
         }

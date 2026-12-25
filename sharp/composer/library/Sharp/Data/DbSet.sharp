@@ -94,7 +94,7 @@ public final class DbSet<T : Object>
 
     public async int count() => await this.context.count(this.type, this.query);
 
-    public async Page<T> page(int index, int size)
+    public async Page<T> page(int index, int size) when index >= 1 && size >= 1
     {
         if (index < 1) {
             throw new ArgumentException(`DbSet.page: the index is ${index}, and it counts from 1`);

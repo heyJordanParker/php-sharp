@@ -5,7 +5,7 @@ public struct MethodTarget
     public MethodTarget(
         public string className { get; },
         public string method { get; },
-    ) {
+    ) when !className.isEmpty() && !method.isEmpty() && (className.indexOf("*") == null || className.indexOf("*") == className.length() - 1) && (method.indexOf("*") == null || method.indexOf("*") == method.length() - 1) {
         if (className.isEmpty() || method.isEmpty()) {
             throw new ArgumentException("Analyzer method target class and method cannot be empty.");
         }

@@ -8,7 +8,7 @@ public struct FunctionLikeIdentifier
         public string? className { get; } = null,
         public bool sharp { get; } = false,
         public bool exactNames { get; } = false,
-    ) {
+    ) when !name.isEmpty() && (kind == FunctionLikeKind.Method ? className != null && !className.isEmpty() : className == null && !sharp && !exactNames) && (!sharp || exactNames) {
         if (name.isEmpty()) {
             throw new ArgumentException("A function-like identifier name cannot be empty.", "name");
         }

@@ -27,7 +27,7 @@ public struct TextEdit
 
     public TextEdit withSafety(Safety safety) => new TextEdit(this.span, this.newText, safety, this.file);
 
-    public TextEdit withFile(string file) =>
+    public TextEdit withFile(string file) when !file.isEmpty() =>
         file.isEmpty()
             ? throw new ArgumentException("A text edit file name cannot be empty.")
             : new TextEdit(this.span, this.newText, this.safety, file);

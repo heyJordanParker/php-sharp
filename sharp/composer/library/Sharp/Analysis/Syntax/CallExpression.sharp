@@ -14,6 +14,9 @@ public struct CallExpression
     ) {}
 
     public static CallExpression fromNode(SourceFile source, Node node)
+        when node.kind == NodeKind.FunctionCall || node.kind == NodeKind.NullSafeFunctionCall
+            || node.kind == NodeKind.MethodCall || node.kind == NodeKind.NullSafeMethodCall
+            || node.kind == NodeKind.StaticMethodCall
     {
         if (
             node.kind != NodeKind.FunctionCall

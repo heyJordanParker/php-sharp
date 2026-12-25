@@ -6,7 +6,7 @@ public static class Int
 
     public const int MIN = global.PHP_INT_MIN;
 
-    public static Result<int, ParseError> parse(string text, int radix = 10)
+    public static Result<int, ParseError> parse(string text, int radix = 10) when radix >= 2 && radix <= 36
     {
         Int.checkRadix(radix, "Int.parse");
         if (Int.read(text, radix) is int number) {
@@ -38,7 +38,7 @@ public static class Int
         return global.str_starts_with(digits, "-") ? negated : negated.checkedMultiply(-1);
     }
 
-    public static int fromBytes(Bytes bytes, ByteOrder order = ByteOrder.Big)
+    public static int fromBytes(Bytes bytes, ByteOrder order = ByteOrder.Big) when bytes.length() == 8
     {
         if (bytes.length() != 8) {
             throw new ArgumentException(`Int.fromBytes: an int is 8 bytes, and the bytes hold ${bytes.length()}`);
@@ -49,7 +49,7 @@ public static class Int
             : throw new ArgumentException("Int.fromBytes: the bytes write no int");
     }
 
-    private static void checkRadix(int radix, string member)
+    private static void checkRadix(int radix, string member) when radix >= 2 && radix <= 36
     {
         if (radix < 2 || radix > 36) {
             throw new ArgumentException(`${member} takes a base from 2 to 36, and ${radix} is not one.`);
@@ -71,7 +71,7 @@ public static class Int
                 ? throw new OverflowException("`abs` of the smallest int is larger than the largest int.")
                 : global.abs(value);
 
-        public int clamp(int min, int max) =>
+        public int clamp(int min, int max) when min <= max =>
             min > max
                 ? throw new ArgumentException(
                     "`clamp` needs a minimum no larger than its maximum, and the minimum is larger.",
@@ -105,7 +105,7 @@ public static class Int
 
         public Bytes toBytes(ByteOrder order = ByteOrder.Big) => Bytes.held(global.pack(order.value, value));
 
-        public string toCharacter() =>
+        public string toCharacter() when (value >= 0 && value <= 0xD7FF) || (value >= 0xE000 && value <= 0x10FFFF) =>
             global.mb_chr(value, "UTF-8") is string character
                 ? character
                 : throw new ArgumentException(

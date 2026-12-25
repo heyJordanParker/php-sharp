@@ -17,7 +17,7 @@ public struct Bytes : string
             ? Result.Ok(new Bytes(data))
             : Result.Err(new ParseError(["": "the text is not valid base64"]));
 
-    internal static Bytes of(List<int> values)
+    internal static Bytes of(List<int> values) when values.all(value => value >= 0 && value <= 255)
     {
         if (values.any(value => value < 0 || value > 255)) {
             throw new ArgumentException("`toBytes` needs bytes from 0 to 255, and a value is outside them.");
@@ -30,7 +30,7 @@ public struct Bytes : string
 
     public int length() => global.strlen(this.data);
 
-    public Bytes slice(int start, int? end = null)
+    public Bytes slice(int start, int? end = null) when start >= 0 && start <= (end ?? this.length()) && (end ?? this.length()) <= this.length()
     {
         const stop = end ?? global.strlen(this.data);
         if (start < 0 || stop < start || stop > global.strlen(this.data)) {

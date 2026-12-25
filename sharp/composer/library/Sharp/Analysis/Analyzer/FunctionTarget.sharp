@@ -5,7 +5,7 @@ public struct FunctionTarget
     private FunctionTarget(
         public FunctionTargetKind kind { get; },
         public string value { get; },
-    ) {
+    ) when !value.isEmpty() {
         if (value.isEmpty()) {
             throw new ArgumentException("An analyzer function target cannot be empty.", "value");
         }

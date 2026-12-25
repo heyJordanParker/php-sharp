@@ -30,7 +30,7 @@ public static class Math
 
     public static float atan2(float y, float x) => global.atan2(y, x);
 
-    public static float pow(float base, float exponent) =>
+    public static float pow(float base, float exponent) when base != 0.0 || exponent >= 0.0 =>
         base == 0.0 && exponent < 0.0
             ? throw new DivideByZeroException("Math.pow: a base of 0 with a negative exponent divides by zero")
             : base ** exponent;

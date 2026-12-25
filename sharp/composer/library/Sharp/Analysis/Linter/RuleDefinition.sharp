@@ -12,7 +12,7 @@ public struct RuleDefinition
         public Level defaultLevel { get; },
         public bool defaultEnabled { get; },
         public List<NodeKind> targets { get; },
-    ) {
+    ) when !code.isEmpty() && !name.isEmpty() && !description.isEmpty() && !targets.isEmpty() && targets.distinct().count() == targets.count() {
         if (code.isEmpty() || name.isEmpty() || description.isEmpty()) {
             throw new ArgumentException("Rule code, name, and description cannot be empty.");
         }

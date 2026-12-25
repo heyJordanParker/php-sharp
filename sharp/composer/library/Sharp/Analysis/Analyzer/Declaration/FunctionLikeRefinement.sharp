@@ -8,7 +8,7 @@ public struct FunctionLikeRefinement
         public SignatureRefinement signature { get; },
         public List<RefinementIssue> issues { get; } = [],
         public int? declaredAt { get; } = null,
-    ) {
+    ) when !file.isEmpty() && function.isEmpty() != (declaredAt == null) && (signature.receiver == null || declaredAt != null) {
         if (file.isEmpty() || function.isEmpty() == (declaredAt == null)) {
             throw new ArgumentException(
                 "A function-like refinement must name its file and either its function or where a closure starts.",

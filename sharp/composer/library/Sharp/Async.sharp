@@ -10,7 +10,7 @@ public final class Async<T>
 
     public static async List<T> parallel(Async<T> ...calls) => Internal.fork(0, calls);
 
-    public static async List<T> parallelAtMost(int atOnce, Async<T> ...calls)
+    public static async List<T> parallelAtMost(int atOnce, Async<T> ...calls) when atOnce >= 1
     {
         if (atOnce < 1) {
             throw new ArgumentException(`Async.parallelAtMost: atOnce is ${atOnce}, and it must be 1 or more`);

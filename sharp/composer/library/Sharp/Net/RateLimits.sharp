@@ -8,7 +8,7 @@ public effect abstract class RateLimits
 {
     public abstract Duration? take(string key, int permits, Duration window, int permitCount = 1);
 
-    protected static void checkPermitCount(int permits, int permitCount)
+    protected static void checkPermitCount(int permits, int permitCount) when permitCount >= 0 && permitCount <= permits
     {
         if (permitCount < 0 || permitCount > permits) {
             throw new ArgumentException(

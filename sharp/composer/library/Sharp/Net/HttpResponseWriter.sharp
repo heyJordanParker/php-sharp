@@ -12,12 +12,14 @@ public final class HttpResponseWriter
     public void status(int code) => this.feature.status(code);
 
     public void header(string name, string value)
+        when !name.contains("\r") && !name.contains("\n") && !value.contains("\r") && !value.contains("\n")
     {
         HttpResponseWriter.refuseLineBreaks("header", name, value);
         this.feature.header(name, value);
     }
 
     public void cookie(string name, string value, CookieOptions? options = null)
+        when !name.contains("\r") && !name.contains("\n") && !value.contains("\r") && !value.contains("\n")
     {
         HttpResponseWriter.refuseLineBreaks("cookie", name, value);
         const set = HttpResponseWriter.checked(name, options);
@@ -26,6 +28,7 @@ public final class HttpResponseWriter
     }
 
     public void deleteCookie(string name, CookieOptions? options = null)
+        when !name.contains("\r") && !name.contains("\n")
     {
         HttpResponseWriter.refuseLineBreaks("cookie", name, "");
         const set = HttpResponseWriter.checked(name, options);

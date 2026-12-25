@@ -80,6 +80,7 @@ public class SourceFile
     }
 
     public string text(Node|Span selection)
+        when (selection is Node node ? node.span : selection as Span).end <= global.strlen(this.contents)
     {
         const span = selection is Node node ? node.span : selection as Span;
         if (span.end > global.strlen(this.contents)) {

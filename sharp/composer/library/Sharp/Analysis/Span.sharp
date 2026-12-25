@@ -5,7 +5,7 @@ public struct Span
     public Span(
         public int start { get; },
         public int end { get; },
-    ) {
+    ) when start >= 0 && start <= 4_294_967_295 && end >= start && end <= 4_294_967_295 {
         if (start < 0 || start > 4_294_967_295 || end < 0 || end > 4_294_967_295 || end < start) {
             throw new ArgumentException(`Invalid source span ${start}..${end}.`);
         }

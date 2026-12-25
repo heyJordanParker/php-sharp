@@ -25,7 +25,7 @@ public class TypeComparator
     public bool canBeIdentical(Type left, Type right) =>
         this.compareMultiple([TypeComparison.canBeIdentical(left, right)])[0];
 
-    public List<bool> compareMultiple(List<TypeComparison> comparisons)
+    public List<bool> compareMultiple(List<TypeComparison> comparisons) when comparisons.count() <= TypeComparator.MAXIMUM_COMPARISONS
     {
         if (comparisons.isEmpty()) {
             return [];

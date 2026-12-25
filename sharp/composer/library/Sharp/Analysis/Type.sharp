@@ -129,7 +129,7 @@ public class Type
             new TypeFlags(),
         );
 
-    public static Type namedObject(string className, Type ...parameters)
+    public static Type namedObject(string className, Type ...parameters) when !className.isEmpty()
     {
         if (className.isEmpty()) {
             throw new ArgumentException("A named object type requires a class name.", "className");

@@ -10,7 +10,7 @@ public effect abstract class Clock
 
     public abstract Duration elapsedSince(int start);
 
-    public abstract async void sleep(Duration duration);
+    public abstract async void sleep(Duration duration) when duration.nanoseconds >= 0;
 
-    public abstract async Result<T, TimedOut> timeout<T>(Duration limit, Async<T> call);
+    public abstract async Result<T, TimedOut> timeout<T>(Duration limit, Async<T> call) when limit.nanoseconds >= 0;
 }

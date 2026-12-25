@@ -37,7 +37,7 @@ public class NodeAnalysisContext : LifecycleContext
         this.definedness = data.variableDefinedness;
     }
 
-    public VariableDefinedness? variableDefinedness(string variable)
+    public VariableDefinedness? variableDefinedness(string variable) when !variable.isEmpty() && variable != "$"
     {
         if (variable.isEmpty() || variable == "$") {
             throw new ArgumentException("A variable name cannot be empty.", "variable");

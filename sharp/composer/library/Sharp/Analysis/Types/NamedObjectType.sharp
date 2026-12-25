@@ -12,7 +12,7 @@ public struct NamedObjectType : AtomicType
         public bool isThis { get; },
         public List<AtomicType>? intersections { get; },
         public bool remappedParameters { get; },
-    ) {
+    ) when !name.isEmpty() && (parameters == null || variances == null || parameters.count() == variances.count()) {
         if (name.isEmpty()) {
             throw new ArgumentException("A named object type requires a non-empty class-like name.", "name");
         }

@@ -6,7 +6,7 @@ public struct IntegerType
         public IntegerTypeKind kind { get; },
         public int? minimum { get; } = null,
         public int? maximum { get; } = null,
-    ) {
+    ) when (kind == IntegerTypeKind.Literal && minimum != null && (maximum == null || maximum == minimum)) || (kind == IntegerTypeKind.From && minimum != null && maximum == null) || (kind == IntegerTypeKind.To && minimum == null && maximum != null) || (kind == IntegerTypeKind.Range && minimum is int low && maximum is int high && low <= high) || ((kind == IntegerTypeKind.General || kind == IntegerTypeKind.UnspecifiedLiteral) && minimum == null && maximum == null) {
         const valid = match (kind) {
                 IntegerTypeKind.Literal => minimum != null && (maximum == null || maximum == minimum),
                 IntegerTypeKind.From => minimum != null && maximum == null,

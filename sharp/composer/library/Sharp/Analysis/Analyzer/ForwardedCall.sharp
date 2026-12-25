@@ -7,7 +7,7 @@ public struct ForwardedCall
     public ForwardedCall(
         public Type receiver { get; },
         public List<string> methods { get; },
-    ) {
+    ) when !methods.isEmpty() && methods.all(method => !method.isEmpty()) {
         if (methods.any(method => method.isEmpty())) {
             throw new ArgumentException("A forwarded call method name cannot be empty.", "methods");
         }

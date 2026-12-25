@@ -12,7 +12,7 @@ public class Extension
         public List<Rule> linterRules { get; } = [],
         public List<Plugin> analyzerPlugins { get; } = [],
         public WorkerReducer? workerReducer { get; } = null,
-    ) {
+    ) when !identifier.isEmpty() && !name.isEmpty() && !version.isEmpty() && linterRules.map(rule => rule.definition.code).distinct().count() == linterRules.count() && analyzerPlugins.map(plugin => plugin.definition.identifier.lowercase()).distinct().count() == analyzerPlugins.count() {
         if (identifier.isEmpty()) {
             throw new ArgumentException("An extension identifier cannot be empty.", "identifier");
         }

@@ -8,7 +8,7 @@ public struct EffectiveCallableSignature
         public List<CallableParameter> parameters { get; },
         public bool allowsNamedArguments { get; } = true,
         public string? displayName { get; } = null,
-    ) {
+    ) when (displayName == null || !displayName.isEmpty()) && parameters.all(parameter => !parameter.variadic || !parameter.hasDefault) {
         if (displayName != null && displayName.isEmpty()) {
             throw new ArgumentException("An effective callable display name cannot be empty.", "displayName");
         }
