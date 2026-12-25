@@ -3,6 +3,7 @@ use std::borrow::Cow;
 use std::sync::Arc;
 
 use mago_algebra::assertion_set::AssertionSet;
+use mago_codex::context::ScopeContext;
 use mago_codex::identifier::function_like::FunctionLikeIdentifier;
 use mago_codex::identifier::method::MethodIdentifier;
 use mago_codex::metadata::CodebaseMetadata;
@@ -14,6 +15,7 @@ use mago_codex::ttype::atomic::array::TArray;
 use mago_codex::ttype::atomic::callable::TCallable;
 use mago_codex::ttype::atomic::iterable::TIterable;
 use mago_codex::ttype::atomic::object::TObject;
+use mago_codex::ttype::atomic::object::r#enum::TEnum;
 use mago_codex::ttype::atomic::object::named::TNamedObject;
 use mago_codex::ttype::comparator::ComparisonResult;
 use mago_codex::ttype::comparator::union_comparator;
@@ -850,6 +852,34 @@ fn loop_container(metadata: &FunctionLikeMetadata) -> Option<&TAtomic> {
         .first()
         .and_then(|receiver| receiver.get_type_metadata())
         .and_then(|receiver| receiver.type_union.types.iter().find(|atomic| matches!(atomic, TAtomic::Iterable(_))))
+}
+
+/// Records at `span` the call of `method`, on each class a value of `receiver` may be, that the language makes where the
+/// code writes none, such as the `elements()` a loop reads, as a written call is recorded: the check of a member's
+/// reach and `sharp show` count it.
+pub(crate) fn record_language_call(
+    codebase: &CodebaseMetadata,
+    artifacts: &mut AnalysisArtifacts,
+    scope: &ScopeContext<'_>,
+    receiver: &TUnion,
+    method: &str,
+    span: Span,
+) {
+    for atomic in receiver.types.iter() {
+        let (TAtomic::Object(TObject::Named(TNamedObject { name: class, .. }))
+        | TAtomic::Object(TObject::Enum(TEnum { name: class, .. }))) = atomic
+        else {
+            continue;
+        };
+        let declared = codebase.get_declaring_method_identifier(&MethodIdentifier::new(*class, word(method)));
+        if codebase.get_method_by_id(&declared).is_none_or(|method| !method.flags.is_sharp()) {
+            continue;
+        }
+
+        let callee = FunctionLikeIdentifier::Method(declared.get_class_name(), declared.get_method_name());
+        artifacts.record_call_target(span, CallTarget::FunctionLike { callee, class: Some(*class) });
+        artifacts.symbol_references.add_reference_for_method_call(codebase, scope, &declared);
+    }
 }
 
 /// The type of the elements a search of a value of `receiver_type` compares by `==` with the value of a collection

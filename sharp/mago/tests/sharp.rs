@@ -237,6 +237,54 @@ fn a_build_asks_nothing_of_the_members_the_compiler_gives_a_type() {
     assert!(output.status.success(), "{stdout}{}", String::from_utf8_lossy(&output.stderr));
 }
 
+/// Spec sections 2, 12, 18 and 19: a loop, a lazy operation, a `using` local, a template and a collection call members
+/// of a type that the code writes no call of, so the type builds, and `sharp show` lists each line that calls one.
+#[test]
+fn a_call_the_language_makes_is_a_use_of_the_member_it_runs() {
+    let directory = tempfile::tempdir().expect("temporary workspace");
+    let mut new = Command::new(env!("CARGO_BIN_EXE_sharp"));
+    new.args(["--no-version-check", "new", "web", "shop"]).current_dir(directory.path());
+    assert!(process::status(&mut new).expect("sharp runs").success());
+    let root = directory.path().join("shop");
+    let numbers = " : Iterable<int>\n{\n    public Iterable<int> elements() => [1, 2];\n}\n";
+    let lease = "public class Lease : Disposable\n{\n    public void dispose() { }\n}\n";
+    let sku = "public class Sku\n{\n    public string toString() => \"sku\";\n}\n";
+    let price = "public class Price\n{\n    public static bool operator ==(Price a, Price b) => true;\n    public static int operator <=>(Price a, Price b) => 0;\n    public int hash() => 1;\n}\n";
+    for (name, declaration) in [
+        ("Bag", format!("public class Bag{numbers}")),
+        ("Crate", format!("public class Crate{numbers}")),
+        ("Shelf", format!("public class Shelf{numbers}")),
+        ("Lease", lease.to_owned()),
+        ("Sku", sku.to_owned()),
+        ("Price", price.to_owned()),
+    ] {
+        write(&root, &format!("app/Shop/{name}.sharp"), &format!("namespace App.Shop;\n\n{declaration}"));
+    }
+    let imports: String = ["Bag", "Crate", "Lease", "Price", "Shelf", "Sku"]
+        .iter()
+        .map(|name| format!("import App.Shop.{name};\n"))
+        .collect();
+    let report = "static class Report\n{\n    private static int count(Iterable<int> numbers) => numbers.toList().count();\n\n    internal static string title()\n    {\n        let sum = Report.count(new Shelf());\n        for (const n of new Bag()) { sum += n; }\n        sum += new Crate().toList().count();\n        using lease = new Lease();\n        const prices = [new Price()];\n        const stock = new Map<Price, int>();\n        stock[new Price()] = sum;\n        if (prices.contains(new Price()) && prices.sortedBy(p => p).count() > stock.count()) {\n            return `${new Sku()}`;\n        }\n\n        return \"shop\";\n    }\n}\n";
+    write(&root, "app/Home/Report.sharp", &format!("namespace App.Home;\n\n{imports}\n{report}"));
+    let routes = std::fs::read_to_string(root.join("app/Home/HomeRoutes.sharp")).expect("the routes");
+    write(&root, "app/Home/HomeRoutes.sharp", &routes.replace("title: \"shop\"", "title: Report.title()"));
+
+    let output = run(&root, "build", &["--reporting-format", "emacs"]);
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{stdout}{}", String::from_utf8_lossy(&output.stderr));
+    for (member, line) in [
+        ("Bag.elements", "for (const n of new Bag()) { sum += n; }"),
+        ("Crate.elements", "sum += new Crate().toList().count();"),
+        ("Lease.dispose", "using lease = new Lease();"),
+        ("Sku.toString", "return `${new Sku()}`;"),
+    ] {
+        let shown = run(&root, "show", &[member]);
+        let shown = String::from_utf8_lossy(&shown.stdout);
+        assert!(shown.contains("1 use") && shown.contains(line), "{member}: {shown}");
+    }
+}
+
 /// Spec section 5: a plain PHP attribute class a Composer package installs, marked `#[\Sharp\DynamicallyAccessed]`,
 /// says its framework reaches the member it marks, as one in the project does, so its `[Listen]` method counts as used.
 #[test]
