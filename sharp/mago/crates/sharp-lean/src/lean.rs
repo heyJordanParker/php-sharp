@@ -1072,6 +1072,7 @@ mod tests {
             declarations: Vec::new(),
             receivers: Vec::new(),
             held: Vec::new(),
+            asked: Vec::new(),
         };
 
         let refused = refusals(&[Arc::new(translation)], &HashSet::from_iter([broken]));
@@ -1218,6 +1219,7 @@ mod tests {
             declarations: Vec::new(),
             receivers: Vec::new(),
             held: Vec::new(),
+            asked: Vec::new(),
         })];
         let (program, laws) = (Program::new(&translations), Laws::new(&translations));
         let key = |sources: &str, (heartbeats, steps_heartbeats): (u32, u32), steps: &str| {
