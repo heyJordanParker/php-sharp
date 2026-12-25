@@ -65,6 +65,7 @@ mod classes;
 mod closures;
 mod constant;
 mod generator;
+mod included;
 mod interpolation;
 mod lambda;
 mod magic;
@@ -1699,6 +1700,9 @@ impl<'program> Front<'program> {
         if self.scoped {
             scope::open(&mut body, Node::Method(method), &mut statements);
         }
+        if self.script {
+            included::declare_assigned(&mut body, block.statements.as_slice());
+        }
         for statement in block.statements.iter() {
             let before = statements.len();
             self.statement(&mut body, statement, &mut statements)?;
@@ -3255,7 +3259,7 @@ impl<'program> Front<'program> {
         arguments: Vec<mir::Expression>,
     ) -> Result<mir::Expression, Unsupported> {
         if self.script {
-            return Ok(mir::Expression::Given(symbol, Type::Mixed, arguments));
+            return Ok(self.run_from_text(body, symbol, arguments));
         }
         self.in_scope(body, node, symbol, arguments)
     }

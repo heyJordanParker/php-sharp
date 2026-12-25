@@ -22,6 +22,7 @@ use sharp_runtime::value::Key;
 use sharp_runtime::value::Reference;
 use sharp_runtime::value::Text;
 
+use crate::eval;
 use crate::mir::Binary;
 use crate::mir::Local;
 use crate::mir::Program;
@@ -465,6 +466,17 @@ enum Instruction {
         first: Register,
         count: Register,
     },
+    /// `eval`, `include` or `require` in a text.
+    Run {
+        to: Register,
+        runs: eval::Runs,
+        /// The register of the text, or of the file's path.
+        code: Register,
+        once: bool,
+        /// What `__FILE__` gives in an `eval`'s text.
+        file: u32,
+        scope: u32,
+    },
     /// Makes a variable of a text unset.
     Unset {
         to: Register,
@@ -656,6 +668,8 @@ struct Written {
     texts: Vec<Text>,
     /// The classes each `catch` of a text names.
     caught: Vec<Vec<u8>>,
+    /// The variables each `eval`, `include` and `require` of a text shares with what it runs.
+    scopes: Vec<write::Scope>,
 }
 
 /// An open `try`.
@@ -1279,6 +1293,23 @@ fn run_frames(
                     }
                 }
                 Instruction::Null { to } => value!(to) = Mixed::Null,
+                Instruction::Run { to, runs, code: run, once, file, scope } => {
+                    let held = written.scopes.get(scope as usize).ok_or(Fault::Form)?;
+                    let mut variables = Array::new();
+                    for (name, register) in held {
+                        if !is_unset(&value!(*register)) {
+                            variables.insert(Key::Text(name.clone()), value!(*register).clone());
+                        }
+                    }
+                    let run = compiled::text(&value!(run));
+                    let file = String::from_utf8_lossy(&written.texts[file as usize]);
+                    let from = if frames.is_empty() && code.class.is_empty() { class } else { code.class.as_slice() };
+                    let ran = eval::run_from_text(runs, &run, once, &file, &mut variables, this.clone(), from);
+                    for (name, register) in held {
+                        value!(*register) = variables.get(&Key::Text(name.clone())).unwrap_or_else(unset);
+                    }
+                    value!(to) = called!(ran);
+                }
                 Instruction::Echo { from } => {
                     let Mixed::String(text) = &value!(from) else {
                         return Err(Fault::Form);
