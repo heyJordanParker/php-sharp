@@ -3123,6 +3123,10 @@ impl<'program> Front<'program, '_> {
         if found.is_bool() {
             return Some(Concrete::Value(Type::Bool));
         }
+        // `EnumCase` holds its case as the `Object` it is.
+        if let [TAtomic::Object(TObject::Any)] = found.types.as_ref() {
+            return Some(Concrete::Value(Type::Object));
+        }
         // A class value is its class's name, so it is held as a `string`.
         if found.is_string() || class_value(found) {
             return Some(Concrete::Value(Type::Text));
@@ -4139,6 +4143,8 @@ impl<'program> Front<'program, '_> {
 
                 Written::Class(self.checked.names().get(&generic.name).to_ascii_lowercase(), arguments)
             }
+            // `EnumCase` holds its case as the `Object` it is.
+            Hint::Object(_) if self.checked.file().is_standard_library => Written::Value(Type::Object),
             _ => return self.refuse(hint, "A type other than `int`, `float`, `bool`, `string` and a class"),
         })
     }
