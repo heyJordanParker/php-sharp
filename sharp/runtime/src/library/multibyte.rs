@@ -8,6 +8,8 @@ use super::given;
 use super::int;
 use super::written;
 use crate::Warn;
+use crate::iconv;
+use crate::ini;
 use crate::mbstring;
 use crate::mixed::Mixed;
 use crate::names;
@@ -16,6 +18,34 @@ use crate::names;
 const PAD_RIGHT: i64 = 1;
 
 pub(super) const MULTIBYTE: &[(&str, Function)] = &[
+    ("iconv(string $from_encoding, string $to_encoding, string $string)", |a| {
+        let (from, to) = (bytes(at(a, 0)), bytes(at(a, 1)));
+        if too_long("iconv", &from) || too_long("iconv", &to) {
+            return Ok(Mixed::Bool(false));
+        }
+        let converted = iconv::iconv(&from, &to, &bytes(at(a, 2)));
+
+        Ok(converted.map_or_else(|failed| refused("iconv", failed, &from, &to), written))
+    }),
+    ("iconv_strlen(string $string, ?string $encoding=)", |a| {
+        let encoding = iconv_encoding(a, 1);
+        if too_long("iconv_strlen", &encoding) {
+            return Ok(Mixed::Bool(false));
+        }
+        let length = iconv::iconv_strlen(&bytes(at(a, 0)), &encoding);
+
+        Ok(length.map_or_else(|failed| refused("iconv_strlen", failed, &encoding, b"UCS-4LE"), Mixed::Int))
+    }),
+    ("iconv_substr(string $string, int $offset, ?int $length=, ?string $encoding=)", |a| {
+        let encoding = iconv_encoding(a, 3);
+        if too_long("iconv_substr", &encoding) {
+            return Ok(Mixed::Bool(false));
+        }
+        let length = super::given(a, 2).map(int);
+        let part = iconv::iconv_substr(&bytes(at(a, 0)), int(at(a, 1)), length, &encoding);
+
+        Ok(part.map_or_else(|failed| refused("iconv_substr", failed, &encoding, b"UCS-4LE"), written))
+    }),
     ("mb_strlen(string $string, ?string $encoding=)", |a| {
         let encoding = encoding(a, 1);
         let length = mbstring::mb_strlen(bytes(at(a, 0)).as_slice(), encoding.as_deref(), &mut names::warn);
@@ -221,4 +251,42 @@ fn converted(a: &[Mixed]) -> Given {
     let answer = mbstring::mb_convert_encoding(at(a, 0), &to, given(a, 2), &mut names::warn);
 
     Ok(answer.map_err(thrown)?.unwrap_or(Mixed::Bool(false)))
+}
+
+/// The encoding an iconv function was given, or else the first one the settings name, as PHP's picks it.
+fn iconv_encoding(a: &[Mixed], place: usize) -> Vec<u8> {
+    let given = super::given(a, place).map(bytes);
+
+    let settings = [b"iconv.internal_encoding".as_slice(), b"internal_encoding", b"default_charset"];
+    let named = || settings.into_iter().filter_map(ini::ini_get).find(|name| !name.is_empty());
+
+    given.or_else(named).unwrap_or_default()
+}
+
+fn too_long(function: &str, encoding: &[u8]) -> bool {
+    let long = encoding.len() >= 64;
+    if long {
+        let why = "Encoding parameter exceeds the maximum allowed length of 64 characters";
+        names::warn(&format!("{function}(): {why}"));
+    }
+
+    long
+}
+
+/// Says why an iconv function gives `false`.
+fn refused(function: &str, failed: iconv::Failed, from: &[u8], to: &[u8]) -> Mixed {
+    let notice = |what: &str| {
+        names::raise_error(crate::handlers::E_NOTICE, &format!("{function}(): Detected {what} in input string"));
+    };
+    match failed {
+        iconv::Failed::Encoding => {
+            let (from, to) = (String::from_utf8_lossy(from), String::from_utf8_lossy(to));
+            let why = format!("Wrong encoding, conversion from \"{from}\" to \"{to}\" is not allowed");
+            names::warn(&format!("{function}(): {why}"));
+        }
+        iconv::Failed::Illegal => notice("an illegal character"),
+        iconv::Failed::Incomplete => notice("an incomplete multibyte character"),
+    }
+
+    Mixed::Bool(false)
 }
