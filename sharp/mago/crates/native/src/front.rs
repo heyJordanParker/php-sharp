@@ -2513,7 +2513,7 @@ impl<'program> Front<'program, '_> {
         });
         // The codebase keys a PHP# class by its name as written.
         let written_type = self.checked.types().expression_type(emit.value);
-        let name = written_type.and_then(|found| found.get_single_named_object()).map(|named| named.name);
+        let name = written_type.get_single_named_object().map(|named| named.name);
         let Some((_, event)) = event.zip(name) else {
             return self.refuse(emit, "An `emit` of other than a value of an event's own type");
         };
