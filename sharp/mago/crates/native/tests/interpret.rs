@@ -1518,3 +1518,45 @@ class Made
 
     Ok(())
 }
+
+/// PHP 8.5 prints this line.
+#[cfg(feature = "llvm")]
+#[test]
+fn compiled_php_gives_a_text_isset_unset_and_assignments_to_entries() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Made
+{
+    public ?int $p = null;
+    public int $q = 3;
+
+    public function run(string $text): int
+    {
+        eval($text);
+        return 0;
+    }
+
+    public static function start(string $text): int
+    {
+        return (new Made())->run($text);
+    }
+}
+";
+    let text = "$a = 1; $b = null; echo isset($a, $b) ? 1 : 0, ';';
+$row = ['x' => 1]; echo isset($row['x']['y']) ? 1 : 0, isset($row['x']) ? 1 : 0, ';';
+$o = $this; echo isset($o->p) ? 1 : 0, isset($o->q) ? 1 : 0, isset($o->gone) ? 1 : 0, ';';
+$row = ['x' => ['y' => 1]]; unset($row['x']['y']); unset($none['x']); echo isset($none) ? 1 : 0, ';';
+echo count($row['x']), ';', $row['no']['no'] ?? 'd', ';', $o->p ?? 'n', ';';
+$m ??= 4; $m ??= 5; echo $m, ';';
+$row = ['n' => 1, 's' => 'b']; $row['n'] += 1; $row['s'] .= 'c'; $row['z'] ??= 7; $row['n'] ??= 9;
+echo $row['n'], $row['s'], $row['z'], PHP_EOL;
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(text.as_bytes().to_vec())]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    assert_eq!(compiled(&program)?, "0;01;010;0;0;d;n;4;2bc7\n0\n");
+
+    Ok(())
+}
