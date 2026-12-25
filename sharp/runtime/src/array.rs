@@ -140,7 +140,6 @@ pub fn array_slice(array: &Array, offset: i64, length: Option<i64>, preserve_key
 }
 
 /// The key `array_flip`, `array_combine` and `array_fill_keys` make of a value.
-#[inline]
 fn key_from(value: &Mixed, warn: &mut Warn<'_>) -> Key {
     match value {
         Mixed::Int(value) => Key::Word(*value),
@@ -158,8 +157,8 @@ fn key_from(value: &Mixed, warn: &mut Warn<'_>) -> Key {
 #[must_use]
 pub fn array_flip(array: &Array, warn: &mut Warn<'_>) -> Array {
     let mut flipped = Array::with_room(array.len());
-    for (key, value) in array.entries() {
-        if matches!(*value, Mixed::Int(_) | Mixed::String(_)) {
+    for (key, value) in array.iter() {
+        if matches!(value, Mixed::Int(_) | Mixed::String(_)) {
             flipped.insert(key_from(&value, warn), key_value(&key));
         } else {
             warn("array_flip(): Can only flip string and integer values, entry skipped");
