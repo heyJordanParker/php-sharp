@@ -126,7 +126,7 @@ fn a_write_to_a_referenced_entry_writes_the_shared_value_which_a_copy_holds_too(
     shared.set(Mixed::Null);
     assert!(!array.is_set(&Key::Word(1)));
 
-    array.bind(Key::Word(3), shared.clone());
+    array.bind(Key::Word(3), shared);
     array.insert(Key::Word(3), Mixed::Int(4));
     assert_eq!(written(&array), "[3,4,2,4]");
 }
