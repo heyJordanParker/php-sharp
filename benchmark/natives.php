@@ -220,6 +220,29 @@ foreach (['short' => 1, 'long' => 100] as $size => $count) {
 }
 run('proc_open', 'short', 'proc_close(proc_open(["true"], [["pipe", "r"], ["pipe", "w"]], $pipes))');
 
+foreach (['short' => $short, 'long' => $long] as $size => $data) {
+    run('str_repeat', $size, 'str_repeat($data, 4)', ['data' => $data], $same);
+}
+foreach (['short' => 1, 'long' => 200] as $size => $count) {
+    $text = str_repeat('Héllo, PHP# wörld! 世界 ', $count);
+    $given = ['text' => $text, 'spaced' => "  \t$text \n ", 'width' => 24 * $count];
+    run('mb_strlen', $size, 'mb_strlen($text, "UTF-8")', $given);
+    run('mb_substr', $size, 'mb_substr($text, 7, 8, "UTF-8")', $given);
+    run('mb_strpos', $size, "mb_strpos(\$text, '世界', 0, 'UTF-8')", $given);
+    run('mb_strrpos', $size, "mb_strrpos(\$text, 'PHP', 0, 'UTF-8')", $given);
+    run('mb_str_split', $size, 'mb_str_split($text, 1, "UTF-8")', $given);
+    run('mb_strtoupper', $size, 'mb_strtoupper($text, "UTF-8")', $given);
+    run('mb_strtolower', $size, 'mb_strtolower($text, "UTF-8")', $given);
+    run('mb_convert_case', $size, 'mb_convert_case($text, MB_CASE_TITLE, "UTF-8")', $given);
+    run('mb_ucfirst', $size, 'mb_ucfirst($text, "UTF-8")', $given);
+    run('mb_lcfirst', $size, 'mb_lcfirst($text, "UTF-8")', $given);
+    run('mb_trim', $size, 'mb_trim($spaced)', $given);
+    run('mb_ltrim', $size, 'mb_ltrim($spaced)', $given);
+    run('mb_rtrim', $size, 'mb_rtrim($spaced)', $given);
+    run('mb_str_pad', $size, "mb_str_pad(\$text, \$width, '·', STR_PAD_RIGHT, 'UTF-8')", $given);
+    run('mb_ord', $size, "mb_ord('世', 'UTF-8')");
+    run('normalizer_normalize', $size, 'normalizer_normalize($text)', $given);
+}
 foreach (['short' => 0.5, 'long' => 0.123456789] as $size => $value) {
     foreach (['sqrt', 'sin', 'log'] as $name) {
         run($name, $size, "$name(\$value)", ['value' => $value]);
