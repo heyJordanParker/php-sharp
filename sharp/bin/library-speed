@@ -22,5 +22,7 @@ printf '%s\n' \
   'RUN docker-php-ext-install bcmath > /dev/null' |
   "$root/sharp/bin/network" docker build --quiet --tag php-sharp-library-speed - > /dev/null
 
-docker run --rm --init --volume "$root:/src:ro" php-sharp-library-speed \
-  timeout 900 php /src/benchmark/natives-lines.php "/src/$build/ours" "/src/$build/theirs"
+# sharp/docker/run holds the benches' folder in a volume on macOS, so they reach PHP's image through it.
+"$root/sharp/docker/run" tar -C "$build" -cf - ours theirs |
+  docker run --rm --init --interactive --volume "$root:/src:ro" php-sharp-library-speed timeout 900 sh -c \
+    'mkdir /tmp/benches && tar -C /tmp/benches -xf - && php /src/benchmark/natives-lines.php /tmp/benches/ours /tmp/benches/theirs'
