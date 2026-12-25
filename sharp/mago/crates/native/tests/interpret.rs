@@ -2489,8 +2489,10 @@ class Made
 ";
     let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"run", 1)?;
     let mut main = printing(Expression::Int(0));
-    main.body = vec![Statement::WriteLine(vec![Part::Value(Expression::Call(FunctionId(1), vec![Expression::Int(1)]))]),
-        Statement::Return(Some(Expression::Int(0)))];
+    main.body = vec![
+        Statement::WriteLine(vec![Part::Value(Expression::Call(FunctionId(1), vec![Expression::Int(1)]))]),
+        Statement::Return(Some(Expression::Int(0))),
+    ];
     functions.insert(0, main);
 
     let output = compiled(&Program { classes, functions, main: FunctionId(0) })?;
