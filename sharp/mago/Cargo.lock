@@ -2309,6 +2309,7 @@ name = "mago-analyzer"
 version = "0.0.0"
 dependencies = [
  "bincode",
+ "blake3",
  "codspeed-criterion-compat",
  "diffy",
  "foldhash 0.2.0",
