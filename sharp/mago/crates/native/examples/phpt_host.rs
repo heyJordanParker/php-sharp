@@ -28,11 +28,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         locals: Vec::new(),
         returns: Some(Type::Int),
         asynchronous: false,
+        yields: None,
         body: vec![Statement::WriteLine(vec![Part::Int(ran)]), Statement::Return(Some(Expression::Int(0)))],
     };
     let (classes, mut functions) = mago_native::php::lower(&[("Host.php", SOURCE)], b"Host", b"run", 1)?;
     functions.insert(0, main);
-    let program = Program { classes, functions, main: FunctionId(0) };
+    let program = Program { classes, functions, main: FunctionId(0), facts: Vec::new() };
     let object = written.with_extension("o");
     mago_native::llvm::write_object(&program, &object)?;
     let libraries: PathBuf = env::var("SHARP_SYSTEM_LIBRARIES")?.into();
