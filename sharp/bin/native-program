@@ -6818,5 +6818,44 @@ true true
 OUTPUT
 echo "The native program's type spellings ran as expected."
 
+# Each case of an enum keeps its name, spec section 17.
+cd "$project"
+"$sharp" new console case-name-app
+cd case-name-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        const cases = typeof(Level).enumCases();
+        this.console.writeLine(cases.map(found => found.name).join(","));
+        const low = Level.Low;
+        this.console.writeLine(`${low.name} ${low.value} ${Level.High.name}`);
+    }
+}
+SHARP
+cat > app/Level.sharp <<'SHARP'
+namespace App;
+
+internal enum Level : int
+{
+    case Low = 1;
+    case High = 2;
+}
+SHARP
+"$sharp" debug native "$project/case-name" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/case-name" > case-name.out
+diff - case-name.out <<'OUTPUT'
+Low,High
+Low 1 High
+OUTPUT
+echo "The native program's enum case names ran as expected."
+
 cd "$root"
 "$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" sharp/bin/spec --native "$SHARP_RUNTIME_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES" "$sharp"
