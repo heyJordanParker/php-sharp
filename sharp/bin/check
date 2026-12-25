@@ -2269,11 +2269,13 @@ a failed run|completed|failure|300|land/other|0
 a cancelled run|completed|cancelled|300|land/other|0
 the builder's own run|in_progress|null|0|land/mine|0
 CASES
-  # A thread's second run on one master keeps nobody out.
+  # A running run is ahead on every try: a thread's second run on one master holds the turn as its first did.
   printf '8 %s land/other in_progress null %s\n7 %s land/other completed failure %s\n' \
     "$head" "$now" "$head" "$now" > "$folder/bin/runs"
-  if ! printed="$(cd "$folder/tree" && PATH="$folder/bin:$PATH" __SHARP_TEST_NOW=$now sharp/bin/land-free mine 2>&1)"; then
-    echo "sharp/bin/land-free refused on a thread's second run on this master: $printed" >&2
+  status=0
+  printed="$(cd "$folder/tree" && PATH="$folder/bin:$PATH" __SHARP_TEST_NOW=$now sharp/bin/land-free mine 2>&1)" || status=$?
+  if ((status != 1)) || [[ $printed != *"Run 8 checks land/other on master "*", so only one of you can land."* ]]; then
+    echo "sharp/bin/land-free exited $status on a thread's second run on this master, and printed: $printed" >&2
     failed=1
   fi
   # A second run that passed keeps the others out, as a first one does: the thread is about to push it.
