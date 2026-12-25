@@ -273,6 +273,7 @@ rust-embed = { version = "8.7.2", features = ["interpolate-folder-path", "includ
 bincode = { version = "2.0.1", features = ["serde"] }
 libc = "0.2.175"
 ryu = "1.0"
+zmij = "1.0"
 itoa = "1.0"
 notify = { version = "8.2", default-features = false, features = ["macos_kqueue"] }
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
