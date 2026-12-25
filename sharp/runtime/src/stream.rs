@@ -2,14 +2,17 @@
 //! stream.
 
 use std::fs::File;
+use std::fs::OpenOptions;
 use std::io::Read;
 use std::io::Seek;
 use std::io::SeekFrom;
 use std::io::Write;
+use std::os::fd::AsFd;
 use std::os::fd::AsRawFd;
 use std::os::fd::OwnedFd;
-use std::os::unix::ffi::OsStrExt;
 use std::os::unix::ffi::OsStringExt;
+
+use crate::Warn;
 
 /// The bytes PHP reads from a file at a time.
 const CHUNK: usize = 8192;
@@ -22,12 +25,49 @@ pub struct Stream {
     /// Where the unread bytes of `buffer` start.
     at: usize,
     ended: bool,
+    /// Whether it writes where `echo` does, so what `echo` holds goes first.
+    echoed: bool,
 }
 
-/// PHP's `fopen` in mode `r`, or `None` where it returns false.
+/// PHP's `fopen` of a local file or of one of the `php://` streams of a command line, or `None` where it returns false.
 #[must_use]
-pub fn fopen(path: &[u8]) -> Option<Stream> {
-    File::open(std::ffi::OsStr::from_bytes(path)).ok().map(Stream::of)
+pub fn fopen(path: &[u8], mode: &[u8], warn: &mut Warn<'_>) -> Option<Stream> {
+    let said = |why: &str| format!("fopen({}): Failed to open stream: {why}", String::from_utf8_lossy(path));
+    let mut options = OpenOptions::new();
+    let both = mode.contains(&b'+');
+    match mode.first() {
+        Some(b'r') => options.read(true).write(both),
+        Some(b'w') => options.write(true).create(true).truncate(true).read(both),
+        Some(b'a') => options.append(true).create(true).read(both),
+        Some(b'x') => options.write(true).create_new(true).read(both),
+        Some(b'c') => options.write(true).create(true).truncate(false).read(both),
+        _ => {
+            warn(&said(&format!("`{}' is not a valid mode for fopen", String::from_utf8_lossy(mode))));
+
+            return None;
+        }
+    };
+    let standard = |descriptor: std::io::Result<OwnedFd>| descriptor.map(File::from);
+    let opened = match path {
+        b"php://memory" | b"php://temp" => return tmpfile(),
+        b"php://stdin" => standard(std::io::stdin().as_fd().try_clone_to_owned()),
+        b"php://stdout" => standard(std::io::stdout().as_fd().try_clone_to_owned()),
+        b"php://stderr" => standard(std::io::stderr().as_fd().try_clone_to_owned()),
+        _ => options.open(crate::file::local(path)),
+    };
+
+    match opened {
+        Ok(file) => {
+            let echoed = matches!(path, b"php://stdout" | b"php://stderr");
+
+            Some(Stream { echoed, ..Stream::of(file) })
+        }
+        Err(error) => {
+            warn(&said(&crate::file::reason(&error)));
+
+            None
+        }
+    }
 }
 
 /// PHP's `tmpfile`: a new file, open to write and read, which is gone once closed.
@@ -56,7 +96,7 @@ impl From<OwnedFd> for Stream {
 
 impl Stream {
     fn of(file: File) -> Self {
-        Self { file, buffer: Vec::new(), at: 0, ended: false }
+        Self { file, buffer: Vec::new(), at: 0, ended: false, echoed: false }
     }
 
     /// Reads once into the buffer, and answers how many bytes came.
@@ -126,12 +166,31 @@ impl Stream {
 
     /// PHP's `fwrite`: the bytes written, or `None` where it returns false.
     pub fn fwrite(&mut self, bytes: &[u8]) -> Option<i64> {
+        self.write(bytes).ok()
+    }
+
+    /// The bytes written, or why the system refused them.
+    pub(crate) fn write(&mut self, bytes: &[u8]) -> std::io::Result<i64> {
+        if self.echoed {
+            // With standard output closed, the write below says what failed.
+            let _ = std::io::stdout().flush();
+        }
+        // What was read ahead is not yet read, so the write goes where the program is.
+        let ahead = self.buffer.len() - self.at;
+        if ahead > 0 {
+            let back = i64::try_from(ahead).unwrap_or(0);
+            // A pipe has no place to go back to.
+            if self.file.seek(SeekFrom::Current(-back)).is_ok() {
+                self.buffer.clear();
+                self.at = 0;
+            }
+        }
         loop {
             match self.file.write(bytes) {
-                Ok(written) => return i64::try_from(written).ok(),
+                Ok(written) => return Ok(i64::try_from(written).unwrap_or(i64::MAX)),
                 Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return Some(0),
-                Err(_) => return None,
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return Ok(0),
+                Err(error) => return Err(error),
             }
         }
     }

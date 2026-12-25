@@ -6,6 +6,8 @@
 use std::any::Any;
 use std::any::TypeId;
 use std::cell::Cell;
+use std::cell::OnceCell;
+use std::cell::RefCell;
 use std::ffi::c_void;
 use std::hash::BuildHasher;
 use std::marker::PhantomData;
@@ -351,6 +353,19 @@ impl Text {
         let length = buffer.len();
 
         Self(Reference::new(Bytes { start: NonNull::from(buffer).cast(), length, of: None, hash: AtomicU64::new(0) }))
+    }
+
+    /// What `wrap` makes of the text of each byte, which each thread makes once and then shares, as PHP interns its
+    /// `ZSTR_CHAR`.
+    pub(crate) fn of_each_byte<T>(bytes: impl Iterator<Item = u8>, wrap: impl Fn(Self) -> T) -> Vec<T> {
+        thread_local! {
+            static MADE: [OnceCell<Text>; 256] = const { [const { OnceCell::new() }; 256] };
+        }
+
+        // The thread's table is found once for them all.
+        MADE.with(|made| {
+            bytes.map(|byte| wrap(made[usize::from(byte)].get_or_init(|| Self::new(vec![byte])).clone())).collect()
+        })
     }
 
     /// The bytes of `range`, which share this text's buffer.
@@ -945,11 +960,33 @@ fn release(value: Slot) {
     drop(ManuallyDrop::into_inner(held(value)));
 }
 
+/// The numbers PHP gives its objects: 1 and up, and the last one an object gave back is the next one taken.
+struct Handles {
+    last: Cell<u32>,
+    free: RefCell<Vec<u32>>,
+}
+
+thread_local! {
+    static HANDLES: Handles = const { Handles { last: Cell::new(0), free: RefCell::new(Vec::new()) } };
+}
+
+fn take_handle() -> u32 {
+    HANDLES.with(|handles| {
+        handles.free.borrow_mut().pop().unwrap_or_else(|| {
+            handles.last.set(handles.last.get() + 1);
+
+            handles.last.get()
+        })
+    })
+}
+
 /// What an object of a class the interpreter runs holds: its class, and one value of any type for each field.
 struct Fields {
     class: u32,
     /// What the table of names knows the class by.
     declared: u32,
+    /// PHP's number of the object, 0 for one that has none.
+    handle: u32,
     values: Vec<Cell<Slot>>,
 }
 
@@ -976,6 +1013,10 @@ impl Drop for Fields {
     fn drop(&mut self) {
         for value in self.values.iter().map(Cell::get).filter(|value| counts(false, true, *value)) {
             release(value);
+        }
+        // After its values, so an object it alone held gives its number back first, as PHP frees one.
+        if self.handle != 0 {
+            HANDLES.with(|handles| handles.free.borrow_mut().push(self.handle));
         }
     }
 }
@@ -1071,7 +1112,9 @@ impl Reference {
     pub fn instance(class: u32, declared: u32, fields: usize) -> Self {
         let header = Header { holders: Cell::new(1), table: Cell::new(&FIELDS) };
         let values = std::iter::repeat_with(|| Cell::new(Mixed::Null.into_slot())).take(fields).collect();
-        let object = Object { header, body: Fields { class, declared, values } };
+        // The class no program has, `u32::MAX`, marks an unset variable, which is no object of PHP's.
+        let handle = if class == u32::MAX { 0 } else { take_handle() };
+        let object = Object { header, body: Fields { class, declared, handle, values } };
 
         Self(NonNull::from(Box::leak(Box::new(object))).cast())
     }
@@ -1080,7 +1123,7 @@ impl Reference {
     pub(crate) fn dynamic() -> Self {
         let header = Header { holders: Cell::new(1), table: Cell::new(&DYNAMIC) };
         let values = vec![Cell::new(Mixed::Array(crate::mixed::Array::new()).into_slot())];
-        let object = Object { header, body: Fields { class: 0, declared: 0, values } };
+        let object = Object { header, body: Fields { class: 0, declared: 0, handle: take_handle(), values } };
 
         Self(NonNull::from(Box::leak(Box::new(object))).cast())
     }
@@ -1122,6 +1165,19 @@ impl Reference {
         held.set(Mixed::Array(properties).into_slot());
 
         true
+    }
+
+    /// PHP's number of an object `instance` or `dynamic` made.
+    pub(crate) fn handle(&self) -> Option<u32> {
+        let dynamic = std::ptr::eq(self.header().table.get(), &raw const DYNAMIC);
+        let fields = if dynamic {
+            // SAFETY: only an object of `Fields` has this table.
+            Some(unsafe { self.body::<Fields>() })
+        } else {
+            self.fields()
+        };
+
+        fields.map(|fields| fields.handle).filter(|&handle| handle != 0)
     }
 
     fn fields(&self) -> Option<&Fields> {
@@ -1251,6 +1307,21 @@ impl Keyed {
         entries.listed[place].as_ref().map(|entry| &entry.value)
     }
 
+    /// [`Keyed::find`], which looks at `place` first and leaves the key's place there. Tables of one shape, as the rows
+    /// a query gives are, hold a key in the same place, and no hash is looked up there.
+    #[inline(always)]
+    pub(crate) fn find_near(&self, key: &Key, place: &mut usize) -> Option<&Slot> {
+        let entries = self.entries();
+        if let Some(Some(entry)) = entries.listed.get(*place)
+            && entry.key == *key
+        {
+            return Some(&entry.value);
+        }
+        *place = entries.place(Entries::hash(key), key)?;
+
+        entries.listed[*place].as_ref().map(|entry| &entry.value)
+    }
+
     /// The entries, in the order they were added.
     pub fn iter(&self) -> impl Iterator<Item = (&Key, &Slot)> {
         self.entries().listed.iter().flatten().map(|entry| (&entry.key, &entry.value))
@@ -1262,6 +1333,33 @@ impl Keyed {
         let place = entries.place(Entries::hash(key), key)?;
 
         entries.listed[place].as_mut().map(|entry| &mut entry.value)
+    }
+
+    /// Fills an empty table with entries whose keys all differ, at their whole size, so no key is looked up. The table
+    /// takes the keys and the values.
+    pub(crate) fn fill(&mut self, entries: impl ExactSizeIterator<Item = (Key, Slot)>) {
+        let mut cyclic = false;
+        let table = self.own();
+        debug_assert!(table.listed.is_empty(), "only an empty table is filled");
+        let room = entries.len().next_power_of_two().max(LEAST);
+        table.heads = vec![END; room];
+        table.listed.reserve_exact(room);
+        for (key, value) in entries {
+            // Past the tag of a `string` come an array and an object.
+            cyclic |= value[1] > COUNTED_TAG;
+            if let Key::Word(word) = key {
+                table.next = table.next.max(word.saturating_add(1));
+            }
+            let hash = Entries::hash(&key);
+            let chain = table.chain(hash);
+            let place = table.listed.len() as u32;
+            table.listed.push(Some(Entry { hash, key, value, next: table.heads[chain] }));
+            table.heads[chain] = place;
+        }
+        table.length = table.listed.len();
+        if table.mixed && cyclic {
+            self.0.colour_as(&ENTRIES);
+        }
     }
 
     /// Adds or replaces the key's value, and gives whether the key is new.

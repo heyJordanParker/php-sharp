@@ -3,6 +3,7 @@
 use std::ffi::CStr;
 use std::ffi::CString;
 use std::ffi::OsStr;
+use std::fs::DirBuilder;
 use std::fs::File;
 use std::fs::Metadata;
 use std::fs::OpenOptions;
@@ -11,11 +12,18 @@ use std::io::Write;
 use std::mem::MaybeUninit;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::ffi::OsStringExt;
+use std::os::unix::fs::DirBuilderExt;
 use std::os::unix::fs::MetadataExt;
 
+use memchr::memchr;
 use memchr::memrchr;
 
+use crate::ValueError;
+use crate::Warn;
+use crate::mixed::Array;
+use crate::mixed::Mixed;
 use crate::string::basename;
+use crate::value::Text;
 
 /// PHP's `getcwd`, or `None` where it returns false.
 #[must_use]
@@ -49,7 +57,7 @@ fn metadata(path: &[u8]) -> Option<Metadata> {
 }
 
 /// The file system's path that `path` names, which a `file://` may start.
-fn local(path: &[u8]) -> &OsStr {
+pub(crate) fn local(path: &[u8]) -> &OsStr {
     let local = match path.split_at_checked(7) {
         Some((scheme, rest)) if scheme.eq_ignore_ascii_case(b"file://") => match rest.split_at_checked(9) {
             Some((host, local)) if host.eq_ignore_ascii_case(b"localhost") && local.starts_with(b"/") => local,
@@ -186,6 +194,143 @@ fn new_file(folder: &[u8], prefix: &[u8]) -> Option<Vec<u8>> {
     unsafe { libc::close(file) };
 
     Some(path.into_bytes())
+}
+
+/// PHP's `mkdir` of a local folder, with every folder above it when `recursive`.
+pub fn mkdir(path: &[u8], mode: i64, recursive: bool, warn: &mut Warn<'_>) -> bool {
+    let path = local(path);
+    let mut folder = DirBuilder::new();
+    folder.mode(mode as u32).recursive(recursive);
+    // A recursive builder takes a folder that exists, which PHP does not.
+    let outcome = if recursive && std::fs::symlink_metadata(path).is_ok() {
+        Err(std::io::Error::from_raw_os_error(libc::EEXIST))
+    } else {
+        folder.create(path)
+    };
+
+    outcome.map_err(|error| warn(&format!("mkdir(): {}", reason(&error)))).is_ok()
+}
+
+/// PHP's `rmdir` of a local folder.
+pub fn rmdir(path: &[u8], warn: &mut Warn<'_>) -> bool {
+    let path = local(path);
+
+    std::fs::remove_dir(path).map_err(|error| warn(&told("rmdir", path, &reason(&error)))).is_ok()
+}
+
+/// PHP's `unlink` of a local file.
+pub fn unlink(path: &[u8], warn: &mut Warn<'_>) -> bool {
+    let path = local(path);
+
+    std::fs::remove_file(path).map_err(|error| warn(&told("unlink", path, &reason(&error)))).is_ok()
+}
+
+fn told(function: &str, path: &OsStr, reason: &str) -> String {
+    format!("{function}({}): {reason}", path.display())
+}
+
+/// The C library's words for why a call failed, which PHP's warnings end in.
+pub(crate) fn reason(error: &std::io::Error) -> String {
+    let Some(number) = error.raw_os_error() else {
+        return error.to_string();
+    };
+
+    // SAFETY: the call takes any number.
+    let words = unsafe { libc::strerror(number) };
+    // SAFETY: it answers a string that ends in a NUL.
+    unsafe { CStr::from_ptr(words) }.to_string_lossy().into_owned()
+}
+
+/// PHP's `is_link` of a local path.
+#[must_use]
+pub fn is_link(path: &[u8]) -> bool {
+    std::fs::symlink_metadata(local(path)).is_ok_and(|found| found.is_symlink())
+}
+
+/// PHP's `filemtime`: the Unix time the file was last written, or `None` where it returns false.
+pub fn filemtime(path: &[u8], warn: &mut Warn<'_>) -> Option<i64> {
+    stat("filemtime", path, warn).map(|found| found.mtime())
+}
+
+/// PHP's `fileowner`.
+pub fn fileowner(path: &[u8], warn: &mut Warn<'_>) -> Option<i64> {
+    stat("fileowner", path, warn).map(|found| i64::from(found.uid()))
+}
+
+/// PHP's `fileperms`: the file's type and permission bits.
+pub fn fileperms(path: &[u8], warn: &mut Warn<'_>) -> Option<i64> {
+    stat("fileperms", path, warn).map(|found| i64::from(found.mode()))
+}
+
+fn stat(function: &str, path: &[u8], warn: &mut Warn<'_>) -> Option<Metadata> {
+    if path.is_empty() {
+        return None;
+    }
+    let found = metadata(path);
+    if found.is_none() {
+        warn(&format!("{function}(): stat failed for {}", String::from_utf8_lossy(path)));
+    }
+
+    found
+}
+
+/// PHP's `FILE_USE_INCLUDE_PATH`, whose default names only the current folder.
+pub const FILE_USE_INCLUDE_PATH: i64 = 1;
+
+/// PHP's `FILE_IGNORE_NEW_LINES`.
+pub const FILE_IGNORE_NEW_LINES: i64 = 2;
+
+/// PHP's `FILE_SKIP_EMPTY_LINES`.
+pub const FILE_SKIP_EMPTY_LINES: i64 = 4;
+
+/// PHP's `FILE_NO_DEFAULT_CONTEXT`.
+pub const FILE_NO_DEFAULT_CONTEXT: i64 = 16;
+
+/// PHP's `file`: the lines of a local file, or `None` where it returns false.
+///
+/// # Errors
+///
+/// Returns PHP's `ValueError` for a flag it doesn't take.
+pub fn file(path: &[u8], flags: i64, warn: &mut Warn<'_>) -> Result<Option<Array>, ValueError> {
+    let taken = FILE_USE_INCLUDE_PATH | FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES | FILE_NO_DEFAULT_CONTEXT;
+    if flags & !taken != 0 {
+        return Err(ValueError("file(): Argument #2 ($flags) must be a valid flag value"));
+    }
+    let path = local(path);
+    let contents = match std::fs::read(path) {
+        Ok(contents) => contents,
+        Err(error) if error.kind() == ErrorKind::IsADirectory => {
+            warn("file(): Read of 8192 bytes failed with errno=21 Is a directory");
+            Vec::new()
+        }
+        Err(error) => {
+            warn(&told("file", path, &format!("Failed to open stream: {}", reason(&error))));
+            return Ok(None);
+        }
+    };
+
+    let ignore = flags & FILE_IGNORE_NEW_LINES != 0;
+    let skip = flags & FILE_SKIP_EMPTY_LINES != 0;
+    let mut lines = Vec::new();
+    let mut rest = contents.as_slice();
+    while let Some(end) = memchr(b'\n', rest) {
+        let (line, after) = rest.split_at(end + 1);
+        rest = after;
+        if !ignore {
+            lines.push(line);
+            continue;
+        }
+        let line = &line[..end];
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        if !(skip && line.is_empty()) {
+            lines.push(line);
+        }
+    }
+    if !rest.is_empty() {
+        lines.push(rest);
+    }
+
+    Ok(Some(Array::from(lines.into_iter().map(|line| Mixed::String(Text::new(line.to_vec()))).collect::<Vec<_>>())))
 }
 
 /// PHP's `clearstatcache`: sharp-runtime keeps no file's status, so there is none to forget.

@@ -24,7 +24,7 @@ pub fn new() -> Mixed {
 /// What `$object->name` reads, with PHP's warning at the line of the file where nothing holds the name.
 #[must_use]
 pub fn property(object: &Mixed, name: &Text, file: &[u8], line: i64) -> Mixed {
-    let warn = |message: String| names::calling_at(file, line, || names::warn(&message));
+    let warn = |message: String| names::calling_at(file, line, b"", b"", || names::warn(&message));
     let Mixed::Object(held) = object else {
         warn(format!("Attempt to read property \"{}\" on {}", shown(name), names::type_name(object)));
         return Mixed::Null;
@@ -142,7 +142,7 @@ pub fn iterable(subject: &Mixed, file: &[u8], line: i64) -> Mixed {
 fn warn_not_iterable(subject: &Mixed, file: &[u8], line: i64) {
     let given = names::type_name(subject);
     let message = format!("foreach() argument must be of type array|object, {given} given");
-    names::calling_at(file, line, || names::warn(&message));
+    names::calling_at(file, line, b"", b"", || names::warn(&message));
 }
 
 /// The key of the entry at the place `next` gave.

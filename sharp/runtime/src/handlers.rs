@@ -1,0 +1,214 @@
+//! PHP's error and exception handlers and its autoloaders and shutdown functions, which a program sets while it runs.
+
+use std::cell::Cell;
+use std::cell::RefCell;
+use std::collections::VecDeque;
+use std::io::Write as _;
+
+use crate::console;
+use crate::ini;
+use crate::mixed::Mixed;
+use crate::names;
+use crate::names::Kept;
+
+pub const E_WARNING: i64 = 2;
+pub const E_NOTICE: i64 = 8;
+pub const E_USER_ERROR: i64 = 256;
+pub const E_USER_WARNING: i64 = 512;
+pub const E_USER_NOTICE: i64 = 1024;
+pub const E_USER_DEPRECATED: i64 = 0x4000;
+
+thread_local! {
+    /// Each error handler set and the levels it takes, the one in use last. A null one takes nothing.
+    static ERRORS: RefCell<Vec<(Mixed, i64)>> = const { RefCell::new(Vec::new()) };
+    /// Each exception handler set, the one in use last.
+    static EXCEPTIONS: RefCell<Vec<Mixed>> = const { RefCell::new(Vec::new()) };
+    /// What `register_shutdown_function` was given that has yet to run, each with its arguments.
+    static SHUTDOWN: RefCell<VecDeque<(Kept, Vec<Mixed>)>> = const { RefCell::new(VecDeque::new()) };
+    /// What `spl_autoload_register` was given, in the order PHP asks them.
+    static LOADERS: RefCell<Vec<Kept>> = const { RefCell::new(Vec::new()) };
+    /// The classes being loaded, none of which PHP loads again meanwhile.
+    static LOADING: RefCell<Vec<Vec<u8>>> = const { RefCell::new(Vec::new()) };
+    /// Whether an error handler runs, during which PHP has none.
+    static HANDLING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// PHP's `get_error_handler`.
+#[must_use]
+pub fn get_error_handler() -> Mixed {
+    ERRORS.with_borrow(|set| set.last().map_or(Mixed::Null, |(handler, _)| handler.clone()))
+}
+
+/// PHP's `set_error_handler`, which gives the handler it takes the place of.
+#[must_use = "PHP gives the handler it replaces"]
+pub fn set_error_handler(handler: Mixed, levels: i64) -> Mixed {
+    let was = get_error_handler();
+    ERRORS.with_borrow_mut(|set| set.push((handler, levels)));
+
+    was
+}
+
+/// PHP's `restore_error_handler`.
+pub fn restore_error_handler() {
+    // The handler drops once the list is free again, since its destructor may set one.
+    let dropped = ERRORS.with_borrow_mut(Vec::pop);
+    drop(dropped);
+}
+
+/// PHP's `get_exception_handler`.
+#[must_use]
+pub fn get_exception_handler() -> Mixed {
+    EXCEPTIONS.with_borrow(|set| set.last().cloned().unwrap_or(Mixed::Null))
+}
+
+/// PHP's `set_exception_handler`, which gives the handler it takes the place of.
+#[must_use = "PHP gives the handler it replaces"]
+pub fn set_exception_handler(handler: Mixed) -> Mixed {
+    let was = get_exception_handler();
+    EXCEPTIONS.with_borrow_mut(|set| set.push(handler));
+
+    was
+}
+
+/// PHP's `restore_exception_handler`.
+pub fn restore_exception_handler() {
+    let dropped = EXCEPTIONS.with_borrow_mut(Vec::pop);
+    drop(dropped);
+}
+
+/// Gives an error of `level` to the handler that takes it, and otherwise writes it as PHP does, where
+/// `error_reporting` asks for its level.
+pub fn report(level: i64, message: &str, file: &[u8], line: i64) {
+    if !HANDLING.get() {
+        let handler = ERRORS.with_borrow(|set| {
+            set.last()
+                .filter(|(handler, levels)| !matches!(handler, Mixed::Null) && levels & level != 0)
+                .map(|(handler, _)| handler.clone())
+        });
+        if let Some(handler) = handler {
+            HANDLING.set(true);
+            let given = vec![Mixed::Int(level), Mixed::text(message.as_bytes()), Mixed::text(file), Mixed::Int(line)];
+            let answer = names::call_value(&handler, given);
+            HANDLING.set(false);
+            // Only `false` asks for PHP's own report.
+            if crate::throw::throwing() || !matches!(answer, Some(Mixed::Bool(false))) {
+                return;
+            }
+        }
+    }
+    if ini::error_reporting(None) & level == 0 {
+        return;
+    }
+    let kind = match level {
+        E_NOTICE | E_USER_NOTICE => "Notice",
+        E_USER_DEPRECATED => "Deprecated",
+        _ => "Warning",
+    };
+    console::write(|output| {
+        write!(output, "\n{kind}: {message} in ")?;
+        output.write_all(file)?;
+        writeln!(output, " on line {line}")
+    });
+}
+
+/// Gives the exception no code catches to the handler set for it, and ends the program as PHP does once the handler
+/// returns. It returns where no handler is set.
+pub(crate) fn uncaught(exception: impl FnOnce() -> Mixed) {
+    // The handler leaves the list, so an exception it throws is not its to take.
+    let handler = EXCEPTIONS.with_borrow_mut(Vec::pop);
+    let Some(handler) = handler.filter(|handler| !matches!(handler, Mixed::Null)) else {
+        return;
+    };
+    drop(names::call_value(&handler, vec![exception()]));
+    if crate::throw::throwing() {
+        return;
+    }
+    sharp_shutdown();
+    #[expect(clippy::exit, reason = "PHP ends the program once the handler of an uncaught exception returns")]
+    std::process::exit(0);
+}
+
+/// PHP's `spl_autoload_register`, which keeps one of each loader.
+pub fn register_loader(loader: Mixed, first: bool) {
+    let loader = Kept::new(loader);
+    LOADERS.with_borrow_mut(|loaders| {
+        if loaders.iter().any(|held| same(&held.callable, &loader.callable)) {
+            return;
+        }
+        let place = if first { 0 } else { loaders.len() };
+        loaders.insert(place, loader);
+    });
+}
+
+/// PHP's `spl_autoload_unregister`: whether the loader was registered, which it no longer is.
+#[must_use]
+pub fn unregister_loader(loader: &Mixed) -> bool {
+    let dropped = LOADERS.with_borrow_mut(|loaders| {
+        let place = loaders.iter().position(|held| same(&held.callable, loader))?;
+
+        Some(loaders.remove(place))
+    });
+
+    dropped.is_some()
+}
+
+/// PHP's `spl_autoload_functions`.
+#[must_use]
+pub fn loaders() -> Vec<Mixed> {
+    LOADERS.with_borrow(|loaders| loaders.iter().map(|loader| loader.callable.clone()).collect())
+}
+
+/// Whether two callables are the same one.
+fn same(first: &Mixed, second: &Mixed) -> bool {
+    match (first, second) {
+        (Mixed::Object(first), Mixed::Object(second)) => first.object() == second.object(),
+        (Mixed::Array(first), Mixed::Array(second)) => {
+            first.len() == second.len() && first.entries().zip(second.entries()).all(|(a, b)| same(&a.1, &b.1))
+        }
+        (Mixed::String(first), Mixed::String(second)) => first.eq_ignore_ascii_case(second),
+        _ => false,
+    }
+}
+
+/// Asks each loader for the class of the name, until the program declares it or one throws.
+pub fn load_class(name: &[u8]) {
+    // A program with no loader pays no more than this.
+    if LOADERS.with_borrow(Vec::is_empty) || names::knows(name) {
+        return;
+    }
+    let folded = name.to_ascii_lowercase();
+    if LOADING.with_borrow(|loading| loading.contains(&folded)) {
+        return;
+    }
+    LOADING.with_borrow_mut(|loading| loading.push(folded));
+    for loader in LOADERS.with_borrow(Clone::clone) {
+        drop(loader.call(vec![Mixed::text(name)]));
+        if crate::throw::throwing() || names::knows(name) {
+            break;
+        }
+    }
+    LOADING.with_borrow_mut(Vec::pop);
+}
+
+/// PHP's `register_shutdown_function`.
+pub fn register_shutdown(function: Mixed, arguments: Vec<Mixed>) {
+    SHUTDOWN.with_borrow_mut(|functions| functions.push_back((Kept::new(function), arguments)));
+}
+
+/// Ends a program as PHP does: it runs the shutdown functions in the order they were registered, those one of them
+/// registers too, and then writes what the output buffers still hold.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_shutdown() {
+    while let Some((function, arguments)) = SHUTDOWN.with_borrow_mut(VecDeque::pop_front) {
+        drop(function.call(arguments));
+        // One that throws ends the run of them, as an exception no code catches.
+        if crate::throw::throwing() {
+            break;
+        }
+    }
+    while let Some(held) = console::ob_get_clean() {
+        console::write(|output| output.write_all(&held));
+    }
+    // With standard output closed, there is nothing to tell it.
+    let _ = std::io::stdout().flush();
+}
