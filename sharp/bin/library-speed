@@ -30,5 +30,5 @@ printf '%s\n' \
 
 # sharp/docker/run holds the benches' folder in a volume on macOS, so they reach PHP's image through it.
 "$root/sharp/docker/run" tar -C "$build" -cf - ours theirs |
-  docker run --rm --init --interactive --volume "$root:/src:ro" php-sharp-library-speed timeout 2400 sh -c \
+  docker run --rm --init --interactive --env SPEED_PART --volume "$root:/src:ro" php-sharp-library-speed timeout 2400 sh -c \
     'mkdir /tmp/benches && tar -C /tmp/benches -xf - && php /src/benchmark/natives-lines.php /tmp/benches/ours /tmp/benches/theirs'
