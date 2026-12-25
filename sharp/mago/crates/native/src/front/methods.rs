@@ -12,6 +12,7 @@ use super::Body;
 use super::CONSTRUCTOR;
 use super::Concrete;
 use super::Declared;
+use super::Fallback;
 use super::Front;
 use super::Instance;
 use super::Item;
@@ -41,21 +42,22 @@ const FACTS: [&str; 4] = ["methodIsStatic", "methodIsVirtual", "methodIsAbstract
 /// A method a class declares.
 #[derive(Debug, Clone)]
 pub(super) struct Method {
-    name: Vec<u8>,
+    pub(super) name: Vec<u8>,
     /// The name of its case of `Visibility`.
     visibility: &'static [u8],
     /// Whether it is static, virtual, abstract and an override, in [`FACTS`]' order.
     facts: [bool; 4],
     returns: Typed,
-    parameters: Vec<Parameter>,
+    pub(super) parameters: Vec<Parameter>,
 }
 
 #[derive(Debug, Clone)]
-struct Parameter {
-    name: Vec<u8>,
+pub(super) struct Parameter {
+    pub(super) name: Vec<u8>,
     kind: Typed,
     variadic: bool,
-    has_default: bool,
+    /// Its default, where it has one, and none inside for one that is not compiled.
+    pub(super) default: Option<Option<Fallback>>,
 }
 
 #[derive(Debug, Clone)]
@@ -106,11 +108,13 @@ impl<'program> Front<'program, '_> {
                 Some(Hint::Never(_)) => Typed::Named(b"never".to_vec()),
                 hint => self.typed(hint, &scope),
             };
+            // A default that is not compiled refuses only the read of it.
+            let mut defaults = self.optional(method).unwrap_or_default().into_iter();
             let parameters = method.parameter_list.parameters.iter().map(|parameter| Parameter {
                 name: variable_name(parameter.variable.name),
                 kind: self.typed(parameter.hint.as_ref(), &scope),
                 variadic: parameter.ellipsis.is_some(),
-                has_default: parameter.default_value.is_some(),
+                default: parameter.default_value.is_some().then(|| defaults.next()),
             });
             let (_, is_abstract) = inheritance::dispatch(&method.modifiers);
             let facts = [
@@ -141,7 +145,7 @@ impl<'program> Front<'program, '_> {
                     name: b"value".to_vec(),
                     kind: Typed::Named(b"Map<string, Any?>|Object".to_vec()),
                     variadic: false,
-                    has_default: false,
+                    default: None,
                 }],
             });
         }
@@ -309,9 +313,9 @@ impl<'program> Front<'program, '_> {
                     mir::Expression::Int(position),
                     mir::Expression::Text(parameter.name.clone()),
                     mir::Expression::Text(kind),
-                    mir::Expression::Bool(parameter.variadic || parameter.has_default),
+                    mir::Expression::Bool(parameter.variadic || parameter.default.is_some()),
                     mir::Expression::Bool(parameter.variadic),
-                    mir::Expression::Bool(parameter.has_default),
+                    mir::Expression::Bool(parameter.default.is_some()),
                 ];
 
                 Some(mir::Expression::New(built.class, built.constructor, values))
