@@ -109,9 +109,20 @@ pub(crate) fn recorded(table: &Table) -> Option<&'static Table> {
     ENTRIES.buffer(table).or_else(|| ARRAYS.buffer(table)).or_else(|| SHARED.buffer(table))
 }
 
-/// Whether the table is a shared value's, which PHP's `gc_collect_cycles` doesn't count as an object it freed.
-pub(crate) fn is_shared(table: &Table) -> bool {
-    std::ptr::eq(table, &raw const SHARED.colored)
+/// Whether PHP's `gc_collect_cycles` counts the object. It counts no shared value, and a PHP array once, although one
+/// whose keys are its own is the array and then its table.
+///
+/// # Safety
+///
+/// `object` is live, and nothing else reads or writes it now.
+pub(crate) unsafe fn counted_as_freed(object: NonNull<Header>) -> bool {
+    // SAFETY: the caller's contract above.
+    let table = unsafe { object.as_ref() }.table.get();
+    if std::ptr::eq(table, &raw const SHARED.colored) {
+        return false;
+    }
+    // SAFETY: only an `Array` stands on this table, and the caller's contract above.
+    !(std::ptr::eq(table, &raw const ARRAYS.colored) && unsafe { crate::mixed::stands_over_a_table(object) })
 }
 
 /// The table it stands on again once the collector looks at it.
