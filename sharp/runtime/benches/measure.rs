@@ -12,10 +12,28 @@ fn cpu() -> u64 {
     time.tv_sec as u64 * 1_000_000_000 + time.tv_nsec as u64
 }
 
+/// The part of the rows this process times and the number of parts, from `SHARP_PART` as `part/parts`, so the parts run
+/// side by side. A row is in the part its name's CRC-32 picks, which `benchmark/natives.php` picks too.
+pub fn part() -> (u32, u32) {
+    let given = std::env::var("SHARP_PART").ok();
+
+    given
+        .and_then(|given| {
+            let (part, parts) = given.split_once('/')?;
+
+            Some((part.parse().ok()?, parts.parse().ok()?))
+        })
+        .unwrap_or((0, 1))
+}
+
 /// Prints the case's CPU time per call, the least of five rounds of 20 ms, and the CRC-32 of what it answers.
 pub fn case<T>(name: &str, size: &str, answer: Option<&[u8]>, mut call: impl FnMut() -> T) {
     // `SHARP_BENCH` times the rows of one name alone, for a profile.
     if std::env::var("SHARP_BENCH").is_ok_and(|wanted| wanted != name) {
+        return;
+    }
+    let (part, parts) = part();
+    if crc32fast::hash(name.as_bytes()) % parts != part {
         return;
     }
     let mut calls = 1u64;
