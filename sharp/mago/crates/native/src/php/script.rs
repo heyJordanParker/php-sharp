@@ -186,6 +186,7 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
         file: name,
         class: top,
         text: top,
+        reading: Vec::new(),
         classes,
         names,
         newlines,
