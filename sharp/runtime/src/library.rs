@@ -40,6 +40,7 @@ use crate::mixed::key_of;
 use crate::mixed::text_of;
 use crate::mt;
 use crate::names;
+use crate::names::Parameters;
 use crate::names::Words;
 use crate::number;
 use crate::pack;
@@ -1160,6 +1161,20 @@ const READ_CALLER: &[&str] = &[
 #[must_use]
 pub fn reads_caller(name: &[u8]) -> bool {
     READ_CALLER.iter().any(|held| held.as_bytes().eq_ignore_ascii_case(name))
+}
+
+/// The name and the parameters of PHP's function of the name.
+pub(crate) fn parameters(name: &[u8]) -> Option<(Vec<u8>, Parameters)> {
+    let reading = FUNCTIONS.iter().map(|(signature, function)| (*signature, Run::Reads(*function)));
+    let writing = writers::WRITERS.iter().map(|(signature, function)| (*signature, Run::Writes(*function)));
+    let (signature, function) = reading.chain(writing).find(|(signature, _)| {
+        signature.split_once('(').is_some_and(|(found, _)| found.as_bytes().eq_ignore_ascii_case(name))
+    })?;
+    let row = Row::read(signature, function);
+    let variadic = row.most == usize::MAX;
+    let count = row.parameters.len();
+
+    Some((row.name.as_bytes().to_vec(), Parameters { count, required: row.required, variadic }))
 }
 
 /// What a text's call names a function by that writes its arguments, to be given what it wrote.
