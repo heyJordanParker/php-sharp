@@ -250,16 +250,30 @@ impl Output {
 
 /// The bytes of a `zend_string` of libmbfl, which it frees.
 fn taken(string: *mut ZendString) -> Vec<u8> {
-    // SAFETY: libmbfl gives a string it allocated, holding `length` bytes.
-    let string_bytes = unsafe { &raw const (*string).bytes };
-    // SAFETY: as above.
-    let length = unsafe { (*string).length };
-    // SAFETY: as above.
-    let bytes = unsafe { std::slice::from_raw_parts(string_bytes.cast::<u8>(), length) }.to_vec();
-    // SAFETY: the string came from `malloc`, and nothing else holds it.
-    unsafe { libc::free(string.cast()) };
+    Made(string).to_vec()
+}
 
-    bytes
+/// A string libmbfl allocated, which is freed once it is read.
+struct Made(*mut ZendString);
+
+impl std::ops::Deref for Made {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        // SAFETY: libmbfl gives a string it allocated, holding `length` bytes.
+        let string_bytes = unsafe { &raw const (*self.0).bytes };
+        // SAFETY: as above.
+        let length = unsafe { (*self.0).length };
+        // SAFETY: as above.
+        unsafe { std::slice::from_raw_parts(string_bytes.cast::<u8>(), length) }
+    }
+}
+
+impl Drop for Made {
+    fn drop(&mut self) {
+        // SAFETY: the string came from `malloc`, and nothing else holds it.
+        unsafe { libc::free(self.0.cast()) };
+    }
 }
 
 fn convert(text: &[u8], from: &Encoding, to: &Encoding, mode: c_uint, substitute: u32) -> (Vec<u8>, u32) {
@@ -271,6 +285,10 @@ fn convert(text: &[u8], from: &Encoding, to: &Encoding, mode: c_uint, substitute
 }
 
 fn change_case(mode: i64, text: &[u8], from: &Encoding, to: &Encoding, substitution: (c_uint, u32)) -> Vec<u8> {
+    changed_case(mode, text, from, to, substitution).to_vec()
+}
+
+fn changed_case(mode: i64, text: &[u8], from: &Encoding, to: &Encoding, substitution: (c_uint, u32)) -> Made {
     // SAFETY: the converter reads the text and gives a new string.
     let changed = unsafe {
         php_unicode_convert_case(
@@ -284,7 +302,7 @@ fn change_case(mode: i64, text: &[u8], from: &Encoding, to: &Encoding, substitut
         )
     };
 
-    taken(changed)
+    Made(changed)
 }
 
 /// A name as PHP prints it, which C reads to its first NUL.
@@ -610,7 +628,7 @@ fn find(haystack: &[u8], needle: &[u8], encoding: &Encoding, offset: i64, revers
 
 /// `php_mb_stripos`: [`find`] over both texts with their case folded.
 fn find_folded(haystack: &[u8], needle: &[u8], encoding: &Encoding, offset: i64, reverse: bool) -> Found {
-    let fold = |text| change_case(MB_CASE_FOLD_SIMPLE, text, encoding, utf8(), (SUBSTITUTE_BAD_UTF8, 0));
+    let fold = |text| changed_case(MB_CASE_FOLD_SIMPLE, text, encoding, utf8(), (SUBSTITUTE_BAD_UTF8, 0));
 
     find(&fold(haystack), &fold(needle), utf8(), offset, reverse)
 }
