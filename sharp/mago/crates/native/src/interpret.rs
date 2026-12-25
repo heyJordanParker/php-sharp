@@ -760,7 +760,7 @@ fn run_frames(
         let delegating = matches!(
             code.instructions.get(at),
             Some(&Instruction::YieldFrom { from, .. })
-                if matches!(values.get(usize::from(from)), Some(Mixed::Object(inner)) if generator::is_one(inner))
+                if values.get(usize::from(from)).is_some_and(generator::is_in)
         );
         if let Some(exception) = resumed.thrown.take_if(|_| !delegating) {
             let Some(handler) = tries.pop() else {
@@ -1358,9 +1358,7 @@ fn run_frames(
                         word!(position) = from + 1;
                     }
                 }
-                Instruction::Next { array, position, key, value, to: done }
-                    if matches!(&value!(array), Mixed::Object(object) if generator::is_one(object)) =>
-                {
+                Instruction::Next { array, position, key, value, to: done } if generator::is_in(&value!(array)) => {
                     let walked = object_of(&value!(array))?.clone();
                     let first = word!(position) == 0;
                     word!(position) = 1;
