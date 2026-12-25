@@ -422,7 +422,7 @@ pub(crate) fn keys_a_map_by_its_function(target: &InvocationTarget<'_>) -> bool 
 }
 
 /// Whether `target` is the method `method` of the class `class`.
-fn is_method(target: &InvocationTarget<'_>, class: &[u8], method: &[u8]) -> bool {
+pub(super) fn is_method(target: &InvocationTarget<'_>, class: &[u8], method: &[u8]) -> bool {
     matches!(
         target.get_function_like_identifier(),
         Some(FunctionLikeIdentifier::Method(called_class, called_method))
