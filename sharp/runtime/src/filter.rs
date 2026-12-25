@@ -7,6 +7,7 @@ use crate::url::parse_url;
 
 /// `filter_var` with `FILTER_VALIDATE_BOOLEAN` and `FILTER_NULL_ON_FAILURE`.
 #[must_use]
+#[inline]
 pub fn boolean(text: &[u8]) -> Option<bool> {
     let spaces = |byte: &u8| matches!(byte, b' ' | b'\t' | b'\r' | b'\x0B' | b'\n');
     let start = text.iter().position(|byte| !spaces(byte)).unwrap_or(text.len());
