@@ -7701,6 +7701,57 @@ OUTPUT
 echo "The native program's encoded lists of null ran as expected."
 }
 
+null_list_methods() {
+# `map`, `filter`, `any`, `first` and `firstOrNull` over a `List` of a `T?`.
+cd "$project"
+"$sharp" new console null-list-methods-app
+cd null-list-methods-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        List<string?> words = ["x", null, "yy"];
+        const set = words.filter(word => word != null);
+        const lengths = words.map(word => (word ?? "").length());
+        const again = words.map(word => word);
+        this.console.writeLine(`${set.count()} ${lengths.sumOf(length => length)} ${again.count()} ${again.getOrNull(1) == null}`);
+        this.console.writeLine(`${words.any(word => word == null)} ${words.first(word => word != null) ?? "-"}`);
+        this.console.writeLine(words.firstOrNull(word => word == null) ?? "-");
+        List<int?> counts = [null, 5];
+        const found = counts.firstOrNull(count => count != null);
+        this.console.writeLine(`${found ?? 0} ${counts.filter(count => count == null).count()}`);
+        List<Item?> items = [null, new Item("a", null)];
+        this.console.writeLine(items.map(item => item?.name ?? "-").join(","));
+    }
+}
+SHARP
+cat > app/Item.sharp <<'SHARP'
+namespace App;
+
+internal class Item
+{
+    public Item(public string? name { get; }, public int? count { get; }) {}
+}
+SHARP
+"$sharp" debug native "$project/null-list-methods" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/null-list-methods" > null-list-methods.out
+diff - null-list-methods.out <<'OUTPUT'
+2 3 3 true
+true x
+-
+5 1
+-,a
+OUTPUT
+echo "The native program's methods of lists of null ran as expected."
+}
+
 spec() {
 cd "$root"
 "$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" sharp/bin/spec --native "$SHARP_RUNTIME_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES" "$sharp"
@@ -7712,7 +7763,7 @@ jobs="$("$root/sharp/bin/jobs")"
 mkfifo "$project/slots"
 exec 9<> "$project/slots"
 for ((slot = 0; slot < jobs; slot++)); do echo >&9; done
-sections=(interpreter spec modules defaults tested causes commands tasks cycles web timeouts budgets inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers members json collections parse getters accessors objects hashed cases gstat named variants library indexer yield paused closing closed headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings)
+sections=(interpreter spec modules defaults tested causes commands tasks cycles web timeouts budgets inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers members json collections parse getters accessors objects hashed cases gstat named variants library indexer yield paused closing closed headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods)
 pids=()
 for section in "${sections[@]}"; do
   read -r -u 9
