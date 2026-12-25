@@ -5280,13 +5280,85 @@ grep -F 'returns `Function<int()>`, which `Json.encode` does not write yet.' ref
 echo "The native build's refusal of a jsonSerialize ran as expected."
 }
 
+# A struct that holds a null, a collection or itself compares what each holds.
+bagequal_program() {
+cd "$project"
+"$sharp" new console bagequal-app
+cd bagequal-app
+cat > app/Point.sharp <<'SHARP'
+namespace App;
+
+internal struct Point
+{
+    public int x { get; init; } = 0;
+}
+SHARP
+cat > app/Node.sharp <<'SHARP'
+namespace App;
+
+internal struct Node
+{
+    public int value { get; init; } = 0;
+    public Node? next { get; init; } = null;
+}
+SHARP
+cat > app/Bag.sharp <<'SHARP'
+namespace App;
+
+internal struct Bag
+{
+    public Point? point { get; init; } = null;
+    public List<Point> points { get; init; } = [];
+    public Map<string, int> counts { get; init; } = [:];
+    public Set<string> tags { get; init; } = [];
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    private Point at(int x) => new Point() with { x: x };
+
+    public void main()
+    {
+        const empty = new Bag();
+        const one = empty with { point: this.at(1) };
+        this.console.writeLine(`${one == empty with { point: this.at(1) }} ${one == empty} ${empty == new Bag()} ${one == empty with { point: this.at(2) }}`);
+        const listed = empty with { points: [this.at(1), this.at(2)] };
+        this.console.writeLine(`${listed == empty with { points: [this.at(1), this.at(2)] }} ${listed == empty with { points: [this.at(2), this.at(1)] }} ${listed == empty}`);
+        const counted = empty with { counts: ["a": 1, "b": 2] };
+        this.console.writeLine(`${counted == empty with { counts: ["b": 2, "a": 1] }} ${counted == empty with { counts: ["a": 1, "b": 3] }} ${counted == empty with { counts: ["a": 1] }}`);
+        const tagged = empty with { tags: ["x", "y"] };
+        this.console.writeLine(`${tagged == empty with { tags: ["y", "x"] }} ${tagged == empty with { tags: ["x"] }}`);
+        const chain = new Node() with { next: new Node() with { value: 2 } };
+        this.console.writeLine(`${chain == new Node() with { next: new Node() with { value: 2 } }} ${chain == new Node() with { next: new Node() with { value: 3 } }} ${chain == new Node()}`);
+    }
+}
+SHARP
+"$sharp" debug native "$project/bagequal" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/bagequal" > bagequal.out
+diff - bagequal.out <<'OUTPUT'
+true false true false
+true false false
+true false false
+true false
+true false false
+OUTPUT
+echo "The native program's struct equality over collections ran as expected."
+}
+
 # Each program above is a project of its own, so they run at once, as many as sharp/bin/jobs prints. What each said
 # prints in the order above.
 jobs="$("$root/sharp/bin/jobs")"
 mkfifo "$project/slots"
 exec 9<> "$project/slots"
 for ((slot = 0; slot < jobs; slot++)); do echo >&9; done
-programs=(commands async cycles web inherit collections any transaction parse getters accessors values tuples backed union status power members json objects cases gstat named variants library indexer yield paused closing closed headers labels database unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit hashed defaultjson refusedjson)
+programs=(commands async cycles web inherit collections any transaction parse getters accessors values tuples backed union status power members json objects cases gstat named variants library indexer yield paused closing closed headers labels database unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit hashed defaultjson refusedjson bagequal)
 running=()
 for program in "${programs[@]}"; do
   read -r -u 9
