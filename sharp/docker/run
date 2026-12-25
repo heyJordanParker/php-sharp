@@ -26,6 +26,12 @@ fi
 # has two targets: build, which every build runs in, and test, the Lean a law reads and no Rust or Go, which a job that
 # sets SHARP_IMAGE=test runs in, named php-sharp-linux-test.
 target="${SHARP_IMAGE:-build}"
+# A step of a run in this image that starts its own run, as sharp/bin/check's Linux steps do, is where it asks to be, and
+# the image holds no docker client, so the command runs here, from the tree as every run does.
+if [[ ${SHARP_CONTAINER:-} == "$target" ]]; then
+  cd "$root"
+  exec "$@"
+fi
 name="php-sharp-linux"
 if [[ $target == test ]]; then
   name="php-sharp-linux-test"
@@ -160,6 +166,7 @@ docker run --rm --init \
   --env GIT_CONFIG_COUNT=1 \
   --env GIT_CONFIG_KEY_0=safe.directory \
   --env GIT_CONFIG_VALUE_0=/src \
+  --env SHARP_CONTAINER="$target" \
   --ulimit stack=8388608:-1 \
   --env XDG_STATE_HOME="$state" \
   --env SHARP_RECORD_PARENT \
