@@ -4,6 +4,7 @@ use std::cell::Cell;
 use std::cell::RefCell;
 
 use crate::mixed::Mixed;
+use crate::stream;
 use crate::stream::Stream;
 use crate::value::Body;
 use crate::value::Reference;
@@ -30,6 +31,27 @@ impl Resource {
         let id = NEXT.replace(NEXT.get() + 1);
 
         Self(Reference::new(Held { id, stream: RefCell::new(Some(stream)) }))
+    }
+
+    /// PHP's `STDIN`, `STDOUT` or `STDERR`, the resource 1, 2 or 3: one resource a program, which stays closed once it is
+    /// closed. None where the program was started with no such stream.
+    #[must_use]
+    pub fn standard(id: i64) -> Option<Self> {
+        thread_local! {
+            static HELD: RefCell<[Option<Resource>; 3]> = const { RefCell::new([None, None, None]) };
+        }
+        let at = usize::try_from(id - 1).ok()?;
+        let path: &[u8] = [b"php://stdin".as_slice(), b"php://stdout", b"php://stderr"].get(at)?;
+
+        HELD.with_borrow_mut(|held| {
+            let place = held.get_mut(at)?;
+            if place.is_none() {
+                let stream = stream::fopen(path, b"r+", &mut |_| {})?;
+                *place = Some(Self(Reference::new(Held { id, stream: RefCell::new(Some(stream)) })));
+            }
+
+            place.clone()
+        })
     }
 
     fn held(&self) -> &Held {

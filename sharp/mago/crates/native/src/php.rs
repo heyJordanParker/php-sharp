@@ -2707,7 +2707,20 @@ impl<'program> Front<'program> {
             Expression::Closure(_) | Expression::ArrowFunction(_) if self.script => self.lambda_value(body, expression),
             Expression::ConstantAccess(constant) => {
                 let name = constant.name.value();
-                let found = magic::constant(name.strip_prefix(b"\\").unwrap_or(name));
+                let name = name.strip_prefix(b"\\").unwrap_or(name);
+                // The three streams are constants a script's run opens.
+                let stream: Option<&[u8]> = match name {
+                    b"STDIN" => Some(b"__stdin"),
+                    b"STDOUT" => Some(b"__stdout"),
+                    b"STDERR" => Some(b"__stderr"),
+                    _ => None,
+                };
+                if let Some(opens) = stream.filter(|_| self.script) {
+                    let line = self.line_of(expression).to_string();
+                    let site = [opens, self.file.as_bytes(), line.as_bytes()];
+                    return self.named_call(body, "sharp_call_function", &site, &[]);
+                }
+                let found = magic::constant(name);
                 found.map_or_else(|| self.refuse(expression, "A constant of this name"), Ok)
             }
             Expression::Access(Access::ClassConstant(access)) => match self.scope_class(access) {
