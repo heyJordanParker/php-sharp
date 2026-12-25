@@ -22,6 +22,10 @@ impl Builtin {
     }
 }
 
+/// PHP's `abs` of an `int`, which gives an `int`. `Int.abs` throws before it reaches the smallest one.
+pub(crate) const INT_ABS: Builtin =
+    Builtin { symbol: "sharp_abs_int", parameters: &[Type::Int], returns: Type::Int, missing: false };
+
 /// The function `name`, for a call with `arguments` arguments.
 pub(crate) fn function(name: &[u8], arguments: usize) -> Option<Builtin> {
     if let Some(builtin) = text(name, arguments) {
@@ -55,8 +59,8 @@ pub(crate) fn function(name: &[u8], arguments: usize) -> Option<Builtin> {
         b"crc32" => ("sharp_crc32", TEXT, Type::Int),
         b"intval" => ("sharp_intval", TEXT, Type::Int),
         // Only the standard library names them, with lists that hold a value.
-        b"max" => ("sharp_max", INTS, Type::Int),
-        b"min" => ("sharp_min", INTS, Type::Int),
+        b"max" if arguments == 1 => ("sharp_max", INTS, Type::Int),
+        b"min" if arguments == 1 => ("sharp_min", INTS, Type::Int),
         b"is_numeric" => ("sharp_is_numeric", TEXT, Type::Bool),
         b"ord" => ("sharp_ord", TEXT, Type::Int),
         b"rawurldecode" => ("sharp_rawurldecode", TEXT, Type::Text),
