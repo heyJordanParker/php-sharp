@@ -133,15 +133,16 @@ fn broken(codes: &[u32], place: usize, text: &[u8], encoding: &Encoding) -> Fail
     if place + 1 == codes.len() && truncated(text, encoding) { Failed::Incomplete } else { Failed::Illegal }
 }
 
-/// What `//TRANSLIT` writes in place of a character: CLDR's Latin to ASCII rule, or else what Unicode says it is made
-/// of, without its marks, or else `?`.
+/// What `//TRANSLIT` writes in place of a character: the euro sign's code as glibc and GNU libiconv write it, CLDR's
+/// Latin to ASCII rule, or else what Unicode says it is made of, without its marks, or else `?`.
 fn transliteration(code: u32) -> Vec<u32> {
     let listed = |code: u32| {
         let found = TRANSLITERATIONS.binary_search_by_key(&code, |&(from, _)| u32::from(from));
 
         found.ok().map(|place| TRANSLITERATIONS[place].1)
     };
-    if let Some(written) = listed(code) {
+    let euro = (code == u32::from('\u{20ac}')).then_some("EUR");
+    if let Some(written) = euro.or_else(|| listed(code)) {
         return written.chars().map(u32::from).collect();
     }
     let mut parts = Vec::new();
