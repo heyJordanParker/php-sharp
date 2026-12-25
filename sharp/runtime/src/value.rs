@@ -1798,12 +1798,12 @@ impl Keyed {
     }
 
     /// Each entry of a `Map<string, string>`, its value held once more.
-    pub(crate) fn strings(&self) -> impl Iterator<Item = (&Text, Text)> {
-        self.iter().filter_map(|(key, value)| match key {
+    pub(crate) fn strings(&self) -> impl Iterator<Item = (Text, Text)> {
+        self.iter().filter_map(|(key, value)| match &*key {
             Key::Text(name) => {
                 retain(*value);
 
-                ManuallyDrop::into_inner(held(*value)).map(|value| (name, Text(value)))
+                ManuallyDrop::into_inner(held(*value)).map(|value| (name.clone(), Text(value)))
             }
             Key::Word(_) => None,
         })
