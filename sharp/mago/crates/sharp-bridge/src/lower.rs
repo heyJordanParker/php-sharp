@@ -8522,16 +8522,35 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
         let lambda = arrow_function.span();
         let parameters = self.lambda_parameters(lambda, &arrow_function.parameter_list);
         let asynchronous = arrow_function.r#async.is_some();
-        let ((mut statements, value, return_type), captures_type_arguments) =
-            self.lambda_body(asynchronous, |lowering| {
-                (
-                    lowering.collection_parameters(&arrow_function.parameter_list.parameters),
-                    lowering.expression(arrow_function.expression),
-                    lowering.lambda_type(lambda),
-                )
-            });
+        let ((statements, value, return_type), captures_type_arguments) = self.lambda_body(asynchronous, |lowering| {
+            (
+                lowering.collection_parameters(&arrow_function.parameter_list.parameters),
+                lowering.expression(arrow_function.expression),
+                lowering.lambda_type(lambda),
+            )
+        });
         let attributes = self.attributes(&arrow_function.attribute_lists, None, &[]);
         let flags = if asynchronous { ZEND_ACC_GENERATOR } else { 0 };
+
+        self.lambda_value(
+            arrow_function,
+            flags,
+            (parameters, attributes),
+            (statements, value, return_type),
+            captures_type_arguments,
+        )
+    }
+
+    /// An `ARROW_FUNC` where `value` is all the lambda runs, and a `CLOSURE` that returns it after `statements`.
+    fn lambda_value(
+        &mut self,
+        arrow_function: &ArrowFunction,
+        flags: u32,
+        (parameters, attributes): (u32, u32),
+        (mut statements, value, return_type): (Vec<u32>, u32, u32),
+        captures_type_arguments: bool,
+    ) -> u32 {
+        let lambda = arrow_function.span();
         if statements.is_empty()
             && !captures_type_arguments
             && !self.names.captures(&lambda).iter().any(|(_, local)| self.names.is_written(local))
@@ -10518,28 +10537,20 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
         position: usize,
         positional: &PositionalArgument,
     ) -> Option<u32> {
-        let expected = &callee.parameters.get(position)?.type_metadata.as_ref()?.type_union;
+        let parameter = callee.parameters.get(position)?;
+        let expected = &parameter.type_metadata.as_ref()?.type_union;
         mago_analyzer::query_lambda::expression_target(expected)?;
         let Expression::ArrowFunction(arrow) = positional.value.unparenthesized() else {
             return None;
         };
-        let translation = self.types.query_lambda(arrow, callee.original_name.as_str()?)?;
+        let translation = self.types.query_lambda(arrow, callee.original_name.as_str()?, parameter.name.0.as_str()?)?;
         let line = self.line(positional.value);
         let mut arguments = vec![
             self.string(0, line, translation.sqlite.as_bytes()),
             self.string(0, line, translation.mysql.as_bytes()),
             self.string(0, line, translation.postgres.as_bytes()),
         ];
-        let captures: Vec<u32> = translation
-            .captures
-            .iter()
-            .map(|capture| {
-                let value = self.expression(capture);
-
-                self.node(SHARP_AST_ARRAY_ELEM, 0, line, &[value, NULL])
-            })
-            .collect();
-        arguments.push(self.node(SHARP_AST_ARRAY, ZEND_ARRAY_SYNTAX_SHORT, line, &captures));
+        arguments.push(self.captured_values(arrow, &translation.captures));
         let decimals: Vec<u32> = translation
             .decimals
             .iter()
@@ -10554,6 +10565,30 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
         let arguments = self.node(SHARP_AST_ARG_LIST, 0, line, &arguments);
 
         Some(self.node(SHARP_AST_NEW, 0, line, &[class, arguments]))
+    }
+
+    /// The values a query lambda captures, as a lambda that gives them as a list, so a filter the model keeps reads each
+    /// one when its query runs. A list's item has no value of its own, so its place holds null.
+    fn captured_values(&mut self, lambda: &ArrowFunction, captures: &[Option<&Expression>]) -> u32 {
+        let line = self.line(lambda.expression);
+        let ((values, return_type), captures_type_arguments) = self.lambda_body(false, |lowering| {
+            let values: Vec<u32> = captures
+                .iter()
+                .map(|capture| {
+                    let value = match capture {
+                        Some(capture) => lowering.expression(capture),
+                        None => lowering.zval(line, sharp_value::SHARP_NULL, |_| {}),
+                    };
+
+                    lowering.node(SHARP_AST_ARRAY_ELEM, 0, line, &[value, NULL])
+                })
+                .collect();
+
+            (lowering.node(SHARP_AST_ARRAY, ZEND_ARRAY_SYNTAX_SHORT, line, &values), NULL)
+        });
+        let parameters = self.node(SHARP_AST_PARAM_LIST, 0, line, &[]);
+
+        self.lambda_value(lambda, 0, (parameters, NULL), (Vec::new(), values, return_type), captures_type_arguments)
     }
 
     /// Spec section 27: each parameter of `callee` whose default is `Position.current()` that the call starting at
