@@ -2058,6 +2058,108 @@ if ((ended == 0)) || [[ "$(head -3 getters.out)" != $'shape 0 square 4\nsquare a
 fi
 echo "The native program's properties that run code ran as expected."
 
+# A property's `set` body and `field`, spec section 6.1: every write runs `set`, a constructor's and an initializer's
+# included, and the initial value fills the storage without it.
+cd "$project"
+"$sharp" new console accessors-app
+cd accessors-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public void main()
+    {
+        const label = new Label(" ann ");
+        this.console.writeLine(`[${label.code}] [${label.name}] ${label.total} ${label.shown} ${label.memo ?? ""}`);
+        label.code = " b ";
+        label.total = 1;
+        label.total += 5;
+        label.shown = "t";
+        label.memo = "m";
+        this.console.writeLine(`[${label.code}] ${label.total} ${label.shown} ${label.memo ?? ""}`);
+        label.total++;
+        const made = new Label("x") { code: " c ", total: 1 };
+        this.console.writeLine(`${label.total} [${made.code}] ${made.total}`);
+        Label loud = new Loud();
+        loud.code = " e ";
+        const box = new Box<string>();
+        box.held = "kept";
+        let written = 0;
+        while (written < 100000) {
+            label.code = ` ${written} `;
+            written += 1;
+        }
+        this.console.writeLine(`[${loud.code}] [${loud.name}] ${box.held ?? "none"} [${label.code}]`);
+    }
+}
+SHARP
+cat > app/Label.sharp <<'SHARP'
+namespace App;
+
+internal class Label
+{
+    public string code { get; set => field = value.trim(); } = "  a  ";
+
+    public string name { get; set => field = value.trim(); } = "";
+
+    public int total {
+        get;
+        set {
+            field = value + 1;
+        }
+    } = 10;
+
+    public string shown { get => `<${field}>`; set; } = "s";
+
+    public string? memo { get => field ?? "none"; set => field = value; } = null;
+
+    public Label(string name)
+    {
+        this.name = name;
+    }
+}
+SHARP
+cat > app/Loud.sharp <<'SHARP'
+namespace App;
+
+internal class Loud : Label
+{
+    public Loud() : super(" loud ") {}
+}
+SHARP
+cat > app/Box.sharp <<'SHARP'
+namespace App;
+
+internal class Box<T>
+{
+    private int writes = 0;
+
+    public T? held {
+        get;
+        set {
+            this.writes += 1;
+            field = value;
+        }
+    } = null;
+}
+SHARP
+"$sharp" debug native "$project/accessors" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/accessors" > accessors.out
+diff - accessors.out <<'OUTPUT'
+[  a  ] [ann] 10 <s> none
+[b] 8 <t> m
+10 [c] 2
+[e] [loud] kept [99999]
+OUTPUT
+echo "The native program's set accessors ran as expected."
+
 # A class value is its class, so two are equal when they name the same one.
 cd "$project"
 "$sharp" new console values-app
