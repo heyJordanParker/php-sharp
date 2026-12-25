@@ -138,6 +138,7 @@ impl App for Program {
         let mut thrown = None;
         RESPONSE.with_borrow_mut(Vec::clear);
         sharp_runtime::compiled::end_scopes();
+        sharp_runtime::statics::forget();
         ANSWERING.set(true);
         // SAFETY: `sharp_serve`'s caller gives a `handle` that writes its exception to `thrown`.
         unsafe { (self.handle)(&raw mut thrown) };
