@@ -370,6 +370,12 @@ pub extern "C" fn sharp_max(values: ManuallyDrop<List<i64>>) -> i64 {
     math::max(&values).unwrap_or_default()
 }
 
+/// PHP's `abs` of an `int` other than the smallest one.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_abs_int(value: i64) -> i64 {
+    value.wrapping_abs()
+}
+
 /// PHP's `min`, as `sharp_max` is its `max`.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_min(values: ManuallyDrop<List<i64>>) -> i64 {

@@ -259,7 +259,11 @@ fn builtin_of(expression: &Expression<'_>) -> Option<builtins::Builtin> {
         return None;
     };
 
-    names_global(call.object).then(|| builtins::function(name.value, call.argument_list.arguments.len())).flatten()
+    // `abs` gives what it takes, so only the checker knows its type.
+    names_global(call.object)
+        .then(|| builtins::function(name.value, call.argument_list.arguments.len()))
+        .flatten()
+        .filter(|_| name.value != b"abs")
 }
 
 /// sharp/runtime's function that sorts a `List` of `element`s by the list of their `key`s.
@@ -6571,9 +6575,15 @@ impl<'program> Front<'program, '_> {
             } else {
                 builtins::internal(name.value)
             };
-            let Some(builtin) = builtin else {
+            let Some(mut builtin) = builtin else {
                 return self.refuse(expression, "A call of this PHP function or native");
             };
+            if name.value == b"abs"
+                && let Some(Argument::Positional(first)) = arguments.arguments.first()
+                && self.type_of(body, first.value)? == Type::Int
+            {
+                builtin = builtins::INT_ABS;
+            }
             let values = self.arguments(body, expression, arguments, builtin.parameters, None, &[])?;
 
             let called = mir::Expression::Runtime(builtin.symbol, builtin.returns, values);
