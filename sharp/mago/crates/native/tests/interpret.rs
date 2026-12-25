@@ -2348,6 +2348,58 @@ echo printf("%05.1f\n", 3), "\n";
 /// PHP 8.5 prints these.
 #[cfg(feature = "llvm")]
 #[test]
+fn a_text_reads_a_directory_and_moves_in_a_stream() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Made
+{
+    public static function run(string $view): int
+    {
+        require $view;
+        return 0;
+    }
+}
+";
+    let text = r##"<?php
+$d = __DIR__ . '/dirt';
+mkdir($d); file_put_contents("$d/b", "hello\nworld"); file_put_contents("$d/a", "");
+var_dump(scandir($d), scandir($d, 1));
+$h = opendir($d); $seen = [];
+$e = readdir($h); while ($e !== false) { $seen[] = $e; $e = readdir($h); }
+sort($seen); echo json_encode($seen), "\n";
+rewinddir($h); var_dump(is_string(readdir($h))); closedir($h);
+try { readdir($h); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+var_dump(opendir("$d/none"), scandir("$d/none"));
+try { scandir(""); } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+$f = fopen("$d/b", "r+");
+var_dump(fgetc($f), ftell($f), fseek($f, 2, SEEK_CUR), ftell($f), fgetc($f), fseek($f, -5, SEEK_END), fgets($f), fseek($f, -1), ftell($f));
+rewind($f); echo "[", fpassthru($f), "]\n";
+var_dump(ftruncate($f, 3), ftell($f)); rewind($f); var_dump(fread($f, 100), fgetc($f));
+try { ftruncate($f, -1); } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+var_dump(fclose($f));
+unlink("$d/a"); unlink("$d/b"); rmdir($d);
+"##;
+    let folder = tempfile::tempdir()?;
+    let view = folder.path().join("view.php");
+    std::fs::write(&view, text)?;
+    let path = view.as_os_str().as_encoded_bytes().to_vec();
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(path)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"run", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    let said = "array(4) {\n  [0]=>\n  string(1) \".\"\n  [1]=>\n  string(2) \"..\"\n  [2]=>\n  string(1) \"a\"\n  [3]=>\n  string(1) \"b\"\n}\narray(4) {\n  [0]=>\n  string(1) \"b\"\n  [1]=>\n  string(1) \"a\"\n  [2]=>\n  string(2) \"..\"\n  [3]=>\n  string(1) \".\"\n}\n[\".\",\"..\",\"a\",\"b\"]\nbool(true)\nreaddir(): Argument #1 ($dir_handle) must be an open stream resource\n\nWarning: opendir({folder}/dirt/none): Failed to open directory: No such file or directory in {view} on line 10\n\nWarning: scandir({folder}/dirt/none): Failed to open directory: No such file or directory in {view} on line 10\n\nWarning: scandir(): (errno 2): No such file or directory in {view} on line 10\nbool(false)\nbool(false)\nscandir(): Argument #1 ($directory) must not be empty\nstring(1) \"h\"\nint(1)\nint(0)\nint(3)\nstring(1) \"l\"\nint(0)\nstring(5) \"world\"\nint(-1)\nint(11)\n[hello\nworld11]\nbool(true)\nint(11)\nstring(3) \"hel\"\nbool(false)\nftruncate(): Argument #2 ($size) must be greater than or equal to 0\nbool(true)\n0\n";
+    let view = view.canonicalize()?;
+    let folder = view.parent().ok_or("no folder")?.display().to_string();
+    let said = said.replace("{view}", &view.display().to_string()).replace("{folder}", &folder);
+    assert_eq!(compiled(&program)?, said);
+
+    Ok(())
+}
+
+/// PHP 8.5 prints these.
+#[cfg(feature = "llvm")]
+#[test]
 fn a_text_links_moves_and_splits_as_php_does() -> Result<(), Box<dyn std::error::Error>> {
     let source = b"<?php
 
