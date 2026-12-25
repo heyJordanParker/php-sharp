@@ -47,6 +47,7 @@ pub(crate) fn function(name: &[u8], arguments: usize) -> Option<Builtin> {
         b"log10" => ("sharp_log10", FLOAT, Type::Float),
         b"round" => ("sharp_round", &[Type::Float, Type::Int], Type::Float),
         b"sin" => ("sharp_sin", FLOAT, Type::Float),
+        b"spl_object_id" => ("sharp_object_id", &[Type::Object], Type::Int),
         b"sqrt" => ("sharp_sqrt", FLOAT, Type::Float),
         b"tan" => ("sharp_tan", FLOAT, Type::Float),
         b"base64_encode" => ("sharp_base64_encode", TEXT, Type::Text),
