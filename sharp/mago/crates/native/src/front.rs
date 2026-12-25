@@ -104,6 +104,7 @@ mod any;
 mod attributes;
 mod awaits;
 mod constants;
+mod create;
 mod cycles;
 mod facts;
 mod inheritance;
@@ -7586,6 +7587,12 @@ impl<'program> Front<'program, '_> {
 
                     return self.attributes_read(body, expression, data, [declaring, kind, member, index, wanted]);
                 }
+            }
+            if self.names_internal(object)
+                && name.value == b"createInstance"
+                && let [Argument::Positional(of), Argument::Positional(values)] = arguments.arguments.as_slice()
+            {
+                return self.created(body, expression, of.value, values.value);
             }
             if self.names_internal(object) && name.value == b"parseAs" {
                 return self.parsed_as(body, expression, arguments);
