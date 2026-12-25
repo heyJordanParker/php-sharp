@@ -53,6 +53,7 @@ use mago_syntax::cst::Indexer;
 use mago_syntax::cst::IndexerAccessor;
 use mago_syntax::cst::Inheritance;
 use mago_syntax::cst::Interface;
+use mago_syntax::cst::Label;
 use mago_syntax::cst::Literal;
 use mago_syntax::cst::LocalDeclaration;
 use mago_syntax::cst::LocalIdentifier;
@@ -2151,6 +2152,8 @@ struct Body<'tables> {
     arguments: &'tables [(Vec<u8>, Concrete)],
     locals: Vec<Type>,
     scopes: Vec<HashMap<Vec<u8>, mir::Local>>,
+    /// The name of each loop around the statement that is lowered, from the outermost.
+    loops: Vec<Option<Vec<u8>>>,
     /// The locals that hold the object of a changing local, with its class and the type of its value.
     cells: HashMap<mir::Local, (mir::ClassId, Type)>,
     returns: Option<Type>,
@@ -2172,6 +2175,11 @@ impl Body<'_> {
         self.locals.push(kind);
 
         mir::Local(self.locals.len() - 1)
+    }
+
+    /// How many loops lie between the innermost and the one `label` names, none for no name.
+    fn loops_out(&self, label: Option<&[u8]>) -> usize {
+        label.and_then(|label| self.loops.iter().rev().position(|name| name.as_deref() == Some(label))).unwrap_or(0)
     }
 
     fn local(&self, name: &[u8]) -> Option<mir::Local> {
@@ -3608,6 +3616,7 @@ impl<'program> Front<'program, '_> {
             arguments: &info.arguments,
             locals: Vec::new(),
             scopes: vec![HashMap::default()],
+            loops: Vec::new(),
             cells: HashMap::default(),
             returns: Some(Type::Object),
             yields: None,
@@ -3673,6 +3682,7 @@ impl<'program> Front<'program, '_> {
                 arguments: &info.arguments,
                 locals: Vec::new(),
                 scopes: vec![HashMap::default()],
+                loops: Vec::new(),
                 cells: HashMap::default(),
                 returns: None,
                 yields: None,
@@ -3758,6 +3768,7 @@ impl<'program> Front<'program, '_> {
             arguments: &signature.arguments,
             locals: Vec::new(),
             scopes: vec![HashMap::default()],
+            loops: Vec::new(),
             cells: HashMap::default(),
             // A body with `yield` gives its values as it goes, and returns none.
             returns: if signature.yields.is_some() { None } else { signature.gives.unwrap_or(signature.returns) },
@@ -4105,6 +4116,20 @@ impl<'program> Front<'program, '_> {
         Ok(written)
     }
 
+    /// The statements of one pass of a loop, which `label` names.
+    fn turn(
+        &self,
+        body: &mut Body<'_>,
+        label: Option<&Label<'_>>,
+        statements: &[Statement<'_>],
+    ) -> Result<Vec<mir::Statement>, Unsupported> {
+        body.loops.push(label.map(|label| label.name.value.to_vec()));
+        let written = self.statements(body, statements);
+        body.loops.pop();
+
+        written
+    }
+
     fn statement(
         &self,
         body: &mut Body<'_>,
@@ -4158,25 +4183,16 @@ impl<'program> Front<'program, '_> {
                 written.push(mir::Statement::If { condition, then, otherwise });
             }
             Statement::While(r#while) => {
-                if r#while.label.is_some() {
-                    return self.refuse(statement, "A loop with a label");
-                }
                 let condition = self.expression(body, r#while.condition)?;
-                let turn = self.statements(body, r#while.body.statements())?;
+                let turn = self.turn(body, r#while.label.as_ref(), r#while.body.statements())?;
                 written.push(mir::Statement::Loop { condition, body: turn, step: Vec::new(), test_first: true });
             }
             Statement::DoWhile(r#do) => {
-                if r#do.label.is_some() {
-                    return self.refuse(statement, "A loop with a label");
-                }
-                let turn = self.statements(body, std::slice::from_ref(r#do.statement))?;
+                let turn = self.turn(body, r#do.label.as_ref(), std::slice::from_ref(r#do.statement))?;
                 let condition = self.expression(body, r#do.condition)?;
                 written.push(mir::Statement::Loop { condition, body: turn, step: Vec::new(), test_first: false });
             }
             Statement::For(r#for) => {
-                if r#for.label.is_some() {
-                    return self.refuse(statement, "A loop with a label");
-                }
                 body.scopes.push(HashMap::default());
                 if let Some(declaration) = &r#for.declaration {
                     if let LocalTarget::Name(name) = &declaration.target
@@ -4200,16 +4216,18 @@ impl<'program> Front<'program, '_> {
                     .iter()
                     .map(|increment| self.effect(body, increment))
                     .collect::<Result<Vec<_>, _>>()?;
-                let turn = self.statements(body, r#for.body.statements())?;
+                let turn = self.turn(body, r#for.label.as_ref(), r#for.body.statements())?;
                 body.scopes.pop();
                 written.push(mir::Statement::Loop { condition, body: turn, step, test_first: true });
             }
             Statement::ForOf(each) => self.each(body, each, written)?,
-            Statement::Break(r#break) if r#break.label.is_none() && r#break.level.is_none() => {
-                written.push(mir::Statement::Break);
+            Statement::Break(r#break) if r#break.level.is_none() => {
+                let out = body.loops_out(r#break.label.as_ref().map(|label| label.value));
+                written.push(mir::Statement::Break(out));
             }
-            Statement::Continue(r#continue) if r#continue.label.is_none() && r#continue.level.is_none() => {
-                written.push(mir::Statement::Continue);
+            Statement::Continue(r#continue) if r#continue.level.is_none() => {
+                let out = body.loops_out(r#continue.label.as_ref().map(|label| label.value));
+                written.push(mir::Statement::Continue(out));
             }
             _ => return self.refuse(statement, "This statement"),
         }
@@ -4278,15 +4296,12 @@ impl<'program> Front<'program, '_> {
         each: &ForOf<'_>,
         written: &mut Vec<mir::Statement>,
     ) -> Result<(), Unsupported> {
-        if each.label.is_some() {
-            return self.refuse(each.expression, "A loop with a label");
-        }
         if let Some((element, source)) = self.iterable(body, each.expression)? {
             body.scopes.push(HashMap::default());
             let held = body.temporary(Type::Async);
             let mut turn = Vec::new();
             self.bind(body, each, vec![(element, mir::Expression::Current(held, element))], &mut turn)?;
-            turn.append(&mut self.statements(body, std::slice::from_ref(each.body))?);
+            turn.append(&mut self.turn(body, each.label.as_ref(), std::slice::from_ref(each.body))?);
             body.scopes.pop();
             written.append(&mut read_all(held, source, turn));
 
@@ -4349,7 +4364,7 @@ impl<'program> Front<'program, '_> {
         let condition = mir::Expression::Binary(mir::Binary::Less, Type::Int, read(index), Box::new(count));
         let next = mir::Expression::Binary(mir::Binary::Add, Type::Int, read(index), Box::new(mir::Expression::Int(1)));
         let step = vec![mir::Statement::Evaluate(mir::Expression::Assign(index, Box::new(next)))];
-        turn.append(&mut self.statements(body, std::slice::from_ref(each.body))?);
+        turn.append(&mut self.turn(body, each.label.as_ref(), std::slice::from_ref(each.body))?);
         body.scopes.pop();
         written.push(mir::Statement::Loop { condition, body: turn, step, test_first: true });
 
@@ -5488,6 +5503,7 @@ impl<'program> Front<'program, '_> {
             Expression::Array(array) if self.table_of(body, expression)?.is_some() => {
                 self.table_literal(body, expression, array)?
             }
+            Expression::NameOf(name_of) => mir::Expression::Text(name_of.named().to_vec()),
             Expression::Array(array) if array.colon.is_none() => {
                 let element = self.element_of(body, expression)?;
                 let mut items = Vec::new();
@@ -7152,6 +7168,7 @@ impl<'program> Front<'program, '_> {
             arguments: body.arguments,
             locals: Vec::new(),
             scopes: vec![HashMap::default()],
+            loops: Vec::new(),
             cells: HashMap::default(),
             returns,
             yields: None,
