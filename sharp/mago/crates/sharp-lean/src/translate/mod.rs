@@ -45,7 +45,9 @@ use mago_syntax::cst::Hint;
 use mago_syntax::cst::IfBody;
 use mago_syntax::cst::Inheritance;
 use mago_syntax::cst::Interface;
+use mago_syntax::cst::Keyword;
 use mago_syntax::cst::Law as LawNode;
+use mago_syntax::cst::LawProof;
 use mago_syntax::cst::LocalIdentifier;
 use mago_syntax::cst::Method;
 use mago_syntax::cst::MethodBody;
@@ -1683,11 +1685,11 @@ impl Translator<'_, '_> {
         Some((class.span.file_id, class.span.end.offset.checked_sub(1)?))
     }
 
-    fn test(&mut self, full: Word, method: &Method) {
+    fn test<'arena>(&mut self, full: Word, method: &Method<'arena>) {
         let MethodBody::Concrete(block) = &method.body else {
             return;
         };
-        let conditions: Vec<&Expression> = block
+        let conditions: Vec<&'arena Expression<'arena>> = block
             .statements
             .iter()
             .filter_map(|statement| {
@@ -1703,19 +1705,26 @@ impl Translator<'_, '_> {
                 }
             })
             .collect();
+        let arguments: Vec<&Expression> = method
+            .attribute_lists
+            .iter()
+            .flat_map(|list| list.attributes.iter())
+            .filter(|attribute| self.checked.names().get(&attribute.name).eq_ignore_ascii_case(TEST))
+            .flat_map(|attribute| attribute.argument_list.iter().flat_map(|list| list.arguments.iter()))
+            .filter_map(|argument| match argument {
+                PartialArgument::Named(named) if named.name.value == b"arguments" => Some(named.value),
+                _ => None,
+            })
+            .collect();
+        if arguments.is_empty() && !method.parameter_list.parameters.is_empty() {
+            self.tried_test(full, method, &conditions);
+            return;
+        }
         let cases: Vec<Option<(&FunctionLikeParameter, &Expression)>> =
             match method.parameter_list.parameters.as_slice() {
                 [] => vec![None],
-                [parameter] => method
-                    .attribute_lists
-                    .iter()
-                    .flat_map(|list| list.attributes.iter())
-                    .filter(|attribute| self.checked.names().get(&attribute.name).eq_ignore_ascii_case(TEST))
-                    .flat_map(|attribute| attribute.argument_list.iter().flat_map(|list| list.arguments.iter()))
-                    .filter_map(|argument| match argument {
-                        PartialArgument::Named(named) if named.name.value == b"arguments" => Some(named.value),
-                        _ => None,
-                    })
+                [parameter] => arguments
+                    .into_iter()
                     .flat_map(|value| match value.unparenthesized() {
                         Expression::Array(array) => array.elements.iter().collect(),
                         _ => Vec::new(),
@@ -1797,6 +1806,66 @@ impl Translator<'_, '_> {
                 measure: None,
                 opaque: None,
             });
+        }
+    }
+
+    /// A test whose parameters take any value that meets its `when`, spec section 28: each of its checks is read as the
+    /// claim of a law with those parameters and that condition, so a test the checker proves says to write the law.
+    fn tried_test<'arena>(&mut self, full: Word, method: &Method<'arena>, conditions: &[&'arena Expression<'arena>]) {
+        if conditions.is_empty() {
+            return;
+        }
+        let lean = names::full_name(full.as_bytes());
+        let short = names::short_name(full.as_bytes());
+        let name = String::from_utf8_lossy(method.name.value).into_owned();
+        let parameters = self.written(method.parameter_list.span());
+        let when = method.condition.as_ref().map(|condition| format!(" {}", self.written(condition.span())));
+        let claim = conditions
+            .iter()
+            .map(|condition| {
+                let source = self.written(condition.span());
+                if conditions.len() > 1 { format!("({source})") } else { source }
+            })
+            .collect::<Vec<_>>()
+            .join(" && ");
+        let claim = TestClaim {
+            test: names::member(&lean, method.name.value),
+            claims: conditions.len(),
+            span: method.name.span,
+            written: vec![format!("law {name}{parameters}{} => {claim};", when.unwrap_or_default())],
+            method: method.span(),
+            target: self.called_class(conditions),
+        };
+        for (index, condition) in conditions.iter().copied().enumerate() {
+            let law = LawNode {
+                law: Keyword { span: method.name.span, value: b"law" },
+                name: method.name,
+                parameter_list: method.parameter_list.clone(),
+                condition: method.condition.cloned(),
+                arrow: method.name.span,
+                claim: condition,
+                proof: LawProof::Checker(method.name.span),
+            };
+            let key = names::member(&lean, format!("{name}$check{}", index + 1).as_bytes());
+            let place = format!("{short}.{name}");
+            let mut statement = self.law_statement(full, &key, &place, &law, None, &[]);
+            let mut proof = Prover::new(self.checked, self.reach, full, place, &law, key.clone()).prove(
+                &statement.binders,
+                &statement.parameters,
+                statement.preconditions,
+            );
+            statement.uses.append(&mut proof.uses);
+            statement.unmodeled.append(&mut proof.unmodeled);
+            self.translation.laws.push(Law {
+                name: name.clone(),
+                statement: key.clone(),
+                span: method.name.span,
+                proof,
+                breaking: None,
+                broken: None,
+                test: Some(claim.clone()),
+            });
+            self.push_statement(key, method.name.span, statement);
         }
     }
 

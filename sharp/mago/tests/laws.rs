@@ -4959,6 +4959,31 @@ fn compile_refuses_a_test_of_cases_whose_conditions_a_law_proves() {
     assert!(printed(&output).contains("law isUnderFourCase1() => 1 < 4;"), "{}", printed(&output));
 }
 
+#[test]
+fn compile_refuses_a_test_with_a_parameter_a_law_proves_and_writes_the_law_with_its_when() {
+    let tests = "namespace Tests;\n\nimport Sharp.Testing.Expect;\nimport Sharp.Testing.Test;\n\npublic class RangeTests\n{\n    [Test]\n    public void isUnderFour(int number) when number >= 0 && number <= 3\n    {\n        Expect.that(number < 4);\n    }\n}\n";
+    let directory = lawful_project(&[("composer.json", CODES_COMPOSER), ("tests/RangeTests.sharp", tests)]);
+
+    let output = compile_tests(directory.path());
+
+    let printed = printed(&output);
+    assert!(!output.status.success(), "{printed}");
+    assert!(printed.contains("test-a-law-proves"), "{printed}");
+    let law = "law isUnderFour(int number) when number >= 0 && number <= 3 => number < 4;";
+    assert!(printed.contains(law), "{printed}");
+}
+
+#[test]
+fn compile_accepts_a_test_with_a_parameter_no_law_proves() {
+    // The claim is false for 4, which the condition lets in.
+    let tests = "namespace Tests;\n\nimport Sharp.Testing.Expect;\nimport Sharp.Testing.Test;\n\npublic class RangeTests\n{\n    [Test]\n    public void isUnderFour(int number) when number >= 0 && number <= 4\n    {\n        Expect.that(number < 4);\n    }\n}\n";
+    let directory = lawful_project(&[("composer.json", CODES_COMPOSER), ("tests/RangeTests.sharp", tests)]);
+
+    let output = compile_tests(directory.path());
+
+    assert!(output.status.success(), "{}", printed(&output));
+}
+
 const POINT: &str = "namespace App;\n\npublic struct Point\n{\n    public Point(public int x { get; }, public int z { get; }) { }\n\n    public static bool operator ==(Point a, Point b) => a.x == b.x;\n\n    public int hash() => this.x + this.z;\n}\n";
 
 fn build_named(root: &Path, file: &str) -> std::process::Output {
