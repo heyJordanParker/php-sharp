@@ -63,6 +63,22 @@ fn a_published_project_holds_only_what_the_runtime_reads() {
 }
 
 #[test]
+fn two_publishes_of_the_same_source_write_the_same_files() {
+    let published: Vec<_> = (0..2)
+        .map(|_| {
+            let directory = project(ORDER, MONEY);
+            let root = directory.path();
+            let output = publish(root);
+            assert!(output.status.success(), "{}", printed(&output));
+            // A pack is named by the hash of what it holds.
+            (files_under(&root.join(".sharp")), std::fs::read(newest_generation(root)).unwrap())
+        })
+        .collect();
+
+    assert_eq!(published[0], published[1]);
+}
+
+#[test]
 fn a_publish_with_a_refused_file_exits_1_and_deletes_nothing() {
     let directory = project(ORDER, MONEY);
     let root = directory.path();

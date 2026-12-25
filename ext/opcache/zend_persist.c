@@ -424,6 +424,8 @@ static void zend_persist_type(zend_type *type) {
 		} else {
 			list = zend_shared_memdup_put_free(list, ZEND_TYPE_LIST_SIZE(list->num_types));
 		}
+		/* The padding before the types, which compiling never wrote. */
+		memset((char *) list + sizeof(list->num_types), 0, XtOffsetOf(zend_type_list, types) - sizeof(list->num_types));
 		ZEND_TYPE_SET_PTR(*type, list);
 	}
 
@@ -1605,6 +1607,8 @@ ZEND_API zend_persistent_script *zend_accel_script_persist_private(zend_persiste
 #else
 	ZCG(mem) = zend_arena_alloc(&CG(arena), memory_used);
 #endif
+	/* The bytes between what persisting writes are stored with it, and shared memory, which it expects, starts as zeros. */
+	memset(ZCG(mem), 0, memory_used);
 
 	zend_shared_alloc_clear_xlat_table();
 	script = zend_accel_script_persist(script, 0);
