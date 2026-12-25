@@ -35,16 +35,16 @@ pub(super) struct Reflected {
     declaring: Vec<u8>,
     /// The name of its case of `Visibility`.
     visibility: &'static [u8],
-    parameters: Vec<Taken>,
+    pub(super) parameters: Vec<Taken>,
 }
 
 #[derive(Debug, Clone)]
-struct Taken {
-    name: Vec<u8>,
+pub(super) struct Taken {
+    pub(super) name: Vec<u8>,
     /// The type the parameter is written with, which a variadic one gives each of its values.
     written: Written,
     variadic: bool,
-    default: Option<Fallback>,
+    pub(super) default: Option<Fallback>,
 }
 
 impl<'program> Front<'program, '_> {
@@ -274,9 +274,30 @@ impl<'program> Front<'program, '_> {
 }
 
 impl Tables {
-    /// The function of the program that reads `what` of a class, once one is written.
-    pub(super) fn reflection(&self, what: &'static str) -> Option<mir::FunctionId> {
+    /// The function of the program that reads `what`, once one is written.
+    pub(super) fn reflection(&self, what: &str) -> Option<mir::FunctionId> {
         self.added.lock().unwrap_or_else(PoisonError::into_inner).reflections.get(what).copied()
+    }
+
+    /// Keeps the number of the function that reads `what`, so each later read of it calls that function.
+    pub(super) fn keep_reflection(&self, what: String, function: mir::FunctionId) {
+        self.added.lock().unwrap_or_else(PoisonError::into_inner).reflections.insert(what, function);
+    }
+
+    /// Writes the function of the number, which [`Self::number_function`] gave.
+    pub(super) fn write_reflection(
+        &self,
+        name: &str,
+        number: mir::FunctionId,
+        parameters: usize,
+        locals: Vec<Type>,
+        returns: Type,
+        body: Vec<mir::Statement>,
+    ) {
+        let name = format!("{name}${}", number.0).into_bytes();
+        let returns = Some(returns);
+        let function = mir::Function { name, parameters, locals, returns, asynchronous: false, yields: None, body };
+        self.write_function(number, function);
     }
 
     /// Writes the function of the program that reads `what` of a class, which gives `found`.
@@ -290,7 +311,7 @@ impl Tables {
     ) -> mir::FunctionId {
         let body = vec![mir::Statement::Return(Some(found))];
         let function = self.written(what, parameters, locals, returns, body);
-        self.added.lock().unwrap_or_else(PoisonError::into_inner).reflections.insert(what, function);
+        self.keep_reflection(what.to_owned(), function);
 
         function
     }
