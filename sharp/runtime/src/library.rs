@@ -28,6 +28,7 @@ use crate::handlers;
 use crate::hash;
 use crate::html;
 use crate::ini;
+use crate::ini_file;
 use crate::json;
 use crate::json::JsonError;
 use crate::math;
@@ -1104,6 +1105,18 @@ const FUNCTIONS: &[(&str, Function)] = &[
     }),
     ("quoted_printable_encode(string $string)", |a| Ok(written(string::quoted_printable_encode(&bytes(at(a, 0)))))),
     ("quoted_printable_decode(string $string)", |a| Ok(written(string::quoted_printable_decode(&bytes(at(a, 0)))))),
+    ("parse_ini_string(string $ini_string, bool $process_sections=, int $scanner_mode=)", |a| {
+        Ok(parsed_ini(&bytes(at(a, 0)), a, b"Unknown"))
+    }),
+    ("parse_ini_file(string $filename, bool $process_sections=, int $scanner_mode=)", |a| {
+        let path = bytes(at(a, 0));
+        if path.is_empty() {
+            return Err((b"ValueError", "parse_ini_file(): Argument #1 ($filename) must not be empty".to_owned()));
+        }
+        let text = file::read_for("parse_ini_file", &path, &mut names::warn);
+
+        Ok(text.map_or(Mixed::Bool(false), |text| parsed_ini(&text, a, &path)))
+    }),
     ("chunk_split(string $string, int $length=, string $separator=)", |a| {
         let length = a.get(1).map_or(76, int);
         let end = optional(a, 2).unwrap_or_else(|| b"\r\n".to_vec());
@@ -1534,6 +1547,17 @@ fn by_value(arguments: &[Mixed], everywhere: bool) -> Given {
     let held = arrays(held)?;
 
     called(callable, |callback| Mixed::Array(array::array_udiff_assoc(&held[0], &held[1..], callback, everywhere)))
+}
+
+/// What `parse_ini_string` and `parse_ini_file` give for the text of `file`.
+fn parsed_ini(text: &[u8], arguments: &[Mixed], file: &[u8]) -> Mixed {
+    let sections = arguments.get(1).is_some_and(Mixed::to_bool);
+    let Some(mode) = ini_file::Mode::of(arguments.get(2).map_or(0, int)) else {
+        names::warn("Invalid scanner mode");
+        return Mixed::Bool(false);
+    };
+
+    or_false(ini_file::parse(text, sections, mode, file, &mut names::warn).map(Mixed::Array))
 }
 
 fn trigger_error(arguments: &[Mixed]) -> Given {

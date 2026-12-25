@@ -33,6 +33,7 @@ pub mod handlers;
 pub mod hash;
 pub mod html;
 pub mod ini;
+pub mod ini_file;
 pub mod json;
 pub mod layout;
 pub mod library;
