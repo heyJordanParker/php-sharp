@@ -46,7 +46,7 @@ pub(super) struct Reflected {
 pub(super) struct Taken {
     pub(super) name: Vec<u8>,
     /// The type the parameter is written with, which a variadic one gives each of its values.
-    written: Written,
+    pub(super) written: Written,
     variadic: bool,
     pub(super) default: Option<Fallback>,
 }
