@@ -1247,7 +1247,8 @@ impl Writer<'_> {
                 | "sharp_iterable"
                 | "sharp_unset_path"
                 | "sharp_sited"
-                | "sharp_call_value"),
+                | "sharp_call_value"
+                | "sharp_callable"),
                 _,
                 passed,
             ) => {
@@ -1273,6 +1274,7 @@ impl Writer<'_> {
                     "sharp_unset_path" => By::Unset,
                     "sharp_sited" => By::Sited,
                     "sharp_call_value" => By::Value,
+                    "sharp_callable" => By::Callable,
                     _ => By::Function,
                 };
                 let parts = match by {
@@ -1288,6 +1290,7 @@ impl Writer<'_> {
                     | By::Unset
                     | By::Sited
                     | By::Value
+                    | By::Callable
                     | By::Clone
                     | By::Computed
                     | By::StaticFound
