@@ -28,7 +28,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         locals: Vec::new(),
         returns: Some(Type::Int),
         asynchronous: false,
-        body: vec![Statement::WriteLine(vec![Part::Int(ran)]), Statement::Return(Some(Expression::Int(0)))],
+        body: vec![
+            // The test's file is the script, as when PHP runs it.
+            Statement::Evaluate(Expression::Runtime("sharp_script_scope", Type::Bool, Vec::new())),
+            Statement::WriteLine(vec![Part::Int(ran)]),
+            Statement::Return(Some(Expression::Int(0))),
+        ],
     };
     let (classes, mut functions) = mago_native::php::lower(&[("Host.php", SOURCE)], b"Host", b"run", 1)?;
     functions.insert(0, main);
