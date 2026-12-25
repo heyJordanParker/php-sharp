@@ -3,3 +3,4 @@
 pub(crate) mod reflection_class;
 pub mod std_class;
 pub(crate) mod weak_map;
+pub(crate) mod weak_reference;

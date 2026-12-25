@@ -3015,6 +3015,9 @@ impl<'program> Front<'program> {
                 (Some(object), class, &call.method, &call.argument_list)
             }
             Expression::Call(Call::StaticMethod(call)) => {
+                if let Some(made) = self.weak_reference(body, call)? {
+                    return Ok((made, Some((Type::Mixed, None))));
+                }
                 let class = match call.class {
                     Expression::Parent(_) => {
                         above = true;

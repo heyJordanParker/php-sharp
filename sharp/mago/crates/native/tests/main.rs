@@ -710,6 +710,12 @@ class Maps
         $plain = new \stdClass();
         $seen .= count($map) . ' ';
         $seen .= (new \ReflectionClass($map))->getShortName();
+        $object = new Key('a');
+        $reference = \WeakReference::create($object);
+        $seen .= ' ' . $reference->get()->name . ' ';
+        $seen .= \WeakReference::create($object) === $reference ? 'same' : 'other';
+        $object = new Key('b');
+        $seen .= $reference->get() === null ? ' gone' : ' held';
 
         return $seen;
     }
@@ -727,7 +733,7 @@ class Maps
     // PHP 8.5's own answer.
     assert_eq!(
         String::from_utf8(output.stdout)?,
-        "1 1 2 1 set again 1 unset Object App\\Key#N not contained in WeakMap WeakMap key must be an object 0 0 1 0 WeakMap\n"
+        "1 1 2 1 set again 1 unset Object App\\Key#N not contained in WeakMap WeakMap key must be an object 0 0 1 0 WeakMap a same gone\n"
     );
 
     Ok(())

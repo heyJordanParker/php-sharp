@@ -7,6 +7,7 @@ use std::ffi::c_void;
 
 use crate::mixed::Array;
 use crate::mixed::Mixed;
+use crate::classes::weak_reference;
 use crate::names;
 use crate::names::BuiltIn;
 use crate::names::Words;
@@ -38,6 +39,7 @@ pub(crate) static CLASS: BuiltIn = BuiltIn {
         (b"offsetUnset", offset_unset),
         (b"count", count),
     ],
+    statics: &[],
 };
 
 impl Drop for Entries {
@@ -66,6 +68,7 @@ fn number(key: &Key) -> Option<u32> {
 /// Drops the entries of an object that is freed, by its number, from every map that holds it.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_weak_freed(number: u32) {
+    weak_reference::freed(number);
     let maps = HELD.try_with(|held| held.borrow_mut().remove(&number)).ok().flatten().unwrap_or_default();
     let key = Key::Word(i64::from(number));
     let values: Vec<Option<Mixed>> = maps
