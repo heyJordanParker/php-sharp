@@ -563,6 +563,8 @@ pub struct Declared {
     fields: Vec<(Vec<u8>, Written)>,
     statics: Vec<(Vec<u8>, Written)>,
     static_constructor: bool,
+    /// The `late` fields it declares, which hold no value until their first write.
+    unset: Vec<Vec<u8>>,
     methods: Vec<DeclaredMethod>,
     /// The methods and properties of an interface that have a body.
     defaults: Vec<Vec<u8>>,
@@ -746,6 +748,33 @@ fn bound(parameters: &[Vec<u8>], types: &[Concrete]) -> Option<Vec<(Vec<u8>, Con
 }
 
 /// What `template` is with `arguments` for its type parameters. None when a field's type is not known with them.
+/// The place of each `late` field of the class `template` declares, its own and those it inherits.
+fn unset_fields(
+    templates: &HashMap<Vec<u8>, Declared>,
+    template: &Declared,
+    fields: &[mir::Type],
+) -> Result<Vec<(usize, String)>, String> {
+    let mut late = Vec::new();
+    let mut declared = Some(template);
+    while let Some(class) = declared {
+        let dotted = String::from_utf8_lossy(&class.name).replace('\\', ".");
+        for name in &class.unset {
+            let Some(index) = template.fields.iter().position(|(field, _)| field == name) else {
+                continue;
+            };
+            let name = String::from_utf8_lossy(name);
+            // A field with no value is a null pointer, which no number can be.
+            if !fields.get(index).is_some_and(|kind| kind.is_counted()) {
+                return Err(format!("`late` of the type of `{dotted}.{name}` is not compiled yet."));
+            }
+            late.push((index, format!("{dotted}.{name} is read before its first write.")));
+        }
+        declared = class.base.as_ref().and_then(|base| templates.get(base));
+    }
+
+    Ok(late)
+}
+
 fn class_info(template: &Declared, arguments: Vec<(Vec<u8>, Concrete)>, id: mir::ClassId) -> Option<ClassInfo> {
     let mut fields = HashMap::default();
     for (slot, (name, written)) in template.fields.iter().enumerate() {
@@ -934,7 +963,7 @@ impl Tables {
                     String::from_utf8_lossy(&base.0)
                 ));
             }
-            let fields = held.iter().map(Concrete::kind).collect();
+            let fields: Vec<mir::Type> = held.iter().map(Concrete::kind).collect();
             // A case that carries data is made by its constructor, so it is no static object.
             let made = template.kind == Kind::Union && template.methods.iter().any(|method| method.name == CONSTRUCTOR);
             let cases = if made {
@@ -948,7 +977,9 @@ impl Tables {
                 template.cases.iter().map(held).collect()
             };
             let found = Concrete::Object(instance.clone());
+            let late = unset_fields(&templates, template, &fields)?;
             let mut layout = mir::Class {
+                late,
                 json: None,
                 writes: None,
                 value: type_of::type_text(&templates, &interfaces, &found),
@@ -1066,6 +1097,7 @@ impl Tables {
                 let constructor = template.static_constructor.then_some(mir::FunctionId(next));
                 next += usize::from(template.static_constructor);
                 statics_layouts.push(mir::Class {
+                    late: Vec::new(),
                     json: None,
                     writes: None,
                     value: None,
@@ -1348,6 +1380,7 @@ impl Tables {
             let methods = function.map(|function| vec![Some(function)]).unwrap_or_default();
             let cyclic = cycles::holds_objects(&fields);
             let class = mir::Class {
+                late: Vec::new(),
                 name: name.to_vec(),
                 fields,
                 methods,
@@ -2855,6 +2888,7 @@ impl<'program> Front<'program, '_> {
             fields: Vec::new(),
             statics: Vec::new(),
             static_constructor: false,
+            unset: Vec::new(),
             methods,
             defaults,
             late: Vec::new(),
@@ -3515,6 +3549,7 @@ impl<'program> Front<'program, '_> {
         let mut constants = Vec::new();
         let mut statics = Vec::new();
         let mut static_constructor = false;
+        let mut unset = Vec::new();
         let mut methods = Vec::new();
         let mut cases = Vec::new();
         let backed_struct = class.kind == Kind::Struct && class.backing.is_some();
@@ -3633,6 +3668,13 @@ impl<'program> Front<'program, '_> {
                 ClassLikeMember::Property(property) => {
                     let (name, hint, _) = self.property(property)?;
                     let field = (name, self.written(hint, &type_parameters)?);
+                    if property.modifiers().contains_late() {
+                        // A null could not say whether a `T?` was written.
+                        if matches!(field.1, Written::Nullable(_)) {
+                            return self.refuse(member, "A `late` member of a nullable type");
+                        }
+                        unset.push(field.0.clone());
+                    }
                     // Each set of type arguments has a class of its own, and so statics of its own.
                     if is_static_property(property) {
                         statics.push(field);
@@ -3757,6 +3799,7 @@ impl<'program> Front<'program, '_> {
             fields,
             statics,
             static_constructor,
+            unset,
             methods,
             defaults: Vec::new(),
             late: late_methods(class.members),
@@ -4002,6 +4045,7 @@ impl<'program> Front<'program, '_> {
                 fields,
                 statics: Vec::new(),
                 static_constructor: false,
+                unset: Vec::new(),
                 methods,
                 defaults: Vec::new(),
                 late: Vec::new(),

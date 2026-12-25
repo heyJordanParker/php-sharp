@@ -7163,5 +7163,62 @@ made
 OUTPUT
 echo "The native program's createInstance ran as expected."
 
+# A `late` property throws when it is read before its first write, spec section 6.
+cd "$project"
+"$sharp" new console late-app
+cd late-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        const account = new Saved();
+        try {
+            this.console.writeLine(account.owner);
+        } catch (InvalidOperationException unset) {
+            this.console.writeLine(unset.getMessage());
+        }
+        try {
+            this.console.writeLine(`${account.tags.count()}`);
+        } catch (InvalidOperationException unset) {
+            this.console.writeLine(unset.getMessage());
+        }
+        account.owner = "ada";
+        account.tags = ["a"];
+        this.console.writeLine(`${account.owner} ${account.tags.count()}`);
+    }
+}
+SHARP
+cat > app/Account.sharp <<'SHARP'
+namespace App;
+
+internal class Account
+{
+    public late string owner { get; set; }
+}
+SHARP
+cat > app/Saved.sharp <<'SHARP'
+namespace App;
+
+internal class Saved : Account
+{
+    public late List<string> tags { get; set; }
+}
+SHARP
+"$sharp" debug native "$project/late" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/late" > late.out
+diff - late.out <<'OUTPUT'
+App.Account.owner is read before its first write.
+App.Saved.tags is read before its first write.
+ada 1
+OUTPUT
+echo "The native program's late properties ran as expected."
+
 cd "$root"
 "$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" sharp/bin/spec --native "$SHARP_RUNTIME_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES" "$sharp"
