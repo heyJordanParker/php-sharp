@@ -4,6 +4,7 @@ decision-004-chosen
 enum-operators
 function-calls
 integer-division
+interface-init
 internal-struct
 one-body-per-method
 static-constructor
