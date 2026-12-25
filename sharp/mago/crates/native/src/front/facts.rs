@@ -35,6 +35,7 @@ use crate::mir::Type;
 const ENUM_CASES: &str = "enumCases";
 const TYPE_PARAMETERS: &str = "typeParameters";
 const GENERIC_TYPE: &str = "makeGenericType";
+const TUPLE_ELEMENTS: &str = "tupleElements";
 
 const ABSTRACT: u64 = 1;
 const INTERFACE: u64 = 2;
@@ -103,6 +104,9 @@ impl<'program> Front<'_, 'program> {
         if name == b"constructor" {
             return self.constructor_of(body, object).map(Some);
         }
+        if name == b"tupleElements" {
+            return self.tuple_elements(body, object).map(Some);
+        }
         if name == b"typeParameters" {
             return self.type_parameters(body, object).map(Some);
         }
@@ -158,6 +162,70 @@ impl<'program> Front<'_, 'program> {
         let declaration = mir::Expression::Runtime("sharp_class_declaration", Type::Text, vec![value]);
 
         Ok(mir::Expression::Call(function, vec![declaration]))
+    }
+
+    /// The `TupleElement`s of the tuple type the class value `object` holds, and none for another type.
+    fn tuple_elements(
+        &self,
+        body: &mut Body<'_>,
+        object: &Expression<'program>,
+    ) -> Result<mir::Expression, Unsupported> {
+        let value = self.expression(body, object)?;
+        let function = match body.tables.reflection(TUPLE_ELEMENTS) {
+            Some(function) => function,
+            None => self.tuple_elements_function(body.tables, object)?,
+        };
+
+        Ok(mir::Expression::Call(function, vec![value]))
+    }
+
+    fn tuple_elements_function(
+        &self,
+        tables: &Tables,
+        object: &Expression<'program>,
+    ) -> Result<mir::FunctionId, Unsupported> {
+        let element = Instance { class: b"sharp\\tupleelement".to_vec(), arguments: Vec::new() };
+        let class = self.info(tables, &element);
+        let constructor = self.method_of(tables, &element, CONSTRUCTOR, Vec::new());
+        let (Some(class), Some(constructor)) = (class, constructor) else {
+            return self.refuse(object, "`tupleElements()` without the class it gives");
+        };
+        let [value, types, elements, index] = [0, 1, 2, 3].map(mir::Local);
+        let read = |local| Box::new(mir::Expression::Local(local));
+        let int = |value| Box::new(mir::Expression::Int(value));
+        let parts = mir::Expression::Runtime("sharp_class_parts", Type::List(Element::Counted), vec![*read(value)]);
+        let tuple = mir::Expression::Binary(
+            mir::Binary::Equal,
+            Type::Text,
+            Box::new(mir::Expression::Runtime("sharp_class_kind", Type::Text, vec![*read(value)])),
+            Box::new(mir::Expression::Text(b"Tuple".to_vec())),
+        );
+        let none = mir::Expression::List(Element::Counted, Vec::new());
+        let parts = mir::Expression::Conditional(Box::new(tuple), Box::new(parts), Box::new(none.clone()));
+        let named =
+            mir::Expression::Runtime("sharp_class_tuple_name", Type::Text.maybe(), vec![*read(value), *read(index)]);
+        let kind = mir::Expression::Index(read(types), read(index), Type::Text);
+        let made = mir::Expression::New(class.id, constructor.id, vec![named, kind]);
+        let next = mir::Expression::Binary(mir::Binary::Add, Type::Int, read(index), int(1));
+        let count = Box::new(mir::Expression::Count(read(types)));
+        let body = vec![
+            mir::Statement::Set(types, parts),
+            mir::Statement::Set(elements, none),
+            mir::Statement::Set(index, *int(0)),
+            mir::Statement::Loop {
+                condition: mir::Expression::Binary(mir::Binary::Less, Type::Int, read(index), count),
+                body: vec![mir::Statement::Append(mir::Place::Local(elements), made)],
+                step: vec![mir::Statement::Set(index, next)],
+                test_first: true,
+            },
+            mir::Statement::Return(Some(*read(elements))),
+        ];
+        let list = Type::List(Element::Counted);
+        let locals = vec![Type::Text, list, list, Type::Int];
+        let function = tables.written(TUPLE_ELEMENTS, 1, locals, list, body);
+        tables.keep_reflection(TUPLE_ELEMENTS.to_owned(), function);
+
+        Ok(function)
     }
 
     /// The class value of the generic type `of` holds with the class values `given` holds as its type arguments.
