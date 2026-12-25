@@ -8663,5 +8663,215 @@ true a
 OUTPUT
 echo "The native program's changes to lists of null ran as expected."
 
+# `Method.createInvoker` calls a method with a `List`, and refuses as the engine does, spec section 25.
+cd "$project"
+"$sharp" new console invokers-app
+cd invokers-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        const billing = new Billing();
+        this.console.writeLine(`${billing.pause("a", 1)} ${Billing.create("b")} ${billing.twice(1)}`);
+        const pause = typeof(Billing).method("pause") ?? throw new ArgumentOutOfRangeException("name", "pause");
+        const create = typeof(Billing).method("create") ?? throw new ArgumentOutOfRangeException("name", "create");
+        const paused = pause.createInvoker<Function<string(Object, List<Any?>)>>();
+        const created = create.createInvoker<Function<string(List<Any?>)>>();
+        this.console.writeLine(paused(billing, ["moving", 30]));
+        this.console.writeLine(created(["Acme"]));
+        this.console.writeLine(created(["Acme", "pro"]));
+        try { paused(billing, [30, "moving"]); } catch (Throwable failure) { this.console.writeLine(failure.getMessage()); }
+        try { paused(billing, ["moving"]); } catch (Throwable failure) { this.console.writeLine(failure.getMessage()); }
+        try { paused(billing, []); } catch (Throwable failure) { this.console.writeLine(failure.getMessage()); }
+        try { created(["Acme", "pro", 3]); } catch (Throwable failure) { this.console.writeLine(failure.getMessage()); }
+        try { paused(this, ["moving", 1]); } catch (Throwable failure) { this.console.writeLine(failure.getMessage()); }
+        try
+        {
+            pause.createInvoker<Function<string(List<Any?>)>>();
+        }
+        catch (Throwable failure)
+        {
+            this.console.writeLine(failure.getMessage());
+        }
+        try
+        {
+            pause.createInvoker<Function<int(Object, List<Any?>)>>();
+        }
+        catch (Throwable failure)
+        {
+            this.console.writeLine(failure.getMessage());
+        }
+    }
+}
+SHARP
+cat > app/Billing.sharp <<'SHARP'
+namespace App;
+
+internal class Billing
+{
+    internal virtual string pause(string reason, int days) => `${reason} for ${days} days`;
+
+    internal static string create(string name, string plan = "normal") => `${name} on ${plan}`;
+
+    internal int twice(int n) => n * 2;
+}
+SHARP
+"$sharp" debug native "$project/invokers" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/invokers" > invokers.out
+diff - invokers.out <<'OUTPUT'
+a for 1 days b on normal 2
+moving for 30 days
+Acme on normal
+Acme on pro
+App\Billing::pause(): Argument #1 ($reason) must be of type string, int given
+`App.Billing.pause` takes `days`, and was given no value for it.
+`App.Billing.pause` takes `reason`, and was given no value for it.
+`App.Billing.create` takes at most 2 arguments, and was given 3.
+`App.Billing.pause` takes a receiver of `App\Billing`, and was given App\Commands.
+`App.Billing.pause` takes a receiver of `App.Billing` first, and `Function<string(List<Any?>)>` passes `List<Any?>`.
+`App.Billing.pause` returns `string`, and `Function<int(Object, List<Any?>)>` returns `int`.
+OUTPUT
+echo "The native program's invokers ran as expected."
+
+# An invoker takes only a method whose effects its type lists, spec section 29.
+cd "$project"
+"$sharp" new console invoker-effects-app
+cd invoker-effects-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.Time.Clock;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        const log = new Log();
+        this.console.writeLine(this.note("a") + log.other() + Log.tag<Commands>());
+        const note = typeof(Commands).method("note") ?? throw new ArgumentOutOfRangeException("name", "note");
+        const tag = typeof(Log).method("tag") ?? throw new ArgumentOutOfRangeException("name", "tag");
+        const noted = note.createInvoker<Function<string(Object, List<Any?>) uses Console>>();
+        noted(this, ["b"]);
+        try { note.createInvoker<Function<string(Object, List<Any?>)>>(); }
+        catch (Throwable failure) { this.console.writeLine(failure.getMessage()); }
+        try { note.createInvoker<Function<string(Object, List<Any?>) uses Clock>>(); }
+        catch (Throwable failure) { this.console.writeLine(failure.getMessage()); }
+        try { tag.createInvoker<Function<string(List<Any?>)>>(); }
+        catch (Throwable failure) { this.console.writeLine(failure.getMessage()); }
+        try { note.createInvoker<Function<string(Object)>>(); }
+        catch (Throwable failure) { this.console.writeLine(failure.getMessage()); }
+        try { note.createInvoker<Function<string()>>(); }
+        catch (Throwable failure) { this.console.writeLine(failure.getMessage()); }
+    }
+
+    internal string note(string line)
+    {
+        this.console.writeLine(line);
+        return line;
+    }
+}
+SHARP
+cat > app/Log.sharp <<'SHARP'
+namespace App;
+
+internal class Log
+{
+    internal string other() => "x";
+
+    internal static string tag<T : Object>() => "t";
+}
+SHARP
+"$sharp" debug native "$project/invoker-effects" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/invoker-effects" > invoker-effects.out
+diff - invoker-effects.out <<'OUTPUT'
+a
+axt
+b
+`App.Commands.note` has the effect `Sharp.IO.Console`, and `Function<string(Object, List<Any?>)>` allows none.
+`App.Commands.note` has the effect `Sharp.IO.Console`, and `Function<string(Object, List<Any?>) uses Sharp.Time.Clock>` allows only `Sharp.Time.Clock`.
+`App.Log.tag` is generic, and was given no type arguments: call makeGenericMethod first.
+`App.Commands.note` takes its arguments as one `List<Any?>` after its receiver, and `Function<string(Object)>` doesn't.
+`App.Commands.note` takes a receiver of `App.Commands` first, and `Function<string()>` passes nothing.
+OUTPUT
+echo "The native program's effects of invokers ran as expected."
+
+# An invoker runs the override of its receiver's class, with its defaults.
+cd "$project"
+"$sharp" new console invoker-overrides-app
+cd invoker-overrides-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        const plain = new Billing();
+        const yearly = new Yearly();
+        this.console.writeLine(`${plain.label("a", 2)} ${yearly.label("b", 3)}`);
+        Billing.nothing(true);
+        const label = typeof(Billing).method("label") ?? throw new ArgumentOutOfRangeException("name", "label");
+        const nothing = typeof(Billing).method("nothing") ?? throw new ArgumentOutOfRangeException("name", "nothing");
+        const labelled = label.createInvoker<Function<string(Billing, List<Any?>)>>();
+        this.console.writeLine(labelled(plain, ["n"]));
+        this.console.writeLine(labelled(yearly, ["n"]));
+        this.console.writeLine(labelled(yearly, ["n", 9]));
+        const quiet = nothing.createInvoker<Function<void(List<Any?>)>>();
+        quiet([true]);
+        try { quiet([1]); } catch (Throwable failure) { this.console.writeLine(failure.getMessage()); }
+        try { quiet([]); } catch (Throwable failure) { this.console.writeLine(failure.getMessage()); }
+        try { quiet([null]); } catch (Throwable failure) { this.console.writeLine(failure.getMessage()); }
+        try { labelled(plain, ["n", 1.5]); } catch (Throwable failure) { this.console.writeLine(failure.getMessage()); }
+        this.console.writeLine("end");
+    }
+}
+SHARP
+cat > app/Billing.sharp <<'SHARP'
+namespace App;
+
+internal class Billing
+{
+    internal virtual string label(string name, int times = 2) => `${name} x${times}`;
+
+    internal static void nothing(bool loud) {}
+}
+SHARP
+cat > app/Yearly.sharp <<'SHARP'
+namespace App;
+
+internal class Yearly : Billing
+{
+    internal override string label(string name, int times = 3) => `yearly ${name} x${times}`;
+}
+SHARP
+"$sharp" debug native "$project/invoker-overrides" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/invoker-overrides" > invoker-overrides.out
+diff - invoker-overrides.out <<'OUTPUT'
+a x2 yearly b x3
+n x2
+yearly n x3
+yearly n x9
+App\Billing::nothing(): Argument #1 ($loud) must be of type bool, int given
+`App.Billing.nothing` takes `loud`, and was given no value for it.
+App\Billing::nothing(): Argument #1 ($loud) must be of type bool, null given
+App\Billing::label(): Argument #2 ($times) must be of type int, float given
+end
+OUTPUT
+echo "The native program's invokers of overrides ran as expected."
+
 cd "$root"
 "$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" sharp/bin/spec --native "$SHARP_RUNTIME_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES" "$sharp"
