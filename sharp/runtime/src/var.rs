@@ -28,7 +28,8 @@ pub fn serialize(value: &Mixed) -> Vec<u8> {
         Mixed::String(text) => text.len() + 24,
         _ => 32,
     });
-    store(value, &mut Stored::default(), &mut written);
+    // PHP records an object it is given, and records none of an array's that only the array holds.
+    store(value, !matches!(value, Mixed::Object(_)), &mut Stored::default(), &mut written);
 
     written
 }
@@ -37,10 +38,12 @@ pub fn serialize(value: &Mixed) -> Vec<u8> {
 #[derive(Default)]
 struct Stored {
     values: usize,
-    /// The number each object got, by its address, as `php_add_var_hash` keeps them.
+    /// The number each object and each referenced value got, by its address, as `php_add_var_hash` keeps them.
     objects: HashMap<*const c_void, usize, foldhash::fast::RandomState>,
     /// Each object written, held so that no later one takes its address.
     held: Vec<Reference>,
+    /// Each array written that holds a reference, so that no later value takes a shared value's address.
+    referencing: Vec<Array>,
     /// What objects are written by, for each class the table of names knows.
     classes: HashMap<u32, Rc<Class>, foldhash::fast::RandomState>,
 }
@@ -70,7 +73,18 @@ impl Class {
     }
 }
 
-fn store(value: &Mixed, stored: &mut Stored, written: &mut Vec<u8>) {
+/// Whether one holder has the array or object, besides the `reads` that reading it added.
+fn sole(value: &Mixed, reads: i64) -> bool {
+    match value {
+        Mixed::Object(object) => object.holders() == 1 + reads,
+        Mixed::Array(array) => array.holders() == 1 + reads,
+        Mixed::Map(_) | Mixed::Set(_) => false,
+        _ => true,
+    }
+}
+
+/// Writes the value. `once` says that nothing else reaches it, so no later value can be the same one.
+fn store(value: &Mixed, once: bool, stored: &mut Stored, written: &mut Vec<u8>) {
     stored.values += 1;
     match value {
         Mixed::Null => written.extend_from_slice(b"N;"),
@@ -82,17 +96,17 @@ fn store(value: &Mixed, stored: &mut Stored, written: &mut Vec<u8>) {
             written.push(b';');
         }
         Mixed::String(text) => store_text(text, written),
-        Mixed::Array(array) => store_array(array, stored, written),
-        Mixed::Map(table) => store_array(&Array::of_map(table), stored, written),
-        Mixed::Set(table) => store_array(&Array::of_set(table), stored, written),
-        Mixed::Object(object) => store_object(value, object, stored, written),
+        Mixed::Array(array) => store_array(array, once, stored, written),
+        Mixed::Map(table) => store_array(&Array::of_map(table), false, stored, written),
+        Mixed::Set(table) => store_array(&Array::of_set(table), false, stored, written),
+        Mixed::Object(object) => store_object(value, object, once, stored, written),
         Mixed::Resource(_) => written.extend_from_slice(b"i:0;"),
     }
 }
 
 /// An object the first time it is written, and after that the number it got. Its class's `__serialize` or `__sleep`
-/// says what of it is written.
-fn store_object(value: &Mixed, object: &Reference, stored: &mut Stored, written: &mut Vec<u8>) {
+/// says what of it is written. An object that is reached `once` is not recorded, as PHP's `php_add_var_hash` has it.
+fn store_object(value: &Mixed, object: &Reference, once: bool, stored: &mut Stored, written: &mut Vec<u8>) {
     if let Some(number) = stored.objects.get(&object.object()) {
         written.extend_from_slice(b"r:");
         written.extend_from_slice(itoa::Buffer::new().format(*number).as_bytes());
@@ -125,8 +139,10 @@ fn store_object(value: &Mixed, object: &Reference, stored: &mut Stored, written:
         let _ = names::raise(b"Exception", &why);
         return;
     };
-    stored.objects.insert(object.object(), stored.values);
-    stored.held.push(object.clone());
+    if !once || read.is_some() || class.form.serializes || class.form.sleeps {
+        stored.objects.insert(object.object(), stored.values);
+        stored.held.push(object.clone());
+    }
     let name = &class.form.class;
     let field = |at: usize| match &read {
         Some(values) => values.get(at).cloned(),
@@ -140,13 +156,7 @@ fn store_object(value: &Mixed, object: &Reference, stored: &mut Stored, written:
             return;
         };
         store_header(name, held.len(), written);
-        for (key, value) in held.iter() {
-            match key {
-                Key::Word(key) => store_int(key, written),
-                Key::Text(key) => store_text(&key, written),
-            }
-            store(&value, stored, written);
-        }
+        store_entries(&held, true, stored, written);
     } else if class.form.sleeps {
         let Mixed::Array(wanted) = call(b"__sleep") else {
             let _ = names::raise(b"Error", "serialize() of what __sleep() gave is not answered yet");
@@ -170,13 +180,15 @@ fn store_object(value: &Mixed, object: &Reference, stored: &mut Stored, written:
         store_header(name, found.len(), written);
         for at in found {
             written.extend_from_slice(&class.keys[at]);
-            store(&field(at).unwrap_or(Mixed::Null), stored, written);
+            let value = field(at).unwrap_or(Mixed::Null);
+            store(&value, false, stored, written);
         }
     } else {
         written.extend_from_slice(&class.header);
         for (at, key) in class.keys.iter().enumerate() {
             written.extend_from_slice(key);
-            store(&field(at).unwrap_or(Mixed::Null), stored, written);
+            let value = field(at).unwrap_or(Mixed::Null);
+            store(&value, read.is_none() && sole(&value, 1), stored, written);
         }
     }
     written.push(b'}');
@@ -236,25 +248,53 @@ fn store_text(text: &[u8], written: &mut Vec<u8>) {
     written.extend_from_slice(b"\";");
 }
 
-fn store_array(array: &Array, stored: &mut Stored, written: &mut Vec<u8>) {
+fn store_array(array: &Array, once: bool, stored: &mut Stored, written: &mut Vec<u8>) {
     written.extend_from_slice(b"a:");
     written.extend_from_slice(itoa::Buffer::new().format(array.len()).as_bytes());
     written.extend_from_slice(b":{");
+    store_entries(array, once, stored, written);
+    written.push(b'}');
+}
+
+/// Each key and value of an array that is reached `once` or more often.
+fn store_entries(array: &Array, once: bool, stored: &mut Stored, written: &mut Vec<u8>) {
     if let Some(values) = array.listed() {
         for (value, key) in values.iter().zip(0..) {
             store_int(key, written);
-            store(value, stored, written);
+            store(value, once && sole(value, 0), stored, written);
         }
     } else {
-        for (key, value) in array.iter() {
+        let mut kept = false;
+        for (key, value, reference) in array.table_entries() {
             match key {
                 Key::Word(key) => store_int(key, written),
                 Key::Text(key) => store_text(&key, written),
             }
-            store(&value, stored, written);
+            let Some(shared) = reference else {
+                store(&value, once && sole(&value, 1), stored, written);
+                continue;
+            };
+            // A reference to an object is the object, and one written again is `R:` and counts as no value.
+            let address = match &value {
+                Mixed::Object(object) => object.object(),
+                _ => shared,
+            };
+            if let Some(number) = stored.objects.get(&address) {
+                written.extend_from_slice(b"R:");
+                written.extend_from_slice(itoa::Buffer::new().format(*number).as_bytes());
+                written.push(b';');
+                continue;
+            }
+            if !kept {
+                kept = true;
+                stored.referencing.push(array.clone());
+            }
+            if !matches!(value, Mixed::Object(_)) {
+                stored.objects.insert(address, stored.values + 1);
+            }
+            store(&value, false, stored, written);
         }
     }
-    written.push(b'}');
 }
 
 /// The object's class and properties, none for one PHP writes in a form of its own, which this has no more of.
