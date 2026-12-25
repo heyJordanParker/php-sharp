@@ -868,12 +868,21 @@ fn stored() {
         });
         case("serialize", size, None, || {
             let words = black_box(&words);
-            let mut written = String::new();
-            write!(written, "a:{}:{{", words.len()).unwrap();
+            let mut number = itoa::Buffer::new();
+            let mut written = Vec::with_capacity(128);
+            written.extend_from_slice(b"a:");
+            written.extend_from_slice(number.format(words.len()).as_bytes());
+            written.extend_from_slice(b":{");
             for (at, word) in words.iter().enumerate() {
-                write!(written, "i:{at};s:{}:\"{word}\";", word.len()).unwrap();
+                written.extend_from_slice(b"i:");
+                written.extend_from_slice(number.format(at).as_bytes());
+                written.extend_from_slice(b";s:");
+                written.extend_from_slice(number.format(word.len()).as_bytes());
+                written.extend_from_slice(b":\"");
+                written.extend_from_slice(word.as_bytes());
+                written.extend_from_slice(b"\";");
             }
-            written.push('}');
+            written.push(b'}');
             written
         });
         case("var_export", size, None, || {
