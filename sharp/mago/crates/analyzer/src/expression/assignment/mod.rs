@@ -368,8 +368,10 @@ pub fn analyze_assignment<'ctx, 'ast, 'arena>(
     // `Map` or a `Set`, or a union of them, takes only a literal of a collection it declares, from `=` and from `??=`,
     // which stores its right side as it is, and keeps the collection its literal names when one empties it, as its
     // declaration does, so its rules and elements stay. A list literal at a place declared a `Set` is that `Set`. An
-    // instance property, written as `x.name` or as `field`, is judged where its write has analyzed its object.
-    let writes_instance_property = match target_expression {
+    // instance property, written as `x.name` or as `field`, is judged where its write has analyzed its object, and an
+    // element, written by index, where its write has walked the collections down to it.
+    let is_judged_by_its_write = match target_expression {
+        Expression::ArrayAccess(_) => true,
         Expression::Access(Access::Property(access)) => {
             StaticProperty::from_property_access(access, context.resolved_names).is_none()
         }
@@ -377,7 +379,7 @@ pub fn analyze_assignment<'ctx, 'ast, 'arena>(
         _ => false,
     };
     let declared_type = match assignment_operator {
-        None | Some(AssignmentOperator::Coalesce(_)) if context.dialect.is_sharp() && !writes_instance_property => {
+        None | Some(AssignmentOperator::Coalesce(_)) if context.dialect.is_sharp() && !is_judged_by_its_write => {
             get_declared_type(context, block_context, artifacts, target_expression)
         }
         _ => None,
