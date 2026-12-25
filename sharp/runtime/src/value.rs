@@ -122,9 +122,9 @@ pub(crate) trait Body: 'static {
 
 /// An object Rust makes: the header, then what it holds.
 #[repr(C)]
-struct Object<T> {
-    header: Header,
-    body: T,
+pub(crate) struct Object<T> {
+    pub(crate) header: Header,
+    pub(crate) body: T,
 }
 
 impl<T: Body> Object<T> {
@@ -465,7 +465,7 @@ pub extern "C" fn sharp_text_compare(left: ManuallyDrop<Text>, right: ManuallyDr
 #[repr(C)]
 pub(crate) struct Elements<T> {
     start: NonNull<T>,
-    length: usize,
+    pub(crate) length: usize,
     capacity: usize,
 }
 
