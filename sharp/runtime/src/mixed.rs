@@ -1148,6 +1148,26 @@ impl Array {
         }
     }
 
+    /// How many hold the array.
+    pub(crate) fn holders(&self) -> i64 {
+        self.0.holders()
+    }
+
+    /// The entries of an array that isn't a list, each with where its shared value is when it is a reference. A list
+    /// has none.
+    pub(crate) fn table_entries(&self) -> impl Iterator<Item = (Key, Mixed, Option<*const c_void>)> {
+        let table = match self.store() {
+            Store::List(_) => None,
+            Store::Table(table) => Some(table.listed()),
+        };
+
+        table.into_iter().flatten().filter_map(Entry::pair).map(|(key, slot)| {
+            let shared = (slot[1] == SHARED).then_some(slot[0] as *const c_void);
+
+            (Key::clone(&key), Mixed::of_slot(slot), shared)
+        })
+    }
+
     /// The entries, in the order they were added.
     #[must_use]
     pub fn iter(&self) -> Iter<'_> {
