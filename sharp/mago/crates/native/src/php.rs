@@ -63,6 +63,7 @@ use crate::mir::Type;
 
 mod anonymous;
 mod assign;
+mod callable;
 mod classes;
 mod cloning;
 mod closures;
@@ -3025,6 +3026,7 @@ impl<'program> Front<'program> {
                 (_, None) => self.refuse(expression, "A value of a method that gives none"),
             },
             Expression::Instantiation(new) => self.instantiation(body, expression, new),
+            Expression::PartialApplication(partial) if self.script => self.callable(body, expression, partial),
             Expression::AnonymousClass(node) if self.script => self.anonymous_object(body, expression, node),
             Expression::Clone(clone) if self.script => Ok((self.cloned(body, expression, clone)?, Type::Mixed)),
             Expression::Match(matched) if self.script => Ok((self.matched(body, matched)?, Type::Mixed)),
