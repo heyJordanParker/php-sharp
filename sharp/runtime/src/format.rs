@@ -150,7 +150,8 @@ where
         match conversion {
             b's' => {
                 let text = argument.text(warn);
-                let kept = precision.map_or(text.len(), |precision| usize::try_from(precision).unwrap_or(0).min(text.len()));
+                let kept =
+                    precision.map_or(text.len(), |precision| usize::try_from(precision).unwrap_or(0).min(text.len()));
                 field.pad(&mut out, &text[..kept], false);
             }
             b'd' => {
