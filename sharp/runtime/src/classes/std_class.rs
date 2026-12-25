@@ -284,6 +284,10 @@ pub unsafe extern "C" fn sharp_iteration_value(subject: *const Slot, at: *const 
 }
 
 /// PHP's `...` before an argument no parameter takes, which throws for a value that holds no list.
+///
+/// # Panics
+///
+/// Panics for such a value in a program that has no compiled `Error`.
 pub fn unpack(value: &Mixed) {
     if !matches!(value, Mixed::Array(_)) && !names::is_a(value, b"Traversable") {
         let given = names::type_name(value);
