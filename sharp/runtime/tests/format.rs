@@ -1,5 +1,5 @@
 use sharp_runtime::Scalar;
-use sharp_runtime::ValueError;
+use sharp_runtime::format::FormatError;
 use sharp_runtime::format::sprintf;
 
 #[test]
@@ -26,11 +26,15 @@ fn sprintf_pads_strings_and_ints() {
 fn sprintf_refuses_a_format_it_can_not_answer() {
     let mut ignore = |_: &str| {};
 
-    assert_eq!(sprintf(b"%d", &[], &mut ignore), Err(ValueError("sprintf(): too few arguments")));
-    assert_eq!(sprintf(b"%", &[], &mut ignore), Err(ValueError("Missing format specifier at end of string")));
+    let none: &[Scalar<'_>] = &[];
+    assert_eq!(sprintf(b"%d %d", none, &mut ignore), Err(FormatError::TooFew(2)));
     assert_eq!(
-        sprintf(b"%x", &[Scalar::Int(1)], &mut ignore),
-        Err(ValueError("sprintf(): only the %s, %d and %% conversions are built"))
+        sprintf(b"%", none, &mut ignore),
+        Err(FormatError::Refused("Missing format specifier at end of string".into()))
+    );
+    assert_eq!(
+        sprintf(b"%y", &[Scalar::Int(1)], &mut ignore),
+        Err(FormatError::Refused("Unknown format specifier \"y\"".into()))
     );
 }
 
