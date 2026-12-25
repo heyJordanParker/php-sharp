@@ -4761,7 +4761,63 @@ class Lazy { public $none; public function set() { $this->none = 2; } } $lazy = 
     functions.insert(0, printing(call));
 
     let program = Program { classes, functions, main: FunctionId(0) };
-    assert_eq!(compiled(&program)?, "O:5:\"Waits\":3:{s:5:\"later\";N;s:5:\"first\";i:1;s:6:\"second\";N;} NULL\nO:4:\"Lazy\":1:{s:4:\"none\";N;}\n0\n");
+    assert_eq!(
+        compiled(&program)?,
+        "O:5:\"Waits\":3:{s:5:\"later\";N;s:5:\"first\";i:1;s:6:\"second\";N;} NULL\nO:4:\"Lazy\":1:{s:4:\"none\";N;}\n0\n"
+    );
+
+    Ok(())
+}
+
+/// PHP 8.5 prints these lines.
+#[cfg(feature = "llvm")]
+#[test]
+fn an_object_serialized_twice_is_written_once_however_it_is_reached() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Kept
+{
+    public static function referenced(): array
+    {
+        $one = new Kept();
+        $list = [0, 0];
+        $list[0] = &$one;
+        $list[1] = &$one;
+
+        return $list;
+    }
+
+    public static function start(string $text): int
+    {
+        eval($text);
+
+        return 0;
+    }
+}
+";
+    let text = r#"class Pair { public $left; public $right; }
+function twice() { $one = new Kept(); return [$one, $one]; }
+function nested() { $inner = [new Kept()]; return [$inner, $inner, new Kept()]; }
+function fields() { $pair = new Pair(); $pair->left = new Kept(); $pair->right = $pair->left; return [$pair]; }
+function itself() { $pair = new Pair(); $pair->left = [$pair]; return $pair; }
+foreach ([twice(), nested(), fields(), itself(), Kept::referenced(), [new Kept(), new Kept()]] as $value) {
+    echo serialize($value), "\n";
+}"#;
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(text.as_bytes().to_vec())]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Kept.php", source)], b"Kept", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    assert_eq!(
+        compiled(&program)?,
+        "a:2:{i:0;O:4:\"Kept\":0:{}i:1;r:2;}\n\
+    a:3:{i:0;a:1:{i:0;O:4:\"Kept\":0:{}}i:1;a:1:{i:0;r:3;}i:2;O:4:\"Kept\":0:{}}\n\
+    a:1:{i:0;O:4:\"Pair\":2:{s:4:\"left\";O:4:\"Kept\":0:{}s:5:\"right\";r:3;}}\n\
+    O:4:\"Pair\":2:{s:4:\"left\";a:1:{i:0;r:1;}s:5:\"right\";N;}\n\
+    a:2:{i:0;O:4:\"Kept\":0:{}i:1;R:2;}\n\
+    a:2:{i:0;O:4:\"Kept\":0:{}i:1;O:4:\"Kept\":0:{}}\n\
+    0\n"
+    );
 
     Ok(())
 }
