@@ -4331,6 +4331,223 @@ SHARP
 } | diff - database.out
 echo "The native program's Database transactions ran as expected."
 }
+# A `Database.transaction` holds what its body emits until it commits, and drops it on a rollback.
+transaction_emits() {
+cd "$project"
+"$sharp" new console held-app
+cd held-app
+cat > app/Saved.sharp <<'SHARP'
+namespace App;
+
+internal event Saved(string row);
+SHARP
+cat > app/Trace.sharp <<'SHARP'
+namespace App;
+
+internal class Trace
+{
+    internal static List<string> lines { get; private set; } = [];
+
+    internal static void add(string line)
+    {
+        Trace.lines.add(line);
+    }
+}
+SHARP
+cat > app/Audit.sharp <<'SHARP'
+namespace App;
+
+internal class Audit
+{
+    internal void saved(Saved e) on Saved
+    {
+        if (e.row.startsWith("bad")) {
+            throw new ArgumentException("no bad row");
+        }
+        Trace.add(`heard ${e.row}`);
+    }
+}
+SHARP
+cat > app/Ledger.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Data.Database;
+
+internal class Ledger : Database
+{
+    public Ledger(private string name) {}
+
+    internal int begins { get; private set; } = 0;
+
+    public override async List<Map<string, Any?>> query(string sql, List<Any?> parameters = []) => [];
+
+    public override async Map<string, Any?>? queryFirst(string sql, List<Any?> parameters = []) => null;
+
+    public override async Any? scalar(string sql, List<Any?> parameters = []) => null;
+
+    public override async int execute(string sql, List<Any?> parameters = []) => 1;
+
+    protected override async void begin()
+    {
+        this.begins += 1;
+        Trace.add(`${this.name} begin`);
+    }
+
+    protected override async void commit()
+    {
+        Trace.add(`${this.name} commit`);
+    }
+
+    protected override async void rollback()
+    {
+        Trace.add(`${this.name} rollback`);
+    }
+
+    protected override bool conflicted(Throwable failure) => failure.getMessage().startsWith("conf");
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public async void main()
+    {
+        const ledger = new Ledger("one");
+        const other = new Ledger("two");
+
+        await ledger.transaction(async () => {
+            await emit new Saved("a");
+            await emit new Saved("b");
+
+            return 1;
+        });
+        await emit new Saved("after");
+
+        await this.refused(ledger, "rolled back");
+
+        await ledger.transaction(async () => {
+            await ledger.transaction(async () => {
+                await emit new Saved("nested");
+
+                return 1;
+            });
+
+            return 1;
+        });
+
+        await ledger.transaction(async () => {
+            await other.transaction(async () => {
+                await emit new Saved("other");
+
+                return 1;
+            });
+
+            return 1;
+        });
+
+        try {
+            await ledger.transaction(async () => {
+                await other.transaction(async () => {
+                    await emit new Saved("lost");
+
+                    return 1;
+                });
+                await this.fail("outer fails");
+
+                return 1;
+            });
+        } catch (IOException failure) {
+            Trace.add(failure.getMessage());
+        }
+
+        const retried = new Ledger("three");
+        await retried.transaction(async () => {
+            await emit new Saved("retried");
+            if (retried.begins == 1) {
+                await this.fail("conflict");
+            }
+
+            return 1;
+        });
+
+        try {
+            await ledger.transaction(async () => {
+                await emit new Saved("bad");
+                await emit new Saved("dropped");
+
+                return 1;
+            });
+        } catch (ArgumentException failure) {
+            Trace.add(failure.getMessage());
+        }
+        await emit new Saved("last");
+
+        for (const line of Trace.lines) {
+            this.console.writeLine(line);
+        }
+    }
+
+    private async void fail(string message)
+    {
+        throw new IOException(message);
+    }
+
+    private async void refused(Ledger ledger, string row)
+    {
+        try {
+            await ledger.transaction(async () => {
+                await emit new Saved(row);
+                await this.fail(`${row} refused`);
+
+                return 1;
+            });
+        } catch (IOException failure) {
+            Trace.add(failure.getMessage());
+        }
+    }
+}
+SHARP
+"$sharp" debug native "$project/held" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/held" > held.out
+diff - held.out <<'OUTPUT'
+one begin
+one commit
+heard a
+heard b
+heard after
+one begin
+one rollback
+rolled back refused
+one begin
+one commit
+heard nested
+one begin
+two begin
+two commit
+one commit
+heard other
+one begin
+two begin
+two commit
+one rollback
+outer fails
+three begin
+three rollback
+three begin
+three commit
+heard retried
+one begin
+one commit
+no bad row
+heard last
+OUTPUT
+echo "The native program's transactions held what their bodies emitted."
+}
 
 # A union of built-in types holds a value of any type, and an interface property states `get; init;`.
 unions() {
@@ -5684,7 +5901,7 @@ jobs="$("$root/sharp/bin/jobs")"
 mkfifo "$project/slots"
 exec 9<> "$project/slots"
 for ((slot = 0; slot < jobs; slot++)); do echo >&9; done
-sections=(commands tasks cycles web timeouts budgets inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers members json collections parse getters accessors objects hashed cases gstat named variants library indexer yield paused closing closed headers labels database unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names)
+sections=(commands tasks cycles web timeouts budgets inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers members json collections parse getters accessors objects hashed cases gstat named variants library indexer yield paused closing closed headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names)
 pids=()
 for section in "${sections[@]}"; do
   read -r -u 9
