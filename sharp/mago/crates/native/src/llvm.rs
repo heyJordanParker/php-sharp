@@ -311,14 +311,19 @@ fn emit<'context>(
         })
         .collect();
     // A class's table holds the function that frees an object, the one that visits what it holds, or null when it takes
-    // part in no cycle, what `Json.encode` writes for it, or null, then the method of each interface slot.
+    // part in no cycle, what `Json.encode` writes for it, or null, its class value, or null, then the method of each
+    // interface slot.
     let literal = literal_table(context, module)?;
     for (class, layout) in program.classes.iter().zip(&mut classes) {
         let json = match &class.json {
             Some(json) => any::described(context, module, layout, json)?,
             None => pointer.const_null(),
         };
-        let mut entries = vec![layout.drop.as_global_value().as_pointer_value(), layout.visit, json];
+        let value = class
+            .value
+            .as_ref()
+            .map_or_else(|| pointer.const_null(), |text| literal_object(context, module, literal, text));
+        let mut entries = vec![layout.drop.as_global_value().as_pointer_value(), layout.visit, json, value];
         for method in &class.methods {
             entries.push(method.map_or_else(
                 || pointer.const_null(),
@@ -501,6 +506,10 @@ impl<'context> ExceptionLayout<'context> {
         Ok(Self { object, table: table.as_pointer_value() })
     }
 }
+
+/// Where a class's table holds its class value, and where the methods of its interface slots start.
+const CLASS_VALUE: u64 = 3;
+const METHODS: u64 = 4;
 
 /// The bytes of `text` as a constant, and their length.
 fn constant_text<'context>(
@@ -2206,6 +2215,21 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 self.release(object)?;
                 value
             }
+            Expression::ClassOf(object) => {
+                let pointer = self.context.ptr_type(AddressSpace::default());
+                let object = self.value(object)?;
+                let header = layouts::header(self.context);
+                let held = self.builder.build_struct_gep(header, object.into_pointer_value(), 1, "")?;
+                let table = self.builder.build_load(pointer, held, "")?.into_pointer_value();
+                let position = self.context.i64_type().const_int(CLASS_VALUE, false);
+                // SAFETY: the table of each class of the program holds its class value, and the front end reads the
+                // class value of no other object.
+                let entry = unsafe { self.builder.build_gep(pointer, table, &[position], "")? };
+                let value = self.builder.build_load(pointer, entry, "")?;
+                self.retain(value)?;
+                self.release(object)?;
+                value
+            }
             Expression::SetField(object, class, index, value) => {
                 let (object, slot, _) = self.field(object, *class, *index)?;
                 let mark = self.kept.len();
@@ -2513,8 +2537,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let header = layouts::header(self.context);
         let held = self.builder.build_struct_gep(header, object.into_pointer_value(), 1, "")?;
         let table = self.builder.build_load(pointer, held, "")?.into_pointer_value();
-        // An object's table starts with `layouts::table`'s three entries, so the slots start after them.
-        let position = self.context.i64_type().const_int(slot as u64 + 3, false);
+        // An object's table starts with its function that frees, its function that visits, its `Json.encode` entry and
+        // its class value, so the slots start after them.
+        let position = self.context.i64_type().const_int(slot as u64 + METHODS, false);
         // SAFETY: every class's table holds an entry for each slot, and the front end numbers no other.
         let entry = unsafe { self.builder.build_gep(pointer, table, &[position], "")? };
         let method = self.builder.build_load(pointer, entry, "")?.into_pointer_value();
