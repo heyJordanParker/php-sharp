@@ -12,14 +12,14 @@ use std::sync::LazyLock;
 use std::sync::PoisonError;
 use std::sync::RwLock;
 
-use crate::classes::fiber;
 use crate::classes::array_object;
+use crate::classes::fiber;
 use crate::classes::linked_list;
 use crate::classes::object_storage;
 use crate::classes::reflection_class;
 use crate::classes::reflection_function;
-use crate::classes::reflection_property;
 use crate::classes::reflection_method;
+use crate::classes::reflection_property;
 use crate::classes::std_class;
 use crate::classes::weak_map;
 use crate::classes::weak_reference;
@@ -385,7 +385,8 @@ pub fn declare_method(
         held.name = class.to_vec();
     }
     let callable = Callable { call, context };
-    let method_held = Method { name: method.to_vec(), callable, instance, visibility, declared_by: declared_by.to_vec() };
+    let method_held =
+        Method { name: method.to_vec(), callable, instance, visibility, declared_by: declared_by.to_vec() };
     held.methods.insert(folded(method), method_held);
 }
 

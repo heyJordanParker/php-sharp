@@ -5,9 +5,9 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::c_void;
 
+use crate::classes::weak_reference;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
-use crate::classes::weak_reference;
 use crate::names;
 use crate::names::BuiltIn;
 use crate::names::Words;
@@ -200,9 +200,8 @@ unsafe extern "C" fn offset_unset(_: *const c_void, arguments: *const Words, cou
 }
 
 unsafe extern "C" fn count(_: *const c_void, arguments: *const Words, count: usize) -> Words {
-    let answer = |entries: &Entries, _: Vec<Mixed>| {
-        Mixed::Int(i64::try_from(entries.values.borrow().len()).unwrap_or(i64::MAX))
-    };
+    let answer =
+        |entries: &Entries, _: Vec<Mixed>| Mixed::Int(i64::try_from(entries.values.borrow().len()).unwrap_or(i64::MAX));
 
     // SAFETY: a method's call passes its arguments so.
     unsafe { method(arguments, count, answer) }

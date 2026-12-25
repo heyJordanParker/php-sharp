@@ -1063,7 +1063,8 @@ class Uses
 }
 
 #[test]
-fn a_package_s_reflection_function_describes_and_calls_functions_and_closures() -> Result<(), Box<dyn std::error::Error>> {
+fn a_package_s_reflection_function_describes_and_calls_functions_and_closures() -> Result<(), Box<dyn std::error::Error>>
+{
     let source = br"<?php
 
 namespace App\Tools {
@@ -1430,8 +1431,7 @@ namespace App {
     let text = Expression::Call(FunctionId(1), vec![int(100)]);
     let main =
         main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
-    let (classes, mut functions) =
-        mago_native::php::lower(&[("Stacks.php", &source[..])], b"App\\Stacks", b"run", 1)?;
+    let (classes, mut functions) = mago_native::php::lower(&[("Stacks.php", &source[..])], b"App\\Stacks", b"run", 1)?;
     functions.insert(0, main);
 
     let output = run(&Program { classes, functions, main: FunctionId(0) })?;
@@ -1528,7 +1528,10 @@ namespace App {
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     // PHP 8.5's own answer.
-    assert_eq!(String::from_utf8(output.stdout)?, "0a3,1b2,2c,0a31b22c;33yyy;2setset access iterator;Object not found;3threetwo10a2b20;O:16:\"SplObjectStorage\":2:{i:0;a:4:{i:0;O:8:\"App\\Node\":1:{s:4:\"name\";s:1:\"b\";}i:1;s:3:\"two\";i:2;O:8:\"App\\Node\":1:{s:4:\"name\";s:1:\"c\";}i:3;s:5:\"three\";}i:1;a:0:{}}\n");
+    assert_eq!(
+        String::from_utf8(output.stdout)?,
+        "0a3,1b2,2c,0a31b22c;33yyy;2setset access iterator;Object not found;3threetwo10a2b20;O:16:\"SplObjectStorage\":2:{i:0;a:4:{i:0;O:8:\"App\\Node\":1:{s:4:\"name\";s:1:\"b\";}i:1;s:3:\"two\";i:2;O:8:\"App\\Node\":1:{s:4:\"name\";s:1:\"c\";}i:3;s:5:\"three\";}i:1;a:0:{}}\n"
+    );
 
     Ok(())
 }
