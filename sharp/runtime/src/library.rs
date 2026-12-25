@@ -2,6 +2,7 @@
 
 mod writers;
 
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::ffi::c_void;
 use std::panic::AssertUnwindSafe;
@@ -21,6 +22,7 @@ use crate::cycles;
 use crate::defined;
 use crate::file;
 use crate::format;
+use crate::format::FormatError;
 use crate::handlers;
 use crate::hash;
 use crate::html;
@@ -1058,13 +1060,7 @@ impl Row {
             *argument = compiled::argument(value, parameter.mask).map_err(|value| {
                 let (position, held, written) = (place + 1, parameter.name, parameter.written);
                 let given = names::type_name(&value);
-                // PHP names no variadic parameter.
-                let held = if self.most == usize::MAX && position >= self.parameters.len() {
-                    String::new()
-                } else {
-                    format!(" ({held})")
-                };
-                let why = format!("{name}(): Argument #{position}{held} must be of type {written}, {given} given");
+                let why = format!("{name}(): Argument #{position} ({held}) must be of type {written}, {given} given");
 
                 (b"TypeError".as_slice(), why)
             })?;
@@ -1581,9 +1577,6 @@ fn call(callable: &Mixed, arguments: Vec<Mixed>) -> Given {
 }
 
 fn array_map(arguments: &[Mixed]) -> Given {
-    if arguments.len() > 2 {
-        return array_map_side_by_side(arguments);
-    }
     let mut held = array_of(at(arguments, 1))?;
     if matches!(at(arguments, 0), Mixed::Null) {
         return Ok(Mixed::Array(held));
@@ -1594,34 +1587,6 @@ fn array_map(arguments: &[Mixed]) -> Given {
     }
 
     Ok(Mixed::Array(held))
-}
-
-/// `array_map` of several arrays, whose entries it walks side by side. A shorter one gives `null` once it ends, the
-/// keys are numbered from 0, and with no callback each place is a list of the entries.
-fn array_map_side_by_side(arguments: &[Mixed]) -> Given {
-    let callback = at(arguments, 0);
-    let mut walked = Vec::with_capacity(arguments.len() - 1);
-    for (place, argument) in arguments.iter().enumerate().skip(1) {
-        let Mixed::Array(array) = argument else {
-            let (position, given) = (place + 1, names::type_name(argument));
-            let why = format!("array_map(): Argument #{position} must be of type array, {given} given");
-
-            return Err((b"TypeError", why));
-        };
-        walked.push(array.iter().map(|(_, value)| value).collect::<Vec<_>>());
-    }
-    let longest = walked.iter().map(Vec::len).max().unwrap_or(0);
-    let mut mapped = Array::new();
-    for place in 0..longest {
-        let entries: Vec<Mixed> =
-            walked.iter().map(|values| values.get(place).cloned().unwrap_or(Mixed::Null)).collect();
-        mapped.push(match callback {
-            Mixed::Null => Mixed::Array(Array::list(entries)),
-            callback => call(callback, entries)?,
-        });
-    }
-
-    Ok(Mixed::Array(mapped))
 }
 
 fn var_dump(arguments: &[Mixed]) -> Given {
@@ -1644,21 +1609,72 @@ fn print_r(arguments: &[Mixed]) -> Given {
     unthrown(printed.map_or(Mixed::Bool(true), written))
 }
 
-fn sprintf(arguments: &[Mixed]) -> Result<Vec<u8>, (&'static [u8], String)> {
-    let format = bytes(at(arguments, 0));
-    let scalars = arguments[1..].iter().map(|value| {
-        value.scalar().ok_or_else(|| (b"TypeError".as_slice(), "sprintf() takes no such value".to_owned()))
-    });
-    let scalars = scalars.collect::<Result<Vec<_>, _>>()?;
+impl format::Argument for Mixed {
+    fn int(&self, warn: &mut crate::Warn<'_>) -> i64 {
+        self.scalar().map_or_else(|| int(self), |value| value.to_int(warn))
+    }
 
-    format::sprintf(&format, &scalars, &mut names::warn).map_err(value_error)
+    fn float(&self, _: &mut crate::Warn<'_>) -> f64 {
+        compiled::float_of(self)
+    }
+
+    fn text(&self, warn: &mut crate::Warn<'_>) -> Cow<'_, [u8]> {
+        match self {
+            Mixed::String(text) => Cow::Borrowed(text),
+            Mixed::Object(_) => Cow::Owned(object_text(self)),
+            other => Cow::Owned(text_of(other, warn)),
+        }
+    }
+
+    fn count(&self) -> Option<i64> {
+        match self {
+            Mixed::Int(value) => Some(*value),
+            _ => None,
+        }
+    }
 }
 
-fn vsprintf(arguments: &[Mixed]) -> Result<Vec<u8>, (&'static [u8], String)> {
+/// What an object's `__toString` gives, or PHP's `Error` thrown and nothing.
+fn object_text(value: &Mixed) -> Vec<u8> {
+    let class = names::class_of(value, b"");
+    if names::has_method(&class, b"__toString") {
+        return bytes(&names::invoke_method(b"__toString", vec![value.clone()], &class));
+    }
+    let class = String::from_utf8_lossy(&class);
+    let _ = names::raise(b"Error", &format!("Object of class {class} could not be converted to string"));
+
+    Vec::new()
+}
+
+fn sprintf(arguments: &[Mixed]) -> Result<Vec<u8>, Refusal> {
+    formatted(arguments).map_err(|error| match error {
+        FormatError::TooFew(required) => {
+            let (required, given) = (required + 1, arguments.len());
+
+            (b"ArgumentCountError".as_slice(), format!("{required} arguments are required, {given} given"))
+        }
+        FormatError::Refused(why) => (b"ValueError".as_slice(), why.into_owned()),
+    })
+}
+
+fn formatted(arguments: &[Mixed]) -> Result<Vec<u8>, FormatError> {
+    let format = bytes(at(arguments, 0));
+    let values = arguments.get(1..).unwrap_or_default();
+
+    format::sprintf(&format, values, &mut names::warn)
+}
+
+fn vsprintf(arguments: &[Mixed]) -> Result<Vec<u8>, Refusal> {
     let mut given = vec![at(arguments, 0).clone()];
     given.extend(values(at(arguments, 1))?);
+    match formatted(&given) {
+        Err(FormatError::TooFew(required)) => {
+            let why = format!("The arguments array must contain {required} items, {} given", given.len() - 1);
 
-    sprintf(&given)
+            Err((b"ValueError", why))
+        }
+        _ => sprintf(&given),
+    }
 }
 
 fn printf(arguments: &[Mixed]) -> Given {
