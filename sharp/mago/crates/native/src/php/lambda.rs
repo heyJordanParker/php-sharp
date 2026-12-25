@@ -115,6 +115,7 @@ impl Front<'_> {
                 declared_by: CLOSURE,
                 check: None,
                 written: Vec::new(),
+                classes: Vec::new(),
             })
         });
         let class = mir::ClassId(self.used.len());
@@ -164,12 +165,18 @@ impl Front<'_> {
         };
         if !generator {
             inner.checked = self.check_of(hint.as_ref().map(|hint| &hint.hint));
+            if inner.checked.is_some() {
+                inner.returned = self.checked_classes(hint.as_ref().map(|hint| &hint.hint))?;
+            }
         }
         match expression {
             Expression::ArrowFunction(arrow) => {
                 let mut given = self.value_of(&mut inner, arrow.expression, Type::Mixed)?;
                 if let Some(mask) = inner.checked {
                     given = self.check(mask, given, super::UNTOLD);
+                    if let mir::Expression::Checked(.., classes) = &mut given {
+                        classes.clone_from(&inner.returned);
+                    }
                 }
                 statements.push(mir::Statement::Return(Some(given)));
             }

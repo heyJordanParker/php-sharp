@@ -771,6 +771,7 @@ impl Tables {
                 properties: Vec::new(),
                 inherited: Vec::new(),
                 parent: Vec::new(),
+                above: Vec::new(),
                 restricted: Vec::new(),
                 signatures: Vec::new(),
             };
@@ -888,6 +889,7 @@ impl Tables {
                     properties: Vec::new(),
                     inherited: Vec::new(),
                     parent: Vec::new(),
+                    above: Vec::new(),
                     restricted: Vec::new(),
                     signatures: Vec::new(),
                 });
@@ -1048,6 +1050,7 @@ impl Tables {
                 properties: Vec::new(),
                 inherited: Vec::new(),
                 parent: Vec::new(),
+                above: Vec::new(),
                 restricted: Vec::new(),
                 signatures: Vec::new(),
             };

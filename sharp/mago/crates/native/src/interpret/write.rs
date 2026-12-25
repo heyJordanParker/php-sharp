@@ -193,6 +193,7 @@ impl Writer<'_> {
             | Expression::Mixed(..)
             | Expression::Checked(..)
             | Expression::Instance(..)
+            | Expression::InstanceOf(..)
             | Expression::Runtime(
                 "sharp_call_function"
                 | "sharp_call_static"
@@ -1053,6 +1054,11 @@ impl Writer<'_> {
                 let from = self.operand(value)?;
                 let (name, told) = (self.text(class), self.text(told));
                 self.instructions.push(Instruction::Instance { to, from, name, told });
+            }
+            Expression::InstanceOf(value, _, class) => {
+                let from = self.operand(value)?;
+                let name = self.text(class);
+                self.instructions.push(Instruction::InstanceOf { to, from, name });
             }
             Expression::Checked(types, value, told, classes) => {
                 let types = u16::try_from(*types).map_err(|_| "A check of more types than PHP has")?;

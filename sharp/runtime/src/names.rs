@@ -4,6 +4,7 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::ffi::c_void;
 use std::sync::LazyLock;
 use std::sync::PoisonError;
@@ -125,6 +126,7 @@ struct Class {
     name: Vec<u8>,
     /// The class it extends, or nothing.
     parent: Vec<u8>,
+    above: Vec<Vec<u8>>,
     fields: Vec<Declaration>,
     make: Option<Callable>,
     methods: HashMap<Vec<u8>, Method>,
@@ -141,6 +143,7 @@ struct Names {
     /// The classes the interpreter runs, whose objects all hold one table, so each object says its class by its place
     /// here.
     interpreted: Vec<Vec<u8>>,
+    above: HashSet<Vec<u8>>,
 }
 
 static NAMES: LazyLock<RwLock<Names>> = LazyLock::new(RwLock::default);
@@ -156,12 +159,20 @@ pub fn declare_function(name: &[u8], call: Call, context: *const c_void) {
     names.functions.insert(folded(name), Callable { call, context });
 }
 
-/// Declares a class, whose objects hold `table`, which `make` makes objects of, and which extends `parent`, or nothing.
-pub fn declare_class(name: &[u8], table: *const c_void, make: Option<Call>, context: *const c_void, parent: &[u8]) {
+pub fn declare_class(
+    name: &[u8],
+    table: *const c_void,
+    make: Option<Call>,
+    context: *const c_void,
+    parent: &[u8],
+    above: &[Vec<u8>],
+) {
     let mut names = NAMES.write().unwrap_or_else(PoisonError::into_inner);
     let key = folded(name);
     names.tables.insert(table.addr(), key.clone());
+    let above = names.listed(above);
     let held = names.classes.entry(key).or_default();
+    held.above = above;
     held.name = name.to_vec();
     held.parent = folded(parent);
     held.make = make.map(|call| Callable { call, context });
@@ -172,12 +183,14 @@ pub fn declare_class(name: &[u8], table: *const c_void, make: Option<Call>, cont
 /// # Panics
 ///
 /// Panics past four billion declarations.
-pub fn declare_interpreted(name: &[u8], parent: &[u8]) -> u32 {
+pub fn declare_interpreted(name: &[u8], parent: &[u8], above: &[Vec<u8>]) -> u32 {
     let mut names = NAMES.write().unwrap_or_else(PoisonError::into_inner);
     let key = folded(name);
     let declared = u32::try_from(names.interpreted.len()).unwrap_or_else(|_| panic!("too many classes are declared"));
     names.interpreted.push(key.clone());
+    let above = names.listed(above);
     let held = names.classes.entry(key).or_default();
+    held.above = above;
     held.name = name.to_vec();
     held.parent = folded(parent);
     held.interpreted = true;
@@ -299,17 +312,24 @@ enum Found {
 }
 
 impl Names {
-    /// Whether the class is the ancestor or extends it. Both names are folded.
     fn descends(&self, class: &[u8], ancestor: &[u8]) -> bool {
         let mut at = class;
         while at != ancestor {
             match self.classes.get(at) {
+                Some(held) if held.above.iter().any(|above| above == ancestor) => return true,
                 Some(held) if !held.parent.is_empty() => at = &held.parent,
                 _ => return false,
             }
         }
 
         true
+    }
+
+    fn listed(&mut self, above: &[Vec<u8>]) -> Vec<Vec<u8>> {
+        let above: Vec<Vec<u8>> = above.iter().map(|name| folded(name)).collect();
+        self.above.extend(above.iter().cloned());
+
+        above
     }
 
     /// The highest class above `class` that has the method for classes below it, which a protected call is checked
@@ -695,10 +715,19 @@ pub fn is_a(value: &Mixed, class: &[u8]) -> bool {
     held.is_some_and(|held| names.descends(held, &folded(class)))
 }
 
-/// Whether the program or a text declares a class of the name.
 #[must_use]
 pub fn knows(class: &[u8]) -> bool {
-    NAMES.read().unwrap_or_else(PoisonError::into_inner).classes.contains_key(&folded(class))
+    let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
+    let key = folded(class);
+
+    names.classes.contains_key(&key) || names.above.contains(&key)
+}
+
+#[must_use]
+pub fn is_of_another(value: &Mixed, wanted: &[u8]) -> bool {
+    matches!(value, Mixed::Object(_))
+        && !wanted.is_empty()
+        && wanted.split(|byte| *byte == b'|').all(|class| knows(class) && !is_a(value, class))
 }
 
 /// Throws a new object of PHP's class of the name to the compiled code that runs this, or gives false where the program
@@ -1025,10 +1054,14 @@ pub extern "C" fn sharp_declare_class(
     make: Option<Call>,
     context: *const c_void,
     parent: Text,
+    above: Text,
 ) {
     let (name, parent) = (std::mem::ManuallyDrop::new(name), std::mem::ManuallyDrop::new(parent));
+    let above = std::mem::ManuallyDrop::new(above);
+    let above: Vec<Vec<u8>> =
+        above.split(|byte| *byte == b'|').filter(|name| !name.is_empty()).map(<[u8]>::to_vec).collect();
 
-    declare_class(&name, table, make, context, &parent);
+    declare_class(&name, table, make, context, &parent, &above);
 }
 
 /// The bit of `sharp_declare_method`'s shape that says a method takes its object first.
