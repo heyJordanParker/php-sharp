@@ -2026,6 +2026,29 @@ fn a_compile_after_an_edit_that_reaches_one_method_of_a_file_compiles_it_as_a_fi
     assert_eq!(whole(&warm_compiled), whole(&compile(&mut analyzed_for_lowering(&edited), empty_stamp)));
 }
 
+/// [`compile_keeping_checked`], and the text of each translation the compile handed the law checker, in order.
+fn checked_texts(
+    service: &mut IncrementalAnalysisService,
+    last: CompiledFiles,
+    previous: &BTreeMap<String, Compilation>,
+) -> (BTreeMap<String, Compilation>, CompiledFiles, Vec<String>) {
+    let mut handed = Vec::new();
+    let (compiled, kept, _) = compile_keeping_checked(
+        service,
+        last,
+        previous,
+        empty_stamp,
+        |_| false,
+        |translations, _, _| {
+            handed.extend(translations.iter().map(|translation| format!("{translation:?}")));
+            Ok(HashMap::default())
+        },
+    );
+    handed.sort();
+
+    (compiled, kept, handed)
+}
+
 /// A compile after an edit of a file a law reaches gives the checker what a first build gives it, and analyzes no file
 /// again to translate one whose compiled code it kept.
 #[test]
@@ -2035,32 +2058,64 @@ fn a_compile_gives_the_law_checker_the_kept_text_of_each_file_it_kept() {
     let longer = digits.replace("=> a;", "=> a + 0;");
     let before = project(&[("app/Shared/Money.sharp", money), ("app/Shared/Digits.sharp", digits)]);
     let edited = project(&[("app/Shared/Money.sharp", money), ("app/Shared/Digits.sharp", longer.as_str())]);
-    let checked = |service: &mut IncrementalAnalysisService, last, previous: &BTreeMap<String, Compilation>| {
-        let mut handed = Vec::new();
-        let (compiled, kept, _) = compile_keeping_checked(
-            service,
-            last,
-            previous,
-            empty_stamp,
-            |_| false,
-            |translations, _, _| {
-                handed.extend(translations.iter().map(|translation| format!("{translation:?}")));
-                Ok(HashMap::default())
-            },
-        );
-        handed.sort();
-
-        (compiled, kept, handed)
-    };
     let mut warm = analyzed_for_lowering(&before);
-    let (compiled, kept, _) = checked(&mut warm, CompiledFiles::default(), &BTreeMap::new());
+    let (compiled, kept, _) = checked_texts(&mut warm, CompiledFiles::default(), &BTreeMap::new());
     warm.update_database(edited.read_only());
     warm.analyze_incremental(None).expect("the warm path runs");
-    let (_, _, warm_handed) = checked(&mut warm, kept, &compiled);
+    let (_, _, warm_handed) = checked_texts(&mut warm, kept, &compiled);
 
     assert_eq!(analyzed_to_lower(&warm), BTreeSet::new());
     let mut first = analyzed_for_lowering(&edited);
-    assert_eq!(warm_handed, checked(&mut first, CompiledFiles::default(), &BTreeMap::new()).2);
+    assert_eq!(warm_handed, checked_texts(&mut first, CompiledFiles::default(), &BTreeMap::new()).2);
+}
+
+/// A kept text holds only while the walk answers what its translation asked the same, so an edit of another file that
+/// changes an answer translates the file again, and the checker gets what a first build gives it.
+#[test]
+fn a_compile_translates_again_a_file_whose_translation_asked_what_an_edit_changed() {
+    let shape = "namespace App;\n\npublic sealed interface Shape\n{\n    int sides();\n}\n";
+    let square = "namespace App;\n\npublic class Square : Shape\n{\n    public int sides() => 4;\n}\n";
+    let triangle = square.replace("Square", "Triangle").replace("=> 4;", "=> 3;");
+    let shapes = "namespace App;\n\npublic class Shapes\n{\n    public static int count(Shape shape) => shape.sides();\n\n    law counts(Shape shape) => Shapes.count(shape) == shape.sides();\n}\n";
+    let implementers: [&[(&str, &str)]; 2] = [
+        &[("app/Shape.sharp", shape), ("app/Square.sharp", square), ("app/Shapes.sharp", shapes)],
+        &[
+            ("app/Shape.sharp", shape),
+            ("app/Square.sharp", square),
+            ("app/Shapes.sharp", shapes),
+            ("app/Triangle.sharp", &triangle),
+        ],
+    ];
+
+    let money = "namespace App;\n\npublic class Money\n{\n    public Money(public int cents { get; }) { }\n}\n";
+    let checked_money = money.replace("{ get; })", "{ get; }) when cents >= 0");
+    let till = "namespace App;\n\npublic class Till\n{\n    public static int of(Money money) => money.cents;\n\n    law reads(Money money) => Till.of(money) == money.cents;\n}\n";
+    let conditions: [&[(&str, &str)]; 2] = [
+        &[("app/Money.sharp", money), ("app/Till.sharp", till)],
+        &[("app/Money.sharp", &checked_money), ("app/Till.sharp", till)],
+    ];
+
+    let kept = "namespace App;\n\npublic class Kept\n{\n    public static int? of(int a) => Digits.keep(a);\n\n    law keeps(int a) => Kept.of(a) == a;\n}\n";
+    let digits = "namespace App;\n\npublic class Digits\n{\n    public static int keep(int a) => a;\n}\n";
+    let nullable = digits.replace("static int keep", "static int? keep");
+    let returns: [&[(&str, &str)]; 2] = [
+        &[("app/Kept.sharp", kept), ("app/Digits.sharp", digits)],
+        &[("app/Kept.sharp", kept), ("app/Digits.sharp", &nullable)],
+    ];
+
+    for [before, after] in [implementers, conditions, returns] {
+        let (before, edited) = (project(before), project(after));
+        let mut warm = analyzed_for_lowering(&before);
+        let (compiled, kept, first_handed) = checked_texts(&mut warm, CompiledFiles::default(), &BTreeMap::new());
+        warm.update_database(edited.read_only());
+        warm.analyze_incremental(None).expect("the warm path runs");
+        let (_, _, warm_handed) = checked_texts(&mut warm, kept, &compiled);
+
+        let mut first = analyzed_for_lowering(&edited);
+        let edited_handed = checked_texts(&mut first, CompiledFiles::default(), &BTreeMap::new()).2;
+        assert_ne!(first_handed, edited_handed, "the edit changes a text: {after:?}");
+        assert_eq!(warm_handed, edited_handed, "{after:?}");
+    }
 }
 
 /// An edit of a method's signature asks only the method of another file that calls it, and finds what a first build does.
