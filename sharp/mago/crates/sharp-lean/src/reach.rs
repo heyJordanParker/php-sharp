@@ -21,6 +21,8 @@ use mago_word::Word;
 use mago_word::ascii_lowercase_word;
 use mago_word::empty_word;
 use mago_word::word;
+use sha2::Digest;
+use sha2::Sha256;
 
 const TEST: &str = "Sharp\\Testing\\Test";
 
@@ -111,6 +113,62 @@ pub struct Reach {
 }
 
 impl Reach {
+    /// The hash of everything the walk reached, in any order, so a translation made over one walk holds over another
+    /// that reached the same.
+    #[must_use]
+    pub fn fingerprint(&self) -> [u8; 32] {
+        fn hash<T>(hasher: &mut Sha256, entries: impl Iterator<Item = T>)
+        where
+            T: serde::Serialize,
+        {
+            let mut lines: Vec<String> = entries.filter_map(|entry| serde_json::to_string(&entry).ok()).collect();
+            lines.sort_unstable();
+            for line in lines {
+                hasher.update(line.as_bytes());
+                hasher.update([0]);
+            }
+            hasher.update([1]);
+        }
+
+        let Self {
+            declarations,
+            classes,
+            methods,
+            stored_fields,
+            abstract_properties,
+            nullable_fields,
+            files,
+            implementers,
+            cases,
+            interfaces,
+            valid,
+            law_implementers,
+            interface_laws,
+            invariants,
+            inherited,
+            inheritors,
+        } = self;
+        let mut hasher = Sha256::new();
+        hash(&mut hasher, declarations.iter());
+        hash(&mut hasher, classes.iter());
+        hash(&mut hasher, methods.iter());
+        hash(&mut hasher, stored_fields.iter());
+        hash(&mut hasher, abstract_properties.iter());
+        hash(&mut hasher, nullable_fields.iter());
+        hash(&mut hasher, files.iter());
+        hash(&mut hasher, implementers.iter());
+        hash(&mut hasher, cases.iter());
+        hash(&mut hasher, interfaces.iter());
+        hash(&mut hasher, valid.iter());
+        hash(&mut hasher, law_implementers.iter());
+        hash(&mut hasher, interface_laws.iter());
+        hash(&mut hasher, invariants.iter());
+        hash(&mut hasher, inherited.iter());
+        hash(&mut hasher, inheritors.iter());
+
+        hasher.finalize().into()
+    }
+
     /// Walks from each law of `codebase` along the signature and body edges of `references`. A law's body records its
     /// references under the law's own symbol, its class and its name as the class keys a method. A law reaches only
     /// what the members it reaches run, so the walk skips each [`CascadeEdge::Attribute`]: an attribute's constructor
