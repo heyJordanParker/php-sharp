@@ -54,7 +54,7 @@ const NO_CODE_POINTS: c_int = 8;
 
 /// libmbfl's `mbfl_encoding`.
 #[repr(C)]
-struct Encoding {
+pub(crate) struct Encoding {
     number: c_int,
     name: *const c_char,
     mime_name: *const c_char,
@@ -133,13 +133,13 @@ fn settings() -> Settings {
     SETTINGS.get()
 }
 
-fn utf8() -> &'static Encoding {
+pub(crate) fn utf8() -> &'static Encoding {
     // SAFETY: a constant of libmbfl.
     unsafe { &mbfl_encoding_utf8 }
 }
 
 /// libmbfl's encoding of a name, which C reads to its first NUL.
-fn lookup(name: &[u8]) -> Option<&'static Encoding> {
+pub(crate) fn lookup(name: &[u8]) -> Option<&'static Encoding> {
     let mut ended = [0; 64];
     let name = &name[..memchr::memchr(0, name).unwrap_or(name.len())];
     // No encoding's name is as long as this.
@@ -163,20 +163,29 @@ impl Encoding {
         unsafe { sharp_mb_kind(self) }
     }
 
+    /// Whether it encodes characters, which `pass`, `BASE64` and the like do not.
+    pub(crate) fn converts(&self) -> bool {
+        self.number > 5
+    }
+
+    pub(crate) fn is(&self, other: &Encoding) -> bool {
+        self.number == other.number
+    }
+
     /// The bytes each character takes where every one takes as many, else 0.
-    fn width(&self) -> usize {
+    pub(crate) fn width(&self) -> usize {
         (self.flag & FIXED_WIDTH) as usize
     }
 
     /// The bytes a character takes by its first byte, for an encoding that says so.
-    fn lengths(&self) -> Option<&'static [u8; 256]> {
+    pub(crate) fn lengths(&self) -> Option<&'static [u8; 256]> {
         // SAFETY: a table of an encoding holds a length for each byte.
         unsafe { self.lengths.cast::<[u8; 256]>().as_ref() }
     }
 
     /// Reads the text in chunks of code points, as PHP's loops over `to_wchar` do. `each` gets a chunk and whether it
     /// was the last, and says whether to go on.
-    fn decode(&self, text: &[u8], mut each: impl FnMut(&mut [u32], bool) -> bool) {
+    pub(crate) fn decode(&self, text: &[u8], mut each: impl FnMut(&mut [u32], bool) -> bool) {
         let mut codes = [0; 128];
         let mut input = text.as_ptr();
         let mut left = text.len();
@@ -257,6 +266,23 @@ fn change_case(mode: i64, text: &[u8], from: &Encoding, to: &Encoding, substitut
     };
 
     taken(changed)
+}
+
+/// The text in another encoding, where each of its characters is whole and the target holds it.
+pub(crate) fn whole(text: &[u8], from: &Encoding, to: &Encoding) -> Option<Vec<u8>> {
+    let (converted, errors) = convert(text, from, to, SUBSTITUTE_NONE, 0);
+
+    (errors == 0).then_some(converted)
+}
+
+/// The bytes of the code points, without those the encoding can't hold.
+pub(crate) fn encoded(codes: &mut [u32], to: &Encoding) -> Vec<u8> {
+    let size = codes.len().saturating_mul(to.width().max(1));
+    // SAFETY: the buffer is freed by `finish`.
+    let mut output = Output { buffer: unsafe { sharp_mb_buf_new(size, 0, SUBSTITUTE_NONE) } };
+    output.write(to, codes, true);
+
+    output.finish()
 }
 
 /// A name as PHP prints it, which C reads to its first NUL.

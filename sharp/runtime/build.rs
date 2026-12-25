@@ -120,6 +120,56 @@ fn main() {
     crypts();
     hashes();
     dates();
+    transliterations();
+}
+
+/// The rules of CLDR's src/iconv/Latin-ASCII.xml that write one character as others, for src/iconv.rs.
+fn transliterations() {
+    let file = "src/iconv/Latin-ASCII.xml";
+    println!("cargo::rerun-if-changed={file}");
+    let rules = std::fs::read_to_string(file).unwrap_or_else(|error| panic!("{file}: {error}"));
+    let mut table = std::collections::BTreeMap::new();
+    for line in rules.lines().filter(|line| !line.starts_with([':', '#', '['])) {
+        let Some((from, rest)) = line.split_once(" → ") else {
+            continue;
+        };
+        let (from, to) = (rule_text(from), rule_text(rest));
+        let mut letters = from.chars();
+        if let (Some(letter), None) = (letters.next(), letters.next()) {
+            table.entry(letter).or_insert(to);
+        }
+    }
+    let entries: Vec<String> =
+        table.iter().map(|(from, to)| format!("('{}', {to:?}),", from.escape_unicode())).collect();
+    let written = format!("const TRANSLITERATIONS: &[(char, &str)] = &[{}];\n", entries.concat());
+    let folder = std::env::var("OUT_DIR").unwrap_or_else(|error| panic!("OUT_DIR: {error}"));
+    std::fs::write(format!("{folder}/transliterations.rs"), written).unwrap_or_else(|error| panic!("{error}"));
+}
+
+/// One side of a rule, up to its `;`: quotes hold text as it is, `''` is a quote, and `\\` takes the next letter.
+fn rule_text(side: &str) -> String {
+    let mut written = String::new();
+    let mut quoted = false;
+    let mut letters = side.chars().peekable();
+    while let Some(letter) = letters.next() {
+        match letter {
+            '\'' if letters.next_if_eq(&'\'').is_some() => written.push('\''),
+            '\'' => quoted = !quoted,
+            _ if quoted => written.push(letter),
+            ';' => break,
+            '\\' => match letters.next() {
+                Some('u') => {
+                    let code: String = letters.by_ref().take(4).collect();
+                    written.extend(u32::from_str_radix(&code, 16).ok().and_then(char::from_u32));
+                }
+                next => written.extend(next),
+            },
+            _ if letter.is_whitespace() => {}
+            _ => written.push(letter),
+        }
+    }
+
+    written
 }
 
 /// ext/date's timelib, the files ext/date/config0.m4 names, and what php_date.c asks of it, src/engine/date.c.
