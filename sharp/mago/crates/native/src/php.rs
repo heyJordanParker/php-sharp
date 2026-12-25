@@ -2053,7 +2053,11 @@ impl<'program> Front<'program> {
         }
         // A text's subject may be a generator or an object, which the interpreter walks itself.
         let subject = if self.script { Type::Mixed } else { Type::Array };
-        let array = self.value_of(body, each.expression, subject)?;
+        let array = if self.script {
+            self.iterable(body, each.expression)?
+        } else {
+            self.value_of(body, each.expression, subject)?
+        };
         let held = body.temporary((subject, None));
         written.push(mir::Statement::Set(held, array));
         let before = body.set.clone();
