@@ -16,6 +16,7 @@ use sharp_runtime::array::array_keys;
 use sharp_runtime::array::array_map;
 use sharp_runtime::array::array_merge;
 use sharp_runtime::array::array_pad;
+use sharp_runtime::array::array_product;
 use sharp_runtime::array::array_reduce;
 use sharp_runtime::array::array_replace;
 use sharp_runtime::array::array_reverse;
@@ -343,4 +344,15 @@ fn arrays_nested_very_deep_compare_without_running_out_of_stack() {
     assert!(one.equals(&two));
     // Dropping them runs once per level, more than a test's thread holds.
     std::mem::forget((one, two));
+}
+
+#[test]
+fn array_product_multiplies_what_php_multiplies() {
+    let mut warnings = Vec::new();
+    let mut warn = |warning: &str| warnings.push(warning.to_owned());
+    let values = [Mixed::Int(3), Mixed::Bool(true), Mixed::text(b"2.5"), Mixed::Array(Array::new())];
+    assert!(matches!(array_product(&Array::list(values), &mut warn), Mixed::Float(product) if product == 7.5));
+    assert!(matches!(array_product(&Array::new(), &mut warn), Mixed::Int(1)));
+    assert!(matches!(array_product(&Array::list([Mixed::Int(i64::MAX), Mixed::Int(2)]), &mut warn), Mixed::Float(_)));
+    assert_eq!(warnings, ["array_product(): Multiplication is not supported on type array"]);
 }
