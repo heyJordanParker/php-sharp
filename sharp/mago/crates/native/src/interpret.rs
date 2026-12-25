@@ -407,11 +407,13 @@ enum Instruction {
         to: Register,
         from: Register,
         name: u32,
+        told: u32,
     },
     Check {
         mask: u16,
         to: Register,
         from: Register,
+        told: u32,
     },
     Null {
         to: Register,
@@ -1044,12 +1046,32 @@ fn run_frames(
                     }
                     value!(to) = compiled::operator(u64::from(operator), &value!(left), &value!(right));
                 }
-                Instruction::Check { mask, to, from } => {
-                    value!(to) = compiled::check(value!(from).clone(), u64::from(mask));
+                Instruction::Check { mask, to, from, told } => {
+                    let told = written.texts.get(told as usize).ok_or(Fault::Form)?;
+                    match compiled::read_as(value!(from).clone(), u64::from(mask)) {
+                        Some(read) => value!(to) = read,
+                        None => {
+                            let why = compiled::refusal(&value!(from), told);
+                            let Some(error) = names::made(b"TypeError", &why) else {
+                                return Err(Fault::Form);
+                            };
+                            throw!(error);
+                        }
+                    }
                 }
-                Instruction::Instance { to, from, name } => {
+                Instruction::Instance { to, from, name, told } => {
                     let class = written.texts.get(name as usize).ok_or(Fault::Form)?;
-                    value!(to) = compiled::instance(value!(from).clone(), class);
+                    let told = written.texts.get(told as usize).ok_or(Fault::Form)?;
+                    let held = value!(from).clone();
+                    if names::is_a(&held, class) {
+                        value!(to) = held;
+                    } else {
+                        let why = compiled::refusal(&held, told);
+                        let Some(error) = names::made(b"TypeError", &why) else {
+                            return Err(Fault::Form);
+                        };
+                        throw!(error);
+                    }
                 }
                 Instruction::Null { to } => value!(to) = Mixed::Null,
                 Instruction::Echo { from } => {
