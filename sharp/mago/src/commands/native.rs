@@ -173,6 +173,15 @@ impl Named {
             _ => None,
         });
         self.extended.extend(heritage.into_iter().flatten());
+        // A library method may call an interface it takes, whose implementers the program compiles none of.
+        let taken = Node::Program(program).filter_map(|node| match node {
+            Node::FunctionLikeParameter(parameter) if !members => match parameter.hint.as_ref() {
+                Some(Hint::Identifier(name)) => Some(names.get(name).to_ascii_lowercase()),
+                _ => None,
+            },
+            _ => None,
+        });
+        self.extended.extend(taken);
         // A call's type argument, as of `Json.parse<JsonValue>`, names a class the call makes.
         let lists = Node::Program(program).filter_map(|node| match node {
             Node::MethodCall(call) if members => call.type_arguments.as_ref(),
