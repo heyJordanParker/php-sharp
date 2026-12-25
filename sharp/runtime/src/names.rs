@@ -2,9 +2,11 @@
 //!
 //! Compiled code and interpreted code call each other through it. Compiled code declares its own when the program starts, and `eval` and `include` add theirs.
 
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::ffi::c_void;
+use std::rc::Rc;
 use std::sync::LazyLock;
 use std::sync::PoisonError;
 use std::sync::RwLock;
@@ -753,14 +755,39 @@ pub(crate) fn caller<R>(used: impl FnOnce(&[u8], &[u8]) -> R) -> R {
     used(class, called)
 }
 
-/// The class that `self`, `static` or `parent` names where the running call is made, or the name itself.
+/// The class that `self`, `static` or `parent` names in code of `class` where `static` means `called`, or the name
+/// itself.
+fn scope<'held>(name: &'held [u8], class: &'held [u8], called: &'held [u8]) -> Cow<'held, [u8]> {
+    match folded(name).as_slice() {
+        b"self" if !class.is_empty() => Cow::Borrowed(class),
+        b"static" if !called.is_empty() => Cow::Borrowed(called),
+        b"parent" if !class.is_empty() => Cow::Owned(parent_of(class)),
+        _ => Cow::Borrowed(name),
+    }
+}
+
+/// The class that the name stands for where the running call is made.
 pub(crate) fn scoped(name: &[u8]) -> Vec<u8> {
-    caller(|class, called| match folded(name).as_slice() {
-        b"self" if !class.is_empty() => class.to_vec(),
-        b"static" if !called.is_empty() => called.to_vec(),
-        b"parent" if !class.is_empty() => parent_of(class),
-        _ => name.to_vec(),
-    })
+    caller(|class, called| scope(name, class, called).into_owned())
+}
+
+/// What PHP keeps to call later, with the class that gave it, whose private methods it may name.
+#[derive(Clone)]
+pub(crate) struct Kept {
+    pub callable: Mixed,
+    class: Rc<[u8]>,
+}
+
+impl Kept {
+    /// Keeps what the running call gives.
+    pub fn new(callable: Mixed) -> Self {
+        Self { callable, class: caller(|class, _| Rc::from(class)) }
+    }
+
+    /// As `call_value`, from the class that gave it.
+    pub fn call(&self, arguments: Vec<Mixed>) -> Option<Mixed> {
+        call_from(&self.callable, arguments, &self.class, &self.class)
+    }
 }
 
 /// Whether code of the class `from`, or of none, reaches what `declared_by` declares with the visibility.
@@ -1260,14 +1287,20 @@ pub fn invoke_method(method: &[u8], arguments: Vec<Mixed>, from: &[u8]) -> Mixed
 #[must_use]
 pub fn call_value(callable: &Mixed, arguments: Vec<Mixed>) -> Option<Mixed> {
     // A method is reached as the code that makes the call reaches it.
-    let from = caller(|class, _| class.to_vec());
+    caller(|class, called| call_from(callable, arguments, class, called))
+}
+
+/// As `call_value`, from code of the class `from`, or of none, where `static` means `called`.
+fn call_from(callable: &Mixed, arguments: Vec<Mixed>, from: &[u8], called: &[u8]) -> Option<Mixed> {
+    let of_class =
+        |class: &[u8], method: &[u8], arguments| invoke_static(&scope(class, from, called), method, arguments, from);
     Some(match callable {
         Mixed::Object(_) => {
             let arguments = std::iter::once(callable.clone()).chain(arguments).collect();
-            invoke_method(b"__invoke", arguments, &from)
+            invoke_method(b"__invoke", arguments, from)
         }
         Mixed::String(name) => match name.windows(2).position(|pair| pair == b"::") {
-            Some(at) => invoke_static(&scoped(&name[..at]), &name[at + 2..], arguments, &from),
+            Some(at) => of_class(&name[..at], &name[at + 2..], arguments),
             None => invoke_function(name, arguments),
         },
         Mixed::Array(pair) => {
@@ -1276,9 +1309,9 @@ pub fn call_value(callable: &Mixed, arguments: Vec<Mixed>) -> Option<Mixed> {
             match holder {
                 object @ Mixed::Object(_) => {
                     let arguments = std::iter::once(object).chain(arguments).collect();
-                    invoke_method(&method, arguments, &from)
+                    invoke_method(&method, arguments, from)
                 }
-                class => invoke_static(&scoped(&text_of(&class, &mut |_| {})), &method, arguments, &from),
+                class => of_class(&text_of(&class, &mut |_| {}), &method, arguments),
             }
         }
         _ => return None,

@@ -89,9 +89,7 @@ fn of_class(name: &[u8]) -> Option<(&[u8], &[u8])> {
 
 /// Whether the code that makes the running call reads the constant.
 fn reached(constant: &ClassConstant) -> bool {
-    let from = names::caller(|class, _| class.to_vec());
-
-    names::reaches(constant.visibility, &constant.declared_by, &from)
+    names::caller(|from, _| names::reaches(constant.visibility, &constant.declared_by, from))
 }
 
 /// The value of a class's constant as the running call reads it.
