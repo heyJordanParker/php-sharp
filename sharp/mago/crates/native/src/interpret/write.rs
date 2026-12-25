@@ -639,11 +639,12 @@ impl Writer<'_> {
                 out.push(done);
                 self.land(&out, self.here());
             }
-            Statement::Break | Statement::Continue => {
-                self.leave(self.around.last().copied().unwrap_or_default())?;
+            Statement::Break(out) | Statement::Continue(out) => {
+                let at = self.loops.len().checked_sub(out + 1).ok_or("A `break` in no loop")?;
+                self.leave(self.around.get(at).copied().unwrap_or_default())?;
                 let jump = self.jump(Instruction::Jump { to: 0 });
-                let (breaks, continues) = self.loops.last_mut().ok_or("A `break` in no loop")?;
-                if matches!(statement, Statement::Break) { breaks } else { continues }.push(jump);
+                let (breaks, continues) = &mut self.loops[at];
+                if matches!(statement, Statement::Break(_)) { breaks } else { continues }.push(jump);
             }
             Statement::Throw(value) => {
                 let mark = self.next;
