@@ -884,6 +884,79 @@ const FUNCTIONS: &[(&str, Function)] = &[
 
         Ok(written(format!("{handle:016x}{:016x}", 0).into_bytes()))
     }),
+    ("filesize(string $filename)", |a| {
+        Ok(or_false(file::filesize(&bytes(at(a, 0)), &mut names::warn).map(Mixed::Int)))
+    }),
+    ("fileinode(string $filename)", |a| {
+        Ok(or_false(file::fileinode(&bytes(at(a, 0)), &mut names::warn).map(Mixed::Int)))
+    }),
+    ("filetype(string $filename)", |a| {
+        Ok(or_false(file::filetype(&bytes(at(a, 0)), &mut names::warn).map(|kind| Mixed::text(kind.as_bytes()))))
+    }),
+    ("symlink(string $target, string $link)", |a| {
+        Ok(Mixed::Bool(file::symlink(&bytes(at(a, 0)), &bytes(at(a, 1)), &mut names::warn)))
+    }),
+    ("link(string $target, string $link)", |a| {
+        Ok(Mixed::Bool(file::link(&bytes(at(a, 0)), &bytes(at(a, 1)), &mut names::warn)))
+    }),
+    ("readlink(string $path)", |a| Ok(or_false(file::readlink(&bytes(at(a, 0)), &mut names::warn).map(written)))),
+    ("rename(string $from, string $to, $context=)", |a| {
+        Ok(Mixed::Bool(file::rename(&bytes(at(a, 0)), &bytes(at(a, 1)), &mut names::warn)))
+    }),
+    ("chmod(string $filename, int $permissions)", |a| {
+        Ok(Mixed::Bool(file::chmod(&bytes(at(a, 0)), int(at(a, 1)), &mut names::warn)))
+    }),
+    ("touch(string $filename, ?int $mtime=, ?int $atime=)", |a| {
+        let (written, read) = (given(a, 1).map(int), given(a, 2).map(int));
+
+        Ok(Mixed::Bool(file::touch(&bytes(at(a, 0)), written, read, &mut names::warn)))
+    }),
+    // No `stat` is kept, so there is none to clear.
+    ("clearstatcache(bool $clear_realpath_cache=, string $filename=)", |_| Ok(Mixed::Null)),
+    ("vsprintf(string $format, array $values)", |a| Ok(written(vsprintf(a)?))),
+    ("vprintf(string $format, array $values)", |a| {
+        let text = vsprintf(a)?;
+        console::write(|output| output.write_all(&text));
+
+        Ok(Mixed::Int(text.len() as i64))
+    }),
+    ("chunk_split(string $string, int $length=, string $separator=)", |a| {
+        let length = a.get(1).map_or(76, int);
+        let end = optional(a, 2).unwrap_or_else(|| b"\r\n".to_vec());
+
+        string::chunk_split(&bytes(at(a, 0)), length, &end).map(written).map_err(value_error)
+    }),
+    ("strrchr(string $haystack, string $needle, bool $before_needle=)", |a| {
+        let (text, needle) = (bytes(at(a, 0)), bytes(at(a, 1)));
+        let found = string::strrchr(&text, &needle, a.get(2).is_some_and(Mixed::to_bool));
+
+        Ok(or_false(found.map(|part| written(part.to_vec()))))
+    }),
+    ("strripos(string $haystack, string $needle, int $offset=)", |a| {
+        if a.get(2).is_some_and(|offset| int(offset) != 0) {
+            return Err((b"Error", "strripos() with an offset is not answered yet".to_owned()));
+        }
+
+        Ok(or_false(string::strripos(&bytes(at(a, 0)), &bytes(at(a, 1))).map(Mixed::Int)))
+    }),
+    ("array_intersect_assoc(array $array, array ...$arrays)", |a| {
+        let others = a.iter().skip(1).map(array_of).collect::<Result<Vec<_>, _>>()?;
+        let kept = array::array_intersect_assoc(&array_of(at(a, 0))?, &others, &mut names::warn);
+
+        Ok(Mixed::Array(kept))
+    }),
+    ("setlocale(int $category, string|array|null $locales, string ...$rest)", |a| {
+        let mut locales = Vec::new();
+        for given in a.iter().skip(1) {
+            match given {
+                Mixed::Array(array) => locales.extend(array.iter().map(|(_, locale)| bytes(&locale))),
+                Mixed::Null => locales.push(b"0".to_vec()),
+                locale => locales.push(bytes(locale)),
+            }
+        }
+
+        Ok(or_false(process::setlocale(int(at(a, 0)), &locales).map(written)))
+    }),
 ];
 
 /// The argument at the place, which a function reads only where the table says it is given.
@@ -1448,6 +1521,13 @@ fn sprintf(arguments: &[Mixed]) -> Result<Vec<u8>, (&'static [u8], String)> {
     let scalars = scalars.collect::<Result<Vec<_>, _>>()?;
 
     format::sprintf(&format, &scalars, &mut names::warn).map_err(value_error)
+}
+
+fn vsprintf(arguments: &[Mixed]) -> Result<Vec<u8>, (&'static [u8], String)> {
+    let mut given = vec![at(arguments, 0).clone()];
+    given.extend(values(at(arguments, 1))?);
+
+    sprintf(&given)
 }
 
 fn printf(arguments: &[Mixed]) -> Given {

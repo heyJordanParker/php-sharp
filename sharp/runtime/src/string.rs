@@ -572,6 +572,42 @@ fn span(text: &[u8], characters: &[u8], wanted: bool) -> i64 {
     at.unwrap_or(text.len()) as i64
 }
 
+/// PHP's `strripos` with no offset: [`strrpos`] with ASCII letters lowered.
+#[must_use]
+pub fn strripos(text: &[u8], needle: &[u8]) -> Option<i64> {
+    strrpos(&text.to_ascii_lowercase(), &needle.to_ascii_lowercase())
+}
+
+/// PHP's `strrchr`: `text` from where the first byte of `needle` last is, or the part before it.
+#[must_use]
+pub fn strrchr<'text>(text: &'text [u8], needle: &[u8], before_needle: bool) -> Option<&'text [u8]> {
+    // An empty needle looks for the zero byte, which ends a C string.
+    let byte = needle.first().copied().unwrap_or(0);
+
+    memrchr(byte, text).map(|at| if before_needle { &text[..at] } else { &text[at..] })
+}
+
+/// PHP's `chunk_split`: `text` with `end` after each `length` bytes and after what is left.
+///
+/// # Errors
+///
+/// Returns PHP's `ValueError` for a `length` below 1.
+pub fn chunk_split(text: &[u8], length: i64, end: &[u8]) -> Result<Vec<u8>, ValueError> {
+    let Some(length) = usize::try_from(length).ok().filter(|&length| length > 0) else {
+        return Err(ValueError("chunk_split(): Argument #2 ($length) must be greater than 0"));
+    };
+    if text.is_empty() {
+        return Ok(end.to_vec());
+    }
+    let mut written = Vec::with_capacity(text.len() + text.len().div_ceil(length) * end.len());
+    for chunk in text.chunks(length) {
+        written.extend_from_slice(chunk);
+        written.extend_from_slice(end);
+    }
+
+    Ok(written)
+}
+
 /// PHP's `stripos`: where `needle` first starts in `text`, at `offset` or after it, with ASCII letters lowered.
 ///
 /// # Errors
@@ -1076,7 +1112,10 @@ pub fn str_pad(text: &[u8], length: i64, pad: &[u8], side: i64) -> Result<Vec<u8
             ));
         }
     };
-    let mut padded = Vec::with_capacity(text.len() + added);
+    let mut padded = Vec::new();
+    if padded.try_reserve_exact(text.len() + added).is_err() {
+        crate::throw::sharp_out_of_memory();
+    }
     let fill = |padded: &mut Vec<u8>, count: usize| {
         let end = padded.len() + count;
         while padded.len() + pad.len() <= end {
