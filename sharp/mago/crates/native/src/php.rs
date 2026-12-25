@@ -437,6 +437,8 @@ struct Body {
     scope: Option<scope::Scope>,
     /// The expressions already in a local, by where they stand, which run once however often they are read.
     held: HashMap<(u32, u32), (mir::Local, Type)>,
+    /// The local that holds the shared value of each variable held by reference.
+    shared: HashMap<Vec<u8>, mir::Local>,
 }
 
 impl Body {
@@ -1722,6 +1724,9 @@ impl<'program> Front<'program> {
         if self.script {
             included::declare_assigned(&mut body, block.statements.as_slice());
         }
+        if !self.scoped {
+            included::declare_shared(&mut body, block.statements.as_slice(), &mut statements);
+        }
         for statement in block.statements.iter() {
             let before = statements.len();
             self.statement(&mut body, statement, &mut statements)?;
@@ -1879,6 +1884,9 @@ impl<'program> Front<'program> {
 
     fn store(&self, body: &mut Body, node: &impl HasSpan, name: &[u8], kind: Kind) -> Result<mir::Local, Unsupported> {
         body.set.insert(name.to_vec());
+        if body.shared.contains_key(name) {
+            return self.refuse(node, "A write of this form to a variable held by reference");
+        }
         if let Some(local) = body.names.get(name) {
             if body.locals.get(local.0) != Some(&kind.0) || body.classes.get(local.0) != Some(&kind.1) {
                 return self.refuse(node, "A variable that changes its type");
@@ -2084,6 +2092,9 @@ impl<'program> Front<'program> {
                 [class] if is_thrown(*class) => Some(*class),
                 _ => throwable,
             };
+            if clause.variable.as_ref().is_some_and(|variable| body.shared.contains_key(variable.name)) {
+                return self.refuse(clause, "An exception caught into a variable held by reference");
+            }
             let local = clause.variable.as_ref().map(|variable| {
                 let local = body.temporary((Type::Object, class));
                 // A method that runs text holds the variable in its scope's local, which takes the exception.
@@ -2460,6 +2471,17 @@ impl<'program> Front<'program> {
             {
                 return self.destructuring(body, assignment.lhs, assignment.rhs);
             }
+            Expression::Assignment(assignment)
+                if assignment.operator.is_assign()
+                    && let Expression::UnaryPrefix(prefix) = assignment.rhs
+                    && matches!(prefix.operator, UnaryPrefixOperator::Reference(_))
+                    && let Expression::Variable(Variable::Direct(one)) = assignment.lhs
+                    && let Expression::Variable(Variable::Direct(other)) = prefix.operand
+                    && let (Some(&holder), Some(&held)) = (body.shared.get(one.name), body.shared.get(other.name)) =>
+            {
+                body.set.extend([one.name.to_vec(), other.name.to_vec()]);
+                return Ok(mir::Statement::Set(holder, mir::Expression::Local(held)));
+            }
             Expression::Assignment(assignment) => {
                 let operator = match assignment.operator {
                     AssignmentOperator::Assign(_) => None,
@@ -2527,6 +2549,12 @@ impl<'program> Front<'program> {
                     }
                     (None, None) => return self.refuse(expression, "This assignment"),
                 };
+                if let Some(&holder) = body.shared.get(variable.name) {
+                    body.set.insert(variable.name.to_vec());
+                    let given = vec![mir::Expression::Local(holder), boxed(kind.0, value)];
+                    let set = mir::Expression::Runtime("sharp_shared_set", Type::Bool, given);
+                    return Ok(mir::Statement::Evaluate(set));
+                }
                 let held = body.names.get(variable.name).is_some_and(|local| body.locals[local.0] == Type::Mixed);
                 let any = held || self.dynamic();
                 let (value, kind) = if any { (boxed(kind.0, value), (Type::Mixed, None)) } else { (value, kind) };
@@ -2797,6 +2825,13 @@ impl<'program> Front<'program> {
                     return self.refuse(expression, "`$this` before every property is set");
                 }
                 let set = self.dynamic() || body.set.contains(variable.name);
+                if let Some(&holder) = body.shared.get(variable.name)
+                    && set
+                {
+                    let held = vec![mir::Expression::Local(holder)];
+                    let read = mir::Expression::Runtime("sharp_shared_get", Type::Mixed, held);
+                    return Ok((read, mir::Type::Mixed));
+                }
                 let found = body.names.get(variable.name).filter(|_| set);
                 match found.and_then(|local| Some((*local, *body.locals.get(local.0)?))) {
                     Some((local, _)) if self.interpreted() => Ok((defined(local), mir::Type::Mixed)),

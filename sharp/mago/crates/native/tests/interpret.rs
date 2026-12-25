@@ -4635,3 +4635,48 @@ class Stops
 
     Ok(())
 }
+
+/// PHP 8.5 prints this line.
+#[cfg(feature = "llvm")]
+#[test]
+fn two_variables_of_a_function_hold_one_value() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br#"<?php
+
+class Counts
+{
+    private static function counted(int $start): string
+    {
+        $count = &$start;
+        $count = $count + 1;
+        $count++;
+        $count += 10;
+        $text = "a";
+        $same = &$text;
+        $same .= "b";
+        for ($turn = 0; $turn < 3; $turn++) {
+            $text = $text . $turn;
+        }
+
+        return $start . " " . $count . " " . $same;
+    }
+
+    public static function start(string $text): int
+    {
+        eval('function both($given) { $one = &$given; $one = [$one, 2]; return count($given); }');
+        eval($text);
+
+        return 0;
+    }
+}
+"#;
+    let text = r#"echo Counts::counted(5), " ", both(1), "\n";
+function counted(int $start): string { $one = &$start; $one++; return $start; } echo counted(1), "\n";"#;
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(text.as_bytes().to_vec())]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Counts.php", source)], b"Counts", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    assert_eq!(compiled(&program)?, "17 17 ab012 2\n2\n0\n");
+
+    Ok(())
+}
