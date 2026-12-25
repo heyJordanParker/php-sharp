@@ -8,7 +8,6 @@ Each line was picked by one question: could an agent get this wrong and see noth
 written, because it is a choice
   which package, and its version         sharp.toml: date-fns = { npm = "^4" }
   which framework's package draws tags   sharp.toml: "@astrojs/react" = { npm = "^7" }
-  which servers a page may reach         sharp.toml: [browser] servers = ["api.mapbox.com", "images.shop.com"]
   which names a file uses                import ReactDayPicker.DayPicker;
   the type of an answer nobody can read  rules.parse<PartnerOrder>(row)
   a day or a moment                      Date or Instant, for a JavaScript Date
@@ -17,7 +16,6 @@ written, because it is a choice
 
 worked out, because there is one right answer, and shown by `sharp list package <name>`
   the names and types                    from the package's TypeScript types
-  which servers a package's code names   read from its code by `sharp restore`, as a hint
   where a package can run                browser, server or both, read from its code by `sharp restore`
   how it is packed                       from the package that draws it
 ```
@@ -61,38 +59,20 @@ a component that         No package in sharp.toml draws `DayPicker`. Run
 nothing draws            `sharp add package @astrojs/react --npm`.
 a type nobody knows      `parse` gives a type that PHP# can't write. Name it, as `parse<PartnerOrder>(row)`.
 a day or a moment        `created` is a JavaScript `Date`. Say `Date` for a day or `Instant` for a moment.
-a script from a CDN      The page loads from unpkg.com, which [browser] servers lacks. Add the package with
-                         `sharp add package leaflet --npm`.
 ```
 
 Three show in a test, because packages run for real there and reach no real server:
 
 ```text
 a package's types lie    zod: `parse` gave the text "3" for `PartnerOrder.pieces`, an int.
-a page reaches a new     mapbox-gl asks api.mapbox.com, which [browser] servers lacks. Add it there, and answer it
-server                   here with page.route.
+a page calls a server    mapbox-gl asks api.mapbox.com. Answer it here with page.route.
 a server call goes out   `Payments` reached api.stripe.com through `stripe` in a test. Bind a fake `Payments` in
                          the test's module.
 ```
 
 What no test meets, `sharp run` and the app's log say in the same words.
 
-One thing is never checked: a `<script>` that somebody else wrote, pasted into the `<head>`, such as a chat widget's. It runs as its author wrote it, and reaches only the listed servers.
-
-## Which servers 22 packages name
-
-`which-servers.mjs` reads each package's packed code for whole addresses, and runs none of it:
-
-```text
-none              react, react-day-picker, date-fns, dayjs, chart.js, canvas-confetti, lodash-es, marked
-may be called     mapbox-gl: api.mapbox.com, events.mapbox.com, and 5 more. @stripe/stripe-js: js.stripe.com
-only text         leaflet and jspdf: www.w3.org. react-dom and recharts: react.dev, a link in an error.
-                  exceljs: 5 names of file formats. zod: json-schema.org. svelte: svelte.dev.
-                  stripe: dashboard.stripe.com. @stripe/react-stripe-js: stripe.com
-not read yet      pg, nodemailer and bits-ui don't pack for a page. A server's name in pg is the app's own setting
-```
-
-A name is a hint and no proof: most of these are never called. So no error comes from them.
+One thing is never checked: a `<script>` that somebody else wrote, pasted into the `<head>`, such as a chat widget's. It runs as its author wrote it.
 
 ## Where 22 packages can run
 

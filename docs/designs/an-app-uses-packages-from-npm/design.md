@@ -23,7 +23,7 @@ The language owner, 12-24:
 
 > and is there a smart way we can apply our checks & correctness to a javascript thing?
 
-- The build checks what goes in against the TypeScript types, PHP# checks what comes out, and the page talks only to listed servers.
+- The build checks what goes in against the TypeScript types, and PHP# checks what comes out.
 
 > why the fuck WOULDN'T they? we'd implement a second package system??
 
@@ -47,7 +47,7 @@ The language owner, 12-24:
 
 > hmm, shift left & cover the high level too; also I want a high quality state diagram;
 
-- A server that a package calls shows in `sharp test`, before any visitor. `### A package's states` draws the whole.
+- The build finds a wrong name, value, type or place, and a test finds a wrong answer. `### A package's states` draws the whole.
 
 > and if our core plan is to use web assembly, what do those packages use?
 
@@ -83,16 +83,16 @@ A view can load scripts.
 - **They can** use a React, Svelte or Vue component, or any functions from npm, with the build checking each use.
 - **They no longer** write glue or types.
 - **Stays:** an app without an npm package, as it is.
-- **They give up** a component in the first HTML: its place is empty until its JavaScript has loaded. Once the app lists an npm package, its pages load pictures, fonts and scripts only from servers that `sharp.toml` names.
+- **They give up** a component in the first HTML: its place is empty until its JavaScript has loaded.
 
 ## UX
 
 The case from the Problem, on `app.md`:
 
-1. The developer runs `sharp add package react-day-picker --npm`. It prints "Installed react-day-picker 9, and @astrojs/react, which draws it." and names the stylesheet to import in `app/Web.css`. The first npm package also prints that pages now load only from this app and the servers `sharp.toml` names.
+1. The developer runs `sharp add package react-day-picker --npm`. It prints "Installed react-day-picker 9, and @astrojs/react, which draws it." and names the stylesheet to import in `app/Web.css`.
 2. They write `<DayPicker mode="single" onSelect=@this.pick />`. A typo is a compile error.
 3. They save, and the calendar stands in the open page. A click on a day calls `pick` with that `Date`, in every time zone.
-4. They add a map. `sharp add package` prints that its code names api.mapbox.com and six more. Their test opens the page and fails: "mapbox-gl asks api.mapbox.com, which [browser] servers lacks. Add it there, and answer it here with page.route." They do both, and the map draws on its first visit.
+4. They add Stripe's card field. Its script loads from Stripe and calls Stripe's servers, and the first payment works, with nothing to set.
 
 UX.md: none.
 
@@ -113,12 +113,12 @@ the visitor's browser                       the server
 ```mermaid
 stateDiagram-v2
   [*] --> Listed: sharp add package
-  Listed --> Known: sharp restore reads its types, its places and the servers it names
+  Listed --> Known: sharp restore reads its types and its places
   Known --> Refused: sharp build finds a wrong name, value, type or place
   Refused --> Known: the code is fixed
   Known --> Built: sharp build finds none
-  Built --> Failed: sharp test meets a wrong answer or an unlisted server
-  Failed --> Known: the code or the list is fixed
+  Built --> Failed: sharp test meets a wrong answer
+  Failed --> Known: the code is fixed
   Built --> Tested: sharp test passes
   Tested --> Running: sharp publish
   Running --> Listed: sharp update
@@ -308,12 +308,10 @@ The five questions:
 +- A stylesheet is an `@import` in `app/Web.css`. One that a package imports itself comes with it.
 +- **Where a package can run is read from its code, and no package's code runs for it.** `sharp restore` packs each version once for each side. A package that doesn't pack for the browser, because it needs a part of Node, runs on the server only. One that uses a name only a page has, such as `document`, without asking `typeof` first, runs in the browser only, also when it uses it no earlier than a call. Any other runs in both. A call from the wrong place is a compile error that names what is missing and where the call belongs, and `sharp list package` shows the places.
 +- `exceljs = { npm = "^4", server = true }`: the developer says that a package runs on a server too, though its code names a part of the page. Of 22 packages tried, two need it: exceljs and jspdf.
-+- **A test reaches no real server through a package,** on either side. The program on the server has no network in `sharp test`, and a call out throws with the class that made it. The app's own class around it is bound to a fake, as today. A page that a test opens fails it at the first server the test doesn't answer, and the message names the package and whether `[browser] servers` lacks it.
-+- A `<script>` that a developer pastes into the `<head>`, such as a chat widget's or an analytics tag, works as before. The page's policy allows that text by its hash, and the servers it loads from stand in `[browser] servers`.
++- **A test reaches no real server through a package,** on either side. The program on the server has no network in `sharp test`, and a call out throws with the class that made it. The app's own class around it is bound to a fake, as today. A page that a test opens fails it at the first server the test doesn't answer, and the message names the package and the server.
++- A `<script>` that a developer pastes into the `<head>`, such as a chat widget's or an analytics tag, works as before.
 +- A page in the browser may call an npm package, because it runs in that page. A package in another language there is a compile error.
 +- No code of a package runs on the developer's machine before the app or a test calls it. Its install scripts don't either, which is Bun's default.
-+- The servers a package's code names are printed by `sharp add package` and `sharp list package`, as a hint. A name can be a link in an error text, so none is an error by itself. `sharp restore` reads them and runs nothing.
-+- `[browser] servers = ["api.mapbox.com", "images.shop.com"]` lists every other server that the app's pages load or send anything from or to: pictures, fonts, scripts, frames and requests. It applies once the app lists an npm package, through the page's Content-Security-Policy, in `sharp test` as in a visitor's browser. The limit is the page's, so every package in a page may reach every server on it. An address in a view or in `app/Web.css` that it lacks is a compile error. One that a package puts together while the page runs is blocked, and `sharp run` and the app's log name the server and the package or view.
 ```
 
 ### Depends on
@@ -344,7 +342,7 @@ Designs:
 
 - The app of `app.md` builds and passes its tests by `sharp test`.
 - Each mistake of `usage.md` gives its message, at the time it says.
-- A test that opens a page with mapbox-gl fails while api.mapbox.com is not on the list, and names both. With it listed and answered, the test passes, and `sharp run` draws the map on its first visit.
+- `sharp run` of `app.md` takes a payment with Stripe's test card, also with the card that asks the buyer to confirm, and `sharp.toml` names no server.
 - A Solid component works in that app once `@astrojs/solid-js` is listed, and `grep -riE "react|svelte|solid-js|vue" sharp/mago/crates sharp/runtime` finds only tests.
 - `sharp list package` gives the place `prototype/where-it-runs.mjs` does for its 22 packages.
 - The 15 packages the discussion counted are imported whole, and at least 501 of their 670 functions need no type named, by `sharp list package`.
@@ -354,6 +352,7 @@ Designs:
 
 ## Revisions
 
-- 15: a test shows a server that is missing, from the one list. Refused in 14, as [shaping.md](shaping.md) says: a second list on the package's line.
+- 16: no list of servers, as [shaping.md](shaping.md) says. Refused in 15: the list broke a payment, and nothing showed it before a buyer.
+- 15: shaped again. Refused in 14: a second list on the package's line.
 - 14: the whole drawn as states, and what is WebAssembly and what is JavaScript.
 - 11 to 13: one format for nested tags, JSX, and a build error for a package in the wrong place, read from its code.

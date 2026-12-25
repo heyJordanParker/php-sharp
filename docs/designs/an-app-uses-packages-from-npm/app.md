@@ -12,9 +12,6 @@ react-day-picker = { npm = "^9" }
 date-fns = { npm = "^4" }
 zod = { npm = "^4" }
 frontend = { path = "frontend" }
-
-[browser]
-servers = ["js.stripe.com"]                     # Stripe's own script and its card frame
 ```
 
 `sharp add package react-day-picker --npm` writes the first two lines. React comes with them, because both ask for it, and `@astrojs/react` draws its components.
