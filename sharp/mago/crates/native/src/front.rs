@@ -586,8 +586,19 @@ pub struct Declared {
     constants: Vec<(Vec<u8>, f64)>,
     /// The stored properties that have an initial value, which `parse` keeps when the data leaves them out.
     initialized: Vec<Vec<u8>>,
-    /// Whether an enum's cases are backed by a value `parse` reads.
+    /// Whether an enum's cases, or a struct, are backed by a value `parse` reads.
     backed: bool,
+    /// Each field whose type is a union, for `parse`.
+    unions: Vec<Union>,
+}
+
+/// A field whose type is a union, as `parse` reads it. A field that holds a union inside another type has no members,
+/// since `parse` does not read it yet.
+#[derive(Debug, Clone)]
+struct Union {
+    field: Vec<u8>,
+    members: Vec<Written>,
+    nullable: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -2833,6 +2844,7 @@ impl<'program> Front<'program, '_> {
             constants: Vec::new(),
             initialized: Vec::new(),
             backed: false,
+            unions: Vec::new(),
             json: None,
             variant: None,
         })
@@ -3218,6 +3230,11 @@ impl<'program> Front<'program, '_> {
         let built_in = |atomic: &TAtomic| matches!(atomic, TAtomic::Scalar(_) | TAtomic::Array(_));
         if found.types.len() > 1 && found.types.iter().all(built_in) {
             return Some(Concrete::Value(Type::Mixed));
+        }
+        // A union of classes holds an object of one of them.
+        let class = |atomic: &TAtomic| matches!(atomic, TAtomic::Object(TObject::Named(_)));
+        if found.types.len() > 1 && found.types.iter().all(class) {
+            return Some(Concrete::Value(Type::Object));
         }
         let cases = found.get_enum_cases();
         let (name, _) = *cases.first()?;
@@ -3690,6 +3707,7 @@ impl<'program> Front<'program, '_> {
             constants,
             initialized: self.initialized(class),
             backed: class.backing.is_some(),
+            unions: self.unions(class),
             json: self.json_of(class),
             variant: self.variant_of(self.codebase.class_key(word(self.checked.names().get(class.name)))),
         })
@@ -3702,6 +3720,71 @@ impl<'program> Front<'program, '_> {
         let tag = self.codebase.variant_name(variant)?;
 
         Some((family.name.as_bytes().to_ascii_lowercase(), tag.to_vec()))
+    }
+
+    /// Whether the hint names a class, or a union of classes.
+    fn writes_classes(&self, hint: &Hint<'_>, scope: &[Vec<u8>]) -> bool {
+        match hint {
+            Hint::Identifier(name) => {
+                !scope.iter().any(|parameter| parameter == name.value()) && self.checked.names().resolve(name).is_some()
+            }
+            Hint::Union(union) => self.writes_classes(union.left, scope) && self.writes_classes(union.right, scope),
+            _ => false,
+        }
+    }
+
+    /// Each field the main constructor or a property of the class gives a type that holds a union.
+    fn unions(&self, class: Item<'program>) -> Vec<Union> {
+        let mut typed = Vec::new();
+        for member in class.members {
+            match member {
+                ClassLikeMember::Method(method) if method.name.value == class.name.value && !is_static(method) => {
+                    for parameter in &method.parameter_list.parameters {
+                        typed.extend(parameter.hint.as_ref().map(|hint| (parameter.variable.name, hint)));
+                    }
+                }
+                ClassLikeMember::Property(property) if !is_static_property(property) => {
+                    for variable in property.variables() {
+                        typed.extend(property.hint().map(|hint| (variable.name, hint)));
+                    }
+                }
+                _ => {}
+            }
+        }
+        let scope = names_of(class.type_parameters);
+        let holds_union = |hint: &Hint<'_>| {
+            let union = |node: &Node<'_, '_>| matches!(node, Node::Hint(Hint::Union(_))).then_some(());
+
+            !Node::Hint(hint).filter_map(union).is_empty()
+        };
+
+        typed
+            .into_iter()
+            .filter(|(_, hint)| holds_union(hint))
+            .map(|(name, hint)| {
+                let (mut inner, mut nullable) = (hint, false);
+                loop {
+                    match inner {
+                        Hint::Nullable(held) => (inner, nullable) = (held.hint, true),
+                        Hint::Parenthesized(held) => inner = held.hint,
+                        _ => break,
+                    }
+                }
+                let mut members = Vec::new();
+                let mut pending = vec![inner];
+                while let Some(hint) = pending.pop() {
+                    match hint {
+                        Hint::Union(union) => pending.extend([union.right, union.left]),
+                        Hint::Parenthesized(held) => pending.push(held.hint),
+                        hint => members.push(self.written(hint, &scope)),
+                    }
+                }
+                let members = members.into_iter().collect::<Result<Vec<_>, _>>().unwrap_or_default();
+                let members = if matches!(inner, Hint::Union(_)) { members } else { Vec::new() };
+
+                Union { field: variable_name(name), members, nullable }
+            })
+            .collect()
     }
 
     /// The stored properties of the class that `parse` reads and that have an initial value.
@@ -3884,6 +3967,7 @@ impl<'program> Front<'program, '_> {
                 constants: Vec::new(),
                 initialized: Vec::new(),
                 backed: false,
+                unions: Vec::new(),
             });
         }
 
@@ -4088,6 +4172,11 @@ impl<'program> Front<'program, '_> {
             // What may not be written through a value changes nothing about how it is held.
             Hint::Readonly(readonly) => self.written(readonly.hint, scope)?,
             Hint::Nullable(nullable) => Written::Nullable(Box::new(self.written(nullable.hint, scope)?)),
+            Hint::Parenthesized(inner) => self.written(inner.hint, scope)?,
+            // A union of classes holds an object of one of them.
+            Hint::Union(union) if self.writes_classes(union.left, scope) && self.writes_classes(union.right, scope) => {
+                Written::Value(Type::Object)
+            }
             // A union of built-in types holds a value of any type, which its tests tell apart.
             Hint::Union(union) if writes_built_in(union.left) && writes_built_in(union.right) => {
                 Written::Value(Type::Mixed)
@@ -6050,6 +6139,15 @@ impl<'program> Front<'program, '_> {
                     None if union && !self.may_be_null(body, test.value) => {
                         (self.expression(body, test.value)?, self.type_of(body, test.value)?)
                     }
+                    // An object is tested as a value of any type, which holds its class.
+                    None if self.tests_class(test.pattern)
+                        && self.type_of(body, test.value)? == Type::Object
+                        && !self.may_be_null(body, test.value) =>
+                    {
+                        let object = Box::new(self.expression(body, test.value)?);
+
+                        (mir::Expression::Boxed(Type::Object, object), Type::Mixed)
+                    }
                     None => return self.present(body, expression, test.value, test.pattern),
                 };
                 let held = body.temporary(kind);
@@ -6549,6 +6647,16 @@ impl<'program> Front<'program, '_> {
         }
 
         Ok((test, body.scopes.pop().unwrap_or_default()))
+    }
+
+    /// Whether the pattern tests for a class by its name.
+    fn tests_class(&self, pattern: &Pattern<'_>) -> bool {
+        let Pattern::Type(TypePattern { hint: Hint::Identifier(name), fields: None, properties: None, .. }) = pattern
+        else {
+            return false;
+        };
+
+        self.checked.names().resolve(name).is_some()
     }
 
     /// `value is T name`, for a `value` of the type `T?`: whether it holds a value, which `name` then holds.
