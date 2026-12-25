@@ -1729,3 +1729,76 @@ class Made extends Base
 
     Ok(())
 }
+
+/// PHP throws "must not be accessed before initialization" for both, so native code refuses them.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_constructor_that_runs_a_text_before_every_property_is_set_is_refused() -> Result<(), Box<dyn std::error::Error>> {
+    let child = "class Made extends Base
+{
+    private string $greeting;
+
+    public function __construct()
+    {
+        parent::__construct();
+        $this->greeting = 'Hello';
+    }
+
+    public function said(): string
+    {
+        return $this->greeting;
+    }
+
+    public static function start(int $n): int
+    {
+        new Made();
+        return 0;
+    }
+}
+";
+    let parent = format!(
+        "<?php
+
+class Base
+{{
+    public function __construct()
+    {{
+        eval('echo $this->said();');
+    }}
+}}
+
+{child}"
+    );
+    let own = "<?php
+
+class Made
+{
+    private string $greeting;
+
+    public function __construct()
+    {
+        eval('echo $this->greeting;');
+        $this->greeting = 'Hello';
+    }
+
+    public static function start(int $n): int
+    {
+        new Made();
+        return 0;
+    }
+}
+";
+    for source in [parent.as_str(), own] {
+        let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+        match mago_native::php::lower(&[("Made.php", source.as_bytes())], b"Made", b"start", 1) {
+            Ok((classes, mut functions)) => {
+                functions.insert(0, printing(call));
+                let program = Program { classes, functions, main: FunctionId(0) };
+                panic!("compiled, and ran: {:?}", compiled(&program));
+            }
+            Err(refused) => assert!(refused.construct.contains("before every property is set"), "{refused:?}"),
+        }
+    }
+
+    Ok(())
+}
