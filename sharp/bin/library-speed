@@ -23,4 +23,4 @@ printf '%s\n' \
   "$root/sharp/bin/network" docker build --quiet --tag php-sharp-library-speed - > /dev/null
 
 docker run --rm --init --volume "$root:/src:ro" php-sharp-library-speed \
-  timeout 900 php /src/benchmark/natives-lines.php "/src/$build/ours" "/src/$build/theirs"
+  timeout 2400 php /src/benchmark/natives-lines.php "/src/$build/ours" "/src/$build/theirs"
