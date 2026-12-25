@@ -51,6 +51,7 @@ pub mod number;
 pub mod offsets;
 pub mod pack;
 pub mod parse;
+pub mod password;
 pub mod pcre;
 pub mod process;
 pub mod random;
