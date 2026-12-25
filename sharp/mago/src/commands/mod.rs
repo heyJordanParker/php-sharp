@@ -43,6 +43,7 @@ pub mod restore;
 pub mod run;
 pub mod sharp;
 pub mod show;
+pub mod similar;
 pub mod stdin_input;
 pub mod task;
 mod test_run;
