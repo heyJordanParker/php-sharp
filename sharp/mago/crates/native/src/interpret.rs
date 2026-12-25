@@ -14,6 +14,7 @@ use std::rc::Rc;
 
 use sharp_runtime::classes::std_class;
 use sharp_runtime::compiled;
+use sharp_runtime::ending;
 use sharp_runtime::mixed::Array;
 use sharp_runtime::mixed::Mixed;
 use sharp_runtime::names;
@@ -691,6 +692,8 @@ enum Fault {
     Thrown,
     /// A `throw` of what compiled code cannot catch: no object, or one of a class the text declares.
     Uncatchable,
+    /// The web request ran past its time or its memory, which no `catch` and no `finally` sees.
+    Ended,
     /// A state no middle form the front writes reaches.
     Form,
     Output,
@@ -703,6 +706,7 @@ impl Fault {
             Fault::DivideByZero | Fault::ModuloByZero => "DivideByZeroException",
             Fault::Thrown => "An exception left the text",
             Fault::Uncatchable => "A `throw` of an object no compiled `catch` can take yet",
+            Fault::Ended => "Maximum execution time exceeded",
             Fault::Form => "An instruction met a value of another type",
             Fault::Output => "The output can't be written",
         }
@@ -841,6 +845,9 @@ fn run_frames(
                         let arguments = arguments.collect();
                         v[$to.at as usize] = generator::made(written, $callee as usize, arguments);
                         continue;
+                    }
+                    if ending::asked() {
+                        return Err(Fault::Ended);
                     }
                     frames.push(Frame { function, at, words: base, values: value_base, to: $to });
                     function = $callee as usize;
@@ -996,7 +1003,13 @@ fn run_frames(
                 Instruction::Unary { operator, to, from } => word!(to) = unary(operator, word!(from))?,
                 Instruction::ToFloat { to, from } => word!(to) = bits(word!(from) as f64),
                 Instruction::ToInt { to, from } => word!(to) = float(word!(from)) as i64,
-                Instruction::Jump { to } => at = to as usize,
+                Instruction::Jump { to } => {
+                    // Only a loop jumps back.
+                    if (to as usize) < at && ending::asked() {
+                        return Err(Fault::Ended);
+                    }
+                    at = to as usize;
+                }
                 Instruction::JumpIfZero { value, to } => jump_unless!(word!(value) != 0, to),
                 Instruction::JumpIfNotZero { value, to } => jump_unless!(word!(value) == 0, to),
                 Instruction::JumpUnlessEqual { left, right, to } => jump_unless!(word!(left) == word!(right), to),
