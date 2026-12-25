@@ -1850,3 +1850,51 @@ class Made
 
     Ok(())
 }
+
+#[cfg(feature = "llvm")]
+#[test]
+fn a_value_of_any_type_goes_where_its_class_is_declared() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+interface Shape
+{
+    public function name(): string;
+}
+
+class Box implements Shape
+{
+    public function name(): string
+    {
+        return 'box';
+    }
+}
+
+class Made
+{
+    private static function held(mixed $value): Shape
+    {
+        return $value;
+    }
+
+    private static function said(): string
+    {
+        return self::held(new Box())->name();
+    }
+
+    public static function start(int $n): int
+    {
+        $all = self::said();
+        eval('echo $all, PHP_EOL;');
+        return 0;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    assert_eq!(compiled(&program)?, "box\n0\n");
+
+    Ok(())
+}
