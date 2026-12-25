@@ -634,6 +634,7 @@ fn stored() {
         case("md5", size, None, || hash::md5(black_box(&text), false));
         case("serialize", size, None, || sharp_runtime::var::serialize(black_box(&words)));
         case("var_export", size, None, || sharp_runtime::var::var_export(black_box(&words), true));
+        case("print_r", size, None, || sharp_runtime::var::print_r(black_box(&words), true));
         case("var_dump", size, None, || {
             sharp_runtime::console::ob_start();
             sharp_runtime::var::var_dump(black_box(&words));
