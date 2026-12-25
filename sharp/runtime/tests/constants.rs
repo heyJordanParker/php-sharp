@@ -30,7 +30,7 @@ fn a_class_constant_is_found_by_name_through_parents_and_interfaces() {
     declare(b"Base", b"SECRET", Visibility::Private, 4, false);
     declare(b"Base", b"HALF", Visibility::Protected, 5, false);
     names::declare_class(b"Order", std::ptr::without_provenance(64), None, std::ptr::null(), b"Base", &[]);
-    names::declare_interfaces(b"Order", &[b"Paid"]);
+    names::declare_interfaces(b"Order", &[b"Paid".to_vec()]);
     declare(b"Order", b"PAID", Visibility::Public, 1, true);
 
     assert_eq!(int(b"Order::PAID"), Some(1));
