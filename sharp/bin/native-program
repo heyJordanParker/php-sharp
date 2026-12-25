@@ -4846,6 +4846,38 @@ internal machine Status : string
     public static Status.Open enter() => Status.Open;
 }
 SHARP
+cat > app/Outcome.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Tag;
+
+[Tag("type")]
+internal sealed interface Outcome<T> { }
+SHARP
+cat > app/Done.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Key;
+
+[Key("done")]
+internal class Done<T> : Outcome<T> { }
+SHARP
+cat > app/Failed.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Key;
+
+[Key("failed")]
+internal class Failed : Outcome<int> { }
+SHARP
+cat > app/Check.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Key;
+
+[Key("check")]
+internal struct Check : Tender { }
+SHARP
 cat > app/Rank.sharp <<'SHARP'
 namespace App;
 
@@ -4952,7 +4984,25 @@ public class Commands
         this.console.writeLine(typeof(Shipment).withTag("card")?.name() ?? "-");
         this.console.writeLine(typeof(Status).withTag("completed")?.name() ?? "-");
         this.console.writeLine(typeof(Card).withTag("card")?.name() ?? "-");
+        // A variant no code names, and a generic family, whose generic variant goes by its name alone.
+        this.console.writeLine(typeof(Tender).withTag("check")?.name() ?? "-");
+        this.console.writeLine(`${this.checks(null)}`);
+        this.console.writeLine(typeof(Done<int>).tag() ?? "-");
+        this.console.writeLine(typeof(Failed).tag() ?? "-");
+        this.console.writeLine(typeof(Outcome<int>).tag() ?? "-");
+        this.console.writeLine(typeof(Outcome<int>).withTag("done")?.name() ?? "-");
+        this.console.writeLine(typeof(Outcome<int>).withTag("failed")?.name() ?? "-");
+        this.console.writeLine(typeof(Outcome<string>).withTag("done")?.name() ?? "-");
+        this.console.writeLine(typeof(Outcome<string>).withTag("failed")?.name() ?? "-");
+        this.console.writeLine(`${typeof(Outcome<int>).withTag("done") == typeof(Done<int>)}`);
+        this.console.writeLine(typeof(Outcome<Any?>).withTag("done")?.name() ?? "-");
+        this.console.writeLine(typeof(Outcome<Any?>).withTag("failed")?.name() ?? "-");
+        const generic = typeof(Outcome<int>).withTag("done");
+        this.console.writeLine(generic?.typeArguments().map(one => one.name()).join(",") ?? "-");
+        this.console.writeLine(generic?.genericDefinition()?.name() ?? "-");
     }
+
+    private bool checks(Check? check) => check == null;
 
     private void cases(Class<Any?> type)
     {
@@ -5086,6 +5136,20 @@ App.Card
 App.Letter
 -
 App.Status.Completed
+-
+App.Check
+true
+done
+failed
+-
+-
+App.Failed
+-
+-
+false
+App.Done
+-
+-
 -
 OUTPUT
 echo "The native program's class names ran as expected."
