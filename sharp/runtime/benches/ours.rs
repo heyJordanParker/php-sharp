@@ -763,7 +763,8 @@ fn multibyte() {
         case("mb_strcut", size, None, || mb::mb_strcut(black_box(&text), 2, Some(16), None, &mut |_| {}));
         let value = Mixed::text(&text);
         case("mb_check_encoding", size, None, || mb::mb_check_encoding(black_box(&value), None, &mut |_| {}));
-        case("mb_scrub", size, None, || mb::mb_scrub(black_box(&text), None, &mut |_| {}));
+        let held = Text::new(text.clone());
+        case("mb_scrub", size, None, || mb::mb_scrub(black_box(&held), None, &mut |_| {}));
         case("mb_ord", size, None, || mb::mb_ord(black_box("世".as_bytes()), None, &mut |_| {}));
         case("mb_chr", size, None, || mb::mb_chr(black_box(0x4E16), None, &mut |_| {}));
         let from = Mixed::text(b"UTF-8");

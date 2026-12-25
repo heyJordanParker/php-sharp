@@ -1265,23 +1265,20 @@ pub fn mb_chr(code: i64, encoding: Option<&[u8]>, warn: &mut Warn<'_>) -> Result
     Ok((errors == 0).then_some(converted))
 }
 
-/// PHP's `mb_scrub`: the text with each broken byte replaced.
+/// PHP's `mb_scrub`: the text with each broken byte replaced, and the text itself where it is valid UTF-8, which a
+/// `string` keeps once checked.
 ///
 /// # Errors
 ///
 /// Returns PHP's `ValueError` for an encoding PHP does not know.
-pub fn mb_scrub<T>(chars: &T, encoding: Option<&[u8]>, warn: &mut Warn<'_>) -> Result<Vec<u8>, ValueError>
-where
-    T: Chars + ?Sized,
-{
+pub fn mb_scrub(text: &Text, encoding: Option<&[u8]>, warn: &mut Warn<'_>) -> Result<Text, ValueError> {
     let encoding = encoding_of(encoding, "mb_scrub", 2, warn)?;
-    let text = chars.chars_bytes();
-    if as_utf8(chars, encoding).is_some() {
-        return Ok(text.to_vec());
+    if as_utf8(text, encoding).is_some() {
+        return Ok(text.clone());
     }
     let settings = settings();
 
-    Ok(convert(text, encoding, encoding, settings.mode, settings.substitute).0)
+    Ok(Text::new(convert(text, encoding, encoding, settings.mode, settings.substitute).0))
 }
 
 fn valid<T>(chars: &T, encoding: &Encoding) -> bool

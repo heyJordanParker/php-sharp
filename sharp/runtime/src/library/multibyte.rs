@@ -13,6 +13,7 @@ use crate::ini;
 use crate::mbstring;
 use crate::mixed::Mixed;
 use crate::names;
+use crate::value::Text;
 
 /// `STR_PAD_RIGHT`, the side `mb_str_pad` pads where the call names none.
 const PAD_RIGHT: i64 = 1;
@@ -129,10 +130,14 @@ pub(super) const MULTIBYTE: &[(&str, Function)] = &[
         Ok(character.map_err(thrown)?.map_or(Mixed::Bool(false), written))
     }),
     ("mb_scrub(string $string, ?string $encoding=)", |a| {
-        let text = bytes(at(a, 0));
-        let scrubbed = mbstring::mb_scrub(text.as_slice(), encoding(a, 1).as_deref(), &mut names::warn);
+        // A `string` is passed as it is, with what it keeps of its bytes.
+        let text = match at(a, 0) {
+            Mixed::String(text) => text.clone(),
+            other => Text::new(bytes(other)),
+        };
+        let scrubbed = mbstring::mb_scrub(&text, encoding(a, 1).as_deref(), &mut names::warn);
 
-        Ok(written(scrubbed.map_err(thrown)?))
+        Ok(Mixed::String(scrubbed.map_err(thrown)?))
     }),
     ("mb_check_encoding(array|string|null $value=, ?string $encoding=)", |a| {
         let value = a.first().cloned().unwrap_or(Mixed::Null);
