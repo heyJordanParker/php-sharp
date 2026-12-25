@@ -1739,6 +1739,29 @@ printf 404
 CURL
   chmod +x "$fake/sharp/bin/"* "$fake/tools/"*
 }
+# A builder's own test build on x86_64 Linux keeps incremental state, and no CI run does, which sets GITHUB_REPOSITORY,
+# nor any other machine. A copy of the build scripts runs with a cargo that writes down what `cargo test` was given.
+build_mago_keeps_incremental_state_for_a_builder() {
+  local fake="$TMPDIR/build-mago-incremental" said=''
+  rm -rf "$fake"
+  fake_build_mago "$fake"
+  sed -i.bak 's/^case \$1 in$/[[ $1 != test ]] || echo "${CARGO_INCREMENTAL:-unset}" > "$FAKE_SAW"\n&/' "$fake/tools/cargo"
+  printf '#!/bin/sh\nif [ "$1" = -sm ]; then echo "$FAKE_MACHINE"; else exec /usr/bin/uname "$@"; fi\n' > "$fake/tools/uname"
+  chmod +x "$fake/tools/uname"
+  saw() {
+    rm -f "$fake/saw"
+    env -u SHARP_RECORDED -u CARGO_INCREMENTAL -u GITHUB_REPOSITORY PATH="$fake/tools:$PATH" FAKE_TOOLS="$fake/tools" \
+      MAGO_ENGINE="$fake/engine" FAKE_SAW="$fake/saw" FAKE_MACHINE="$1" ${2:+"$2"} \
+      "$fake/sharp/bin/build-mago" > "$fake/said" 2>&1 || true
+    cat "$fake/saw" 2> /dev/null || echo none
+  }
+  said="$(saw 'Linux x86_64') $(saw 'Linux x86_64' GITHUB_REPOSITORY=owner/name) $(saw 'Linux aarch64')"
+  if [[ $said != '1 unset unset' ]]; then
+    echo "build_mago_keeps_incremental_state_for_a_builder: cargo test saw CARGO_INCREMENTAL $said, not 1 unset unset:" >&2
+    cat "$fake/said" >&2
+    return 1
+  fi
+}
 # A tree's `packages` folder keeps the package of each mode's current recipe of the third-party crates, as Homebrew's
 # cleanup keeps the current version of each formula and removes the older bottles, and the staging folder a killed run
 # left is gone. A copy of the build scripts runs with a cargo that stages one unit: its runs of the release and tests
@@ -1959,6 +1982,7 @@ gate_workflows() {
   step docker_run_keeps_linux_builds_in_a_volume
   step docker_run_runs_in_place_inside_its_image
   step jobs_suit_the_machine
+  step build_mago_keeps_incremental_state_for_a_builder
   step release_notes
   step release_notes_reads_a_long_history
   step land_patch_reaches_a_release_commit_beyond_a_shallow_fetch
