@@ -21,6 +21,7 @@ use crate::names;
 use crate::value::Key;
 use crate::value::Keyed;
 use crate::value::List;
+use crate::value::Reference;
 use crate::value::Slot;
 use crate::value::Text;
 
@@ -699,6 +700,9 @@ pub struct Words {
 thread_local! {
     /// The values the running call chain carries, spec section 34, the nearest last. A thread runs one chain at a time.
     static SCOPES: RefCell<Vec<(Vec<u8>, Mixed)>> = const { RefCell::new(Vec::new()) };
+    /// The dispatches each `Database.transaction` holds, spec section 29, at the number that names its hold, or none
+    /// once it closed.
+    static HELD_EMITS: RefCell<Vec<Option<Vec<Reference>>>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Holds `value` under `key` until `sharp_scope_leave`.
@@ -732,9 +736,69 @@ pub extern "C" fn sharp_scope_value(key: ManuallyDrop<Text>) -> Words {
     Words { word, tag }
 }
 
-/// Ends every scope, for a request that ended with no `finally` run.
+/// The hold an `emit` joins, which the scope of its transaction names under `sharp.emits`.
+fn open_hold() -> Option<usize> {
+    SCOPES.with_borrow(|scopes| match scopes.iter().rev().find(|(name, _)| name.as_slice() == b"sharp.emits") {
+        Some((_, Mixed::Int(number))) => usize::try_from(*number).ok(),
+        _ => None,
+    })
+}
+
+/// Opens a hold for the transaction `Database.transaction` begins, and gives the number that names it.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_emits_hold() -> i64 {
+    HELD_EMITS.with_borrow_mut(|holds| {
+        holds.push(Some(Vec::new()));
+
+        i64::try_from(holds.len() - 1).unwrap_or(i64::MAX)
+    })
+}
+
+/// Keeps `dispatch`, an `Async` that has not run, in the open hold, and says whether there is one.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_emit_held(dispatch: ManuallyDrop<Reference>) -> bool {
+    let number = open_hold();
+
+    HELD_EMITS.with_borrow_mut(|holds| match number.and_then(|number| holds.get_mut(number)?.as_mut()) {
+        Some(hold) => {
+            hold.push(Reference::clone(&dispatch));
+
+            true
+        }
+        None => false,
+    })
+}
+
+/// Closes a hold once its transaction commits: its dispatches join the hold of the transaction around it, or, when
+/// there is none, are given to run in the order they were emitted.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_emits_release(number: i64) -> List<Reference> {
+    let outer = open_hold();
+    let released = HELD_EMITS.with_borrow_mut(|holds| {
+        let number = usize::try_from(number).ok();
+        let mut released = number.and_then(|number| holds.get_mut(number)?.take()).unwrap_or_default();
+        if let Some(hold) = outer.and_then(|outer| holds.get_mut(outer)?.as_mut()) {
+            hold.append(&mut released);
+        }
+
+        released
+    });
+
+    List::new(released)
+}
+
+/// Closes a hold once its transaction rolls back, so no listener hears what it held.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_emits_drop(number: i64) -> bool {
+    let held = HELD_EMITS.with_borrow_mut(|holds| holds.get_mut(usize::try_from(number).ok()?)?.take());
+
+    held.is_some()
+}
+
+/// Ends every scope and hold, for a request that ended with no `finally` run.
 pub fn end_scopes() {
     SCOPES.with_borrow_mut(Vec::clear);
+    HELD_EMITS.with_borrow_mut(Vec::clear);
 }
 
 /// `spl_object_id`: an id no other object has while this one lives, as PHP's.
