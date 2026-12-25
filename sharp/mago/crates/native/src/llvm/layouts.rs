@@ -53,12 +53,16 @@ pub(super) fn header(context: &Context) -> StructType<'_> {
     context.struct_type(&[context.i64_type().into(), context.ptr_type(AddressSpace::default()).into()], false)
 }
 
-/// The first entries of an object's table: what frees it, what visits what it holds, and what `Json.encode` writes.
+/// The first entries of an object's table: what frees it, what visits what it holds, what `Json.encode` writes, and its
+/// class value.
 pub(super) fn table(context: &Context) -> StructType<'_> {
     let pointer = context.ptr_type(AddressSpace::default());
 
-    context.struct_type(&[pointer.into(), pointer.into(), pointer.into()], false)
+    context.struct_type(&[pointer.into(), pointer.into(), pointer.into(), pointer.into()], false)
 }
+
+/// Where [`table`] holds the class value.
+pub(super) const CLASS_VALUE: u32 = 3;
 
 /// A `string`: its bytes, their length, the `string` whose buffer it views, and its hash as a key.
 pub(super) fn string(context: &Context) -> StructType<'_> {

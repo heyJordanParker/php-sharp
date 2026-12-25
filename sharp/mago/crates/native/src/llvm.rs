@@ -507,10 +507,6 @@ impl<'context> ExceptionLayout<'context> {
     }
 }
 
-/// Where a class's table holds its class value, and where the methods of its interface slots start.
-const CLASS_VALUE: u64 = 3;
-const METHODS: u64 = 4;
-
 /// The bytes of `text` as a constant, and their length.
 fn constant_text<'context>(
     context: &'context Context,
@@ -2221,10 +2217,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 let header = layouts::header(self.context);
                 let held = self.builder.build_struct_gep(header, object.into_pointer_value(), 1, "")?;
                 let table = self.builder.build_load(pointer, held, "")?.into_pointer_value();
-                let position = self.context.i64_type().const_int(CLASS_VALUE, false);
-                // SAFETY: the table of each class of the program holds its class value, and the front end reads the
-                // class value of no other object.
-                let entry = unsafe { self.builder.build_gep(pointer, table, &[position], "")? };
+                let entries = layouts::table(self.context);
+                let entry = self.builder.build_struct_gep(entries, table, layouts::CLASS_VALUE, "")?;
                 let value = self.builder.build_load(pointer, entry, "")?;
                 self.retain(value)?;
                 self.release(object)?;
@@ -2537,9 +2531,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let header = layouts::header(self.context);
         let held = self.builder.build_struct_gep(header, object.into_pointer_value(), 1, "")?;
         let table = self.builder.build_load(pointer, held, "")?.into_pointer_value();
-        // An object's table starts with its function that frees, its function that visits, its `Json.encode` entry and
-        // its class value, so the slots start after them.
-        let position = self.context.i64_type().const_int(slot as u64 + METHODS, false);
+        // An object's table starts with `layouts::table`'s entries, so the slots start after them.
+        let entries = layouts::table(self.context).count_fields();
+        let position = self.context.i64_type().const_int(slot as u64 + u64::from(entries), false);
         // SAFETY: every class's table holds an entry for each slot, and the front end numbers no other.
         let entry = unsafe { self.builder.build_gep(pointer, table, &[position], "")? };
         let method = self.builder.build_load(pointer, entry, "")?.into_pointer_value();
