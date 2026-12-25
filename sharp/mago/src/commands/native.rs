@@ -145,6 +145,13 @@ fn compile_library(database: &mut Database<'_>) {
         });
         called.extend(classes);
         named.extend(heritage(program, &names));
+        // `List<T>.parse` gives a `Result`, whose failure is a `ParseError`.
+        let generic = Node::Program(program).filter_map(|node| {
+            matches!(node, Node::MethodCall(call) if matches!(call.object, Expression::GenericClass(_))).then_some(())
+        });
+        if !generic.is_empty() {
+            called.extend([b"sharp\\result".to_vec(), b"sharp\\parseerror".to_vec()]);
+        }
         // A call of an extension's method names no class, so each method call takes the classes of `string`'s and
         // `List`'s.
         if Node::Program(program).filter_map(|node| matches!(node, Node::MethodCall(_)).then_some(())).len() > 0 {

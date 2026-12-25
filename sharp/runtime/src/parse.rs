@@ -1,0 +1,313 @@
+//! What `parse` reads: a value of any type into the type a shape names, as compiled code holds it, with each part that
+//! doesn't fit under its path, spec section 10.
+
+use std::mem::ManuallyDrop;
+
+use crate::mixed::Mixed;
+use crate::number::float_text;
+use crate::value::Key;
+use crate::value::Keyed;
+use crate::value::List;
+use crate::value::Reference;
+use crate::value::Slot;
+use crate::value::Text;
+use crate::value::give_up;
+
+/// The bytes of a `string` a problem quotes.
+const QUOTED: usize = 40;
+
+/// Reads the value of any type at `value` into the type of the shape, as [`parse`] does.
+///
+/// It writes what it read to `out` when every part fits, and else gives `problems` what [`parse`] says.
+///
+/// # Safety
+///
+/// `value` points at a value of any type, `shape` at `length` bytes, `problems` holds none, and `out` at a slot that
+/// holds nothing.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_parse(
+    value: *const Slot,
+    shape: *const u8,
+    length: usize,
+    problems: &mut Option<Keyed>,
+    out: *mut Slot,
+) -> bool {
+    // SAFETY: the caller's contract above.
+    let shape = unsafe { std::slice::from_raw_parts(shape, length) };
+    // SAFETY: the caller's contract above.
+    let value = Mixed::of_slot(&unsafe { value.read() });
+    match parse(&value, shape) {
+        Ok(held) => {
+            // SAFETY: the caller's contract above.
+            unsafe { out.write(held) };
+            true
+        }
+        Err(found) => {
+            *problems = Some(found);
+            false
+        }
+    }
+}
+
+/// Reads `value` into the type of the shape, as compiled code holds it.
+///
+/// A shape is one [`crate::any::sharp_box`] takes, of no object and no `Set` of other than `int`s or `string`s, whose
+/// `Map`s have `string` keys, and whose `List`s hold no `T?`.
+///
+/// # Errors
+///
+/// Each part that doesn't fit the shape, under its path, as a `Map<string, string>`.
+pub fn parse(value: &Mixed, shape: &[u8]) -> Result<Slot, Keyed> {
+    let mut reader = Reader { problems: Keyed::new(true), failed: false };
+    match reader.read(value, shape, "") {
+        Some(held) if !reader.failed => Ok(held),
+        held => {
+            drop_held(held, shape);
+            Err(reader.problems)
+        }
+    }
+}
+
+struct Reader {
+    problems: Keyed,
+    failed: bool,
+}
+
+impl Reader {
+    /// The value of the shape that `value` builds, or none where a part of it doesn't fit.
+    fn read(&mut self, value: &Mixed, shape: &[u8], path: &str) -> Option<Slot> {
+        match shape {
+            [b'?', held @ ..] => match (value, held) {
+                (Mixed::Null, _) => Some([0, 0]),
+                (_, [b'i' | b'f' | b'b']) => {
+                    let [word, _] = self.named(value, held, shape, path)?;
+                    Some([word, 1])
+                }
+                _ => self.named(value, held, shape, path),
+            },
+            _ => self.named(value, shape, shape, path),
+        }
+    }
+
+    /// As [`Reader::read`], a value that doesn't fit at all being refused as the type of `named`.
+    fn named(&mut self, value: &Mixed, shape: &[u8], named: &[u8], path: &str) -> Option<Slot> {
+        let held = match (shape, value) {
+            ([b'i'], Mixed::Int(int)) => Some([int.cast_unsigned(), 0]),
+            ([b'f'], Mixed::Float(float)) => Some([float.to_bits(), 0]),
+            #[allow(clippy::cast_precision_loss)]
+            ([b'f'], Mixed::Int(int)) => Some([(*int as f64).to_bits(), 0]),
+            ([b'b'], Mixed::Bool(bool)) => Some([u64::from(*bool), 0]),
+            ([b's'], Mixed::String(text)) => Some([pointer(text.clone()), 0]),
+            ([b'a'], value) => Some(value.clone().into_slot()),
+            ([b'L', element @ ..], Mixed::Array(array)) => {
+                let entries: Vec<(Key, Mixed)> = array.iter().collect();
+                let listed = entries.iter().enumerate().all(|(at, (key, _))| i64::try_from(at) == Ok(word(key)));
+                if !listed {
+                    return self.refuse(value, named, path);
+                }
+                let elements = entries.iter().enumerate();
+                let read: Vec<Option<Slot>> =
+                    elements.map(|(at, (_, each))| self.read(each, element, &format!("{path}[{at}]"))).collect();
+
+                list_of(read, element)
+            }
+            ([b'S', element @ ..], Mixed::Array(_) | Mixed::Set(_)) => {
+                let entries: Vec<Mixed> = match value {
+                    Mixed::Array(array) => array.iter().map(|(_, each)| each).collect(),
+                    Mixed::Set(table) => table.iter().map(|(key, _)| of_key(key)).collect(),
+                    _ => Vec::new(),
+                };
+                let mut table = Keyed::new(false);
+                for (at, each) in entries.iter().enumerate() {
+                    match (self.read(each, element, &format!("{path}[{at}]")), each) {
+                        (Some([word, _]), Mixed::Int(_)) => {
+                            table.put(Key::Word(word.cast_signed()), [0, 0]);
+                        }
+                        (Some(held), Mixed::String(text)) => {
+                            table.put(Key::Text(text.clone()), [0, 0]);
+                            drop_held(Some(held), element);
+                        }
+                        _ => {}
+                    }
+                }
+
+                Some([pointer(table), 0])
+            }
+            ([b'M', b's', element @ ..], Mixed::Array(_) | Mixed::Map(_)) => {
+                let entries: Vec<(Key, Mixed)> = match value {
+                    Mixed::Array(array) => array.iter().collect(),
+                    Mixed::Map(table) => {
+                        table.iter().map(|(key, slot)| (key.clone(), Mixed::of_slot(&[slot[0], slot[1]]))).collect()
+                    }
+                    _ => Vec::new(),
+                };
+                let mut table = if element == b"a" { Keyed::of_mixed() } else { Keyed::new(is_counted(element)) };
+                for (key, each) in entries {
+                    // PHP's array makes an `int` of a key of digits, which a JSON object's key is not. A `Map`'s own
+                    // `int` key stays one.
+                    let name = match &key {
+                        Key::Text(text) => Some(text.clone()),
+                        Key::Word(word) if matches!(value, Mixed::Array(_)) => {
+                            Some(Text::new(word.to_string().into_bytes()))
+                        }
+                        Key::Word(word) => {
+                            let at = format!("{path}[\"{word}\"]");
+                            self.refuse(&Mixed::Int(*word), b"s", &at);
+                            None
+                        }
+                    };
+                    let Some(name) = name else { continue };
+                    let at = format!("{path}[\"{}\"]", String::from_utf8_lossy(&name));
+                    if let Some(held) = self.read(&each, element, &at) {
+                        table.put(Key::Text(name), held);
+                    }
+                }
+
+                Some([pointer(table), 0])
+            }
+            _ => None,
+        };
+
+        match held {
+            Some(held) => Some(held),
+            None => self.refuse(value, named, path),
+        }
+    }
+
+    /// Records that `value` at `path` is not of the type of the shape.
+    fn refuse(&mut self, value: &Mixed, shape: &[u8], path: &str) -> Option<Slot> {
+        self.failed = true;
+        let mut problem = format!("expected {}, got ", name(shape).0).into_bytes();
+        describe(value, &mut problem);
+        let path = Text::new(path.as_bytes().to_vec());
+        self.problems.put(Key::Text(path), [pointer(Text::new(problem)), 0]);
+
+        None
+    }
+}
+
+/// The type the shape at the start of `shape` names, as PHP# writes it, and what follows it.
+fn name(shape: &[u8]) -> (String, &[u8]) {
+    match shape {
+        [b'i', rest @ ..] => ("int".to_owned(), rest),
+        [b'f', rest @ ..] => ("float".to_owned(), rest),
+        [b'b', rest @ ..] => ("bool".to_owned(), rest),
+        [b's', rest @ ..] => ("string".to_owned(), rest),
+        [b'?', held @ ..] => {
+            let (held, rest) = name(held);
+            (format!("{held}?"), rest)
+        }
+        [b'L', element @ ..] => {
+            let (element, rest) = name(element);
+            (format!("List<{element}>"), rest)
+        }
+        [b'S', element @ ..] => {
+            let (element, rest) = name(element);
+            (format!("Set<{element}>"), rest)
+        }
+        [b'M', _, value @ ..] => {
+            let (value, rest) = name(value);
+            (format!("Map<string, {value}>"), rest)
+        }
+        [_, rest @ ..] => ("Any?".to_owned(), rest),
+        [] => (String::new(), shape),
+    }
+}
+
+/// What a problem says the value is.
+fn describe(value: &Mixed, out: &mut Vec<u8>) {
+    match value {
+        Mixed::Null => out.extend_from_slice(b"null"),
+        Mixed::Bool(bool) => out.extend_from_slice(format!("bool {bool}").as_bytes()),
+        Mixed::Int(int) => out.extend_from_slice(format!("int {int}").as_bytes()),
+        Mixed::Float(float) => {
+            out.extend_from_slice(b"float ");
+            out.extend(float_text(*float, None));
+        }
+        Mixed::String(text) => {
+            out.extend_from_slice(b"string '");
+            out.extend_from_slice(&text[..text.len().min(QUOTED)]);
+            out.extend_from_slice(if text.len() > QUOTED { "…'".as_bytes() } else { b"'" });
+        }
+        Mixed::Array(array) => {
+            let listed = array.iter().enumerate().all(|(at, (key, _))| i64::try_from(at) == Ok(word(&key)));
+            out.extend_from_slice(if listed { b"List" } else { b"Map" });
+        }
+        Mixed::Map(_) => out.extend_from_slice(b"object Map"),
+        Mixed::Set(_) => out.extend_from_slice(b"object Set"),
+        Mixed::Object(_) | Mixed::Resource(_) => out.extend_from_slice(b"object"),
+    }
+}
+
+/// The `int` a key is, or -1 for a `string`, which no place in a list is.
+fn word(key: &Key) -> i64 {
+    match key {
+        Key::Word(word) => *word,
+        Key::Text(_) => -1,
+    }
+}
+
+fn of_key(key: &Key) -> Mixed {
+    match key {
+        Key::Word(word) => Mixed::Int(*word),
+        Key::Text(text) => Mixed::String(text.clone()),
+    }
+}
+
+/// Whether a value of the shape is one pointer to a counted object.
+fn is_counted(shape: &[u8]) -> bool {
+    matches!(shape, [b's' | b'L' | b'S' | b'M', ..] | [b'?', b's' | b'L' | b'S' | b'M', ..])
+}
+
+/// The pointer a counted value is, whose holder whatever keeps it becomes.
+fn pointer<T>(value: T) -> u64 {
+    let value = ManuallyDrop::new(value);
+    // SAFETY: every counted value is one pointer.
+    unsafe { std::mem::transmute_copy::<ManuallyDrop<T>, usize>(&value) as u64 }
+}
+
+/// The counted value whose pointer `word` is, which takes its holder.
+///
+/// # Safety
+///
+/// `word` is a pointer [`pointer`] gave, which nothing else drops.
+unsafe fn reference(word: u64) -> Reference {
+    // SAFETY: the caller's contract above.
+    unsafe { std::mem::transmute_copy::<usize, Reference>(&(word as usize)) }
+}
+
+/// Drops a value of the shape that nothing keeps.
+fn drop_held(held: Option<Slot>, shape: &[u8]) {
+    let Some(held) = held else { return };
+    if matches!(shape, [b'a'] | [b'?', b'a']) {
+        give_up(held);
+    } else if is_counted(shape) && held[0] != 0 {
+        // SAFETY: a counted value holds its pointer, which only this drops.
+        drop(unsafe { reference(held[0]) });
+    }
+}
+
+/// The `List` of the elements of the shape, or none where one of them didn't fit.
+fn list_of(read: Vec<Option<Slot>>, element: &[u8]) -> Option<Slot> {
+    if read.iter().any(Option::is_none) {
+        for held in read {
+            drop_held(held, element);
+        }
+        // The elements' own problems say what is wrong.
+        return Some([pointer(List::<i64>::new(Vec::new())), 0]);
+    }
+    let slots = read.into_iter().flatten();
+    let list = match element {
+        [b'i' | b'f'] => pointer(List::new(slots.map(|[word, _]| word.cast_signed()).collect())),
+        [b'b'] => pointer(List::new(slots.map(|[word, _]| word != 0).collect())),
+        [b'a'] => {
+            let values: Vec<Slot> = slots.collect();
+            // SAFETY: each slot is a value of any type the list alone holds.
+            pointer(unsafe { crate::value::sharp_list_mixed(values.as_ptr(), values.len()) })
+        }
+        // SAFETY: each slot holds the pointer of a counted value the list alone holds.
+        _ => pointer(List::new(slots.map(|[word, _]| unsafe { reference(word) }).collect::<Vec<Reference>>())),
+    };
+
+    Some([list, 0])
+}
