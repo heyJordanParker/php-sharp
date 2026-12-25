@@ -55,17 +55,26 @@ pub struct NativeCommand {
     /// The class whose `value(line, value)` calls write the value, for `sharp/bin/spec`.
     #[arg(long, value_name = "CLASS")]
     pub records: Option<String>,
+
+    /// Writes the program that runs the project's tests, as `sharp test` reads it.
+    #[arg(long)]
+    pub tests: bool,
 }
 
 impl NativeCommand {
-    pub fn execute(self, configuration: Configuration, color_choice: ColorChoice) -> Result<ExitCode, Error> {
+    pub fn execute(self, mut configuration: Configuration, color_choice: ColorChoice) -> Result<ExitCode, Error> {
+        // The tests are sources of the test program alone, as they are of `sharp test` alone.
+        if self.tests {
+            let tests = std::mem::take(&mut configuration.test_paths);
+            configuration.source.paths.extend(tests);
+        }
         let orchestrator = create_orchestrator(&configuration, color_choice, false, false);
         let mut database = orchestrator.load_database(&configuration.source.workspace, true, None, None)?;
-        compile_library(&mut database);
+        compile_library(&mut database, self.tests);
         let mut server = Server::new(database.into_static(), decode_prelude, server_settings(&orchestrator));
         server.analyze_changed()?;
         let sources = |file: &File| {
-            file.name.starts_with(b"app/") || file.is_standard_library && file.file_type == FileType::Host
+            is_compiled(file, self.tests) || file.is_standard_library && file.file_type == FileType::Host
         };
         let mut declared = Vec::new();
         let mut bindings = Vec::new();
@@ -86,7 +95,7 @@ impl NativeCommand {
         // it lowers the program again until it finds no more.
         let mut used = BTreeSet::new();
         let program = loop {
-            let tables = match front::Tables::new(declared.clone(), &used, self.records.as_deref(), &bindings) {
+            let tables = match front::Tables::new(declared.clone(), &used, self.records.as_deref(), &bindings, self.tests) {
                 Ok(tables) => tables,
                 Err(message) => return Ok(refuse(&message)),
             };
@@ -312,6 +321,11 @@ impl Named {
     }
 }
 
+/// Whether the program holds the project's file: each under `app/`, and in a test program each under `tests/`.
+fn is_compiled(file: &File, tests: bool) -> bool {
+    file.name.starts_with(b"app/") || tests && file.name.starts_with(b"tests/")
+}
+
 /// The class the type names.
 fn named(names: &ResolvedNames<'_>, hint: &Hint<'_>) -> Option<Vec<u8>> {
     match hint {
@@ -322,13 +336,13 @@ fn named(names: &ResolvedNames<'_>, hint: &Hint<'_>) -> Option<Vec<u8>> {
 
 /// Makes each file of the standard library whose class the program names a source file, so it compiles into the
 /// program as the app's own do.
-fn compile_library(database: &mut Database<'_>) {
+fn compile_library(database: &mut Database<'_>, tests: bool) {
     let module = database
         .files()
         .find(|file| file.is_standard_library && file.name.to_ascii_lowercase().ends_with(b"/sharp/module.sharp"))
         .map(|file| (*file).clone());
     let mut named = Named::default();
-    for file in database.files().filter(|file| file.name.starts_with(b"app/")) {
+    for file in database.files().filter(|file| is_compiled(file, tests)) {
         named.read(&file, true);
     }
     // A library class the program compiles brings the classes it makes and names after `:`.
@@ -338,7 +352,8 @@ fn compile_library(database: &mut Database<'_>) {
         if let Some(module) = &module {
             binds |= named.bind(module);
         }
-        let followed = Named { made: named.made.clone(), extended: named.extended.clone(), ..Named::default() };
+        let (called, made) = (named.called.clone(), named.made.clone());
+        let followed = Named { called, made, extended: named.extended.clone(), ..Named::default() };
         let found: Vec<File> =
             followed.files(database).into_iter().filter(|file| read.insert(file.name.clone())).collect();
         if found.is_empty() {

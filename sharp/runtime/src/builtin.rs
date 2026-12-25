@@ -450,6 +450,11 @@ pub unsafe extern "C" fn sharp_keep_arguments(count: i32, values: *const *const 
     let _ = ARGUMENTS.set(arguments.collect());
 }
 
+/// The process's arguments, which `main` kept.
+pub(crate) fn arguments() -> &'static [Vec<u8>] {
+    ARGUMENTS.get().map_or(&[], Vec::as_slice)
+}
+
 /// The process's arguments, as `Environment.arguments` gives them.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_command_line() -> List<Text> {

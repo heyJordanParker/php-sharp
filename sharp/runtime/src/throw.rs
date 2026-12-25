@@ -57,7 +57,37 @@ impl Text {
 }
 
 /// How many exception types `Sharp` has, whose tags come before those of the program's own classes.
-const SHARP_TYPES: i64 = 7;
+const SHARP_TYPES: i64 = 8;
+
+impl Exception {
+    /// What a test that threw it reports, as `sharp test` writes it for PHP: a failed check at the check's line, and
+    /// any other exception where it was thrown, with its class.
+    ///
+    /// # Safety
+    ///
+    /// The exception's name and file point at their bytes, and its message is a `string`.
+    #[must_use]
+    pub unsafe fn failure(&self, check_file: &str, check_line: i64) -> String {
+        // SAFETY: the caller's contract above.
+        let name = unsafe { self.name.read() };
+        // SAFETY: the caller's contract above.
+        let file = unsafe { self.file.read() };
+        let message = String::from_utf8_lossy(&self.message);
+        if name.ends_with("ExpectationFailed") {
+            let said = message.strip_prefix("Expectation failed: ").unwrap_or(&message);
+
+            return format!("{}:{check_line}: {said}", whole(check_file));
+        }
+        let namespace = if self.kind < SHARP_TYPES { "Sharp\\" } else { "" };
+
+        format!("{}:{}: {namespace}{name}: {message}", whole(&file), self.line)
+    }
+}
+
+/// The path from the folder the tests run in, which is the project's.
+fn whole(file: &str) -> String {
+    std::env::current_dir().map_or_else(|_| file.to_owned(), |folder| folder.join(file).display().to_string())
+}
 
 /// The name of the exception's class, as PHP# writes it.
 ///

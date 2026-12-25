@@ -133,6 +133,12 @@ impl std::fmt::Display for Unsupported {
 /// The file whose class's `main` method the program runs.
 pub const PROGRAM: &str = "app/Commands.sharp";
 
+/// The attribute that marks a method `sharp test` runs.
+const TEST: &[u8] = b"Sharp\\Testing\\Test";
+
+/// The class of the checks of a test.
+const EXPECT: &[u8] = b"Sharp\\Testing\\Expect";
+
 /// The name of the method `operator ==` runs as.
 const EQUALITY: &[u8] = b"op_Equality";
 
@@ -596,6 +602,8 @@ struct DeclaredMethod {
     when_used: bool,
     /// Whether its first parameter is the receiver of its `extension` block, which a call on a value passes.
     receives: bool,
+    /// Whether `sharp test` runs it, as `[Test]` marks it.
+    test: bool,
 }
 
 /// Every class of the program, with the ids of its class and of its functions.
@@ -1202,6 +1210,7 @@ impl Tables {
         used: &BTreeSet<Specialization>,
         records: Option<&str>,
         bindings: &[Bound],
+        tests: bool,
     ) -> Result<Self, String> {
         let unknown = |name: &[u8]| format!("The type of `{}` is not compiled yet.", String::from_utf8_lossy(name));
         let (interfaces, declared): (Vec<Declared>, Vec<Declared>) =
@@ -1270,6 +1279,7 @@ impl Tables {
         let mut holds = Vec::new();
         let mut equality_functions = Vec::new();
         let mut entry_point = None;
+        let mut tested = Vec::new();
         let mut next = 0;
         let mut expressions = HashMap::default();
         let count = instances.len();
@@ -1394,6 +1404,15 @@ impl Tables {
                         && matches!(taken.gives.unwrap_or(taken.returns), None | Some(Type::Int))
                     {
                         main = Some((function, taken.gives, taken.returns, method.is_static));
+                    }
+                    if tests && method.test {
+                        tested.push(TestMethod {
+                            instance: instance.clone(),
+                            class: template.name.clone(),
+                            method: method.name.clone(),
+                            function,
+                            gives: taken.gives,
+                        });
                     }
                     signatures.insert((instance.clone(), method.name.clone(), types), Arc::new(taken));
                 }
@@ -1583,6 +1602,28 @@ impl Tables {
                 Some(start)
             }
             None => None,
+        };
+        let start = if tests {
+            let mut container = Container {
+                bindings,
+                templates: &templates,
+                interfaces: &interfaces,
+                signatures: &signatures,
+                classes: &classes,
+                kept: None,
+                starting: false,
+                keeping: None,
+                locals: Vec::new(),
+                built: HashMap::default(),
+                choices: 0,
+                disposed: Vec::new(),
+                expressions: &mut expressions,
+                next: &mut next,
+            };
+
+            Some(test_run(&mut container, &tested)?)
+        } else {
+            start
         };
         let worker = worker.zip(kept).map(|(building, kept)| {
             let held = |&(field, dispose): &(usize, mir::FunctionId)| (kept.read(field), dispose);
@@ -2797,6 +2838,63 @@ fn getter(class: mir::ClassId, name: &[u8], field: usize, returns: Type) -> mir:
 }
 
 /// The function that runs the call of `main`, and gives what `main` gives.
+/// A `[Test]` method, which a test program runs on a new object of its class.
+struct TestMethod {
+    instance: Instance,
+    class: Vec<u8>,
+    method: Vec<u8>,
+    function: mir::FunctionId,
+    /// What an `async` method's `Async` gives.
+    gives: Option<Option<Type>>,
+}
+
+/// The body of a test program: it names the tests `sharp test` lists, then runs its share of them, each with what it
+/// threw, in the lines `sharp test` reads.
+fn test_run(container: &mut Container<'_>, tested: &[TestMethod]) -> Result<mir::Function, String> {
+    let told = |symbol, given| mir::Statement::Evaluate(mir::Expression::Runtime(symbol, Type::Bool, given));
+    // `sharp test` names a test as PHP writes its class.
+    let named = |test: &TestMethod| {
+        let class = test.class.split(|&byte| byte == b'.').collect::<Vec<_>>().join(&b'\\');
+
+        mir::Expression::Text([class.as_slice(), b"::", &test.method].concat())
+    };
+    let mut body = Vec::new();
+    for test in tested {
+        let label = mir::Expression::Text([test.method.as_slice(), b"()"].concat());
+        body.push(told("sharp_test_add", vec![named(test), label]));
+    }
+    body.push(told("sharp_test_list", Vec::new()));
+    let mut runs = Vec::new();
+    for test in tested {
+        let receiver = container.object(&test.instance)?;
+        let call = mir::Expression::Call(test.function, vec![receiver]);
+        let call = match test.gives {
+            Some(gives) => mir::Expression::Await(Box::new(call), gives),
+            None => call,
+        };
+        runs.push((named(test), call));
+    }
+    let mut locals = std::mem::take(&mut container.locals);
+    for (name, call) in runs {
+        let thrown = mir::Local(locals.len());
+        locals.push(Type::Object);
+        let failed = told("sharp_test_failed", vec![name.clone(), mir::Expression::Local(thrown)]);
+        let ran = mir::Statement::Try {
+            body: vec![mir::Statement::Evaluate(call), told("sharp_test_passed", vec![name.clone()])],
+            catches: vec![mir::Catch { types: Vec::new(), local: Some(thrown), body: vec![failed] }],
+            finally: Vec::new(),
+        };
+        let condition = mir::Expression::Runtime("sharp_test_starts", Type::Bool, vec![name]);
+        body.push(mir::Statement::If { condition, then: vec![ran], otherwise: Vec::new() });
+    }
+    body.push(mir::Statement::Return(None));
+    let mut start = start_of(mir::Expression::Null(Type::Object), None);
+    start.locals = locals;
+    start.body = body;
+
+    Ok(start)
+}
+
 fn start_of(call: mir::Expression, returns: Option<Type>) -> mir::Function {
     let body = match returns {
         Some(_) => vec![mir::Statement::Return(Some(call))],
@@ -3287,6 +3385,7 @@ impl<'program, 'check> Front<'program, 'check> {
                         takes_console: false,
                         when_used: false,
                         receives: false,
+                        test: false,
                     });
                 }
                 ClassLikeMember::Indexer(indexer) => {
@@ -3399,6 +3498,7 @@ impl<'program, 'check> Front<'program, 'check> {
             takes_console: false,
             when_used: false,
             receives: false,
+            test: false,
         })
     }
 
@@ -3441,7 +3541,24 @@ impl<'program, 'check> Front<'program, 'check> {
             takes_console: false,
             when_used: false,
             receives: false,
+            test: self.marked_test(method)?,
         })
+    }
+
+    /// Whether `[Test]` marks the method.
+    fn marked_test(&self, method: &Method<'_>) -> Result<bool, Unsupported> {
+        let attributes = method.attribute_lists.iter().flat_map(|list| list.attributes.iter());
+        for attribute in attributes {
+            if self.checked.names().get(&attribute.name).eq_ignore_ascii_case(TEST) {
+                if attribute.argument_list.as_ref().is_some_and(|list| !list.arguments.is_empty()) {
+                    return self.refuse(method, "A `[Test]` with arguments");
+                }
+
+                return Ok(true);
+            }
+        }
+
+        Ok(false)
     }
 
     /// A member of an `extension` block is the static method it runs as, whose first parameter is the receiver, and
@@ -3498,6 +3615,7 @@ impl<'program, 'check> Front<'program, 'check> {
             computed: false,
             when_used: false,
             receives: false,
+            test: false,
             is_async: false,
             yields: false,
             variadic: false,
@@ -3583,6 +3701,7 @@ impl<'program, 'check> Front<'program, 'check> {
             takes_console: false,
             when_used: false,
             receives: false,
+            test: false,
         })
     }
 
@@ -4007,6 +4126,7 @@ impl<'program, 'check> Front<'program, 'check> {
             takes_console: false,
             when_used: false,
             receives: false,
+            test: false,
         };
         let mut constructs = false;
         // Each parameter of an event is a property of it.
@@ -4163,8 +4283,9 @@ impl<'program, 'check> Front<'program, 'check> {
         methods.push(constructor);
         // PHP# writes a base class and interfaces in one list, after `:`.
         let mut implements = self.heritage(class.inheritance, &type_parameters)?;
-        let exception = implements.iter().find_map(|(base, _)| exception_of(base));
-        implements.retain(|(base, _)| exception_of(base).is_none());
+        let thrown = |base: &[u8]| exception_of(base).or_else(|| base.eq_ignore_ascii_case(b"exception").then_some(mir::Exception::Base));
+        let exception = implements.iter().find_map(|(base, _)| thrown(base));
+        implements.retain(|(base, _)| thrown(base).is_none());
         if exception.is_some() && !type_parameters.is_empty() {
             return self.refuse(class.name, "A generic exception class");
         }
@@ -4308,6 +4429,7 @@ impl<'program, 'check> Front<'program, 'check> {
                         takes_console: false,
                         when_used: false,
                         receives: false,
+                        test: false,
                     });
                     item.name.value
                 }
@@ -6500,8 +6622,55 @@ impl<'program, 'check> Front<'program, 'check> {
             | Expression::Assignment(_)
             | Expression::Instantiation(_)
             | Expression::ArrayAccess(_) => self.at(expression, written),
+            _ if self.checks(expression) => {
+                if self.compares(expression) {
+                    return self.refuse(expression, "A comparison in a check");
+                }
+
+                self.checking(expression, written)
+            }
             _ => written,
         })
+    }
+
+    /// Whether the app's code calls a method of `Expect`.
+    fn checks(&self, expression: &Expression<'_>) -> bool {
+        let Expression::Call(Call::Method(call)) = expression else {
+            return false;
+        };
+        let name = match call.object {
+            Expression::ConstantAccess(class)
+                if matches!(self.checked.names().binding(&class.name), Some(Binding::Class)) =>
+            {
+                &class.name
+            }
+            Expression::Identifier(class) => class,
+            _ => return false,
+        };
+
+        !self.checked.file().is_standard_library && self.checked.names().get(name).eq_ignore_ascii_case(EXPECT)
+    }
+
+    /// Whether the check is of a comparison, whose failure PHP# reports with each value.
+    fn compares(&self, expression: &Expression<'_>) -> bool {
+        let Expression::Call(Call::Method(call)) = expression else {
+            return false;
+        };
+        let given = call.argument_list.arguments.first();
+
+        given.is_some_and(|argument| {
+            matches!(argument.value().unparenthesized(), Expression::Binary(binary) if binary.operator.is_comparison())
+        })
+    }
+
+    /// The check, after the test program keeps its line, which a failure of it reports.
+    fn checking(&self, node: &impl HasSpan, check: mir::Expression) -> mir::Expression {
+        let file = self.checked.file();
+        let line = i64::from(file.line_number(node.span().start.offset) + 1);
+        let given = vec![mir::Expression::Text(file.name.to_vec()), mir::Expression::Int(line)];
+        let kept = mir::Expression::Runtime("sharp_test_checks", Type::Bool, given);
+
+        mir::Expression::Then(Box::new(kept), Box::new(check))
     }
 
     fn unsited(&self, body: &mut Body<'_>, expression: &Expression<'_>) -> Result<mir::Expression, Unsupported> {
@@ -9464,6 +9633,7 @@ fn declared_accessor(name: Vec<u8>, kind: Written) -> DeclaredMethod {
         takes_console: false,
         when_used: false,
         receives: false,
+        test: false,
     }
 }
 

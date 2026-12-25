@@ -5535,13 +5535,80 @@ OUTPUT
 echo "The native program's struct equality over collections ran as expected."
 }
 
+# `sharp test` reads a test program's lines: the tests of its share, then each one's start and what it threw.
+tested_program() {
+cd "$project"
+"$sharp" new console tested-app
+cd tested-app
+cat > tests/CommandsTests.sharp <<'SHARP'
+namespace Tests;
+
+import Sharp.Testing.Expect;
+import Sharp.Testing.Test;
+
+public class CommandsTests
+{
+    [Test]
+    public void holds()
+    {
+        Expect.that(this.truth(true));
+    }
+
+    [Test]
+    public void fails()
+    {
+        Expect.that(this.truth(false));
+    }
+
+    [Test]
+    public void breaks()
+    {
+        Expect.that(this.truth(true));
+        throw new InvalidOperationException("no \"count\"");
+    }
+
+    [Test]
+    public void skipped()
+    {
+        Expect.that(this.truth(false));
+    }
+
+    private bool truth(bool value) => value;
+}
+SHARP
+"$sharp" debug native "$project/tested" --tests --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+printf '["Tests\\\\CommandsTests::holds","Tests\\\\CommandsTests::fails","Tests\\\\CommandsTests::breaks"]' > list.json
+for share in "0 1" "1 2"; do
+  SHARP_TEST_LIST=list.json "$project/tested" run $share
+done > tested.out
+diff - tested.out <<OUTPUT
+
+{"cases":[{"at":0,"label":"breaks()","test":"Tests\\\\CommandsTests::breaks"},{"at":1,"label":"fails()","test":"Tests\\\\CommandsTests::fails"},{"at":2,"label":"holds()","test":"Tests\\\\CommandsTests::holds"}]}
+{"at":0,"starts":"breaks()"}
+
+{"at":0,"failure":"$PWD/tests/CommandsTests.sharp:24: Sharp\\\\InvalidOperationException: no \\"count\\""}
+{"at":1,"starts":"fails()"}
+
+{"at":1,"failure":"$PWD/tests/CommandsTests.sharp:17: Expectation failed"}
+{"at":2,"starts":"holds()"}
+
+{"at":2,"failure":null}
+
+{"cases":[{"at":1,"label":"fails()","test":"Tests\\\\CommandsTests::fails"}]}
+{"at":1,"starts":"fails()"}
+
+{"at":1,"failure":"$PWD/tests/CommandsTests.sharp:17: Expectation failed"}
+OUTPUT
+echo "The native test program's lines ran as expected."
+}
+
 # Each program above is a project of its own, so they run at once, as many as sharp/bin/jobs prints. What each said
 # prints in the order above.
 jobs="$("$root/sharp/bin/jobs")"
 mkfifo "$project/slots"
 exec 9<> "$project/slots"
 for ((slot = 0; slot < jobs; slot++)); do echo >&9; done
-programs=(commands async cycles web inherit collections any transaction parse getters accessors values tuples backed union status power members json objects cases gstat named variants library indexer yield paused closing closed headers labels database unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit hashed defaultjson refusedjson bagequal)
+programs=(commands async cycles web inherit collections any transaction parse getters accessors values tuples backed union status power members json objects cases gstat named variants library indexer yield paused closing closed headers labels database unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit hashed defaultjson refusedjson bagequal tested)
 running=()
 for program in "${programs[@]}"; do
   read -r -u 9
