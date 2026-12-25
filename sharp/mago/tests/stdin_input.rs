@@ -236,3 +236,74 @@ fn a_stdin_check_writes_nothing_of_its_content() {
     assert!(again.status.success(), "{}", String::from_utf8_lossy(&again.stderr));
     assert_eq!(newest_generation(workspace), before, "the check published a generation");
 }
+
+/// A PHP# project of one wrong type no write touches, a price, and a cart that reads the price, already built.
+fn built_shop() -> tempfile::TempDir {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    std::fs::create_dir(root.join("app")).unwrap();
+    std::fs::write(
+        root.join("composer.json"),
+        r#"{"type": "project", "require": {"php": "^8.4"}, "autoload": {"psr-4": {"App\\": "app/"}}}"#,
+    )
+    .unwrap();
+    let files = [
+        ("app/Price.sharp", "namespace App;\n\npublic class Price\n{\n    public int total() => 1;\n}\n"),
+        (
+            "app/Cart.sharp",
+            "namespace App;\n\npublic class Cart\n{\n    public int sum(Price price) => price.total();\n}\n",
+        ),
+        ("app/Bad.sharp", "namespace App;\n\npublic class Bad\n{\n    public int one() => \"one\";\n}\n"),
+    ];
+    for (name, contents) in files {
+        std::fs::write(root.join(name), contents).unwrap();
+    }
+    process::output(Command::new(sharp_bin()).arg("--workspace").arg(root).arg("build")).expect("sharp builds");
+
+    directory
+}
+
+/// The check of a pending text prints each error of that file, and of another file only what the text adds.
+#[test]
+fn a_pending_text_prints_the_errors_it_adds_to_other_files() {
+    if !can_run_sharp() {
+        return;
+    }
+    let shop = built_shop();
+
+    let renamed = "namespace App;\n\npublic class Price\n{\n    public int amount() => 1;\n}\n";
+    let (_, stdout) = run_sharp_stdin(shop.path(), "app/Price.sharp", renamed);
+
+    assert!(stdout.contains("non-existent-method") && stdout.contains("Cart.sharp"), "{stdout}");
+    assert!(!stdout.contains("Bad.sharp"), "{stdout}");
+}
+
+/// A file that is not saved yet prints what it prints once it is saved.
+#[test]
+fn a_pending_new_file_prints_what_it_prints_once_saved() {
+    if !can_run_sharp() {
+        return;
+    }
+    let shop = built_shop();
+    // A build that refuses a file prints its errors alone, so the saved side needs a project with none.
+    std::fs::remove_file(shop.path().join("app/Bad.sharp")).unwrap();
+    process::output(Command::new(sharp_bin()).arg("--workspace").arg(shop.path()).arg("build")).expect("sharp builds");
+    let fresh = "namespace App;\n\npublic class Fresh\n{\n    public int one() => 1;\n}\n";
+    let in_fresh = |stdout: &str| {
+        let (_, names) = parse_issues_json(stdout).expect("a JSON report");
+        names.iter().filter(|name| name.ends_with("Fresh.sharp")).count()
+    };
+
+    let (_, pending) = run_sharp_stdin(shop.path(), "app/Fresh.sharp", fresh);
+    std::fs::write(shop.path().join("app/Fresh.sharp"), fresh).unwrap();
+    let saved = process::output(Command::new(sharp_bin()).arg("--workspace").arg(shop.path()).args([
+        "build",
+        "--reporting-format",
+        "json",
+    ]))
+    .expect("sharp builds");
+    let saved = String::from_utf8_lossy(&saved.stdout);
+
+    assert_ne!(in_fresh(&saved), 0, "{saved}");
+    assert_eq!(in_fresh(&pending), in_fresh(&saved), "{pending}\n{saved}");
+}

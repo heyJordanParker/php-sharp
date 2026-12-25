@@ -2666,34 +2666,35 @@ impl IncrementalAnalysisService {
     /// This avoids storing a separate snapshot by reconstructing on demand. A scan reports the before-analysis hooks'
     /// issues and each file's parse errors alone, whichever analysis left the state it rechecked.
     fn collect_all_issues(&self) -> IssueCollection {
-        let mut states = self.file_states.iter().collect::<Vec<_>>();
-        states.sort_unstable_by_key(|(file_id, _)| **file_id);
-        let total: usize = self.codebase_issues.len()
-            + self.lifecycle_issues.len()
-            + self.before_issues.len()
-            + self
-                .file_states
-                .values()
-                .map(|s| s.analysis_issues.len() + s.project_issues.len() + s.codebase_issues.len())
-                .sum::<usize>();
+        self.issues_over(None)
+    }
+
+    /// Every issue of the analysis the service holds, with what `hosted`, the analysis with the extension hosts read
+    /// beside it and not yet laid over it, gave in its place.
+    fn issues_over(&self, hosted: Option<&HostedLayer>) -> IssueCollection {
+        let project = hosted.map(|hosted| &hosted.project);
+        let mut states: Vec<(FileId, &FileState)> =
+            self.file_states.iter().map(|(file_id, state)| (*file_id, &**state)).collect();
+        states.extend(
+            project.into_iter().flat_map(|project| &project.files).map(|(file_id, state, _)| (*file_id, &**state)),
+        );
+        states.sort_unstable_by_key(|(file_id, _)| *file_id);
 
         let mut issues = IssueCollection::default();
-        issues.reserve(total);
-        issues.extend(self.codebase_issues.iter().cloned());
-        issues.extend(self.lifecycle_issues.iter().cloned());
-        issues.extend(self.before_issues.iter().cloned());
-        for (_, state) in states {
-            if !state.analysis_issues.is_empty() {
-                issues.extend(state.analysis_issues.iter().cloned());
-            }
+        let codebase_issues = project.and_then(|project| project.codebase_issues.as_deref());
+        let lifecycle_issues = project.and_then(|project| project.lifecycle_issues.as_deref());
+        let before_issues = project.and_then(|project| project.before_issues.as_deref());
+        issues.extend(codebase_issues.unwrap_or(&self.codebase_issues).iter().cloned());
+        issues.extend(lifecycle_issues.unwrap_or(&self.lifecycle_issues).iter().cloned());
+        issues.extend(before_issues.unwrap_or(&self.before_issues).iter().cloned());
+        for (file_id, state) in states {
+            let file = hosted.and_then(|hosted| hosted.files.get(&file_id));
+            let analysis = file.and_then(|file| file.analysis_issues.as_ref());
+            let codebase = file.and_then(|file| file.codebase_issues.as_ref());
 
-            if !state.project_issues.is_empty() {
-                issues.extend(state.project_issues.iter().cloned());
-            }
-
-            if !state.codebase_issues.is_empty() {
-                issues.extend(state.codebase_issues.iter().cloned());
-            }
+            issues.extend(analysis.unwrap_or(&state.analysis_issues).iter().cloned());
+            issues.extend(state.project_issues.iter().cloned());
+            issues.extend(codebase.unwrap_or(&state.codebase_issues).iter().cloned());
         }
 
         issues
