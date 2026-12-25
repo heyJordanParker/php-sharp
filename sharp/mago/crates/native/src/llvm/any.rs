@@ -7,8 +7,8 @@ use inkwell::module::Linkage;
 use inkwell::module::Module;
 use inkwell::types::BasicTypeEnum;
 use inkwell::values::BasicValueEnum;
-use inkwell::values::IntValue;
 use inkwell::values::FunctionValue;
+use inkwell::values::IntValue;
 use inkwell::values::PointerValue;
 
 use super::COUNTED_TAG;
