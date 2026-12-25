@@ -14,6 +14,7 @@ use crate::resource::Resource;
 use crate::value;
 use crate::value::Body;
 use crate::value::COUNTED_TAG;
+use crate::value::Elements;
 use crate::value::Entry;
 use crate::value::Header;
 use crate::value::Key;
@@ -24,8 +25,10 @@ use crate::value::Tables;
 use crate::value::Text;
 use crate::value::give_up;
 
-/// PHP's `mixed`.
+/// PHP's `mixed`. Compiled code reads one where it lies: the tag a slot holds in its first byte, and the word of the
+/// value 8 bytes in, of which a `bool` writes the first byte alone.
 #[derive(Debug, Clone)]
+#[repr(C, u8)]
 pub enum Mixed {
     Null,
     Bool(bool),
@@ -40,6 +43,8 @@ pub enum Mixed {
     /// PHP#'s `Set`, each element under itself as its key.
     Set(Keyed),
 }
+
+const _: () = assert!(size_of::<Mixed>() == size_of::<Slot>(), "a list's value is as large as a slot");
 
 const NULL: u64 = 0;
 const BOOL: u64 = 1;
@@ -436,10 +441,12 @@ pub(crate) fn numeric_order(one: &[u8], two: &[u8]) -> Option<Ordering> {
 #[derive(Debug, Clone)]
 pub struct Array(Reference);
 
-/// An array whose keys count from 0 as they were added is its values alone, as PHP's packed array is.
+/// An array whose keys count from 0 as they were added is its values alone, as PHP's packed array is. Compiled code
+/// reads which it is from the first byte, 0 for a list, and what it holds 8 bytes in.
 #[derive(Clone)]
+#[repr(C, u8)]
 enum Store {
-    List(Vec<Mixed>),
+    List(Elements<Mixed>),
     Table(Keyed),
 }
 
@@ -449,8 +456,8 @@ impl Drop for Store {
         if let Store::List(values) = self
             && !any_counted(values)
         {
-            // SAFETY: none of the values owns anything, so forgetting them leaks nothing.
-            unsafe { values.set_len(0) };
+            // None of the values owns anything, so forgetting them leaks nothing.
+            values.forget();
         }
     }
 }
@@ -546,7 +553,7 @@ impl Array {
     /// The list of `values`, keyed from 0, which `cyclic` says hold an array or an object.
     #[inline]
     pub(crate) fn of_list(values: Vec<Mixed>, cyclic: bool) -> Self {
-        let array = Reference::new(Store::List(values));
+        let array = Reference::new(Store::List(Elements::new(values)));
         if cyclic {
             array.colour_as(&ARRAYS);
         }
@@ -654,7 +661,7 @@ impl Array {
     pub(crate) fn of_plain(values: Vec<Mixed>) -> Self {
         debug_assert!(!values.iter().any(can_cycle), "a list of arrays or objects is made by `Array::from`");
 
-        Self(Reference::new(Store::List(values)))
+        Self(Reference::new(Store::List(Elements::new(values))))
     }
 
     /// The values, when the keys count from 0 as they were added.
@@ -790,7 +797,7 @@ impl Array {
         if let Store::List(values) = store {
             let mut table = Keyed::of_mixed();
             table.reserve(values.capacity());
-            for (at, value) in (0..).zip(std::mem::take(values)) {
+            for (at, value) in (0..).zip(values.change(std::mem::take)) {
                 table.put(Key::Word(at), value.into_slot());
             }
             *store = Store::Table(table);
@@ -983,7 +990,7 @@ impl Array {
         }
         match self.own() {
             Store::List(values) => {
-                let value = values.pop();
+                let value = values.change(Vec::pop);
                 if values.is_empty() {
                     *self = Self::emptied();
                 }
@@ -1022,7 +1029,7 @@ impl Array {
     /// The entries, in the order they were added, each read in place.
     pub(crate) fn entries(&self) -> impl Iterator<Item = (ManuallyDrop<Key>, ManuallyDrop<Mixed>)> {
         let (list, table) = match self.store() {
-            Store::List(values) => (Some(values), None),
+            Store::List(values) => (Some(&**values), None),
             Store::Table(table) => (None, Some(table)),
         };
         let listed = list.into_iter().flatten().zip(0..).map(|(value, at)| {
