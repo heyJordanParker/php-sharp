@@ -1020,18 +1020,23 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 }
                 self.builder.position_at_end(after);
             }
-            Statement::Break | Statement::Continue => {
+            Statement::Break(out) | Statement::Continue(out) => {
                 // The front end refuses either outside a loop, as the checker does.
-                let Some((depth, next, after)) =
-                    self.scopes.iter().enumerate().rev().find_map(|(depth, scope)| match scope {
+                let Some((depth, next, after)) = self
+                    .scopes
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .filter_map(|(depth, scope)| match scope {
                         Scope::Loop { next, after } => Some((depth, *next, *after)),
                         Scope::Try { .. } => None,
                     })
+                    .nth(*out)
                 else {
                     return Ok(true);
                 };
                 if self.leave(depth + 1)? {
-                    let target = if matches!(statement, Statement::Break) { after } else { next };
+                    let target = if matches!(statement, Statement::Break(_)) { after } else { next };
                     self.builder.build_unconditional_branch(target)?;
                 }
                 return Ok(false);

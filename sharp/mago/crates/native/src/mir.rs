@@ -220,9 +220,11 @@ pub enum Statement {
         test_first: bool,
     },
     /// Leaves the innermost loop.
-    Break,
+    /// Leaves the loop this many loops out from the innermost.
+    Break(usize),
     /// Goes on with the innermost loop's `step`.
-    Continue,
+    /// Goes to the next pass of the loop this many loops out from the innermost.
+    Continue(usize),
     Return(Option<Expression>),
     /// Throws the exception the expression gives.
     Throw(Expression),
