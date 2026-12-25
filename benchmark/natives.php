@@ -308,6 +308,11 @@ foreach (['short' => 3, 'long' => 1000] as $size => $entries) {
     foreach (['array_udiff_uassoc', 'array_uintersect_uassoc'] as $name) {
         run($name, $size, "$name(\$unsorted, \$unsorted, \$both, \$both)", $given + ['both' => $both]);
     }
+    $named = [];
+    foreach ($array as $n) {
+        $named["Key$n"] = $n;
+    }
+    run('array_change_key_case', $size, 'array_change_key_case($named)', ['named' => $named]);
     run('usort', $size, '$copy = $unsorted; usort($copy, static fn ($one, $two) => $one <=> $two)', $given);
     run('sort_ints', $size, '$copy = $unsorted; sort($copy)', $given);
     run('sort_strings', $size, '$copy = $strings; sort($copy)', ['strings' => array_map(static fn (int $n): string => "key$n", $unsorted)]);
@@ -370,6 +375,11 @@ foreach (['short' => $short, 'long' => $long] as $size => $data) {
     foreach (['addslashes', 'stripslashes', 'quotemeta', 'str_rot13', 'nl2br', 'soundex'] as $name) {
         run($name, $size, "$name(\$data)", $given, $same);
     }
+    foreach (['strnatcmp', 'strnatcasecmp'] as $name) {
+        run($name, $size, "$name(\$data, \$data)", $given, $same);
+    }
+    run('quoted_printable_encode', $size, 'quoted_printable_encode($data)', $given, $same);
+    run('quoted_printable_decode', $size, 'quoted_printable_decode($data)', $given, $same);
     run('substr_compare', $size, "substr_compare(\$data, 'Hello', 0, 5)", $given, $same);
     run('hex2bin', $size, 'hex2bin($hex)', ['hex' => bin2hex($given['data'])]);
     run('stristr', $size, "stristr(\$data, 'WORLD')", $given, $same);

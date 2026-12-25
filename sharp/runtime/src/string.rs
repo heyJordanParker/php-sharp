@@ -1548,3 +1548,84 @@ pub fn soundex(text: &[u8]) -> [u8; 4] {
 
     code
 }
+
+/// The longest line `quoted_printable_encode` writes.
+const QUOTED_LINE: usize = 75;
+
+/// PHP's `quoted_printable_encode`.
+#[must_use]
+pub fn quoted_printable_encode(text: &[u8]) -> Vec<u8> {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut written = Vec::with_capacity(text.len() + text.len() / 4);
+    let mut line = 0;
+    let mut at = 0;
+    while let Some(&byte) = text.get(at) {
+        at += 1;
+        let next = text.get(at).copied().unwrap_or(0);
+        if byte == b'\r' && next == b'\n' && at < text.len() {
+            written.extend_from_slice(b"\r\n");
+            at += 1;
+            line = 0;
+            continue;
+        }
+        if byte.is_ascii_control() || byte >= 0x80 || byte == b'=' || (byte == b' ' && next == b'\r') {
+            line += 3;
+            // A character of several bytes is not split between two lines.
+            let needed = match byte {
+                0..=0xbf | 0xf5.. => 0,
+                0xc0..=0xdf => 3,
+                0xe0..=0xef => 6,
+                _ => 9,
+            };
+            if (line > QUOTED_LINE && needed == 0) || (needed != 0 && line + needed > QUOTED_LINE) {
+                written.extend_from_slice(b"=\r\n");
+                line = 3;
+            }
+            written.extend_from_slice(&[b'=', HEX[usize::from(byte >> 4)], HEX[usize::from(byte & 15)]]);
+        } else {
+            line += 1;
+            if line > QUOTED_LINE {
+                written.extend_from_slice(b"=\r\n");
+                line = 1;
+            }
+            written.push(byte);
+        }
+    }
+
+    written
+}
+
+/// PHP's `quoted_printable_decode`, which reads no further than a NUL byte.
+#[must_use]
+pub fn quoted_printable_decode(text: &[u8]) -> Vec<u8> {
+    let text = &text[..memchr(0, text).unwrap_or(text.len())];
+    let digit = |at: usize| text.get(at).and_then(|&byte| char::from(byte).to_digit(16));
+    let mut written = Vec::with_capacity(text.len());
+    let mut at = 0;
+    while let Some(found) = memchr(b'=', &text[at..]) {
+        written.extend_from_slice(&text[at..at + found]);
+        at += found;
+        if let (Some(high), Some(low)) = (digit(at + 1), digit(at + 2)) {
+            written.push(((high << 4) | low) as u8);
+            at += 3;
+            continue;
+        }
+        // A `=` with only blanks to the line's end joins the next line to it, and any other stays.
+        let mut end = at + 1;
+        while matches!(text.get(end), Some(b' ' | b'\t')) {
+            end += 1;
+        }
+        match text.get(end) {
+            None => at = end,
+            Some(b'\r') if text.get(end + 1) == Some(&b'\n') => at = end + 2,
+            Some(b'\r' | b'\n') => at = end + 1,
+            Some(_) => {
+                written.push(b'=');
+                at += 1;
+            }
+        }
+    }
+    written.extend_from_slice(&text[at..]);
+
+    written
+}
