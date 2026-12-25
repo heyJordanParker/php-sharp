@@ -27,7 +27,8 @@ D  no list: a page loads what its packages load           yes yes yes yes yes   
 ```
 
 - **A list breaks packages that load their vendor's script.** Stripe's names js.stripe.com alone. The script from there calls api.stripe.com and hooks.stripe.com. A test may not run that script, so a buyer is the first to meet the refusal.
-- **D has no such mistake to find,** so there is nothing to shift left. The build still finds a wrong name, value, type or place, and a test a wrong answer.
+- **D has no missing server to find.** The build still finds a wrong name, value, type or place, and a test a wrong answer.
+- **R2 needs one error of its own in D:** a package loaded from a CDN by a script tag, with glue nobody checks. The list refused it before. Its address names the package, so the build refuses that address and says what to run. A library that its author serves alone, as code.jquery.com does, isn't known by its address and still loads.
 
 An app that wants such a limit sets the `Content-Security-Policy` header itself, as with any other page.
 

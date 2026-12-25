@@ -203,6 +203,7 @@ The five questions:
  
  ## Build
  - A PHP# developer can check a project.
+ - A PHP# developer can check a file's text before it is saved, and see what it breaks in other files. (not built)
  - A PHP# developer can see the line of code each error is about.
  - A PHP# developer can state what a method or a constructor takes.
  - A PHP# developer can have the build refuse each call that doesn't show it meets that condition.
@@ -231,6 +232,8 @@ The five questions:
  - A PHP# developer can keep a project running and restart it when a file changes.
  - A PHP# developer can run the tests an edit can reach, and see how many it skipped.
  - A PHP# developer can run all of a project's tests.
+ - A PHP# developer can see each failed test with its place, both values and what it printed.
+ - A PHP# developer can have a test that never ends stopped, failed and named.
  - A PHP# developer can test an app against a real database or server.
  - A PHP# developer can be sure a test reaches nothing real that its test module doesn't bind.
  - A PHP# developer can have a test of two calls at once run in every order the calls can take. (not built)
@@ -310,6 +313,7 @@ The five questions:
 +- `exceljs = { npm = "^4", server = true }`: the developer says that a package runs on a server too, though its code names a part of the page. Of 22 packages tried, two need it: exceljs and jspdf.
 +- **A test reaches no real server through a package,** on either side. The program on the server has no network in `sharp test`, and a call out throws with the class that made it. The app's own class around it is bound to a fake, as today. A page that a test opens fails it at the first server the test doesn't answer, and the message names the package and the server.
 +- A `<script>` that a developer pastes into the `<head>`, such as a chat widget's or an analytics tag, works as before.
++- A script or a style in a view from a server that hands out npm's packages is a compile error, because its address is a package: unpkg.com, cdn.jsdelivr.net/npm, esm.sh, esm.run and cdn.skypack.dev. The error names the package and the command that adds it. Any other address loads as written, as Stripe's own script does.
 +- A page in the browser may call an npm package, because it runs in that page. A package in another language there is a compile error.
 +- No code of a package runs on the developer's machine before the app or a test calls it. Its install scripts don't either, which is Bun's default.
 ```
@@ -352,6 +356,7 @@ Designs:
 
 ## Revisions
 
+- 17: a package from a CDN is refused by its address. That error stood on the list, and 16 lost it without a word.
 - 16: no list of servers, as [shaping.md](shaping.md) says. Refused in 15: the list broke a payment, and nothing showed it before a buyer.
 - 15: shaped again. Refused in 14: a second list on the package's line.
 - 14: the whole drawn as states, and what is WebAssembly and what is JavaScript.
