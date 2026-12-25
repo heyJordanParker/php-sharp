@@ -1,5 +1,5 @@
-//! The program `sharp/bin/phpt` runs each test through: compiled, it requires `zc.ini.php` of its folder, which sets the
-//! test's ini settings, then `zc.php`, so the file runs as text.
+//! The program `sharp/bin/phpt` runs each test through: compiled, it requires `zc.php` of its folder, so the file runs as
+//! text.
 
 use std::env;
 use std::path::PathBuf;
@@ -13,11 +13,7 @@ use mago_native::mir::Program;
 use mago_native::mir::Statement;
 use mago_native::mir::Type;
 
-const SOURCE: &[u8] = b"<?php class Host { public static function run(int $n): int {
-    require 'zc.ini.php';
-    require 'zc.php';
-    return 0;
-} }";
+const SOURCE: &[u8] = b"<?php class Host { public static function run(int $n): int { require 'zc.php'; return 0; } }";
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let written = PathBuf::from(env::args().nth(1).ok_or("name the program to write")?);
@@ -35,8 +31,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let program = Program { classes, functions, main: FunctionId(0) };
     let object = written.with_extension("o");
     mago_native::llvm::write_object(&program, &object)?;
-    let libraries: PathBuf = env::var("SHARP_SYSTEM_LIBRARIES")?.into();
-    let system = if cfg!(target_os = "macos") { System::MacOs { sdk: libraries } } else { System::Musl { libraries } };
+    let system = System::MacOs { sdk: env::var("SHARP_SYSTEM_LIBRARIES")?.into() };
     mago_native::link::link(&object, env::var("SHARP_EVAL_ARCHIVE")?.as_ref(), &system, &written)?;
 
     Ok(())
