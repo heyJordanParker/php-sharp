@@ -73,6 +73,7 @@ mod scope;
 mod script;
 mod switch;
 
+pub use included::REST;
 pub use magic::EVALUATED;
 pub use script::Compiled;
 pub use script::Declaring;
@@ -3159,6 +3160,9 @@ impl<'program> Front<'program> {
         let arguments = self.arguments(call.argument_list.arguments.as_slice())?;
         if let Some(scope) = body.scope.filter(|_| name == b"extract") {
             return self.extract(body, expression, &arguments, scope);
+        }
+        if self.script && name.eq_ignore_ascii_case(b"get_defined_vars") && arguments.is_empty() {
+            return Ok((self.defined_variables(body), Type::Mixed));
         }
         if let Some(called) = self.script_call(body, expression, &name, &arguments)? {
             return Ok(called);
