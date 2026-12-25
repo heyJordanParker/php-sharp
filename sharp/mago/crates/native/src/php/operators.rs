@@ -114,6 +114,19 @@ impl Front<'_> {
         }
     }
 
+    /// A statement that writes nothing: a text runs its expression and drops the value.
+    pub(super) fn dropped(
+        &mut self,
+        body: &mut Body,
+        expression: &Expression<'_>,
+    ) -> Result<mir::Statement, Unsupported> {
+        if !self.script {
+            return self.refuse(expression, "A statement of this expression");
+        }
+
+        Ok(mir::Statement::Evaluate(self.value(body, expression)?.0))
+    }
+
     /// `++` or `--` where its value is read: the new value before the target, and the old one after it.
     pub(super) fn stepped(
         &mut self,
