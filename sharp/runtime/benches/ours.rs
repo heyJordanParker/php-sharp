@@ -383,7 +383,7 @@ fn main() {
         answered!("filter_bool", size, |v| v.map_or(&b"null"[..], flag).to_vec(), filter::boolean(black_box(value)));
     }
     for (size, value) in [("short", "192.168.1.1"), ("long", "2001:0db8:85a3:0000:0000:8a2e:0370:7334")] {
-        answered!("filter_ip", size, |v| flag(v).to_vec(), filter::ip(black_box(value.as_bytes())));
+        answered!("filter_ip", size, |v| flag(v).to_vec(), filter::ip(black_box(value.as_bytes()), 0));
         answered!("inet_pton", size, |v| v.unwrap().unwrap(), network::inet_pton(black_box(value.as_bytes())));
     }
     for (size, value) in [("short", "example.com"), ("long", long_host.as_str())] {
