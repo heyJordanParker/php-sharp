@@ -194,7 +194,8 @@ impl Writer<'_> {
                 | "sharp_call_scoped"
                 | "sharp_class_name"
                 | "sharp_look"
-                | "sharp_unset_path",
+                | "sharp_unset_path"
+                | "sharp_sited",
                 ..,
             )
             | Expression::Named(..)
@@ -815,7 +816,8 @@ impl Writer<'_> {
                 | "sharp_call_scoped"
                 | "sharp_class_name"
                 | "sharp_look"
-                | "sharp_unset_path"),
+                | "sharp_unset_path"
+                | "sharp_sited"),
                 _,
                 passed,
             ) => {
@@ -826,10 +828,11 @@ impl Writer<'_> {
                     "sharp_class_name" => By::ClassName,
                     "sharp_look" => By::Look,
                     "sharp_unset_path" => By::Unset,
+                    "sharp_sited" => By::Sited,
                     _ => By::Function,
                 };
                 let parts = match by {
-                    By::Look | By::Unset => 0,
+                    By::Look | By::Unset | By::Sited => 0,
                     By::Static | By::Scoped => 2,
                     _ => 1,
                 };
