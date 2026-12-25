@@ -1334,6 +1334,82 @@ namespace App {
 }
 
 #[test]
+fn a_package_s_reflection_class_lists_and_finds_properties() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br"<?php
+
+namespace App {
+    class Person
+    {
+        public string $name = 'ada';
+        private int $secret = 1;
+        protected int $age = 36;
+    }
+
+    class Employee extends Person
+    {
+        public string $role = 'engineer';
+        private int $desk = 4;
+    }
+
+    class Members
+    {
+        private static function named(array $properties): string
+        {
+            $seen = '';
+            foreach ($properties as $property) {
+                $seen .= $property->getDeclaringClass()->getShortName() . '.' . $property->getName() . ' ';
+            }
+
+            return $seen;
+        }
+
+        public static function run(int $turns): string
+        {
+            $seen = '';
+            $class = new \ReflectionClass('App\\Employee');
+            for ($i = 0; $i < $turns; $i++) {
+                $seen = self::named($class->getProperties()) . ';'
+                    . $class->getProperty('age')->getValue(new Employee()) . ';'
+                    . ($class->hasProperty('name') ? 'y' : 'n') . ($class->hasProperty('secret') ? 'y' : 'n')
+                    . ($class->hasProperty('desk') ? 'y' : 'n') . ';';
+            }
+            try {
+                $class->getProperty('secret');
+            } catch (\ReflectionException $hidden) {
+                $seen .= $hidden->getMessage() . ';';
+            }
+            try {
+                new \ReflectionProperty('App\\Employee', 'secret');
+            } catch (\ReflectionException $hidden) {
+                $seen .= $hidden->getMessage();
+            }
+
+            return $seen;
+        }
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(100)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) =
+        mago_native::php::lower(&[("Members.php", &source[..])], b"App\\Members", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0) })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    // PHP 8.5's own answer.
+    assert_eq!(
+        String::from_utf8(output.stdout)?,
+        "Employee.role Employee.desk Person.name Person.age ;36;yny;Property App\\Employee::$secret does not \
+         exist;Property App\\Employee::$secret does not exist\n"
+    );
+
+    Ok(())
+}
+
+#[test]
 fn a_package_s_exceptions_give_php_s_answers() -> Result<(), Box<dyn std::error::Error>> {
     let source = br"<?php
 
