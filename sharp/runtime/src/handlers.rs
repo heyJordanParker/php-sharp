@@ -1,4 +1,4 @@
-//! PHP's error and exception handlers, which `set_error_handler` and `set_exception_handler` keep.
+//! PHP's error and exception handlers and its autoloaders, which a program sets while it runs.
 
 use std::cell::Cell;
 use std::cell::RefCell;
@@ -20,6 +20,10 @@ thread_local! {
     static ERRORS: RefCell<Vec<(Mixed, i64)>> = const { RefCell::new(Vec::new()) };
     /// Each exception handler set, the one in use last.
     static EXCEPTIONS: RefCell<Vec<Mixed>> = const { RefCell::new(Vec::new()) };
+    /// What `spl_autoload_register` was given, in the order PHP asks them.
+    static LOADERS: RefCell<Vec<Mixed>> = const { RefCell::new(Vec::new()) };
+    /// The classes being loaded, none of which PHP loads again meanwhile.
+    static LOADING: RefCell<Vec<Vec<u8>>> = const { RefCell::new(Vec::new()) };
     /// Whether an error handler runs, during which PHP has none.
     static HANDLING: Cell<bool> = const { Cell::new(false) };
 }
@@ -121,4 +125,65 @@ pub(crate) fn uncaught(exception: impl FnOnce() -> Mixed) {
     let _ = std::io::stdout().flush();
     #[expect(clippy::exit, reason = "PHP ends the program once the handler of an uncaught exception returns")]
     std::process::exit(0);
+}
+
+/// PHP's `spl_autoload_register`, which keeps one of each loader.
+pub fn register_loader(loader: Mixed, first: bool) {
+    LOADERS.with_borrow_mut(|loaders| {
+        if loaders.iter().any(|held| same(held, &loader)) {
+            return;
+        }
+        let place = if first { 0 } else { loaders.len() };
+        loaders.insert(place, loader);
+    });
+}
+
+/// PHP's `spl_autoload_unregister`: whether the loader was registered, which it no longer is.
+#[must_use]
+pub fn unregister_loader(loader: &Mixed) -> bool {
+    let dropped = LOADERS.with_borrow_mut(|loaders| {
+        let place = loaders.iter().position(|held| same(held, loader))?;
+
+        Some(loaders.remove(place))
+    });
+
+    dropped.is_some()
+}
+
+/// PHP's `spl_autoload_functions`.
+#[must_use]
+pub fn loaders() -> Vec<Mixed> {
+    LOADERS.with_borrow(Clone::clone)
+}
+
+/// Whether two callables are the same one.
+fn same(first: &Mixed, second: &Mixed) -> bool {
+    match (first, second) {
+        (Mixed::Object(first), Mixed::Object(second)) => first.object() == second.object(),
+        (Mixed::Array(first), Mixed::Array(second)) => {
+            first.len() == second.len() && first.entries().zip(second.entries()).all(|(a, b)| same(&a.1, &b.1))
+        }
+        (Mixed::String(first), Mixed::String(second)) => first.eq_ignore_ascii_case(second),
+        _ => false,
+    }
+}
+
+/// Asks each loader for the class of the name, until the program declares it or one throws.
+pub fn load_class(name: &[u8]) {
+    // A program with no loader pays no more than this.
+    if LOADERS.with_borrow(Vec::is_empty) || names::has_class(name) {
+        return;
+    }
+    let folded = name.to_ascii_lowercase();
+    if LOADING.with_borrow(|loading| loading.contains(&folded)) {
+        return;
+    }
+    LOADING.with_borrow_mut(|loading| loading.push(folded));
+    for loader in loaders() {
+        drop(names::call_value(&loader, vec![Mixed::text(name)]));
+        if crate::throw::throwing() || names::has_class(name) {
+            break;
+        }
+    }
+    LOADING.with_borrow_mut(Vec::pop);
 }
