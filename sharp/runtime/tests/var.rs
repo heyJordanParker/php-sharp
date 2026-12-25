@@ -4,6 +4,7 @@ use sharp_runtime::mixed::Array;
 use sharp_runtime::mixed::Mixed;
 use sharp_runtime::value::Key;
 use sharp_runtime::value::Text;
+use sharp_runtime::var::print_r;
 use sharp_runtime::var::serialize;
 use sharp_runtime::var::var_dump;
 use sharp_runtime::var::var_export;
@@ -37,4 +38,17 @@ fn var_dump_writes_each_type_as_php_does() {
     let written = "array(5) {\n  [\"x\"]=>\n  array(1) {\n    [0]=>\n    string(3) \"a\0b\"\n  }\n  [5]=>\n  float(1)\n\
                    \x20 [6]=>\n  array(0) {\n  }\n  [7]=>\n  bool(false)\n  [8]=>\n  NULL\n}\n";
     assert_eq!(ob_get_clean(), Some(written.as_bytes().to_vec()));
+}
+
+#[test]
+fn print_r_writes_each_value_as_php_does() {
+    let written = "Array\n(\n    [0] => 1\n    [1] => Array\n        (\n            [0] => 1\n            [1] => \n        )\n\n\
+                   \x20   [2] => a'\0\n)\n";
+    assert_eq!(print_r(&nested(), true), Some(written.as_bytes().to_vec()));
+    assert_eq!(print_r(&Mixed::Array(Array::new()), true), Some(b"Array\n(\n)\n".to_vec()));
+    assert_eq!(print_r(&Mixed::Bool(false), true), Some(Vec::new()));
+    assert_eq!(print_r(&Mixed::Float(0.1), true), Some(b"0.1".to_vec()));
+    ob_start();
+    assert_eq!(print_r(&Mixed::Int(-3), false), None);
+    assert_eq!(ob_get_clean(), Some(b"-3".to_vec()));
 }
