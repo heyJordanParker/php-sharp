@@ -7,6 +7,7 @@ use std::collections::VecDeque;
 use std::ffi::c_void;
 
 use super::reflection_class::taken;
+use crate::mixed::Array;
 use crate::mixed::Mixed;
 use crate::names;
 use crate::names::BuiltIn;
@@ -81,7 +82,7 @@ static LIST: Table = Table::built_in::<Held>();
 static STACK: Table = Table::built_in::<Held>();
 static QUEUE: Table = Table::built_in::<Held>();
 
-const METHODS: [(&[u8], Call); 21] = [
+const METHODS: [(&[u8], Call); 22] = [
     (b"push", push),
     (b"pop", pop),
     (b"unshift", unshift),
@@ -103,6 +104,7 @@ const METHODS: [(&[u8], Call); 21] = [
     (b"prev", prev),
     (b"setIteratorMode", set_iterator_mode),
     (b"getIteratorMode", get_iterator_mode),
+    (b"__serialize", serialized),
 ];
 
 pub(crate) static LIST_CLASS: BuiltIn = BuiltIn {
@@ -381,6 +383,16 @@ unsafe extern "C" fn set_iterator_mode(_: *const c_void, arguments: *const Words
         held.mode.set(wanted & (DELETE | LIFO) | mode & FIXED);
 
         Mixed::Int(held.mode.get())
+    })
+}
+
+/// PHP's `__serialize`: the mode, the values, then the properties, which a list has none of.
+unsafe extern "C" fn serialized(_: *const c_void, arguments: *const Words, count: usize) -> Words {
+    method(arguments, count, |held, _| {
+        let values = held.values.borrow().iter().cloned().collect::<Vec<_>>();
+        let values = Mixed::Array(Array::from(values));
+
+        Mixed::Array(Array::from(vec![Mixed::Int(held.mode.get()), values, Mixed::Array(Array::new())]))
     })
 }
 
