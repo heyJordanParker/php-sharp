@@ -2218,6 +2218,77 @@ try { serialize(function () {}); } catch (Exception $e) { echo $e->getMessage(),
 /// PHP 8.5 prints these.
 #[cfg(feature = "llvm")]
 #[test]
+fn a_text_calls_the_functions_that_write_their_arguments() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Made
+{
+    public static function run(string $view): int
+    {
+        require $view;
+        return 0;
+    }
+}
+";
+    let text = r#"<?php
+$rows = [3, 1, 2];
+var_dump(sort($rows));
+echo implode(",", $rows), "\n";
+rsort($rows);
+echo implode(",", $rows), "\n";
+$map = ['b' => 2, 'a' => 1, 'c' => 3];
+asort($map); echo json_encode($map), "\n";
+arsort($map); echo json_encode($map), "\n";
+ksort($map); echo json_encode($map), "\n";
+krsort($map); echo json_encode($map), "\n";
+uasort($map, function ($a, $b) { return $a - $b; }); echo json_encode($map), "\n";
+uksort($map, 'strcmp'); echo json_encode($map), "\n";
+usort($map, function ($a, $b) { return $b - $a; }); echo json_encode($map), "\n";
+$files = ['img10', 'img2', 'IMG1'];
+natsort($files); echo json_encode($files), "\n";
+natcasesort($files); echo json_encode($files), "\n";
+mt_srand(7); $deck = [1, 2, 3, 4, 5]; shuffle($deck); echo implode($deck), "\n";
+$stack = [1];
+echo array_push($stack, 2, 3), " ", array_pop($stack), " ", array_unshift($stack, 0), " ", array_shift($stack), "\n";
+$stack = array_pop($stack);
+var_dump($stack);
+$list = [1, 2, 3, 4];
+$cut = array_splice($list, 1, 2, ['a', 'b', 'c']);
+echo json_encode($cut), json_encode($list), "\n";
+$held = ['in' => [2, 1]];
+sort($held['in']); array_push($held['in'], 9); echo json_encode($held), "\n";
+echo preg_match('/(?<word>[a-z]+)(\d)?/', "12 abc", $found), " ", json_encode($found), "\n";
+echo preg_match('/(a)(x)?(c)/', "zac", $found, PREG_OFFSET_CAPTURE), " ", json_encode($found), "\n";
+echo preg_match('/(a)(x)?/', "a", $found, PREG_UNMATCHED_AS_NULL), " ", json_encode($found), "\n";
+echo preg_match('/q/', "abc", $none), " ", json_encode($none), "\n";
+echo preg_match('/b/', "abc"), "\n";
+echo preg_match_all('/(?<d>\d)([a-z])?/', "1a 2 3c", $all), " ", json_encode($all), "\n";
+echo preg_match_all('/\d/', "1a 2", $all, PREG_SET_ORDER), " ", json_encode($all), "\n";
+echo preg_match_all('/(z)/', "abc", $all), " ", json_encode($all), "\n";
+echo str_replace('a', 'o', "banana", $count), " $count\n";
+echo str_replace('a', 'o', "banana"), "\n";
+$value = "12px"; settype($value, "integer"); var_dump($value);
+try { $text = "x"; array_push($text, 1); } catch (TypeError $e) { echo $e->getMessage(), "\n"; } var_dump($text);
+try { settype($value, "nope"); } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+"#;
+    let folder = tempfile::tempdir()?;
+    let view = folder.path().join("view.php");
+    std::fs::write(&view, text)?;
+    let path = view.as_os_str().as_encoded_bytes().to_vec();
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(path)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"run", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    let said = "bool(true)\n1,2,3\n3,2,1\n{\"a\":1,\"b\":2,\"c\":3}\n{\"c\":3,\"b\":2,\"a\":1}\n{\"a\":1,\"b\":2,\"c\":3}\n{\"c\":3,\"b\":2,\"a\":1}\n{\"a\":1,\"b\":2,\"c\":3}\n{\"a\":1,\"b\":2,\"c\":3}\n[3,2,1]\n{\"2\":\"IMG1\",\"1\":\"img2\",\"0\":\"img10\"}\n{\"2\":\"IMG1\",\"1\":\"img2\",\"0\":\"img10\"}\n34251\n3 3 3 0\nint(2)\n[2,3][1,\"a\",\"b\",\"c\",4]\n{\"in\":[1,2,9]}\n1 {\"0\":\"abc\",\"word\":\"abc\",\"1\":\"abc\"}\n1 [[\"ac\",1],[\"a\",1],[\"\",-1],[\"c\",2]]\n1 [\"a\",\"a\",null]\n0 []\n1\n3 {\"0\":[\"1a\",\"2\",\"3c\"],\"d\":[\"1\",\"2\",\"3\"],\"1\":[\"1\",\"2\",\"3\"],\"2\":[\"a\",\"\",\"c\"]}\n2 [[\"1\"],[\"2\"]]\n0 [[],[]]\nbonono 3\nbonono\nint(12)\narray_push(): Argument #1 ($array) must be of type array, string given\nstring(1) \"x\"\nsettype(): Argument #2 ($type) must be a valid type\n0\n";
+    assert_eq!(compiled(&program)?, said);
+
+    Ok(())
+}
+
+/// PHP 8.5 prints these.
+#[cfg(feature = "llvm")]
+#[test]
 fn a_text_links_moves_and_splits_as_php_does() -> Result<(), Box<dyn std::error::Error>> {
     let source = b"<?php
 
