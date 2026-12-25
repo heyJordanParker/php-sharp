@@ -523,6 +523,9 @@ impl<'context> Writer<'context, '_, '_> {
         intrinsic(&builder, self.module, c"llvm.coro.destroy", &mut [], &mut [frame.as_value_ref()])?;
         let value = gives.filter(|kind| kind.is_counted()).map(|_| VALUE);
         let first = VALUE + u32::from(gives.is_some());
+        if gives == Some(Type::Mixed) {
+            self.counting.release_any(&builder, layout, held, VALUE)?;
+        }
         for slot in value.into_iter().chain([THROWN]).chain((first..).take(taken.len())) {
             let slot = builder.build_struct_gep(layout, held, slot, "")?;
             let owned = builder.build_load(pointer, slot, "")?;
@@ -530,7 +533,8 @@ impl<'context> Writer<'context, '_, '_> {
         }
         // What the call gave and what the body gave or threw follow one another, from what it threw.
         let fields: Vec<Type> = std::iter::once(Type::Object).chain(gives).chain(taken.iter().copied()).collect();
-        let visit = if gives.into_iter().chain(taken.iter().copied()).any(Type::may_hold_objects) {
+        let mut held_types = gives.into_iter().chain(taken.iter().copied());
+        let visit = if held_types.any(|kind| kind == Type::Mixed || kind.may_hold_objects()) {
             builder.build_call(self.counting.forget, &[held.into()], "")?;
             self.counting.visit(&format!("async.{kind}"), layout, THROWN, &fields)?
         } else {
