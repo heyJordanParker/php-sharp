@@ -6,7 +6,7 @@ The language owner, 12-24:
 
 > Using arbitrary JS/TS packages
 
-- A line in `sharp.toml` and an `import` are all it takes. `prototype/app.md` uses three packages in one app.
+- A line in `sharp.toml` and an `import`. `prototype/app.md` uses three packages in one app.
 
 > like how would I use react if I were to import it? how would I make components?
 
@@ -37,17 +37,20 @@ The language owner, 12-24:
 
 - React, Svelte and Vue components are drawn in the browser only. Bun runs on the server only for a package that server code calls.
 
+> does this mean "bespoke react, svelte, and vue logic"? I definitely don't want us to be creating custom adapters & shit per framework.
+
+- PHP# names no framework. The package that draws React's components is Astro's, `@astrojs/react`, and it is a dependency like any other.
+
 ## Related requests
 
-- **12-18:** "the point of this is FLEXIBILITY. I import the BEST package available no matter the language." and "no fucking wrappers should be required OBVIOUSLY". No file is written for a package.
-- **12-19:** "if a dependency is SUPPORTED, it's just a depedency". An npm package is a line of `[dependencies]`, beside a crate and a C library.
-- **12-12:** "we should support frontend frameworks". React, Svelte and Vue components, and custom elements, are tags.
+- **12-18:** "the point of this is FLEXIBILITY. I import the BEST package available no matter the language." and "no fucking wrappers should be required OBVIOUSLY". A finished component needs no file of the developer's own.
+- **12-19:** "if a dependency is SUPPORTED, it's just a depedency". An npm package is a line of `[dependencies]`.
+- **12-12:** "we should support frontend frameworks". Components of any framework Astro has an integration for, and custom elements, are tags.
 - **12-12:** "we do NOT want to cover ANY typescript logic ourselves". PHP# reads TypeScript's types and compiles no TypeScript.
-- **12-23**, on C: "This needs to work, not stop all mistakes." Nothing inside a package is checked.
 
 ## Problem
 
-A page needs a date picker, a map or a card field, and the good one is a JavaScript package. A PHP# view can't import it. The developer writes the glue in JavaScript by hand, and nothing checks it. 
+A page needs a date picker, a map or a card field, and the good one is a JavaScript package. A PHP# view can't import it. The developer writes the glue by hand, and nothing checks it.
 
 ## Why
 
@@ -63,27 +66,25 @@ A view can load a script from `public/`, and PHP# knows nothing about it.
 
 ## Solution
 
-`sharp.toml` lists an npm package as it lists a crate. `sharp restore` installs it and reads its TypeScript types into PHP# declarations. A component is used as a tag, and everything else is called. In the browser a package runs in the page. When server code calls a package, it runs in Bun beside the app.
+`sharp.toml` lists an npm package as it lists a crate. `sharp restore` installs it and reads its TypeScript types into PHP# declarations. A component is used as a tag, and everything else is called. The framework's own part, which draws the component, is an Astro integration from npm. In the browser a package runs in the page. When server code calls a package, it runs in Bun beside the app.
 
 ## User's perspective
 
 - **They can** use a React, Svelte or Vue component, or any functions from npm, with the build checking each use.
 - **They no longer** write glue, or a type for a package.
 - **Stays:** an app that lists no npm package builds and ships as before.
-- **They give up** a component in the first HTML: its place is empty until its JavaScript has loaded. They also give up pictures, fonts and scripts from a server that `sharp.toml` doesn't list, on every page, once the app lists an npm package. And they give up what a package needs and its place lacks, as a file in the browser. A hook, as `useForm`, works only inside a React component, so it is used in a file of the developer's own React folder. On the server, a package that keeps data between requests keeps it for each core apart, as in Node.
+- **They give up** a component in the first HTML: its place is empty until its JavaScript has loaded. Once the app lists an npm package, its pages load pictures, fonts and scripts only from servers in `sharp.toml`. What only a framework's own code can do stands in a component of the developer's own folder: a hook, two components that share data as Stripe's `<Elements>` and `<CardElement>` do, and a function that draws, as a table's `cell`. On the server, a package that keeps data between requests keeps it for each core apart, as in Node.
 
 ## UX
 
 The case from the Problem, on `prototype/app.md`:
 
-1. The developer runs `sharp add package react-day-picker --npm`. It prints "Installed react-day-picker 9 and 3 packages it needs." and "It has a stylesheet. Add `@import "react-day-picker/style.css";` to app/Web.css." The first npm package also prints "Pages now load only from this app and from [browser] servers."
+1. The developer runs `sharp add package react-day-picker --npm`. It prints "Installed react-day-picker 9, and @astrojs/react, which draws it." and names the stylesheet to import in `app/Web.css`. The first npm package also prints "Pages now load only from this app and from [browser] servers."
 2. They write `<DayPicker mode="single" onSelect=@this.pick />`. A typo in an attribute is a compile error with the name that fits.
 3. They save, and the calendar stands in the open page, with its look.
 4. A click on a day calls `pick` with a `Date`, the day that was clicked in every time zone.
 5. In a handler, `DateFns.addBusinessDays(paid, 5)` gives the same day as in the page.
 6. A map stays empty on its first try, and `sharp run` prints "mapbox-gl was refused api.mapbox.com. Add it to [browser] servers in sharp.toml." They add it, and the map draws.
-
-He saw the tag, the calls and the table under `### API`, and wrote "imports work".
 
 UX.md: none, because the Module's User meets text and code only.
 
@@ -94,32 +95,28 @@ BEFORE  view -> <script> in public/ -> JavaScript nobody checks
 
 AFTER   sharp.toml -> Bun installs -> TypeScript reads the types -> declarations -> checker
                           |
-                          +-> packs for the browser -> one file per page that needs it
-                          |      called from app.wasm, in the same page
+                          +-> Vite, with the plugins each integration brings
+                          |      -> one file per framework and page, called from app.wasm
                           +-> packs for the server  -> only when server code calls it:
                                  Bun beside the app, over a pipe, one per processor core
 ```
 
-- **It is the importer of `packages-in-other-languages` with a fourth reader.** npm adds the TypeScript reader and the two places a package runs.
+- **It is the importer of `packages-in-other-languages`,** with a reader for TypeScript and two places a package runs.
 - **Where the calling code runs decides where the package runs.** A view's code calls it in the page. A handler, a job or a service calls it on the server. A part of a view that shows a package's answer is drawn in the browser too, so the first HTML never needs Bun.
-- **Tags copy Astro,** which puts React, Svelte and Vue components into its own pages. A tag behaves as Astro's `client:only`: the browser draws it.
+- **Tags copy Astro, and use its integrations as they are.** An integration gives its Vite plugins and a client file through Astro's documented Renderer API. PHP# calls that file to draw and to update a component, and sends its element `astro:unmount` to remove it. `prototype/tags/host.js` is that call, whole.
+- **A component finds its integration by a peer.** Both `react-day-picker` and `@astrojs/react` name `react` in `peerDependencies`.
+- **Astro's docs leave out the update.** Each of the four integrations does it, and the test under `## Verification` holds it.
+- **Each framework is packed by itself,** so the plugins of two that both use `.tsx` never meet.
 - **The server runs one package program for each processor core,** as Node's `cluster` runs an app. A request's first call takes an idle one, and another starts when none is.
-- **Each program makes the app's startup calls first.** So `dayjs.extend(utc)`, and an object the app keeps in its module, are in each.
-- **A request stays in its program, and has it alone until it awaits.** Then other requests may use it, as in Node, where other code runs only at an `await`. So `locale("bg")` holds for the date that the next line formats, and an object a request made is there.
-- **They stand outside the app** because packages expect all of Node, which only Bun and Node have, and a crash then doesn't end the app.
+- **They stand outside the app** because packages expect all of Node, and a crash then doesn't end the app.
 
-Time and load, on a Mac under a load of 120:
-
-- In the page, a call takes 5 ns with numbers, 0.4 µs with a short text, and 1.5 µs with an object of two fields.
-- On the server, Zod checks a small form in 0.6 µs. Going there and back takes about 75 µs, so one program answers 13,000 calls a second.
-- A program starts in 40 to 90 ms, with its startup calls.
-- React is 58 KB of a page with a React tag. A Bun program takes 39 MB of memory with Zod. Its file is 89 MB on a Mac.
+- **Time:** a call takes up to 1.5 µs in the page and 75 µs on the server. A React component adds 58 KB to its page, and a Bun program takes 39 MB of memory. `prototype/measured.md` has each number.
 
 The five questions:
 
-1. One Precedent for each system: Swift's importer for declarations and calls, and Astro for tags.
+1. Swift's importer is the Precedent for declarations and calls, and Astro for tags.
 2. Each Module's Precedent holds.
-3. The facts are the package's version and its types, each held by the package.
+3. The facts are a package's version, types and peers, all held by the package.
 4. Today's Architecture supports it once the browser runs PHP#.
 5. A package has one line and one import, wherever it runs.
 
@@ -234,7 +231,7 @@ The five questions:
 
 ```diff
  - Packages in other languages: Swift's importer.
-+- Components of a JavaScript framework in a page: Astro.
++- Components of a JavaScript framework in a page: Astro, and its integrations from npm.
 ```
 
 ### API
@@ -244,7 +241,8 @@ The five questions:
  - sharp.toml, the project's settings.
  - .sharp/, the compiled project the runtime reads.
 +- `name = { npm = "^9" }` in `[dependencies]`.
-+- `charts = { path = "frontend" }` takes a folder with a `package.json`, for React, Svelte or Vue files the developer writes. Each export is a tag or a function, as from npm. shadcn's command runs in that folder and its files work there. A save in it shows in the open page.
++- `"@astrojs/react" = { npm = "^7" }` draws every component whose package has `react` as a peer. `sharp add package` writes it with the first such component. A tag that no listed integration draws is a compile error that names the package to add.
++- `charts = { path = "frontend" }` takes a folder with a `package.json`, for components the developer writes in one framework. Each export is a tag or a function, as from npm. shadcn's command runs in that folder and its files work there. A save in it shows in the open page.
 +- `sharp add package <name> --npm`
 +- Every other package command and setting takes an npm package as it takes any other, the hold on new releases and the check for vulnerabilities too.
 +- `import ReactDayPicker.DayPicker;` names an export. `react-day-picker` is `ReactDayPicker`, and `@stripe/react-stripe-js` is `Stripe.ReactStripeJs`. A default export is `default`.
@@ -257,19 +255,21 @@ The five questions:
 +- `null` and `undefined`: `null`.
 +- A set of fixed texts, as `"single" | "multiple"`: each is checked at build.
 +- An object with methods: an object to call. A call that returns one doesn't wait: it goes with the next call that returns data. So rules built in five calls and used once cross once.
++- On the server a request stays in one package program, and has it alone until it awaits, as in Node. So `locale("bg")` holds for the date that the next line formats.
++- Each program first makes the app's startup calls, as `dayjs.extend(utc)`, and holds the objects the app keeps in its module.
 +- After a program crashed or was restarted, a call on an object a request made there throws a `PackageException` that says so. The app's startup objects are in the new one.
 +- A call that never returns ends with the caller's `Clock.timeout`, and its program is restarted then, or after 30 seconds. The others go on answering.
 +- A call that takes an object of another program throws a `PackageException` that says to make that one when the app starts.
++- An element of the page, as a map or a chart draws in: the element that `@attach` gives a view, `(Element place) => MapboxGl.Map(["container": place])`.
 +- A function: a function value, in both directions. A promise: an `await`.
 +- An error it throws: a `PackageException` with the package's name and message.
 +- A type PHP# can't write, or no types at all: the call names the type it expects, as `rules.parse<Signup>(form)`.
-+- A component's attributes are its props, under the package's own names.
-+- Content between the tags is `children`. Content for another prop that is drawn stands there too, marked `slot="footer"`, as in Astro.
-+- A prop that is a function which draws, as a table's `cell`, takes a function that returns `Html`, as `(Cell cell) => new OrderCell(cell: cell).render()`.
++- A component's attributes are its props, under the package's own names. TypeScript names them through the framework's JSX types, or its `ComponentProps` type where it has no JSX.
++- Content between the tags is `children`. Content for another prop that is drawn stands there too, marked `slot="footer"`, as in Astro. It is HTML, so a component that reacts, or a handler, inside it is a compile error.
 +- A tag is drawn in the browser only. The first HTML holds an empty place for it, or what stands in its `slot="fallback"`, as in Astro.
 +- A tag that throws in the browser is replaced by nothing. The error reaches the app's `Logger`, and the rest of the page stays.
-+- Tags of one framework inside each other are one tree, so two packages that share data find each other.
 +- A stylesheet is an `@import` in `app/Web.css`. One that a package imports itself comes with it.
++- What a package needs and its place lacks, as a file in the browser, fails there with the package's own error.
 +- A page in the browser may call an npm package, because it runs in that page. A package in another language there is a compile error.
 +- No install script of a package runs, which is Bun's default.
 +- `[browser] servers = ["images.shop.com", "api.stripe.com"]` lists every other server that the app's pages load or send anything from or to: pictures, fonts, scripts, frames and requests. It applies once the app lists an npm package, through the page's Content-Security-Policy. An address in a view or in `app/Web.css` that it lacks is a compile error. One that only shows while the page runs is blocked, and `sharp run` and the app's log name the server and the package or view.
@@ -277,7 +277,7 @@ The five questions:
 
 ### Depends on
 
-- What it uses today, and Bun. `sharp restore` downloads it for a project with an npm package, to install and pack it. A published app holds it only when its server code calls a package.
+- What it uses today, Bun and Vite. `sharp restore` downloads them for a project with an npm package, to install and pack it. A published app holds it only when its server code calls a package.
 
 ## Related work
 
@@ -297,27 +297,25 @@ Designs:
 ## Plan
 
 1. The npm line, the install, and the TypeScript reader.
-2. Calls in the browser, then tags for React, Svelte, Vue and custom elements.
-3. Calls on the server.
-
-The release turns it on once all three hold.
+2. Calls in the browser, then tags.
+3. Calls on the server. One release then turns on all three.
 
 ## Verification
 
 - **The reader:** import the 15 packages the discussion counted, and each export is imported or named with its reason.
-- **Tags:** the React, Svelte and Vue pages of `## Architecture` run in a headless Chrome, and a day crosses in six time zones for 800 days.
+- **Tags:** `prototype/tags/` drew, updated and removed components of React, Svelte, Vue and Solid in a headless Chrome, and each called back. The build's test does the same from PHP#, and a day crosses in six time zones for 800 days.
 - **Server:** 64 clients each set a language and format a date at once, and each gets its own, also while one program is ended and another never returns.
 
 ## Done when
 
 - The app of `prototype/app.md` builds and passes its tests by `sharp test`.
 - The two mistakes there stop the build with those messages.
+- A Solid component works in that app once `@astrojs/solid-js` is listed, and `grep -riE "svelte|solid-js|vue" sharp/mago/crates sharp/runtime` finds only tests.
 - At least 501 of the 670 functions of the 15 packages need no type named, by `sharp list package`.
 - An app without an npm package builds to the same bytes as before.
 - An app that only shows components starts no Bun process, by the list of its processes under load, and its published files hold no Bun.
 
 ## Revisions
 
-- 8: components are drawn in the browser only.
-- 7: every package command takes an npm package.
-- 1 to 6: the first, Bun's weight, days, one program a core, one list of servers.
+- 9: Astro's own integrations draw the components. Refused in 8: an adapter in PHP# for each framework.
+- 1 to 8: Bun's weight, days, one list of servers, and components drawn in the browser only.
