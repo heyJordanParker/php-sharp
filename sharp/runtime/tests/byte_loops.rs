@@ -9,11 +9,11 @@ use sharp_runtime::string;
 use sharp_runtime::Scalar;
 
 const PHP: [(&str, &str); 5] = [
-    ("strtr", "cda03d041688baac8465d48c2799da498a7d5e6e681c1d942e528c8eeffd8273"),
-    ("crc32", "c2fe122f1920c54946cc993025b3ce910533d4bb28942e518ce81de18846f1ff"),
-    ("trim", ""),
-    ("bccomp", ""),
-    ("strval", ""),
+    ("strtr", "fb8c3421ebf4a4fc12e3a99d282947c6472cc3dfe273ba5a2c6b95f66d6bb641"),
+    ("crc32", "7932054e9a3d85ad65f69642a3a796874e4830576fc15fd66da277b7b61ca823"),
+    ("trim", "f71b5031344d381080490115ba1bfba4dd6e4c9e615f8ae955eda27305404ce6"),
+    ("bccomp", "cd527b80b8fff396b61d6adb116e1ca4da978c764dfd911c948eab99ffe87d8a"),
+    ("strval", "f64be48553076f362b518687477c0338748743fa44793971c7fd713df03bd696"),
 ];
 
 struct Inputs(u64);
