@@ -8433,6 +8433,20 @@ fn format_makes_a_five_level_caller_chain_async_in_one_run() {
     );
 }
 
+/// A method call on an index read after a check that throws compiles, as one on a local does.
+#[test]
+fn a_method_on_an_index_read_after_a_check_that_throws_compiles() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut new = Command::new(env!("CARGO_BIN_EXE_sharp"));
+    new.args(["--no-version-check", "new", "console", "shop"]).current_dir(directory.path());
+    assert!(process::output(&mut new).unwrap().status.success());
+    let root = directory.path().join("shop");
+    let commands = "namespace App;\n\npublic class Commands\n{\n    public void main()\n    {\n        List<List<string>> found = [[], []];\n        found[1].add(\"\");\n        if (!found[1].isEmpty()) {\n            throw new InvalidOperationException(\"Unsaved\");\n        }\n        const string none = \"\";\n\n        const bool empty = found[1].join(\"; \") == none;\n        if (!empty) {\n            throw new InvalidOperationException(\"Joined\");\n        }\n    }\n}\n";
+    write(&root, "app/Commands.sharp", commands);
+
+    compile_succeeds(&root);
+}
+
 /// `sharp format` leaves a view as written, so for a parameter of a method in a view's `@code` an error names the type to
 /// write by hand, and `sharp format` rewrites nothing.
 #[test]
