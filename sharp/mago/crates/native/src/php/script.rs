@@ -32,6 +32,7 @@ use super::BUILT_IN;
 use super::Body;
 use super::CONSTRUCTOR;
 use super::Declared;
+use super::Field;
 use super::Front;
 use super::Kind;
 use super::NEW;
@@ -287,6 +288,11 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
 }
 
 impl Front<'_> {
+    /// Whether the property is one PHP starts as null: a text's, with no type and no default.
+    pub(super) fn starts_null(&self, property: &Field<'_>) -> bool {
+        self.script && property.default.is_none() && property.written.is_empty()
+    }
+
     /// Each case's object holding its `name`, and its `value` where every case writes one out, or none for a class that
     /// is no enum.
     pub(super) fn case_fields(&self, declared: usize) -> Option<CaseFields> {
