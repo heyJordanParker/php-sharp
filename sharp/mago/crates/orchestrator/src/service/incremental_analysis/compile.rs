@@ -2651,16 +2651,22 @@ impl IncrementalAnalysisService {
                 .get(key)
                 .is_some_and(|method| method.return_from_body.is_some() && method.return_type_metadata.is_some())
         });
-        for method in from_body {
-            let Some((_, method_file, _)) = self.declared(&declarations, *method) else {
+        let from_body: HashSet<_> = from_body.copied().collect();
+        let read = self
+            .native_symbol_references
+            .member_reads_of(&from_body)
+            .map(|(reader, method)| (method, ReferenceOrigin::Symbol(reader)));
+        let referenced = from_body
+            .iter()
+            .flat_map(|method| self.native_symbol_references.referrers_of(method).map(move |origin| (*method, origin)));
+        for (method, origin) in referenced.chain(read) {
+            let Some((_, method_file, _)) = self.declared(&declarations, method) else {
                 continue;
             };
-            for origin in self.native_symbol_references.referrers_of(method) {
-                if let Some(origin) = origin_file(self, &declarations, origin)
-                    && origin != method_file
-                {
-                    bodies.entry(origin).or_default().insert(method_file);
-                }
+            if let Some(origin) = origin_file(self, &declarations, origin)
+                && origin != method_file
+            {
+                bodies.entry(origin).or_default().insert(method_file);
             }
         }
         for (file_id, callee_files) in effects.callee_files(&self.codebase) {

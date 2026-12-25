@@ -4436,6 +4436,11 @@ impl IncrementalAnalysisService {
         let readers_of_changed: HashSet<ReferenceOrigin> = changed_symbols
             .iter()
             .flat_map(|symbol| previous_native_symbol_references.referrers_of(symbol))
+            .chain(
+                previous_native_symbol_references
+                    .member_reads_of(&changed_symbols)
+                    .map(|(reader, _)| ReferenceOrigin::Symbol(reader)),
+            )
             .chain(diff.get_changed().iter().map(|symbol| ReferenceOrigin::Symbol(*symbol)))
             .chain(subclasses)
             .collect();
@@ -5163,6 +5168,11 @@ impl IncrementalAnalysisService {
         symbols
             .iter()
             .flat_map(|symbol| self.native_symbol_references.referrers_of(symbol))
+            .chain(
+                self.native_symbol_references
+                    .member_reads_of(symbols)
+                    .map(|(reader, _)| ReferenceOrigin::Symbol(reader)),
+            )
             .chain(symbols.iter().map(|symbol| ReferenceOrigin::Symbol(*symbol)))
             .flat_map(|origin| match origin {
                 ReferenceOrigin::File(name) => vec![FileId::new(name.as_bytes())],
