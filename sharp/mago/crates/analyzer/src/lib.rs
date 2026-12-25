@@ -83,12 +83,14 @@ mod invocation;
 mod readonly;
 mod readonly_types;
 mod reconciler;
+mod repeated_code;
 mod resolver;
 mod sdk_names;
 mod statement;
 mod utils;
 mod visibility;
 
+pub use crate::repeated_code::repeated_code;
 pub use crate::statement::class_like::unused_members::UseFindings;
 pub use crate::statement::class_like::unused_members::too_wide_members;
 pub use crate::statement::class_like::unused_members::types_only_their_namespace_uses;
