@@ -3458,6 +3458,9 @@ impl<'program> Front<'program, '_> {
             Some(Hint::String(_)) => Some(Type::Text),
             _ => None,
         };
+        let holds_data = class.members.iter().any(
+            |member| matches!(member, ClassLikeMember::EnumCase(case) if matches!(case.item, EnumCaseItem::Data(_))),
+        );
         for (tag, case) in (0..).zip(cases) {
             let mut fields = vec![(b"#tag".to_vec(), Written::Value(Type::Int))];
             fields.extend(value_type.map(|kind| (VALUE.to_vec(), Written::Value(kind))));
@@ -3532,8 +3535,8 @@ impl<'program> Front<'program, '_> {
                     let name = [of, b"\\", case.item.name().value].concat();
                     let name = self.codebase.class_key(word(&name));
                     let family = self.codebase.get_class_like(name).and_then(|found| self.codebase.family_of(found));
-                    // A backed machine with no tag is stored as its case's value.
-                    if value.is_some() && family.is_none() {
+                    // A backed machine with no tag and no case that holds data is stored as its case's value.
+                    if value.is_some() && family.is_none() && !holds_data {
                         Some(mir::Json::Value(VALUE.to_vec()))
                     } else {
                         self.json_object(name, true)
