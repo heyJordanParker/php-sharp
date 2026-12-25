@@ -558,6 +558,8 @@ enum Instruction {
         to: Register,
         key: Register,
         value: Register,
+        /// Where the function goes on when its generator is dropped here, or `u32::MAX` where no `finally` is open.
+        dropped: u32,
     },
     /// Gives each entry of `from` as a `yield` does, and then writes what `from` returns to `to`.
     YieldFrom {
@@ -565,6 +567,7 @@ enum Instruction {
         from: Register,
         sent: Register,
         position: Register,
+        dropped: u32,
     },
 }
 
@@ -753,7 +756,13 @@ fn run_frames(
         at = resumed.at;
         let open = resumed.tries.drain(..);
         tries.extend(open.map(|(at, exception)| Handler { depth: 0, at, exception }));
-        if let Some(exception) = resumed.thrown.take() {
+        // What is thrown into a `yield from` goes to the generator it walks.
+        let delegating = matches!(
+            code.instructions.get(at),
+            Some(&Instruction::YieldFrom { from, .. })
+                if matches!(values.get(usize::from(from)), Some(Mixed::Object(inner)) if generator::is_one(inner))
+        );
+        if let Some(exception) = resumed.thrown.take_if(|_| !delegating) {
             let Some(handler) = tries.pop() else {
                 return Err(if names::throw(exception) { Fault::Thrown } else { Fault::Uncatchable });
             };
@@ -854,17 +863,35 @@ fn run_frames(
             }
             // Leaves the generator's function here, to go on at `$resume`.
             macro_rules! pause {
-                ($key:expr, $value:expr, $into:expr, $resume:expr, $delegated:expr) => {{
+                ($key:expr, $value:expr, $into:expr, $resume:expr, $delegated:expr, $dropped:expr) => {{
                     if !frames.is_empty() {
                         return Err(Fault::Form);
                     }
                     let paused = suspension.as_deref_mut().ok_or(Fault::Form)?;
                     paused.at = $resume;
                     paused.tries = tries.iter().map(|handler| (handler.at, handler.exception)).collect();
-                    paused.paused =
-                        Some(generator::Paused { key: $key, value: $value, into: $into, delegated: $delegated });
+                    paused.paused = Some(generator::Paused {
+                        key: $key,
+                        value: $value,
+                        into: $into,
+                        delegated: $delegated,
+                        dropped: $dropped,
+                    });
                     return Ok(Mixed::Null);
                 }};
+            }
+            // What running a generator gives, unless it threw.
+            macro_rules! ran {
+                ($result:expr) => {
+                    match $result {
+                        Ok(value) => value,
+                        Err(Fault::Thrown) => {
+                            called!(());
+                            return Err(Fault::Thrown);
+                        }
+                        Err(fault) => return Err(fault),
+                    }
+                };
             }
             // PHP throws an error for a zero divisor, where the program has its class compiled.
             macro_rules! divided {
@@ -994,7 +1021,9 @@ fn run_frames(
                     object_of(&value!(object))?.set_field(usize::from(field), value).ok_or(Fault::Form)?;
                 }
                 Instruction::CallNamed { to, name, by, first, count } => {
-                    let given = v[first as usize..][..count as usize].to_vec();
+                    // The call takes its arguments, so no register holds an object past it.
+                    let passed = &mut v[first as usize..][..count as usize];
+                    let given: Vec<_> = passed.iter_mut().map(|held| std::mem::replace(held, Mixed::Null)).collect();
                     let texts = &written.texts[name as usize..];
                     let from = if frames.is_empty() && code.class.is_empty() { class } else { code.class.as_slice() };
                     // `self`, `static` and `parent` name a class by the code that runs.
@@ -1274,36 +1303,44 @@ fn run_frames(
                     }
                 }
                 Instruction::Count { to, array } => word!(to) = array_of(&value!(array))?.len() as i64,
-                Instruction::Yield { to, key, value } => {
+                Instruction::Yield { to, key, value, dropped } => {
                     let key = (key != NONE).then(|| value!(key).clone());
-                    pause!(key, value!(value).clone(), to, at, false);
+                    pause!(key, value!(value).clone(), to, at, false, dropped);
                 }
-                Instruction::YieldFrom { to, from, sent, position } => {
+                Instruction::YieldFrom { to, from, sent, position, dropped } => {
                     let resume = at - 1;
+                    let first = word!(position) == 0;
                     match &value!(from) {
                         Mixed::Object(object) if generator::is_one(object) => {
-                            let inner = value!(from).clone();
-                            let own = code.class.as_slice();
-                            let call = |name: &[u8], sent: Option<Mixed>| {
-                                let given = std::iter::once(inner.clone()).chain(sent).collect();
-                                names::invoke_method(name, given, own)
-                            };
-                            if word!(position) == 0 {
-                                word!(position) = 1;
-                            } else {
+                            let inner = object.clone();
+                            word!(position) = 1;
+                            if !first {
+                                let thrown = suspension.as_deref_mut().and_then(|held| held.thrown.take());
                                 let sent = value!(sent).clone();
-                                called!(call(b"send", Some(sent)));
+                                ran!(generator::delegate(&inner, sent, thrown));
                             }
-                            if called!(call(b"valid", None)).to_bool() {
-                                let key = call(b"key", None);
-                                pause!(Some(key), call(b"current", None), sent, resume, true);
+                            if let Some((key, held)) = ran!(generator::current(&inner)) {
+                                pause!(Some(key), held, sent, resume, true, dropped);
                             }
-                            value!(to) = called!(call(b"getReturn", None));
+                            value!(to) = ran!(generator::returned(&inner));
+                        }
+                        Mixed::Object(object) => {
+                            let inner = Mixed::Object(object.clone());
+                            let own = code.class.as_slice();
+                            let call = |name: &[u8]| names::invoke_method(name, vec![inner.clone()], own);
+                            let step: &[u8] = if first { b"rewind" } else { b"next" };
+                            word!(position) = 1;
+                            called!(call(step));
+                            if called!(call(b"valid")).to_bool() {
+                                let key = called!(call(b"key"));
+                                pause!(Some(key), called!(call(b"current")), sent, resume, true, dropped);
+                            }
+                            value!(to) = Mixed::Null;
                         }
                         _ => match array_of(&value!(from))?.entry_from(word!(position) as usize) {
                             Some((next, key, held)) => {
                                 word!(position) = next as i64;
-                                pause!(Some(compiled::key_value(&key)), held, sent, resume, true);
+                                pause!(Some(compiled::key_value(&key)), held, sent, resume, true, dropped);
                             }
                             None => value!(to) = Mixed::Null,
                         },
@@ -1319,6 +1356,22 @@ fn run_frames(
                         }
                         value!(value) = std_class::value(&value!(array), from);
                         word!(position) = from + 1;
+                    }
+                }
+                Instruction::Next { array, position, key, value, to: done }
+                    if matches!(&value!(array), Mixed::Object(object) if generator::is_one(object)) =>
+                {
+                    let walked = object_of(&value!(array))?.clone();
+                    let first = word!(position) == 0;
+                    word!(position) = 1;
+                    match ran!(generator::step(&walked, first)) {
+                        Some((found, held)) => {
+                            value!(value) = held;
+                            if key != NONE {
+                                value!(key) = found;
+                            }
+                        }
+                        None => at = done as usize,
                     }
                 }
                 Instruction::Next { array, position, key, value, to: done }
