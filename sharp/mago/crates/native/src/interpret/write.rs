@@ -862,6 +862,14 @@ impl Writer<'_> {
                 self.copy(into, local.at);
                 self.copy(local, new.at);
             }
+            Expression::Around(before, value, after) => {
+                self.statements(before)?;
+                // Held apart, since a statement after may write the local the value goes to.
+                let held = Slot { file: into.file, at: self.take(into.file)? };
+                self.write_to(value, held)?;
+                self.statements(after)?;
+                self.copy(into, held.at);
+            }
             Expression::Then(first, second) => {
                 let file = self.file_of(first)?;
                 let unused = Slot { file, at: self.take(file)? };
