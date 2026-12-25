@@ -3,6 +3,9 @@
 use std::ffi::CStr;
 use std::ffi::CString;
 use std::ffi::OsStr;
+use std::ffi::c_char;
+use std::ffi::c_int;
+use std::ffi::c_void;
 use std::fs::DirBuilder;
 use std::fs::File;
 use std::fs::Metadata;
@@ -127,29 +130,54 @@ pub(crate) fn read_for(function: &str, path: &[u8], warn: &mut Warn<'_>) -> Opti
         .ok()
 }
 
-/// PHP's `GLOB_ONLYDIR`, which the C library's `glob` doesn't take.
+/// PHP's `GLOB_ONLYDIR`, which its `glob` doesn't take.
 const GLOB_ONLYDIR: i64 = 1 << 30;
 
 /// PHP's `GLOB_AVAILABLE_FLAGS`.
 const GLOB_FLAGS: i64 = 1_073_746_108;
 
-/// PHP's `glob`: the paths the C library finds for the pattern, or `None` where it returns false.
+/// What main/php_glob.h's `glob` returns when no path matches.
+const GLOB_NOMATCH: c_int = -3;
+
+/// main/php_glob.h's `php_glob_t`.
+#[repr(C)]
+struct Found {
+    count: usize,
+    matched: usize,
+    offset: usize,
+    flags: c_int,
+    paths: *mut *mut c_char,
+    stats: *mut c_void,
+    calls: [*const c_void; 6],
+}
+
+unsafe extern "C" {
+    fn sharp_php_glob(
+        pattern: *const c_char,
+        flags: c_int,
+        failed: Option<extern "C" fn(*const c_char, c_int) -> c_int>,
+        found: *mut Found,
+    ) -> c_int;
+    fn sharp_php_globfree(found: *mut Found);
+}
+
+/// PHP's `glob`: the paths it finds for the pattern, or `None` where it returns false.
 pub fn glob(pattern: &[u8], flags: i64, warn: &mut Warn<'_>) -> Option<Vec<Vec<u8>>> {
     if flags & GLOB_FLAGS != flags {
         warn("glob(): At least one of the passed flags is invalid or not supported on this platform");
         return None;
     }
     let pattern = CString::new(pattern).ok()?;
-    // SAFETY: a `glob_t` of zeros is the empty one `glob` fills.
-    let mut found: libc::glob_t = unsafe { std::mem::zeroed() };
-    let asked = (flags & !GLOB_ONLYDIR) as libc::c_int;
+    // SAFETY: a `php_glob_t` of zeros is the empty one `glob` fills.
+    let mut found: Found = unsafe { std::mem::zeroed() };
+    let asked = (flags & !GLOB_ONLYDIR) as c_int;
     // SAFETY: the pattern ends in a NUL, and `found` lives past the call.
-    let status = unsafe { libc::glob(pattern.as_ptr(), asked, None, &raw mut found) };
+    let status = unsafe { sharp_php_glob(pattern.as_ptr(), asked, None, &raw mut found) };
     let paths = (status == 0).then(|| {
-        (0..found.gl_pathc)
+        (0..found.count)
             .map(|at| {
                 // SAFETY: `gl_pathv` holds `gl_pathc` pointers, and `at` is one of them.
-                let entry = unsafe { found.gl_pathv.add(at) };
+                let entry = unsafe { found.paths.add(at) };
                 // SAFETY: the entry is one `glob` filled.
                 let path = unsafe { *entry };
                 // SAFETY: each path ends in a NUL.
@@ -159,9 +187,9 @@ pub fn glob(pattern: &[u8], flags: i64, warn: &mut Warn<'_>) -> Option<Vec<Vec<u
             .collect()
     });
     // SAFETY: `found` is the one `glob` filled, freed once.
-    unsafe { libc::globfree(&raw mut found) };
+    unsafe { sharp_php_globfree(&raw mut found) };
 
-    paths.or_else(|| (status == libc::GLOB_NOMATCH).then(Vec::new))
+    paths.or_else(|| (status == GLOB_NOMATCH).then(Vec::new))
 }
 
 /// PHP's `FILE_APPEND`.
