@@ -189,7 +189,7 @@ runs:
           "$(( $(< "$state/peak-kib") / 1024 ))" "$exit_status"
     - name: Upload the job's build record
       if: inputs.end == 'true'
-      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      uses: ./.github/actions/upload-artifact
       with:
         name: build-log-${{ github.job }}-${{ strategy.job-index }}
         path: ${{ runner.temp }}/state/php-sharp/builds.jsonl
