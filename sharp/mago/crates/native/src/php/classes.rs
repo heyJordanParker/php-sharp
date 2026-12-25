@@ -23,6 +23,22 @@ pub(super) fn is_std_class(name: &[u8]) -> bool {
     name.strip_prefix(b"\\").unwrap_or(name).eq_ignore_ascii_case(b"stdClass")
 }
 
+/// The value of a constant of a built-in class sharp/runtime writes.
+pub(super) fn runtime_constant(class: &[u8], constant: &[u8]) -> Option<i64> {
+    let class = class.strip_prefix(b"\\").unwrap_or(class);
+    let lists = [b"SplDoublyLinkedList".as_slice(), b"SplQueue", b"SplStack"];
+    if !lists.iter().any(|list| class.eq_ignore_ascii_case(list)) {
+        return None;
+    }
+
+    match constant {
+        b"IT_MODE_LIFO" => Some(2),
+        b"IT_MODE_DELETE" => Some(1),
+        b"IT_MODE_FIFO" | b"IT_MODE_KEEP" => Some(0),
+        _ => None,
+    }
+}
+
 /// Whether a declared type or a `new` names a built-in class sharp/runtime writes, whose objects the program uses by
 /// name, as values of any type.
 pub(super) fn is_runtime_class(name: &[u8]) -> bool {

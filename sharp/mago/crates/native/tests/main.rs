@@ -1406,14 +1406,14 @@ namespace App {
                 $seen .= $none->getMessage();
             }
             $seen .= ';' . $list->key() . ($list->valid() ? 'y' : 'n');
-            $seen .= $list->setIteratorMode(2) . $list->getIteratorMode() . $list[0] . self::walked($list);
+            $seen .= $list->setIteratorMode(\SplDoublyLinkedList::IT_MODE_LIFO) . $list->getIteratorMode() . $list[0] . self::walked($list);
             $list->rewind();
             $list->next();
             $list->prev();
             $seen .= $list->current() . $list->key() . ';';
-            $seen .= $queue->setIteratorMode(1) . self::walked($queue) . count($queue) . ';';
+            $seen .= $queue->setIteratorMode(\SplDoublyLinkedList::IT_MODE_DELETE) . self::walked($queue) . count($queue) . ';';
             $stack->push('d');
-            $seen .= $stack->setIteratorMode(3) . self::walked($stack) . count($stack) . ';';
+            $seen .= $stack->setIteratorMode(\SplStack::IT_MODE_LIFO + \SplStack::IT_MODE_DELETE) . self::walked($stack) . count($stack) . ';';
             try {
                 $stack->setIteratorMode(0);
             } catch (\RuntimeException $frozen) {
