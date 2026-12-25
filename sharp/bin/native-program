@@ -7220,5 +7220,66 @@ ada 1
 OUTPUT
 echo "The native program's late properties ran as expected."
 
+# The accessors a property of a class value runs, and whether it holds a value, spec section 25.
+cd "$project"
+"$sharp" new console getters-of-value-app
+cd getters-of-value-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        for (const property of typeof(Shelf).properties()) {
+            const get = property.getter();
+            const set = property.setter();
+            this.console.writeLine(`${property.name} ${get?.name ?? "-"} ${set?.name ?? "-"}`);
+        }
+        const shelf = new Shelf();
+        const owner = typeof(Shelf).properties()[5];
+        this.console.writeLine(`${owner.name} ${owner.isInitialized(shelf)}`);
+        shelf.owner = "ada";
+        this.console.writeLine(`${owner.isInitialized(shelf)}`);
+    }
+}
+SHARP
+cat > app/Shelf.sharp <<'SHARP'
+namespace App;
+
+internal class Shelf
+{
+    public int doubled => this.id * 2;
+    public int counted { get; set => field = value; } = 0;
+    public int watched { get; set; didSet { this.id += 1; } } = 0;
+    public int willed { get; set; willSet { this.id += 1; } } = 0;
+    public int id { get; set; } = 0;
+    public late string owner { get; set; }
+    public int asked { get => field + 1; set; } = 0;
+    public lazy int slow => this.id + 1;
+    public int held { get; private set; } = 0;
+}
+SHARP
+"$sharp" debug native "$project/getters-of-value" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/getters-of-value" > getters-of-value.out
+diff - getters-of-value.out <<'OUTPUT'
+doubled $doubled::get -
+counted - $counted::set
+watched $watched::get $watched::set
+willed $willed::get $willed::set
+id - -
+owner - -
+asked $asked::get -
+slow $slow::get -
+held - -
+owner false
+true
+OUTPUT
+echo "The native program's accessors of a class value ran as expected."
+
 cd "$root"
 "$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" sharp/bin/spec --native "$SHARP_RUNTIME_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES" "$sharp"

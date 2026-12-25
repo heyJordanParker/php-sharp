@@ -6646,6 +6646,9 @@ impl<'program> Front<'program, '_> {
                 }
                 self.listed(body, expression, element, &items)?
             }
+            Expression::ArrayAccess(access) if let Some(read) = self.accessor_read(access) => {
+                self.accessor_of(body, read)?
+            }
             Expression::ArrayAccess(access) if let Some((read_on, method, fact)) = self.method_facts(access) => {
                 self.method_fact(body, read_on, method, fact)?
             }
@@ -8135,6 +8138,13 @@ impl<'program> Front<'program, '_> {
             && let [Argument::Positional(value)] = arguments.arguments.as_slice()
         {
             return self.declared_class(body, value.value);
+        }
+        if target.as_deref() == Some(b"sharp\\classmembers")
+            && name.value == b"isInitialized"
+            && let [Argument::Positional(declaring), Argument::Positional(member), Argument::Positional(receiver)] =
+                arguments.arguments.as_slice()
+        {
+            return self.holds_value(body, [declaring.value, member.value, receiver.value]);
         }
         let given = match arguments.arguments.as_slice() {
             [] => Some(None),

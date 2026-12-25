@@ -2222,6 +2222,13 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 self.release(object)?;
                 value
             }
+            Expression::IsWritten(object, class, index) => {
+                let (object, slot, kind) = self.field(object, *class, *index)?;
+                let value = self.builder.build_load(kind, slot, "")?;
+                let written = self.builder.build_is_not_null(value.into_pointer_value(), "")?;
+                self.release(object)?;
+                written.into()
+            }
             Expression::ClassOf(object) => {
                 let pointer = self.context.ptr_type(AddressSpace::default());
                 let object = self.value(object)?;
