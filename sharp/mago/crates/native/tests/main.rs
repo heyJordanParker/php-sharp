@@ -580,6 +580,935 @@ class Numbers
 }
 
 #[test]
+fn a_fiber_stops_at_any_depth_and_goes_on_where_it_stopped() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br"<?php
+
+namespace App;
+
+class Steps
+{
+    public static function deep(int $step): string
+    {
+        $given = \Fiber::suspend($step);
+
+        return 'got ' . $given . ' ';
+    }
+
+    public static function run(int $turns): string
+    {
+        $seen = '';
+        $fiber = new \Fiber(function (string $name) use ($turns) {
+            $first = self::deep(1);
+            try {
+                \Fiber::suspend(2);
+            } catch (\RuntimeException $thrown) {
+                $first .= $thrown->getMessage() . ' ';
+            }
+
+            return $first . $name . ' ' . $turns;
+        });
+        $seen .= $fiber->isStarted() ? 'started ' : 'ready ';
+        $seen .= $fiber->start('n') . ' ';
+        $seen .= $fiber->isSuspended() ? 'suspended ' : 'running ';
+        $seen .= $fiber->resume('a') . ' ';
+        $fiber->throw(new \RuntimeException('boom'));
+        $seen .= $fiber->isTerminated() ? 'ended ' : 'live ';
+        $seen .= $fiber->getReturn() . ' ';
+        try {
+            $fiber->resume();
+        } catch (\FiberError $error) {
+            $seen .= $error->getMessage() . '; ';
+        }
+        try {
+            \Fiber::suspend();
+        } catch (\FiberError $error) {
+            $seen .= $error->getMessage() . '; ';
+        }
+        $failing = new \Fiber(function () {
+            throw new \RuntimeException('inside');
+        });
+        try {
+            $failing->start();
+        } catch (\RuntimeException $thrown) {
+            $seen .= $thrown->getMessage() . '; ';
+        }
+        for ($i = 0; $i < 100; $i++) {
+            $left = new \Fiber(function (int $at) {
+                \Fiber::suspend($at);
+
+                return $at;
+            });
+            $left->start($i);
+            $left->resume();
+            if ($i === 99) {
+                $seen .= $left->getReturn();
+            }
+        }
+
+        return $seen;
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(1)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) = mago_native::php::lower(&[("Steps.php", &source[..])], b"App\\Steps", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0) })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    // PHP 8.5's own answer.
+    assert_eq!(
+        String::from_utf8(output.stdout)?,
+        "ready 1 suspended 2 ended got a boom n 1 Cannot resume a fiber that is not suspended; Cannot suspend outside of a fiber; inside; 99\n"
+    );
+
+    Ok(())
+}
+
+#[test]
+fn a_weak_map_maps_objects_to_values_until_each_key_is_freed() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br"<?php
+
+namespace App;
+
+final class Key
+{
+    public function __construct(public string $name)
+    {
+    }
+}
+
+final class Value
+{
+    public function __construct(public int $id)
+    {
+    }
+}
+
+class Maps
+{
+    private static function held(\WeakMap $map): int
+    {
+        $key = new Key('gone');
+        $map[$key] = new Value(2);
+
+        return count($map);
+    }
+
+    public static function run(int $turns): string
+    {
+        $seen = '';
+        $map = new \WeakMap();
+        $first = new Key('first');
+        $map[$first] = new Value(1);
+        $seen .= $map[$first]->id . ' ' . count($map) . ' ' . self::held($map) . ' ' . count($map) . ' ';
+        $seen .= (isset($map[$first]) ? 'set' : 'unset') . ' ';
+        $map[$first] = 'again';
+        $seen .= $map[$first] . ' ' . $map->count() . ' ';
+        $second = new Key('second');
+        $seen .= (isset($map[$second]) ? 'set' : 'unset') . ' ';
+        try {
+            $seen .= $map[$second];
+        } catch (\Error $error) {
+            $seen .= \preg_replace('/#\d+/', '#N', $error->getMessage()) . ' ';
+        }
+        try {
+            $map['text'] = 1;
+        } catch (\TypeError $error) {
+            $seen .= $error->getMessage() . ' ';
+        }
+        unset($map[$first]);
+        $seen .= count($map) . ' ';
+        $map[$second] = [1, 2];
+        $second = new Key('third');
+        $seen .= count($map) . ' ';
+        $plain = new \stdClass();
+        $plain->keys = 3;
+        $map[$plain] = $plain->keys;
+        $seen .= count($map) . ' ';
+        $plain = new \stdClass();
+        $seen .= count($map) . ' ';
+        $seen .= (new \ReflectionClass($map))->getShortName();
+        $object = new Key('a');
+        $reference = \WeakReference::create($object);
+        $got = $reference->get();
+        $seen .= ' ' . $got->name . ' ';
+        $got = null;
+        $seen .= \WeakReference::create($object) === $reference ? 'same' : 'other';
+        $object = new Key('b');
+        $seen .= $reference->get() === null ? ' gone' : ' held';
+
+        return $seen;
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(1)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) = mago_native::php::lower(&[("Maps.php", &source[..])], b"App\\Maps", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0) })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    // PHP 8.5's own answer.
+    assert_eq!(
+        String::from_utf8(output.stdout)?,
+        "1 1 2 1 set again 1 unset Object App\\Key#N not contained in WeakMap WeakMap key must be an object 0 0 1 0 WeakMap a same gone\n"
+    );
+
+    Ok(())
+}
+
+#[test]
+fn a_package_s_reflection_class_describes_and_makes_the_program_s_classes() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br"<?php
+
+namespace App;
+
+class Shape
+{
+    public string $made = '';
+
+    public function __construct(string $made = 'none')
+    {
+        $this->made = $made;
+    }
+
+    public function area(): int
+    {
+        return 1;
+    }
+}
+
+final class Square extends Shape {}
+
+abstract class Base {}
+
+class Sealed
+{
+    private function __construct() {}
+}
+
+class Mirrors
+{
+    private static function make(string $name): string
+    {
+        $mirror = new \ReflectionClass($name);
+        $made = $mirror->newInstance('new');
+        $listed = $mirror->newInstanceArgs(['list']);
+        $plain = new \stdClass();
+        $plain->name = $mirror->getShortName();
+        $parent = $mirror->getParentClass();
+
+        return $mirror->getName() . ' ' . $plain->name . ' ' . $mirror->getNamespaceName() . ' ' . $made->made
+            . ' ' . $listed->made . ' ' . ($parent === false ? '-' : $parent->getName())
+            . ($mirror->hasMethod('AREA') ? ' area' : ' flat')
+            . ($mirror->isInstance($made) ? ' own' : ' other')
+            . ($mirror->isSubclassOf('App\\Shape') ? ' below' : ' top');
+    }
+
+    public static function run(int $turns): string
+    {
+        $seen = '';
+        for ($i = 0; $i < $turns; $i++) {
+            $seen = self::make('App\\Square') . ';' . self::make('\\app\\shape') . ';';
+        }
+        $object = new \ReflectionClass(new Square('held'));
+        $seen = $seen . $object->getName() . ';';
+        try {
+            new \ReflectionClass('App\\Missing');
+        } catch (\ReflectionException $missing) {
+            $seen = $seen . $missing->getMessage() . ' ' . $missing->getCode() . ';';
+        }
+        try {
+            (new \ReflectionClass(Sealed::class))->newInstance();
+        } catch (\ReflectionException $hidden) {
+            $seen = $seen . $hidden->getMessage() . ';';
+        }
+        try {
+            (new \ReflectionClass(Base::class))->newInstance();
+        } catch (\Error $abstract) {
+            $seen = $seen . $abstract->getMessage() . ';';
+        }
+
+        return $seen;
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(100)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) =
+        mago_native::php::lower(&[("Mirrors.php", &source[..])], b"App\\Mirrors", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0) })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    // PHP 8.5's own answer.
+    assert_eq!(
+        String::from_utf8(output.stdout)?,
+        "App\\Square Square App new list App\\Shape area own below;App\\Shape Shape App new list - area own top;\
+         App\\Square;Class \"App\\Missing\" does not exist -1;\
+         Access to non-public constructor of class App\\Sealed;Cannot instantiate abstract class App\\Base;\n"
+    );
+
+    Ok(())
+}
+
+#[test]
+fn a_package_s_reflection_method_describes_and_calls_the_program_s_methods() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br"<?php
+
+namespace App;
+
+class Shape
+{
+    public function __construct(private int $side = 2) {}
+
+    public function area(int $scale = 1): int
+    {
+        return $this->side * $this->side * $scale;
+    }
+
+    protected function hidden(): string
+    {
+        return 'kept';
+    }
+
+    private static function make(string $word): string
+    {
+        return 'made ' . $word;
+    }
+}
+
+final class Square extends Shape {}
+
+class Methods
+{
+    public static function show(\ReflectionMethod $method): string
+    {
+        return $method->getName() . ' ' . $method->getDeclaringClass()->getShortName()
+            . ($method->isPublic() ? ' public' : '') . ($method->isProtected() ? ' protected' : '')
+            . ($method->isPrivate() ? ' private' : '') . ($method->isStatic() ? ' static' : '') . ';';
+    }
+
+    public static function run(int $turns): string
+    {
+        $seen = '';
+        $square = new Square(3);
+        $area = new \ReflectionMethod($square, 'AREA');
+        for ($i = 0; $i < $turns; $i++) {
+            $area = new \ReflectionMethod($square, 'AREA');
+            $seen = self::show($area) . $area->invoke($square) . ' ' . $area->invoke($square, 2) . ' '
+                . $area->invokeArgs($square, [10]) . ';';
+        }
+        $seen .= self::show(new \ReflectionMethod('App\\Square', 'hidden'));
+        $made = (new \ReflectionClass(Shape::class))->getMethod('make');
+        $seen .= self::show($made) . $made->invoke(null, 'now') . ';';
+        $seen .= (new \ReflectionMethod(Shape::class, 'hidden'))->invoke(new Shape()) . ';';
+        try {
+            new \ReflectionMethod(Shape::class, 'missing');
+        } catch (\ReflectionException $missing) {
+            $seen .= $missing->getMessage() . ' ' . $missing->getCode() . ';';
+        }
+        try {
+            new \ReflectionMethod('App\\Nothing', 'area');
+        } catch (\ReflectionException $missing) {
+            $seen .= $missing->getMessage() . ' ' . $missing->getCode() . ';';
+        }
+        try {
+            $area->invoke(null);
+        } catch (\ReflectionException $without) {
+            $seen .= $without->getMessage() . ';';
+        }
+        try {
+            $area->invoke(new Methods());
+        } catch (\ReflectionException $other) {
+            $seen .= $other->getMessage() . ';';
+        }
+
+        return $seen;
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(100)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) =
+        mago_native::php::lower(&[("Methods.php", &source[..])], b"App\\Methods", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0) })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    // PHP 8.5's own answer.
+    assert_eq!(
+        String::from_utf8(output.stdout)?,
+        "area Shape public;9 18 90;hidden Shape protected;make Shape private static;made now;kept;\
+         Method App\\Shape::missing() does not exist 0;Class \"App\\Nothing\" does not exist 0;\
+         Trying to invoke non static method App\\Shape::area() without an object;\
+         Given object is not an instance of the class this method was declared in;\n"
+    );
+
+    Ok(())
+}
+
+#[test]
+fn a_package_s_functions_are_called_by_name_and_found_by_a_string() -> Result<(), Box<dyn std::error::Error>> {
+    let helpers = br"<?php
+
+namespace App\Text {
+    function join_all(string $glue, array $parts): string
+    {
+        $joined = '';
+        foreach ($parts as $part) {
+            $joined .= ($joined === '' ? '' : $glue) . $part;
+        }
+
+        return $joined;
+    }
+
+    function wrap(string $word, string $mark = '*'): string
+    {
+        return $mark . $word . $mark;
+    }
+
+    function fact(int $n): int
+    {
+        return $n < 2 ? 1 : $n * fact($n - 1);
+    }
+}
+
+namespace {
+    if (!function_exists('shout')) {
+        function shout(string $word): string
+        {
+            return strtoupper($word) . '!';
+        }
+    }
+
+    if (!function_exists('str_contains')) {
+        function str_contains(string $haystack, string $needle): bool
+        {
+            return false;
+        }
+    }
+
+    function refuse_none(int $count): void
+    {
+        if ($count > 0) {
+            return;
+        }
+        throw new \LogicException('none');
+    }
+}
+";
+    let uses = br"<?php
+
+namespace App;
+
+use function App\Text\wrap;
+
+class Uses
+{
+    private static function named(string $name, string $word): string
+    {
+        return call_user_func($name, $word);
+    }
+
+    public static function run(int $turns): string
+    {
+        $seen = '';
+        for ($i = 0; $i < $turns; $i++) {
+            $seen = wrap('a') . wrap('b', '+') . ' ' . Text\join_all(',', ['x', 'y']) . ' ' . Text\fact(5)
+                . ' ' . shout('hi') . (str_contains('haystack', 'hay') ? ' own' : ' theirs');
+        }
+        $seen .= ';' . self::named('App\\Text\\wrap', 'c') . self::named('\\shout', 'by name');
+        $held = 'app\\text\\fact';
+        $seen .= ' ' . $held(4);
+        $seen .= ' ' . Text\join_all('-', array_map('App\\Text\\wrap', ['1', '2']));
+        \refuse_none(1);
+        try {
+            $gone = 'App\\nothing';
+            $gone('x');
+        } catch (\Error $missing) {
+            $seen .= ' ' . $missing->getMessage();
+        }
+
+        return $seen;
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(100)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let sources: [(&str, &[u8]); 2] = [("helpers.php", helpers), ("Uses.php", uses)];
+    let (classes, mut functions) = mago_native::php::lower(&sources, b"App\\Uses", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0) })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    // PHP 8.5's own answer.
+    assert_eq!(
+        String::from_utf8(output.stdout)?,
+        "*a*+b+ x,y 120 HI! own;*c*BY NAME! 24 *1*-*2* Call to undefined function App\\nothing()\n"
+    );
+
+    Ok(())
+}
+
+#[test]
+fn a_package_s_reflection_function_describes_and_calls_functions_and_closures() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br"<?php
+
+namespace App\Tools {
+    function pad(string $word, int $width, string $with = ' '): string
+    {
+        while (strlen($word) < $width) {
+            $word .= $with;
+        }
+
+        return $word;
+    }
+}
+
+namespace App {
+    class Functions
+    {
+        private static function show(\ReflectionFunction $function): string
+        {
+            return $function->getName() . ' ' . $function->getShortName() . ' [' . $function->getNamespaceName() . '] '
+                . $function->getNumberOfRequiredParameters() . '/' . $function->getNumberOfParameters()
+                . ($function->inNamespace() ? ' spaced' : '') . ($function->isVariadic() ? ' variadic' : '')
+                . ($function->isClosure() ? ' closure' : '') . ';';
+        }
+
+        public static function run(int $turns): string
+        {
+            $seen = '';
+            for ($i = 0; $i < $turns; $i++) {
+                $pad = new \ReflectionFunction('App\\Tools\\PAD');
+                $seen = self::show($pad) . $pad->invoke('a', 3, '.') . ' ' . $pad->invokeArgs(['b', 2]) . '|;';
+            }
+            $seen .= self::show(new \ReflectionFunction('\\str_replace'));
+            $seen .= self::show(new \ReflectionFunction('array_map'));
+            $times = 3;
+            $closure = new \ReflectionFunction(fn (int $n, int $by = 1) => $n * $times * $by);
+            $seen .= $closure->getNumberOfRequiredParameters() . '/' . $closure->getNumberOfParameters() . ' '
+                . $closure->invoke(2) . ' ' . $closure->invokeArgs([2, 5])
+                . ($closure->isClosure() ? ' closure;' : ';');
+            try {
+                new \ReflectionFunction('App\\nothing');
+            } catch (\ReflectionException $missing) {
+                $seen .= $missing->getMessage() . ' ' . $missing->getCode();
+            }
+
+            return $seen;
+        }
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(100)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) =
+        mago_native::php::lower(&[("Functions.php", &source[..])], b"App\\Functions", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0) })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    // PHP 8.5's own answer.
+    assert_eq!(
+        String::from_utf8(output.stdout)?,
+        "App\\Tools\\pad pad [App\\Tools] 2/3 spaced;a.. b |;str_replace str_replace [] 3/4;\
+         array_map array_map [] 2/3 variadic;1/2 6 30 closure;Function App\\nothing() does not exist 0\n"
+    );
+
+    Ok(())
+}
+
+#[test]
+fn a_package_s_reflection_property_describes_and_reads_properties() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br"<?php
+
+namespace App {
+    class Account
+    {
+        public int $id = 7;
+        protected string $owner = 'ada';
+        private array $tags = ['a', 'b'];
+    }
+
+    class Properties
+    {
+        private static function show(\ReflectionProperty $property, object $of): string
+        {
+            $value = $property->getValue($of);
+
+            return $property->getName() . ' ' . $property->getDeclaringClass()->getName() . ' '
+                . ($property->isPublic() ? 'public' : '') . ($property->isProtected() ? 'protected' : '')
+                . ($property->isPrivate() ? 'private' : '') . ($property->isStatic() ? ' static' : '') . ' '
+                . (is_array($value) ? implode(',', $value) : $value) . ';';
+        }
+
+        public static function run(int $turns): string
+        {
+            $account = new Account();
+            $seen = '';
+            for ($i = 0; $i < $turns; $i++) {
+                $seen = self::show(new \ReflectionProperty('App\\Account', 'id'), $account)
+                    . self::show(new \ReflectionProperty($account, 'owner'), $account)
+                    . self::show(new \ReflectionProperty('\\App\\Account', 'tags'), $account);
+            }
+            $plain = new \stdClass();
+            $plain->added = 'late';
+            $seen .= self::show(new \ReflectionProperty($plain, 'added'), $plain);
+            try {
+                new \ReflectionProperty('App\\Account', 'gone');
+            } catch (\ReflectionException $missing) {
+                $seen .= $missing->getMessage() . ';';
+            }
+            try {
+                (new \ReflectionProperty('App\\Account', 'id'))->getValue($plain);
+            } catch (\ReflectionException $wrong) {
+                $seen .= $wrong->getMessage();
+            }
+
+            return $seen;
+        }
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(100)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) =
+        mago_native::php::lower(&[("Properties.php", &source[..])], b"App\\Properties", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0) })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    // PHP 8.5's own answer.
+    assert_eq!(
+        String::from_utf8(output.stdout)?,
+        "id App\\Account public 7;owner App\\Account protected ada;tags App\\Account private a,b;\
+         added stdClass public late;Property App\\Account::$gone does not exist;\
+         Given object is not an instance of the class this property was declared in\n"
+    );
+
+    Ok(())
+}
+
+#[test]
+fn a_package_s_array_object_and_iterator_hold_and_walk_arrays() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br"<?php
+
+namespace App {
+    class Lists
+    {
+        public static function run(int $turns): string
+        {
+            $seen = '';
+            for ($i = 0; $i < $turns; $i++) {
+                $walked = '';
+                $iterator = new \ArrayIterator(['a' => 1, 'b' => 2, 'c' => null]);
+                foreach ($iterator as $key => $value) {
+                    $walked .= $key . '=' . $value . $iterator->current() . ',';
+                }
+                for ($iterator->rewind(); $iterator->valid(); $iterator->next()) {
+                    $walked .= $iterator->key() . $iterator->current();
+                }
+                $seen = $walked . ';' . count($iterator) . ';' . (isset($iterator['b']) ? 'y' : 'n')
+                    . (isset($iterator['c']) ? 'y' : 'n') . ($iterator->offsetExists('c') ? 'y' : 'n');
+            }
+            $list = new \ArrayObject([10, 20]);
+            $list[] = 30;
+            $list['name'] = 'n';
+            unset($list[0]);
+            $seen .= ';' . count($list) . ';' . $list[1] . ';' . implode(',', $list->getArrayCopy()) . ';';
+            $each = $list->getIterator();
+            $list->append(40);
+            foreach ($each as $value) {
+                $seen .= $value . ' ';
+            }
+            $old = $list->exchangeArray([5]);
+            $seen .= ';' . count($old) . count($list) . ($list instanceof \ArrayAccess ? ' access' : '')
+                . ($list instanceof \Countable ? ' countable' : '')
+                . ($list instanceof \IteratorAggregate ? ' aggregate' : '');
+
+            return $seen;
+        }
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(100)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) = mago_native::php::lower(&[("Lists.php", &source[..])], b"App\\Lists", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0) })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    // PHP 8.5's own answer.
+    assert_eq!(
+        String::from_utf8(output.stdout)?,
+        "a=11,b=22,c=,a1b2c;3;yny;3;20;20,30,n;20 30 n 40 ;41 access countable aggregate\n"
+    );
+
+    Ok(())
+}
+
+#[test]
+fn a_package_s_reflection_class_lists_and_finds_properties() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br"<?php
+
+namespace App {
+    class Person
+    {
+        public string $name = 'ada';
+        private int $secret = 1;
+        protected int $age = 36;
+    }
+
+    class Employee extends Person
+    {
+        public string $role = 'engineer';
+        private int $desk = 4;
+    }
+
+    class Members
+    {
+        private static function named(array $properties): string
+        {
+            $seen = '';
+            foreach ($properties as $property) {
+                $seen .= $property->getDeclaringClass()->getShortName() . '.' . $property->getName() . ' ';
+            }
+
+            return $seen;
+        }
+
+        public static function run(int $turns): string
+        {
+            $seen = '';
+            $class = new \ReflectionClass('App\\Employee');
+            for ($i = 0; $i < $turns; $i++) {
+                $seen = self::named($class->getProperties()) . ';'
+                    . $class->getProperty('age')->getValue(new Employee()) . ';'
+                    . ($class->hasProperty('name') ? 'y' : 'n') . ($class->hasProperty('secret') ? 'y' : 'n')
+                    . ($class->hasProperty('desk') ? 'y' : 'n') . ';';
+            }
+            try {
+                $class->getProperty('secret');
+            } catch (\ReflectionException $hidden) {
+                $seen .= $hidden->getMessage() . ';';
+            }
+            try {
+                new \ReflectionProperty('App\\Employee', 'secret');
+            } catch (\ReflectionException $hidden) {
+                $seen .= $hidden->getMessage();
+            }
+
+            return $seen;
+        }
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(100)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) =
+        mago_native::php::lower(&[("Members.php", &source[..])], b"App\\Members", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0) })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    // PHP 8.5's own answer.
+    assert_eq!(
+        String::from_utf8(output.stdout)?,
+        "Employee.role Employee.desk Person.name Person.age ;36;yny;Property App\\Employee::$secret does not \
+         exist;Property App\\Employee::$secret does not exist\n"
+    );
+
+    Ok(())
+}
+
+#[test]
+fn a_package_s_stacks_queues_and_linked_lists_give_php_s_answers() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br"<?php
+
+namespace App {
+    class Stacks
+    {
+        private static function walked(\SplDoublyLinkedList $list): string
+        {
+            $seen = '';
+            foreach ($list as $key => $value) {
+                $seen .= $key . $value;
+            }
+            for ($list->rewind(); $list->valid(); $list->next()) {
+                $seen .= $list->current() . $list->key();
+            }
+
+            return $seen;
+        }
+
+        public static function run(int $turns): string
+        {
+            $seen = '';
+            $stack = new \SplStack();
+            $queue = new \SplQueue();
+            for ($i = 0; $i < $turns; $i++) {
+                $stack = new \SplStack();
+                $queue = new \SplQueue();
+                foreach (['a', 'b', 'c'] as $letter) {
+                    $stack->push($letter);
+                    $queue->enqueue($letter);
+                }
+                $seen = self::walked($stack) . ';' . self::walked($queue) . ';' . $stack->top() . $stack->bottom()
+                    . $stack[0] . $queue[0] . ';' . $stack->pop() . $queue->dequeue() . count($stack) . $queue->count();
+            }
+            $list = new \SplDoublyLinkedList();
+            $list[] = 'x';
+            $list->unshift('w');
+            $list->add(2, 'z');
+            $list->add(2, 'y');
+            unset($list[0]);
+            $list[0] = 'X';
+            $seen .= ';' . self::walked($list) . ';' . $list->shift() . count($list) . ($list->isEmpty() ? 'e' : 'n')
+                . (isset($list[1]) ? 'y' : 'n') . (isset($list[9]) ? 'y' : 'n')
+                . ($stack instanceof \SplDoublyLinkedList ? ' list' : '')
+                . ($queue instanceof \Countable ? ' countable' : '')
+                . ($queue instanceof \Traversable ? ' traversable' : '') . ';';
+            $empty = new \SplStack();
+            try {
+                $empty->pop();
+            } catch (\RuntimeException $none) {
+                $seen .= $none->getMessage() . ';';
+            }
+            try {
+                $empty->top();
+            } catch (\RuntimeException $none) {
+                $seen .= $none->getMessage() . ';';
+            }
+            try {
+                $seen .= $empty[3];
+            } catch (\OutOfRangeException $none) {
+                $seen .= $none->getMessage();
+            }
+
+            return $seen;
+        }
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(100)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) =
+        mago_native::php::lower(&[("Stacks.php", &source[..])], b"App\\Stacks", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0) })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    // PHP 8.5's own answer.
+    assert_eq!(
+        String::from_utf8(output.stdout)?,
+        "2c1b0ac2b1a0;0a1b2ca0b1c2;caca;ca22;0X1y2zX0y1z2;X2nyn list countable traversable;\
+         Can't pop from an empty datastructure;Can't peek at an empty datastructure;\
+         SplDoublyLinkedList::offsetGet(): Argument #1 ($index) is out of range\n"
+    );
+
+    Ok(())
+}
+
+#[test]
+fn a_package_s_object_storage_keeps_objects_with_their_values() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br"<?php
+
+namespace App {
+    class Node
+    {
+        public function __construct(public string $name)
+        {
+        }
+    }
+
+    class Storage
+    {
+        private static function walked(\SplObjectStorage $storage): string
+        {
+            $seen = '';
+            foreach ($storage as $index => $node) {
+                $seen .= $index . $node->name . $storage->getInfo() . ',';
+            }
+            for ($storage->rewind(); $storage->valid(); $storage->next()) {
+                $current = $storage->current();
+                $seen .= $storage->key() . $current->name . $storage[$current];
+            }
+
+            return $seen;
+        }
+
+        public static function run(int $turns): string
+        {
+            $first = new Node('a');
+            $second = new Node('b');
+            $third = new Node('c');
+            $storage = new \SplObjectStorage();
+            for ($i = 0; $i < $turns; $i++) {
+                $storage = new \SplObjectStorage();
+                $storage[$first] = 1;
+                $storage[$second] = 2;
+                $storage->offsetSet($third);
+                $storage[$first] = 3;
+            }
+            $seen = self::walked($storage) . ';' . count($storage) . $storage->count()
+                . (isset($storage[$first]) ? 'y' : 'n') . (isset($storage[$third]) ? 'y' : 'n')
+                . ($storage->offsetExists($third) ? 'y' : 'n');
+            unset($storage[$second]);
+            $storage->rewind();
+            $storage->setInfo('set');
+            $seen .= ';' . count($storage) . $storage->getInfo() . $storage[$first]
+                . ($storage instanceof \ArrayAccess ? ' access' : '') . ($storage instanceof \Iterator ? ' iterator' : '');
+            try {
+                $seen .= $storage[$second];
+            } catch (\UnexpectedValueException $gone) {
+                $seen .= ';' . $gone->getMessage();
+            }
+
+            return $seen;
+        }
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(100)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) =
+        mago_native::php::lower(&[("Storage.php", &source[..])], b"App\\Storage", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0) })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    // PHP 8.5's own answer.
+    assert_eq!(String::from_utf8(output.stdout)?, "0a3,1b2,2c,0a31b22c;33yyy;2setset access iterator;Object not found\n");
+
+    Ok(())
+}
+
+#[test]
 fn a_package_s_exceptions_give_php_s_answers() -> Result<(), Box<dyn std::error::Error>> {
     let source = br"<?php
 
