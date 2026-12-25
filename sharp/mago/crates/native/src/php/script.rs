@@ -440,6 +440,8 @@ impl Front<'_> {
                 Statement::Class(_) | Statement::Interface(_) | Statement::Function(_) => {}
                 Statement::Enum(_) | Statement::Trait(_) => {}
                 Statement::Use(_) | Statement::Declare(_) => {}
+                // A script's top-level variables are its globals already.
+                Statement::Global(_) => {}
                 Statement::Namespace(namespace) => {
                     self.top_level(body, namespace.statements().as_slice(), written)?;
                 }
@@ -562,28 +564,37 @@ impl Front<'_> {
         Ok(mir::Expression::Unary(mir::Unary::Not, Box::new(truth)))
     }
 
-    /// The `global` statements a function starts with, each of which makes its variable the global of its name. It
-    /// gives the statements after them.
+    /// Makes each variable a `global` statement of the function's body names the global of its name, from the body's
+    /// start. It gives the other statements. A `global` after its variable is named is refused.
     pub(super) fn leading_globals<'block, 'arena>(
         &self,
         body: &mut Body,
         statements: &'block [Statement<'arena>],
         written: &mut Vec<mir::Statement>,
-    ) -> Result<&'block [Statement<'arena>], Unsupported> {
+    ) -> Result<Vec<&'block Statement<'arena>>, Unsupported> {
         let mut names = Vec::new();
-        let mut rest = statements;
+        let mut rest = Vec::with_capacity(statements.len());
+        let mut before = Vec::new();
         // A generator's frame leaves at a `yield`, which gives no global back.
         let pauses = statements.iter().any(|one| super::generator::yields(Node::Statement(one)));
-        while let [first @ Statement::Global(global), after @ ..] = rest {
+        for statement in statements {
+            let Statement::Global(global) = statement else {
+                super::scope::variables(Node::Statement(statement), &mut before);
+                rest.push(statement);
+                continue;
+            };
             for variable in global.variables.iter() {
                 let Variable::Direct(variable) = variable else {
-                    return self.refuse(first, "A `global` of a computed name");
+                    return self.refuse(statement, "A `global` of a computed name");
                 };
                 if body.shared.contains_key(variable.name) || body.scope.is_some() {
-                    return self.refuse(first, "A `global` held by reference");
+                    return self.refuse(statement, "A `global` held by reference");
                 }
                 if pauses {
-                    return self.refuse(first, "A `global` in a generator");
+                    return self.refuse(statement, "A `global` in a generator");
+                }
+                if before.iter().any(|name| name == variable.name) {
+                    return self.refuse(statement, "A `global` of a variable the function has named");
                 }
                 let local = if let Some(local) = body.names.get(variable.name) {
                     *local
@@ -593,13 +604,12 @@ impl Front<'_> {
                     local
                 };
                 if body.locals.get(local.0) != Some(&mir::Type::Mixed) {
-                    return self.refuse(first, "A `global` parameter");
+                    return self.refuse(statement, "A `global` parameter");
                 }
                 body.set.remove(variable.name);
                 let name = variable.name.strip_prefix(b"$").unwrap_or(variable.name);
                 names.push((name.to_vec(), local));
             }
-            rest = after;
         }
         let mut read = Vec::new();
         for statement in statements {
