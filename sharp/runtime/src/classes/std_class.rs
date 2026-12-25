@@ -110,6 +110,7 @@ pub fn to_array(value: &Mixed) -> Array {
 }
 
 /// Where the entry a `foreach` over the value stands on next is, at the place `from` or after it, or -1 past the last.
+///
 /// An object's properties are read as they are now, so the loop sees what it adds to them.
 #[must_use]
 pub fn next(subject: &Mixed, from: i64) -> i64 {
