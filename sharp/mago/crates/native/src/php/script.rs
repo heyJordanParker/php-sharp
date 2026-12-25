@@ -213,6 +213,7 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
         used: Vec::new(),
         called: Vec::new(),
         script: true,
+        hook: None,
         scoped: false,
         functions: statements
             .iter()
@@ -383,7 +384,7 @@ impl Front<'_> {
             at = self.parent_of(held)?;
         }
 
-        Ok(())
+        self.declare_hooks(class, id, methods)
     }
 
     /// A script's `new` of a class it does not declare, which the program finds by its name while it runs.
