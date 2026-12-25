@@ -4351,5 +4351,46 @@ diff - literals.out <<'OUTPUT'
 OUTPUT
 echo "The native program's mixed literals ran as expected."
 
+# A sorted collection compares its values, or takes the comparison the program gives.
+cd "$project"
+"$sharp" new console priority-app
+cd priority-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Collections.PriorityQueue;
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        this.first(null);
+        this.first((int a, int b) => b - a);
+
+        const tasks = new PriorityQueue<string, int>();
+        tasks.enqueue("later", 5);
+        tasks.enqueue("now", 1);
+        this.console.writeLine(`${tasks.dequeue()} ${tasks.count()}`);
+    }
+
+    private void first(Function<int(int, int) uses none>? given)
+    {
+        const order = given ?? ((int a, int b) => a - b);
+        this.console.writeLine(`${order(2, 5)}`);
+    }
+}
+SHARP
+"$sharp" debug native "$project/priority" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/priority" > priority.out
+diff - priority.out <<'OUTPUT'
+-3
+3
+now 1
+OUTPUT
+echo "The native program's priority queue ran as expected."
+
 cd "$root"
 "$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" sharp/bin/spec --native "$SHARP_RUNTIME_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES" "$sharp"
