@@ -349,11 +349,12 @@ pub struct CompiledFiles {
     translations: BTreeMap<Vec<u8>, StoredTranslation>,
 }
 
-/// A file's [`KeptTranslation`], encoded, which holds while the file's key and what the laws reach do.
+/// A file's [`KeptTranslation`], encoded, which holds while the file's key does and the answers to what its translation
+/// asked, as [`Reach::answers`] hashes them.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct StoredTranslation {
     key: [u8; 16],
-    reach: [u8; 32],
+    answers: [u8; 32],
     bytes: Vec<u8>,
 }
 
@@ -365,11 +366,10 @@ impl StoredTranslation {
     }
 }
 
-/// The text for the law checker a compile translated of each file, over the reach whose fingerprint it holds.
+/// The text for the law checker a compile translated of each file, with the hash of the answers its translation read.
 #[derive(Default)]
 struct Translated {
-    reach: [u8; 32],
-    files: HashMap<FileId, Arc<Translation>>,
+    files: HashMap<FileId, (Arc<Translation>, [u8; 32])>,
 }
 
 /// How [`CompiledFiles`] records a [`Library`].
@@ -1786,9 +1786,6 @@ impl IncrementalAnalysisService {
         made: &mut Translated,
     ) -> Result<HashMap<FileId, IssueCollection>, OrchestratorError> {
         let laws = Phase::start("laws");
-        if reach.law_files().next().is_some() {
-            made.reach = reach.fingerprint();
-        }
         let mut stored = Vec::new();
         let translated_only: Vec<&Arc<File>> = files
             .iter()
@@ -1801,8 +1798,11 @@ impl IncrementalAnalysisService {
                     .last
                     .translations
                     .get(file.name.as_ref())
-                    .filter(|held| held.key == record.key && held.reach == made.reach)
-                    .and_then(StoredTranslation::read);
+                    .filter(|held| held.key == record.key)
+                    .and_then(|held| {
+                        let translation = held.read()?;
+                        (reach.answers(translation.asked(), &self.codebase) == held.answers).then_some(translation)
+                    });
                 let translate = held.is_none();
                 stored.extend(held);
 
@@ -1853,14 +1853,16 @@ impl IncrementalAnalysisService {
         for file in library.iter().chain(rest) {
             if let Some(translation) = first.lowered.get(&file.id).and_then(|lowering| lowerings[*lowering].1.take()) {
                 let translation = Arc::new(translation);
-                made.files.insert(file.id, Arc::clone(&translation));
+                let answers = reach.answers(translation.asked(), &self.codebase);
+                made.files.insert(file.id, (Arc::clone(&translation), answers));
                 translations.push(translation);
             }
         }
         for (file, translation) in translated_only.iter().zip(translated) {
             if let Ok(translation) = translation {
                 let translation = Arc::new(translation);
-                made.files.insert(file.id, Arc::clone(&translation));
+                let answers = reach.answers(translation.asked(), &self.codebase);
+                made.files.insert(file.id, (Arc::clone(&translation), answers));
                 translations.push(translation);
             }
         }
@@ -2435,21 +2437,18 @@ impl IncrementalAnalysisService {
             let (file, compilation, record) = made?;
             match record {
                 Some(Record::Accepted(record)) => {
-                    let translation = match translated.files.get(&file.id) {
-                        Some(translation) => bincode::serde::encode_to_vec(
-                            KeptTranslation::from(translation.as_ref()),
-                            bincode::config::standard(),
-                        )
-                        .ok()
-                        .map(|bytes| StoredTranslation {
-                            key: record.key,
-                            reach: translated.reach,
-                            bytes,
-                        }),
-                        None => {
-                            last.translations.get(file.name.as_ref()).filter(|held| held.key == record.key).cloned()
-                        }
-                    };
+                    let translation =
+                        match translated.files.get(&file.id) {
+                            Some((translation, answers)) => bincode::serde::encode_to_vec(
+                                KeptTranslation::from(translation.as_ref()),
+                                bincode::config::standard(),
+                            )
+                            .ok()
+                            .map(|bytes| StoredTranslation { key: record.key, answers: *answers, bytes }),
+                            None => {
+                                last.translations.get(file.name.as_ref()).filter(|held| held.key == record.key).cloned()
+                            }
+                        };
                     next.translations.extend(translation.map(|translation| (file.name.to_vec(), translation)));
                     next.files.insert(file.name.to_vec(), record);
                 }
