@@ -45,7 +45,7 @@ struct Closure<'call> {
     reads: Vec<Vec<u8>>,
 }
 
-fn variables(node: Node<'_, '_>, found: &mut Vec<Vec<u8>>) {
+pub(super) fn variables(node: Node<'_, '_>, found: &mut Vec<Vec<u8>>) {
     if let Node::DirectVariable(variable) = node
         && !found.iter().any(|name| name == variable.name)
     {
