@@ -100,7 +100,7 @@ fn read_of_class(class: &[u8], name: &[u8]) -> Mixed {
 
             format!("Cannot access {kept} constant {}::{}", said(class), said(name))
         }
-        None if names::has_class(class) => format!("Undefined constant {}::{}", said(class), said(name)),
+        None if names::knows(class) => format!("Undefined constant {}::{}", said(class), said(name)),
         None => format!("Class \"{}\" not found", said(class)),
     };
     thrown(b"Error", &why);
