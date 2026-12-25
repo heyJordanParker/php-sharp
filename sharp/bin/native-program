@@ -5373,13 +5373,81 @@ OUTPUT
 echo "The native program's struct equality over collections ran as expected."
 }
 
+# A struct that holds a union of built-in types compares by the value in it, and an `int` and a `float` as numbers.
+unionfield_program() {
+cd "$project"
+"$sharp" new console unionfield-app
+cd unionfield-app
+cat > app/Row.sharp <<'SHARP'
+namespace App;
+
+internal struct Row
+{
+    public Row(public int|float number { get; }, public (int|string)? maybe { get; }) {}
+}
+SHARP
+cat > app/Bag.sharp <<'SHARP'
+namespace App;
+
+internal struct Bag
+{
+    public Bag(public int|List<float> many { get; }, public string|Map<string, int> keyed { get; }) {}
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    private void compare(Row one, Row two)
+    {
+        this.console.writeLine(`${one == two} ${one != two}`);
+    }
+
+    private void bags(Bag one, Bag two)
+    {
+        this.console.writeLine(`${one == two}`);
+    }
+
+    public void main()
+    {
+        this.compare(new Row(1, null), new Row(1.0, null));
+        this.compare(new Row(1.5, 2), new Row(1.5, 2));
+        this.compare(new Row(0.0 / 1.0, 2), new Row(0, "2"));
+        this.compare(new Row(1, null), new Row(1, 0));
+        this.compare(new Row(1, "a"), new Row(1, "a"));
+        this.bags(new Bag(1, "a"), new Bag(1, "a"));
+        this.bags(new Bag([1.0, 2.0], "a"), new Bag([1.0, 2.0], "a"));
+        this.bags(new Bag(1, ["a": 1, "b": 2]), new Bag(1, ["b": 2, "a": 1]));
+    }
+}
+SHARP
+"$sharp" debug native "$project/unionfield" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/unionfield" > unionfield.out
+diff - unionfield.out <<'OUTPUT'
+true false
+true false
+false true
+false true
+true false
+true
+true
+true
+OUTPUT
+echo "The native program's equality of unions in a struct ran as expected."
+}
+
 # Each program above is a project of its own, so they run at once, as many as sharp/bin/jobs prints. What each said
 # prints in the order above.
 jobs="$("$root/sharp/bin/jobs")"
 mkfifo "$project/slots"
 exec 9<> "$project/slots"
 for ((slot = 0; slot < jobs; slot++)); do echo >&9; done
-programs=(commands async cycles web inherit collections any transaction parse getters accessors values tuples backed union status power members json objects cases gstat named variants library indexer yield paused closing closed headers labels database unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit hashed defaultjson refusedjson bagequal)
+programs=(commands async cycles web inherit collections any transaction parse getters accessors values tuples backed union status power members json objects cases gstat named variants library indexer yield paused closing closed headers labels database unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit hashed defaultjson refusedjson bagequal unionfield)
 running=()
 for program in "${programs[@]}"; do
   read -r -u 9

@@ -1252,6 +1252,7 @@ impl Tables {
                     let same =
                         |kind| mir::Expression::Binary(mir::Binary::Equal, kind, Box::new(read(0)), Box::new(read(1)));
                     match field {
+                        Concrete::Value(Type::Mixed) => self.equal(field, read(0), read(1)),
                         Concrete::Value(kind) => Some(same(*kind)),
                         Concrete::Nullable(held) => match held.as_ref() {
                             Concrete::Value(kind) => Some(same(kind.maybe())),
@@ -1270,7 +1271,9 @@ impl Tables {
     /// Whether [`Tables::equal`] compares two values of the type, where `seen` holds the enums with data being asked.
     fn cases_compare(&self, field: &Concrete, known: &HashSet<Instance>, seen: &mut Vec<Instance>) -> bool {
         match field {
-            Concrete::Value(kind) => matches!(kind, Type::Int | Type::Float | Type::Bool | Type::Text),
+            Concrete::Value(kind) => {
+                matches!(kind, Type::Int | Type::Float | Type::Bool | Type::Text | Type::Mixed)
+            }
             Concrete::Nullable(held) | Concrete::List(held) => self.cases_compare(held, known, seen),
             Concrete::Set(element) => matches!(element.kind(), Type::Int | Type::Text),
             Concrete::Map(_, value) => {
@@ -1775,6 +1778,8 @@ impl Tables {
 
         Some(match kind {
             Concrete::Value(kind @ (Type::Int | Type::Float | Type::Bool | Type::Text)) => compare(*kind, left, right),
+            // The checker takes `==` of a union of built-in types, and of no other value of any type.
+            Concrete::Value(Type::Mixed) => mir::Expression::Runtime("sharp_any_equals", Type::Bool, vec![left, right]),
             Concrete::Object(held) => match self.equalities.get(held) {
                 Some(function) => mir::Expression::Call(*function, vec![left, right]),
                 None => match self.templates.get(&held.class)?.kind {

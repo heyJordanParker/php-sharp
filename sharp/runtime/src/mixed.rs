@@ -281,6 +281,26 @@ impl Mixed {
         }
     }
 
+    /// PHP#'s `==` of two values of a union of built-in types, spec section 19: values of two types differ, but an
+    /// `int` and a `float` compare as numbers. A `List` compares in order, and a `Map` and a `Set` in any order.
+    #[must_use]
+    pub(crate) fn same_value(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Mixed::Int(int), Mixed::Float(float)) | (Mixed::Float(float), Mixed::Int(int)) => *int as f64 == *float,
+            (Mixed::Array(one), Mixed::Array(two)) => {
+                one.len() == two.len()
+                    && one.iter().zip(two.iter()).all(|(one, two)| one.0 == two.0 && one.1.same_value(&two.1))
+            }
+            (Mixed::Map(one), Mixed::Map(two)) | (Mixed::Set(one), Mixed::Set(two)) => {
+                one.len() == two.len()
+                    && one.iter().all(|(key, one)| {
+                        two.find(key).is_some_and(|two| Mixed::of_slot(one).same_value(&Mixed::of_slot(two)))
+                    })
+            }
+            _ => self.identical(other),
+        }
+    }
+
     /// PHP's `==`.
     ///
     /// # Panics

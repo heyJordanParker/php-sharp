@@ -231,6 +231,19 @@ mod text {
         json::json_problem(&value).map(|(path, held)| texts([path.as_slice(), held.as_slice()]))
     }
 
+    /// Whether two values of a union of built-in types are `==`.
+    ///
+    /// # Safety
+    ///
+    /// As [`sharp_json_encode_flags`], for both.
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn sharp_any_equals(one: *const Slot, two: *const Slot) -> bool {
+        // SAFETY: the caller's contract above.
+        let (one, two) = unsafe { (Mixed::of_slot(&*one), Mixed::of_slot(&*two)) };
+
+        one.same_value(&two)
+    }
+
     /// PHP's `mb_convert_encoding` of a `string`, or null where PHP gives `false`.
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_mb_convert_encoding(text: Taken, to: Taken, from: Taken) -> Option<Text> {
