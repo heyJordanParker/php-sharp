@@ -11467,7 +11467,20 @@ static bool sharp_type_changes(const sharp_type *type, const zval *value)
 		return type->built_in == SHARP_BUILT_IN_FLOAT;
 	}
 
-	if (!sharp_type_element_at(type, 0) || Z_TYPE_P(value) != IS_ARRAY) {
+	if (!sharp_type_element_at(type, 0)) {
+		return false;
+	}
+	/* A Map's elements are its values, and a Set's are its keys. */
+	if (Z_TYPE_P(value) == IS_OBJECT && (Z_OBJCE_P(value) == sharp_ce_map || Z_OBJCE_P(value) == sharp_ce_set)) {
+		bool set = Z_OBJCE_P(value) == sharp_ce_set;
+		SHARP_TABLE_FOREACH(sharp_table_of(Z_OBJ_P(value)), bucket) {
+			if (sharp_type_changes(sharp_type_element_at(type, 0), set ? &bucket->key : &bucket->value)) {
+				return true;
+			}
+		} SHARP_TABLE_FOREACH_END();
+		return false;
+	}
+	if (Z_TYPE_P(value) != IS_ARRAY) {
 		return false;
 	}
 	uint32_t position = 0;
@@ -11481,8 +11494,8 @@ static bool sharp_type_changes(const sharp_type *type, const zval *value)
 	return false;
 }
 
-/* Turns each int in `value` that `type` takes as a float into that float. An array is separated only when an int in it
- * changes. */
+/* Turns each int in `value` that `type` takes as a float into that float. An array, a Map or a Set is separated only when an
+ * int in it changes. */
 static void sharp_type_convert(const sharp_type *type, zval *value)
 {
 	if (!sharp_type_changes(type, value)) {
@@ -11495,6 +11508,36 @@ static void sharp_type_convert(const sharp_type *type, zval *value)
 	}
 
 	const sharp_type *converting = sharp_type_converting(type, value);
+	if (Z_TYPE_P(value) == IS_OBJECT) {
+		SHARP_SEPARATE(value);
+		sharp_table *table = sharp_table_of(Z_OBJ_P(value));
+		if (Z_OBJCE_P(value) == sharp_ce_map) {
+			SHARP_TABLE_FOREACH(table, bucket) {
+				if (sharp_out_of_memory()) {
+					return;
+				}
+				sharp_type_convert(sharp_type_element_at(converting, 0), &bucket->value);
+			} SHARP_TABLE_FOREACH_END();
+			return;
+		}
+		/* A key is found by its hash, so the Set's table is filled again with the changed keys. */
+		sharp_table converted;
+		sharp_table_init(&converted, table->size);
+		SHARP_TABLE_FOREACH(table, bucket) {
+			zval key;
+			ZVAL_COPY(&key, &bucket->key);
+			sharp_type_convert(sharp_type_element_at(converting, 0), &key);
+			bool put = !sharp_out_of_memory() && sharp_table_put(&converted, &key, &bucket->value);
+			zval_ptr_dtor(&key);
+			if (!put) {
+				sharp_table_destroy(&converted);
+				return;
+			}
+		} SHARP_TABLE_FOREACH_END();
+		sharp_table_destroy(table);
+		*table = converted;
+		return;
+	}
 	uint32_t position = 0;
 	zval *element;
 	SEPARATE_ARRAY(value);
