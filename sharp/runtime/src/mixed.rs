@@ -452,12 +452,7 @@ pub(crate) fn counted_slot(value: &mut Mixed) -> Option<*mut *mut Header> {
         Mixed::Array(array) => Some(slot(&mut array.0)),
         Mixed::Object(object) => Some(slot(object)),
         Mixed::Map(table) | Mixed::Set(table) => Some(std::ptr::from_mut(table).cast()),
-        Mixed::Null
-        | Mixed::Bool(_)
-        | Mixed::Int(_)
-        | Mixed::Float(_)
-        | Mixed::String(_)
-        | Mixed::Resource(_) => None,
+        Mixed::Null | Mixed::Bool(_) | Mixed::Int(_) | Mixed::Float(_) | Mixed::String(_) | Mixed::Resource(_) => None,
     }
 }
 
