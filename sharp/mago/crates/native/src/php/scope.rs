@@ -43,7 +43,7 @@ pub(super) fn runs_text(node: Node<'_, '_>) -> bool {
     found
 }
 
-fn variables(node: Node<'_, '_>, found: &mut Vec<Vec<u8>>) {
+pub(super) fn variables(node: Node<'_, '_>, found: &mut Vec<Vec<u8>>) {
     if let Node::DirectVariable(variable) = node
         && variable.name != b"$this"
         && !found.iter().any(|name| name == variable.name)
