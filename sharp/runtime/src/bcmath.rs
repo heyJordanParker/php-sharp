@@ -2,6 +2,8 @@
 
 use std::cmp::Ordering;
 
+use memchr::memchr;
+
 use crate::ValueError;
 
 /// PHP's `bccomp`: -1, 0 or 1 as `first` is less than, equal to or greater than `second`, in `scale` decimals.
@@ -24,6 +26,11 @@ pub fn bccomp(first: &[u8], second: &[u8], scale: i64) -> Result<i64, ValueError
     })
 }
 
+/// Where `byte` is first. A short text is read here, as the call into `memchr` costs more than reading it.
+fn find(byte: u8, text: &[u8]) -> Option<usize> {
+    if text.len() < 32 { text.iter().position(|&read| read == byte) } else { memchr(byte, text) }
+}
+
 /// A decimal number cut to a scale: no leading zeros before the point, and no trailing zeros after it.
 #[derive(PartialEq, Eq)]
 struct Number<'text> {
@@ -35,12 +42,12 @@ struct Number<'text> {
 impl<'text> Number<'text> {
     /// bc_str2num, which reads a text up to its first NUL.
     fn read(text: &'text [u8], scale: usize) -> Option<Self> {
-        let text = text.iter().position(|&byte| byte == 0).map_or(text, |end| &text[..end]);
+        let text = find(0, text).map_or(text, |end| &text[..end]);
         let unsigned = match text {
             [b'+' | b'-', rest @ ..] => rest,
             rest => rest,
         };
-        let (whole, fraction) = match unsigned.iter().position(|&byte| byte == b'.') {
+        let (whole, fraction) = match find(b'.', unsigned) {
             Some(point) => (&unsigned[..point], &unsigned[point + 1..]),
             None => (unsigned, &unsigned[unsigned.len()..]),
         };
