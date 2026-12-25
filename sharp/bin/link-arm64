@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Links sharp-runtime for arm64 with musl, whole, so every function a native program can call resolves every symbol it
+# names, as NATIVE's arm64 job links a program. It runs none of it. sharp/bin/check pre-land runs it in sharp/docker's
+# image, which holds the cross compiler and Rust's arm64 musl target.
+root="$(cd "$(dirname "$0")/../.." && pwd)"
+target=aarch64-unknown-linux-musl
+build="$root/sharp/build/linux-aarch64-link"
+# NATIVE compiles the runtime's C with gcc and glibc's headers, since no compiler is named after musl.
+export CC_aarch64_unknown_linux_musl=aarch64-linux-gnu-gcc AR_aarch64_unknown_linux_musl=aarch64-linux-gnu-ar
+
+cd "$root/sharp/mago"
+cargo rustc -p sharp-runtime --lib --crate-type staticlib --target "$target" --target-dir "$build"
+rust="$(rustc --print sysroot)/lib/rustlib"
+libraries="$rust/$target/lib/self-contained"
+"$rust/$(rustc -vV | sed -n 's/^host: //p')/bin/gcc-ld/ld.lld" -static -e 0 -o "$build/runtime" \
+  --whole-archive "$build/$target/debug/libsharp_runtime.a" --no-whole-archive \
+  --start-group "$libraries/libc.a" "$libraries/libunwind.a" --end-group
