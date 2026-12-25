@@ -5134,3 +5134,43 @@ fn a_text_takes_a_type_that_names_a_class_of_php_s_own() -> Result<(), Box<dyn s
 
     Ok(())
 }
+
+/// PHP 8.5 prints these lines.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_text_runs_the_hooks_of_a_property() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Made
+{
+    public static function start(string $text): int
+    {
+        eval($text);
+        return 0;
+    }
+}
+";
+    let text = "
+class C {
+    public string $name = 'a' { get => strtoupper($this->name); set => $value . '!'; }
+    public int $twice { get { return $this->held * 2; } }
+    public $held = 2;
+    public $seen { set(string $text) { echo $text, __PROPERTY__; } }
+    public function greet() { $this->name = 'b'; return $this->name; }
+}
+$c = new C();
+echo $c->name, $c->greet(), $c->name, $c->twice, (int) isset($c->twice), '|';
+$c->seen = 'x';
+try { $c->twice = 1; } catch (Error $e) { echo '|', $e->getMessage(); }
+try { echo $c->seen; } catch (Error $e) { echo '|', $e->getMessage(); }
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(text.as_bytes().to_vec())]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    let printed = "AB!B!41|xseen|Property C::$twice is read-only|Property C::$seen is write-only0\n";
+    assert_eq!(compiled(&program)?, printed);
+
+    Ok(())
+}
