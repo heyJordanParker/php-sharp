@@ -113,8 +113,19 @@ pub fn rtrim<'text>(text: &'text [u8], characters: Option<&[u8]>, warn: &mut War
 pub fn trim<'text>(text: &'text [u8], characters: Option<&[u8]>, warn: &mut Warn<'_>) -> &'text [u8] {
     match characters {
         None => {
-            let text = &text[..text.len() - leading_spaces(text.iter().rev())];
-            &text[leading_spaces(text.iter())..]
+            let spaces = |block: &[u8; 32]| block.iter().fold(true, |all, &byte| all & is_space(byte));
+            let mut text = text;
+            while let Some((rest, block)) = text.split_last_chunk()
+                && spaces(block)
+            {
+                text = rest;
+            }
+            while let Some((block, rest)) = text.split_first_chunk()
+                && spaces(block)
+            {
+                text = rest;
+            }
+            cut_start(cut_end(text, is_space), is_space)
         }
         Some(characters) => {
             let mask = mask(characters, warn);
@@ -125,44 +136,9 @@ pub fn trim<'text>(text: &'text [u8], characters: Option<&[u8]>, warn: &mut Warn
 }
 
 /// What `trim` takes away when it is given no characters.
-const SPACES: [bool; 256] = {
-    let mut spaces = [false; 256];
-    spaces[b' ' as usize] = true;
-    spaces[b'\n' as usize] = true;
-    spaces[b'\r' as usize] = true;
-    spaces[b'\t' as usize] = true;
-    spaces[0x0B] = true;
-    spaces[0] = true;
-
-    spaces
-};
-
-fn is_space(byte: u8) -> bool {
-    SPACES[usize::from(byte)]
-}
-
-/// How many of [`SPACES`] lead `bytes`: a long run is counted 32 at a time, which the compiler does in vectors.
 #[inline]
-fn leading_spaces<'text>(bytes: impl ExactSizeIterator<Item = &'text u8> + Clone) -> usize {
-    let space = |byte: &u8| matches!(byte, b' ' | b'\n' | b'\r' | b'\t' | 0x0B | 0);
-    let all = bytes.len();
-    let mut rest = bytes;
-    for count in 0..all.min(32) {
-        match rest.next() {
-            Some(byte) if space(byte) => {}
-            _ => return count,
-        }
-    }
-    let mut count = all.min(32);
-    while all - count >= 32 {
-        if !rest.clone().take(32).fold(true, |spaces, byte| spaces & space(byte)) {
-            break;
-        }
-        rest.nth(31);
-        count += 32;
-    }
-
-    count + rest.take_while(|byte| space(byte)).count()
+fn is_space(byte: u8) -> bool {
+    matches!(byte, b' ' | b'\n' | b'\r' | b'\t' | 0x0B | 0)
 }
 
 fn cut_start(text: &[u8], taken: impl Fn(u8) -> bool) -> &[u8] {
@@ -411,46 +387,47 @@ pub fn strtr(text: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
 #[inline]
 fn strtr_compared<const PAIRS: usize>(text: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
     let pairs: [(u8, u8); PAIRS] = std::array::from_fn(|pair| (from[pair], to[pair]));
-    #[cfg(target_arch = "x86_64")]
-    if text.len() >= 32 && std::arch::is_x86_feature_detected!("avx2") {
-        // SAFETY: the processor has AVX2.
-        return unsafe { strtr_avx2(text, pairs) };
-    }
-
-    strtr_vectors::<PAIRS, 16>(text, pairs)
-}
-
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2")]
-fn strtr_avx2<const PAIRS: usize>(text: &[u8], pairs: [(u8, u8); PAIRS]) -> Vec<u8> {
-    strtr_vectors::<PAIRS, 32>(text, pairs)
-}
-
-/// The last vector ends at the text's end, over bytes the one before wrote, and it reads them from `text` again.
-#[inline(always)]
-fn strtr_vectors<const PAIRS: usize, const WIDTH: usize>(text: &[u8], pairs: [(u8, u8); PAIRS]) -> Vec<u8> {
-    if text.len() < WIDTH {
+    if text.len() < 64 {
         return text
             .iter()
             .map(|&byte| pairs.iter().fold(byte, |changed, &(from, to)| if byte == from { to } else { changed }))
             .collect();
     }
+    #[cfg(target_arch = "x86_64")]
+    if std::arch::is_x86_feature_detected!("avx2") {
+        // SAFETY: the processor has AVX2.
+        return unsafe { strtr_avx2(text, pairs) };
+    }
+
+    strtr_vectors(text, pairs)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+fn strtr_avx2<const PAIRS: usize>(text: &[u8], pairs: [(u8, u8); PAIRS]) -> Vec<u8> {
+    strtr_vectors(text, pairs)
+}
+
+/// `text` is 32 bytes long or longer. The last vector ends at its end, over bytes the one before wrote, and reads them
+/// from `text` again.
+#[inline(always)]
+fn strtr_vectors<const PAIRS: usize>(text: &[u8], pairs: [(u8, u8); PAIRS]) -> Vec<u8> {
     let mut changed = Vec::with_capacity(text.len());
     let spare = &mut changed.spare_capacity_mut()[..text.len()];
-    let last = text.len() - WIDTH;
+    let last = text.len() - 32;
     let mut next = 0;
-    while next <= last + WIDTH - 1 {
+    while next < text.len() {
         let at = next.min(last);
-        next += WIDTH;
-        let mut block = [0; WIDTH];
-        block.copy_from_slice(&text[at..at + WIDTH]);
+        next += 32;
+        let mut block = [0; 32];
+        block.copy_from_slice(&text[at..at + 32]);
         let mut bytes = block;
         for (from, to) in pairs {
             for (byte, &read) in bytes.iter_mut().zip(&block) {
                 *byte = if read == from { to } else { *byte };
             }
         }
-        spare[at..at + WIDTH].copy_from_slice(&bytes.map(MaybeUninit::new));
+        spare[at..at + 32].copy_from_slice(&bytes.map(MaybeUninit::new));
     }
     // SAFETY: the vectors wrote each of the first `text.len()` bytes.
     unsafe { changed.set_len(text.len()) };
