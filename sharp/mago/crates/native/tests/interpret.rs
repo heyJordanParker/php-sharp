@@ -1850,3 +1850,36 @@ class Made
 
     Ok(())
 }
+
+/// PHP 8.5 prints these lines.
+#[cfg(feature = "llvm")]
+#[test]
+fn compiled_php_gives_a_text_php_s_functions() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Made
+{
+    public static function start(string $text): int
+    {
+        eval($text);
+        return 0;
+    }
+}
+";
+    let text = "$a = [1, 'b' => 'x']; var_dump(1.5, $a); var_export($a); echo json_encode($a), ';';
+echo implode(',', array_map('strtoupper', ['a', 'b'])), ';', str_repeat('-', 3), ';', sprintf('%03d', 7), ';';
+print_r([2]); echo call_user_func('max', 1, 9), ';', gettype($a), ';', abs(-4), PHP_EOL;";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(text.as_bytes().to_vec())]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    assert_eq!(
+        compiled(&program)?,
+        "float(1.5)\narray(2) {\n  [0]=>\n  int(1)\n  [\"b\"]=>\n  string(1) \"x\"\n}\n\
+         array (\n  0 => 1,\n  'b' => 'x',\n){\"0\":1,\"b\":\"x\"};A,B;---;007;\
+         Array\n(\n    [0] => 2\n)\n9;array;4\n0\n"
+    );
+
+    Ok(())
+}
