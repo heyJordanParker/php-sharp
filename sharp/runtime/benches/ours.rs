@@ -514,7 +514,9 @@ fn tables() {
             // SAFETY: the copy of the array is never dropped, so `array` stays its one holder.
             let walked = || ManuallyDrop::new(unsafe { std::ptr::read(&raw const array) });
             while compiled::sharp_array_next(walked(), &mut at, &mut key_slot, &mut value_slot) {
-                black_box((compiled::owned(key_slot[0], key_slot[1]), compiled::owned(value_slot[0], value_slot[1])));
+                black_box((&key_slot, &value_slot));
+                drop(compiled::owned(key_slot[0], key_slot[1]));
+                drop(compiled::owned(value_slot[0], value_slot[1]));
             }
         });
     }
