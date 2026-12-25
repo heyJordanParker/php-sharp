@@ -5475,6 +5475,56 @@ internal class Crate<TItem : Shape> : Held<List<TItem>>
 {
 }
 SHARP
+cat > app/Tender.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Tag;
+
+[Tag("type")]
+internal sealed interface Tender { }
+SHARP
+cat > app/Card.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Key;
+
+[Key("card")]
+internal struct Card : Tender { }
+SHARP
+cat > app/Cash.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Key;
+
+[Key("cash")]
+internal struct Cash : Tender { }
+SHARP
+cat > app/Shipment.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Tag;
+
+[Tag("kind")]
+internal abstract class Shipment { }
+SHARP
+cat > app/Letter.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Key;
+
+[Key("letter")]
+internal class Letter : Shipment { }
+SHARP
+cat > app/Status.sharp <<'SHARP'
+namespace App;
+
+internal machine Status : string
+{
+    case Open = "open" { public Status.Completed complete() => Status.Completed; }
+    final case Completed = "completed";
+    public static Status.Open enter() => Status.Open;
+}
+SHARP
 cat > app/Rank.sharp <<'SHARP'
 namespace App;
 
@@ -5566,6 +5616,21 @@ public class Commands
         this.cases(typeof(Rank));
         this.cases(typeof(Counted));
         this.console.writeLine(`${typeof(Rank).enumCases()[1].value as Rank == Rank.Second}`);
+        // The name a family stores for a variant, and the variant that goes by a name.
+        this.console.writeLine(typeof(Card).tag() ?? "-");
+        this.console.writeLine(typeof(Cash).tag() ?? "-");
+        this.console.writeLine(typeof(Letter).tag() ?? "-");
+        this.console.writeLine(typeof(Shipment).tag() ?? "-");
+        this.console.writeLine(typeof(Tender).tag() ?? "-");
+        this.console.writeLine(typeof(Status).tag() ?? "-");
+        this.console.writeLine(typeof(Status.Completed).tag() ?? "-");
+        this.console.writeLine(typeof(Status.Open).tag() ?? "-");
+        this.console.writeLine(`${typeof(Tender).withTag("cash") == typeof(Cash)}`);
+        this.console.writeLine(typeof(Tender).withTag("card")?.name() ?? "-");
+        this.console.writeLine(typeof(Shipment).withTag("letter")?.name() ?? "-");
+        this.console.writeLine(typeof(Shipment).withTag("card")?.name() ?? "-");
+        this.console.writeLine(typeof(Status).withTag("completed")?.name() ?? "-");
+        this.console.writeLine(typeof(Card).withTag("card")?.name() ?? "-");
     }
 
     private void cases(Class<Any?> type)
@@ -5687,6 +5752,20 @@ int 1,int 2
 
 
 true
+card
+cash
+letter
+-
+-
+-
+completed
+open
+true
+App.Card
+App.Letter
+-
+App.Status.Completed
+-
 OUTPUT
 echo "The native program's class names ran as expected."
 
