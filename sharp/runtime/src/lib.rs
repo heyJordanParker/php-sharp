@@ -46,6 +46,7 @@ pub mod names;
 pub mod network;
 pub mod normalizer;
 pub mod number;
+pub mod offsets;
 pub mod pack;
 pub mod pcre;
 pub mod process;
