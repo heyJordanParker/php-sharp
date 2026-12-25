@@ -4,6 +4,7 @@ mod filtering;
 mod hashing;
 mod multibyte;
 mod program;
+mod standard;
 mod writers;
 
 use std::borrow::Cow;
@@ -1416,6 +1417,7 @@ fn signatures() -> impl Iterator<Item = (&'static str, Run)> {
         .chain(program::PROGRAM)
         .chain(filtering::FILTERING)
         .chain(hashing::HASHING)
+        .chain(standard::STANDARD)
         .map(|(signature, function)| (*signature, Run::Reads(*function)));
     let writing = writers::WRITERS.iter().map(|(signature, function)| (*signature, Run::Writes(*function)));
 

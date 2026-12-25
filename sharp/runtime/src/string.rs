@@ -1987,3 +1987,56 @@ pub fn metaphone(word: &[u8], most: usize) -> Vec<u8> {
 
     sounds
 }
+
+/// PHP's `stripcslashes`, which reads C's escapes.
+#[must_use]
+pub fn stripcslashes(text: &[u8]) -> Vec<u8> {
+    let mut written = Vec::with_capacity(text.len());
+    let mut at = 0;
+    while let Some(&byte) = text.get(at) {
+        at += 1;
+        let Some(&escaped) = text.get(at).filter(|_| byte == b'\\') else {
+            written.push(byte);
+            continue;
+        };
+        let hex = |from: usize| {
+            let digits = text.get(from..).unwrap_or_default().iter().take(2);
+            digits
+                .map_while(|&digit| char::from(digit).to_digit(16))
+                .fold((0, 0), |(value, count), digit| (value * 16 + digit, count + 1))
+        };
+        let simple = match escaped {
+            b'n' => Some(b'\n'),
+            b'r' => Some(b'\r'),
+            b'a' => Some(0x07),
+            b't' => Some(b'\t'),
+            b'v' => Some(0x0b),
+            b'b' => Some(0x08),
+            b'f' => Some(0x0c),
+            b'\\' => Some(b'\\'),
+            _ => None,
+        };
+        if let Some(simple) = simple {
+            written.push(simple);
+            at += 1;
+            continue;
+        }
+        if escaped == b'x' && hex(at + 1).1 > 0 {
+            let (value, count) = hex(at + 1);
+            written.push(value as u8);
+            at += 1 + count;
+            continue;
+        }
+        let digits = text[at..].iter().take(3).map_while(|&digit| char::from(digit).to_digit(8));
+        let (value, count) = digits.fold((0, 0), |(value, count), digit| (value * 8 + digit, count + 1));
+        if count > 0 {
+            written.push(value as u8);
+            at += count;
+        } else {
+            written.push(escaped);
+            at += 1;
+        }
+    }
+
+    written
+}
