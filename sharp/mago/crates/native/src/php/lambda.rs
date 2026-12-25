@@ -76,6 +76,9 @@ impl Front<'_> {
             }
             _ => {}
         }
+        if matches!(expression, Expression::ArrowFunction(_)) && taken.iter().any(|name| name == b"$GLOBALS") {
+            return self.refuse(expression, "`$GLOBALS` in an arrow function");
+        }
         taken.retain(|name| name != b"$this" && body.names.contains_key(name.as_slice()));
         if reads && !fixed && body.names.contains_key(b"$this".as_slice()) {
             taken.push(b"$this".to_vec());

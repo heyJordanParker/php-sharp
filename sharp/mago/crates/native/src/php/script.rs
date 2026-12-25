@@ -45,6 +45,8 @@ use crate::mir;
 
 pub type Made = (mir::ClassId, Option<mir::FunctionId>, Vec<u8>, Vec<Vec<u8>>);
 
+const GLOBALS: &[u8] = b"$GLOBALS";
+
 /// What a text or a file lowers to. The first function runs the top-level statements.
 pub struct Script {
     pub classes: Vec<mir::Class>,
@@ -236,6 +238,13 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
         name.starts_with(b"$") && name.as_slice() != b"$this" && body.locals.get(local.0) == Some(&mir::Type::Mixed)
     });
     let globals: Vec<_> = globals.map(|(name, local)| (name[1..].to_vec(), *local)).collect();
+    // The array holds each global, so a register of its own would be a second holder of it.
+    if let Some(first) = statements.first()
+        && globals.len() > 1
+        && body.names.contains_key(GLOBALS)
+    {
+        return front.refuse(first, "`$GLOBALS` beside a variable of the script");
+    }
     if !globals.is_empty() {
         written.insert(0, mir::Statement::Global(globals));
     }
@@ -591,6 +600,23 @@ impl Front<'_> {
                 names.push((name.to_vec(), local));
             }
             rest = after;
+        }
+        let mut read = Vec::new();
+        for statement in statements {
+            super::scope::variables(Node::Statement(statement), &mut read);
+        }
+        if let Some(statement) = statements.first()
+            && read.iter().any(|name| name == GLOBALS)
+        {
+            if !names.is_empty() {
+                return self.refuse(statement, "`$GLOBALS` beside a `global`");
+            }
+            if pauses {
+                return self.refuse(statement, "`$GLOBALS` in a generator");
+            }
+            let local = body.temporary((mir::Type::Mixed, None));
+            body.names.insert(GLOBALS.to_vec(), local);
+            names.push((GLOBALS[1..].to_vec(), local));
         }
         if !names.is_empty() {
             written.push(mir::Statement::Global(names));

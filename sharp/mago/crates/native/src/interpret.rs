@@ -928,9 +928,18 @@ fn publish(globals: &[(usize, Register)], values: &mut [Mixed], kept: Register, 
 #[inline(never)]
 fn load(globals: &[(usize, Register)], values: &mut [Mixed]) {
     for &(place, register) in globals {
-        if let Some(value) = statics::borrow(place)
+        if let Some(mut value) = statics::borrow(place)
             && let Some(held) = values.get_mut(usize::from(register))
         {
+            // An unset global keeps its place in the table, and has none in the array.
+            if place == statics::ALL
+                && let Mixed::Array(all) = &mut value
+            {
+                let unset: Vec<_> = all.iter().filter(|(_, held)| is_unset(held)).map(|(key, _)| key).collect();
+                for key in unset {
+                    all.remove(&key);
+                }
+            }
             *held = value;
         }
     }
@@ -1044,7 +1053,10 @@ fn turns(
     let _ = statics::in_function(!script);
     macro_rules! has_globals {
         ($function:expr) => {
-            ($function != 0 || script) && written.functions.get($function).is_some_and(|held| !held.globals.is_empty())
+            written.functions.get($function).is_some_and(|held| {
+                // `$GLOBALS` is the script's wherever it is read.
+                held.globals.first().is_some_and(|&(place, _)| $function != 0 || script || place == statics::ALL)
+            })
         };
     }
     'functions: loop {

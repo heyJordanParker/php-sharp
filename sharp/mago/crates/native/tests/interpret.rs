@@ -1016,6 +1016,33 @@ $n = 2; $unset += $n; if ($unset == $n) echo 'same'; if ($missing < $n) echo ' l
     Ok(())
 }
 
+/// What PHP prints: a function reads and writes the script's globals through `$GLOBALS`.
+#[test]
+fn a_script_s_functions_read_and_write_globals_in_their_array() -> Result<(), Box<dyn std::error::Error>> {
+    let folder = tempfile::tempdir()?;
+    let main_file = folder.path().join("main.php");
+    std::fs::write(
+        &main_file,
+        b"<?php
+function add($x) { $held = $GLOBALS['held']; $held[] = $x; $GLOBALS['held'] = $held; $GLOBALS['count'] += 1; if ($GLOBALS['count'] < 3) add($x + 1); }
+$held = []; $count = 0;
+add(1);
+echo $count, ' ', implode(',', $held), ' ';
+function drop() { unset($GLOBALS['count']); $GLOBALS['made'] = 'new'; return count($GLOBALS['held']); }
+echo drop(), (int) isset($count), ' ';
+function read($name) { $all = $GLOBALS; return $all[$name] . (int) isset($GLOBALS['count']); }
+echo read('made');
+",
+    )?;
+    let mut output = Vec::new();
+
+    mago_native::eval::include(&main_file, false, &mut output)?;
+
+    assert_eq!(String::from_utf8(output)?, "3 1,2,3 30 new0");
+
+    Ok(())
+}
+
 /// Each call PHP 8.5 answers this way: who reaches a private and a protected method, and what `__call` takes.
 #[test]
 fn a_call_by_name_reaches_what_php_lets_the_caller_reach() -> Result<(), Box<dyn std::error::Error>> {
