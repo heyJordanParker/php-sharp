@@ -1,5 +1,6 @@
-//! The `redis` driver: Redis through redis-rs on the I/O thread, so a command never blocks a request thread. A
-//! connection opens once per `RedisConnection` and stays open, multiplexed, so the commands of every fiber share it.
+//! The `redis` driver: Redis through redis-rs on the I/O thread, so a command never blocks a request thread. Each
+//! `RedisConnection` has one connection, multiplexed, so the commands of every fiber share it. Once its socket ends,
+//! the next command opens another, and a command already handed to a connection is never sent again.
 //! Replies come back in PHP's `serialize` format: a bulk or simple string as a string, an integer as an int, nil as
 //! null, and an array, a set or a map as a list.
 //!
@@ -8,24 +9,50 @@
 
 use std::collections::HashMap;
 use std::io::Write as _;
+use std::sync::Arc;
 use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use ::redis::AsyncConnectionConfig;
+use ::redis::ConnectionAddr;
+use ::redis::ConnectionInfo;
+use ::redis::RedisError;
+use ::redis::RedisResult;
 use ::redis::Value;
 use ::redis::aio::MultiplexedConnection;
+use rustls::pki_types::ServerName;
+use tokio::io::AsyncRead;
+use tokio::io::AsyncWrite;
+use tokio::net::TcpStream;
 
 /// The open connections, by number, of the process that opened them: a child `pcntl_fork` makes opens its own, and
 /// keeps each map its parents opened, which it never drops.
 static CONNECTIONS: Mutex<(Option<Opened>, Vec<Opened>)> = Mutex::new((None, Vec::new()));
 
 /// The process that opened the connections, and each one by its number.
-type Opened = (u32, HashMap<u64, MultiplexedConnection>);
+type Opened = (u32, HashMap<u64, Arc<Server>>);
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
-fn connections<T>(change: impl FnOnce(&mut HashMap<u64, MultiplexedConnection>) -> T) -> T {
+/// What a `RedisConnection` opens its connections from, and the one it has open.
+struct Server {
+    info: ConnectionInfo,
+    response_timeout: Duration,
+    connection_timeout: Duration,
+    live: Mutex<Option<Live>>,
+    /// Held by the one command that opens a new connection, which the others wait for.
+    opening: tokio::sync::Mutex<()>,
+}
+
+struct Live {
+    connection: MultiplexedConnection,
+    /// Set once the socket has ended.
+    lost: Arc<AtomicBool>,
+}
+
+fn connections<T>(change: impl FnOnce(&mut HashMap<u64, Arc<Server>>) -> T) -> T {
     let process = std::process::id();
     let mut held = CONNECTIONS
         .lock()
@@ -40,9 +67,161 @@ fn connections<T>(change: impl FnOnce(&mut HashMap<u64, MultiplexedConnection>) 
     change(&mut current.get_or_insert_with(|| (process, HashMap::new())).1)
 }
 
-fn connection(id: u64) -> Result<MultiplexedConnection, Failure> {
-    connections(|open| open.get(&id).cloned())
-        .ok_or_else(|| Failure::from("the connection is not open".to_owned()))
+/// The connection to send one command on: the open one, or a new one when its socket has ended.
+async fn connection(id: u64) -> Result<MultiplexedConnection, Failure> {
+    let server = connections(|open| open.get(&id).cloned())
+        .ok_or_else(|| Failure::from("the connection is not open".to_owned()))?;
+    if let Some(connection) = server.open_connection() {
+        return Ok(connection);
+    }
+    let mut last = None;
+    let reopened = async {
+        let _opening = server.opening.lock().await;
+        if let Some(connection) = server.open_connection() {
+            return Ok::<_, RedisError>(connection);
+        }
+        let live = server.reopen(&mut last).await?;
+        let connection = live.connection.clone();
+        server.replace(live);
+
+        Ok(connection)
+    };
+    match tokio::time::timeout(server.response_timeout, reopened).await {
+        Ok(connection) => Ok(connection?),
+        Err(_) => Err(last.unwrap_or_else(timed_out).into()),
+    }
+}
+
+impl Server {
+    /// The connection, unless its socket has ended.
+    fn open_connection(&self) -> Option<MultiplexedConnection> {
+        let live = self
+            .live
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+
+        live.as_ref()
+            .filter(|open| !open.lost.load(Ordering::Acquire))
+            .map(|open| open.connection.clone())
+    }
+
+    fn replace(&self, open: Live) {
+        *self
+            .live
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(open);
+    }
+
+    /// A new connection to a Redis that answers `PING`. One that can't be reached yet, or is still loading its data, is
+    /// tried again after a growing delay, and `last` holds why, until the caller stops waiting.
+    async fn reopen(&self, last: &mut Option<RedisError>) -> RedisResult<Live> {
+        let mut delay = Duration::from_millis(10);
+        loop {
+            let opened = async {
+                let mut live = self.open().await?;
+                ::redis::cmd("PING")
+                    .query_async::<()>(&mut live.connection)
+                    .await?;
+
+                Ok::<_, RedisError>(live)
+            };
+            match opened.await {
+                Ok(live) => return Ok(live),
+                Err(error) if error.is_io_error() || error.code() == Some("LOADING") => {
+                    *last = Some(error);
+                }
+                Err(error) => return Err(error),
+            }
+            tokio::time::sleep(delay).await;
+            delay = (delay * 2).min(Duration::from_millis(500));
+        }
+    }
+
+    /// A new connection, within the time a connection may take to open. The host is looked up each time, since a
+    /// restarted server can have a new address.
+    async fn open(&self) -> RedisResult<Live> {
+        tokio::time::timeout(self.connection_timeout, async {
+            match self.info.addr() {
+                ConnectionAddr::Tcp(host, port) => {
+                    self.multiplexed(TcpStream::connect((host.as_str(), *port)).await?)
+                        .await
+                }
+                ConnectionAddr::TcpTls { insecure: true, .. } => Err(RedisError::from((
+                    ::redis::ErrorKind::InvalidClientConfig,
+                    "Cannot create insecure client without tls-rustls-insecure feature",
+                ))),
+                ConnectionAddr::TcpTls { host, port, .. } => {
+                    let name = ServerName::try_from(host.clone()).map_err(|_| {
+                        RedisError::from((
+                            ::redis::ErrorKind::InvalidClientConfig,
+                            "the host is no name a certificate can hold",
+                        ))
+                    })?;
+                    let stream = TcpStream::connect((host.as_str(), *port)).await?;
+                    self.multiplexed(connector()?.connect(name, stream).await?)
+                        .await
+                }
+                ConnectionAddr::Unix(path) => {
+                    self.multiplexed(tokio::net::UnixStream::connect(path).await?)
+                        .await
+                }
+                _ => Err(RedisError::from((
+                    ::redis::ErrorKind::InvalidClientConfig,
+                    "the URL names a kind of address the driver doesn't open",
+                ))),
+            }
+        })
+        .await
+        .map_err(|_| timed_out())?
+    }
+
+    /// The Redis connection over `stream`, with the task that drives it, which ends when the socket does.
+    async fn multiplexed<S>(&self, stream: S) -> RedisResult<Live>
+    where
+        S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    {
+        let configuration =
+            AsyncConnectionConfig::new().set_response_timeout(Some(self.response_timeout));
+        let (connection, driver) = MultiplexedConnection::new_with_config(
+            self.info.redis_settings(),
+            stream,
+            configuration,
+        )
+        .await?;
+        let lost = Arc::new(AtomicBool::new(false));
+        let ended = lost.clone();
+        tokio::spawn(async move {
+            driver.await;
+            ended.store(true, Ordering::Release);
+        });
+
+        Ok(Live { connection, lost })
+    }
+}
+
+fn timed_out() -> RedisError {
+    std::io::Error::from(std::io::ErrorKind::TimedOut).into()
+}
+
+/// TLS that trusts the system's root certificates, as redis-rs does.
+fn connector() -> RedisResult<tokio_rustls::TlsConnector> {
+    let mut roots = rustls::RootCertStore::empty();
+    let found = rustls_native_certs::load_native_certs();
+    for certificate in found.certs {
+        // One the system holds but rustls can't read is left out.
+        let _ = roots.add(certificate);
+    }
+    if roots.is_empty() {
+        return Err(RedisError::from((
+            ::redis::ErrorKind::InvalidClientConfig,
+            "the system has no root certificate",
+        )));
+    }
+    let configuration = rustls::ClientConfig::builder()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+
+    Ok(tokio_rustls::TlsConnector::from(Arc::new(configuration)))
 }
 
 /// Runs the call `payload` holds.
@@ -142,14 +321,16 @@ async fn open(mut rest: &[u8]) -> Result<Vec<u8>, Failure> {
     let response_timeout = milliseconds(&mut rest)?;
     let connection_timeout = milliseconds(&mut rest)?;
     let client = ::redis::Client::open(url)?;
-    let configuration = AsyncConnectionConfig::new()
-        .set_response_timeout(Some(response_timeout))
-        .set_connection_timeout(Some(connection_timeout));
-    let opened = client
-        .get_multiplexed_async_connection_with_config(&configuration)
-        .await?;
+    let server = Server {
+        info: client.get_connection_info().clone(),
+        response_timeout,
+        connection_timeout,
+        live: Mutex::new(None),
+        opening: tokio::sync::Mutex::new(()),
+    };
+    server.replace(server.open().await?);
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
-    connections(|open| open.insert(id, opened));
+    connections(|open| open.insert(id, Arc::new(server)));
 
     Ok(id.to_string().into_bytes())
 }
@@ -167,7 +348,7 @@ fn command_of(mut rest: &[u8]) -> Result<::redis::Cmd, String> {
 /// `command`: one command, whose reply is the result.
 async fn command(id: u64, rest: &[u8]) -> Result<Vec<u8>, Failure> {
     let command = command_of(rest)?;
-    let reply: Value = command.query_async(&mut connection(id)?).await?;
+    let reply: Value = command.query_async(&mut connection(id).await?).await?;
     let mut out = Vec::new();
     serialized(&mut out, &reply)?;
 
@@ -181,7 +362,7 @@ async fn transaction(id: u64, mut rest: &[u8]) -> Result<Vec<u8>, Failure> {
     while !rest.is_empty() {
         pipeline.add_command(command_of(field(&mut rest)?)?);
     }
-    let replies: Vec<Value> = pipeline.query_async(&mut connection(id)?).await?;
+    let replies: Vec<Value> = pipeline.query_async(&mut connection(id).await?).await?;
     let mut out = Vec::new();
     serialized(&mut out, &Value::Array(replies))?;
 
