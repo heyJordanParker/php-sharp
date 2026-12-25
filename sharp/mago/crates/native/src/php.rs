@@ -2107,8 +2107,8 @@ impl<'program> Front<'program> {
                 }
                 written.push(echoed(mir::Expression::Text(text.to_vec())));
             }
-            Statement::Break(r#break) if r#break.level.is_none() => written.push(mir::Statement::Break),
-            Statement::Continue(r#continue) if r#continue.level.is_none() => written.push(mir::Statement::Continue),
+            Statement::Break(r#break) if r#break.level.is_none() => written.push(mir::Statement::Break(0)),
+            Statement::Continue(r#continue) if r#continue.level.is_none() => written.push(mir::Statement::Continue(0)),
             _ => return self.refuse(statement, "This statement"),
         }
 
