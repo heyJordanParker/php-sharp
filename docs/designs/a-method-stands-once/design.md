@@ -128,6 +128,8 @@ He asked how the search is used, and has not approved this output yet.
 - Two classes that each read their own members, as `FakeClock.advance` and `FakeRateLimits.advance`. The names resolve to different members, so they aren't equal.
 - An override, and a whole method that implements an interface. `SystemHttp.get` and `FakeHttp.get` each have to be there.
 - A whole method of fewer than 20 tokens. `=> text.trim()` says less than the name of the method that would replace it.
+- A constructor, as a whole method. Nobody can call one from two classes' places.
+- A member of an `extension` block takes the block's receiver as part of its code, so `List.map` and `Set.map` aren't equal.
 - Tests, and installed packages. A test states its case whole, and nobody edits a package.
 
 **Run on what we have,** by scripts that number parameters and locals. They don't resolve names, so the compiler finds fewer:
