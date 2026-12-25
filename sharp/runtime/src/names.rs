@@ -898,7 +898,9 @@ pub fn copied(value: &Mixed) -> Option<Mixed> {
 }
 
 /// What PHP's messages call the type of the value.
-pub(crate) fn type_name(value: &Mixed) -> String {
+/// A value's type as PHP's messages name it.
+#[must_use]
+pub fn type_name(value: &Mixed) -> String {
     match value {
         Mixed::Null => "null",
         Mixed::Bool(true) => "true",
