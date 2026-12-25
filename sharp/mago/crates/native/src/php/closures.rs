@@ -72,6 +72,15 @@ impl Front<'_> {
             }
             _ => return self.refuse(expression, "A callback that is no closure written in the call"),
         };
+        let most = if over == Over::Map { 1 } else { 2 };
+        let taken = parameters.parameters.iter().all(|parameter| {
+            parameter.ampersand.is_none()
+                && parameter.ellipsis.is_none()
+                && self.kind(parameter, parameter.hint.as_ref()).is_ok_and(|(kind, _)| kind != Type::Object)
+        });
+        if parameters.parameters.len() > most || !taken {
+            return None;
+        }
         let mut reads = Vec::new();
         variables(Node::Expression(gives), &mut reads);
         reads.retain(|name| !parameters.parameters.iter().any(|parameter| parameter.variable.name == name));
