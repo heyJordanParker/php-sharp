@@ -32,6 +32,9 @@ pub fn part() -> (u32, u32) {
 
 /// Prints the case's CPU time per call, the least of five rounds of 20 ms, and the CRC-32 of what it answers.
 pub fn case<T>(name: &str, size: &str, answer: Option<&[u8]>, mut call: impl FnMut() -> T) {
+    if ROWS.as_deref().is_some_and(|rows| !rows.split(' ').any(|row| row.split_once('/') == Some((name, size)))) {
+        return;
+    }
     // `SHARP_BENCH` times the rows of one name alone, for a profile.
     if std::env::var("SHARP_BENCH").is_ok_and(|wanted| wanted != name) {
         return;

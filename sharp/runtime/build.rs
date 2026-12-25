@@ -116,7 +116,44 @@ fn main() {
     build.compile("sharp_pcre2");
     entity_tables();
     multibyte();
+    memory();
     handles();
+}
+
+/// The `memcpy`, `memmove`, `memset` and `memcmp` a program on musl links in place of musl's. A build on another C library
+/// names each with `sharp_` in front, so it keeps its own and tests can call these. x86-64 takes bionic's copies and fills
+/// and StringZilla's `sz_order`, and arm64 Arm Optimized Routines.
+fn memory() {
+    for folder in ["memory", "bionic", "stringzilla", "optimized-routines"] {
+        println!("cargo::rerun-if-changed={folder}");
+    }
+    let target = |name: &str| std::env::var(name).unwrap_or_default();
+    let processor = target("CARGO_CFG_TARGET_ARCH");
+    if target("CARGO_CFG_TARGET_OS") != "linux" || !matches!(processor.as_str(), "x86_64" | "aarch64") {
+        return;
+    }
+    let mut build = cc::Build::new();
+    build.warnings(false);
+    if target("CARGO_CFG_TARGET_ENV") == "musl" {
+        for name in ["memcpy", "memmove", "memset", "memcmp"] {
+            build.define(&format!("sharp_{name}"), name);
+        }
+    }
+    if processor == "aarch64" {
+        for name in ["memcpy", "memmove", "memset", "memcmp"] {
+            build.define(&format!("__{name}_aarch64"), format!("sharp_{name}").as_str());
+        }
+        build.files(["memcpy", "memset", "memcmp"].map(|name| format!("optimized-routines/{name}.S")));
+    } else {
+        build.include("bionic").include("stringzilla/include");
+        build.define("MEMMOVE", "sharp_bionic_memmove").define("memset_generic", "sharp_bionic_memset");
+        build.define("ALIAS_SYMBOL(alias, original)", "");
+        build.define("SZ_DYNAMIC_DISPATCH", "0").define("SZ_USE_WESTMERE", "1");
+        build.define("SZ_USE_HASWELL", "1").define("SZ_USE_SKYLAKE", "1");
+        build.files(["memory/x86_64.c", "memory/x86_64.S"]);
+        build.files(["memmove", "memset"].map(|name| format!("bionic/sse2-{name}-slm.S")));
+    }
+    build.compile("sharp_memory");
 }
 
 /// The list of the numbers PHP gives its objects, which compiled code reads as a thread local of C's.
