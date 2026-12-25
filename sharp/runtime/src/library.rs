@@ -1,5 +1,6 @@
 //! PHP's functions as a text calls them: by name, with values of any type.
 
+mod filtering;
 mod multibyte;
 mod program;
 mod writers;
@@ -1412,6 +1413,7 @@ fn signatures() -> impl Iterator<Item = (&'static str, Run)> {
         .iter()
         .chain(multibyte::MULTIBYTE)
         .chain(program::PROGRAM)
+        .chain(filtering::FILTERING)
         .map(|(signature, function)| (*signature, Run::Reads(*function)));
     let writing = writers::WRITERS.iter().map(|(signature, function)| (*signature, Run::Writes(*function)));
 
