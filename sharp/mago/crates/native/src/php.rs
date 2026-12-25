@@ -169,6 +169,8 @@ struct Declared<'program> {
     parent: Option<&'program [u8]>,
     /// The traits it uses.
     traits: Vec<&'program [u8]>,
+    /// Whether it is a trait, which has no node either.
+    is_trait: bool,
 }
 
 /// A file being read for its classes.
@@ -227,6 +229,7 @@ fn find<'program>(
         let traits = traits.collect();
         found.push(Declared {
             traits,
+            is_trait: matches!(statement, Statement::Trait(_)),
             file: unit.file,
             strict: unit.strict,
             unit: unit.place,

@@ -104,6 +104,7 @@ impl Front<'_> {
             parent: None,
             enumeration: None,
             traits: Vec::new(),
+            is_trait: false,
         });
         let fields = kinds.iter().map(|kind| {
             Rc::new(Field {

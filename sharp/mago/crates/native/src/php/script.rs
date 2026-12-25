@@ -49,6 +49,12 @@ pub struct Script {
     /// The classes it declares, and what runs each one's constructor where it has objects.
     /// Each also says the class it extends, or nothing.
     pub made: Vec<(mir::ClassId, Option<mir::FunctionId>, Vec<u8>)>,
+    /// The interfaces it declares, each with the ones it extends.
+    pub interfaces: Vec<(Vec<u8>, Vec<Vec<u8>>)>,
+    /// The traits it declares.
+    pub traits: Vec<Vec<u8>>,
+    /// The classes it declares that implement interfaces, each with those.
+    pub implements: Vec<(Vec<u8>, Vec<Vec<u8>>)>,
     /// The methods of those classes, their parents' among them.
     pub methods: Vec<Declaring>,
     /// The variables of the top-level statements, by name with no `$`, and the local of the first function each is.
@@ -184,6 +190,7 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
         parent: None,
         enumeration: None,
         traits: Vec::new(),
+        is_trait: false,
     });
 
     let built_in = classes.iter().enumerate().filter(|(_, held)| held.file == BUILT_IN && (compiled.class)(held.full));
@@ -236,6 +243,21 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
     for class in 0..top {
         front.declare_class(class, &mut made, &mut methods)?;
     }
+    let (mut interfaces, mut traits, mut implements) = (Vec::new(), Vec::new(), Vec::new());
+    for (place, held) in front.classes.iter().enumerate().take(top) {
+        if held.unit != 0 {
+            continue;
+        }
+        let name = held.full.to_vec();
+        let above: Vec<Vec<u8>> = held.implements.iter().map(|above| above.to_vec()).collect();
+        if held.is_trait {
+            traits.push(name);
+        } else if front.is_interface(place) {
+            interfaces.push((name, above));
+        } else if !above.is_empty() {
+            implements.push((name, above));
+        }
+    }
     let (mut classes, mut functions) = front.program(Vec::new())?;
     // Each closure's object is called by name, as `__invoke`.
     for lambda::Lambda { class, invoke } in std::mem::take(&mut front.lambdas) {
@@ -251,7 +273,7 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
     let caught = std::mem::take(&mut front.caught);
     functions.insert(0, script);
 
-    Ok(Script { classes, functions, declared, made, methods, variables, caught })
+    Ok(Script { classes, functions, declared, made, interfaces, traits, implements, methods, variables, caught })
 }
 
 impl Front<'_> {

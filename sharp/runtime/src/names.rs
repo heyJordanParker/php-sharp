@@ -193,8 +193,18 @@ pub struct ClassConstant {
     pub value: Mixed,
 }
 
+/// What a declared name is: `class_exists` takes an enum for a class, and no interface or trait.
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum Declares {
+    #[default]
+    Class,
+    Interface,
+    Trait,
+}
+
 #[derive(Default)]
 struct Class {
+    declares: Declares,
     /// The name as the class declares it.
     name: Vec<u8>,
     /// The class it extends, or nothing.
@@ -342,6 +352,48 @@ pub fn declare_interfaces(class: &[u8], interfaces: &[&[u8]]) {
         held.name = class.to_vec();
     }
     held.interfaces = interfaces.iter().map(|interface| folded(interface)).collect();
+}
+
+/// Declares an interface, and the ones it extends.
+pub fn declare_interface(name: &[u8], extends: &[&[u8]]) {
+    declare_as(name, Declares::Interface);
+    declare_interfaces(name, extends);
+}
+
+/// Declares a trait.
+pub fn declare_trait(name: &[u8]) {
+    declare_as(name, Declares::Trait);
+}
+
+fn declare_as(name: &[u8], declares: Declares) {
+    let mut names = NAMES.write().unwrap_or_else(PoisonError::into_inner);
+    let held = names.classes.entry(folded(name)).or_default();
+    held.name = name.to_vec();
+    held.declares = declares;
+}
+
+/// Whether a class or an enum of the name is declared, as `class_exists` asks.
+#[must_use]
+pub fn is_class(name: &[u8]) -> bool {
+    declares(name, Declares::Class)
+}
+
+/// Whether an interface of the name is declared.
+#[must_use]
+pub fn is_interface(name: &[u8]) -> bool {
+    declares(name, Declares::Interface)
+}
+
+/// Whether a trait of the name is declared.
+#[must_use]
+pub fn is_trait(name: &[u8]) -> bool {
+    declares(name, Declares::Trait)
+}
+
+fn declares(name: &[u8], wanted: Declares) -> bool {
+    let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
+
+    names.classes.get(&names.named(name)).is_some_and(|held| held.declares == wanted)
 }
 
 /// The class's constant of the name: its own, or one it has from a parent or an interface, which a private one is not.

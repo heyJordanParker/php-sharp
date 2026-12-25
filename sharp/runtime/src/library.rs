@@ -555,18 +555,9 @@ const FUNCTIONS: &[(&str, Function)] = &[
 
         Ok(Mixed::Null)
     }),
-    ("class_exists(string $class, bool $autoload=)", |a| {
-        let name = bytes(at(a, 0));
-        let name = name.strip_prefix(b"\\").unwrap_or(&name);
-        if a.get(1).is_none_or(Mixed::to_bool) {
-            handlers::load_class(name);
-        }
-        if crate::throw::throwing() {
-            return Err((b"Error", String::new()));
-        }
-
-        Ok(Mixed::Bool(names::knows(name)))
-    }),
+    ("class_exists(string $class, bool $autoload=)", |a| exists(a, names::is_class)),
+    ("interface_exists(string $interface, bool $autoload=)", |a| exists(a, names::is_interface)),
+    ("trait_exists(string $trait, bool $autoload=)", |a| exists(a, names::is_trait)),
     ("register_shutdown_function(callable $callback, mixed ...$args)", |a| {
         handlers::register_shutdown(at(a, 0).clone(), a.get(1..).unwrap_or_default().to_vec());
 
@@ -2322,6 +2313,20 @@ fn get_debug_type(arguments: &[Mixed]) -> Given {
     };
 
     Ok(Mixed::text(name))
+}
+
+/// `class_exists` and its like, which load the name first unless they are told not to.
+fn exists(a: &[Mixed], declared: fn(&[u8]) -> bool) -> Given {
+    let name = bytes(at(a, 0));
+    let name = name.strip_prefix(b"\\").unwrap_or(&name);
+    if a.get(1).is_none_or(Mixed::to_bool) {
+        handlers::load_class(name);
+    }
+    if crate::throw::throwing() {
+        return Err((b"Error", String::new()));
+    }
+
+    Ok(Mixed::Bool(declared(name)))
 }
 
 fn get_class(arguments: &[Mixed]) -> Given {

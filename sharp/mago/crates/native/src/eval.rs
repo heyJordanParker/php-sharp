@@ -136,7 +136,8 @@ fn visibility_of(number: u8) -> Visibility {
 fn prepare(script: Script) -> Result<Rc<Prepared>, String> {
     static LIBRARY: Once = Once::new();
     LIBRARY.call_once(library::declare);
-    let Script { classes, functions, declared, made, methods, variables, caught } = script;
+    let Script { classes, functions, declared, made, interfaces, traits, implements, methods, variables, caught } =
+        script;
     let program = Program { classes, functions, main: FunctionId(0) };
     let mut prepared = Prepared::new(&program)?;
     prepared.binds(&program, variables)?;
@@ -149,6 +150,15 @@ fn prepare(script: Script) -> Result<Rc<Prepared>, String> {
         }
     }
     prepared.declared_as(identities);
+    for (name, extends) in &interfaces {
+        names::declare_interface(name, &extends.iter().map(Vec::as_slice).collect::<Vec<_>>());
+    }
+    for name in &traits {
+        names::declare_trait(name);
+    }
+    for (class, above) in &implements {
+        names::declare_interfaces(class, &above.iter().map(Vec::as_slice).collect::<Vec<_>>());
+    }
     let prepared = Rc::new(prepared);
     declare(&prepared, declared);
     for (class, constructor, _) in made {
