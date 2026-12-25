@@ -887,6 +887,11 @@ pub fn analyze_assignment_to_variable<'ctx, 'arena>(
     }
 
     let mut comparison_result = ComparisonResult::for_dialect(context.dialect);
+    if let Some(value) = source_expression
+        && let Some((local_type, _)) = block_context.local_types.get(&variable_id)
+    {
+        crate::async_call::expect_value(context, value.span(), local_type);
+    }
     if let Some((local_type, local_type_span)) = block_context.local_types.get(&variable_id).cloned()
         && !union_comparator::is_contained_by(
             context.codebase,

@@ -257,6 +257,11 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for CompositeString<'arena> {
 
 /// Whether a PHP# template shows a value of `part_type`: an `int`, a `float`, a `string` or a `bool`, literal and
 /// narrowed types included, a member name, or a union of them, as `int|string`, as spec section 18 states.
+/// Whether a template shows a value of the type `part_type` as text.
+pub(crate) fn shows(codebase: &CodebaseMetadata, part_type: &TUnion) -> bool {
+    is_shown(part_type) || declares_to_string(codebase, part_type)
+}
+
 fn is_shown(part_type: &TUnion) -> bool {
     !part_type.types.is_empty()
         && part_type.types.iter().all(|atomic| {

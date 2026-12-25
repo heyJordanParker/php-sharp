@@ -60,6 +60,10 @@ pub(crate) fn analyze<'ctx, 'arena>(
 
         let mut union_comparison_result = ComparisonResult::for_dialect(context.dialect);
 
+        if let Some(value) = assigned_value {
+            crate::async_call::expect_value(context, value.span(), &resolved_property.property_type);
+        }
+
         let type_match_found = union_comparator::is_contained_by(
             context.codebase,
             assigned_value_type,
