@@ -657,6 +657,87 @@ const FUNCTIONS: &[(&str, Function)] = &[
 
         Ok(Mixed::Array(array::array_column(&rows, column.as_ref(), index.as_ref(), &mut names::warn)))
     }),
+    ("get_object_vars(object $object)", |a| {
+        let mut held = Array::default();
+        if let Mixed::Object(object) = at(a, 0)
+            && let Some(shape) = names::shape(object)
+        {
+            names::caller(|from, _| {
+                for property in shape.properties {
+                    if names::reaches(property.visibility, &property.declared_by, from) {
+                        held.insert(key(&written(property.name)), property.value);
+                    }
+                }
+            });
+        }
+
+        Ok(Mixed::Array(held))
+    }),
+    ("get_called_class()", |_| {
+        let called = names::caller(|_, called| called.to_vec());
+        if called.is_empty() {
+            let why = "get_called_class() must be called from within a class";
+
+            return Err((b"Error", why.to_owned()));
+        }
+
+        Ok(written(names::written(&called)))
+    }),
+    ("get_parent_class(mixed $object_or_class=)", get_parent_class),
+    ("method_exists(mixed $object_or_class, string $method)", |a| {
+        let class = match at(a, 0) {
+            object @ Mixed::Object(_) => names::class_of(object, b""),
+            other => {
+                let class = bytes(other);
+                handlers::load_class(&class);
+
+                class
+            }
+        };
+        let found = names::has_method(&class, &bytes(at(a, 1)));
+
+        unthrown(Mixed::Bool(found))
+    }),
+    ("is_callable(mixed $value, bool $syntax_only=, $callable_name=)", |a| {
+        if a.get(1).is_some_and(Mixed::to_bool) || a.len() > 2 {
+            let why = "is_callable() of a name or of syntax alone is not answered yet";
+
+            return Err((b"Error", why.to_owned()));
+        }
+
+        Ok(Mixed::Bool(names::is_callable(at(a, 0))))
+    }),
+    ("ob_clean()", |_| {
+        let Some(_) = console::ob_get_clean() else {
+            no_buffer("ob_clean(): Failed to delete buffer. No buffer to delete");
+
+            return Ok(Mixed::Bool(false));
+        };
+        console::ob_start();
+
+        Ok(Mixed::Bool(true))
+    }),
+    ("ob_flush()", |_| {
+        let Some(held) = console::ob_get_clean() else {
+            no_buffer("ob_flush(): Failed to flush buffer. No buffer to flush");
+
+            return Ok(Mixed::Bool(false));
+        };
+        console::write(|output| output.write_all(&held));
+        console::ob_start();
+
+        Ok(Mixed::Bool(true))
+    }),
+    ("ob_get_flush()", |_| {
+        let Some(held) = console::ob_get_clean() else {
+            no_buffer("ob_get_flush(): Failed to delete and flush buffer. No buffer to delete or flush");
+
+            return Ok(Mixed::Bool(false));
+        };
+        console::write(|output| output.write_all(&held));
+
+        Ok(written(held))
+    }),
 ];
 
 /// The argument at the place, which a function reads only where the table says it is given.
@@ -745,6 +826,10 @@ const READ_CALLER: &[&str] = &[
     "call_user_func_array",
     "constant",
     "defined",
+    "get_called_class",
+    "get_object_vars",
+    "get_parent_class",
+    "is_callable",
     "register_shutdown_function",
     "spl_autoload_register",
 ];
@@ -993,6 +1078,42 @@ fn preg_grep(arguments: &[Mixed]) -> Given {
     }
 
     Ok(Mixed::Array(kept))
+}
+
+fn get_parent_class(arguments: &[Mixed]) -> Given {
+    let class = match arguments.first() {
+        None => names::caller(|class, _| class.to_vec()),
+        Some(object @ Mixed::Object(_)) => names::class_of(object, b""),
+        Some(other) => {
+            let class = match other {
+                Mixed::String(name) => {
+                    handlers::load_class(name);
+
+                    Some(name.to_vec())
+                }
+                _ => None,
+            };
+            if crate::throw::throwing() {
+                return Err((b"Error", String::new()));
+            }
+            let Some(class) = class.filter(|class| names::knows(class)) else {
+                let why = "get_parent_class(): Argument #1 ($object_or_class) must be an object or a valid class name, \
+                           ";
+
+                return Err((b"TypeError", format!("{why}{} given", names::type_name(other))));
+            };
+
+            class
+        }
+    };
+    let parent = names::parent_of(&class);
+
+    Ok(if parent.is_empty() { Mixed::Bool(false) } else { written(names::written(&parent)) })
+}
+
+/// PHP's notice where no output buffer is open.
+fn no_buffer(message: &str) {
+    names::raise_error(handlers::E_NOTICE, message);
 }
 
 /// What the function gives, unless what it called has thrown.
