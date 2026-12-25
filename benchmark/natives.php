@@ -59,6 +59,9 @@ foreach (['short' => $short, 'long' => $long] as $size => $data) {
     run('base64_decode', $size, 'base64_decode($encoded)', $given, $same);
     run('hash', $size, "hash('sha256', \$data)", $given, $same);
     run('hash_equals', $size, 'hash_equals($data, $data)', $given, $flag);
+    $hashed = $given + ['hashed' => password_hash($data, PASSWORD_ARGON2ID)];
+    run('password_hash', $size, 'password_hash($data, PASSWORD_ARGON2ID)', $given);
+    run('password_verify', $size, 'password_verify($data, $hashed)', $hashed, $flag);
     run('strlen', $size, 'strlen($data)', $given, $same);
     run('substr', $size, 'substr($data, 7, $length)', $given, $same);
     run('str_starts_with', $size, "str_starts_with(\$data, 'Hello')", $given, $flag);
