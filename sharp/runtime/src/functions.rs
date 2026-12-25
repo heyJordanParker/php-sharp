@@ -226,7 +226,7 @@ pub extern "C" fn sharp_sprintf(written: Text, arguments: Array) -> Text {
     let scalars: Vec<_> =
         values.iter().map(|value| value.scalar().unwrap_or_else(|| panic!("sprintf() takes no such value"))).collect();
 
-    Text::new(format::sprintf(&written, &scalars, &mut |_| {}).unwrap_or_else(|error| panic!("{}", error.0)))
+    Text::new(format::sprintf(&written, &scalars, &mut |_| {}).unwrap_or_else(|error| panic!("{error:?}")))
 }
 
 #[unsafe(no_mangle)]
