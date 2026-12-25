@@ -12,8 +12,8 @@ use crate::context::Context;
 use crate::utils::names::display_sharp_type;
 
 /// Reports the type argument `value` of a call of `member`, a method that `[ColumnType]` marks, when it is no type a
-/// database column holds: `int`, `float`, `bool`, `string`, `Instant`, `Date`, `Decimal`, a backed enum, or one of them
-/// with `?`. A type parameter is the caller's to bound.
+/// database column holds: `int`, `float`, `bool`, `string`, `Instant`, `Date`, `Decimal`, `JsonValue` for JSON, a
+/// backed enum, or one of them with `?`. A type parameter is the caller's to bound.
 pub(crate) fn check_column_type_argument(context: &mut Context<'_, '_>, member: &str, value: &TUnion, span: Span) {
     if value.has_template_types() || value.is_mixed() {
         return;
@@ -26,7 +26,7 @@ pub(crate) fn check_column_type_argument(context: &mut Context<'_, '_>, member: 
     let holds =
         bare.get_single_named_object().and_then(|named| codebase.get_class_like(named.name)).is_some_and(|class| {
             class.enum_type.is_some()
-                || [INSTANT, DATE, DECIMAL]
+                || [INSTANT, DATE, DECIMAL, "Sharp\\Encoding\\JsonValue"]
                     .iter()
                     .any(|name| codebase.class_key(class.name) == codebase.class_key(word(name)))
         });
@@ -37,7 +37,7 @@ pub(crate) fn check_column_type_argument(context: &mut Context<'_, '_>, member: 
     context.collector.report_with_code(
         IssueCode::InvalidTemplateParameter,
         Issue::error(format!(
-            "`{member}<T>` takes a column type: int, float, bool, string, Instant, Date, Decimal or a backed enum, each with `?`. `{}` is none of them.",
+            "`{member}<T>` takes a column type: int, float, bool, string, Instant, Date, Decimal, JsonValue or a backed enum, each with `?`. `{}` is none of them.",
             display_sharp_type(context, value)
         ))
         .with_annotation(Annotation::primary(span).with_message("Called here.")),

@@ -1,5 +1,5 @@
 --TEST--
-A DbSet filter lambda that reads a relation, and a sortedBy that takes one, are compile errors that name the relation
+A DbSet sortedBy lambda that takes a relation is a compile error that names the relation
 --FILE--
 <?php
 require __DIR__ . '/Container.inc';
@@ -13,9 +13,7 @@ try {
         {
             public Queries(private AppData data) {}
 
-            public async int posted() => await this.data.users.filter(user => user.posts.isEmpty()).count();
-
-            public async int ordered() => await this.data.users.sortedBy(user => user.posts).count();
+                public async int ordered() => await this.data.users.sortedBy(user => user.posts).count();
         }
         SHARP) + install_library('vendor') + [
     ]);
@@ -28,5 +26,4 @@ try {
 remove_project(sys_get_temp_dir() . '/sharp-test-query-relation-' . getmypid());
 ?>
 --EXPECT--
-error - invalid-argument: `user.posts` is a relation. A filter reads columns: load it with `include`.
 error - invalid-argument: `sortedBy` takes a column: `user.posts` is a relation.

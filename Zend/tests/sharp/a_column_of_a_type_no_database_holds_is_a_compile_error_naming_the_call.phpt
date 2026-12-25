@@ -39,5 +39,5 @@ try {
 }
 ?>
 --EXPECT--
-error - invalid-template-parameter: `TableBuilder.column<T>` takes a column type: int, float, bool, string, Instant, Date, Decimal or a backed enum, each with `?`. `Map<string, int>` is none of them.
-error - invalid-template-parameter: `MigrationBuilder.addColumn<T>` takes a column type: int, float, bool, string, Instant, Date, Decimal or a backed enum, each with `?`. `List<int>` is none of them.
+error - invalid-template-parameter: `TableBuilder.column<T>` takes a column type: int, float, bool, string, Instant, Date, Decimal, JsonValue or a backed enum, each with `?`. `Map<string, int>` is none of them.
+error - invalid-template-parameter: `MigrationBuilder.addColumn<T>` takes a column type: int, float, bool, string, Instant, Date, Decimal, JsonValue or a backed enum, each with `?`. `List<int>` is none of them.
