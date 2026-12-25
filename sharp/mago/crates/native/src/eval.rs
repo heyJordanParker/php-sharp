@@ -10,12 +10,14 @@ use std::panic::catch_unwind;
 use std::path::Path;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Once;
 use std::time::SystemTime;
 
 use mago_hash::HashMap;
 use mago_hash::HashSet;
 
 use sharp_runtime::console;
+use sharp_runtime::library;
 use sharp_runtime::mixed::Array;
 use sharp_runtime::mixed::Mixed;
 use sharp_runtime::names;
@@ -87,9 +89,8 @@ fn lowered_script(file: &str, text: &[u8]) -> Result<Script, Box<dyn std::error:
 }
 
 fn lowered_file(file: &str, source: &[u8]) -> Result<Script, Box<dyn std::error::Error>> {
-    php::lower_file(file, source, names::makes).map_err(|refused| {
-        unparsed(file, source).map_or_else(|| refused.into(), Into::into)
-    })
+    php::lower_file(file, source, names::makes)
+        .map_err(|refused| unparsed(file, source).map_or_else(|| refused.into(), Into::into))
 }
 
 fn unparsed(file: &str, source: &[u8]) -> Option<Unparsed> {
@@ -99,6 +100,8 @@ fn unparsed(file: &str, source: &[u8]) -> Option<Unparsed> {
 }
 
 fn prepare(script: Script) -> Result<Rc<Prepared>, String> {
+    static LIBRARY: Once = Once::new();
+    LIBRARY.call_once(library::declare);
     let Script { classes, functions, declared, made, methods, variables, caught } = script;
     let program = Program { classes, functions, main: FunctionId(0) };
     let mut prepared = Prepared::new(&program)?;
