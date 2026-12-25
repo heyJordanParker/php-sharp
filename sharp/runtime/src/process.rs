@@ -161,3 +161,67 @@ pub fn setlocale(category: i64, locales: &[Vec<u8>]) -> Option<Vec<u8>> {
         (!set.is_null()).then(|| unsafe { std::ffi::CStr::from_ptr(set) }.to_bytes().to_vec())
     })
 }
+
+/// PHP's `posix_getuid`.
+#[must_use]
+pub fn getuid() -> i64 {
+    // SAFETY: the call reads the process's own id and can't fail.
+    i64::from(unsafe { libc::getuid() })
+}
+
+/// PHP's `posix_geteuid`.
+#[must_use]
+pub fn geteuid() -> i64 {
+    // SAFETY: the call reads the process's own id and can't fail.
+    i64::from(unsafe { libc::geteuid() })
+}
+
+/// PHP's `posix_getgid`.
+#[must_use]
+pub fn getgid() -> i64 {
+    // SAFETY: the call reads the process's own id and can't fail.
+    i64::from(unsafe { libc::getgid() })
+}
+
+/// PHP's `posix_getegid`.
+#[must_use]
+pub fn getegid() -> i64 {
+    // SAFETY: the call reads the process's own id and can't fail.
+    i64::from(unsafe { libc::getegid() })
+}
+
+/// PHP's `umask`: sets the mask where one is given, and answers the one before.
+#[must_use]
+pub fn umask(mask: Option<i64>) -> i64 {
+    // SAFETY: the call swaps the process's mask and can't fail.
+    let old = unsafe { libc::umask(mask.map_or(0o77, |mask| mask as libc::mode_t)) };
+    if mask.is_none() {
+        // SAFETY: as above.
+        unsafe { libc::umask(old) };
+    }
+
+    i64::from(old)
+}
+
+/// PHP's `php_uname` of one of its modes.
+#[must_use]
+pub fn php_uname(mode: u8) -> Vec<u8> {
+    let mut names = std::mem::MaybeUninit::<libc::utsname>::zeroed();
+    // SAFETY: the call fills the struct it is given.
+    unsafe { libc::uname(names.as_mut_ptr()) };
+    // SAFETY: a zeroed `utsname` is valid, and `uname` only writes text into it.
+    let names = unsafe { names.assume_init() };
+    let text = |field: &[libc::c_char]| -> Vec<u8> {
+        field.iter().take_while(|&&byte| byte != 0).map(|&byte| byte.cast_unsigned()).collect()
+    };
+    match mode {
+        b's' => text(&names.sysname),
+        b'n' => text(&names.nodename),
+        b'r' => text(&names.release),
+        b'v' => text(&names.version),
+        b'm' => text(&names.machine),
+        _ => {
+            [&names.sysname[..], &names.nodename, &names.release, &names.version, &names.machine].map(text).join(&b' ')
+        }
+    }
+}
