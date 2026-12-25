@@ -105,3 +105,19 @@ fn proc_open_warns_of_a_program_that_cannot_start() {
     assert!(proc_open(&missing, Vec::new(), &Setting::default(), &mut |_| warnings += 1).is_none());
     assert_eq!(warnings, 1);
 }
+
+#[test]
+fn stream_get_meta_data_tells_how_a_stream_was_opened() {
+    use sharp_runtime::mixed::Mixed;
+    use sharp_runtime::value::Key;
+    use sharp_runtime::value::Text;
+
+    let Some(held) = sharp_runtime::stream::fopen(b"php://memory", b"w+", &mut |_| {}) else {
+        panic!("memory opens");
+    };
+    let told = held.stream_get_meta_data();
+    let at = |name: &str| told.get(&Key::Text(Text::new(name.as_bytes().to_vec())));
+    assert_eq!(told.len(), 9);
+    assert!(matches!(at("mode"), Some(Mixed::String(mode)) if mode.to_vec() == b"w+b"));
+    assert!(matches!(at("seekable"), Some(Mixed::Bool(true))));
+}
