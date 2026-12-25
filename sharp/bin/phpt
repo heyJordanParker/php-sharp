@@ -151,13 +151,14 @@ function judged(string $text, string $printed, string $said, int $status): array
         $expected = trim(section($text, 'EXPECTREGEX') ?? '');
         $passed = preg_match("/^$expected\$/s", $printed) === 1;
     }
-    if ($status === 0 && $passed) {
+    // PHP exits 255 once it has printed the report of an exception no code caught.
+    if (($status === 0 || $status === 255) && $passed) {
         return ['pass', ''];
     }
     if (preg_match('/[^\n]*not (?:compiled|interpreted) yet[^\n]*/', $said . $printed, $refused)) {
         return ['refused', $refused[0]];
     }
-    if ($status < 0 || $status > 128 || (str_contains($said, 'panicked') && !str_contains($said . $printed, 'error: '))) {
+    if ($status < 0 || ($status > 128 && $status !== 255) || (str_contains($said, 'panicked') && !str_contains($said . $printed, 'error: '))) {
         return ['crash', "status $status " . strtok(trim($said), "\n")];
     }
 
