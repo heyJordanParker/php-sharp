@@ -128,7 +128,10 @@ pub fn hostname(name: &[u8]) -> bool {
         };
         let dotted = last == b'-' && end < name.len() && labels.peek().is_none();
         // A name in ASCII is read in vectors, and the locale is asked only about one that is not.
-        let plain = label.iter().fold(true, |all, &byte| all & (byte.is_ascii_alphanumeric() | (byte == b'-')));
+        let plain = label.iter().fold(true, |all, &byte| {
+            let held = byte.is_ascii_alphanumeric() || byte == b'-';
+            all & held
+        });
         if label.len() > 63
             || !is_alnum(first)
             || !(is_alnum(last) || dotted)
