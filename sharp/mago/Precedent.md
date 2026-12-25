@@ -20,3 +20,5 @@
 - Questions about the code: gopls. A name is written as the code writes it, `go_symbol_references` gives each use with its line, and `go_package_api` gives what a package offers.
 - Edits to the code: gopls's Rename. It checks that the code still builds before it changes a file.
 - Which mistakes stop a build: the Go compiler. It has errors and no warnings.
+- Code that stands twice: SonarQube. Its rule S4144 for two methods with one code, and its duplicated block, 100 tokens in a row over at least 10 lines.
+- Methods that are alike: Aroma, Facebook's code search.
