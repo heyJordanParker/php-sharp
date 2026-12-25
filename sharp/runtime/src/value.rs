@@ -1336,6 +1336,17 @@ impl Keyed {
         self.entries().listed.iter().flatten().map(|entry| (&entry.key, &entry.value))
     }
 
+    /// Makes room for `entries` in an empty table.
+    pub(crate) fn reserve(&mut self, entries: usize) {
+        if entries > 0 {
+            let table = self.own();
+            debug_assert!(table.listed.is_empty(), "only an empty table has no chain to build again");
+            let room = entries.next_power_of_two().max(LEAST);
+            table.heads = vec![END; room];
+            table.listed.reserve_exact(room);
+        }
+    }
+
     /// The places of the entries, with a gap where one was removed.
     pub(crate) fn places(&self) -> std::slice::Iter<'_, Option<Entry>> {
         self.entries().listed.iter()
