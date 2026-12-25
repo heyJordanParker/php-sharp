@@ -3,6 +3,8 @@
 use mago_syntax::cst::Access;
 use mago_syntax::cst::ClassLikeMemberSelector;
 use mago_syntax::cst::Expression;
+use mago_syntax::cst::Foreach;
+use mago_syntax::cst::ForeachTarget;
 use mago_syntax::cst::Instantiation;
 use mago_syntax::cst::PropertyAccess;
 use mago_syntax::cst::Variable;
@@ -110,18 +112,54 @@ impl Front<'_> {
         mir::Expression::Cast(Type::Array, Box::new(mir::Expression::Checked(mask, Box::new(made))))
     }
 
-    /// The array a `foreach` over the expression runs over, which an object's properties make.
-    pub(super) fn iterated(
+    /// The statements of a `foreach` over a value of any type, or none where the loop runs over an array the program
+    /// holds by its type. It reads each entry from the value as the loop reaches it.
+    pub(super) fn loose_each(
         &mut self,
         body: &mut Body,
-        expression: &Expression<'_>,
-    ) -> Result<mir::Expression, Unsupported> {
-        if !self.loose(body, expression) {
-            return self.value_of(body, expression, Type::Array);
+        each: &Foreach<'_>,
+        written: &mut Vec<mir::Statement>,
+    ) -> Result<bool, Unsupported> {
+        if !self.loose(body, each.expression) {
+            return Ok(false);
         }
-        let value = self.value_of(body, expression, Type::Mixed)?;
+        let subject = self.value_of(body, each.expression, Type::Mixed)?;
+        let held = body.temporary((Type::Mixed, None));
+        let at = body.temporary((Type::Int, None));
+        written.push(mir::Statement::Set(held, subject));
+        let entry = |symbol: &'static str, at: mir::Expression| {
+            let at = super::boxed(Type::Int, at);
+            mir::Expression::Runtime(symbol, Type::Mixed, vec![mir::Expression::Local(held), at])
+        };
+        let next =
+            |from: mir::Expression| mir::Expression::Cast(Type::Int, Box::new(entry("sharp_iteration_next", from)));
+        written.push(mir::Statement::Set(at, next(mir::Expression::Int(0))));
+        let before = body.set.clone();
+        let (key, value) = match &each.target {
+            ForeachTarget::Value(target) => (None, target.value),
+            ForeachTarget::KeyValue(target) => (Some(target.key), target.value),
+        };
+        let mut turn = Vec::new();
+        for (target, symbol) in
+            key.map(|key| (key, "sharp_iteration_key")).into_iter().chain([(value, "sharp_iteration_value")])
+        {
+            let Expression::Variable(Variable::Direct(variable)) = target else {
+                return self.refuse(target, "A `foreach` into anything but a variable");
+            };
+            let local = self.store(body, target, variable.name, (Type::Mixed, None))?;
+            turn.push(mir::Statement::Set(local, entry(symbol, mir::Expression::Local(at))));
+        }
+        turn.append(&mut self.statements(body, each.body.statements())?);
+        body.set = before;
+        let here = Box::new(mir::Expression::Local(at));
+        let after =
+            mir::Expression::Binary(mir::Binary::Add, Type::Int, here.clone(), Box::new(mir::Expression::Int(1)));
+        let none = Box::new(mir::Expression::Int(0));
+        let condition = mir::Expression::Binary(mir::Binary::LessOrEqual, Type::Int, none, here);
+        let step = vec![mir::Statement::Set(at, next(after))];
+        written.push(mir::Statement::Loop { condition, body: turn, step, test_first: true });
 
-        Ok(self.runtime_array("sharp_iterated", value))
+        Ok(true)
     }
 
     /// PHP's `(array)` cast.
