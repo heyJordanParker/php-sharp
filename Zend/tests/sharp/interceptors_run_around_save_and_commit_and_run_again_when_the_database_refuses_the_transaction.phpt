@@ -48,12 +48,13 @@ $root = container_project('interceptors', shop_files(<<<'SHARP'
             });
         }
 
-        public async int sell(Function<void(int) uses none> read)
+        public async int sell(Function<int() uses none> started, Function<void(int) uses none> read)
         {
             const data = this.shop();
             let runs = 0;
             await this.database.transaction(async () => {
-                runs++;
+                // The caller counts the runs: a build refuses a body that adds to `runs` itself.
+                runs = started();
                 if (runs > 1) {
                     read(runs);
                 }
@@ -160,7 +161,10 @@ echo implode(', ', Sharp\Internal\drive($queries()->rows())), "\n";
 // Both processes read the stock before either writes, so the database refuses the second writer and runs it again.
 [$parentEnd, $childEnd] = stream_socket_pair(STREAM_PF_UNIX, STREAM_SOCK_STREAM, STREAM_IPPROTO_IP);
 $sell = function ($peer) use ($queries): int {
-    $runs = Sharp\Internal\drive($queries()->sell(function (int $run) use ($peer): void {
+    $started = 0;
+    $runs = Sharp\Internal\drive($queries()->sell(function () use (&$started): int {
+        return ++$started;
+    }, function (int $run) use ($peer): void {
         if ($run === 1) {
             fwrite($peer, 'r');
             fread($peer, 1);
