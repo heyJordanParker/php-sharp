@@ -1,0 +1,90 @@
+//! `new class {}` in a text.
+
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering;
+
+use mago_allocator::Arena;
+use mago_allocator::LocalArena;
+use mago_syntax::cst::AnonymousClass;
+use mago_syntax::cst::Argument;
+use mago_syntax::cst::ClassLikeMember;
+use mago_syntax::cst::Expression;
+use mago_syntax::cst::Node;
+use mago_syntax::cst::PartialArgument;
+
+use super::Body;
+use super::Declared;
+use super::Front;
+use super::Unit;
+use super::Value;
+use super::full_name;
+use crate::front::Unsupported;
+
+/// How many anonymous classes the running program's texts have declared, which keeps their names apart.
+static DECLARED: AtomicUsize = AtomicUsize::new(0);
+
+/// Adds each anonymous class under the node to the classes. PHP names one after the class it extends, or the first
+/// interface it implements, then `@anonymous` and what tells it from the others after a NUL byte.
+pub(super) fn find_anonymous<'program>(
+    node: Node<'program, 'program>,
+    unit: &Unit<'_, 'program>,
+    arena: &'program LocalArena,
+    found: &mut Vec<Declared<'program>>,
+) {
+    if let Node::AnonymousClass(class) = node {
+        let parent = class.extends.iter().flat_map(|list| list.types.iter()).next();
+        let parent = parent.map(|name| full_name(unit.names, name));
+        let implements = class.implements.iter().flat_map(|list| list.types.iter());
+        let implements: Vec<_> = implements.map(|name| full_name(unit.names, name)).collect();
+        let traits = class.members.iter().flat_map(|member| match member {
+            ClassLikeMember::TraitUse(used) => {
+                used.trait_names.iter().map(|name| full_name(unit.names, name)).collect()
+            }
+            _ => Vec::new(),
+        });
+        let after = parent.or_else(|| implements.first().copied()).unwrap_or(b"class");
+        let number = DECLARED.fetch_add(1, Ordering::Relaxed);
+        let name = [after, format!("@anonymous\0{number}").as_bytes()].concat();
+        let name: &[u8] = arena.alloc_slice_copy(&name);
+        found.push(Declared {
+            traits: traits.collect(),
+            file: unit.file,
+            strict: unit.strict,
+            unit: unit.place,
+            full: name,
+            name,
+            members: class.members.as_slice(),
+            implements,
+            class: None,
+            anonymous: Some(class),
+            enumeration: None,
+            parent,
+        });
+    }
+    node.visit_children(&mut |child| find_anonymous(child, unit, arena, found));
+}
+
+impl Front<'_> {
+    pub(super) fn anonymous_object(
+        &mut self,
+        body: &mut Body,
+        expression: &Expression<'_>,
+        node: &AnonymousClass<'_>,
+    ) -> Result<Value, Unsupported> {
+        let found = self.classes.iter().position(|declared| {
+            declared.anonymous.is_some_and(|held| held.left_brace == node.left_brace && declared.unit == 0)
+        });
+        let Some(class) = found else {
+            return self.refuse(expression, "An anonymous class outside a text");
+        };
+        let mut written = Vec::new();
+        for argument in node.argument_list.iter().flat_map(|list| list.arguments.iter()) {
+            match argument {
+                PartialArgument::Positional(one) => written.push(Argument::Positional(one.clone())),
+                _ => return self.refuse(expression, "A named or a spread argument"),
+            }
+        }
+
+        self.object_of(body, expression, class, &written)
+    }
+}
