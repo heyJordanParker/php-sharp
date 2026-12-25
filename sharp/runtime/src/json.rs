@@ -81,7 +81,7 @@ pub(crate) fn json_written(value: &Mixed, flags: u32, indent: usize) -> Result<V
 }
 
 /// Whether `value` is an object, or holds one. Compiled code gives no class's properties to write it by yet.
-fn holds_object(value: &Mixed) -> bool {
+pub(crate) fn holds_object(value: &Mixed) -> bool {
     match value {
         Mixed::Object(object) => match std_class::properties(object) {
             Some(properties) => properties.iter().any(|(_, held)| holds_object(&held)),

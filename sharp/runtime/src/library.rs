@@ -1,5 +1,6 @@
 //! PHP's functions as a text calls them: by name, with values of any type.
 
+use std::cell::Cell;
 use std::ffi::c_void;
 use std::panic::AssertUnwindSafe;
 use std::panic::catch_unwind;
@@ -17,6 +18,7 @@ use crate::hash;
 use crate::html;
 use crate::ini;
 use crate::json;
+use crate::json::JsonError;
 use crate::math;
 use crate::mbstring;
 use crate::memory;
@@ -39,7 +41,8 @@ use crate::value::Text;
 use crate::var;
 
 /// What a function gives: its value, or the class PHP throws and why.
-type Given = Result<Mixed, (&'static [u8], String)>;
+type Refusal = (&'static [u8], String);
+type Given = Result<Mixed, Refusal>;
 
 type Function = fn(&[Mixed]) -> Given;
 
@@ -52,6 +55,12 @@ const FUNCTIONS: &[(&str, Function)] = &[
     ("printf(string $format, mixed ...$values)", printf),
     ("sprintf(string $format, mixed ...$values)", |a| Ok(written(sprintf(a)?))),
     ("json_encode(mixed $value, int $flags=, int $depth=)", json_encode),
+    ("json_decode(string $json, ?bool $associative=, int $depth=, int $flags=)", json_decode),
+    ("json_validate(string $json, int $depth=, int $flags=)", json_validate),
+    ("json_last_error()", |_| Ok(Mixed::Int(JSON_FAILED.get().map_or(0, |error| error as i64)))),
+    ("json_last_error_msg()", |_| {
+        Ok(written(JSON_FAILED.get().map_or("No error", JsonError::message).as_bytes().to_vec()))
+    }),
     ("serialize(mixed $value)", |a| Ok(written(var::serialize(at(a, 0))))),
     ("gettype(mixed $value)", |a| Ok(Mixed::text(at(a, 0).gettype()))),
     ("get_debug_type(mixed $value)", get_debug_type),
@@ -859,13 +868,106 @@ fn printf(arguments: &[Mixed]) -> Given {
     Ok(Mixed::Int(text.len() as i64))
 }
 
-fn json_encode(arguments: &[Mixed]) -> Given {
-    let flags = arguments.get(1).map_or(0, int);
-    let flags = u32::try_from(flags).unwrap_or(0);
-    let depth = arguments.get(2).map_or(512, int);
-    let depth = usize::try_from(depth).unwrap_or(512);
+const JSON_OBJECT_AS_ARRAY: i64 = 1;
+const JSON_THROW_ON_ERROR: i64 = 1 << 22;
 
-    Ok(json::json_encode(at(arguments, 0), flags, depth).map_or(Mixed::Bool(false), written))
+thread_local! {
+    /// Why the last JSON call that did not throw failed, for `json_last_error`.
+    static JSON_FAILED: Cell<Option<JsonError>> = const { Cell::new(None) };
+}
+
+/// The flags of a JSON call, refused where one is none of `answered`.
+fn json_flags(arguments: &[Mixed], place: usize, function: &str, answered: i64) -> Result<i64, Refusal> {
+    let flags = arguments.get(place).map_or(0, int);
+    if flags & !(answered | JSON_THROW_ON_ERROR) != 0 {
+        return Err((b"Error", format!("{function}() with the flags {flags} is not answered yet")));
+    }
+
+    Ok(flags)
+}
+
+/// PHP's `$depth`, which is above 0.
+fn json_depth(arguments: &[Mixed], place: usize, function: &str) -> Result<usize, Refusal> {
+    let depth = arguments.get(place).map_or(512, int);
+    let why = format!("{function}(): Argument #{} ($depth) must be greater than 0", place + 1);
+
+    usize::try_from(depth).ok().filter(|&depth| depth > 0).ok_or((b"ValueError", why))
+}
+
+/// Gives what a JSON call gave, and on failure either throws PHP's `JsonException` or gives `failed` and keeps why
+/// for `json_last_error`.
+fn json_given(given: Result<Mixed, JsonError>, flags: i64, failed: Mixed) -> Given {
+    let throws = flags & JSON_THROW_ON_ERROR != 0;
+    match given {
+        Ok(value) => {
+            if !throws {
+                JSON_FAILED.set(None);
+            }
+
+            Ok(value)
+        }
+        Err(error) if throws && names::makes(b"JsonException") => {
+            let message = Mixed::text(error.message().as_bytes());
+            let made = names::invoke_new(b"JsonException", vec![message, Mixed::Int(error as i64)]);
+            // Where it is thrown already, the refusal says nothing more.
+            let unthrown = if names::throw(made) { "" } else { error.message() };
+
+            Err((b"Error", unthrown.to_owned()))
+        }
+        Err(error) => {
+            JSON_FAILED.set(Some(error));
+
+            Ok(failed)
+        }
+    }
+}
+
+fn json_encode(arguments: &[Mixed]) -> Given {
+    let answered = json::HEX_TAG | json::HEX_AMP | json::HEX_APOS | json::HEX_QUOT | json::FORCE_OBJECT;
+    let answered = answered | json::UNESCAPED_SLASHES | json::PRETTY_PRINT | json::UNESCAPED_UNICODE;
+    let answered = i64::from(answered | json::PRESERVE_ZERO_FRACTION | json::UNESCAPED_LINE_TERMINATORS);
+    let flags = json_flags(arguments, 1, "json_encode", answered)?;
+    let depth = usize::try_from(arguments.get(2).map_or(512, int)).unwrap_or(0);
+    let value = at(arguments, 0);
+    if json::holds_object(value) {
+        return Err((b"Error", "json_encode() of an object is not answered yet".to_owned()));
+    }
+    let encoded = json::json_encode(value, u32::try_from(flags & answered).unwrap_or(0), depth);
+
+    json_given(encoded.map(written), flags, Mixed::Bool(false))
+}
+
+fn json_decode(arguments: &[Mixed]) -> Given {
+    let flags = json_flags(arguments, 3, "json_decode", JSON_OBJECT_AS_ARRAY)?;
+    let depth = json_depth(arguments, 2, "json_decode")?;
+    let text = bytes(at(arguments, 0));
+    let decoded = json::json_decode(&text, depth);
+    let arrays = given(arguments, 1).map_or(flags & JSON_OBJECT_AS_ARRAY != 0, Mixed::to_bool);
+    if !arrays && decoded.is_ok() && opens_an_object(&text) {
+        return Err((b"Error", "json_decode() into objects is not answered yet".to_owned()));
+    }
+
+    json_given(decoded, flags, Mixed::Null)
+}
+
+fn json_validate(arguments: &[Mixed]) -> Given {
+    let flags = json_flags(arguments, 2, "json_validate", 0)?;
+    let depth = json_depth(arguments, 1, "json_validate")?;
+    let checked = json::json_decode(&bytes(at(arguments, 0)), depth);
+
+    json_given(checked.map(|_| Mixed::Bool(true)), flags, Mixed::Bool(false))
+}
+
+/// Whether a valid JSON document holds an object.
+fn opens_an_object(text: &[u8]) -> bool {
+    let (mut quoted, mut escaped) = (false, false);
+    text.iter().any(|&byte| {
+        let opens = byte == b'{' && !quoted;
+        quoted ^= byte == b'"' && !escaped;
+        escaped = quoted && byte == b'\\' && !escaped;
+
+        opens
+    })
 }
 
 fn get_debug_type(arguments: &[Mixed]) -> Given {
