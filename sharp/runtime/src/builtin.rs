@@ -397,6 +397,11 @@ mod text {
     }
 
     #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_rtrim(text: Taken, characters: Taken) -> Text {
+        Text::new(quietly(|warn| string::rtrim(&text, Some(&characters), warn).to_vec()))
+    }
+
+    #[unsafe(no_mangle)]
     pub extern "C" fn sharp_strtr(text: Taken, from: Taken, to: Taken) -> Text {
         Text::new(string::strtr(&text, &from, &to))
     }
