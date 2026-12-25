@@ -951,7 +951,7 @@ const GONE: u32 = u32::MAX - 1;
 
 /// The key of an entry, read where it lies: the entry stays its holder, so it is never dropped. A clone of the key it
 /// gives is another holder.
-pub(crate) struct KeyRef<'entry>(ManuallyDrop<Key>, PhantomData<&'entry Entry>);
+pub struct KeyRef<'entry>(ManuallyDrop<Key>, PhantomData<&'entry Entry>);
 
 impl Deref for KeyRef<'_> {
     type Target = Key;
@@ -1380,9 +1380,11 @@ struct Fields {
 }
 
 /// An object of `Fields` whose one field is the array of the properties the program gave it.
-static DYNAMIC: Table = Table { free: Object::<Fields>::free, visit: Some(visit_fields), numbered: 1, json: None, value: 0 };
+static DYNAMIC: Table =
+    Table { free: Object::<Fields>::free, visit: Some(visit_fields), numbered: 1, json: None, value: 0 };
 
-static FIELDS: Table = Table { free: Object::<Fields>::free, visit: Some(visit_fields), numbered: 1, json: None, value: 0 };
+static FIELDS: Table =
+    Table { free: Object::<Fields>::free, visit: Some(visit_fields), numbered: 1, json: None, value: 0 };
 
 /// Visits each field that holds a counted value.
 unsafe extern "C" fn visit_fields(object: NonNull<Header>, each: Each, context: *mut c_void) {
@@ -1735,7 +1737,7 @@ impl Keyed {
     }
 
     /// The entries, in the order they were added.
-    pub(crate) fn iter(&self) -> impl Iterator<Item = (KeyRef<'_>, &Slot)> {
+    pub fn iter(&self) -> impl Iterator<Item = (KeyRef<'_>, &Slot)> {
         self.entries().listed.iter().filter_map(Entry::pair)
     }
 
