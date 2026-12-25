@@ -328,6 +328,8 @@ static void zend_file_cache_serialize_hash(HashTable                *ht,
                                            void                     *buf,
                                            serialize_callback_t      func)
 {
+	/* A pointer into this process, which unserializing sets again. */
+	ht->pDestructor = NULL;
 	if (HT_FLAGS(ht) & HASH_FLAG_UNINITIALIZED) {
 		ht->arData = NULL;
 		return;
@@ -343,6 +345,8 @@ static void zend_file_cache_serialize_hash(HashTable                *ht,
 		UNSERIALIZE_PTR(p);
 		end = p + ht->nNumUsed;
 		while (p < end) {
+			/* A packed table chains nothing, so what it was built with is left here. */
+			Z_EXTRA_P(p) = 0;
 			if (Z_TYPE_P(p) != IS_UNDEF) {
 				func(p, script, info, buf);
 			}
@@ -374,9 +378,14 @@ static void zend_file_cache_serialize_ast(zend_ast                 *ast,
 	zend_ast *tmp;
 
 	if (ast->kind == ZEND_AST_ZVAL || ast->kind == ZEND_AST_CONSTANT) {
+		/* The padding before the value, which the copy it was made from never wrote. */
+		memset((char *) ast + sizeof(ast->kind) + sizeof(ast->attr), 0,
+			XtOffsetOf(zend_ast_zval, val) - sizeof(ast->kind) - sizeof(ast->attr));
 		zend_file_cache_serialize_zval(&((zend_ast_zval*)ast)->val, script, info, buf);
 	} else if (zend_ast_is_list(ast)) {
 		zend_ast_list *list = zend_ast_get_list(ast);
+		size_t header = XtOffsetOf(zend_ast_list, children) + sizeof(list->children);
+		memset((char *) list + header, 0, XtOffsetOf(zend_ast_list, child) - header);
 		for (i = 0; i < list->children; i++) {
 			if (list->child[i] && !IS_SERIALIZED(list->child[i])) {
 				SERIALIZE_PTR(list->child[i]);
@@ -414,6 +423,11 @@ static void zend_file_cache_serialize_zval(zval                     *zv,
                                            zend_file_cache_metainfo *info,
                                            void                     *buf)
 {
+	/* A null or a boolean keeps in its value whatever the memory held before. */
+	if (Z_TYPE_P(zv) <= IS_TRUE) {
+		Z_LVAL_P(zv) = 0;
+	}
+
 	switch (Z_TYPE_P(zv)) {
 		case IS_STRING:
 			if (!IS_SERIALIZED(Z_STR_P(zv))) {
@@ -471,6 +485,8 @@ static void zend_file_cache_serialize_attribute(zval                     *zv,
 
 	for (i = 0; i < attr->argc; i++) {
 		SERIALIZE_STR(attr->args[i].name);
+		/* An argument's value uses no extra, so what it was built with is left there. */
+		Z_EXTRA(attr->args[i].value) = 0;
 		zend_file_cache_serialize_zval(&attr->args[i].value, script, info, buf);
 	}
 }
@@ -478,6 +494,14 @@ static void zend_file_cache_serialize_attribute(zval                     *zv,
 static void zend_file_cache_serialize_type(
 		zend_type *type, zend_persistent_script *script, zend_file_cache_metainfo *info, void *buf)
 {
+	/* Rebuilt on zeros, since a copied type brings along whatever its padding held. */
+	zend_type clean;
+
+	memset(&clean, 0, sizeof(zend_type));
+	clean.ptr = type->ptr;
+	clean.type_mask = type->type_mask;
+	memcpy(type, &clean, sizeof(zend_type));
+
 	if (ZEND_TYPE_HAS_LIST(*type)) {
 		zend_type_list *list = ZEND_TYPE_LIST(*type);
 		SERIALIZE_PTR(list);
@@ -648,6 +672,8 @@ static void zend_file_cache_serialize_op_array(zend_op_array            *op_arra
 					SERIALIZE_STR(p->name);
 				}
 				zend_file_cache_serialize_type(&p->type, script, info, buf);
+				/* Only an internal function's argument has one, and compiling leaves a user's unset. */
+				p->default_value = NULL;
 				p++;
 			}
 		}
@@ -785,6 +811,9 @@ static void zend_file_cache_serialize_class(zval                     *zv,
 	ce = Z_PTR_P(zv);
 	UNSERIALIZE_PTR(ce);
 
+	/* A pointer into this process, which unserializing sets again. */
+	ce->default_object_handlers = NULL;
+
 	SERIALIZE_STR(ce->name);
 	if (ce->parent) {
 		if (!(ce->ce_flags & ZEND_ACC_LINKED)) {
@@ -815,6 +844,8 @@ static void zend_file_cache_serialize_class(zval                     *zv,
 
 		end = p + ce->default_static_members_count;
 		while (p < end) {
+			/* A static's default uses no extra, so what it was built with is left there. */
+			Z_EXTRA_P(p) = 0;
 			zend_file_cache_serialize_zval(p, script, info, buf);
 			p++;
 		}
@@ -996,6 +1027,9 @@ static void zend_file_cache_serialize_early_bindings(
 		zend_early_binding *early_bindings = script->early_bindings;
 		UNSERIALIZE_PTR(early_bindings);
 		for (uint32_t i = 0; i < script->num_early_bindings; i++) {
+			/* The padding after the last field, which compiling never wrote. */
+			size_t end = XtOffsetOf(zend_early_binding, cache_slot) + sizeof(early_bindings[i].cache_slot);
+			memset((char *) &early_bindings[i] + end, 0, sizeof(zend_early_binding) - end);
 			SERIALIZE_STR(early_bindings[i].lcname);
 			SERIALIZE_STR(early_bindings[i].rtd_key);
 			SERIALIZE_STR(early_bindings[i].lc_parent_name);
