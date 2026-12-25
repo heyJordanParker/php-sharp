@@ -42,10 +42,11 @@
 - A PHP# developer can check a project.
 - A PHP# developer can see the line of code each error is about.
 - A PHP# developer can state what a method or a constructor takes.
-- A PHP# developer can have the build refuse each call that doesn't show it meets that condition.
+- A PHP# developer can trust that every call meets that condition.
+- A PHP# developer can trust that no code stands twice in a project. (not built)
 - A PHP# developer can have a project's laws proven.
 - A PHP# developer can see the smallest value tried that breaks a law. (not built)
-- A PHP# developer can have the build refuse a method that reads a table and then writes it outside a transaction. (not built)
+- A PHP# developer can trust that no method reads a table and then writes it outside a transaction. (not built)
 - A PHP# developer can compile a project.
 - A PHP# developer can have a project checked and compiled again after each save.
 - A PHP# developer can format a project.
@@ -93,6 +94,7 @@
 - A developer can write a highlighter from what each word of a file is.
 - A PHP# developer can see a file's outline.
 - A PHP# developer can see what a declaration is, by its name, and every use of it.
+- A PHP# developer can see which methods are like one, by its name. (not built)
 - A PHP# developer can draw a machine's graph.
 - A PHP# developer can check the effects a project declares against what its tests ran.
 - A PHP# developer can inspect the configured extensions.
