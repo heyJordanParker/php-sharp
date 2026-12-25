@@ -117,6 +117,11 @@ pub fn mt_rand() -> i64 {
     twisted(|twister| i64::from(twister.next() >> 1))
 }
 
+/// One of the `count` numbers from 0, as PHP's `array_rand` draws it.
+pub(crate) fn below_count(count: usize) -> usize {
+    twisted(|twister| twister.below(count.saturating_sub(1) as u64) as usize)
+}
+
 /// PHP's `mt_rand` from `least` to `most`.
 ///
 /// # Errors
