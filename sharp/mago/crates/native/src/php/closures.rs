@@ -127,7 +127,7 @@ impl Front<'_> {
                     Some(mask) => {
                         let mut checked = self.check(mask, value, super::UNTOLD);
                         if let mir::Expression::Checked(.., classes) = &mut checked {
-                            *classes = self.checked_classes(parameter.hint.as_ref())?;
+                            *classes = self.script_classes(parameter.hint.as_ref())?;
                         }
                         checked
                     }
