@@ -5,6 +5,7 @@
 use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::ffi::c_void;
 use std::rc::Rc;
 use std::sync::LazyLock;
@@ -207,8 +208,6 @@ struct Class {
     methods: HashMap<Vec<u8>, Method>,
     /// The constants, by their names, which PHP reads in their own case.
     constants: HashMap<Vec<u8>, Constant>,
-    /// The interfaces it implements, or that it extends where it is one.
-    interfaces: Vec<Vec<u8>>,
     /// Whether the interpreter runs it, so its objects are no compiled ones.
     interpreted: bool,
 }
@@ -224,6 +223,8 @@ struct Names {
     /// The classes the interpreter runs, whose objects all hold one table, so each object says its class by its place
     /// here.
     interpreted: Vec<Vec<u8>>,
+    /// Every name a declared class or interface is below.
+    above: HashSet<Vec<u8>>,
 }
 
 static NAMES: LazyLock<RwLock<Names>> = LazyLock::new(RwLock::default);
@@ -250,6 +251,7 @@ pub fn declare_class(
     let mut names = NAMES.write().unwrap_or_else(PoisonError::into_inner);
     let key = folded(name);
     names.tables.insert(table.addr(), key.clone());
+    let above = names.listed(above);
     let parent = names.named(parent);
     let held = names.classes.entry(key).or_default();
     held.above = above;
@@ -268,6 +270,7 @@ pub fn declare_interpreted(name: &[u8], parent: &[u8], above: &[Vec<u8>]) -> u32
     let key = folded(name);
     let declared = u32::try_from(names.interpreted.len()).unwrap_or_else(|_| panic!("too many classes are declared"));
     names.interpreted.push(key.clone());
+    let above = names.listed(above);
     let parent = names.named(parent);
     let held = names.classes.entry(key).or_default();
     held.above = above;
@@ -349,16 +352,6 @@ pub fn declare_constant(
     held.constants.insert(name.to_vec(), constant);
 }
 
-/// Declares the interfaces a class implements, or an interface extends.
-pub fn declare_interfaces(class: &[u8], interfaces: &[&[u8]]) {
-    let mut names = NAMES.write().unwrap_or_else(PoisonError::into_inner);
-    let held = names.classes.entry(folded(class)).or_default();
-    if held.name.is_empty() {
-        held.name = class.to_vec();
-    }
-    held.interfaces = interfaces.iter().map(|interface| folded(interface)).collect();
-}
-
 /// The class's constant of the name: its own, or one it has from a parent or an interface, which a private one is not.
 #[must_use]
 pub fn class_constant(class: &[u8], name: &[u8]) -> Option<ClassConstant> {
@@ -417,7 +410,6 @@ pub fn shape(object: &Reference) -> Option<Shape> {
     if let Some(properties) = std_class::properties(object) {
         return Some(dynamic_shape(&properties));
     }
-    let object = object.object();
     let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
     if let Some((_, class)) = names.interpreted_class(object) {
         let properties = class.slots.iter().enumerate().filter_map(|(at, slot)| {
@@ -445,12 +437,48 @@ pub fn shape(object: &Reference) -> Option<Shape> {
 
 /// The value of the property of the name, where the object's class declares it.
 pub(crate) fn field(object: &Reference, name: &[u8]) -> Option<Mixed> {
-    let object = object.object();
     let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
+    if let Some((_, class)) = names.interpreted_class(object) {
+        return object.field(class.slots.iter().position(|slot| slot.name == name)?);
+    }
+    let object = object.object();
     let class = names.classes.get(names.tables.get(&table(object))?)?;
     let field = class.fields.iter().find(|field| field.name == name)?;
 
     Some(read(field.read, object))
+}
+
+/// Writes the property of the name, where the object's class is one the interpreter runs and declares it, and throws
+/// PHP's `TypeError` where its type does not take the value. Gives the value back where there is no such property.
+pub(crate) fn set_field(object: &Reference, name: &[u8], value: Mixed) -> Option<Mixed> {
+    let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
+    let found = names.interpreted_class(object).and_then(|(_, class)| {
+        let at = class.slots.iter().position(|slot| slot.name == name)?;
+
+        Some((at, class.slots[at].kind, class.name.clone()))
+    });
+    drop(names);
+    let Some((at, kind, class)) = found else {
+        return Some(value);
+    };
+    match kind.holds(value) {
+        // Dropping the old value may run code of the program, so no lock is held here.
+        Ok(value) => {
+            let _ = object.set_field(at, value);
+        }
+        Err(value) => {
+            let message = format!(
+                "Cannot assign {} to property {}::${} of type {}",
+                type_name(&value),
+                String::from_utf8_lossy(&class),
+                String::from_utf8_lossy(name),
+                kind.written()
+            );
+            assert!(raise(b"TypeError", &message), "{message}");
+        }
+    }
+
+    None
 }
 
 fn dynamic_shape(properties: &Array) -> Shape {
@@ -511,6 +539,25 @@ impl Names {
         true
     }
 
+    fn listed(&mut self, above: &[Vec<u8>]) -> Vec<Vec<u8>> {
+        let mut found: Vec<Vec<u8>> = above.iter().map(|name| folded(name)).collect();
+        for name in above {
+            if let Some(held) = self.classes.get(&folded(name)) {
+                found.extend(held.above.iter().cloned());
+            }
+        }
+        self.above.extend(found.iter().cloned());
+
+        found
+    }
+
+    fn class_of(&self, object: &Reference) -> Option<&Vec<u8>> {
+        match object.declared() {
+            Some(declared) => self.interpreted.get(declared as usize),
+            None => self.tables.get(&table(object.object())),
+        }
+    }
+
     /// The constant of the name that the class of the folded name `key` declares, or takes from above it.
     fn constant(&self, key: &[u8], name: &[u8], own: bool) -> Option<&Constant> {
         let class = self.classes.get(key)?;
@@ -519,7 +566,7 @@ impl Names {
         {
             return Some(found);
         }
-        let above = std::iter::once(&class.parent).filter(|parent| !parent.is_empty()).chain(&class.interfaces);
+        let above = std::iter::once(&class.parent).filter(|parent| !parent.is_empty()).chain(&class.above);
 
         above.into_iter().find_map(|above| self.constant(above, name, false))
     }
@@ -961,16 +1008,19 @@ fn property_of(held: &Mixed, name: &Mixed, from: &[u8]) -> Mixed {
     if let Some(found) = object.with_properties(|properties| properties.get(&Key::Text(name.clone()))) {
         return found.unwrap_or(Mixed::Null);
     }
-    let object = object.object();
     let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
+    let readable =
+        |class: &Class, visibility| folded(from) == folded(&class.name) || matches!(visibility, Visibility::Public);
+    if let Some((_, class)) = names.interpreted_class(object) {
+        let at = class.slots.iter().position(|slot| slot.name == **name && readable(class, slot.visibility));
+
+        return at.and_then(|at| object.field(at)).unwrap_or(Mixed::Null);
+    }
+    let object = object.object();
     let Some(class) = names.tables.get(&table(object)).and_then(|held| names.classes.get(held)) else {
         return Mixed::Null;
     };
-    let within = folded(from) == folded(&class.name);
-    let found = class
-        .fields
-        .iter()
-        .find(|field| field.name.as_slice() == &**name && (within || matches!(field.visibility, Visibility::Public)));
+    let found = class.fields.iter().find(|field| field.name.as_slice() == &**name && readable(class, field.visibility));
 
     found.map_or(Mixed::Null, |field| read(field.read, object))
 }
@@ -1042,10 +1092,33 @@ pub fn is_a(value: &Mixed, class: &[u8]) -> bool {
 pub const NO_CLASS_NAME: &str = "Class name must be a valid object or a string";
 
 #[must_use]
+pub fn instance_of(value: &Mixed, class: &Mixed) -> Option<bool> {
+    match class {
+        Mixed::String(name) => Some(is_a(value, name.strip_prefix(b"\\").unwrap_or(name))),
+        Mixed::Object(object) => {
+            let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
+            let name = names.class_of(object).cloned();
+            drop(names);
+
+            Some(name.is_some_and(|name| is_a(value, &name)))
+        }
+        _ => None,
+    }
+}
+
+/// Whether a class or an interface of the name is declared.
+#[must_use]
 pub fn knows(class: &[u8]) -> bool {
     let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
 
-    names.classes.contains_key(&names.named(class))
+    names.classes.contains_key(&names.named(class)) || names.above.contains(&folded(class))
+}
+
+#[must_use]
+pub fn is_of_another(value: &Mixed, wanted: &[u8]) -> bool {
+    matches!(value, Mixed::Object(_))
+        && !wanted.is_empty()
+        && !wanted.split(|byte| *byte == b'|').any(|class| is_a(value, class))
 }
 
 /// Throws a new object of PHP's class of the name to the compiled code that runs this, or gives false where the program
@@ -1469,21 +1542,6 @@ pub extern "C" fn sharp_declare_constant(
     let declared_by = std::mem::ManuallyDrop::new(declared_by);
 
     declare_constant(&class, &name, visibility_of(shape & !CASE), &declared_by, shape & CASE != 0, call, context);
-}
-
-/// # Safety
-///
-/// `interfaces` points at `count` names.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn sharp_declare_interfaces(class: Text, interfaces: *const Text, count: usize) {
-    let interfaces = if count == 0 {
-        &[]
-    } else {
-        // SAFETY: the caller's contract above.
-        unsafe { std::slice::from_raw_parts(interfaces, count) }
-    };
-    let interfaces: Vec<&[u8]> = interfaces.iter().map(|interface| &**interface).collect();
-    declare_interfaces(&std::mem::ManuallyDrop::new(class), &interfaces);
 }
 
 /// # Safety

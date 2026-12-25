@@ -13,7 +13,10 @@ use std::time::Duration;
 use self::writers::Writer;
 use crate::Scalar;
 use crate::array;
-use crate::classes::std_class;
+use crate::base64;
+use crate::child;
+use crate::clock;
+use crate::compiled;
 use crate::console;
 use crate::csv;
 use crate::cycles;
@@ -1165,16 +1168,19 @@ const WRITING: &str = "&";
 /// Declares every function by its name. One that writes an argument is also declared by `&` and its name, which answers
 /// a list of what it gave and then each argument as it left it.
 pub fn declare() {
-    let reading = FUNCTIONS.iter().map(|(signature, function)| (*signature, Run::Reads(*function)));
-    let writing = writers::WRITERS.iter().map(|(signature, function)| (*signature, Run::Writes(*function)));
-    for (signature, function) in reading.chain(writing) {
-        let row: &'static Row = Box::leak(Box::new(Row::read(signature, function)));
-        let context = std::ptr::from_ref(row).cast();
-        names::declare_function(row.name.as_bytes(), run, context);
-        if matches!(function, Run::Writes(_)) {
-            names::declare_function([WRITING, row.name].concat().as_bytes(), run_writing, context);
+    static DECLARED: Once = Once::new();
+    DECLARED.call_once(|| {
+        let reading = FUNCTIONS.iter().map(|(signature, function)| (*signature, Run::Reads(*function)));
+        let writing = writers::WRITERS.iter().map(|(signature, function)| (*signature, Run::Writes(*function)));
+        for (signature, function) in reading.chain(writing) {
+            let row: &'static Row = Box::leak(Box::new(Row::read(signature, function)));
+            let context = std::ptr::from_ref(row).cast();
+            names::declare_function(row.name.as_bytes(), run, context);
+            if matches!(function, Run::Writes(_)) {
+                names::declare_function([WRITING, row.name].concat().as_bytes(), run_writing, context);
+            }
         }
-    }
+    });
 }
 
 /// Which arguments the function of the name writes, a bit for each place, and which of those it reads first.
@@ -1705,39 +1711,7 @@ fn var_export(arguments: &[Mixed]) -> Given {
 fn print_r(arguments: &[Mixed]) -> Given {
     let printed = var::print_r(at(arguments, 0), arguments.get(1).is_some_and(Mixed::to_bool));
 
-    Ok(Mixed::Bool(true))
-}
-
-fn printed(value: &Mixed, indent: usize, text: &mut Vec<u8>) {
-    let properties = match value {
-        Mixed::Object(object) => std_class::properties(object),
-        _ => None,
-    };
-    let (array, header): (&Array, &[u8]) = match (value, &properties) {
-        (Mixed::Array(array), _) => (array, b"Array\n"),
-        (_, Some(properties)) => (properties, b"stdClass Object\n"),
-        _ => {
-            text.extend_from_slice(&bytes(value));
-            return;
-        }
-    };
-    let pad = |text: &mut Vec<u8>, width| text.resize(text.len() + width, b' ');
-    text.extend_from_slice(header);
-    pad(text, indent);
-    text.extend_from_slice(b"(\n");
-    for (key, value) in array.iter() {
-        pad(text, indent + 4);
-        text.push(b'[');
-        match &key {
-            Key::Word(word) => text.extend_from_slice(word.to_string().as_bytes()),
-            Key::Text(name) => text.extend_from_slice(name),
-        }
-        text.extend_from_slice(b"] => ");
-        printed(&value, indent + 8, text);
-        text.push(b'\n');
-    }
-    pad(text, indent);
-    text.extend_from_slice(b")\n");
+    unthrown(printed.map_or(Mixed::Bool(true), written))
 }
 
 impl format::Argument for Mixed {

@@ -184,8 +184,13 @@ fn prepare(script: Script) -> Result<Rc<Prepared>, String> {
     }
     for (class, _, parent, above) in &made {
         if let (Some(identity), Some(held)) = (identities.get_mut(class.0), program.classes.get(class.0)) {
-            *identity = names::declare_interpreted(&held.name, parent);
+            *identity = names::declare_interpreted(&held.name, parent, above);
             names::declare_slots(&held.name, slots(held));
+        }
+    }
+    for (identity, held) in identities.iter_mut().zip(&program.classes) {
+        if held.above.iter().any(|name| name == b"Closure") {
+            *identity = names::declare_interpreted(&held.name, b"", &held.above);
         }
     }
     prepared.declared_as(identities);
