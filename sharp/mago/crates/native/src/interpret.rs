@@ -1142,7 +1142,7 @@ fn run_frames(
                     let held = &value!(held);
                     let held = if is_unset(held) { &Mixed::Null } else { held };
                     let (name, file) = (&written.texts[name as usize], &written.texts[file as usize]);
-                    let found = std_class::property(held, name, file, i64::from(line));
+                    let found = std_class::property(held, name, &AtomicUsize::new(0), file, || i64::from(line));
                     value!(to) = called!(found);
                 }
                 Instruction::Defined { to, from } => {
