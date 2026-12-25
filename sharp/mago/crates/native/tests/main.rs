@@ -1201,6 +1201,79 @@ namespace App {
 }
 
 #[test]
+fn a_package_s_reflection_property_describes_and_reads_properties() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br"<?php
+
+namespace App {
+    class Account
+    {
+        public int $id = 7;
+        protected string $owner = 'ada';
+        private array $tags = ['a', 'b'];
+    }
+
+    class Properties
+    {
+        private static function show(\ReflectionProperty $property, object $of): string
+        {
+            $value = $property->getValue($of);
+
+            return $property->getName() . ' ' . $property->getDeclaringClass()->getName() . ' '
+                . ($property->isPublic() ? 'public' : '') . ($property->isProtected() ? 'protected' : '')
+                . ($property->isPrivate() ? 'private' : '') . ($property->isStatic() ? ' static' : '') . ' '
+                . (is_array($value) ? implode(',', $value) : $value) . ';';
+        }
+
+        public static function run(int $turns): string
+        {
+            $account = new Account();
+            $seen = '';
+            for ($i = 0; $i < $turns; $i++) {
+                $seen = self::show(new \ReflectionProperty('App\\Account', 'id'), $account)
+                    . self::show(new \ReflectionProperty($account, 'owner'), $account)
+                    . self::show(new \ReflectionProperty('\\App\\Account', 'tags'), $account);
+            }
+            $plain = new \stdClass();
+            $plain->added = 'late';
+            $seen .= self::show(new \ReflectionProperty($plain, 'added'), $plain);
+            try {
+                new \ReflectionProperty('App\\Account', 'gone');
+            } catch (\ReflectionException $missing) {
+                $seen .= $missing->getMessage() . ';';
+            }
+            try {
+                (new \ReflectionProperty('App\\Account', 'id'))->getValue($plain);
+            } catch (\ReflectionException $wrong) {
+                $seen .= $wrong->getMessage();
+            }
+
+            return $seen;
+        }
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(100)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) =
+        mago_native::php::lower(&[("Properties.php", &source[..])], b"App\\Properties", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0) })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    // PHP 8.5's own answer.
+    assert_eq!(
+        String::from_utf8(output.stdout)?,
+        "id App\\Account public 7;owner App\\Account protected ada;tags App\\Account private a,b;\
+         added stdClass public late;Property App\\Account::$gone does not exist;\
+         Given object is not an instance of the class this property was declared in\n"
+    );
+
+    Ok(())
+}
+
+#[test]
 fn a_package_s_exceptions_give_php_s_answers() -> Result<(), Box<dyn std::error::Error>> {
     let source = br"<?php
 
