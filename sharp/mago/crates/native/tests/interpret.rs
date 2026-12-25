@@ -2528,6 +2528,164 @@ class Made
     Ok(())
 }
 
+#[cfg(feature = "llvm")]
+#[test]
+fn an_assignment_inside_an_expression_gives_the_value_the_variable_then_holds() -> Result<(), Box<dyn std::error::Error>>
+{
+    let source = br#"<?php
+
+class Made
+{
+    private int $left = 3;
+
+    private float $rate = 0.5;
+
+    private ?string $name = null;
+
+    private array $seen = [];
+
+    private function next(): ?string
+    {
+        if ($this->left === 0) {
+            return null;
+        }
+        $this->left = $this->left - 1;
+
+        return "line" . $this->left;
+    }
+
+    private static function both(int $a, int $b): string
+    {
+        return "$a,$b";
+    }
+
+    private function cached(string $key): string
+    {
+        return $this->seen[$key] ??= "made $key " . $this->next();
+    }
+
+    private static function say(string $said): void
+    {
+        eval('echo $said;');
+    }
+
+    public static function start(int $n): int
+    {
+        $made = new Made();
+        $said = '';
+        while (($line = $made->next()) !== null) {
+            $said = $said . $line . ";";
+        }
+        if ($copy = $said) {
+            $said = $said . "\n";
+        }
+        $said = $said . self::both($i = $n, $i += 4) . " " . (($j = 2) * $j) . "\n";
+        $list = [$a = 1, $b = $a + 1];
+        $said = $said . $list[0] . $list[1] . $b . " " . ($text = "x") . ($text .= "y") . $text . "\n";
+        $said = $said . ($made->rate = 2) . " " . ($made->name ??= "first") . " " . ($made->name ??= "second") . "\n";
+        $map = [];
+        $said = $said . ($map['k'] = 'v') . $map['k'] . "\n";
+        $made->left = 2;
+        $said = $said . $made->cached('a') . "|" . $made->cached('a') . "|" . $made->left . "\n";
+        $unset ??= 7;
+        $unset ??= 8;
+        $said = $said . $unset . "\n";
+        self::say($said);
+
+        return 0;
+    }
+}
+"#;
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(1)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    assert_eq!(
+        compiled(&program)?,
+        "line2;line1;line0;\n1,5 4\n122 xxyxy\n2 first first\nvv\nmade a line1|made a line1|1\n7\n0\n"
+    );
+
+    Ok(())
+}
+
+#[cfg(feature = "llvm")]
+#[test]
+fn an_assignment_to_a_computed_key_runs_the_key_once() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br#"<?php
+
+class Held
+{
+    private array $seen = [];
+
+    private string $name = 'n';
+
+    private int $asked = 0;
+
+    private function key(): string
+    {
+        $this->asked = $this->asked + 1;
+
+        return 'k' . $this->asked;
+    }
+
+    private static function say(string $said): void
+    {
+        eval('echo $said;');
+    }
+
+    public static function start(int $n): int
+    {
+        $held = new Held();
+        $said = ($held->seen[$held->key()] = "a") . ($held->seen[$held->key()] ??= "b") . $held->asked . "\n";
+        $said = $said . ($held->seen['x' . $held->name] ??= "c") . ($held->seen['x' . $held->name] ??= "d") . "\n";
+        $list = [];
+        $i = 0;
+        $said = $said . ($list[$i += 0] = "e") . ($list[] = "f") . $i . $list[0] . $list[1] . "\n";
+        self::say($said);
+
+        return 0;
+    }
+}
+"#;
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(1)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Held.php", source)], b"Held", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    assert_eq!(compiled(&program)?, "ab2\ncc\nef0ef\n0\n");
+
+    Ok(())
+}
+
+#[cfg(feature = "llvm")]
+#[test]
+fn a_text_reads_the_value_an_assignment_inside_an_expression_stores() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br#"<?php
+
+class Read
+{
+    public static function start(int $n): int
+    {
+        eval('$rows = [3, 2, 1]; $n = 0;
+            while (($line = $rows[$n] ?? null) !== null) { echo $line; $n++; }
+            $m = []; $i = 0;
+            echo " ", ($m[$i += 0] = "a"), ($m[] = "b"), ($m["k"] ??= "c"), ($m["k"] ??= "d"), $i, "\\n";');
+
+        return 0;
+    }
+}
+"#;
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(1)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Read.php", source)], b"Read", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    assert_eq!(compiled(&program)?, "321 abcc0\n0\n");
+
+    Ok(())
+}
+
 /// PHP 8.5 prints these lines.
 #[cfg(feature = "llvm")]
 #[test]
