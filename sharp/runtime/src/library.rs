@@ -7,12 +7,8 @@ use std::panic::catch_unwind;
 use std::sync::Once;
 use std::time::Duration;
 
-use crate::classes::std_class;
 use crate::array;
-use crate::base64;
-use crate::child;
-use crate::clock;
-use crate::compiled;
+use crate::classes::std_class;
 use crate::console;
 use crate::csv;
 use crate::cycles;
