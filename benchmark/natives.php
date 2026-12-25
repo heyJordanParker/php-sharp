@@ -283,6 +283,8 @@ foreach (['short' => 3, 'long' => 1000] as $size => $entries) {
     $given = ['unsorted' => $unsorted];
     run('ksort', $size, '$copy = $unsorted; ksort($copy)', $given);
     run('usort', $size, '$copy = $unsorted; usort($copy, static fn ($one, $two) => $one <=> $two)', $given);
+    run('sort_ints', $size, '$copy = $unsorted; sort($copy)', $given);
+    run('sort_strings', $size, '$copy = $strings; sort($copy)', ['strings' => array_map(static fn (int $n): string => "key$n", $unsorted)]);
 }
 
 foreach (['int', 'string'] as $size) {
