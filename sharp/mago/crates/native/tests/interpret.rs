@@ -5123,3 +5123,16 @@ fn a_text_runs_a_statement_for_what_it_calls() -> Result<(), Box<dyn std::error:
 
     Ok(())
 }
+
+#[test]
+fn a_text_takes_a_type_that_names_a_class_of_php_s_own() -> Result<(), Box<dyn std::error::Error>> {
+    let file = std::env::temp_dir().join("sharp-interpret-own-types.php");
+    let text = "<?php function two(): Generator { yield 1; yield 2; } function sum(Traversable $all) { $sum = 0; \
+        foreach ($all as $one) $sum += $one; return $sum; } echo sum(two());";
+    std::fs::write(&file, text)?;
+    let mut output = Vec::new();
+    mago_native::eval::include(&file, false, &mut output)?;
+    assert_eq!(String::from_utf8(output)?, "3");
+
+    Ok(())
+}
