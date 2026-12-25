@@ -78,6 +78,7 @@ use mago_sharp_bridge::unit::encode;
 use mago_sharp_bridge::unit::key;
 use mago_sharp_bridge::unit::source_hash;
 use mago_sharp_bridge::unit::with_inputs;
+use mago_sharp_lean::KeptTranslation;
 use mago_sharp_lean::Reach;
 use mago_sharp_lean::Translation;
 use mago_sharp_lean::translate;
@@ -340,6 +341,32 @@ pub struct CompiledFiles {
     library: Library,
     /// The inputs every file's key reads beside its own, as the compile that wrote these computed the keys against.
     key_inputs: KeyInputs,
+    /// The text of each file of `files` for the law checker, by its name, so the next compile gives the checker that of
+    /// a file whose compiled code it keeps without analyzing the file again.
+    translations: BTreeMap<Vec<u8>, StoredTranslation>,
+}
+
+/// A file's [`KeptTranslation`], encoded, which holds while the file's key and what the laws reach do.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct StoredTranslation {
+    key: [u8; 16],
+    reach: [u8; 32],
+    bytes: Vec<u8>,
+}
+
+impl StoredTranslation {
+    fn read(&self) -> Option<Translation> {
+        bincode::serde::decode_from_slice::<KeptTranslation, _>(&self.bytes, bincode::config::standard())
+            .ok()
+            .map(|(kept, _)| kept.into())
+    }
+}
+
+/// The text for the law checker a compile translated of each file, over the reach whose fingerprint it holds.
+#[derive(Default)]
+struct Translated {
+    reach: [u8; 32],
+    files: HashMap<FileId, Arc<Translation>>,
 }
 
 /// How [`CompiledFiles`] records a [`Library`].
@@ -1583,6 +1610,7 @@ impl IncrementalAnalysisService {
         lowering.end();
 
         let forms_ahead = check.is_none().then(|| fingerprints.own.clone());
+        let mut translated = Translated::default();
         let refused = match check {
             Some(check) => self.check_laws(
                 check,
@@ -1598,6 +1626,7 @@ impl IncrementalAnalysisService {
                 &lowered_again,
                 &rechecked,
                 &mut lowerings,
+                &mut translated,
             )?,
             None => HashMap::default(),
         };
@@ -1719,6 +1748,7 @@ impl IncrementalAnalysisService {
             &stamps,
             &first_recorded,
             standard_library,
+            &translated,
         )?;
         write.end();
         if let Some((errors, lowered, forms)) = made_ahead {
@@ -1750,10 +1780,32 @@ impl IncrementalAnalysisService {
         lowered_again: &HashSet<FileId>,
         rechecked: &HashSet<FileId>,
         lowerings: &mut [Lowering],
+        made: &mut Translated,
     ) -> Result<HashMap<FileId, IssueCollection>, OrchestratorError> {
         let laws = Phase::start("laws");
-        let translated_only: Vec<&Arc<File>> =
-            files.iter().filter(|file| rechecked.contains(&file.id) && first.kept.contains_key(&file.id)).collect();
+        if reach.law_files().next().is_some() {
+            made.reach = reach.fingerprint();
+        }
+        let mut stored = Vec::new();
+        let translated_only: Vec<&Arc<File>> = files
+            .iter()
+            .filter(|file| {
+                let Some((_, record)) = first.kept.get(&file.id).filter(|_| rechecked.contains(&file.id)) else {
+                    return false;
+                };
+                let held = first
+                    .folder
+                    .last
+                    .translations
+                    .get(file.name.as_ref())
+                    .filter(|held| held.key == record.key && held.reach == made.reach)
+                    .and_then(StoredTranslation::read);
+                let translate = held.is_none();
+                stored.extend(held);
+
+                translate
+            })
+            .collect();
         let refusals = &first.errors;
         let effects = self.effects_over(declarations);
         let translation = Phase::start("translation");
@@ -1794,14 +1846,22 @@ impl IncrementalAnalysisService {
             }),
             "lowering read the codebase where the analysis it follows did not"
         );
-        let mut translations: Vec<Arc<Translation>> = library
-            .iter()
-            .chain(rest)
-            .filter_map(|file| first.lowered.get(&file.id))
-            .filter_map(|lowering| lowerings[*lowering].1.take())
-            .map(Arc::new)
-            .collect();
-        translations.extend(translated.into_iter().filter_map(Result::ok).map(Arc::new));
+        let mut translations: Vec<Arc<Translation>> = Vec::new();
+        for file in library.iter().chain(rest) {
+            if let Some(translation) = first.lowered.get(&file.id).and_then(|lowering| lowerings[*lowering].1.take()) {
+                let translation = Arc::new(translation);
+                made.files.insert(file.id, Arc::clone(&translation));
+                translations.push(translation);
+            }
+        }
+        for (file, translation) in translated_only.iter().zip(translated) {
+            if let Ok(translation) = translation {
+                let translation = Arc::new(translation);
+                made.files.insert(file.id, Arc::clone(&translation));
+                translations.push(translation);
+            }
+        }
+        translations.extend(stored.into_iter().map(Arc::new));
         // The codex's translations are the library's declarations a law takes, so only a law checked again reads them.
         if !rechecked.is_empty() {
             translations.extend(self.codex_translations()?);
@@ -2192,6 +2252,7 @@ impl IncrementalAnalysisService {
         stamps: &HashMap<PathId, Input>,
         recorded: &[Option<PathId>],
         standard_library: &Library,
+        translated: &Translated,
     ) -> Result<Compiled<Written>, OrchestratorError>
     where
         Written: Send,
@@ -2371,6 +2432,22 @@ impl IncrementalAnalysisService {
             let (file, compilation, record) = made?;
             match record {
                 Some(Record::Accepted(record)) => {
+                    let translation = match translated.files.get(&file.id) {
+                        Some(translation) => bincode::serde::encode_to_vec(
+                            KeptTranslation::from(translation.as_ref()),
+                            bincode::config::standard(),
+                        )
+                        .ok()
+                        .map(|bytes| StoredTranslation {
+                            key: record.key,
+                            reach: translated.reach,
+                            bytes,
+                        }),
+                        None => {
+                            last.translations.get(file.name.as_ref()).filter(|held| held.key == record.key).cloned()
+                        }
+                    };
+                    next.translations.extend(translation.map(|translation| (file.name.to_vec(), translation)));
                     next.files.insert(file.name.to_vec(), record);
                 }
                 Some(Record::Refused(refusal)) => {

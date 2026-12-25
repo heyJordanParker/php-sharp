@@ -51,7 +51,7 @@ use crate::translate::pattern::Choice;
 use crate::translate::pattern::choice;
 
 /// The theorem of a law, and what its errors name.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Proof {
     /// The Lean theorem, `<statement>.proof`.
     pub(crate) text: String,
@@ -157,7 +157,7 @@ pub(crate) struct Fact {
 }
 
 /// One case of a law's proof: the end of the body, or a `return;`, on one path through its conditions.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Case {
     /// What holds in the case, in PHP#: the law's `when` condition, then each condition and pattern on the way.
     pub(crate) conditions: Vec<String>,
@@ -166,7 +166,7 @@ pub(crate) struct Case {
 }
 
 /// A call of a law in a body, whose `when` condition, when the law has one, the case it is in must show.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct LawCall {
     pub(crate) span: Span,
     /// As written: `neverAbovePaid(p, r)`.
