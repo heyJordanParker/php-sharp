@@ -555,6 +555,10 @@ enum By {
     Scoped,
     /// The name `self::class` and the like give.
     ClassName,
+    /// What a chain of entries and properties holds, the first value being what it starts at.
+    Look,
+    /// The first value without the entry the others lead to.
+    Unset,
 }
 
 struct Code {
@@ -894,6 +898,16 @@ fn run_frames(
                             Some(class) => names::invoke_new(&class, given),
                             None => names::no_scope(class),
                         },
+                        (By::Look, _) => {
+                            let mut given = given.into_iter();
+                            let base = given.next().unwrap_or(Mixed::Null);
+                            names::look(base, &given.collect::<Vec<_>>(), from)
+                        }
+                        (By::Unset, _) => {
+                            let mut given = given.into_iter();
+                            let base = given.next().unwrap_or(Mixed::Null);
+                            names::unset_path(base, &given.collect::<Vec<_>>())
+                        }
                         (By::Static, [class, held, ..]) => names::invoke_static(class, held, given, from),
                         (By::Function, [held, ..]) => names::invoke_function(held, given),
                         (By::Object, [held, ..]) => names::invoke_method(held, given, from),
