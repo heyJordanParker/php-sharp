@@ -4912,3 +4912,17 @@ function counted(int $start): string { $one = &$start; $one++; return $start; } 
 
     Ok(())
 }
+
+#[test]
+fn a_text_reads_the_cases_of_an_enum() -> Result<(), Box<dyn std::error::Error>> {
+    let file = std::env::temp_dir().join("sharp-interpret-cases.php");
+    let text = "<?php enum Suit: string { case Hearts = 'h'; case Spades = 's'; } $one = Suit::Hearts; \
+        echo $one->name, $one->value, (int) ($one === Suit::Hearts), (int) ($one === Suit::Spades), \
+        (int) ($one instanceof Suit), count(Suit::cases());";
+    std::fs::write(&file, text)?;
+    let mut output = Vec::new();
+    mago_native::eval::include(&file, false, &mut output)?;
+    assert_eq!(String::from_utf8(output)?, "Heartsh1012");
+
+    Ok(())
+}
