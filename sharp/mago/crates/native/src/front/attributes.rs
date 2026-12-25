@@ -385,19 +385,17 @@ impl<'program> Front<'program, '_> {
             });
             let value = match given {
                 Some((_, (_, value))) => value.clone(),
-                None => match parameter.default.as_ref()? {
-                    Fallback::Null => Value::Null,
-                    Fallback::Bool(value) => Value::Bool(*value),
-                    Fallback::Int(value) => Value::Int(*value),
-                    Fallback::Float(value) => Value::Float(*value),
-                    Fallback::Text(value) => Value::Text(value.clone()),
-                    Fallback::EmptyList => Value::List(Vec::new()),
-                },
+                None => fallback(parameter.default.as_ref()?),
             };
             values.push((value, parameter.written.with(&[])?));
         }
 
         Some(values)
+    }
+
+    /// The default of a parameter of the type `taken`.
+    pub(super) fn defaulted(&self, tables: &Tables, default: &Fallback, taken: &Concrete) -> Option<mir::Expression> {
+        self.value(tables, fallback(default), taken)
     }
 
     /// The object `written` builds.
@@ -460,6 +458,17 @@ impl<'program> Front<'program, '_> {
         }
 
         (wanted == kind).then_some(found)
+    }
+}
+
+fn fallback(default: &Fallback) -> Value {
+    match default {
+        Fallback::Null => Value::Null,
+        Fallback::Bool(value) => Value::Bool(*value),
+        Fallback::Int(value) => Value::Int(*value),
+        Fallback::Float(value) => Value::Float(*value),
+        Fallback::Text(value) => Value::Text(value.clone()),
+        Fallback::EmptyList => Value::List(Vec::new()),
     }
 }
 
