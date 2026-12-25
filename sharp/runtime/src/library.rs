@@ -1,6 +1,7 @@
 //! PHP's functions as a text calls them: by name, with values of any type.
 
 mod multibyte;
+mod program;
 mod writers;
 
 use std::borrow::Cow;
@@ -1405,11 +1406,21 @@ pub fn reads_caller(name: &[u8]) -> bool {
     READ_CALLER.iter().any(|held| held.as_bytes().eq_ignore_ascii_case(name))
 }
 
+/// Each function's signature, and what runs it.
+fn signatures() -> impl Iterator<Item = (&'static str, Run)> {
+    let reading = FUNCTIONS
+        .iter()
+        .chain(multibyte::MULTIBYTE)
+        .chain(program::PROGRAM)
+        .map(|(signature, function)| (*signature, Run::Reads(*function)));
+    let writing = writers::WRITERS.iter().map(|(signature, function)| (*signature, Run::Writes(*function)));
+
+    reading.chain(writing)
+}
+
 /// The name and the parameters of PHP's function of the name.
 pub(crate) fn parameters(name: &[u8]) -> Option<(Vec<u8>, Parameters)> {
-    let reading = FUNCTIONS.iter().map(|(signature, function)| (*signature, Run::Reads(*function)));
-    let writing = writers::WRITERS.iter().map(|(signature, function)| (*signature, Run::Writes(*function)));
-    let (signature, function) = reading.chain(writing).find(|(signature, _)| {
+    let (signature, function) = signatures().find(|(signature, _)| {
         signature.split_once('(').is_some_and(|(found, _)| found.as_bytes().eq_ignore_ascii_case(name))
     })?;
     let row = Row::read(signature, function);
@@ -1427,9 +1438,7 @@ const WRITING: &str = "&";
 pub fn declare() {
     static DECLARED: Once = Once::new();
     DECLARED.call_once(|| {
-        let reading = FUNCTIONS.iter().map(|(signature, function)| (*signature, Run::Reads(*function)));
-        let writing = writers::WRITERS.iter().map(|(signature, function)| (*signature, Run::Writes(*function)));
-        for (signature, function) in reading.chain(writing) {
+        for (signature, function) in signatures() {
             let row: &'static Row = Box::leak(Box::new(Row::read(signature, function)));
             let context = std::ptr::from_ref(row).cast();
             names::declare_function(row.name.as_bytes(), run, context);
