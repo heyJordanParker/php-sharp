@@ -3,9 +3,13 @@
 //! `sharp test` builds the project and runs its tests.
 
 use std::collections::BTreeMap;
+use std::io::Read;
 use std::path::Path;
 use std::path::PathBuf;
+use std::process::Command;
 use std::process::ExitCode;
+use std::process::Output;
+use std::process::Stdio;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 
@@ -14,7 +18,7 @@ use clap::Parser;
 use clap::Subcommand;
 
 use mago_analyzer::reach::TestHash;
-use mago_database::process;
+use mago_extension_api::ProcessGroup;
 
 use crate::commands::build::BuildCommand;
 use crate::commands::restore::Install;
@@ -440,6 +444,22 @@ struct Case {
     test: String,
 }
 
+/// Runs `command` to its end in a process group of its own and returns what it wrote, so stopping `sharp` ends it and
+/// every process it started in the group.
+fn output_of_group(command: &mut Command) -> std::io::Result<Output> {
+    let mut group = ProcessGroup::spawn(command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()))?;
+    let mut read = (group.leader().stdout.take(), group.leader().stderr.take());
+    let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+    // Both pipes are read at once, so a process that fills one never waits on the other.
+    std::thread::scope(|scope| {
+        let errors = scope.spawn(|| read.1.as_mut().map_or(Ok(0), |pipe| pipe.read_to_end(&mut stderr)));
+        read.0.as_mut().map_or(Ok(0), |pipe| pipe.read_to_end(&mut stdout))?;
+        errors.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    })?;
+
+    Ok(Output { status: group.leader().wait()?, stdout, stderr })
+}
+
 /// What one process of a run left behind.
 #[derive(Default)]
 struct Share {
@@ -563,7 +583,7 @@ impl TestRun<'_> {
                             &workers.to_string(),
                         ]);
 
-                        Share::of(process::output(&mut command))
+                        Share::of(output_of_group(&mut command))
                     })
                 })
                 .collect();
