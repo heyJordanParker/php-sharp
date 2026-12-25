@@ -118,7 +118,7 @@ GitLab's merge trains: each merge request is checked on top of the ones ahead of
 Deviations:
 
 - No service keeps the train. The builder sends and pushes, because an agent has to see its own run.
-- A failed land is not taken out while the ones above run. GitLab restarts them at once. Here most failures were not the change's fault, so the runs above go on and decide it.
+- A failed land is not taken out while the ones above run. GitLab restarts them at once. Here at least 4 of the last 8 failures were not the change's fault, so the runs above go on and decide it.
 
 ### API
 
