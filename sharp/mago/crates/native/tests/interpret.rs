@@ -948,6 +948,28 @@ echo ' ', (int) empty($none), (int) empty($held['a']), (int) empty($held['b']), 
     Ok(())
 }
 
+/// The lines PHP 8.5 prints for the same code.
+#[test]
+fn a_text_s_static_variables_keep_their_value_between_calls() -> Result<(), Box<dyn std::error::Error>> {
+    let folder = tempfile::tempdir()?;
+    let main_file = folder.path().join("main.php");
+    std::fs::write(
+        &main_file,
+        b"<?php
+function first($x) { static $held = null, $never; if ($held === null) { $held = $x; } return $held . $never; }
+class Counter { public function next() { static $at = 'a'; $at = $at . '!'; return $at; } }
+echo first(1), first(2), ' ', (new Counter)->next(), ' ', (new Counter)->next();
+",
+    )?;
+    let mut output = Vec::new();
+
+    mago_native::eval::include(&main_file, false, &mut output)?;
+
+    assert_eq!(String::from_utf8(output)?, "11 a! a!!");
+
+    Ok(())
+}
+
 /// Each call PHP 8.5 answers this way: who reaches a private and a protected method, and what `__call` takes.
 #[test]
 fn a_call_by_name_reaches_what_php_lets_the_caller_reach() -> Result<(), Box<dyn std::error::Error>> {

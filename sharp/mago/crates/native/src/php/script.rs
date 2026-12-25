@@ -769,6 +769,7 @@ impl Front<'_> {
             body.returned = self.script_classes(Some(&hint.hint))?;
         }
         let block = function.body.statements.as_slice();
+        body.named = function.name.value.to_vec();
         declare_assigned(&mut body, block);
         declare_shared(&mut body, block, &mut statements);
         for statement in block {

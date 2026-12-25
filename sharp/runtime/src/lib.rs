@@ -54,6 +54,7 @@ pub mod record;
 pub mod resource;
 pub mod shared;
 pub mod sort;
+pub mod statics;
 pub mod stream;
 pub mod string;
 pub mod throw;
