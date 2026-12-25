@@ -302,3 +302,26 @@ fn keys_and_intersections_answer_as_phps_do() {
     assert_eq!(export(column), Some(b"array (\n  1 => 'a',\n  'x' => 'c',\n)".to_vec()));
     assert_eq!(warnings, Vec::<String>::new());
 }
+
+#[test]
+fn range_counts_as_phps_does() {
+    let mut warned = Vec::new();
+    let mut counted = |start: Mixed, end: Mixed, step: Option<i64>| {
+        let step = step.map(Mixed::Int);
+        sharp_runtime::array::range(&start, &end, step.as_ref(), &mut |message| warned.push(message.to_owned()))
+            .map(|array| sharp_runtime::var::var_export(&Mixed::Array(array), true).unwrap_or_default())
+            .map(|written| String::from_utf8_lossy(&written).replace('\n', ""))
+            .map_err(|error| error.0)
+    };
+
+    assert_eq!(counted(Mixed::Int(5), Mixed::Int(1), Some(2)), Ok("array (  0 => 5,  1 => 3,  2 => 1,)".to_owned()));
+    assert_eq!(
+        counted(Mixed::text(b"a"), Mixed::text(b"c"), None),
+        Ok("array (  0 => 'a',  1 => 'b',  2 => 'c',)".to_owned())
+    );
+    assert_eq!(counted(Mixed::Float(1.0), Mixed::Int(2), None), Ok("array (  0 => 1.0,  1 => 2.0,)".to_owned()));
+    assert_eq!(counted(Mixed::text(b""), Mixed::Int(0), None), Ok("array (  0 => 0,)".to_owned()));
+    let refused = "range(): Argument #3 ($step) cannot be 0".to_owned();
+    assert_eq!(counted(Mixed::Int(1), Mixed::Int(2), Some(0)), Err(refused));
+    assert_eq!(warned, ["range(): Argument #1 ($start) must not be empty, casted to 0"]);
+}

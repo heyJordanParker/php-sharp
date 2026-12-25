@@ -586,6 +586,13 @@ impl Array {
         Self(array)
     }
 
+    /// The list of `values`, none of which is an array or an object, so no value is read to see.
+    pub(crate) fn of_plain(values: Vec<Mixed>) -> Self {
+        debug_assert!(!values.iter().any(can_cycle), "a list of arrays or objects is made by `Array::from`");
+
+        Self(Reference::new(Store::List(values)))
+    }
+
     /// The values, when the keys count from 0 as they were added.
     pub(crate) fn as_list(&self) -> Option<&[Mixed]> {
         match self.store() {
