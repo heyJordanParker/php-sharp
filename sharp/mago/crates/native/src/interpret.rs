@@ -14,6 +14,7 @@ use std::rc::Rc;
 
 use sharp_runtime::classes::std_class;
 use sharp_runtime::compiled;
+use sharp_runtime::ending;
 use sharp_runtime::mixed::Array;
 use sharp_runtime::mixed::Mixed;
 use sharp_runtime::names;
@@ -22,6 +23,7 @@ use sharp_runtime::value::Key;
 use sharp_runtime::value::Reference;
 use sharp_runtime::value::Text;
 
+use crate::eval;
 use crate::mir::Binary;
 use crate::mir::Local;
 use crate::mir::Program;
@@ -465,6 +467,17 @@ enum Instruction {
         first: Register,
         count: Register,
     },
+    /// `eval`, `include` or `require` in a text.
+    Run {
+        to: Register,
+        runs: eval::Runs,
+        /// The register of the text, or of the file's path.
+        code: Register,
+        once: bool,
+        /// What `__FILE__` gives in an `eval`'s text.
+        file: u32,
+        scope: u32,
+    },
     /// Makes a variable of a text unset.
     Unset {
         to: Register,
@@ -656,6 +669,8 @@ struct Written {
     texts: Vec<Text>,
     /// The classes each `catch` of a text names.
     caught: Vec<Vec<u8>>,
+    /// The variables each `eval`, `include` and `require` of a text shares with what it runs.
+    scopes: Vec<write::Scope>,
 }
 
 /// An open `try`.
@@ -677,6 +692,8 @@ enum Fault {
     Thrown,
     /// A `throw` of what compiled code cannot catch: no object, or one of a class the text declares.
     Uncatchable,
+    /// The web request ran past its time or its memory, which no `catch` and no `finally` sees.
+    Ended,
     /// A state no middle form the front writes reaches.
     Form,
     Output,
@@ -689,6 +706,7 @@ impl Fault {
             Fault::DivideByZero | Fault::ModuloByZero => "DivideByZeroException",
             Fault::Thrown => "An exception left the text",
             Fault::Uncatchable => "A `throw` of an object no compiled `catch` can take yet",
+            Fault::Ended => "Maximum execution time exceeded",
             Fault::Form => "An instruction met a value of another type",
             Fault::Output => "The output can't be written",
         }
@@ -827,6 +845,9 @@ fn run_frames(
                         let arguments = arguments.collect();
                         v[$to.at as usize] = generator::made(written, $callee as usize, arguments);
                         continue;
+                    }
+                    if ending::asked() {
+                        return Err(Fault::Ended);
                     }
                     frames.push(Frame { function, at, words: base, values: value_base, to: $to });
                     function = $callee as usize;
@@ -982,7 +1003,13 @@ fn run_frames(
                 Instruction::Unary { operator, to, from } => word!(to) = unary(operator, word!(from))?,
                 Instruction::ToFloat { to, from } => word!(to) = bits(word!(from) as f64),
                 Instruction::ToInt { to, from } => word!(to) = float(word!(from)) as i64,
-                Instruction::Jump { to } => at = to as usize,
+                Instruction::Jump { to } => {
+                    // Only a loop jumps back.
+                    if (to as usize) < at && ending::asked() {
+                        return Err(Fault::Ended);
+                    }
+                    at = to as usize;
+                }
                 Instruction::JumpIfZero { value, to } => jump_unless!(word!(value) != 0, to),
                 Instruction::JumpIfNotZero { value, to } => jump_unless!(word!(value) == 0, to),
                 Instruction::JumpUnlessEqual { left, right, to } => jump_unless!(word!(left) == word!(right), to),
@@ -1286,6 +1313,23 @@ fn run_frames(
                     }
                 }
                 Instruction::Null { to } => value!(to) = Mixed::Null,
+                Instruction::Run { to, runs, code: run, once, file, scope } => {
+                    let held = written.scopes.get(scope as usize).ok_or(Fault::Form)?;
+                    let mut variables = Array::new();
+                    for (name, register) in held {
+                        if !is_unset(&value!(*register)) {
+                            variables.insert(Key::Text(name.clone()), value!(*register).clone());
+                        }
+                    }
+                    let run = compiled::text(&value!(run));
+                    let file = String::from_utf8_lossy(&written.texts[file as usize]);
+                    let from = if frames.is_empty() && code.class.is_empty() { class } else { code.class.as_slice() };
+                    let ran = eval::run_from_text(runs, &run, once, &file, &mut variables, this.clone(), from);
+                    for (name, register) in held {
+                        value!(*register) = variables.get(&Key::Text(name.clone())).unwrap_or_else(unset);
+                    }
+                    value!(to) = called!(ran);
+                }
                 Instruction::Echo { from } => {
                     let Mixed::String(text) = &value!(from) else {
                         return Err(Fault::Form);

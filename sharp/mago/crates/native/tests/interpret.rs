@@ -696,6 +696,85 @@ fn a_constant_that_refers_back_to_itself_is_refused() {
     assert!(refused.is_err_and(|error| error.to_string().contains("A constant whose value refers back to itself")));
 }
 
+/// The lines PHP 8.5 prints for the same code.
+#[test]
+fn a_constant_is_declared_and_read_by_its_bare_name() -> Result<(), Box<dyn std::error::Error>> {
+    let source: &[u8] = b"<?php class Made {
+    public static function run(int $n): string {
+        eval('const LIMIT = 4; const TWICE = LIMIT * 2;');
+        define('NAMED', 'ada');
+        $said = TWICE . ' ' . NAMED . ' ' . eval('return NAMED . LIMIT;') . ' ';
+        $said .= eval('namespace App; const OWN = 1; return OWN . NAMED . \\App\\OWN;');
+        try {
+            $said .= MISSING;
+        } catch (Error $e) {
+            $said .= ' ' . $e->getMessage();
+        }
+        return $said;
+    }
+}
+";
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"run", 1)?;
+    let mut main = printing(Expression::Int(0));
+    main.body = vec![
+        Statement::WriteLine(vec![Part::Value(Expression::Call(FunctionId(1), vec![Expression::Int(1)]))]),
+        Statement::Return(Some(Expression::Int(0))),
+    ];
+    functions.insert(0, main);
+
+    let output = compiled(&Program { classes, functions, main: FunctionId(0) })?;
+
+    assert_eq!(output, "8 ada ada4 1ada1 Undefined constant \"MISSING\"\n");
+
+    Ok(())
+}
+
+/// The lines PHP 8.5 prints for the same code.
+#[test]
+fn a_text_includes_files_and_evals_with_its_own_variables() -> Result<(), Box<dyn std::error::Error>> {
+    let folder = tempfile::tempdir()?;
+    let set = folder.path().join("set.php");
+    std::fs::write(&set, b"<?php $later = $given . '!'; $given = 'changed'; return 'set';")?;
+    let code = format!(
+        "<?php
+function load($path, $given) {{ $back = require $path; return $back . ' ' . $later . ' ' . $given; }}
+$given = 'ada';
+$back = include '{set}';
+echo $back, ' ', $later, ' ', $given, ' ';
+echo load('{set}', 'bo'), ' ';
+$count = 2;
+echo eval('$count++; return $count * 2;'), ' ', $count, ' ';
+",
+        set = set.display()
+    );
+    let main_file = folder.path().join("main.php");
+    std::fs::write(&main_file, code)?;
+    let mut output = Vec::new();
+
+    mago_native::eval::include(&main_file, false, &mut output)?;
+
+    assert_eq!(String::from_utf8(output)?, "set ada! changed set bo! changed 6 3 ");
+
+    Ok(())
+}
+
+#[test]
+fn a_request_that_has_to_end_stops_a_text_in_its_loop_and_its_recursion() -> Result<(), Box<dyn std::error::Error>> {
+    let folder = tempfile::tempdir()?;
+    let main_file = folder.path().join("main.php");
+    for code in ["<?php while (true) {}", "<?php function down() { down(); } down();"] {
+        std::fs::write(&main_file, code)?;
+        sharp_runtime::ending::ENDED.with(|ended| sharp_runtime::ending::set_ended(ended, true));
+
+        let ran = mago_native::eval::include(&main_file, false, &mut Vec::new());
+        sharp_runtime::ending::ENDED.with(|ended| sharp_runtime::ending::set_ended(ended, false));
+
+        assert_eq!(ran.err().map(|why| why.to_string()), Some("Maximum execution time exceeded".to_owned()), "{code}");
+    }
+
+    Ok(())
+}
+
 /// Each call PHP 8.5 answers this way: who reaches a private and a protected method, and what `__call` takes.
 #[test]
 fn a_call_by_name_reaches_what_php_lets_the_caller_reach() -> Result<(), Box<dyn std::error::Error>> {
@@ -4051,6 +4130,52 @@ class Made
          Only arrays and Traversables can be unpacked, int given\n\
          Attempt to assign property \"a\" on string\n"
     );
+
+    Ok(())
+}
+
+/// PHP 8.5 prints these lines.
+#[cfg(feature = "llvm")]
+#[test]
+fn compiled_php_hands_a_callback_the_loop_cannot_take_to_the_librarys_function()
+-> Result<(), Box<dyn std::error::Error>> {
+    let source = br#"<?php
+
+class Walks
+{
+    private static function double(int $x): int
+    {
+        return $x * 2;
+    }
+
+    public static function start(int $n): int
+    {
+        $numbers = [1, $n, 3];
+        $twice = fn (int $x): int => $x * 2;
+        $said = implode(",", array_map($twice, $numbers));
+        $said = $said . " " . implode(",", array_map('strrev', ['ab', 'cd']));
+        $said = $said . " " . implode(",", array_map(function (int $x): int {
+            $next = $x + 1;
+
+            return $next;
+        }, $numbers));
+        $said = $said . " " . implode(",", array_map(fn (int $a, int $b): int => $a + $b, $numbers, $numbers));
+        $said = $said . " " . implode(",", array_filter($numbers, fn (int $key): bool => $key > 0, ARRAY_FILTER_USE_KEY));
+        $said = $said . " " . implode(",", array_filter([0, 1, null, 2]));
+        $said = $said . (array_any($numbers, $twice) ? " any" : " none");
+        $said = $said . (array_all($numbers, 'is_int') ? " all" : " some") . "\n";
+        eval('echo $said;');
+
+        return 0;
+    }
+}
+"#;
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(2)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Walks.php", source)], b"Walks", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    assert_eq!(compiled(&program)?, "2,4,6 ba,dc 2,3,4 2,4,6 2,3 1,2 any all\n0\n");
 
     Ok(())
 }

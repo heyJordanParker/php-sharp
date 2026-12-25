@@ -63,7 +63,9 @@ use crate::mir::Type;
 mod assign;
 mod classes;
 mod closures;
+mod constant;
 mod generator;
+mod included;
 mod interpolation;
 mod lambda;
 mod magic;
@@ -1727,6 +1729,9 @@ impl<'program> Front<'program> {
         if self.scoped {
             scope::open(&mut body, Node::Method(method), &mut statements);
         }
+        if self.script {
+            included::declare_assigned(&mut body, block.statements.as_slice());
+        }
         for statement in block.statements.iter() {
             let before = statements.len();
             self.statement(&mut body, statement, &mut statements)?;
@@ -1919,6 +1924,7 @@ impl<'program> Front<'program> {
         match statement {
             Statement::Block(block) => written.append(&mut self.statements(body, block.statements.as_slice())?),
             Statement::Noop(_) => {}
+            Statement::Constant(constant) => written.extend(self.declared_constants(body, constant)?),
             Statement::Unset(unset) if unset.values.iter().all(|value| self.loose_property(body, value)) => {
                 for value in unset.values.iter() {
                     written.extend(self.loose_unset(body, value)?);
@@ -2873,11 +2879,7 @@ impl<'program> Front<'program> {
             // The key of `$a[k]` inside a string, where a name stands for its own text.
             Expression::Identifier(name) => Ok((mir::Expression::Text(name.value().to_vec()), Type::Text)),
             Expression::Closure(_) | Expression::ArrowFunction(_) => self.lambda_value(body, expression),
-            Expression::ConstantAccess(constant) => {
-                let name = constant.name.value();
-                let found = magic::constant(name.strip_prefix(b"\\").unwrap_or(name));
-                found.map_or_else(|| self.refuse(expression, "A constant of this name"), Ok)
-            }
+            Expression::ConstantAccess(constant) => Ok(self.bare_constant(constant)),
             Expression::Access(Access::ClassConstant(access)) => match self.scope_class(access) {
                 Some(named) => Ok((named, Type::Mixed)),
                 None => self.class_constant(expression, access),
@@ -3203,8 +3205,11 @@ impl<'program> Front<'program> {
             let site = [&name, self.file.as_bytes(), line.as_bytes()];
             return self.named_call(body, "sharp_call_function", &site, &arguments);
         }
+        if constant::names_constants(&name) {
+            return self.constant_call(body, expression, &name, &arguments);
+        }
         if let Some(over) = closures::Over::named(&name) {
-            return self.over(body, expression, &arguments, over);
+            return self.over(body, expression, &name, &arguments, over);
         }
         match (name.as_slice(), arguments.as_slice()) {
             (b"call_user_func", [callee, passed @ ..]) => return self.value_call(body, callee, passed),
@@ -3288,7 +3293,7 @@ impl<'program> Front<'program> {
         arguments: Vec<mir::Expression>,
     ) -> Result<mir::Expression, Unsupported> {
         if self.script {
-            return Ok(mir::Expression::Given(symbol, Type::Mixed, arguments));
+            return Ok(self.run_from_text(body, symbol, arguments));
         }
         self.in_scope(body, node, symbol, arguments)
     }
