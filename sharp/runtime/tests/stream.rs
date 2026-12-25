@@ -121,3 +121,20 @@ fn stream_get_meta_data_tells_how_a_stream_was_opened() {
     assert!(matches!(at("mode"), Some(Mixed::String(mode)) if mode.to_vec() == b"w+b"));
     assert!(matches!(at("seekable"), Some(Mixed::Bool(true))));
 }
+
+#[test]
+fn select_leaves_the_descriptors_that_are_ready() {
+    use std::os::fd::AsRawFd;
+
+    let Ok((reader, mut writer)) = std::io::pipe() else {
+        panic!("a pipe opens");
+    };
+    let watched = [vec![reader.as_raw_fd()], Vec::new(), Vec::new()];
+    let mut sets = watched.clone();
+    assert_eq!(sharp_runtime::stream::select(&mut sets, Some((0, 0))).ok(), Some(0));
+    assert!(sets[0].is_empty());
+    assert_eq!(std::io::Write::write(&mut writer, b"x").ok(), Some(1));
+    let mut sets = watched.clone();
+    assert_eq!(sharp_runtime::stream::select(&mut sets, None).ok(), Some(1));
+    assert_eq!(sets, watched);
+}

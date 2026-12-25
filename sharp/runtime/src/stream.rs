@@ -138,6 +138,45 @@ fn entries(path: &[u8]) -> std::io::Result<Vec<Vec<u8>>> {
     Ok(names)
 }
 
+/// C's `select` over the descriptors to read, to write and of exceptions, which leaves in each those that are
+/// ready. It waits for as long as it takes where no time is given.
+///
+/// # Errors
+///
+/// Fails where the system refuses, or a descriptor is past what `select` holds.
+pub fn select(sets: &mut [Vec<std::os::fd::RawFd>; 3], wait: Option<(i64, i64)>) -> std::io::Result<i64> {
+    let highest = sets.iter().flatten().copied().max().unwrap_or(0);
+    if usize::try_from(highest).map_or(true, |highest| highest >= libc::FD_SETSIZE) {
+        return Err(std::io::Error::from_raw_os_error(libc::EINVAL));
+    }
+    let mut held = sets.each_ref().map(|listed| {
+        // SAFETY: a set of zeros is an empty one.
+        let mut set: libc::fd_set = unsafe { std::mem::zeroed() };
+        for &descriptor in listed {
+            // SAFETY: the descriptor is below what the set holds.
+            unsafe { libc::FD_SET(descriptor, &raw mut set) };
+        }
+        set
+    });
+    let mut time = wait.map(|(seconds, microseconds)| libc::timeval {
+        tv_sec: seconds.saturating_add(microseconds.div_euclid(1_000_000)) as libc::time_t,
+        tv_usec: microseconds.rem_euclid(1_000_000) as libc::suseconds_t,
+    });
+    let time = time.as_mut().map_or(std::ptr::null_mut(), std::ptr::from_mut);
+    let [read, write, except] = &mut held;
+    // SAFETY: each set and the time live through the call.
+    let ready = unsafe { libc::select(highest + 1, read, write, except, time) };
+    if ready < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    for (listed, set) in sets.iter_mut().zip(&held) {
+        // SAFETY: the descriptor is below what the set holds.
+        listed.retain(|&descriptor| unsafe { libc::FD_ISSET(descriptor, set) });
+    }
+
+    Ok(i64::from(ready))
+}
+
 /// PHP's `opendir`, or `None` where it returns false.
 #[must_use]
 pub fn opendir(path: &[u8], warn: &mut Warn<'_>) -> Option<Stream> {
@@ -456,6 +495,16 @@ impl Stream {
 
         // SAFETY: the descriptor is the file's own.
         unsafe { libc::fcntl(descriptor, libc::F_SETFL, flags) == 0 }
+    }
+
+    /// The descriptor `stream_select` watches.
+    pub(crate) fn descriptor(&self) -> std::os::fd::RawFd {
+        self.file.as_raw_fd()
+    }
+
+    /// Whether bytes it has read wait to be taken.
+    pub(crate) fn buffered(&self) -> bool {
+        self.at < self.buffer.len()
     }
 
     /// Another descriptor of the stream's file, for a program to write to.
