@@ -1844,7 +1844,7 @@ impl IncrementalAnalysisService {
                 lowering
                     .files
                     .values()
-                    .chain([&lowering.before_analysis])
+                    .chain([&lowering.project_hooks])
                     .all(|reads| held.includes(&reads.code) && held_issues.includes(&reads.issues))
             }),
             "lowering read the codebase where the analysis it follows did not"
