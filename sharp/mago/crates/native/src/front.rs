@@ -8003,7 +8003,20 @@ impl<'program> Front<'program, '_> {
         {
             let element = self.element_of(body, object)?;
             // The runtime has no other function over values of any type.
-            let kept = matches!(name.value, b"count" | b"isEmpty" | b"isNotEmpty" | b"add" | b"set" | b"getOrNull");
+            let kept = matches!(
+                name.value,
+                b"count"
+                    | b"isEmpty"
+                    | b"isNotEmpty"
+                    | b"add"
+                    | b"set"
+                    | b"getOrNull"
+                    | b"map"
+                    | b"filter"
+                    | b"any"
+                    | b"first"
+                    | b"firstOrNull"
+            );
             if element == Type::Mixed && !kept {
                 return self.refuse(expression, "This method of a `List` of `Any?`");
             }
@@ -8171,7 +8184,15 @@ impl<'program> Front<'program, '_> {
                     | b"groupBy"),
                     Some(argument),
                     None,
-                ) => return self.walked(body, expression, walked, *list, element, Some(argument.value)),
+                ) => {
+                    let gives_one = matches!(walked, b"first" | b"firstOrNull");
+                    let found = self.walked(body, expression, walked, *list, element, Some(argument.value))?;
+                    if !gives_one {
+                        return Ok(found);
+                    }
+
+                    self.narrowed(body, expression, element, found)
+                }
                 (b"reversed", None, _) => {
                     let symbol = match element {
                         Type::Int | Type::Float => "sharp_list_reversed_words",
@@ -8746,12 +8767,19 @@ impl<'program> Front<'program, '_> {
                 return Ok(mir::Expression::Call(body.tables.merge_sort(element, kind), values));
             }
             Some(argument) => {
-                let kind = self.type_of(body, argument)?;
+                let mut kind = self.type_of(body, argument)?;
+                // A lambda over a `List` of a `T?` takes each element as the value of any type the list holds.
+                if element == Type::Mixed
+                    && matches!(argument, Expression::ArrowFunction(_) | Expression::Closure(_))
+                    && let Some((taken, returns)) = function_of(kind)
+                    && taken.len() == 1
+                {
+                    kind = function_type((vec![element], returns));
+                }
                 let taken = function_of(kind).filter(|(parameters, _)| *parameters == [element]);
                 let Some((_, Some(mut given))) = taken else {
                     return self.refuse(expression, "A function of this type over a collection");
                 };
-                let mut kind = kind;
                 // A `map` to a `T?` gives each value as a value of any type, which its `List` holds.
                 if name == b"map" && self.element_of(body, expression).ok() == Some(Type::Mixed) {
                     given = Type::Mixed;
