@@ -1,8 +1,9 @@
-//! PHP's resources. One holds a stream until it is closed, and keeps its number after.
+//! PHP's resources. One holds a stream or a process until it is closed, and keeps its number after.
 
 use std::cell::Cell;
 use std::cell::RefCell;
 
+use crate::child::Process;
 use crate::mixed::Mixed;
 use crate::stream;
 use crate::stream::Stream;
@@ -14,13 +15,19 @@ thread_local! {
     static NEXT: Cell<i64> = const { Cell::new(5) };
 }
 
-/// A `resource`, one pointer to a counted stream.
+/// A `resource`, one pointer to a counted stream or process.
 #[derive(Debug, Clone)]
 pub struct Resource(Reference);
 
 struct Held {
     id: i64,
-    stream: RefCell<Option<Stream>>,
+    holding: RefCell<Option<Holding>>,
+}
+
+enum Holding {
+    Stream(Stream),
+    /// The program, and the pipes `proc_close` closes before it waits.
+    Process(Process, Vec<Resource>),
 }
 
 impl Body for Held {}
@@ -28,9 +35,19 @@ impl Body for Held {}
 impl Resource {
     #[must_use]
     pub fn new(stream: Stream) -> Self {
+        Self::holding(Holding::Stream(stream))
+    }
+
+    /// The resource `proc_open` gives.
+    #[must_use]
+    pub fn process(process: Process, pipes: Vec<Self>) -> Self {
+        Self::holding(Holding::Process(process, pipes))
+    }
+
+    fn holding(holding: Holding) -> Self {
         let id = NEXT.replace(NEXT.get() + 1);
 
-        Self(Reference::new(Held { id, stream: RefCell::new(Some(stream)) }))
+        Self(Reference::new(Held { id, holding: RefCell::new(Some(holding)) }))
     }
 
     /// PHP's `STDIN`, `STDOUT` or `STDERR`, the resource 1, 2 or 3: one resource a program, which stays closed once it is
@@ -47,7 +64,8 @@ impl Resource {
             let place = held.get_mut(at)?;
             if place.is_none() {
                 let stream = stream::fopen(path, b"r+", &mut |_| {})?;
-                *place = Some(Self(Reference::new(Held { id, stream: RefCell::new(Some(stream)) })));
+                let holding = RefCell::new(Some(Holding::Stream(stream)));
+                *place = Some(Self(Reference::new(Held { id, holding })));
             }
 
             place.clone()
@@ -73,18 +91,56 @@ impl Resource {
 
     #[must_use]
     pub fn is_open(&self) -> bool {
-        self.held().stream.borrow().is_some()
+        self.held().holding.borrow().is_some()
     }
 
-    /// Runs `used` on the stream, and gives `None` once it is closed.
+    /// PHP's `get_resource_type` of it.
+    #[must_use]
+    pub fn kind(&self) -> &'static str {
+        match *self.held().holding.borrow() {
+            Some(Holding::Stream(_)) => "stream",
+            Some(Holding::Process(..)) => "process",
+            None => "Unknown",
+        }
+    }
+
+    /// Runs `used` on the stream, and gives `None` once it is closed, or where it holds none.
     pub fn with<R>(&self, used: impl FnOnce(&mut Stream) -> R) -> Option<R> {
-        self.held().stream.borrow_mut().as_mut().map(used)
+        match self.held().holding.borrow_mut().as_mut() {
+            Some(Holding::Stream(stream)) => Some(used(stream)),
+            _ => None,
+        }
+    }
+
+    /// Runs `used` on the process, and gives `None` once it is closed, or where it holds none.
+    pub fn with_process<R>(&self, used: impl FnOnce(&mut Process) -> R) -> Option<R> {
+        match self.held().holding.borrow_mut().as_mut() {
+            Some(Holding::Process(process, _)) => Some(used(process)),
+            _ => None,
+        }
+    }
+
+    /// PHP's `proc_close`: closes the pipes, waits for the program, and gives its exit code.
+    #[must_use]
+    pub fn close_process(&self) -> Option<i64> {
+        let mut holding = self.held().holding.borrow_mut();
+        if !matches!(*holding, Some(Holding::Process(..))) {
+            return None;
+        }
+        let Some(Holding::Process(process, pipes)) = holding.take() else {
+            return None;
+        };
+        for pipe in pipes {
+            pipe.close();
+        }
+
+        Some(process.proc_close())
     }
 
     /// PHP's `fclose`: whether the stream was open.
     #[expect(clippy::must_use_candidate, reason = "a program closes a stream without asking whether it was open")]
     pub fn close(&self) -> bool {
-        self.held().stream.take().is_some()
+        self.held().holding.take().is_some()
     }
 
     /// Whether both are holders of one resource.
