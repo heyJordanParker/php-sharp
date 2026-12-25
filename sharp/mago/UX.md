@@ -109,11 +109,11 @@ Goes to: the shell.
 Sees: `sharp task` prints each task with its arguments and description, without those whose name starts with an underscore, and exits 0.
 Goes to: the shell.
 
-## Run the tests (not built)
+## Run the tests
 Sees: the last line alone when every test passes, as "Test run with 3 tests passed after 0.041 seconds. Skipped 9,998 tests this edit can't reach.", and exit 0. When the edit reaches none it prints "No test to run. Skipped 10,001 tests this edit can't reach.", and exits 0. A failed test prints a block as it fails, with its class, file, line, both values and what it printed, exits 1, and runs again on the next `sharp test`. After 20 failed tests the run stops. The last line counts the failed, the passed and the tests that didn't run.
 Goes to: the shell.
 
-## Have an endless test stopped (not built)
+## Have an endless test stopped
 Sees: after 60 seconds, or the seconds `--test-timeout` gives, the test's block with "app/Orders.sharp:23: it ran past 60 seconds and was ended." The other tests run on, and the exit code is 1.
 Goes to: the shell.
 

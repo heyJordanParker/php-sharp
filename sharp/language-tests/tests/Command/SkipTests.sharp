@@ -46,7 +46,7 @@ public class SkipTests
 
         // One method of two, which fails its test until it is fixed.
         await this.edit(hello, "app/Shop/Price.sharp", `writeLine("12")`, `writeLine("13")`);
-        const failed = "✘ Test run with 1 test failed with 1 issue. Skipped 3 tests this edit can't reach.";
+        const failed = "✘ Test run with 1 test failed: 1 failed, 0 passed. Skipped 3 tests this edit can't reach.";
         Expect.that(await this.ran(hello) == failed);
         Expect.that(await this.ran(hello) == failed);
         await this.edit(hello, "app/Shop/Price.sharp", `writeLine("13")`, `writeLine("1" + "2")`);

@@ -124,7 +124,12 @@ pub fn run_sharp(main_start: Instant) -> Result<ExitCode, Error> {
     configure_colors(arguments.colors);
 
     let logger_start = Instant::now();
-    initialize_logger(LevelFilter::INFO, "MAGO_LOG", arguments.colors);
+    // A test run prints what failed, so its build says only what is wrong.
+    let level = match &arguments.command {
+        SharpCommand::Test(test) if !test.no_run => LevelFilter::WARN,
+        _ => LevelFilter::INFO,
+    };
+    initialize_logger(level, "MAGO_LOG", arguments.colors);
     let logger_duration = logger_start.elapsed();
 
     // From here on `enabled!(Level::TRACE)` reflects the real subscriber.

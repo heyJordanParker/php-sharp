@@ -68,8 +68,8 @@
 - A PHP# developer can keep a project running and restart it when a file changes.
 - A PHP# developer can run the tests an edit can reach, and see how many it skipped.
 - A PHP# developer can run all of a project's tests.
-- A PHP# developer can see each failed test with its place, both values and what it printed. (not built)
-- A PHP# developer can have a test that never ends stopped, failed and named. (not built)
+- A PHP# developer can see each failed test with its place, both values and what it printed.
+- A PHP# developer can have a test that never ends stopped, failed and named.
 - A PHP# developer can test an app against a real database or server.
 - A PHP# developer can be sure a test reaches nothing real that its test module doesn't bind.
 - A PHP# developer can have a test of two calls at once run in every order the calls can take. (not built)

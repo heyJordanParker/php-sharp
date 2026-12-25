@@ -43,12 +43,21 @@ function test_cases(): array
     return $cases;
 }
 
+// What a test that ran past its limit was doing: the places in the project's own code, the innermost first.
+pcntl_async_signals(true);
+pcntl_signal(SIGTERM, function () use (&$running) {
+    $stack = array_values(array_filter((new Exception())->getTrace(), fn ($step) => isset($step['file']) && $step['file'] !== __FILE__));
+    echo "\n", json_encode(['at' => $running, 'stuck' => array_map(fn ($step) => $step['file'] . ':' . $step['line'], $stack)]), "\n";
+    exit(1);
+});
 $mode = $_SERVER['argv'][1] ?? '';
 if ($mode === 'run') {
     $share = (int) $_SERVER['argv'][2];
     $of = (int) $_SERVER['argv'][3];
     // The cases are dealt in turn, so a slow class spreads over the processes.
-    $mine = array_filter(test_cases(), fn (int $at): bool => $at % $of === $share, ARRAY_FILTER_USE_KEY);
+    $from = (int) getenv('SHARP_TEST_FROM');
+    $detailed = getenv('SHARP_TEST_DETAILED') !== false;
+    $mine = array_filter(test_cases(), fn (int $at): bool => $at % $of === $share && $at >= $from, ARRAY_FILTER_USE_KEY);
     // Named before the first one runs, so each one this process ends without reporting still fails. The line break
     // ends whatever loading a class printed.
     $named = [];
@@ -56,11 +65,13 @@ if ($mode === 'run') {
         $named[] = ['at' => $at, 'label' => $label, 'test' => $test];
     }
     echo "\n", json_encode(['cases' => $named]), "\n";
-    foreach ($mine as $at => [$class, $method, $values, , , $failure]) {
+    foreach ($mine as $at => [$class, $method, $values, $label, , $failure]) {
         if ($failure !== null) {
             echo json_encode(['at' => $at, 'failure' => $failure]), "\n";
             continue;
         }
+        $running = $at;
+        echo json_encode(['at' => $at, 'starts' => $label]), "\n";
         try {
             $object = new $class();
             $filled = method_exists($object, '__sharpStartTest');
@@ -77,10 +88,13 @@ if ($mode === 'run') {
         } catch (Throwable $thrown) {
             $expected = $thrown instanceof Sharp\Testing\ExpectationFailed;
             $frame = $expected ? (array_values(array_filter($thrown->getTrace(), fn ($step) => isset($step['file'])))[0] ?? []) : [];
-            $failure = ($frame['file'] ?? $thrown->getFile()) . ':' . ($frame['line'] ?? $thrown->getLine()) . ': '
-                . ($expected ? $thrown->getMessage() : $thrown::class . ': ' . $thrown->getMessage());
+            $said = $expected
+                ? preg_replace('/^Expectation failed: /', '', ($detailed ? $thrown->full : null) ?? $thrown->getMessage())
+                : $thrown::class . ': ' . $thrown->getMessage();
+            $failure = ($frame['file'] ?? $thrown->getFile()) . ':' . ($frame['line'] ?? $thrown->getLine()) . ': ' . $said;
         }
-        echo json_encode(['at' => $at, 'failure' => $failure]), "\n";
+        // The line break ends whatever the test printed.
+        echo "\n", json_encode(['at' => $at, 'failure' => $failure]), "\n";
     }
     exit(0);
 }
