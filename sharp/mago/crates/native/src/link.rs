@@ -46,7 +46,7 @@ pub fn link(object: &Path, runtime: &Path, system: &System, executable: &Path) -
                 .chain(["-lSystem".to_owned(), "-liconv".to_owned()])
                 .collect()
         }
-        System::Musl { libraries } => ["ld.lld", "-static", "--gc-sections", "-o"]
+        System::Musl { libraries } => ["ld.lld", "-static", "--gc-sections", "--eh-frame-hdr", "-o"]
             .into_iter()
             .map(str::to_owned)
             .chain([text(executable), text(&libraries.join("crt1.o")), text(&libraries.join("crti.o"))])
