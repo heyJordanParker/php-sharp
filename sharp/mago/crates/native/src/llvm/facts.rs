@@ -39,6 +39,8 @@ pub(super) fn write<'context>(
                     integer.const_int(facts.flags, false).into(),
                     optional(&facts.base).into(),
                     optional(&facts.backing).into(),
+                    optional(&facts.family).into(),
+                    optional(&facts.tag).into(),
                     list.as_pointer_value().into(),
                     integer.const_int(facts.interfaces.len() as u64, false).into(),
                 ],
@@ -47,7 +49,16 @@ pub(super) fn write<'context>(
         })
         .collect();
     let shape = context.struct_type(
-        &[pointer.into(), integer.into(), pointer.into(), pointer.into(), pointer.into(), integer.into()],
+        &[
+            pointer.into(),
+            integer.into(),
+            pointer.into(),
+            pointer.into(),
+            pointer.into(),
+            pointer.into(),
+            pointer.into(),
+            integer.into(),
+        ],
         false,
     );
     let all = shape.const_array(&records);

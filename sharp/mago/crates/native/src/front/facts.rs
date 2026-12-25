@@ -55,7 +55,18 @@ impl<'program> Front<'_, 'program> {
         body: &mut Body<'_>,
         name: &[u8],
         object: &Expression<'program>,
+        argument: Option<&Expression<'program>>,
     ) -> Result<Option<mir::Expression>, Unsupported> {
+        if let Some(argument) = argument {
+            if name != b"withTag" {
+                return Ok(None);
+            }
+            let value = self.expression(body, object)?;
+            let tag = self.expression(body, argument)?;
+            let arguments = vec![mir::Expression::Facts, value, tag];
+
+            return Ok(Some(mir::Expression::Runtime("sharp_class_with_tag", Type::Text.maybe(), arguments)));
+        }
         if name == b"enumCases" {
             return self.enum_cases(body, object).map(Some);
         }
@@ -78,6 +89,7 @@ impl<'program> Front<'_, 'program> {
             b"isEnum" => ("sharp_class_has", Type::Bool, Some(ENUM)),
             b"baseType" => ("sharp_class_base", Type::Text.maybe(), None),
             b"enumBackingType" => ("sharp_class_backing", Type::Text.maybe(), None),
+            b"tag" => ("sharp_class_tag", Type::Text.maybe(), None),
             b"genericDefinition" => ("sharp_class_definition", Type::Text.maybe(), None),
             b"interfaces" => ("sharp_class_interfaces", Type::List(Element::Counted), None),
             _ => return Ok(None),
@@ -202,7 +214,8 @@ pub(super) fn records<'instance>(
             continue;
         };
         // An enum whose cases carry data is an abstract class, and each of its cases a struct that extends it.
-        let case = enum_of(templates, &instance).is_some();
+        let owner = enum_of(templates, &instance);
+        let case = owner.is_some();
         let mut flags = 0;
         if template.is_abstract || (template.kind == Kind::Union && !case) {
             flags |= ABSTRACT;
@@ -222,7 +235,30 @@ pub(super) fn records<'instance>(
         let base =
             base_of(templates, &instance).and_then(|base| type_text(templates, interfaces, &Concrete::Object(base)));
         let listed = listed(templates, interfaces, &instance).into_iter().map(|(text, _)| text).collect();
-        let record = mir::Facts { value: value.clone(), flags, base, backing: backing(template), interfaces: listed };
+        // A backed machine's case is a variant of its machine by its value, when no `[Tag]` family holds it.
+        let variant = template.variant.clone().or_else(|| {
+            let tag = match template.value.as_ref()? {
+                mir::CaseValue::Int(value) => value.to_string().into_bytes(),
+                mir::CaseValue::Text(value) => value.clone(),
+            };
+
+            Some((owner.as_ref()?.class.clone(), tag))
+        });
+        let family = variant.as_ref().and_then(|(family, _)| {
+            let family = Instance { class: family.clone(), arguments: Vec::new() };
+
+            type_text(templates, interfaces, &Concrete::Object(family))
+        });
+        let tag = variant.map(|(_, tag)| tag);
+        let record = mir::Facts {
+            value: value.clone(),
+            flags,
+            base,
+            backing: backing(template),
+            family,
+            tag,
+            interfaces: listed,
+        };
         records.insert(value, record);
     }
 
