@@ -25,14 +25,11 @@ define('PARTS', $parts);
 // `$answer` is what `$code` leaves to show, where `$code` is statements and not the call alone.
 function run(string $name, string $size, string $code, array $given = [], ?Closure $shown = null, string $answer = ''): void
 {
-    $rows = getenv('SPEED_ROWS');
-    if ($rows !== false && !in_array("$name/$size", explode(' ', $rows), true)) {
-        return;
-    }
     $rounds = eval("return static function (int \$calls, array \$given) { extract(\$given); while (\$calls--) { $code; } };");
     $value = eval('extract($given); ' . ($answer === '' ? "return $code;" : "$code; return $answer;"));
-    // A row of another part has run once, so what it leaves behind is there for a later row.
-    if (crc32($name) % PARTS !== PART) {
+    // A row this process does not time has run once, so what it leaves behind is there for a later row.
+    $rows = getenv('SPEED_ROWS');
+    if (crc32($name) % PARTS !== PART || ($rows !== false && !in_array("$name/$size", explode(' ', $rows), true))) {
         return;
     }
     $calls = 1;
