@@ -58,7 +58,7 @@ pub const HEADER: Layout = Layout {
 
 pub const TABLE: Layout = Layout {
     name: "table",
-    offsets: &[offset_of!(Table, free), offset_of!(Table, visit)],
+    offsets: &[offset_of!(Table, free), offset_of!(Table, visit), offset_of!(Table, json)],
     size: Some(size_of::<Table>()),
 };
 
