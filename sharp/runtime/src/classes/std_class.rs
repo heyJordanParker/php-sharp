@@ -109,13 +109,47 @@ pub fn to_array(value: &Mixed) -> Array {
     }
 }
 
-/// What a `foreach` over the value runs over: an object's properties, and any other value as it is.
+/// Where the entry a `foreach` over the value stands on next is, at the place `from` or after it, or -1 past the last.
+/// An object's properties are read as they are now, so the loop sees what it adds to them.
 #[must_use]
-pub fn iterated(value: &Mixed) -> Mixed {
-    match value {
-        Mixed::Object(held) if held.properties().is_some() => Mixed::Array(to_array(value)),
-        value => value.clone(),
+pub fn next(subject: &Mixed, from: i64) -> i64 {
+    let found = entry(subject, from).map(|(at, _, _)| at);
+    if found.is_none() && from == 0 && !matches!(subject, Mixed::Array(_) | Mixed::Object(_)) {
+        let given = names::type_name(subject);
+        names::warn(&format!("foreach() argument must be of type array|object, {given} given"));
     }
+
+    found.map_or(-1, |at| i64::try_from(at).unwrap_or(-1))
+}
+
+/// The key of the entry at the place `next` gave.
+#[must_use]
+pub fn key(subject: &Mixed, at: i64) -> Mixed {
+    entry(subject, at).map_or(Mixed::Null, |(_, key, _)| match key {
+        Key::Word(word) => Mixed::Int(word),
+        Key::Text(name) => Mixed::String(name),
+    })
+}
+
+/// The value of the entry at the place `next` gave.
+#[must_use]
+pub fn value(subject: &Mixed, at: i64) -> Mixed {
+    entry(subject, at).map_or(Mixed::Null, |(_, _, value)| value)
+}
+
+fn entry(subject: &Mixed, from: i64) -> Option<(usize, Key, Mixed)> {
+    let from = usize::try_from(from).ok()?;
+    let found = match subject {
+        Mixed::Array(array) => array.entry_from(from),
+        Mixed::Object(object) => {
+            let properties = object.properties().unwrap_or_else(|| panic!("a `foreach` over a declared class"));
+            properties.entry_from(from)
+        }
+        _ => None,
+    };
+
+    // `entry_from` gives the place after the entry.
+    found.map(|(after, key, value)| (after - 1, key, value))
 }
 
 fn shown(name: &Text) -> std::borrow::Cow<'_, str> {
@@ -190,13 +224,38 @@ pub unsafe extern "C" fn sharp_to_array(value: *const Slot) -> names::Words {
 
 /// # Safety
 ///
-/// `value` points at one value.
+/// `subject` and `at` each point at one value.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn sharp_iterated(value: *const Slot) -> names::Words {
+pub unsafe extern "C" fn sharp_iteration_next(subject: *const Slot, at: *const Slot) -> names::Words {
     // SAFETY: the caller's contract above.
-    let value = borrowed(unsafe { &*value });
+    let (subject, at) = unsafe { (borrowed(&*subject), borrowed(&*at)) };
+    let at = crate::compiled::int(&at);
 
-    names::Words::new(iterated(&value))
+    names::Words::new(Mixed::Int(next(&subject, at)))
+}
+
+/// # Safety
+///
+/// `subject` and `at` each point at one value.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_iteration_key(subject: *const Slot, at: *const Slot) -> names::Words {
+    // SAFETY: the caller's contract above.
+    let (subject, at) = unsafe { (borrowed(&*subject), borrowed(&*at)) };
+    let at = crate::compiled::int(&at);
+
+    names::Words::new(key(&subject, at))
+}
+
+/// # Safety
+///
+/// `subject` and `at` each point at one value.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_iteration_value(subject: *const Slot, at: *const Slot) -> names::Words {
+    // SAFETY: the caller's contract above.
+    let (subject, at) = unsafe { (borrowed(&*subject), borrowed(&*at)) };
+    let at = crate::compiled::int(&at);
+
+    names::Words::new(value(&subject, at))
 }
 
 #[unsafe(no_mangle)]
