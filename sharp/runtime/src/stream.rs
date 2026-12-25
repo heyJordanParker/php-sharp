@@ -11,8 +11,13 @@ use std::os::fd::AsFd;
 use std::os::fd::AsRawFd;
 use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStringExt;
+use std::os::unix::fs::FileTypeExt;
 
 use crate::Warn;
+use crate::mixed::Array;
+use crate::mixed::Mixed;
+use crate::value::Key;
+use crate::value::Text;
 
 /// The bytes PHP reads from a file at a time.
 const CHUNK: usize = 8192;
@@ -30,6 +35,17 @@ pub struct Stream {
     /// The names `opendir` read, and the next `readdir` gives, of a directory's stream.
     entries: std::vec::IntoIter<Vec<u8>>,
     listed: Vec<Vec<u8>>,
+    opened: Opened,
+}
+
+/// How a stream was opened, which `stream_get_meta_data` tells.
+#[derive(Debug)]
+struct Opened {
+    /// The wrapper's name, of a stream a path opened.
+    wrapper: Option<&'static str>,
+    kind: &'static str,
+    mode: Vec<u8>,
+    uri: Option<Vec<u8>>,
 }
 
 /// PHP's `fopen` of a local file or of one of the `php://` streams of a command line, or `None` where it returns false.
@@ -52,7 +68,7 @@ pub fn fopen(path: &[u8], mode: &[u8], warn: &mut Warn<'_>) -> Option<Stream> {
     };
     let standard = |descriptor: std::io::Result<OwnedFd>| descriptor.map(File::from);
     let opened = match path {
-        b"php://memory" | b"php://temp" => return tmpfile(),
+        b"php://memory" | b"php://temp" => return held(path, mode),
         b"php://stdin" => standard(std::io::stdin().as_fd().try_clone_to_owned()),
         b"php://stdout" => standard(std::io::stdout().as_fd().try_clone_to_owned()),
         b"php://stderr" => standard(std::io::stderr().as_fd().try_clone_to_owned()),
@@ -63,7 +79,11 @@ pub fn fopen(path: &[u8], mode: &[u8], warn: &mut Warn<'_>) -> Option<Stream> {
         Ok(file) => {
             let echoed = matches!(path, b"php://stdout" | b"php://stderr");
 
-            Some(Stream { echoed, ..Stream::of(file) })
+            let wrapper = if path.starts_with(b"php://") { "PHP" } else { "plainfile" };
+            let opened =
+                Opened { wrapper: Some(wrapper), kind: "STDIO", mode: mode.to_vec(), uri: Some(path.to_vec()) };
+
+            Some(Stream { echoed, opened, ..Stream::of(file) })
         }
         Err(error) => {
             warn(&said(&crate::file::reason(&error)));
@@ -71,6 +91,21 @@ pub fn fopen(path: &[u8], mode: &[u8], warn: &mut Warn<'_>) -> Option<Stream> {
             None
         }
     }
+}
+
+/// `php://memory` or `php://temp`, which a file that is gone once closed holds.
+fn held(path: &[u8], mode: &[u8]) -> Option<Stream> {
+    let kind = if path.ends_with(b"temp") { "TEMP" } else { "MEMORY" };
+    let mode: &[u8] = if mode.contains(&b'a') {
+        b"a+b"
+    } else if mode.contains(&b'w') || mode.contains(&b'+') {
+        b"w+b"
+    } else {
+        b"rb"
+    };
+    let opened = Opened { wrapper: Some("PHP"), kind, mode: mode.to_vec(), uri: Some(path.to_vec()) };
+
+    tmpfile().map(|stream| Stream { opened, ..stream })
 }
 
 /// PHP's `tmpfile`: a new file, open to write and read, which is gone once closed.
@@ -84,11 +119,12 @@ pub fn tmpfile() -> Option<Stream> {
         return None;
     }
     name.pop();
+    let opened = Opened { wrapper: Some("plainfile"), kind: "STDIO", mode: b"r+b".to_vec(), uri: Some(name.clone()) };
     let removed = std::fs::remove_file(std::ffi::OsString::from_vec(name));
     // SAFETY: the call above opened the descriptor, which nothing else holds.
     let file = unsafe { <File as std::os::fd::FromRawFd>::from_raw_fd(descriptor) };
 
-    removed.ok().map(|()| Stream::of(file))
+    removed.ok().map(|()| Stream { opened, ..Stream::of(file) })
 }
 
 /// The names in the directory, `.` and `..` among them, in the order the system gives them.
@@ -107,7 +143,11 @@ fn entries(path: &[u8]) -> std::io::Result<Vec<Vec<u8>>> {
 pub fn opendir(path: &[u8], warn: &mut Warn<'_>) -> Option<Stream> {
     let opened = entries(path).and_then(|listed| Ok((File::open(crate::file::local(path))?, listed)));
     match opened {
-        Ok((file, listed)) => Some(Stream { entries: listed.clone().into_iter(), listed, ..Stream::of(file) }),
+        Ok((file, listed)) => {
+            let opened = Opened { wrapper: Some("plainfile"), kind: "dir", mode: b"r".to_vec(), uri: None };
+
+            Some(Stream { entries: listed.clone().into_iter(), listed, opened, ..Stream::of(file) })
+        }
         Err(error) => {
             let (path, why) = (String::from_utf8_lossy(path), crate::file::reason(&error));
             warn(&format!("opendir({path}): Failed to open directory: {why}"));
@@ -143,7 +183,12 @@ pub fn scandir(path: &[u8], order: i64, warn: &mut Warn<'_>) -> Option<Vec<Vec<u
 
 impl From<OwnedFd> for Stream {
     fn from(descriptor: OwnedFd) -> Self {
-        Stream::of(File::from(descriptor))
+        let mut stream = Stream::of(File::from(descriptor));
+        if stream.flags() & libc::O_ACCMODE == libc::O_WRONLY {
+            stream.opened.mode = b"w".to_vec();
+        }
+
+        stream
     }
 }
 
@@ -151,7 +196,45 @@ impl Stream {
     fn of(file: File) -> Self {
         let (entries, listed) = (Vec::new().into_iter(), Vec::new());
 
-        Self { file, buffer: Vec::new(), at: 0, ended: false, echoed: false, entries, listed }
+        let opened = Opened { wrapper: None, kind: "STDIO", mode: b"r".to_vec(), uri: None };
+
+        Self { file, buffer: Vec::new(), at: 0, ended: false, echoed: false, entries, listed, opened }
+    }
+
+    fn flags(&self) -> libc::c_int {
+        // SAFETY: the descriptor is the file's own.
+        unsafe { libc::fcntl(self.file.as_raw_fd(), libc::F_GETFL) }
+    }
+
+    /// PHP's `stream_get_meta_data`.
+    #[must_use]
+    pub fn stream_get_meta_data(&self) -> Array {
+        let mut told = Array::new();
+        let mut tell = |name: &str, value: Mixed| told.insert(Key::Text(Text::new(name.as_bytes().to_vec())), value);
+        let text = |text: &[u8]| Mixed::text(text);
+        // PHP's temporary stream says these of itself, and nothing else does.
+        if self.opened.kind != "TEMP" {
+            tell("timed_out", Mixed::Bool(false));
+            tell("blocked", Mixed::Bool(self.flags() & libc::O_NONBLOCK == 0));
+            tell("eof", Mixed::Bool(self.feof()));
+        }
+        if let Some(wrapper) = self.opened.wrapper {
+            tell("wrapper_type", text(wrapper.as_bytes()));
+        }
+        tell("stream_type", text(self.opened.kind.as_bytes()));
+        tell("mode", text(&self.opened.mode));
+        tell("unread_bytes", Mixed::Int((self.buffer.len() - self.at) as i64));
+        let seekable = self.file.metadata().is_ok_and(|found| {
+            let kind = found.file_type();
+
+            !(kind.is_fifo() || kind.is_socket() || kind.is_char_device())
+        });
+        tell("seekable", Mixed::Bool(seekable));
+        if let Some(uri) = &self.opened.uri {
+            tell("uri", text(uri));
+        }
+
+        told
     }
 
     /// PHP's `fseek`, where `whence` is C's: whether the stream moved there.
@@ -368,11 +451,10 @@ impl Stream {
     /// PHP's `stream_set_blocking`.
     pub fn stream_set_blocking(&mut self, blocking: bool) -> bool {
         let descriptor = self.file.as_raw_fd();
-        // SAFETY: the descriptor is the file's own.
-        let flags = unsafe { libc::fcntl(descriptor, libc::F_GETFL) };
+        let flags = self.flags();
         let flags = if blocking { flags & !libc::O_NONBLOCK } else { flags | libc::O_NONBLOCK };
 
-        // SAFETY: as above.
+        // SAFETY: the descriptor is the file's own.
         unsafe { libc::fcntl(descriptor, libc::F_SETFL, flags) == 0 }
     }
 
