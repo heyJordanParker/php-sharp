@@ -216,7 +216,7 @@ impl Named {
             let classes: [&[u8]; 3] = [b"sharp\\constructor", b"sharp\\parameter", b"sharp\\visibility"];
             self.made.extend(classes.map(<[u8]>::to_vec));
         }
-        let reflecting: [(&str, &[u8]); 11] = [
+        let reflecting: [(&str, &[u8]); 12] = [
             ("properties", b"sharp\\property"),
             ("fields", b"sharp\\field"),
             ("property", b"sharp\\property"),
@@ -228,6 +228,7 @@ impl Named {
             ("parameters", b"sharp\\parameter"),
             ("constants", b"sharp\\constant"),
             ("attributeData", b"sharp\\attributedata"),
+            ("tupleElements", b"sharp\\tupleelement"),
         ];
         for (member, class) in reflecting {
             let calls = Node::Program(program).filter_map(|node| match node {

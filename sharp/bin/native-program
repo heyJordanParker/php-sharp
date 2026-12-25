@@ -7940,7 +7940,7 @@ count int false false true int
 OUTPUT
 echo "The native program's generic definition ran as expected."
 
-# A property of a named tuple type keeps the names in its class value, spec sections 25 and 30.
+# The elements of a tuple type, and the names a property of a named tuple type keeps, spec sections 25 and 30.
 cd "$project"
 "$sharp" new console tuple-names-app
 cd tuple-names-app
@@ -7948,6 +7948,7 @@ cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
 import Sharp.IO.Console;
+import Sharp.TupleElement;
 
 public class Commands
 {
@@ -7955,11 +7956,22 @@ public class Commands
 
     public void main()
     {
-        this.console.writeLine(typeof([string method, int count]).name());
-        this.console.writeLine(typeof([string, int?]).name());
-        this.console.writeLine(typeof(Holder).properties()[0].type.name());
-        this.console.writeLine(`${typeof(Holder).properties()[0].type == typeof([string method, int count])}`);
-        this.console.writeLine(`${typeof([string, int]) == typeof([string method, int count])}`);
+        this.said(typeof([string method, int count]).tupleElements());
+        this.said(typeof(Holder).properties()[0].type.tupleElements());
+        this.said(typeof([Map<string, int> sizes, Function<int(string, int)> read, int?]).tupleElements());
+        this.said(typeof(Holder).properties()[1].type.tupleElements());
+        this.said(typeof(int).tupleElements());
+        this.said(typeof(Holder).properties()[2].type.tupleElements());
+        this.console.writeLine(typeof(Holder).properties()[2].type.name());
+        this.console.writeLine(typeof([Line line, int n]).name());
+    }
+
+    private void said(List<TupleElement> elements)
+    {
+        this.console.writeLine(`${elements.count()}`);
+        for (const element of elements) {
+            this.console.writeLine(`${element.name ?? "-"} ${element.type.name()}`);
+        }
     }
 }
 SHARP
@@ -7969,16 +7981,37 @@ namespace App;
 internal class Holder
 {
     public [string method, int count] pair { get; set; } = ["get", 1];
+    public [Map<string, int> sizes, int? last]? other { get; set; } = null;
+    public [Line line, List<Line> lines]? order { get; set; } = null;
 }
+SHARP
+cat > app/Line.sharp <<'SHARP'
+namespace App;
+
+internal class Line {}
 SHARP
 "$sharp" debug native "$project/tuple-names" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
 "$project/tuple-names" > tuple-names.out
 diff - tuple-names.out <<'OUTPUT'
-[string, int]
-[string, int?]
-[string method, int count]
-false
-true
+2
+- string
+- int
+2
+method string
+count int
+3
+- Map<string, int>
+- Function<int(string, int)>
+- int?
+2
+sizes Map<string, int>
+last int?
+0
+2
+line App.Line
+lines List<App.Line>
+[App.Line line, List<App.Line> lines]?
+[App.Line, int]
 OUTPUT
 echo "The native program's tuple names ran as expected."
 
