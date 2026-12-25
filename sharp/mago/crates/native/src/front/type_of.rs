@@ -108,7 +108,9 @@ impl<'program> Front<'_, 'program> {
     ) -> Result<mir::Expression, Unsupported> {
         let tables = body.tables;
         let found = self.class_of(body, value).map(Concrete::Object);
-        if found.and_then(|found| type_text(&tables.templates, &tables.interfaces, &found)).is_none() {
+        // `EnumCase` holds its case as an `Object`, whose table has its class value.
+        let held = self.checked.file().is_standard_library && self.type_of(body, value)? == Type::Object;
+        if !held && found.and_then(|found| type_text(&tables.templates, &tables.interfaces, &found)).is_none() {
             return self.refuse(expression, "A `Class.of` of a value of this type");
         }
 
