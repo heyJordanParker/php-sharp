@@ -1519,7 +1519,10 @@ check_library_tests() {
   mkdir -p "$libexec/library-code"
   cp -R "$build_dir/install/bin/library-code/." "$libexec/library-code"
   cp -R "$(dirname "$sharp_executable")/analysis-code/." "$libexec/library-code"
-  if ! "$install/bin/sharp" --no-version-check --colors never --workspace "$scratch/composer" test; then
+  # sharp test passes a project it finds no test in, so the step also asks for a count above zero.
+  local ran="$scratch/ran"
+  if ! "$install/bin/sharp" --no-version-check --colors never --workspace "$scratch/composer" test | tee "$ran" \
+    || ! grep -qE 'Test run with [1-9][0-9,]* tests? passed' "$ran"; then
     failed+=("sharp test in sharp/composer")
   fi
 }
