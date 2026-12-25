@@ -1982,6 +1982,43 @@ fn a_compile_after_an_edit_that_reaches_one_method_of_a_file_compiles_it_as_a_fi
     assert_eq!(whole(&warm_compiled), whole(&compile(&mut analyzed_for_lowering(&edited), empty_stamp)));
 }
 
+/// A compile after an edit of a file a law reaches gives the checker what a first build gives it, and analyzes no file
+/// again to translate one whose compiled code it kept.
+#[test]
+fn a_compile_gives_the_law_checker_the_kept_text_of_each_file_it_kept() {
+    let money = "namespace App.Shared;\n\npublic class Money\n{\n    public static int kept(int a) => Digits.keep(a);\n\n    law keeps(int a) => Money.kept(a) == a;\n}\n";
+    let digits = "namespace App.Shared;\n\npublic class Digits\n{\n    public static int keep(int a) => a;\n}\n";
+    let longer = digits.replace("=> a;", "=> a + 0;");
+    let before = project(&[("app/Shared/Money.sharp", money), ("app/Shared/Digits.sharp", digits)]);
+    let edited = project(&[("app/Shared/Money.sharp", money), ("app/Shared/Digits.sharp", longer.as_str())]);
+    let checked = |service: &mut IncrementalAnalysisService, last, previous: &BTreeMap<String, Compilation>| {
+        let mut handed = Vec::new();
+        let (compiled, kept, _) = compile_keeping_checked(
+            service,
+            last,
+            previous,
+            empty_stamp,
+            |_| false,
+            |translations, _, _| {
+                handed.extend(translations.iter().map(|translation| format!("{translation:?}")));
+                Ok(HashMap::default())
+            },
+        );
+        handed.sort();
+
+        (compiled, kept, handed)
+    };
+    let mut warm = analyzed_for_lowering(&before);
+    let (compiled, kept, _) = checked(&mut warm, CompiledFiles::default(), &BTreeMap::new());
+    warm.update_database(edited.read_only());
+    warm.analyze_incremental(None).expect("the warm path runs");
+    let (_, _, warm_handed) = checked(&mut warm, kept, &compiled);
+
+    assert_eq!(analyzed_to_lower(&warm), BTreeSet::new());
+    let mut first = analyzed_for_lowering(&edited);
+    assert_eq!(warm_handed, checked(&mut first, CompiledFiles::default(), &BTreeMap::new()).2);
+}
+
 /// An edit of a method's signature asks only the method of another file that calls it, and finds what a first build does.
 #[test]
 fn an_edit_of_a_signature_asks_only_the_method_that_reads_it() {
