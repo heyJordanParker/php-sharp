@@ -317,9 +317,9 @@ fn emit<'context>(
     let literal = literal_table(context, module)?;
     let facts = facts::write(context, module, literal, &program.facts);
     for (class, layout) in program.classes.iter().zip(&mut classes) {
-        let json = match &class.json {
-            Some(json) => any::described(context, module, layout, json)?,
-            None => pointer.const_null(),
+        let json = match (&class.json, class.writes) {
+            (None, None) => pointer.const_null(),
+            (json, writes) => any::described(context, module, layout, json.as_ref(), writes, &functions)?,
         };
         let value = class
             .value
