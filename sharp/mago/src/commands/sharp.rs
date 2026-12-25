@@ -42,6 +42,7 @@ use crate::commands::project::NewProjectCommand;
 use crate::commands::project::TestCommand;
 use crate::commands::project::WEB;
 use crate::commands::publish::PublishCommand;
+use crate::commands::rename::RenameCommand;
 use crate::commands::remove::RemoveCommand;
 use crate::commands::restore::RestoreCommand;
 use crate::commands::run::DatabaseCommand;
@@ -268,6 +269,12 @@ pub enum SharpCommand {
     /// **Usage**: `sharp show <name>`
     #[command(name = "show")]
     Show(ShowCommand),
+
+    /// Rename a declaration and every use of it.
+    ///
+    /// **Usage**: `sharp rename <name> <new name>`
+    #[command(name = "rename")]
+    Rename(RenameCommand),
 }
 
 /// The checks that show what the checker sees.
