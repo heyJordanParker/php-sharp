@@ -1767,15 +1767,61 @@ const BOOT_WITH_CONSTANTS: &str = "<?php\n\nnamespace App;\n\nfinal class Boot\n
                                     for ($i = 0; $i < 60; $i++) {\n            \
                                     require_once __DIR__ . \"/constants/c$i.php\";\n        }\n\n        return 1;\n    }\n}\n";
 
+/// opcache turns its JIT off, with a warning, when a user opcode handler is in place as it starts, so the server and
+/// `php-http run` put their fetch handler on after it.
+#[test]
+fn the_server_and_run_keep_opcache_s_jit_on() {
+    let index = "namespace App;\n\nimport Sharp.Net.HttpContext;\n\nextern Jit uses any;\n\npublic class Web\n{\n    \
+                 public void main(HttpContext context)\n    {\n        context.response.write(Jit.on());\n    }\n}\n";
+    let jit = "<?php\n\nnamespace App;\n\nfinal class Jit\n{\n    public static function on(): string\n    {\n        \
+               return var_export(opcache_get_status(false)['jit']['on'] ?? null, true);\n    }\n}\n";
+    // The thread-safe engine has no JIT on macOS, so its status holds no `jit`.
+    let on = if cfg!(target_os = "macos") { "NULL" } else { "true" };
+    for mode in ["function", "tracing"] {
+        let project = Project::new("jit-on", &[("app/Jit.php", jit), ("app/Web.sharp", index)]);
+        project.write(
+            "vendor/autoload.php",
+            "<?php\n\nrequire_once dirname(__DIR__) . '/app/Jit.php';\n\
+             require_once __DIR__ . '/composer/autoload_real.php';\n\
+             require_once __DIR__ . '/heyjordanparker/php-sharp-composer/autoload.php';\n",
+        );
+        project.write("script.php", "<?php\n\nrequire __DIR__ . '/app/Jit.php';\n\necho App\\Jit::on();\n");
+        let settings = format!("opcache.enable_cli=1\nopcache.jit={mode}\nopcache.jit_buffer_size=64M\n");
+        project.write("ini/opcache.ini", &settings);
+        let ini = project.root.join("ini");
+        let variables = [("PHP_INI_SCAN_DIR", ini.to_str().expect("a UTF-8 path"))];
+        let server = Server::serving(&project.root.join("app/Web.sharp"), &variables);
+        let served = server.get("/", &[]).body;
+        let logged = server.stderr.lock().expect("the stderr buffer").clone();
+        drop(server);
+
+        let ran = Command::new(std::env::var("PHP_HTTP").expect("PHP_HTTP names the php-http binary under test"))
+            .arg("run")
+            .arg(project.root.join("script.php"))
+            .envs(variables)
+            .output()
+            .expect("php-http runs");
+
+        assert_eq!(served, on, "{mode}: {logged}");
+        assert_eq!(String::from_utf8_lossy(&ran.stdout), on, "{mode}: {ran:?}");
+    }
+}
+
 /// A server keeps in opcache's file cache the handler each script it compiles names, and `php-http run` loads the same
 /// folder, so it runs the script with that handler too: here one that reads `$_SERVER`, which crashed it with a
-/// segmentation fault.
+/// segmentation fault. With the JIT on too, which no start turns off.
 #[test]
 fn run_runs_a_script_the_server_saved_in_opcache_s_file_cache() {
     let index = "namespace App;\n\nimport Sharp.Net.HttpContext;\n\nextern Name uses any;\n\npublic class Web\n{\n    \
                  public void main(HttpContext context)\n    {\n        context.response.write(Name.of());\n    }\n}\n";
     let name = "<?php\n\nnamespace App;\n\nfinal class Name\n{\n    public static function of(): string\n    {\n        \
                 return $_SERVER['REQUEST_METHOD'] ?? 'no request';\n    }\n}\n";
+    for jit in ["disable", "tracing"] {
+        run_a_saved_script(jit, index, name);
+    }
+}
+
+fn run_a_saved_script(jit: &str, index: &str, name: &str) {
     let project = Project::new("file-cache-run", &[("app/Name.php", name), ("app/Web.sharp", index)]);
     project.write(
         "vendor/autoload.php",
@@ -1790,7 +1836,8 @@ fn run_runs_a_script_the_server_saved_in_opcache_s_file_cache() {
     project.write(
         "ini/opcache.ini",
         &format!(
-            "opcache.enable_cli=1\nopcache.file_cache={}\nopcache.file_update_protection=0\nopcache.jit=disable\n",
+            "opcache.enable_cli=1\nopcache.file_cache={}\nopcache.file_update_protection=0\nopcache.jit={jit}\n\
+             opcache.jit_buffer_size=64M\n",
             cache.display()
         ),
     );
