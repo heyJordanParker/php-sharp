@@ -40,9 +40,13 @@ struct Number<'text> {
 }
 
 impl<'text> Number<'text> {
-    /// bc_str2num, which reads a text up to its first NUL.
+    /// bc_str2num, which reads a text up to its first NUL. A NUL is no digit, so only a text that is refused is
+    /// searched for one.
     fn read(text: &'text [u8], scale: usize) -> Option<Self> {
-        let text = find(0, text).map_or(text, |end| &text[..end]);
+        Self::parse(text, scale).or_else(|| Self::parse(&text[..memchr(0, text)?], scale))
+    }
+
+    fn parse(text: &'text [u8], scale: usize) -> Option<Self> {
         let unsigned = match text {
             [b'+' | b'-', rest @ ..] => rest,
             rest => rest,

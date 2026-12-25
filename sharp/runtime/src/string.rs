@@ -113,18 +113,7 @@ pub fn rtrim<'text>(text: &'text [u8], characters: Option<&[u8]>, warn: &mut War
 pub fn trim<'text>(text: &'text [u8], characters: Option<&[u8]>, warn: &mut Warn<'_>) -> &'text [u8] {
     match characters {
         None => {
-            let spaces = |block: &[u8; 32]| block.iter().fold(true, |all, &byte| all & is_space(byte));
-            let mut text = text;
-            while let Some((rest, block)) = text.split_last_chunk()
-                && spaces(block)
-            {
-                text = rest;
-            }
-            while let Some((block, rest)) = text.split_first_chunk()
-                && spaces(block)
-            {
-                text = rest;
-            }
+            let text = if text.len() < 32 { text } else { without_space_runs(text) };
             cut_start(cut_end(text, is_space), is_space)
         }
         Some(characters) => {
@@ -139,6 +128,23 @@ pub fn trim<'text>(text: &'text [u8], characters: Option<&[u8]>, warn: &mut Warn
 #[inline]
 fn is_space(byte: u8) -> bool {
     matches!(byte, b' ' | b'\n' | b'\r' | b'\t' | 0x0B | 0)
+}
+
+/// `text` without the whole groups of 32 spaces at its two ends, each of which the compiler reads in vectors.
+fn without_space_runs(mut text: &[u8]) -> &[u8] {
+    let spaces = |group: &[u8; 32]| group.iter().fold(true, |all, &byte| all & is_space(byte));
+    while let Some((rest, group)) = text.split_last_chunk()
+        && spaces(group)
+    {
+        text = rest;
+    }
+    while let Some((group, rest)) = text.split_first_chunk()
+        && spaces(group)
+    {
+        text = rest;
+    }
+
+    text
 }
 
 fn cut_start(text: &[u8], taken: impl Fn(u8) -> bool) -> &[u8] {
@@ -174,19 +180,7 @@ pub fn bin2hex(data: &[u8]) -> Vec<u8> {
 /// PHP's `implode` of strings.
 #[must_use]
 pub fn implode(separator: &[u8], pieces: &[&[u8]]) -> Vec<u8> {
-    let separators = pieces.len().saturating_sub(1) * separator.len();
-    let mut joined = Vec::with_capacity(pieces.iter().map(|piece| piece.len()).sum::<usize>() + separators);
-    for (at, piece) in pieces.iter().enumerate() {
-        if at > 0 {
-            match *separator {
-                [byte] => joined.push(byte),
-                _ => joined.extend_from_slice(separator),
-            }
-        }
-        joined.extend_from_slice(piece);
-    }
-
-    joined
+    pieces.join(separator)
 }
 
 /// PHP's `explode`: `text` cut at each `separator`. A positive `limit` is the most pieces there are, the last holding
@@ -359,7 +353,7 @@ fn replaced(
 
 /// PHP's `strtr` of bytes: each byte of `from` gives way to the byte at its place in `to`, as far as both reach.
 #[must_use]
-#[inline]
+#[inline(always)]
 pub fn strtr(text: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
     let pairs = from.len().min(to.len());
     let (from, to) = (&from[..pairs], &to[..pairs]);
@@ -384,7 +378,7 @@ pub fn strtr(text: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
 
 /// `strtr` of up to 8 pairs, which compares a vector of bytes at a time with each, where a table takes one byte at a
 /// time.
-#[inline]
+#[inline(always)]
 fn strtr_compared<const PAIRS: usize>(text: &[u8], from: &[u8], to: &[u8]) -> Vec<u8> {
     let pairs: [(u8, u8); PAIRS] = std::array::from_fn(|pair| (from[pair], to[pair]));
     if text.len() < 64 {

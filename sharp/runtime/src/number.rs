@@ -14,6 +14,7 @@ pub fn strval(value: Scalar<'_>, warn: &mut Warn<'_>) -> Vec<u8> {
 
 impl Scalar<'_> {
     /// zval_get_string.
+    #[inline]
     pub(crate) fn to_text(self, warn: &mut Warn<'_>) -> Vec<u8> {
         match self {
             Scalar::Null | Scalar::Bool(false) => Vec::new(),

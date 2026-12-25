@@ -44,6 +44,22 @@ final class Inputs
         return $run() . $this->bytes($this->below(8)) . $run();
     }
 
+    /** A host name of up to 5 labels, a few of them too long, and a few of its bytes not a name's. */
+    public function name(): string
+    {
+        $name = '';
+        for ($label = 0, $labels = $this->below(6); $label < $labels; $label++) {
+            if ($label > 0) {
+                $name .= '.';
+            }
+            for ($length = $this->below(16) === 0 ? 60 + $this->below(8) : $this->below(6); $length > 0; $length--) {
+                $name .= $this->below(24) === 0 ? chr($this->below(256)) : 'ab0-'[$this->below(4)];
+            }
+        }
+
+        return $this->below(8) === 0 ? $name . '.' : $name;
+    }
+
     public function number(): string
     {
         $number = ['', '-', '+'][$this->below(3)];
@@ -65,7 +81,7 @@ final class Inputs
 
 $inputs = new Inputs(1);
 $answers = ['strtr' => hash_init('sha256'), 'crc32' => hash_init('sha256')];
-foreach (['trim', 'bccomp', 'strval'] as $function) {
+foreach (['trim', 'bccomp', 'strval', 'implode', 'hostname'] as $function) {
     $answers[$function] = hash_init('sha256');
 }
 for ($case = 0; $case < 70_000; $case++) {
@@ -82,6 +98,14 @@ for ($case = 0; $case < 70_000; $case++) {
     hash_update($answers['bccomp'], 'i' . bccomp($first, $second, $inputs->below(5)) . ';');
     $magnitude = $inputs->below(65_536) << $inputs->below(48);
     hash_update($answers['strval'], strval($inputs->below(2) === 0 ? $magnitude : -$magnitude) . ';');
+    $pieces = [];
+    for ($count = $inputs->below(9); $count > 0; $count--) {
+        $pieces[] = $inputs->bytes($inputs->below(12));
+    }
+    $joined = implode($inputs->bytes($inputs->below(4)), $pieces);
+    hash_update($answers['implode'], 's' . strlen($joined) . ':' . $joined);
+    $valid = filter_var($inputs->name(), FILTER_VALIDATE_DOMAIN, FILTER_FLAG_HOSTNAME) !== false;
+    hash_update($answers['hostname'], 'i' . (int) $valid . ';');
 }
 foreach ($answers as $function => $answer) {
     echo $function, ' ', hash_final($answer), "\n";
