@@ -140,8 +140,34 @@ fn utf8() -> &'static Encoding {
     unsafe { &mbfl_encoding_utf8 }
 }
 
+/// A name `lookup` was given, with how long it is, and the encoding it names.
+type Named = ([u8; 24], usize, Option<&'static Encoding>);
+
+thread_local! {
+    static LAST_NAMED: Cell<Named> = const { Cell::new(([0; 24], 0, None)) };
+}
+
 /// libmbfl's encoding of a name, which C reads to its first NUL.
 fn lookup(name: &[u8]) -> Option<&'static Encoding> {
+    if name == b"UTF-8" {
+        return Some(utf8());
+    }
+    // libmbfl reads its names one by one, and a program names the same encoding call after call.
+    let (last, length, found) = LAST_NAMED.get();
+    if found.is_some() && name == &last[..length] {
+        return found;
+    }
+    let found = searched(name);
+    if let Some(named) = last.get(..name.len()).map(|_| name).filter(|_| found.is_some()) {
+        let mut last = [0; 24];
+        last[..named.len()].copy_from_slice(named);
+        LAST_NAMED.set((last, named.len(), found));
+    }
+
+    found
+}
+
+fn searched(name: &[u8]) -> Option<&'static Encoding> {
     let mut ended = [0; 64];
     let name = &name[..memchr::memchr(0, name).unwrap_or(name.len())];
     // No encoding's name is as long as this.
@@ -1388,6 +1414,12 @@ where
 #[allow(clippy::big_endian_bytes, reason = "UCS-4BE writes the largest byte first")]
 pub fn mb_chr(code: i64, encoding: Option<&[u8]>, warn: &mut Warn<'_>) -> Result<Option<Vec<u8>>, ValueError> {
     let encoding = encoding_of(encoding, "mb_chr", 2, warn)?;
+    // UTF-8, which every call but a few names, needs no question to libmbfl.
+    if std::ptr::eq(encoding, utf8()) {
+        let code = u32::try_from(code).ok().and_then(char::from_u32);
+
+        return Ok(code.map(|character| character.encode_utf8(&mut [0; 4]).as_bytes().to_vec()));
+    }
     if encoding.kind() & NO_CODE_POINTS != 0 {
         return Err(ValueError(format!(
             "mb_chr() does not support the \"{}\" encoding",
@@ -1851,24 +1883,36 @@ pub fn mb_convert_encoding(
     warn: &mut Warn<'_>,
 ) -> Result<Option<Mixed>, ValueError> {
     let to = named(to_encoding, "mb_convert_encoding", 2, "to_encoding", warn)?;
-    let mut from = match from_encoding {
-        None | Some(Mixed::Null) => vec![settings().internal.unwrap_or_else(utf8)],
-        Some(list) => encodings_of(list, "mb_convert_encoding", 3, "from_encoding", warn)?,
+    // One encoding's name, which nearly every call passes, needs no list made of it.
+    let one = match from_encoding {
+        None | Some(Mixed::Null) => Some(settings().internal.unwrap_or_else(utf8)),
+        Some(Mixed::String(name)) if !name.contains(&0) => lookup(name),
+        Some(_) => None,
     };
-    if from.len() > 1 {
-        from.retain(|encoding| encoding.number > LAST_OF_BYTES);
-    }
-    if from.is_empty() {
-        return Err(ValueError(
-            "mb_convert_encoding(): Argument #3 ($from_encoding) must specify at least one encoding".to_owned(),
-        ));
-    }
+    let several;
+    let from: &[&Encoding] = if let Some(one) = &one {
+        std::slice::from_ref(one)
+    } else {
+        let list = from_encoding.unwrap_or(&Mixed::Null);
+        let mut listed = encodings_of(list, "mb_convert_encoding", 3, "from_encoding", warn)?;
+        if listed.len() > 1 {
+            listed.retain(|encoding| encoding.number > LAST_OF_BYTES);
+        }
+        if listed.is_empty() {
+            return Err(ValueError(
+                "mb_convert_encoding(): Argument #3 ($from_encoding) must specify at least one encoding".to_owned(),
+            ));
+        }
+        several = listed;
+        &several
+    };
 
     Ok(match input {
-        Mixed::Array(array) => Some(Mixed::Array(converted_all(array, to, &from, warn))),
+        Mixed::Array(array) => Some(Mixed::Array(converted_all(array, to, from, warn))),
+        Mixed::String(text) => converted(text, to, from, warn).map(|text| Mixed::String(Text::new(text))),
         value => {
             let text = text_of(value, warn);
-            converted(&text, to, &from, warn).map(|text| Mixed::String(Text::new(text)))
+            converted(&text, to, from, warn).map(|text| Mixed::String(Text::new(text)))
         }
     })
 }
