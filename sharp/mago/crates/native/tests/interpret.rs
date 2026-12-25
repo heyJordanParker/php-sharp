@@ -5067,3 +5067,16 @@ fn a_text_reads_the_cases_of_an_enum() -> Result<(), Box<dyn std::error::Error>>
 
     Ok(())
 }
+
+#[test]
+fn a_text_s_property_with_no_type_starts_as_null() -> Result<(), Box<dyn std::error::Error>> {
+    let file = std::env::temp_dir().join("sharp-interpret-untyped.php");
+    let text = "<?php class Box { public $held; public $set; public function __construct() { $this->set = 1; } } \
+        $box = new Box(); echo (int) ($box->held === null), $box->set; $box->held = 'a'; echo $box->held;";
+    std::fs::write(&file, text)?;
+    let mut output = Vec::new();
+    mago_native::eval::include(&file, false, &mut output)?;
+    assert_eq!(String::from_utf8(output)?, "11a");
+
+    Ok(())
+}
