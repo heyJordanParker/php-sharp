@@ -417,6 +417,11 @@ enum Instruction {
         name: u32,
         told: u32,
     },
+    InstanceOf {
+        to: Register,
+        from: Register,
+        name: u32,
+    },
     Check {
         mask: u16,
         to: Register,
@@ -1222,12 +1227,11 @@ fn run_frames(
                 Instruction::Check { mask, to, from, told, classes } => {
                     let classes = written.texts.get(classes as usize).ok_or(Fault::Form)?;
                     let held = value!(from).clone();
-                    let other = matches!(held, Mixed::Object(_))
-                        && !classes.is_empty()
-                        && classes
-                            .split(|byte| *byte == b'|')
-                            .all(|class| names::knows(class) && !names::is_a(&held, class));
-                    let read = if other { Err(held) } else { compiled::read_as(held, u64::from(mask)) };
+                    let read = if names::is_of_another(&held, classes) {
+                        Err(held)
+                    } else {
+                        compiled::read_as(held, u64::from(mask))
+                    };
                     match read {
                         Ok(read) => value!(to) = read,
                         Err(held) => {
@@ -1239,6 +1243,10 @@ fn run_frames(
                             throw!(error);
                         }
                     }
+                }
+                Instruction::InstanceOf { to, from, name } => {
+                    let class = written.texts.get(name as usize).ok_or(Fault::Form)?;
+                    word!(to) = i64::from(names::is_a(&value!(from), class));
                 }
                 Instruction::Instance { to, from, name, told } => {
                     let class = written.texts.get(name as usize).ok_or(Fault::Form)?;

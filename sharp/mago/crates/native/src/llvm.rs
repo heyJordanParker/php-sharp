@@ -28,6 +28,7 @@ use inkwell::types::BasicTypeEnum;
 use inkwell::types::FunctionType;
 use inkwell::types::StructType;
 use inkwell::values::BasicMetadataValueEnum;
+use inkwell::values::BasicValue;
 use inkwell::values::BasicValueEnum;
 use inkwell::values::FloatValue;
 use inkwell::values::FunctionValue;
@@ -366,13 +367,16 @@ fn emit<'context>(
     let mut names_declared = None;
     let by_name =
         ["sharp_eval", "sharp_include", "sharp_require", "sharp_call_method", "sharp_property_set", "sharp_unpack"];
-    if by_name.iter().any(|name| module.get_function(name).is_some()) {
+    let checks_classes = module
+        .get_function("sharp_check_classes")
+        .is_some_and(|held| held.as_global_value().as_pointer_value().get_first_use().is_some());
+    if checks_classes || by_name.iter().any(|name| module.get_function(name).is_some()) {
         let constructor = module.add_function("declare.names", nothing.fn_type(&[], false), Some(Linkage::Internal));
         let builder = context.create_builder();
         builder.position_at_end(context.append_basic_block(constructor, "entry"));
         let names = writer(constructor);
-        let five = [pointer.into(), pointer.into(), pointer.into(), pointer.into(), pointer.into()];
-        let declare_class = module.add_function("sharp_declare_class", nothing.fn_type(&five, false), None);
+        let shape = [pointer.into(); 6];
+        let declare_class = module.add_function("sharp_declare_class", nothing.fn_type(&shape, false), None);
         let byte = context.i8_type();
         let six = [pointer.into(), pointer.into(), pointer.into(), pointer.into(), byte.into(), pointer.into()];
         let declare_method = module.add_function("sharp_declare_method", nothing.fn_type(&six, false), None);
@@ -412,7 +416,9 @@ fn emit<'context>(
                 methods.iter().find(|(wrapper, _)| wrapper.class == class.name && wrapper.method == declared::MAKES);
             let make = makes.map_or_else(|| pointer.const_null(), |(_, called)| *called);
             let parent = names.literal(&class.parent);
-            let arguments = [name.into(), layout.table.into(), make.into(), pointer.const_null().into(), parent.into()];
+            let above = names.literal(&class.above.join(&b'|'));
+            let none = pointer.const_null().into();
+            let arguments = [name.into(), layout.table.into(), make.into(), none, parent.into(), above.into()];
             builder.build_call(declare_class, &arguments, "")?;
             let mut fields = Vec::new();
             for (at, reader) in &readers[index] {
@@ -693,6 +699,8 @@ struct Arrays<'context> {
     operator: FunctionValue<'context>,
     check: FunctionValue<'context>,
     instance: FunctionValue<'context>,
+    instance_of: FunctionValue<'context>,
+    check_classes: FunctionValue<'context>,
 }
 
 impl<'context> Arrays<'context> {
@@ -725,7 +733,15 @@ impl<'context> Arrays<'context> {
                 "sharp_mixed_check",
                 context.i64_type().fn_type(&[word, word, word, pointer, pointer], false),
             ),
-            instance: declare("sharp_instance", object.fn_type(&[word, word, pointer, word, pointer], false)),
+            instance: declare("sharp_instance", object.fn_type(&[word, word, pointer, word, pointer, pointer], false)),
+            instance_of: declare(
+                "sharp_instance_of",
+                context.i64_type().fn_type(&[word, word, pointer, word, pointer], false),
+            ),
+            check_classes: declare(
+                "sharp_check_classes",
+                context.i64_type().fn_type(&[word, word, pointer, pointer], false),
+            ),
         }
     }
 }
@@ -2145,8 +2161,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Expression::Boxed(kind, value) => self.boxed(*kind, value)?,
             Expression::Cast(kind, value) => self.cast(*kind, value)?,
             Expression::Mixed(operator, one, two) => self.mixed_operator(*operator, one, two)?,
-            Expression::Checked(mask, value, told, _) => self.type_checked(*mask, value, told)?,
-            Expression::Instance(value, classes, _, told) => self.instance(value, classes, told)?,
+            Expression::Checked(mask, value, told, named) => self.type_checked(*mask, value, told, named)?,
+            Expression::InstanceOf(value, classes, name) => self.instance_of(value, classes, name)?.into(),
+            Expression::Instance(value, classes, name, told) => self.instance(value, classes, name, told)?,
             Expression::Join(parts) => self.join(parts)?,
             Expression::List(element, values) => self.list(*element, values)?,
             Expression::ListJoin(element, left, right) => self.list_join(*element, left, right)?,
@@ -2799,9 +2816,18 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         mask: u64,
         value: &'body Expression,
         told: &[u8],
+        classes: &[u8],
     ) -> Result<BasicValueEnum<'context>, Failure> {
         let value = self.value(value)?;
         let [word, tag] = self.words(value)?;
+        if !classes.is_empty() {
+            let (classes, told) = (self.literal(classes), self.literal(told));
+            let arguments = [word.into(), tag.into(), classes.into(), told.into()];
+            let refused = self.called(self.runtime.arrays.check_classes, &arguments)?.into_int_value();
+            let zero = self.context.i64_type().const_zero();
+            let refused = self.builder.build_int_compare(IntPredicate::NE, refused, zero, "")?;
+            self.crossed_when(refused)?;
+        }
         let mask = self.context.i64_type().const_int(mask, false);
         let out = self.out()?;
         let told = self.literal(told);
@@ -2818,24 +2844,48 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         &mut self,
         value: &'body Expression,
         classes: &[ClassId],
+        name: &[u8],
         told: &[u8],
     ) -> Result<BasicValueEnum<'context>, Failure> {
         let value = self.value(value)?;
         let [word, tag] = self.words(value)?;
+        let (tables, count) = self.tables(classes);
+        let (name, told) = (self.literal(name), self.literal(told));
+        let arguments = [word.into(), tag.into(), tables.into(), count.into(), name.into(), told.into()];
+        let object = self.called(self.runtime.arrays.instance, &arguments)?;
+        let refused = self.builder.build_is_null(object.into_pointer_value(), "")?;
+        self.crossed_when(refused)?;
+
+        Ok(object)
+    }
+
+    fn instance_of(
+        &mut self,
+        value: &'body Expression,
+        classes: &[ClassId],
+        name: &[u8],
+    ) -> Result<IntValue<'context>, Failure> {
+        let value = self.value(value)?;
+        let [word, tag] = self.words(value)?;
+        let (tables, count) = self.tables(classes);
+        let name = self.literal(name);
+        let arguments = [word.into(), tag.into(), tables.into(), count.into(), name.into()];
+        let is = self.called(self.runtime.arrays.instance_of, &arguments)?.into_int_value();
+        self.release(value)?;
+        let zero = self.context.i64_type().const_zero();
+
+        Ok(self.builder.build_int_compare(IntPredicate::NE, is, zero, "")?)
+    }
+
+    fn tables(&self, classes: &[ClassId]) -> (PointerValue<'context>, IntValue<'context>) {
         let tables: Vec<_> = classes.iter().map(|class| self.classes[class.0].table).collect();
         let tables = self.context.ptr_type(AddressSpace::default()).const_array(&tables);
         let global = self.module.add_global(tables.get_type(), None, "classes");
         global.set_initializer(&tables);
         global.set_constant(true);
         global.set_linkage(Linkage::Private);
-        let count = self.context.i64_type().const_int(classes.len() as u64, false);
-        let told = self.literal(told);
-        let arguments = [word.into(), tag.into(), global.as_pointer_value().into(), count.into(), told.into()];
-        let object = self.called(self.runtime.arrays.instance, &arguments)?;
-        let refused = self.builder.build_is_null(object.into_pointer_value(), "")?;
-        self.crossed_when(refused)?;
 
-        Ok(object)
+        (global.as_pointer_value(), self.context.i64_type().const_int(classes.len() as u64, false))
     }
 
     fn for_each(
