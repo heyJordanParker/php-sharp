@@ -352,7 +352,7 @@ enum Written {
     Map(Box<Written>, Box<Written>),
     Set(Box<Written>),
     /// A `Function<…>`, with what it gives, or none for `void`, and what it takes.
-    Function(Option<Box<Written>>, Vec<Written>),
+    Function(Option<Box<Written>>, Vec<Written>, Vec<Vec<u8>>),
     Nullable(Box<Written>),
     Tuple(Vec<Written>),
     Parameter(Vec<u8>),
@@ -379,14 +379,14 @@ impl Written {
                 Some(Concrete::Map(Box::new(key), Box::new(value)))
             }
             Written::Set(element) => Some(Concrete::Set(Box::new(element.with(arguments)?))),
-            Written::Function(returns, parameters) => {
+            Written::Function(returns, parameters, effects) => {
                 let returns = match returns {
                     Some(returns) => Some(Box::new(returns.with(arguments)?)),
                     None => None,
                 };
                 let parameters = parameters.iter().map(|parameter| parameter.with(arguments)).collect::<Option<_>>()?;
 
-                Some(Concrete::Function(returns, parameters))
+                Some(Concrete::Function(returns, parameters, effects.clone()))
             }
             Written::Nullable(held) => Some(nullable(held.with(arguments)?)),
             Written::Tuple(elements) => {
@@ -410,7 +410,8 @@ enum Concrete {
     List(Box<Concrete>),
     Map(Box<Concrete>, Box<Concrete>),
     Set(Box<Concrete>),
-    Function(Option<Box<Concrete>>, Vec<Concrete>),
+    /// What it gives, what it takes, and the classes of the effects its `uses` lists.
+    Function(Option<Box<Concrete>>, Vec<Concrete>, Vec<Vec<u8>>),
     Nullable(Box<Concrete>),
     Tuple(Vec<Concrete>),
     Async(Option<Box<Concrete>>),
@@ -443,7 +444,7 @@ impl Concrete {
 
                 Type::Table { text, values: mir::Element::Word }
             }
-            Concrete::Function(returns, parameters) => {
+            Concrete::Function(returns, parameters, _) => {
                 let parameters = parameters.iter().map(Concrete::kind).collect();
 
                 function_type((parameters, returns.as_ref().map(|returns| returns.kind())))
@@ -3308,7 +3309,9 @@ impl<'program> Front<'program, '_> {
                 .map(|parameter| self.concrete(parameter.get_type_signature()?, arguments))
                 .collect::<Option<_>>()?;
 
-            return Some(Concrete::Function(returns, parameters));
+            let effects = signature.effects.iter().flatten().map(|effect| effect.as_bytes().to_vec()).collect();
+
+            return Some(Concrete::Function(returns, parameters, effects));
         }
         if let [TAtomic::Array(TArray::List(list))] = found.types.as_ref() {
             if list.tuple_names.is_some() {
@@ -4419,8 +4422,15 @@ impl<'program> Front<'program, '_> {
                     .iter()
                     .map(|parameter| self.written(parameter, scope))
                     .collect::<Result<_, _>>()?;
+                let effects = function
+                    .uses
+                    .iter()
+                    .flat_map(|uses| uses.names.iter())
+                    .filter(|effect| effect.value != b"none")
+                    .map(|effect| self.checked.names().get(effect).to_vec())
+                    .collect();
 
-                Written::Function(returns, parameters)
+                Written::Function(returns, parameters, effects)
             }
             Hint::Identifier(name) if scope.iter().any(|parameter| parameter == name.value()) => {
                 Written::Parameter(name.value().to_vec())
@@ -9075,7 +9085,7 @@ impl<'program> Front<'program, '_> {
         // An `async` lambda gives its `Async`, and its body returns what that gives.
         let returns = if is_async {
             let found = self.concrete(self.checked.types().expression_type(expression), body.arguments);
-            let Some(Concrete::Function(Some(found), _)) = found else {
+            let Some(Concrete::Function(Some(found), ..)) = found else {
                 return self.refuse(expression, "An `async` lambda of a type that is no function");
             };
             let Concrete::Async(gives) = *found else {

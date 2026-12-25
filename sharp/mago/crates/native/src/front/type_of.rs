@@ -175,6 +175,7 @@ pub(super) fn type_text(templates: &Declarations, interfaces: &Declarations, fou
         Concrete::Value(Type::Bool) => Some(b"bool".to_vec()),
         Concrete::Value(Type::Text) => Some(b"string".to_vec()),
         Concrete::Value(Type::Mixed) => Some(b"Any?".to_vec()),
+        Concrete::Value(Type::Object) => Some(b"Object".to_vec()),
         Concrete::Object(instance) => {
             let name = spelled(templates, interfaces, &instance.class);
             if instance.arguments.is_empty() {
@@ -189,14 +190,17 @@ pub(super) fn type_text(templates: &Declarations, interfaces: &Declarations, fou
         // `Any?` is nullable already.
         Concrete::Nullable(held) if matches!(**held, Concrete::Value(Type::Mixed)) => text(held),
         Concrete::Nullable(held) => Some([text(held)?.as_slice(), b"?"].concat()),
-        Concrete::Function(returns, parameters) => {
+        Concrete::Function(returns, parameters, effects) => {
             let returns = match returns {
                 Some(returns) => text(returns)?,
                 None => b"void".to_vec(),
             };
             let parameters = parameters.iter().map(text).collect::<Option<Vec<_>>>()?;
 
-            Some([b"Function<", returns.as_slice(), b"(", &parameters.join(&b", "[..]), b")>"].concat())
+            let listed = effects.join(&b", "[..]);
+            let uses = if listed.is_empty() { listed } else { [b" uses ".as_slice(), &listed].concat() };
+
+            Some([b"Function<", returns.as_slice(), b"(", &parameters.join(&b", "[..]), b")", &uses, b">"].concat())
         }
         Concrete::Tuple(elements) => {
             let elements = elements.iter().map(text).collect::<Option<Vec<_>>>()?;
