@@ -8,6 +8,7 @@ use std::sync::Mutex;
 use std::sync::PoisonError;
 
 use mago_codex::metadata::CodebaseMetadata;
+use mago_codex::metadata::module::BindingMetadata;
 use mago_codex::metadata::module::BindingValueMetadata;
 use mago_codex::metadata::module::Lifetime;
 use mago_codex::metadata::module::ModuleKind;
@@ -33,6 +34,8 @@ use mago_syntax::cst::ArrayElement;
 use mago_syntax::cst::AssignmentOperator;
 use mago_syntax::cst::Binary;
 use mago_syntax::cst::BinaryOperator;
+use mago_syntax::cst::Binding as ModuleBinding;
+use mago_syntax::cst::BindingValue;
 use mago_syntax::cst::Call;
 use mago_syntax::cst::ClassLikeMember;
 use mago_syntax::cst::ClassLikeMemberSelector;
@@ -289,7 +292,7 @@ fn function_of(kind: Type) -> Option<FunctionType> {
 
 /// The type a declaration writes: a value, a class by its full name in lowercase with its type arguments, or a type
 /// parameter by its name.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 enum Written {
     Value(Type),
     Class(Vec<u8>, Vec<Written>),
@@ -545,6 +548,8 @@ pub struct Tables {
     equalities: HashMap<Instance, mir::FunctionId>,
     equality_functions: Vec<(mir::FunctionId, mir::Function)>,
     start: mir::Function,
+    /// The function of each binding's expression that the program builds a service from.
+    expressions: HashMap<Vec<u8>, mir::FunctionId>,
     /// The classes and functions that lowering adds, numbered after those above.
     added: Mutex<Added>,
     first_added_function: usize,
@@ -679,30 +684,51 @@ fn signature(method: &DeclaredMethod, arguments: Vec<(Vec<u8>, Concrete)>, id: m
 pub struct Bound {
     /// The class it binds, in lowercase.
     service: Vec<u8>,
-    /// The class it builds the service from, in lowercase, or why the native compiler builds none from it.
-    class: Result<Vec<u8>, &'static str>,
+    /// What it builds the service from, or why the native compiler builds none from it.
+    value: Result<Value, &'static str>,
     lifetime: Lifetime,
 }
 
-/// The bindings of the modules the checked file declares, a test module's left out.
-#[must_use]
-pub fn bindings(checked: &CheckedProgram<'_>, codebase: &CodebaseMetadata) -> Vec<Bound> {
-    codebase
-        .modules
-        .iter()
-        .filter(|module| module.kind != ModuleKind::Test && module.file.as_bytes() == checked.file().name.as_ref())
-        .flat_map(|module| module.bindings.iter().map(move |binding| (module.kind, binding)))
-        .map(|(kind, binding)| {
-            let class = match &binding.value {
-                _ if kind != ModuleKind::Base => Err("An environment module"),
-                _ if binding.target.is_some() => Err("A binding `for` one class"),
-                BindingValueMetadata::Class(class, _) => Ok(class.as_bytes().to_ascii_lowercase()),
-                _ => Err("A binding whose value is a list or an expression"),
-            };
+/// What a binding builds its service from.
+#[derive(Debug, Clone, PartialEq)]
+enum Value {
+    /// A class, in lowercase.
+    Class(Vec<u8>),
+    /// The expression the codebase names, which takes these services.
+    Expression(Vec<u8>, Vec<Written>),
+}
 
-            Bound { service: binding.service_id.as_bytes().to_ascii_lowercase(), class, lifetime: binding.lifetime }
-        })
-        .collect()
+/// The bindings of the modules the checked file declares, a test module's left out.
+///
+/// # Errors
+///
+/// Returns the first type of a binding's parameter that is not compiled yet.
+pub fn bindings(checked: &CheckedProgram<'_>, codebase: &CodebaseMetadata) -> Result<Vec<Bound>, Unsupported> {
+    let front = Front { checked, codebase, used: RefCell::default(), changing: HashSet::default() };
+    let mut bindings = Vec::new();
+    for (kind, binding, written) in front.module_bindings() {
+        let value = match &binding.value {
+            _ if kind != ModuleKind::Base => Err("An environment module"),
+            _ if binding.target.is_some() => Err("A binding `for` one class"),
+            BindingValueMetadata::Class(class, _) => Ok(Value::Class(class.as_bytes().to_ascii_lowercase())),
+            BindingValueMetadata::Classes(_) => Err("A binding whose value is a list"),
+            BindingValueMetadata::Expression(name) => {
+                let mut parameters = Vec::new();
+                for parameter in written.parameter_list.iter().flat_map(|list| list.parameters.iter()) {
+                    let Some(hint) = &parameter.hint else {
+                        return front.refuse(written, "A binding's parameter with no type");
+                    };
+                    parameters.push(front.written(hint, &[])?);
+                }
+
+                Ok(Value::Expression(name.as_bytes().to_vec(), parameters))
+            }
+        };
+        let service = binding.service_id.as_bytes().to_ascii_lowercase();
+        bindings.push(Bound { service, value, lifetime: binding.lifetime });
+    }
+
+    Ok(bindings)
 }
 
 /// Builds the services the program's class takes, and theirs, as the container does when the program starts, so a
@@ -717,6 +743,9 @@ struct Container<'tables> {
     locals: Vec<Type>,
     /// The local that holds each service already built.
     built: HashMap<Vec<u8>, mir::Local>,
+    /// The function of each binding's expression that builds a service, numbered from `next`.
+    expressions: &'tables mut HashMap<Vec<u8>, mir::FunctionId>,
+    next: &'tables mut usize,
 }
 
 impl Container<'_> {
@@ -760,16 +789,19 @@ impl Container<'_> {
                  is not compiled yet."
             ));
         };
-        if bound.any(|other| other.class != binding.class || other.lifetime != binding.lifetime) {
+        if bound.any(|other| other.value != binding.value || other.lifetime != binding.lifetime) {
             return Err(format!("A `{taken}` that two modules bind is not compiled yet."));
         }
-        let class = binding.class.as_ref().map_err(|construct| format!("{construct} is not compiled yet."))?;
-        let instance = Instance { class: class.clone(), arguments: Vec::new() };
+        let value = binding.value.as_ref().map_err(|construct| format!("{construct} is not compiled yet."))?;
+        let class = match value {
+            Value::Class(class) => class,
+            Value::Expression(..) => service,
+        };
         if inheritance::is_a(self.templates, class, DISPOSABLE) {
             return Err(format!("`{}`, a `Disposable` service, is not compiled yet.", String::from_utf8_lossy(class)));
         }
         if binding.lifetime == Lifetime::Transient {
-            return self.object(&instance);
+            return self.build(value);
         }
         if self.web {
             return Err(format!("`{taken}`, a `singleton` or `scoped` service of a web app, is not compiled yet."));
@@ -777,12 +809,33 @@ impl Container<'_> {
         if let Some(local) = self.built.get(service) {
             return Ok(mir::Expression::Local(*local));
         }
-        let object = self.object(&instance)?;
+        let object = self.build(value)?;
         let local = mir::Local(self.locals.len());
         self.locals.push(Type::Object);
         self.built.insert(service.clone(), local);
 
         Ok(mir::Expression::Assign(local, Box::new(object)))
+    }
+
+    /// A new service from a binding's value.
+    fn build(&mut self, value: &Value) -> Result<mir::Expression, String> {
+        match value {
+            Value::Class(class) => self.object(&Instance { class: class.clone(), arguments: Vec::new() }),
+            Value::Expression(name, parameters) => {
+                let mut arguments = Vec::with_capacity(parameters.len());
+                for parameter in parameters {
+                    arguments.push(self.service("A binding", parameter)?);
+                }
+                let function = *self.expressions.entry(name.clone()).or_insert_with(|| {
+                    let number = mir::FunctionId(*self.next);
+                    *self.next += 1;
+
+                    number
+                });
+
+                Ok(mir::Expression::Call(function, arguments))
+            }
+        }
     }
 }
 
@@ -868,6 +921,7 @@ impl Tables {
         let mut equality_functions = Vec::new();
         let mut entry_point = None;
         let mut next = 0;
+        let mut expressions = HashMap::default();
         let count = instances.len();
         let mut statics_layouts = Vec::new();
         let entry = web::entry(templates.values().map(|template| template.file.as_slice()));
@@ -1067,6 +1121,8 @@ impl Tables {
                     web: entry != PROGRAM,
                     locals: Vec::new(),
                     built: HashMap::default(),
+                    expressions: &mut expressions,
+                    next: &mut next,
                 };
                 let receiver = if is_static { Vec::new() } else { vec![container.object(&instance)?] };
                 let call = mir::Expression::Call(main, receiver);
@@ -1188,6 +1244,7 @@ impl Tables {
             equalities,
             equality_functions,
             start,
+            expressions,
             added: Mutex::default(),
             first_added_function: next,
             records,
@@ -2213,6 +2270,17 @@ pub fn lower(
         }
     }
 
+    for (_, binding, written) in front.module_bindings() {
+        let (BindingValueMetadata::Expression(name), BindingValue::Expression(value)) =
+            (&binding.value, &written.value)
+        else {
+            continue;
+        };
+        if let Some(&function) = tables.expressions.get(name.as_bytes()) {
+            functions.push(front.binding(tables, function, written, value)?);
+        }
+    }
+
     Ok(Lowered { functions, used: front.used.into_inner() })
 }
 
@@ -2321,7 +2389,7 @@ impl Body<'_> {
     }
 }
 
-impl<'program> Front<'program, '_> {
+impl<'program, 'check> Front<'program, 'check> {
     fn unsupported(&self, offset: u32, construct: &'static str) -> Unsupported {
         Unsupported { file: String::from_utf8_lossy(&self.checked.file().name).into_owned(), offset, construct }
     }
@@ -7267,6 +7335,72 @@ impl<'program> Front<'program, '_> {
     }
 
     /// A lambda: a function of its own, and an object that holds what it captures, whose one slot runs it.
+    /// The bindings of the modules the checked file declares, each with the kind of its module and as the file writes
+    /// it, a test module's left out.
+    fn module_bindings(&self) -> Vec<(ModuleKind, &'check BindingMetadata, &'check ModuleBinding<'program>)> {
+        let written = Node::Program(self.checked.program()).filter_map(|node| match node {
+            Node::Binding(binding) => Some(*binding),
+            _ => None,
+        });
+
+        self.codebase
+            .modules
+            .iter()
+            .filter(|module| {
+                module.kind != ModuleKind::Test && module.file.as_bytes() == self.checked.file().name.as_ref()
+            })
+            .flat_map(|module| module.bindings.iter().map(move |binding| (module.kind, binding)))
+            .filter_map(|(kind, binding)| {
+                let written = written.iter().find(|written| written.span() == binding.span)?;
+
+                Some((kind, binding, *written))
+            })
+            .collect()
+    }
+
+    /// The function `number` that gives the value of a binding's expression from the services its parameters take.
+    fn binding(
+        &self,
+        tables: &Tables,
+        number: mir::FunctionId,
+        binding: &ModuleBinding<'_>,
+        value: &Expression<'_>,
+    ) -> Result<(mir::FunctionId, mir::Function), Unsupported> {
+        let mut body = Body {
+            tables,
+            this: None,
+            arguments: &[],
+            locals: Vec::new(),
+            scopes: vec![HashMap::default()],
+            cells: HashMap::default(),
+            returns: Some(Type::Object),
+            yields: None,
+        };
+        let mut declared = Vec::new();
+        for parameter in binding.parameter_list.iter().flat_map(|list| list.parameters.iter()) {
+            let name = variable_name(parameter.variable.name);
+            let local = body.declare(&name, Type::Object);
+            declared.push((name, parameter.variable.span.start.offset, local));
+        }
+        let parameters = body.locals.len();
+        let mut statements = self.shared_parameters(&mut body, &declared);
+        let value = self.expression_as(&mut body, value, Some(Type::Object))?;
+        statements.push(mir::Statement::Return(Some(value)));
+
+        Ok((
+            number,
+            mir::Function {
+                name: b"binding".to_vec(),
+                parameters,
+                locals: body.locals,
+                returns: Some(Type::Object),
+                asynchronous: false,
+                yields: None,
+                body: statements,
+            },
+        ))
+    }
+
     fn lambda(
         &self,
         body: &Body<'_>,
