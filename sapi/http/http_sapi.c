@@ -9,6 +9,7 @@
 #include <Zend/zend_exceptions.h>
 #include <Zend/zend_ini.h>
 #include <Zend/zend_smart_str.h>
+#include <Zend/zend_system_id.h>
 #include <ext/json/php_json.h>
 #include <ext/standard/basic_functions.h>
 #include <ext/standard/head.h>
@@ -301,17 +302,22 @@ static int fetch_auto_global(zend_execute_data *execute_data) {
   return ZEND_USER_OPCODE_DISPATCH;
 }
 
-/* The fetch handler goes on every opcode that reads or writes a variable by name as the module starts, in `run` as in the
- * server: opcache saves a script with the handler its opcodes have, and names the file cache's folder for the handlers
- * the engine has once its modules started, so no process loads a script whose handler it lacks. */
+/* opcache saves a script with the handler its opcodes have, so `run` and the server, which share a file cache folder, both
+ * put the fetch handler on. It goes on after the engine started, since opcache turns its JIT off when it starts with a user
+ * opcode handler in place. The entropy names the folder, so one whose scripts were saved without the handler is not read. */
 static PHP_MINIT_FUNCTION(http) {
   (void)type;
   (void)module_number;
+  return zend_add_system_entropy("php-http", "fetch_auto_global", ZEND_STRL("fetch_auto_global"));
+}
+
+/* After php_embed_init and before the first script runs, in `run` as in the server: the fetch handler on every opcode that
+ * reads or writes a variable by name. */
+void http_fetch_init(void) {
   const uint8_t fetches[] = {ZEND_FETCH_R, ZEND_FETCH_W, ZEND_FETCH_RW, ZEND_FETCH_IS, ZEND_FETCH_UNSET, ZEND_FETCH_FUNC_ARG};
   for (size_t i = 0; i < sizeof(fetches); i++) {
     zend_set_user_opcode_handler(fetches[i], fetch_auto_global);
   }
-  return SUCCESS;
 }
 
 /* php-http's module, which carries its functions, as FPM's cgi_module_entry carries fastcgi_finish_request. */
