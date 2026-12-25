@@ -394,25 +394,27 @@ const ARRAY: u64 = 32;
 const OBJECT: u64 = 64;
 const STRICT: u64 = 128;
 
-/// PHP's check of a value against a declared type, which `mask` names, at a parameter, a return or a property. It takes
-/// the value and writes the one the type reads it as.
+/// PHP's check of a value against a declared type, which `mask` names, at a parameter, a return or a property.
+///
+/// It takes the value and writes the one the type reads it as. For a value the type doesn't take, it writes `null`,
+/// throws the `TypeError` that says `told`, and gives 1.
 ///
 /// # Panics
 ///
-/// Panics where PHP throws a `TypeError`.
+/// Panics where the program has no compiled `TypeError`.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_mixed_check(word: u64, tag: u64, mask: u64, out: &mut Slot, told: Text) -> u64 {
-    let value = owned(word, tag);
-    let given = value.clone();
-    let Some(read) = read_as(value, mask) else {
-        refused(&given, &told);
-        *out = Mixed::Null.into_slot();
-
-        return 1;
-    };
-    *out = read.into_slot();
-
-    0
+    match read_as(owned(word, tag), mask) {
+        Ok(read) => {
+            *out = read.into_slot();
+            0
+        }
+        Err(value) => {
+            refused(&value, &told);
+            *out = Mixed::Null.into_slot();
+            1
+        }
+    }
 }
 
 /// Throws PHP's `TypeError` to the compiled code that runs this. `told` holds a zero byte where the given type goes.
@@ -442,7 +444,7 @@ pub fn refusal(given: &Mixed, told: &[u8]) -> String {
 ///
 /// # Panics
 ///
-/// Panics where PHP throws a `TypeError`.
+/// Panics where the program has no compiled `TypeError`.
 ///
 /// # Safety
 ///
@@ -473,19 +475,12 @@ pub unsafe extern "C" fn sharp_instance(
     std::ptr::null_mut()
 }
 
-/// The value a declared type, which `mask` names, reads the value as.
+/// The value as a place of the types takes it, or the value back where PHP throws a `TypeError`.
 ///
-/// # Panics
+/// # Errors
 ///
-/// Panics where PHP throws a `TypeError`.
-#[must_use]
-pub fn check(value: Mixed, mask: u64) -> Mixed {
-    read_as(value, mask).unwrap_or_else(|| panic!("TypeError: a value of a type its place does not take"))
-}
-
-/// The value as a place of the types takes it, or none where PHP throws a `TypeError`.
-#[must_use]
-pub fn read_as(value: Mixed, mask: u64) -> Option<Mixed> {
+/// Gives back a value the types don't take.
+pub fn read_as(value: Mixed, mask: u64) -> Result<Mixed, Mixed> {
     let takes = |bit: u64| mask & bit != 0;
     let own = match value {
         Mixed::Null => NULL,
@@ -498,10 +493,10 @@ pub fn read_as(value: Mixed, mask: u64) -> Option<Mixed> {
         Mixed::Resource(_) => 0,
     };
     if takes(own) {
-        return Some(value);
+        return Ok(value);
     }
     let weak = !takes(STRICT);
-    match &value {
+    let read = match &value {
         Mixed::Int(int) if takes(FLOAT) => Some(Mixed::Float(*int as f64)),
         Mixed::String(text) if weak && takes(INT | FLOAT) => match number_of(text) {
             Some(Number::Int(int)) if takes(INT) => Some(Mixed::Int(int)),
@@ -517,7 +512,9 @@ pub fn read_as(value: Mixed, mask: u64) -> Option<Mixed> {
         }
         Mixed::Int(_) | Mixed::Float(_) | Mixed::String(_) if weak && takes(BOOL) => Some(Mixed::Bool(value.to_bool())),
         _ => None,
-    }
+    };
+
+    read.ok_or(value)
 }
 
 #[unsafe(no_mangle)]

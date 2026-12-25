@@ -160,7 +160,7 @@ impl Front<'_> {
             Expression::ArrowFunction(arrow) => {
                 let mut given = self.value_of(&mut inner, arrow.expression, Type::Mixed)?;
                 if let Some(mask) = inner.checked {
-                    given = self.check(mask, given);
+                    given = self.check(mask, given, super::UNTOLD);
                 }
                 statements.push(mir::Statement::Return(Some(given)));
             }

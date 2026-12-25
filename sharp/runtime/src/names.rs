@@ -411,15 +411,16 @@ pub unsafe extern "C" fn sharp_arguments(
         let (Ok(mask), Some(value)) = (mask.parse::<u64>(), given.get_mut(first + place)) else {
             continue;
         };
-        let was = type_name(value);
-        if let Some(read) = crate::compiled::read_as(std::mem::replace(value, Mixed::Null), mask) {
-            *value = read;
-        } else {
-            let position = place + 1;
-            let why = format!("{method}(): Argument #{position} ({name}) must be of type {written}, {was} given");
-            assert!(raise(b"typeerror", &why), "{why}");
+        match crate::compiled::read_as(std::mem::replace(value, Mixed::Null), mask) {
+            Ok(read) => *value = read,
+            Err(refused) => {
+                let was = type_name(&refused);
+                let position = place + 1;
+                let why = format!("{method}(): Argument #{position} ({name}) must be of type {written}, {was} given");
+                assert!(raise(b"typeerror", &why), "{why}");
 
-            return usize::MAX;
+                return usize::MAX;
+            }
         }
     }
     let holds = count.min(total);
@@ -652,6 +653,12 @@ pub fn is_a(value: &Mixed, class: &[u8]) -> bool {
     };
 
     held.is_some_and(|held| names.descends(held, &folded(class)))
+}
+
+/// Whether the program or a text declares a class of the name.
+#[must_use]
+pub fn knows(class: &[u8]) -> bool {
+    NAMES.read().unwrap_or_else(PoisonError::into_inner).classes.contains_key(&folded(class))
 }
 
 /// Throws a new object of PHP's class of the name to the compiled code that runs this, or gives false where the program
