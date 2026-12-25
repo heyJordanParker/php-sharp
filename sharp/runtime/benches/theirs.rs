@@ -181,7 +181,7 @@ fn entry(format: &str) -> (u8, usize) {
 /// The functions of a file, on one of 18 bytes and one of 4 kB.
 fn file_cases() {
     for (size, data) in [("short", SHORT.to_vec()), ("long", measure::long())] {
-        let path = format!("/tmp/sharp-runtime-bench-{size}");
+        let path = format!("/tmp/sharp-runtime-bench-{size}-{}", measure::part().0);
         let other = format!("{path}.copy");
         answered!("file_put_contents", size, |v| text(v.unwrap()), {
             std::fs::write(&path, black_box(&data)).map(|()| data.len())
@@ -262,7 +262,7 @@ fn stream_cases() {
     use std::io::Seek;
     use std::io::Write;
 
-    let path = std::env::temp_dir().join("sharp-runtime-bench");
+    let path = std::env::temp_dir().join(format!("sharp-runtime-bench-{}", measure::part().0));
     for (size, lines) in [("short", 1), ("long", 100)] {
         let text = b"Hello, PHP# world!\n".repeat(lines);
         case("fgets", size, Some(&text), || {
