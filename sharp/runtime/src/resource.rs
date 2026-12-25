@@ -63,7 +63,8 @@ impl Resource {
         HELD.with_borrow_mut(|held| {
             let place = held.get_mut(at)?;
             if place.is_none() {
-                let stream = stream::fopen(path, b"r+", &mut |_| {})?;
+                let mode: &[u8] = if at == 0 { b"rb" } else { b"wb" };
+                let stream = stream::fopen(path, mode, &mut |_| {})?;
                 let holding = RefCell::new(Some(Holding::Stream(stream)));
                 *place = Some(Self(Reference::new(Held { id, holding })));
             }
