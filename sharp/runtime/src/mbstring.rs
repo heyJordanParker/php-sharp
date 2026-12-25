@@ -1485,7 +1485,8 @@ pub fn mb_chr(code: i64, encoding: Option<&[u8]>, warn: &mut Warn<'_>) -> Result
     Ok((errors == 0).then_some(converted))
 }
 
-/// PHP's `mb_scrub`: the text with each broken byte replaced.
+/// PHP's `mb_scrub`: the text with each broken byte replaced, and the text itself where it is valid UTF-8, which a
+/// `string` keeps once checked.
 ///
 /// # Errors
 ///
