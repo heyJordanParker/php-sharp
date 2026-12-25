@@ -73,6 +73,20 @@ fn file_cases() {
         answered!("is_writable", size, |v| flag(v).to_vec(), file::is_writable(black_box(&path)));
         answered!("realpath", size, |v| v.unwrap(), file::realpath(black_box(&path)));
         answered!("copy", size, |v| flag(v).to_vec(), file::copy(black_box(&path), &other));
+        answered!(
+            "file",
+            size,
+            |v| text(v.len() as i64),
+            file::file(black_box(&path), 0, &mut |_| {}).unwrap().unwrap()
+        );
+        answered!("filemtime", size, |v| text(v), file::filemtime(black_box(&path), &mut |_| {}).unwrap());
+        answered!("fileperms", size, |v| text(v), file::fileperms(black_box(&path), &mut |_| {}).unwrap());
+        answered!("is_link", size, |v| flag(v).to_vec(), file::is_link(black_box(&path)));
+        let folder = [path.as_slice(), b".d"].concat();
+        case("mkdir_rmdir", size, None, || {
+            let made = file::mkdir(&folder, 0o777, false, &mut |_| {});
+            assert!(made && file::rmdir(&folder, &mut |_| {}), "the folder is made and removed");
+        });
         case("tempnam", size, None, || {
             file::tempnam(b"/tmp", b"sharp").map(|made| std::fs::remove_file(OsStr::from_bytes(&made)))
         });
@@ -620,6 +634,7 @@ fn stored() {
         case("md5", size, None, || hash::md5(black_box(&text), false));
         case("serialize", size, None, || sharp_runtime::var::serialize(black_box(&words)));
         case("var_export", size, None, || sharp_runtime::var::var_export(black_box(&words), true));
+        case("print_r", size, None, || sharp_runtime::var::print_r(black_box(&words), true));
         case("var_dump", size, None, || {
             sharp_runtime::console::ob_start();
             sharp_runtime::var::var_dump(black_box(&words));
@@ -642,11 +657,40 @@ fn stored() {
     case("memory_get_usage", "short", None, sharp_runtime::memory::memory_get_usage);
     case("memory_get_peak_usage", "short", None, sharp_runtime::memory::memory_get_peak_usage);
     case("gc_collect_cycles", "short", None, sharp_runtime::cycles::gc_collect_cycles);
-    let opened = sharp_runtime::stream::fopen(b"/etc/passwd").map(sharp_runtime::resource::Resource::new);
+    let opened =
+        sharp_runtime::stream::fopen(b"/etc/passwd", b"r", &mut |_| {}).map(sharp_runtime::resource::Resource::new);
     let resource = opened.map_or(sharp_runtime::mixed::Mixed::Null, sharp_runtime::mixed::Mixed::Resource);
     case("is_resource", "short", None, || sharp_runtime::resource::is_resource(black_box(&resource)));
     case("gc_status", "short", None, sharp_runtime::cycles::gc_status);
     case("gc_disable", "short", None, sharp_runtime::cycles::gc_disable);
     case("mt_rand", "short", None, || sharp_runtime::mt::mt_rand_between(1, black_box(1000)));
     case("getrusage", "short", None, || clock::getrusage(black_box(0)));
+    let sentence = b"The quick brown fox sat over the lazy dog";
+    case("strcmp", "short", None, || string::strcmp(black_box(b"abcdef"), black_box(b"abcdeg")));
+    case("strncasecmp", "short", None, || string::strncasecmp(black_box(b"ABCDEF"), black_box(b"abcdeg"), 6));
+    case("str_pad", "short", None, || string::str_pad(black_box(b"5"), 8, b"0", 0));
+    case("wordwrap", "short", None, || string::wordwrap(black_box(sentence), 15, b"\n", false));
+    case("wordwrap", "long", None, || string::wordwrap(black_box(sentence), 8, b"<br>", true));
+    case("strnatcasecmp", "short", None, || string::natural_order(black_box(b"img12"), black_box(b"IMG10"), true));
+    case("levenshtein", "short", None, || string::levenshtein(black_box(b"kitten"), black_box(b"sitting"), 1, 1, 1));
+    case("number_format", "short", None, || math::number_format(black_box(1_234_567.891), 2, b".", b","));
+    let ten = Array::list((0..10).map(Mixed::Int));
+    let five = [Array::list((0..5).map(Mixed::Int))];
+    case("array_intersect", "short", None, || array::array_intersect(black_box(&ten), &five, &mut |_| {}));
+    case("array_diff_assoc", "short", None, || array::array_diff_assoc(black_box(&ten), &five, &mut |_| {}));
+    case("array_intersect_key", "short", None, || array::array_intersect_key(black_box(&ten), &five));
+    let id = key_of(&Text::new(b"id".to_vec()));
+    let rows = Array::list((0..10).map(|at| {
+        let mut row = Array::new();
+        row.insert(id.clone(), Mixed::Int(at));
+        Mixed::Array(row)
+    }));
+    for (size, start, end) in [
+        ("short", Mixed::Int(0), Mixed::Int(9)),
+        ("long", Mixed::Int(0), Mixed::Int(999)),
+        ("text", Mixed::text(b"a"), Mixed::text(b"z")),
+    ] {
+        case("range", size, None, || array::range(black_box(&start), black_box(&end), None, &mut |_| {}));
+    }
+    case("array_column", "short", None, || array::array_column(black_box(&rows), Some(&id), None, &mut |_| {}));
 }

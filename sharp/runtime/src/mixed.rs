@@ -211,12 +211,7 @@ impl Mixed {
             (Mixed::Int(one), Mixed::Int(two)) => one == two,
             (Mixed::Float(one), Mixed::Float(two)) => one == two,
             (Mixed::String(one), Mixed::String(two)) => **one == **two,
-            // One array is identical to itself, a `NAN` in it or not.
-            (Mixed::Array(one), Mixed::Array(two)) => {
-                one.same(two)
-                    || one.len() == two.len()
-                        && one.iter().zip(two.iter()).all(|(one, two)| one.0 == two.0 && one.1.identical(&two.1))
-            }
+            (Mixed::Array(one), Mixed::Array(two)) => same_arrays(one, two, true),
             (Mixed::Object(one), Mixed::Object(two)) => word(one.clone()) == word(two.clone()),
             (Mixed::Resource(one), Mixed::Resource(two)) => one.same(two),
             (Mixed::Map(one), Mixed::Map(two)) | (Mixed::Set(one), Mixed::Set(two)) => {
@@ -316,11 +311,7 @@ impl Mixed {
                     None => number::float_text(*float, Some(14)) == **text,
                 }
             }
-            (Mixed::Array(one), Mixed::Array(two)) => {
-                one.same(two)
-                    || one.len() == two.len()
-                        && one.iter().all(|(key, value)| two.get(&key).is_some_and(|other| value.equals(&other)))
-            }
+            (Mixed::Array(one), Mixed::Array(two)) => same_arrays(one, two, false),
             (Mixed::Object(_), Mixed::Object(_)) => {
                 assert!(self.identical(other), "comparing two objects needs their classes' properties");
 
@@ -329,6 +320,38 @@ impl Mixed {
             _ => false,
         }
     }
+}
+
+/// PHP's `===` of two arrays where `strict`, and else `==`. It keeps the arrays still to compare in a list of its own,
+/// so no depth of nesting runs out of stack.
+fn same_arrays(one: &Array, two: &Array, strict: bool) -> bool {
+    let mut rest = vec![(one.clone(), two.clone())];
+    while let Some((one, two)) = rest.pop() {
+        // One array is equal to itself, a `NAN` in it or not.
+        if one.same(&two) {
+            continue;
+        }
+        if one.len() != two.len() {
+            return false;
+        }
+        let mut ordered = two.iter();
+        for (key, value) in one.iter() {
+            // `===` takes the keys in their order, and `==` takes each key wherever it stands.
+            let other = if strict {
+                ordered.next().filter(|(other, _)| *other == key).map(|(_, value)| value)
+            } else {
+                two.get(&key)
+            };
+            match (value, other) {
+                (Mixed::Array(value), Some(Mixed::Array(other))) => rest.push((value, other)),
+                (value, Some(other)) if strict && value.identical(&other) => {}
+                (value, Some(other)) if !strict && value.equals(&other) => {}
+                _ => return false,
+            }
+        }
+    }
+
+    true
 }
 
 /// compare_long_to_string: by number when the string is one, else by bytes.
@@ -466,6 +489,14 @@ impl From<Vec<Mixed>> for Array {
     /// The list of `values`, keyed from 0.
     fn from(values: Vec<Mixed>) -> Self {
         let cyclic = values.iter().any(can_cycle);
+        Self::of_list(values, cyclic)
+    }
+}
+
+impl Array {
+    /// The list of `values`, keyed from 0, which `cyclic` says hold an array or an object.
+    #[inline]
+    pub(crate) fn of_list(values: Vec<Mixed>, cyclic: bool) -> Self {
         let array = Reference::new(Store::List(values));
         if cyclic {
             array.colour_as(&ARRAYS);
@@ -473,9 +504,7 @@ impl From<Vec<Mixed>> for Array {
 
         Self(array)
     }
-}
 
-impl Array {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
@@ -542,6 +571,55 @@ impl Array {
         self.own()
     }
 
+    /// The list of a second holder of each of `values`, made in one pass and one copy of the bytes, as
+    /// `zend_hash_copy` makes it. A clone of each value on its own takes twice as long.
+    pub(crate) fn copy_of(values: &[Mixed]) -> Self {
+        let mut cyclic = false;
+        // Most lists hold no counted value, which this asks without a branch a value.
+        let counted = values.iter().fold(false, |counted, value| {
+            counted | !matches!(value, Mixed::Null | Mixed::Bool(_) | Mixed::Int(_) | Mixed::Float(_))
+        });
+        if counted {
+            for value in values {
+                match value {
+                    Mixed::Null | Mixed::Bool(_) | Mixed::Int(_) | Mixed::Float(_) => {}
+                    Mixed::String(text) => std::mem::forget(text.clone()),
+                    Mixed::Resource(resource) => std::mem::forget(resource.clone()),
+                    Mixed::Array(array) => {
+                        cyclic = true;
+                        std::mem::forget(array.clone());
+                    }
+                    Mixed::Object(object) => {
+                        cyclic = true;
+                        std::mem::forget(object.clone());
+                    }
+                    Mixed::Map(table) | Mixed::Set(table) => {
+                        cyclic = true;
+                        std::mem::forget(table.clone());
+                    }
+                }
+            }
+        }
+        let mut copy = Vec::<Mixed>::with_capacity(values.len());
+        // SAFETY: the copy has room for every value, and does not overlap them.
+        unsafe { std::ptr::copy_nonoverlapping(values.as_ptr(), copy.as_mut_ptr(), values.len()) };
+        // SAFETY: each value is written, and each counted one gained the holder its bytes are above.
+        unsafe { copy.set_len(values.len()) };
+        let array = Reference::new(Store::List(copy));
+        if cyclic {
+            array.colour_as(&ARRAYS);
+        }
+
+        Self(array)
+    }
+
+    /// The list of `values`, none of which is an array or an object, so no value is read to see.
+    pub(crate) fn of_plain(values: Vec<Mixed>) -> Self {
+        debug_assert!(!values.iter().any(can_cycle), "a list of arrays or objects is made by `Array::from`");
+
+        Self(Reference::new(Store::List(values)))
+    }
+
     /// The values, when the keys count from 0 as they were added.
     pub(crate) fn as_list(&self) -> Option<&[Mixed]> {
         match self.store() {
@@ -587,6 +665,53 @@ impl Array {
                 .is_some_and(|value| !matches!(value, Mixed::Null)),
             (Store::List(_), Key::Text(_)) => false,
             (Store::Table(table), _) => table.find(key).is_some_and(|slot| slot[1] != NULL),
+        }
+    }
+
+    /// The array of entries whose keys all differ, made at its whole size.
+    pub(crate) fn distinct(entries: Vec<(Key, Mixed)>) -> Self {
+        if entries.iter().zip(0..).all(|((key, _), at)| *key == Key::Word(at)) {
+            return Self::from(entries.into_iter().map(|(_, value)| value).collect::<Vec<_>>());
+        }
+        let mut table = Keyed::of_mixed();
+        table.fill(entries.into_iter().map(|(key, value)| (key, value.into_slot())));
+
+        Self(Reference::new(Store::Table(table)))
+    }
+
+    /// The entries of a list of at most 64 values whose bit of `picked` is set, under their own keys.
+    pub(crate) fn picked(values: &[Mixed], mut picked: u64) -> Self {
+        let count = picked.count_ones() as usize;
+        // The first `count` of them are a list still.
+        if picked.checked_shr(count as u32).unwrap_or(0) == 0 {
+            return Self::copy_of(&values[..count]);
+        }
+        let mut table = Keyed::of_mixed();
+        table.fill(std::iter::repeat_n((), count).map(|()| {
+            let at = picked.trailing_zeros() as usize;
+            picked &= picked - 1;
+
+            (Key::Word(at as i64), values[at].clone().into_slot())
+        }));
+
+        Self(Reference::new(Store::Table(table)))
+    }
+
+    /// Whether an entry is under `key`, which reads no value.
+    pub(crate) fn holds(&self, key: &Key) -> bool {
+        match (self.store(), key) {
+            (Store::List(values), Key::Word(word)) => usize::try_from(*word).is_ok_and(|at| at < values.len()),
+            (Store::List(_), Key::Text(_)) => false,
+            (Store::Table(table), _) => table.find(key).is_some(),
+        }
+    }
+
+    /// [`Array::get`], for a key read out of one array after another, whose place `place` keeps.
+    #[inline(always)]
+    pub(crate) fn get_near(&self, key: &Key, place: &mut usize) -> Option<Mixed> {
+        match self.store() {
+            Store::Table(table) => table.find_near(key, place).map(Mixed::of_slot),
+            Store::List(_) => self.get(key),
         }
     }
 
