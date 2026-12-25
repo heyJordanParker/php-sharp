@@ -1043,6 +1043,25 @@ echo read('made');
     Ok(())
 }
 
+/// What PHP prints: an object with `__toString` as text, and an entry of a value that is no array.
+#[test]
+fn a_text_reads_an_object_as_text_and_a_byte_of_a_string() -> Result<(), Box<dyn std::error::Error>> {
+    let text = b"
+class Named { public function __toString() { return 'named'; } }
+function last($text) { return $text[-1] . $text[0] . $text[9]; }
+$named = new Named();
+echo $named, \" is $named \";
+echo last('abc'), ' '; $five = 5; $nothing = null; echo (int) ($five[0] === null), (int) ($nothing['a'] === null);
+";
+    let mut output = Vec::new();
+
+    mago_native::eval::run(text, &mut output)?;
+
+    assert_eq!(String::from_utf8(output)?, "named is named ca 11");
+
+    Ok(())
+}
+
 /// Each call PHP 8.5 answers this way: who reaches a private and a protected method, and what `__call` takes.
 #[test]
 fn a_call_by_name_reaches_what_php_lets_the_caller_reach() -> Result<(), Box<dyn std::error::Error>> {
