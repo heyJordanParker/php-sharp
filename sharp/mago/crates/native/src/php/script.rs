@@ -711,6 +711,13 @@ impl Front<'_> {
         for statement in function.body.statements.iter() {
             self.statement(&mut body, statement, &mut statements)?;
         }
+        let returned = function.return_type_hint.as_ref().map(|hint| &hint.hint);
+        if let Some(hint) = returned
+            && !matches!(hint, Hint::Void(_))
+            && !super::ends(&statements)
+        {
+            statements.push(self.fallen_off(name, Some(hint)));
+        }
         Ok(scripted(name, parameters, body, statements, mir::Expression::Null(mir::Type::Mixed)))
     }
 }
