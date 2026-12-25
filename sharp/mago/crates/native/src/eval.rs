@@ -133,16 +133,24 @@ fn visibility_of(number: u8) -> Visibility {
 fn prepare(script: Script) -> Result<Rc<Prepared>, String> {
     static LIBRARY: Once = Once::new();
     LIBRARY.call_once(library::declare);
-    let Script { classes, functions, declared, made, methods, variables, caught } = script;
+    let Script { classes, functions, declared, made, interfaces, methods, variables, caught } = script;
     let program = Program { classes, functions, main: FunctionId(0) };
     let mut prepared = Prepared::new(&program)?;
     prepared.binds(&program, variables)?;
     prepared.catches(caught);
     let mut identities = vec![u32::MAX; program.classes.len()];
+    for (name, above) in &interfaces {
+        names::declare_interfaces(name, above);
+    }
     for (class, _, parent, above) in &made {
         if let (Some(identity), Some(held)) = (identities.get_mut(class.0), program.classes.get(class.0)) {
             *identity = names::declare_interpreted(&held.name, parent, above);
             names::declare_slots(&held.name, slots(held));
+        }
+    }
+    for (identity, held) in identities.iter_mut().zip(&program.classes) {
+        if held.above.iter().any(|name| name == b"Closure") {
+            *identity = names::declare_interpreted(&held.name, b"", &held.above);
         }
     }
     prepared.declared_as(identities);
