@@ -587,7 +587,9 @@ fn main() {
         case("sin", size, None, || black_box(value).sin());
         case("log", size, None, || black_box(value).ln());
         answered!("round", size, |v| format!("{v:.6}").into_bytes(), (black_box(value) * 100.0).round() / 100.0);
-        case("random_int", size, None, || rand::Rng::random_range(&mut rand::rng(), black_box(1)..=1_000_000));
+        case("random_int", size, None, || {
+            rand::Rng::random_range(&mut rand::rng(), black_box(1)..=black_box(1_000_000))
+        });
     }
     for (size, value) in [("short", 255i64), ("long", i64::MAX)] {
         answered!("intdiv", size, |v| text(v), black_box(value).checked_div(7).unwrap_or_default());

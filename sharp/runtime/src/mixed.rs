@@ -3,12 +3,14 @@
 use std::cmp::Ordering;
 use std::ffi::c_void;
 use std::mem::ManuallyDrop;
+use std::mem::offset_of;
 use std::ptr::NonNull;
 use std::sync::atomic::AtomicUsize;
 
 use crate::Scalar;
 use crate::Warn;
 use crate::cycles::Each;
+use crate::layout::Layout;
 use crate::number;
 use crate::resource::Resource;
 use crate::shared::Shared;
