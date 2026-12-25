@@ -481,7 +481,35 @@ foreach (['short' => 1, 'long' => 200] as $size => $repeats) {
         'mb_ord' => "mb_ord('世')",
         'mb_chr' => 'mb_chr(0x4E16)',
         'mb_convert_encoding' => "mb_convert_encoding(\$text, 'UTF-16LE', 'UTF-8')",
+        'mb_detect_encoding' => 'mb_detect_encoding($text)',
+        'mb_convert_case' => 'mb_convert_case($text, MB_CASE_TITLE)',
+        'mb_ucfirst' => 'mb_ucfirst($text)',
+        'mb_strwidth' => 'mb_strwidth($text)',
+        'mb_strimwidth' => "mb_strimwidth(\$text, 0, \$width >> 1, '...')",
+        'mb_strcut' => 'mb_strcut($text, 2, 16)',
+        'iconv_strlen' => 'iconv_strlen($text)',
+        'iconv_substr' => 'iconv_substr($text, 7, 8)',
     ] as $name => $code) {
         run($name, $size, $code, $given);
     }
 }
+
+foreach (['short' => 1, 'long' => 200] as $size => $repeats) {
+    $text = str_repeat('Héllo, PHP# wörld! 世界 ', $repeats);
+    $query = str_repeat('name=Caf%C3%A9+menu&tags[]=a&tags[]=b&page=2&', min($repeats, 50));
+    run('iconv', $size, "iconv('UTF-8', 'UTF-16LE', \$text)", ['text' => $text], $same);
+    run('parse_str', $size, 'parse_str($query, $parsed)', ['query' => $query]);
+}
+
+foreach (['short' => 8, 'long' => 1000] as $size => $count) {
+    run('ctype_digit', $size, 'ctype_digit($digits)', ['digits' => str_repeat('7', $count)]);
+}
+
+date_default_timezone_set('UTC');
+run('date', 'short', "date('Y-m-d H:i:s', 1798113600)");
+run('date_default_timezone_get', 'short', 'date_default_timezone_get()');
+run('mb_internal_encoding', 'short', 'mb_internal_encoding()');
+run('preg_last_error', 'short', 'preg_last_error()');
+run('preg_last_error_msg', 'short', 'preg_last_error_msg()');
+run('extension_loaded', 'short', "extension_loaded('ctype')");
+run('getrusage', 'short', 'getrusage()');
