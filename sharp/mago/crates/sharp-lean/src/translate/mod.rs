@@ -961,7 +961,8 @@ impl Translator<'_, '_> {
                     }
                     _ => Vec::new(),
                 };
-                let binders: Vec<String> = (0..hints.len()).map(|place| format!("«${place}»")).collect();
+                // From the body's own temporaries, which number the variables a precondition quantifies over too.
+                let binders: Vec<String> = hints.iter().map(|_| body.fresh()).collect();
                 let mut parts: Vec<String> =
                     hints.iter().zip(&binders).filter_map(|(hint, binder)| body.valid(*hint, binder)).collect();
                 if parts.is_empty() {
