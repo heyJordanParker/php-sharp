@@ -11,6 +11,7 @@ use crate::ValueError;
 /// # Errors
 ///
 /// Returns PHP's `ValueError` for a `scale` outside 0 to 2147483647, and for a text that is no decimal number.
+#[inline]
 pub fn bccomp(first: &[u8], second: &[u8], scale: i64) -> Result<i64, ValueError> {
     let Some(scale) = usize::try_from(scale).ok().filter(|&scale| i32::try_from(scale).is_ok()) else {
         return Err(ValueError("bccomp(): Argument #3 ($scale) must be between 0 and 2147483647"));
