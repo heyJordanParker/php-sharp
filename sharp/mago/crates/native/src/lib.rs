@@ -4,6 +4,9 @@
 //! The `llvm` feature holds everything that needs LLVM, so a build without it needs none.
 
 mod builtins;
+// The list sharp/runtime reads too, which `mago` reads without linking the runtime.
+#[path = "../../../../runtime/src/constants.rs"]
+mod constants;
 #[cfg(feature = "interpret")]
 pub mod eval;
 pub mod front;
