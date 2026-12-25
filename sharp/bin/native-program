@@ -41,8 +41,15 @@ export SHARP_SYSTEM_LIBRARIES
 "$root/sharp/bin/build-mago" --crate mago-native --features mago-native/llvm
 sharp="$build/mago-native/debug/sharp"
 
+# A web program links sharp/runtime/web, which holds the HTTP server.
+MACOSX_DEPLOYMENT_TARGET=12.0 RUSTFLAGS="--cfg tokio_unstable" cargo build --locked --manifest-path "$root/sharp/runtime/web/Cargo.toml" \
+  --target-dir "$build/native-web" ${runtime_target[@]+"${runtime_target[@]}"}
+web_runtime="${runtime/\/native\//\/native-web\/}"
+web_runtime="${web_runtime/libsharp_runtime.a/libsharp_web.a}"
 project="$(mktemp -d)"
 trap 'rm -rf "$project"' EXIT
+
+commands_program() {
 cd "$project"
 "$sharp" new console cli
 cd cli
@@ -950,8 +957,10 @@ if [[ $status != 101 ]]; then
   exit 1
 fi
 echo "The native program's numbers, control flow, methods and exceptions ran as expected."
+}
 
 # A project of its own: the classes above are dead code once the commands change.
+async_program() {
 cd "$project"
 "$sharp" new console tasks-app
 cd tasks-app
@@ -1061,9 +1070,11 @@ shelf
 done
 OUTPUT
 echo "The native program's async methods ran as expected."
+}
 
 # Objects that only hold each other, a million times: through a field, a List, a Map, a lambda and an `Async` that
 # never runs. One ring stays held.
+cycles_program() {
 cd "$project"
 "$sharp" new console cycles-app
 cd cycles-app
@@ -1208,12 +1219,11 @@ if ((memory > 32)); then
   exit 1
 fi
 echo "The native program's 1,000,000 cycles held $memory MB."
+}
 
-# A web program links sharp/runtime/web, which holds the HTTP server.
-MACOSX_DEPLOYMENT_TARGET=12.0 RUSTFLAGS="--cfg tokio_unstable" cargo build --locked --manifest-path "$root/sharp/runtime/web/Cargo.toml" \
-  --target-dir "$build/native-web" ${runtime_target[@]+"${runtime_target[@]}"}
-web_runtime="${runtime/\/native\//\/native-web\/}"
-web_runtime="${web_runtime/libsharp_runtime.a/libsharp_web.a}"
+# A web program answers a request.
+web_program() {
+local case work
 mkdir -p "$project/web/app"
 cd "$project/web"
 printf '[workspace]\nname = "app/web"\nversion = "0.1.0"\nnamespace = "App"\n' > sharp.toml
@@ -1375,8 +1385,10 @@ SHARP
   fi
 done
 echo "The native web program ended each request past its memory budget."
+}
 
 # A class that extends a class: its fields, constructors, overrides, `super` and a type argument's statics.
+inherit_program() {
 cd "$project"
 "$sharp" new console inherit-app
 cd inherit-app
@@ -1555,8 +1567,10 @@ maker size fancy maker maker size
 2
 OUTPUT
 echo "The native program's inherited classes ran as expected."
+}
 
 # A `Map` and a `List` of `Any?`: mixed literals with null, reads, writes, loops, an `Any`, and cycles through one.
+collections_program() {
 cd "$project"
 "$sharp" new console mixed-app
 cd mixed-app
@@ -1677,8 +1691,10 @@ if ((memory > 32)); then
   exit 1
 fi
 echo "The native program's collections of any values held $memory MB."
+}
 
 # An `Any` holds a value of each type, releases the one it held, and reads as null or not.
+any_program() {
 cd "$project"
 "$sharp" new console any-app
 cd any-app
@@ -1827,9 +1843,11 @@ if ((memory > 32)); then
   exit 1
 fi
 echo "The native program's values of any type held $memory MB."
+}
 
 # A generic `async` method of an abstract class, run with an `async` lambda that has a block and with one that has not,
 # as `Database.transaction` is.
+transaction_program() {
 cd "$project"
 "$sharp" new console transaction-app
 cd transaction-app
@@ -1909,9 +1927,11 @@ commit
 commit
 OUTPUT
 echo "The native program's transactions ran as expected."
+}
 
 # `parse` of a `List`, a `Map` and a `Set`: what fits, each part that doesn't under its path, and a `match` with two arms
 # before the locals that follow it.
+parse_program() {
 cd "$project"
 "$sharp" new console parse-app
 cd parse-app
@@ -1967,9 +1987,11 @@ n 7
 300000
 OUTPUT
 echo "The native program's parsed collections ran as expected."
+}
 
 # A property that runs code on each read: `=>` and a `get`, one a class below overrides, one an interface states, and
 # `ParseError.message`, read through `Error`.
+getters_program() {
 cd "$project"
 "$sharp" new console getters-app
 cd getters-app
@@ -2056,10 +2078,12 @@ if ((ended == 0)) || [[ "$(head -3 getters.out)" != $'shape 0 square 4\nsquare a
   exit 1
 fi
 echo "The native program's properties that run code ran as expected."
+}
 
 # A property's `set` body and `field`, spec section 6.1: every write runs `set`, a constructor's and an initializer's
 # included, and the initial value fills the storage without it. Its observers, spec section 6.2, run only once the
 # object is built.
+accessors_program() {
 cd "$project"
 "$sharp" new console accessors-app
 cd accessors-app
@@ -2232,8 +2256,10 @@ did 3 3;will 3 5;did 5 5;will 5 6;did 6 6;
 will 2 4;did 4 4; 1
 OUTPUT
 echo "The native program's set accessors ran as expected."
+}
 
 # A class value is its class, so two are equal when they name the same one.
+values_program() {
 cd "$project"
 "$sharp" new console values-app
 cd values-app
@@ -2293,8 +2319,10 @@ if [[ $output != $'true false\ntrue true\nfalse false\ntrue true\nfalse true' ]]
   exit 1
 fi
 echo "The native program's class values ran as expected."
+}
 
 # A tuple is a local, a parameter, a result, a field and an element of a `List` or a `Map`, and comes apart.
+tuples_program() {
 cd "$project"
 "$sharp" new console tuples-app
 cd tuples-app
@@ -2428,8 +2456,10 @@ true false false true
 48 unpacked
 OUTPUT
 echo "The native program's tuples ran as expected."
+}
 
 # Structs backed by a built-in type: one that holds its value and one that computes it, each equal by the value alone.
+backed_program() {
 cd "$project"
 "$sharp" new console backed-app
 cd backed-app
@@ -2505,8 +2535,10 @@ same
 refused
 OUTPUT
 echo "The native program's backed structs ran as expected."
+}
 
 # An enum with data that names an interface, whose cases run its methods through the interface's slots.
+union_program() {
 cd "$project"
 "$sharp" new console union-app
 cd union-app
@@ -2574,8 +2606,10 @@ diff - union.out <<'OUTPUT'
 3: no card
 OUTPUT
 echo "The native program's enums with data and interfaces ran as expected."
+}
 
 # An enum backed by `string`, whose cases hold their values from the start.
+status_program() {
 cd "$project"
 "$sharp" new console status-app
 cd status-app
@@ -2616,8 +2650,10 @@ active paused paused!
 same
 OUTPUT
 echo "The native program's string backed enums ran as expected."
+}
 
 # `**` of two `int`s, which throws past an `int` and for a negative power.
+power_program() {
 cd "$project"
 "$sharp" new console power-app
 cd power-app
@@ -2667,8 +2703,10 @@ overflow
 overflow
 OUTPUT
 echo "The native program's powers ran as expected."
+}
 
 # The methods of `string` and `List`, which the standard library writes in PHP#, and a program's own extension.
+members_program() {
 mkdir -p "$project/members/app"
 cd "$project/members"
 printf '[workspace]\nname = "app/members"\nversion = "0.1.0"\nnamespace = "App"\n' > sharp.toml
@@ -2787,8 +2825,10 @@ true true true false
 6
 OUTPUT
 echo "The native program's members ran as expected."
+}
 
 # `Json.encode` of each kind of value a native program holds in an `Any`, and what it throws.
+json_program() {
 mkdir -p "$project/json/app"
 cd "$project/json"
 printf '[workspace]\nname = "app/json"\nversion = "0.1.0"\nnamespace = "App"\n' > sharp.toml
@@ -2851,8 +2891,10 @@ null
 Json.encode: indent is -1, and it must be 0 or more
 OUTPUT
 echo "The native program's JSON ran as expected."
+}
 
 # `Json.encode` of the objects of a program's own classes and structs, alone and in a collection.
+objects_program() {
 mkdir -p "$project/objects/app"
 cd "$project/objects"
 printf '[workspace]\nname = "app/objects"\nversion = "0.1.0"\nnamespace = "App"\n' > sharp.toml
@@ -3020,8 +3062,10 @@ diff - objects.out <<'OUTPUT'
 null
 OUTPUT
 echo "The native program's JSON of objects ran as expected."
+}
 
 # `Json.encode` of a case of an enum with data.
+cases_program() {
 mkdir -p "$project/cases/app"
 cd "$project/cases"
 printf '[workspace]\nname = "app/cases"\nversion = "0.1.0"\nnamespace = "App"\n' > sharp.toml
@@ -3101,8 +3145,10 @@ diff - cases.out <<'OUTPUT'
 ]
 OUTPUT
 echo "The native program's JSON of enum cases ran as expected."
+}
 
 # Each set of type arguments of a generic class has statics of its own.
+gstat_program() {
 cd "$project"
 "$sharp" new console gstat-app
 cd gstat-app
@@ -3147,8 +3193,10 @@ diff - gstat.out <<'OUTPUT'
 2 1 1
 OUTPUT
 echo "The native program's generic statics ran as expected."
+}
 
 # A named argument fills its parameter, and the arguments run in the order written.
+named_program() {
 cd "$project"
 "$sharp" new console named-app
 cd named-app
@@ -3221,8 +3269,10 @@ diff - named.out <<'OUTPUT'
 false true
 OUTPUT
 echo "The native program's named arguments ran as expected."
+}
 
 # A list literal of cases of one enum with data is a `List` of the enum, and the names after a `match` stay.
+variants_program() {
 cd "$project"
 "$sharp" new console variants-app
 cd variants-app
@@ -3270,8 +3320,10 @@ c3 2
 2
 OUTPUT
 echo "The native program's list of cases ran as expected."
+}
 
 # A library class a program only makes with `new`.
+library_program() {
 cd "$project"
 "$sharp" new console library-app
 cd library-app
@@ -3300,8 +3352,10 @@ diff - library.out <<'OUTPUT'
 job 7
 OUTPUT
 echo "The native program's library classes ran as expected."
+}
 
 # A class's indexer, read, written and changed in place, and one a class below overrides.
+indexer_program() {
 cd "$project"
 "$sharp" new console indexer-app
 cd indexer-app
@@ -3410,8 +3464,10 @@ none
 mint! mint!
 OUTPUT
 echo "The native program's indexers ran as expected."
+}
 
 # Methods with `yield`: a loop resumes them, a release runs their `finally` blocks, and a class is an `Iterable`.
+yield_program() {
 cd "$project"
 "$sharp" new console yield-app
 cd yield-app
@@ -3601,8 +3657,11 @@ teajam
 xy
 OUTPUT
 echo "The native program's yields ran as expected."
+}
 
 # A paused method in a cycle: the object that holds it is what it was called on. The memory stays as it is.
+paused_program() {
+local run
 cd "$project"
 for run in 200000:plain 600000:plain 200000:finally 600000:finally; do
   count="${run%:*}"
@@ -3680,9 +3739,11 @@ echo intdiv(getrusage(1)["ru_maxrss"], PHP_OS_FAMILY === "Darwin" ? 1048576 : 10
   cd "$project"
 done
 echo "The native program's paused methods ran as expected."
+}
 
 # A paused method's `finally`, run as PHP's generator runs it: before its cycle is freed, once, keeping what it stores,
 # with its error thrown where the object was let go, and at the end of the program for what is still paused.
+closing_program() {
 cd "$project"
 "$sharp" new console closing-app
 cd closing-app
@@ -3868,8 +3929,11 @@ end of main
 closed as main ends
 OUTPUT
 echo "The native program's paused methods closed as expected."
+}
 
 # A request the server answers is an end too: what it left paused in a cycle runs its `finally` then.
+closed_program() {
+local _
 mkdir -p "$project/closed/app"
 cd "$project/closed"
 printf '[workspace]\nname = "app/closed"\nversion = "0.1.0"\nnamespace = "App"\n' > sharp.toml
@@ -3920,11 +3984,11 @@ internal class Waiting
 }
 SHARP
 "$sharp" debug native "$project/ending" --runtime "$web_runtime" --system "$SHARP_SYSTEM_LIBRARIES"
-rm -f "$project/listening"
-mkfifo "$project/listening"
-"$project/ending" --listen 127.0.0.1:0 > "$project/listening" 2> "$project/ending.log" &
+rm -f "$project/closed/listening"
+mkfifo "$project/closed/listening"
+"$project/ending" --listen 127.0.0.1:0 > "$project/closed/listening" 2> "$project/ending.log" &
 server=$!
-exec 3< "$project/listening"
+exec 3< "$project/closed/listening"
 read -r -t 30 _ _ _ address <&3
 for _ in first second; do
   output="$("$root/sharp/bin/network" curl --silent --show-error --max-time 10 --output /dev/null --write-out '%{http_code}' "$address")"
@@ -3942,9 +4006,11 @@ if (($(grep -c 'closed as the request ended' "$project/ending.log") != 2)); then
   exit 1
 fi
 echo "The native web program closed what each request left paused."
+}
 
 # An `HttpHeaders` reads a header by its name written in any case, loops over each as a pair, and refuses a line break
 # and two names that differ only in case.
+headers_program() {
 cd "$project"
 "$sharp" new console headers-app
 cd headers-app
@@ -4003,8 +4069,10 @@ HttpRequest: the value of the header "a" holds a line break
 HttpRequest: the headers `Host` and `host` differ only in case
 OUTPUT
 echo "The native program's headers ran as expected."
+}
 
 # A `break` or a `continue` that names an outer loop leaves it, running the `finally` blocks on its way.
+labels_program() {
 cd "$project"
 "$sharp" new console labels-app
 cd labels-app
@@ -4053,9 +4121,12 @@ diff - labels.out <<'OUTPUT'
 24 Commands
 OUTPUT
 echo "The native program's labelled loops ran as expected."
+}
 
 # `Database.transaction` commits what its body did, runs a transaction inside it as part of it, and rolls back what
 # throws.
+database_program() {
+local attempt
 cd "$project"
 "$sharp" new console database-app
 cd database-app
@@ -4164,8 +4235,10 @@ SHARP
     printf '%s\n' begin after commit
 } | diff - database.out
 echo "The native program's Database transactions ran as expected."
+}
 
 # A union of built-in types holds a value of any type, and an interface property states `get; init;`.
+unions_program() {
 cd "$project"
 "$sharp" new console unions-app
 cd unions-app
@@ -4226,8 +4299,10 @@ text
 2 text
 OUTPUT
 echo "The native program's unions of built-in types ran as expected."
+}
 
 # `==` compares two `List`s element by element, and two structs that may be null by their fields.
+equality_program() {
 cd "$project"
 "$sharp" new console equality-app
 cd equality-app
@@ -4276,8 +4351,10 @@ true false
 true true
 OUTPUT
 echo "The native program's List and nullable struct equality ran as expected."
+}
 
 # The number methods of `int` and `float` come from the standard library's extensions, spec section 25.
+numbers_program() {
 cd "$project"
 "$sharp" new console numbers-app
 cd numbers-app
@@ -4305,8 +4382,8 @@ public class Commands
     }
 }
 SHARP
-"$sharp" debug native "$project/numbers" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
-"$project/numbers" > numbers.out
+"$sharp" debug native "$project/number-methods" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/number-methods" > numbers.out
 diff - numbers.out <<'OUTPUT'
 -4 1
 true true
@@ -4314,8 +4391,10 @@ true true
 `abs` of the smallest int is larger than the largest int.
 OUTPUT
 echo "The native program's number methods ran as expected."
+}
 
 # A literal whose values are of different types is held as a value of any type.
+literals_program() {
 cd "$project"
 "$sharp" new console literals-app
 cd literals-app
@@ -4350,8 +4429,10 @@ diff - literals.out <<'OUTPUT'
 []
 OUTPUT
 echo "The native program's mixed literals ran as expected."
+}
 
 # A sorted collection compares its values, or takes the comparison the program gives.
+priority_program() {
 cd "$project"
 "$sharp" new console priority-app
 cd priority-app
@@ -4391,8 +4472,10 @@ diff - priority.out <<'OUTPUT'
 now 1
 OUTPUT
 echo "The native program's priority queue ran as expected."
+}
 
 # A template shows an object by what its `toString()` gives.
+shown_program() {
 cd "$project"
 "$sharp" new console shown-app
 cd shown-app
@@ -4444,6 +4527,33 @@ diff - shown.out <<'OUTPUT'
 Sku: A-12, price
 OUTPUT
 echo "The native program's objects in templates ran as expected."
+}
+
+# Each program above is a project of its own, so they run at once, as many as sharp/bin/jobs prints. What each said
+# prints in the order above.
+jobs="$("$root/sharp/bin/jobs")"
+mkfifo "$project/slots"
+exec 3<> "$project/slots"
+for ((slot = 0; slot < jobs; slot++)); do echo >&3; done
+programs=(commands async cycles web inherit collections any transaction parse getters accessors values tuples backed union status power members json objects cases gstat named variants library indexer yield paused closing closed headers labels database unions equality numbers literals priority shown)
+running=()
+for program in "${programs[@]}"; do
+  read -r -u 3
+  (
+    trap 'echo >&3' EXIT
+    "${program}_program"
+  ) > "$project/log-$program" 2>&1 &
+  running+=($!)
+done
+failed=""
+for at in "${!programs[@]}"; do
+  wait "${running[at]}" || failed+=" ${programs[at]}"
+  cat "$project/log-${programs[at]}"
+done
+if [[ -n $failed ]]; then
+  echo "Failed:$failed" >&2
+  exit 1
+fi
 
 cd "$root"
 "$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" sharp/bin/spec --native "$SHARP_RUNTIME_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES" "$sharp"
