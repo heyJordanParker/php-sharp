@@ -5506,6 +5506,9 @@ impl<'program, 'check> Front<'program, 'check> {
             // class, have another text.
             Expression::TypeOf(type_of) => self.type_of_value(body, expression, type_of)?,
             Expression::Is(test) => {
+                if let Some(tested) = self.thrown_test(body, test.value, test.pattern)? {
+                    return Ok(tested);
+                }
                 let Some(value) = self.raw(body, test.value)? else {
                     return self.present(body, expression, test.value, test.pattern);
                 };
@@ -5988,6 +5991,41 @@ impl<'program, 'check> Front<'program, 'check> {
         }
 
         Ok((test, body.scopes.pop().unwrap_or_default()))
+    }
+
+    /// `value is T name` of an exception, which the exception's tag answers, or none for any other value.
+    fn thrown_test(
+        &self,
+        body: &mut Body<'_>,
+        value: &Expression<'_>,
+        pattern: &Pattern<'_>,
+    ) -> Result<Option<mir::Expression>, Unsupported> {
+        let Pattern::Type(TypePattern { hint, fields: None, properties: None, variable }) = pattern else {
+            return Ok(None);
+        };
+        let tables = body.tables;
+        if !matches!(hint, Hint::Identifier(_))
+            || !self.class_of(body, value).is_some_and(|instance| Self::is_exception(tables, &instance))
+        {
+            return Ok(None);
+        }
+        let tags = self.caught(tables, hint)?;
+        let held = body.temporary(Type::Object);
+        let assigned = mir::Expression::Assign(held, Box::new(self.expression(body, value)?));
+        let read = Box::new(mir::Expression::Local(held));
+        // Every exception is a `Throwable`, so only null is none.
+        let test = if tags.is_empty() {
+            mir::Expression::Unary(mir::Unary::Not, Box::new(mir::Expression::IsNull(read)))
+        } else {
+            mir::Expression::ThrownIs(tags, read)
+        };
+        if let Some(variable) = variable
+            && let Some(scope) = body.scopes.last_mut()
+        {
+            scope.insert(variable.value.to_vec(), held);
+        }
+
+        Ok(Some(mir::Expression::Then(Box::new(assigned), Box::new(test))))
     }
 
     /// `value is T name`, for a `value` of the type `T?`: whether it holds a value, which `name` then holds.
