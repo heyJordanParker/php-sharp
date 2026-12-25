@@ -4,14 +4,14 @@ ARG BASE_IMAGE=public.ecr.aws/docker/library/debian:trixie
 # the tools its tests ran with and no CI job downloads one mid-run, where a network fault would fail the job. /opt holds
 # the tools: PHP-Parser at the version build/gen_stub.php pins, in /opt/PHP-Parser-<version>, the Lean
 # sharp/mago/crates/sharp-lean/lean/lean-toolchain pins, as elan's toolchain in /opt/elan, unpacked from the release
-# archive whose SHA-256 sharp/mago/crates/sharp-lean/src/library.rs pins for the platform, as elan unpacks it, and the
+# archive whose SHA-256 the download below pins for the platform, as elan unpacks it, and the
 # actionlint sharp/bin/check workflows runs, in /opt/actionlint. sharp/docker/Dockerfile copies /opt as its ELAN_HOME,
-# its PHP-Parser and its actionlint, and sharp/docker/runtime/runtime.Dockerfile copies the Lean into Mago's cache
-# folder and links the PHP-Parser where imagick's gen_stub.php reads it. /runtime holds what only runtime.Dockerfile
+# its PHP-Parser and its actionlint, and sharp/docker/runtime/runtime.Dockerfile links the PHP-Parser where imagick's
+# gen_stub.php reads it. /runtime holds what only runtime.Dockerfile
 # builds from: the PEAR installer, install-php-extensions and the sources of the extensions
 # the image builds. The download runs on the build's own platform for every target platform, so one builder makes the
 # image of both with no emulation. A pin that moves without this file fails the build that reads it: sharp/bin/check
-# and runtime.Dockerfile for PHP-Parser, and sharp/bin/test and runtime.Dockerfile for Lean.
+# and runtime.Dockerfile for PHP-Parser, and sharp-lean's build.rs for Lean.
 FROM --platform=$BUILDPLATFORM ${BASE_IMAGE} AS download
 
 RUN apt-get update \
