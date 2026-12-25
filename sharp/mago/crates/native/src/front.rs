@@ -99,6 +99,7 @@ mod any;
 mod awaits;
 mod cycles;
 mod inheritance;
+mod parse;
 mod type_of;
 
 const ASYNC: &[u8] = b"Sharp\\Async";
@@ -6204,6 +6205,12 @@ impl<'program> Front<'program, '_> {
         let ClassLikeMemberSelector::Identifier(name) = name else {
             return self.refuse(expression, "A call of a computed name");
         };
+        if let Some(Expression::GenericClass(generic)) = object
+            && name.value == b"parse"
+            && self.names_collection(generic.class)
+        {
+            return self.parsed(body, expression, arguments);
+        }
         // Only a generic class of the program has code of its own for each set of type arguments.
         if let Some(object @ Expression::GenericClass(_)) = object
             && !self.class_of(body, object).is_some_and(|instance| {
