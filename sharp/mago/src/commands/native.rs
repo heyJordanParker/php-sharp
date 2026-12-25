@@ -79,7 +79,9 @@ impl NativeCommand {
         let mut declared = Vec::new();
         let mut bindings = Vec::new();
         let declare = |checked: &CheckedProgram<'_>, codebase: &CodebaseMetadata| {
-            front::declare(checked, codebase).and_then(|classes| Ok((classes, front::bindings(checked, codebase)?)))
+            let classes = front::declare(checked, codebase, self.tests)?;
+
+            Ok::<_, front::Unsupported>((classes, front::bindings(checked, codebase, self.tests)?))
         };
         for file in server.checked_programs(sources, declare)? {
             match file {

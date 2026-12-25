@@ -636,6 +636,8 @@ pub struct Tables {
     records: Option<Vec<u8>>,
     /// What each class's declaration states, by its class value.
     facts: Vec<mir::Facts>,
+    /// Whether the program runs the project's tests.
+    tests: bool,
 }
 
 /// What lowering adds to a program: a class for each lambda's values and for each type of local a lambda changes, and a
@@ -794,8 +796,12 @@ enum Value {
 /// # Errors
 ///
 /// Returns the first type of a binding's parameter that is not compiled yet.
-pub fn bindings(checked: &CheckedProgram<'_>, codebase: &CodebaseMetadata) -> Result<Vec<Bound>, Unsupported> {
-    let front = Front { checked, codebase, used: RefCell::default(), changing: HashSet::default() };
+pub fn bindings(
+    checked: &CheckedProgram<'_>,
+    codebase: &CodebaseMetadata,
+    tests: bool,
+) -> Result<Vec<Bound>, Unsupported> {
+    let front = Front { checked, codebase, used: RefCell::default(), tests, changing: HashSet::default() };
     let mut bindings = Vec::new();
     for (kind, binding, written) in front.module_bindings() {
         let value = match &binding.value {
@@ -1725,6 +1731,7 @@ impl Tables {
             first_added_function: next,
             records,
             facts,
+            tests,
         };
         tables.add_struct_equalities(&structs);
 
@@ -2948,8 +2955,12 @@ fn value_equality(getter: mir::FunctionId, returns: Option<Type>, name: &[u8]) -
 /// # Errors
 ///
 /// Returns the first declaration that is not compiled yet.
-pub fn declare(checked: &CheckedProgram<'_>, codebase: &CodebaseMetadata) -> Result<Vec<Declared>, Unsupported> {
-    let front = Front { checked, codebase, used: RefCell::default(), changing: HashSet::default() };
+pub fn declare(
+    checked: &CheckedProgram<'_>,
+    codebase: &CodebaseMetadata,
+    tests: bool,
+) -> Result<Vec<Declared>, Unsupported> {
+    let front = Front { checked, codebase, used: RefCell::default(), tests, changing: HashSet::default() };
 
     let statements = checked.program().statements.as_slice();
     let mut declared = Vec::new();
@@ -2985,7 +2996,7 @@ pub fn lower(
     tables: &Tables,
 ) -> Result<Lowered, Unsupported> {
     let changing = changing_captures(checked);
-    let front = Front { checked, codebase, used: RefCell::default(), changing };
+    let front = Front { checked, codebase, used: RefCell::default(), tests: tables.tests, changing };
     let mut functions = Vec::new();
     for class in front.classes(checked.program().statements.as_slice())? {
         let key = front.key(class);
@@ -3083,6 +3094,9 @@ struct Front<'program, 'check> {
     checked: &'check CheckedProgram<'program>,
     codebase: &'check CodebaseMetadata,
     used: RefCell<BTreeSet<Specialization>>,
+    /// Whether the program runs the project's tests. A test passes a `FakeConsole`, so a `Console` there is an object,
+    /// and elsewhere it is the process's own streams, which a `writeLine` writes to with no object.
+    tests: bool,
     /// The declaration offsets of the locals a lambda captures and code changes, each held in an object of its own, so
     /// the lambda and the code around it share the variable.
     changing: HashSet<u32>,
@@ -4673,8 +4687,9 @@ impl<'program, 'check> Front<'program, 'check> {
     }
 
     fn is_console(&self, parameter: &FunctionLikeParameter<'_>) -> bool {
-        matches!(&parameter.hint, Some(Hint::Identifier(name))
-            if self.checked.names().get(name).eq_ignore_ascii_case(CONSOLE.as_bytes()))
+        !self.tests
+            && matches!(&parameter.hint, Some(Hint::Identifier(name))
+                if self.checked.names().get(name).eq_ignore_ascii_case(CONSOLE.as_bytes()))
     }
 
     /// Whether `parameter` of the method `name` is the request a web program's `main` answers.
@@ -6433,9 +6448,11 @@ impl<'program, 'check> Front<'program, 'check> {
     }
 
     fn writes_line(&self, expression: &Expression<'_>) -> bool {
-        self.checked.types().call_target(expression).is_some_and(|target| {
-            target.class.as_bytes().eq_ignore_ascii_case(CONSOLE.as_bytes()) && target.name.as_bytes() == b"writeLine"
-        })
+        !self.tests
+            && self.checked.types().call_target(expression).is_some_and(|target| {
+                target.class.as_bytes().eq_ignore_ascii_case(CONSOLE.as_bytes())
+                    && target.name.as_bytes() == b"writeLine"
+            })
     }
 
     /// The parts of a `string` that is written out, which builds no `string` for a literal or an interpolation.
