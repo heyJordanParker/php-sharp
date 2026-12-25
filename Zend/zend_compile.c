@@ -131,6 +131,8 @@ static void zend_check_stack_limit(void)
 
 static void init_op(zend_op *op)
 {
+	/* A compiled file stores an unused operand, so it starts as zero. */
+	memset(op, 0, sizeof(zend_op));
 	MAKE_NOP(op);
 	op->extended_value = 0;
 	op->lineno = CG(zend_lineno);
@@ -3136,6 +3138,7 @@ static zend_op *zend_delayed_compile_dim(znode *result, zend_ast *ast, uint32_t 
 			zend_error_noreturn(E_COMPILE_ERROR, "Cannot use [] for unsetting");
 		}
 		dim_node.op_type = IS_UNUSED;
+		dim_node.u.op.num = 0;
 	} else {
 		zend_compile_expr(&dim_node, dim_ast);
 	}
@@ -3175,6 +3178,7 @@ static zend_op *zend_delayed_compile_prop(znode *result, zend_ast *ast, uint32_t
 	if (is_this_fetch(obj_ast)) {
 		if (this_guaranteed_exists()) {
 			obj_node.op_type = IS_UNUSED;
+			obj_node.u.op.num = 0;
 		} else {
 			zend_emit_op(&obj_node, ZEND_FETCH_THIS, NULL, NULL);
 		}
@@ -5498,6 +5502,7 @@ static void zend_compile_method_call(znode *result, zend_ast *ast, uint32_t type
 	if (is_this_fetch(obj_ast)) {
 		if (this_guaranteed_exists()) {
 			obj_node.op_type = IS_UNUSED;
+			obj_node.u.op.num = 0;
 		} else {
 			zend_emit_op(&obj_node, ZEND_FETCH_THIS, NULL, NULL);
 		}
@@ -5607,6 +5612,7 @@ static void zend_compile_static_call(znode *result, zend_ast *ast, uint32_t type
 		if (zend_is_constructor(Z_STR_P(name))) {
 			zval_ptr_dtor(name);
 			method_node.op_type = IS_UNUSED;
+			method_node.u.op.num = 0;
 		}
 	}
 
@@ -8443,6 +8449,7 @@ static void zend_compile_params(zend_ast *ast, zend_ast *return_type_ast, uint32
 		if (is_variadic) {
 			opcode = ZEND_RECV_VARIADIC;
 			default_node.op_type = IS_UNUSED;
+			default_node.u.op.num = 0;
 			op_array->fn_flags |= ZEND_ACC_VARIADIC;
 
 			if (*default_ast_ptr) {
@@ -8461,6 +8468,7 @@ static void zend_compile_params(zend_ast *ast, zend_ast *return_type_ast, uint32
 		} else {
 			opcode = ZEND_RECV;
 			default_node.op_type = IS_UNUSED;
+			default_node.u.op.num = 0;
 			op_array->required_num_args = i + 1;
 		}
 
@@ -8527,6 +8535,7 @@ static void zend_compile_params(zend_ast *ast, zend_ast *return_type_ast, uint32
 			 * used as an optional parameter even with named parameters. */
 			opcode = ZEND_RECV;
 			default_node.op_type = IS_UNUSED;
+			default_node.u.op.num = 0;
 			zval_ptr_dtor(&default_node.u.constant);
 		}
 
@@ -9973,7 +9982,8 @@ static void zend_compile_class_decl(znode *result, zend_ast *ast, bool toplevel)
 	zend_ast *stmt_ast = decl->child[2];
 	zend_ast *enum_backing_type_ast = decl->child[4];
 	zend_string *name, *lcname;
-	zend_class_entry *ce = zend_arena_alloc(&CG(arena), sizeof(zend_class_entry));
+	/* A compiled file stores its padding, so it starts as zeros. */
+	zend_class_entry *ce = memset(zend_arena_alloc(&CG(arena), sizeof(zend_class_entry)), 0, sizeof(zend_class_entry));
 	zend_op *opline;
 
 	zend_class_entry *original_ce = CG(active_class_entry);
