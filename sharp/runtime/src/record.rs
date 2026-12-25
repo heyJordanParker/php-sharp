@@ -156,7 +156,7 @@ unsafe fn export(value: *const u8, shape: &[u8], indent: usize, out: &mut Vec<u8
             for (index, (key, _)) in table.iter().enumerate() {
                 entry(&index.to_string().into_bytes(), indent, out);
                 // SAFETY: a key is held as the element's shape says.
-                unsafe { export_key(key, element, indent + 2, out) };
+                unsafe { export_key(&key, element, indent + 2, out) };
                 out.extend_from_slice(b",\n");
             }
             closed(indent, out)
@@ -168,9 +168,9 @@ unsafe fn export(value: *const u8, shape: &[u8], indent: usize, out: &mut Vec<u8
             for (key, slot) in table.iter() {
                 let mut name = Vec::new();
                 // SAFETY: a key is held as its shape says.
-                unsafe { export_key(key, std::slice::from_ref(key_shape), 0, &mut name) };
+                unsafe { export_key(&key, std::slice::from_ref(key_shape), 0, &mut name) };
                 // PHP's array holds a `string` that is a decimal `int` as that `int`.
-                if let Key::Text(text) = key
+                if let Key::Text(text) = &*key
                     && std::str::from_utf8(text)
                         .ok()
                         .and_then(|text| text.parse::<i64>().ok())
