@@ -186,12 +186,15 @@ impl Encoder {
         Ok(())
     }
 
-    fn entries<Held: Borrow<Mixed>>(
+    fn entries<Held>(
         &mut self,
         list: bool,
         count: usize,
         entries: impl Iterator<Item = (Key, Held)>,
-    ) -> Result<(), JsonError> {
+    ) -> Result<(), JsonError>
+    where
+        Held: Borrow<Mixed>,
+    {
         let (open, close) = if list { (b'[', b']') } else { (b'{', b'}') };
         if self.level >= self.depth {
             return Err(JsonError::Depth);
