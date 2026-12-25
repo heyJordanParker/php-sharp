@@ -6505,15 +6505,20 @@ impl<'program> Front<'program, '_> {
         pattern: &Pattern<'_>,
     ) -> Result<mir::Expression, Unsupported> {
         let kind = self.type_of(body, value)?;
-        let Pattern::Type(TypePattern {
-            hint: Hint::Integer(_) | Hint::String(_),
-            fields: None,
-            properties: None,
-            variable,
-        }) = pattern
-        else {
+        let Pattern::Type(TypePattern { hint, fields: None, properties: None, variable }) = pattern else {
             return self.refuse(expression, "An `is` of other than an `Any`");
         };
+        // Besides `int` and `string`, only the class the value's type names, so any object there is one of it.
+        let named = match hint {
+            Hint::Integer(_) | Hint::String(_) => true,
+            Hint::Identifier(name) => self.class_of(body, value).is_some_and(|instance| {
+                instance.arguments.is_empty() && instance.class.eq_ignore_ascii_case(self.checked.names().get(name))
+            }),
+            _ => false,
+        };
+        if !named {
+            return self.refuse(expression, "An `is` of other than an `Any`");
+        }
         if !kind.is_maybe() && !(kind.is_counted() && (builtin_of(value).is_some() || self.may_be_null(body, value))) {
             return self.refuse(expression, "An `is` of other than an `Any`");
         }
