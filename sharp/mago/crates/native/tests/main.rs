@@ -1574,6 +1574,9 @@ namespace App {
 
     class Jobs extends \SplQueue
     {
+        protected string $kind = 'k';
+        private int $hidden = 7;
+
         public function drain(): string
         {
             $seen = '';
@@ -1608,6 +1611,7 @@ namespace App {
                     . $nodes->names() . count($nodes) . ';' . count($jobs) . $jobs->drain() . count($jobs)
                     . ($bag instanceof \ArrayObject ? ' array' : '') . ($jobs instanceof \SplQueue ? ' queue' : '')
                     . ($jobs instanceof \Countable ? ' countable' : '');
+                $seen .= ';' . serialize($bag) . serialize($nodes) . serialize($jobs) . serialize(new Jobs());
             }
 
             return $seen;
@@ -1626,7 +1630,7 @@ namespace App {
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     // PHP 8.5's own answer.
-    assert_eq!(String::from_utf8(output.stdout)?, "a1b203;23ssy;xy2;2pq0 array queue countable\n");
+    assert_eq!(String::from_utf8(output.stdout)?, "a1b203;23ssy;xy2;2pq0 array queue countable;O:7:\"App\\Bag\":4:{i:0;i:0;i:1;a:3:{s:1:\"a\";i:1;s:1:\"b\";i:2;i:0;i:3;}i:2;a:1:{s:3:\"log\";s:2:\"ss\";}i:3;N;}O:9:\"App\\Nodes\":2:{i:0;a:4:{i:0;O:8:\"App\\Node\":1:{s:4:\"name\";s:1:\"x\";}i:1;i:1;i:2;O:8:\"App\\Node\":1:{s:4:\"name\";s:1:\"y\";}i:3;N;}i:1;a:0:{}}O:8:\"App\\Jobs\":3:{i:0;i:4;i:1;a:0:{}i:2;a:2:{s:7:\"\0*\0kind\";s:1:\"k\";s:16:\"\0App\\Jobs\0hidden\";i:7;}}O:8:\"App\\Jobs\":3:{i:0;i:4;i:1;a:0:{}i:2;a:2:{s:7:\"\0*\0kind\";s:1:\"k\";s:16:\"\0App\\Jobs\0hidden\";i:7;}}\n");
 
     Ok(())
 }

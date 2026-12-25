@@ -2,40 +2,40 @@
 
 class SharpArrayObject implements IteratorAggregate, ArrayAccess, Countable
 {
-    private $held = null;
+    private $sharpHeld = null;
 
     public function __construct($array = [])
     {
-        $this->held = new \ArrayObject($array);
+        $this->sharpHeld = new \ArrayObject($array);
     }
 
-    private function held()
+    private function sharpHeld()
     {
-        if ($this->held === null) {
-            $this->held = new \ArrayObject();
+        if ($this->sharpHeld === null) {
+            $this->sharpHeld = new \ArrayObject();
         }
 
-        return $this->held;
+        return $this->sharpHeld;
     }
 
     public function offsetExists(mixed $key): bool
     {
-        return $this->held()->offsetExists($key);
+        return $this->sharpHeld()->offsetExists($key);
     }
 
     public function offsetGet(mixed $key): mixed
     {
-        return $this->held()->offsetGet($key);
+        return $this->sharpHeld()->offsetGet($key);
     }
 
     public function offsetSet(mixed $key, mixed $value): void
     {
-        $this->held()->offsetSet($key, $value);
+        $this->sharpHeld()->offsetSet($key, $value);
     }
 
     public function offsetUnset(mixed $key): void
     {
-        $this->held()->offsetUnset($key);
+        $this->sharpHeld()->offsetUnset($key);
     }
 
     public function append(mixed $value): void
@@ -45,21 +45,21 @@ class SharpArrayObject implements IteratorAggregate, ArrayAccess, Countable
 
     public function count(): int
     {
-        return $this->held()->count();
+        return $this->sharpHeld()->count();
     }
 
     public function getArrayCopy(): array
     {
-        return $this->held()->getArrayCopy();
+        return $this->sharpHeld()->getArrayCopy();
     }
 
     public function exchangeArray($array): array
     {
-        return $this->held()->exchangeArray($array);
+        return $this->sharpHeld()->exchangeArray($array);
     }
 
     public function getIterator()
     {
-        return $this->held()->getIterator();
+        return $this->sharpHeld()->getIterator();
     }
 }

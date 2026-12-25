@@ -2,125 +2,125 @@
 
 class SharpSplDoublyLinkedList implements Iterator, Countable, ArrayAccess
 {
-    private $held = null;
+    private $sharpHeld = null;
 
     protected function sharpList()
     {
         return new \SplDoublyLinkedList();
     }
 
-    private function held()
+    private function sharpHeld()
     {
-        if ($this->held === null) {
-            $this->held = $this->sharpList();
+        if ($this->sharpHeld === null) {
+            $this->sharpHeld = $this->sharpList();
         }
 
-        return $this->held;
+        return $this->sharpHeld;
     }
 
     public function push(mixed $value): void
     {
-        $this->held()->push($value);
+        $this->sharpHeld()->push($value);
     }
 
     public function pop(): mixed
     {
-        return $this->held()->pop();
+        return $this->sharpHeld()->pop();
     }
 
     public function unshift(mixed $value): void
     {
-        $this->held()->unshift($value);
+        $this->sharpHeld()->unshift($value);
     }
 
     public function shift(): mixed
     {
-        return $this->held()->shift();
+        return $this->sharpHeld()->shift();
     }
 
     public function top(): mixed
     {
-        return $this->held()->top();
+        return $this->sharpHeld()->top();
     }
 
     public function bottom(): mixed
     {
-        return $this->held()->bottom();
+        return $this->sharpHeld()->bottom();
     }
 
     public function add(int $index, mixed $value): void
     {
-        $this->held()->add($index, $value);
+        $this->sharpHeld()->add($index, $value);
     }
 
     public function count(): int
     {
-        return $this->held()->count();
+        return $this->sharpHeld()->count();
     }
 
     public function isEmpty(): bool
     {
-        return $this->held()->isEmpty();
+        return $this->sharpHeld()->isEmpty();
     }
 
     public function offsetExists($index): bool
     {
-        return $this->held()->offsetExists($index);
+        return $this->sharpHeld()->offsetExists($index);
     }
 
     public function offsetGet($index): mixed
     {
-        return $this->held()->offsetGet($index);
+        return $this->sharpHeld()->offsetGet($index);
     }
 
     public function offsetSet($index, mixed $value): void
     {
-        $this->held()->offsetSet($index, $value);
+        $this->sharpHeld()->offsetSet($index, $value);
     }
 
     public function offsetUnset($index): void
     {
-        $this->held()->offsetUnset($index);
+        $this->sharpHeld()->offsetUnset($index);
     }
 
     public function rewind(): void
     {
-        $this->held()->rewind();
+        $this->sharpHeld()->rewind();
     }
 
     public function next(): void
     {
-        $this->held()->next();
+        $this->sharpHeld()->next();
     }
 
     public function prev(): void
     {
-        $this->held()->prev();
+        $this->sharpHeld()->prev();
     }
 
     public function valid(): bool
     {
-        return $this->held()->valid();
+        return $this->sharpHeld()->valid();
     }
 
     public function current(): mixed
     {
-        return $this->held()->current();
+        return $this->sharpHeld()->current();
     }
 
     public function key(): mixed
     {
-        return $this->held()->key();
+        return $this->sharpHeld()->key();
     }
 
     public function setIteratorMode(int $mode): int
     {
-        return $this->held()->setIteratorMode($mode);
+        return $this->sharpHeld()->setIteratorMode($mode);
     }
 
     public function getIteratorMode(): int
     {
-        return $this->held()->getIteratorMode();
+        return $this->sharpHeld()->getIteratorMode();
     }
 }
 
