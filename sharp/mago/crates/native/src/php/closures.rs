@@ -124,7 +124,13 @@ impl Front<'_> {
             let check = self.check_of(parameter.hint.as_ref());
             let value = match (kind.0, self.mask_of(kind.0)) {
                 (Type::Mixed, _) => match check {
-                    Some(mask) => self.check(mask, value, super::UNTOLD),
+                    Some(mask) => {
+                        let mut checked = self.check(mask, value, super::UNTOLD);
+                        if let mir::Expression::Checked(.., classes) = &mut checked {
+                            *classes = self.checked_classes(parameter.hint.as_ref())?;
+                        }
+                        checked
+                    }
                     None => value,
                 },
                 (Type::Object, _) | (_, None) => return self.refuse(expression, "A closure that takes an object"),

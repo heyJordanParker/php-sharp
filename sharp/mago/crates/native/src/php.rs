@@ -329,6 +329,7 @@ struct Field<'program> {
     check: Option<u64>,
     /// Its type as PHP's messages write it.
     written: Vec<u8>,
+    classes: Vec<u8>,
 }
 
 /// What a call by name takes for each method function of each used class.
@@ -689,7 +690,7 @@ impl<'program> Front<'program> {
                     let cases = vec![starts.iter().copied().map(mir::CaseValue::Int).collect()];
                     let properties = Vec::new();
                     let (exception, cyclic, inherited) = (None, false, Vec::new());
-                    let (parent, restricted) = (Vec::new(), Vec::new());
+                    let (parent, above, restricted) = (Vec::new(), Vec::new(), Vec::new());
                     return mir::Class {
                         name,
                         fields,
@@ -700,6 +701,7 @@ impl<'program> Front<'program> {
                         properties,
                         inherited,
                         parent,
+                        above,
                         restricted,
                         signatures: Vec::new(),
                     };
@@ -737,6 +739,7 @@ impl<'program> Front<'program> {
                     properties,
                     inherited,
                     parent,
+                    above: self.above(used.declared),
                     restricted,
                     signatures: signatures.remove(&used.declared).unwrap_or_default(),
                 }
@@ -991,6 +994,75 @@ impl<'program> Front<'program> {
         }
 
         found
+    }
+
+    fn above(&self, declared: usize) -> Vec<Vec<u8>> {
+        let mut found: Vec<Vec<u8>> = Vec::new();
+        for at in self.closure(declared) {
+            let held = &self.classes[at];
+            if at != declared {
+                found.push(held.full.to_vec());
+            }
+            found.extend(held.implements.iter().map(|name| name.strip_prefix(b"\\").unwrap_or(name).to_vec()));
+            if self.find_method(at, b"__toString").is_some() {
+                found.push(b"Stringable".to_vec());
+            }
+        }
+        let walked =
+            |name: &Vec<u8>| name.eq_ignore_ascii_case(b"Iterator") || name.eq_ignore_ascii_case(b"IteratorAggregate");
+        if found.iter().any(walked) {
+            found.push(b"Traversable".to_vec());
+        }
+        found.sort_unstable();
+        found.dedup();
+
+        found
+    }
+
+    fn instance_of(&mut self, body: &mut Body, binary: &Binary<'_>) -> Result<(mir::Expression, Type), Unsupported> {
+        let named = |at: usize| self.classes[at].full.to_vec();
+        let name = match binary.rhs {
+            Expression::Self_(_) => named(self.text),
+            Expression::Static(_) => named(self.class),
+            Expression::Identifier(identifier) => {
+                let unit = self.classes[self.text].unit;
+                let name = full_name(&self.names[unit], identifier);
+                name.strip_prefix(b"\\").unwrap_or(name).to_vec()
+            }
+            Expression::Parent(_) => match self.parent_of(self.text)? {
+                Some(parent) => named(parent),
+                None => return self.refuse(binary.rhs, "A `parent` of a class that extends none"),
+            },
+            _ => return self.refuse(binary.rhs, "A computed class"),
+        };
+        let (value, kind) = self.value(body, binary.lhs)?;
+        let mut ids = Vec::new();
+        let classes = if self.script { 0 } else { self.classes.len() };
+        for declared in 0..classes {
+            let is = self.classes[declared].full.eq_ignore_ascii_case(&name)
+                || self.above(declared).iter().any(|above| above.eq_ignore_ascii_case(&name));
+            if !is || self.is_interface(declared) {
+                continue;
+            }
+            if self.classes[declared].enumeration.is_some() {
+                return self.refuse(binary, "An `instanceof` an enum answers");
+            }
+            ids.push(self.use_class(declared)?);
+        }
+
+        Ok((mir::Expression::InstanceOf(Box::new(boxed(kind, value)), ids, name), Type::Bool))
+    }
+
+    fn checked_classes(&mut self, hint: Option<&Hint<'_>>) -> Result<Vec<u8>, Unsupported> {
+        let classes = self.script_classes(hint)?;
+        for name in classes.split(|byte| *byte == b'|') {
+            let object = |at: &usize| !self.is_interface(*at) && self.classes[*at].enumeration.is_none();
+            if let Some(declared) = self.class_named(name).filter(object) {
+                self.use_class(declared)?;
+            }
+        }
+
+        Ok(classes)
     }
 
     /// The check of a value against the declared types `mask` names, whose `TypeError` says `told`.
@@ -1274,6 +1346,7 @@ impl<'program> Front<'program> {
                     declared_by,
                     check: None,
                     written: Vec::new(),
+                    classes: Vec::new(),
                 });
                 fields.push((start, field));
             }
@@ -1469,6 +1542,10 @@ impl<'program> Front<'program> {
                         let public = public(property.modifiers.as_slice());
                         let check = self.check_of(property.hint.as_ref());
                         let written = property.hint.as_ref().map_or_else(Vec::new, type_written);
+                        let classes = match check {
+                            Some(_) => self.checked_classes(property.hint.as_ref())?,
+                            None => Vec::new(),
+                        };
                         let private = private(property.modifiers.as_slice());
                         properties.push(Rc::new(Field {
                             name,
@@ -1479,6 +1556,7 @@ impl<'program> Front<'program> {
                             declared_by,
                             check,
                             written,
+                            classes,
                         }));
                     }
                 }
@@ -1494,6 +1572,10 @@ impl<'program> Front<'program> {
                         let public = public(parameter.modifiers.as_slice());
                         let check = self.check_of(parameter.hint.as_ref());
                         let written = parameter.hint.as_ref().map_or_else(Vec::new, type_written);
+                        let classes = match check {
+                            Some(_) => self.checked_classes(parameter.hint.as_ref())?,
+                            None => Vec::new(),
+                        };
                         let private = private(parameter.modifiers.as_slice());
                         properties.push(Rc::new(Field {
                             name,
@@ -1504,6 +1586,7 @@ impl<'program> Front<'program> {
                             declared_by,
                             check,
                             written,
+                            classes,
                         }));
                     }
                 }
@@ -1572,13 +1655,19 @@ impl<'program> Front<'program> {
             if let Some(mask) = self.check_of(parameter.hint.as_ref()) {
                 let of = self.method_written(class, method);
                 let told = told_argument(&of, parameter, position);
-                let checked = self.check(mask, mir::Expression::Local(local), &told);
+                let mut checked = self.check(mask, mir::Expression::Local(local), &told);
+                if let mir::Expression::Checked(.., classes) = &mut checked {
+                    *classes = self.checked_classes(parameter.hint.as_ref())?;
+                }
                 statements.push(mir::Statement::Set(local, checked));
             }
         }
         body.checked = self.check_of(method.return_type_hint.as_ref().map(|hint| &hint.hint));
         if let Some(hint) = &method.return_type_hint {
             body.told = told_return(&self.method_written(class, method), &hint.hint);
+            if body.checked.is_some() {
+                body.returned = self.checked_classes(Some(&hint.hint))?;
+            }
         }
         let generator = self.script && generator::yields(Node::Method(method));
         let returns = if generator { Some((Type::Mixed, None)) } else { returns };
@@ -1949,10 +2038,13 @@ impl<'program> Front<'program> {
             if named.iter().any(|class| self.classes[*class].full == b"Throwable") {
                 types.clear();
             }
-            // A union's variable is only what every exception is.
+            let throwable = self.class_named(b"Throwable");
+            let is_thrown = |class: usize| {
+                !self.is_interface(class) || throwable.is_some_and(|throwable| self.closure(class).contains(&throwable))
+            };
             let class = match named.as_slice() {
-                [class] => Some(*class),
-                _ => self.class_named(b"Throwable"),
+                [class] if is_thrown(*class) => Some(*class),
+                _ => throwable,
             };
             let local = clause.variable.as_ref().map(|variable| {
                 let local = body.temporary((Type::Object, class));
@@ -2435,7 +2527,11 @@ impl<'program> Front<'program> {
                     (None, None) => return self.refuse(expression, "This assignment"),
                 };
 
-                let value = Box::new(self.checked(property.check, value, &told));
+                let mut value = self.checked(property.check, value, &told);
+                if let mir::Expression::Checked(.., classes) = &mut value {
+                    classes.clone_from(&property.classes);
+                }
+                let value = Box::new(value);
 
                 Ok(mir::Statement::Evaluate(mir::Expression::SetField(Box::new(object), class, index, value)))
             }
@@ -3251,6 +3347,9 @@ impl<'program> Front<'program> {
                 mir::Expression::Conditional(Box::new(null), Box::new(right), Box::new(taken)),
                 mir::Type::Mixed,
             ));
+        }
+        if matches!(binary.operator, BinaryOperator::Instanceof(_)) {
+            return self.instance_of(body, binary);
         }
         let operator = match binary.operator {
             BinaryOperator::And(_) | BinaryOperator::Or(_) => {
