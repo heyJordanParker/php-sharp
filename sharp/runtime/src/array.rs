@@ -1330,3 +1330,21 @@ pub fn array_udiff_assoc(array: &Array, others: &[Array], callback: &mut Callbac
         if everywhere { others.iter().all(same) } else { !others.iter().any(&mut same) }
     })
 }
+
+/// PHP's `array_change_key_case`: a key lowered or raised to one already there gives that entry its value.
+#[must_use]
+pub fn array_change_key_case(array: &Array, upper: bool) -> Array {
+    let mut changed = Array::new();
+    for (key, value) in array.iter() {
+        let key = match &key {
+            Key::Word(_) => key,
+            Key::Text(text) => {
+                let cased = if upper { text.to_ascii_uppercase() } else { text.to_ascii_lowercase() };
+                Key::Text(Text::new(cased))
+            }
+        };
+        changed.insert(key, value);
+    }
+
+    changed
+}
