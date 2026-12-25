@@ -44,6 +44,7 @@ use crate::names;
 use crate::names::Words;
 use crate::number;
 use crate::pack;
+use crate::password;
 use crate::pcre;
 use crate::process;
 use crate::random;
@@ -1167,6 +1168,11 @@ const FUNCTIONS: &[(&str, Function)] = &[
     ("disk_total_space(path $directory)", |a| Ok(disk_told(&bytes(at(a, 0)), false))),
     ("disk_free_space(path $directory)", |a| Ok(disk_told(&bytes(at(a, 0)), true))),
     ("diskfreespace(path $directory)", |a| Ok(disk_told(&bytes(at(a, 0)), true))),
+    ("crypt(string $string, string $salt)", |a| Ok(written(password::crypt(&bytes(at(a, 0)), &bytes(at(a, 1)))))),
+    ("password_hash(string $password, string|int|null $algo, array $options=)", password_hash),
+    ("password_verify(string $password, string $hash)", password_verify),
+    ("password_get_info(string $hash)", |a| Ok(password_get_info(&bytes(at(a, 0))))),
+    ("password_needs_rehash(string $hash, string|int|null $algo, array $options=)", password_needs_rehash),
     ("chunk_split(string $string, int $length=, string $separator=)", |a| {
         let length = a.get(1).map_or(76, int);
         let end = optional(a, 2).unwrap_or_else(|| b"\r\n".to_vec());
@@ -1638,6 +1644,90 @@ fn parsed_ini(text: &[u8], arguments: &[Mixed], file: &[u8]) -> Mixed {
     };
 
     or_false(ini_file::parse(text, sections, mode, file, &mut names::warn).map(Mixed::Array))
+}
+
+/// Whether `$algo` names bcrypt, the hash PHP takes by default.
+fn is_bcrypt(algo: &Mixed) -> bool {
+    match algo {
+        Mixed::Null => true,
+        Mixed::Int(number) => matches!(number, 0 | 1),
+        other => bytes(other) == b"2y",
+    }
+}
+
+/// The option of the name among `password_hash`'s.
+fn option(options: Option<&Mixed>, name: &[u8]) -> Result<Option<Mixed>, (&'static [u8], String)> {
+    let options = options.map(array_of).transpose()?;
+
+    Ok(options.and_then(|options| options.get(&Key::Text(Text::new(name.to_vec())))))
+}
+
+/// The `cost` among `password_hash`'s options, or bcrypt's own.
+fn cost(options: Option<&Mixed>) -> Result<i64, (&'static [u8], String)> {
+    Ok(option(options, b"cost")?.as_ref().map_or(password::BCRYPT_COST, int))
+}
+
+/// A name or a hash of argon2, which no native program makes.
+fn argon(text: &[u8]) -> bool {
+    text.starts_with(b"argon2") || text.starts_with(b"$argon2")
+}
+
+fn password_hash(a: &[Mixed]) -> Given {
+    let algo = at(a, 1);
+    if argon(&bytes(algo)) {
+        return Err((b"Error", "password_hash() with argon2 is not answered yet".to_owned()));
+    }
+    if !is_bcrypt(algo) {
+        let why = "password_hash(): Argument #2 ($algo) must be a valid password hashing algorithm";
+
+        return Err((b"ValueError", why.to_owned()));
+    }
+    if option(a.get(2), b"salt")?.is_some() {
+        let ignored = "option has been ignored, since providing a custom salt is no longer supported";
+        names::warn(&format!("password_hash(): The \"salt\" {ignored}"));
+    }
+    let cost = cost(a.get(2))?;
+    if !(4..=31).contains(&cost) {
+        return Err((b"ValueError", format!("Invalid bcrypt cost parameter specified: {cost}")));
+    }
+    let random = random::random_bytes(16).map_err(value_error)?;
+
+    password::bcrypt(&bytes(at(a, 0)), cost, &random).map(written).map_err(value_error)
+}
+
+fn password_verify(a: &[Mixed]) -> Given {
+    let hash = bytes(at(a, 1));
+    if argon(&hash) {
+        return Err((b"Error", "password_verify() of an argon2 hash is not answered yet".to_owned()));
+    }
+
+    Ok(Mixed::Bool(password::verify(&bytes(at(a, 0)), &hash)))
+}
+
+fn password_get_info(hash: &[u8]) -> Mixed {
+    let cost = password::bcrypt_cost(hash);
+    let mut options = Array::new();
+    if let Some(cost) = cost {
+        options.insert(Key::Text(Text::new(b"cost".to_vec())), Mixed::Int(cost));
+    }
+    let mut told = Array::new();
+    told.insert(Key::Text(Text::new(b"algo".to_vec())), cost.map_or(Mixed::Null, |_| Mixed::text(b"2y")));
+    let name: &[u8] = if cost.is_some() { b"bcrypt" } else { b"unknown" };
+    told.insert(Key::Text(Text::new(b"algoName".to_vec())), Mixed::text(name));
+    told.insert(Key::Text(Text::new(b"options".to_vec())), Mixed::Array(options));
+
+    Mixed::Array(told)
+}
+
+fn password_needs_rehash(a: &[Mixed]) -> Given {
+    let hash = bytes(at(a, 0));
+    if argon(&hash) || argon(&bytes(at(a, 1))) {
+        return Err((b"Error", "password_needs_rehash() of argon2 is not answered yet".to_owned()));
+    }
+    let held = password::bcrypt_cost(&hash);
+    let needed = !is_bcrypt(at(a, 1)) || held != Some(cost(a.get(2))?);
+
+    Ok(Mixed::Bool(needed))
 }
 
 /// `stat`'s array: the thirteen numbers under their places, and then under their names.

@@ -117,16 +117,44 @@ fn main() {
     entity_tables();
     multibyte();
     globbing();
+    crypts();
 }
 
-/// PHP's `glob`, main/php_glob.c, over the header of src/glob/include in place of the engine's. A system's `glob` takes
+/// The hashes PHP's `crypt` compiles, ext/standard/crypt_*.c, over the header of src/engine in place of the engine's.
+/// Its MD5 one is src/password.rs's.
+fn crypts() {
+    let folder = "../../ext/standard";
+    let mut build = cc::Build::new();
+    build.include("src/engine").include(folder).warnings(false).flag("-include").flag("src/engine/engine.h");
+    build.define("_GNU_SOURCE", None).file("src/engine/crypt_des.c");
+    let renamed = [
+        "php_crypt_blowfish_rn",
+        "php_sha256_crypt_r",
+        "php_sha512_crypt_r",
+        "php_sha256_crypt",
+        "php_sha512_crypt",
+        "_crypt_extended_init",
+        "_crypt_extended_r",
+        "__php_stpncpy",
+    ];
+    for name in renamed {
+        build.define(name, format!("sharp_{name}").as_str());
+    }
+    for name in ["crypt_blowfish", "crypt_sha256", "crypt_sha512", "crypt_freesec"] {
+        println!("cargo::rerun-if-changed={folder}/{name}.c");
+        build.file(format!("{folder}/{name}.c"));
+    }
+    build.compile("sharp_crypt");
+}
+
+/// PHP's `glob`, main/php_glob.c, over the header of src/engine in place of the engine's. A system's `glob` takes
 /// other flags, so none is called.
 fn globbing() {
     println!("cargo::rerun-if-changed=../../main/php_glob.c");
     println!("cargo::rerun-if-changed=../../main/php_glob.h");
-    println!("cargo::rerun-if-changed=src/glob");
+    println!("cargo::rerun-if-changed=src/engine");
     let mut build = cc::Build::new();
-    build.include("src/glob/include").warnings(false).flag("-include").flag("src/glob/include/engine.h");
+    build.include("src/engine").warnings(false).flag("-include").flag("src/engine/engine.h");
     build.define("php_glob", "sharp_php_glob").define("php_globfree", "sharp_php_globfree");
     build.file("../../main/php_glob.c").compile("sharp_glob");
 }

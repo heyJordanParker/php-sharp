@@ -46,6 +46,7 @@ pub mod names;
 pub mod network;
 pub mod number;
 pub mod pack;
+pub mod password;
 pub mod pcre;
 pub mod process;
 pub mod random;

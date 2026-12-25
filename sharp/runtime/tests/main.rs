@@ -26,6 +26,7 @@ mod names;
 mod number;
 mod output;
 mod pack;
+mod password;
 mod pcre;
 mod process;
 mod resource;
