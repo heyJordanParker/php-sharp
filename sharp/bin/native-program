@@ -3980,5 +3980,116 @@ diff - labels.out <<'OUTPUT'
 OUTPUT
 echo "The native program's labelled loops ran as expected."
 
+# `Database.transaction` commits what its body did, runs a transaction inside it as part of it, and rolls back what
+# throws.
+cd "$project"
+"$sharp" new console database-app
+cd database-app
+cat > app/Ledger.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Data.Database;
+
+internal class Ledger : Database
+{
+    internal List<string> lines { get; private set; } = [];
+
+    public override async List<Map<string, Any?>> query(string sql, List<Any?> parameters = []) => [];
+
+    public override async Map<string, Any?>? queryFirst(string sql, List<Any?> parameters = []) => null;
+
+    public override async Any? scalar(string sql, List<Any?> parameters = []) => null;
+
+    public override async int execute(string sql, List<Any?> parameters = [])
+    {
+        this.lines.add(sql);
+
+        return 1;
+    }
+
+    internal void note(string line)
+    {
+        this.lines.add(line);
+    }
+
+    protected override async void begin()
+    {
+        this.lines.add("begin");
+    }
+
+    protected override async void commit()
+    {
+        this.lines.add("commit");
+    }
+
+    protected override async void rollback()
+    {
+        this.lines.add("rollback");
+    }
+
+    protected override bool conflicted(Throwable failure) => failure.getMessage().startsWith("conf");
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public async void main()
+    {
+        const ledger = new Ledger();
+        const rows = await ledger.transaction(async () => {
+            const outer = await ledger.execute("outer", []);
+            const inner = await ledger.transaction(() => ledger.execute("inner", []));
+
+            return outer + inner;
+        });
+        ledger.note(`${rows} rows`);
+        await this.refused(ledger, "refused", false);
+        await this.refused(ledger, "conflict", true);
+        await ledger.transaction(() => ledger.execute("after", []));
+
+        for (const line of ledger.lines) {
+            this.console.writeLine(line);
+        }
+    }
+
+    private async void refused(Ledger ledger, string message, bool conflicts)
+    {
+        try {
+            await ledger.transaction(async () => {
+                const rows = await ledger.execute(message, []);
+
+                if (rows > 0) {
+                    if (conflicts) {
+                        throw new ArgumentException(message);
+                    }
+                    throw new IOException(message);
+                }
+
+                return rows;
+            });
+        } catch (Throwable failure) {
+            ledger.note(failure.getMessage());
+        }
+    }
+}
+SHARP
+"$sharp" debug native "$project/database" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/database" > database.out
+{
+    printf '%s\n' begin outer inner commit '2 rows' begin refused rollback refused
+    for attempt in 1 2 3 4 5; do printf '%s\n' begin conflict rollback; done
+    echo 'Database.transaction: the transaction conflicted with another 5 times, so it was not run again'
+    printf '%s\n' begin after commit
+} | diff - database.out
+echo "The native program's Database transactions ran as expected."
+
 cd "$root"
 "$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" sharp/bin/spec --native "$SHARP_RUNTIME_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES" "$sharp"

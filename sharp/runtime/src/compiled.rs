@@ -3,6 +3,7 @@
 
 #![expect(clippy::float_arithmetic, reason = "these are the running program's own `float`s")]
 
+use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::mem::ManuallyDrop;
 
@@ -453,6 +454,47 @@ pub extern "C" fn sharp_headers_refusal(values: ManuallyDrop<Keyed>) -> Text {
 pub struct Words {
     word: u64,
     tag: u64,
+}
+
+thread_local! {
+    /// The values the running call chain carries, spec section 34, the nearest last. A thread runs one chain at a time.
+    static SCOPES: RefCell<Vec<(Vec<u8>, bool)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Holds `value` under `key` until `sharp_scope_leave`.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_scope_enter(key: ManuallyDrop<Text>, value: bool) -> bool {
+    SCOPES.with_borrow_mut(|scopes| scopes.push((key.to_vec(), value)));
+
+    true
+}
+
+/// Ends the scope the newest `sharp_scope_enter` opened.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_scope_leave() -> bool {
+    SCOPES.with_borrow_mut(Vec::pop).is_some()
+}
+
+/// The value the nearest scope holds under `key`, or null.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_scope_value(key: ManuallyDrop<Text>) -> Words {
+    let held = SCOPES.with_borrow(|scopes| {
+        scopes.iter().rev().find(|(name, _)| name.as_slice() == &key[..]).map(|&(_, value)| value)
+    });
+    let [word, tag] = held.map_or(Mixed::Null, Mixed::Bool).into_slot();
+
+    Words { word, tag }
+}
+
+/// Ends every scope, for a request that ended with no `finally` run.
+pub fn end_scopes() {
+    SCOPES.with_borrow_mut(Vec::clear);
+}
+
+/// `spl_object_id`: an id no other object has while this one lives, as PHP's.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_object_id(object: *const u8) -> i64 {
+    object.addr() as i64
 }
 
 /// The table an `HttpHeaders` holds: each header of `values` under its name in lowercase.
