@@ -683,6 +683,19 @@ class More extends Made
     assert!(refused.is_err_and(|error| error.to_string().contains("`static` in a class that another extends")));
 }
 
+#[test]
+fn a_constant_that_refers_back_to_itself_is_refused() {
+    let source: &[u8] = b"<?php class Loop {
+    const C = Loop::D;
+    const D = [Loop::C];
+    public static function run(int $n): int { $read = Loop::C; return $n; }
+}
+";
+    let refused = mago_native::php::lower(&[("Loop.php", source)], b"Loop", b"run", 1);
+
+    assert!(refused.is_err_and(|error| error.to_string().contains("A constant whose value refers back to itself")));
+}
+
 /// Each call PHP 8.5 answers this way: who reaches a private and a protected method, and what `__call` takes.
 #[test]
 fn a_call_by_name_reaches_what_php_lets_the_caller_reach() -> Result<(), Box<dyn std::error::Error>> {
