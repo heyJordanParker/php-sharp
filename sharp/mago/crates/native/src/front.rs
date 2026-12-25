@@ -1055,7 +1055,7 @@ impl Tables {
                         Some((method.id, declared.returns.as_ref()?.with(&info.arguments)?))
                     });
                 // Else the body an interface gives.
-                let given = || {
+                let inherited_body = || {
                     let method = given_body(&interfaces, &signatures, &implemented, JSON_SERIALIZE)?;
                     implemented.iter().find_map(|interface| {
                         let held = signatures.get(&(interface.clone(), JSON_SERIALIZE.to_vec(), Vec::new()))?;
@@ -1067,7 +1067,7 @@ impl Tables {
                     })
                 };
                 let name = String::from_utf8_lossy(&template.key);
-                let Some((method, gives)) = own.or_else(given) else {
+                let Some((method, gives)) = own.or_else(inherited_body) else {
                     return Err(format!("`{name}`'s `jsonSerialize` is not compiled yet."));
                 };
                 let Some(written) = json_read(&template.name, JSON_SERIALIZE, method, &gives) else {
