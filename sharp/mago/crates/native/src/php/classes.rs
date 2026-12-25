@@ -2,6 +2,7 @@
 
 use mago_syntax::cst::Access;
 use mago_syntax::cst::Argument;
+use mago_syntax::cst::Call;
 use mago_syntax::cst::ClassLikeMemberSelector;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::Instantiation;
@@ -148,6 +149,7 @@ impl Front<'_> {
                 variable.name != b"$this" && (self.dynamic() || held == Some(&Type::Mixed))
             }
             Expression::Access(Access::Property(access)) => self.loose(body, access.object),
+            Expression::Call(Call::Method(call)) => self.loose(body, call.object),
             Expression::ArrayAccess(_) => true,
             _ => false,
         }
