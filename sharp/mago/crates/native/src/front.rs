@@ -24,6 +24,7 @@ use mago_names::binding::Binding;
 use mago_names::binding::php_operator_name;
 use mago_sharp_bridge::CheckedProgram;
 use mago_span::HasSpan;
+use mago_span::Span;
 use mago_syntax::cst::Access;
 use mago_syntax::cst::Argument;
 use mago_syntax::cst::ArgumentList;
@@ -39,6 +40,7 @@ use mago_syntax::cst::ClassLikeMember;
 use mago_syntax::cst::ClassLikeMemberSelector;
 use mago_syntax::cst::CompositeString;
 use mago_syntax::cst::ComputedProperty;
+use mago_syntax::cst::ConstantAccess;
 use mago_syntax::cst::EnumCase;
 use mago_syntax::cst::EnumCaseBody;
 use mago_syntax::cst::EnumCaseItem;
@@ -75,6 +77,7 @@ use mago_syntax::cst::PatternMatchArmBody;
 use mago_syntax::cst::PositionalArgument;
 use mago_syntax::cst::Property;
 use mago_syntax::cst::PropertyAccess;
+use mago_syntax::cst::PropertyHook;
 use mago_syntax::cst::PropertyHookBody;
 use mago_syntax::cst::PropertyHookConcreteBody;
 use mago_syntax::cst::PropertyItem;
@@ -2059,7 +2062,7 @@ pub fn lower(
                     functions.push(front.constructor(tables, class, instance, signature)?);
                     continue;
                 }
-                for method in methods_of(class).filter(|method| method.name == name.as_slice()) {
+                for method in methods_of(class).filter(|method| method.is_named(name)) {
                     functions.push(front.method(tables, class.name.value, instance, signature, method)?);
                 }
             }
@@ -2080,7 +2083,7 @@ pub fn lower(
         copies.sort_by_key(|(_, _, signature)| signature.id.0);
         for (instance, name, signature) in copies {
             let given = runs_of(&interface.members, interface.name.value)
-                .filter(|method| declared.defaults.contains(name) && method.name == name.as_slice());
+                .filter(|method| declared.defaults.contains(name) && method.is_named(name));
             for method in given {
                 functions.push(front.method(tables, interface.name.value, instance, signature, method)?);
             }
@@ -2163,6 +2166,8 @@ struct Body<'tables> {
     returns: Option<Type>,
     /// The type of the values a `yield` in the body gives.
     yields: Option<Type>,
+    /// The name of the field `field` reads and writes, in an accessor.
+    field: Option<Vec<u8>>,
 }
 
 impl Body<'_> {
@@ -2370,6 +2375,9 @@ impl<'program> Front<'program, '_> {
         property: &ComputedProperty<'_>,
         scope: &[Vec<u8>],
     ) -> Result<DeclaredMethod, Unsupported> {
+        if property.modifiers.iter().any(|modifier| matches!(modifier, Modifier::Lazy(_))) {
+            return self.refuse(property, "A `lazy` property");
+        }
         let Some(hint) = &property.hint else {
             return self.refuse(property, "A property with no type");
         };
@@ -2996,6 +3004,34 @@ impl<'program> Front<'program, '_> {
                 ClassLikeMember::Property(Property::Computed(property)) => {
                     methods.push(self.computed_property(property, &type_parameters)?);
                 }
+                ClassLikeMember::Property(read @ Property::Hooked(property)) if self.accessors(property).is_some() => {
+                    let Some(accessors) = self.accessors(property) else {
+                        return self.refuse(member, "A property that runs code");
+                    };
+                    if is_static_property(read) {
+                        return self.refuse(member, "A static property with a body");
+                    }
+                    if accessors.set.is_some() && redispatches(&property.modifiers) {
+                        return self.refuse(member, "A `virtual` or `override` property with a `set` body");
+                    }
+                    let Some(hint) = &property.hint else {
+                        return self.refuse(member, "A property with no type");
+                    };
+                    let name = variable_name(property.item.variable().name);
+                    let written = self.written(hint, &type_parameters)?;
+                    if accessors.get.is_some() {
+                        let variable = property.item.variable().name;
+                        methods.push(self.run_property(&property.modifiers, variable, hint, &type_parameters)?);
+                    }
+                    if let Some((_, body)) = accessors.set
+                        && (body.is_some() || accessors.get.is_some())
+                    {
+                        methods.push(declared_setter(&name, written.clone()));
+                    }
+                    if self.checked.names().has_storage(&property.hook_list) {
+                        fields.push((storage(&name, accessors.get.is_some()), written));
+                    }
+                }
                 ClassLikeMember::Property(Property::Hooked(property)) if get_body(property).is_some() => {
                     let Some(hint) = &property.hint else {
                         return self.refuse(member, "A property with no type");
@@ -3318,6 +3354,17 @@ impl<'program> Front<'program, '_> {
 
                 (&hooked.hint, &hooked.item, initial)
             }
+            Property::Hooked(hooked) if self.accessors(hooked).is_some() => {
+                let initial = hooked.initial_value.as_ref().map(|initial| initial.value);
+
+                (&hooked.hint, &hooked.item, initial)
+            }
+            Property::Hooked(hooked) if hooked.behaviors.is_some() => {
+                return self.refuse(property, "A property with a behavior");
+            }
+            Property::Hooked(hooked) if hooked.hook_list.hooks.iter().any(PropertyHook::is_observer) => {
+                return self.refuse(property, "A property with `willSet` or `didSet`");
+            }
             _ => return self.refuse(property, "A property that runs code"),
         };
         let Some(hint) = hint else {
@@ -3328,7 +3375,36 @@ impl<'program> Front<'program, '_> {
             PropertyItem::Concrete(item) => (&item.variable, Some(item.value)),
         };
 
-        Ok((variable_name(variable.name), hint, value))
+        let gets = match property {
+            Property::Hooked(hooked) => self.accessors(hooked).is_some_and(|accessors| accessors.get.is_some()),
+            _ => false,
+        };
+
+        Ok((storage(&variable_name(variable.name), gets), hint, value))
+    }
+
+    /// Whether an object holds a value for the property.
+    fn has_slot(&self, property: &'program Property<'program>) -> bool {
+        match property {
+            Property::Hooked(hooked) => {
+                self.accessors(hooked).is_none() || self.checked.names().has_storage(&hooked.hook_list)
+            }
+            _ => true,
+        }
+    }
+
+    /// The accessors of a property that uses `field` or has a `set` body.
+    fn accessors(&self, property: &'program HookedProperty<'program>) -> Option<Accessors<'program>> {
+        let hooks = &property.hook_list.hooks;
+        let named = |hook: &PropertyHook<'_>| matches!(hook.name.value, b"get" | b"set" | b"init");
+        if property.behaviors.is_some() || !hooks.iter().all(named) {
+            return None;
+        }
+        let get = hooks.iter().find(|hook| hook.name.value == b"get").and_then(hook_body);
+        let set = hooks.iter().find(|hook| hook.name.value != b"get").map(|hook| (hook, hook_body(hook)));
+        let writes = set.is_some_and(|(_, body)| body.is_some());
+
+        (writes || self.checked.names().uses_field(&property.hook_list)).then_some(Accessors { get, set })
     }
 
     fn parameter(&self, parameter: &FunctionLikeParameter<'_>, scope: &[Vec<u8>]) -> Result<Written, Unsupported> {
@@ -3559,6 +3635,7 @@ impl<'program> Front<'program, '_> {
             if let ClassLikeMember::Property(property) = member
                 && !runs_on_read(property)
                 && !is_static_property(property)
+                && self.has_slot(property)
             {
                 let (name, _, value) = self.property(property)?;
                 if let Some(value) = value {
@@ -3646,6 +3723,7 @@ impl<'program> Front<'program, '_> {
             cells: HashMap::default(),
             returns: Some(Type::Object),
             yields: None,
+            field: None,
         };
         let object = || Box::new(mir::Expression::Statics(statics.class));
         let read = |index| mir::Expression::Field(object(), statics.class, index);
@@ -3710,6 +3788,7 @@ impl<'program> Front<'program, '_> {
                 cells: HashMap::default(),
                 returns: None,
                 yields: None,
+                field: None,
             };
             let MethodBody::Concrete(block) = &method.body else {
                 return self.refuse(method, "A static constructor with no body");
@@ -3797,6 +3876,7 @@ impl<'program> Front<'program, '_> {
             // A body with `yield` gives its values as it goes, and returns none.
             returns: if signature.yields.is_some() { None } else { signature.gives.unwrap_or(signature.returns) },
             yields: signature.yields,
+            field: None,
         };
         if !signature.is_static {
             body.this = Some((body.temporary(Type::Object), instance.clone()));
@@ -3827,6 +3907,7 @@ impl<'program> Front<'program, '_> {
             let local = body.declare(b"value", *kind);
             declared.push((b"value".to_vec(), offset, local));
         }
+        body.field = method.field.map(|gets| storage(method.name, gets));
         let parameters = body.locals.len();
         let mut shared = self.shared_parameters(&mut body, &declared);
         let (returns, asynchronous, yields) = (body.returns, signature.gives.is_some(), signature.yields);
@@ -3842,6 +3923,20 @@ impl<'program> Front<'program, '_> {
             },
             Code::Block(block) => self.statements(&mut body, block.statements.as_slice())?,
             Code::Value(value) => vec![mir::Statement::Return(Some(self.expression_as(&mut body, value, returns)?))],
+            Code::Effect(value) => vec![self.effect(&mut body, value)?],
+            Code::Store => {
+                let (object, class, index, _) = self.own_field(&body, &method.name_span)?;
+                let Some((value, _)) = body.read(b"value") else {
+                    return self.refuse(&method.name_span, "This `set`");
+                };
+
+                vec![mir::Statement::Evaluate(mir::Expression::SetField(
+                    Box::new(object),
+                    class,
+                    index,
+                    Box::new(value),
+                ))]
+            }
         };
         let name = [owner, b"::", method.name].concat();
         shared.extend(statements);
@@ -3867,6 +3962,22 @@ impl<'program> Front<'program, '_> {
             Some(found) => Ok(found),
             None => self.refuse(node, "A member that is no field"),
         }
+    }
+
+    /// The object, class, index and type of `field`, in an accessor.
+    fn own_field(
+        &self,
+        body: &Body<'_>,
+        node: &impl HasSpan,
+    ) -> Result<(mir::Expression, mir::ClassId, usize, Type), Unsupported> {
+        match &body.field {
+            Some(name) => self.field_of_this(body, name, node),
+            None => self.refuse(node, "A `field` outside an accessor"),
+        }
+    }
+
+    fn is_field(&self, name: &ConstantAccess<'_>) -> bool {
+        matches!(self.checked.names().binding(&name.name), Some(Binding::Field))
     }
 
     /// The object, class, index and type of the field `access` reads or writes.
@@ -4628,6 +4739,9 @@ impl<'program> Front<'program, '_> {
                 None => return self.refuse(expression, "A write of other than a local or a field"),
             },
             Expression::Access(Access::Property(access)) => {
+                if self.written_through(body, access)?.is_some() {
+                    return self.refuse(expression, "A change in place of a property with a `set` body");
+                }
                 let (object, class, index, _) = self.field(body, access)?;
                 mir::Place::Field(object, class, index)
             }
@@ -5245,6 +5359,10 @@ impl<'program> Front<'program, '_> {
                     Some((local, _)) => mir::Expression::Local(*local),
                     None => return self.refuse(expression, "This `this`"),
                 },
+                Some(Binding::Field) => {
+                    let (object, class, index, kind) = self.own_field(body, expression)?;
+                    self.narrowed(body, expression, kind, mir::Expression::Field(Box::new(object), class, index))
+                }
                 _ => return self.refuse(expression, "A name that is no local"),
             },
             Expression::Access(Access::Property(access)) if self.chains(body, access.object) => {
@@ -6003,19 +6121,83 @@ impl<'program> Front<'program, '_> {
         object: mir::Expression,
         values: impl Iterator<Item = &'value NamedValue<'value>>,
     ) -> Result<mir::Expression, Unsupported> {
-        let class = self.class_of(body, expression).and_then(|instance| self.info(body.tables, &instance));
-        let Some(class) = class else {
+        let found = self.class_of(body, expression).and_then(|instance| {
+            let class = self.info(body.tables, &instance)?;
+
+            Some((instance, class))
+        });
+        let Some((instance, class)) = found else {
             return self.refuse(expression, "An initializer of other than a class or a struct of the program");
         };
+        let values: Vec<&NamedValue<'_>> = values.collect();
+        let through = values.iter().any(|value| self.setter_of(body.tables, &instance, value.name.value).is_some());
+        let held = body.temporary(Type::Object);
         let mut written = Vec::new();
+        let mut writes = Vec::new();
         for value in values {
+            if let Some((set, kind)) = self.setter_of(body.tables, &instance, value.name.value) {
+                let value = self.expression_as(body, value.value, Some(kind))?;
+                writes.push(set.call(vec![mir::Expression::Local(held), value]));
+                continue;
+            }
             let Some((index, kind)) = class.fields.get(value.name.value).copied() else {
                 return self.refuse(expression, "An initializer of a member that is no field");
             };
-            written.push((index, self.expression_as(body, value.value, Some(kind))?));
+            let value = self.expression_as(body, value.value, Some(kind))?;
+            if through {
+                let object = Box::new(mir::Expression::Local(held));
+                writes.push(mir::Expression::SetField(object, class.id, index, Box::new(value)));
+            } else {
+                written.push((index, value));
+            }
         }
+        if !through {
+            return Ok(mir::Expression::Initialize(Box::new(object), class.id, written));
+        }
+        // Each value is written as it is listed, since a `set` body may read what was written before it.
+        let written = writes
+            .into_iter()
+            .rev()
+            .fold(mir::Expression::Local(held), |then, write| mir::Expression::Then(Box::new(write), Box::new(then)));
 
-        Ok(mir::Expression::Initialize(Box::new(object), class.id, written))
+        Ok(mir::Expression::Then(Box::new(mir::Expression::Assign(held, Box::new(object))), Box::new(written)))
+    }
+
+    /// The `set` method of the property `name` of the objects of `instance`, and the type it takes.
+    fn setter_of(&self, tables: &Tables, instance: &Instance, name: &[u8]) -> Option<(Accessor, Type)> {
+        let (set, parameters, _) = self.accessor(tables, instance, &setter(name))?;
+
+        Some((set, parameters.first().copied()?))
+    }
+
+    /// The write `access` names, when a `set` method takes it.
+    fn written_through(
+        &self,
+        body: &mut Body<'_>,
+        access: &PropertyAccess<'_>,
+    ) -> Result<Option<(Target, Type, mir::Expression)>, Unsupported> {
+        let ClassLikeMemberSelector::Identifier(name) = &access.property else {
+            return Ok(None);
+        };
+        let Some(instance) = self.class_of(body, access.object) else {
+            return Ok(None);
+        };
+        let Some((set, kind)) = self.setter_of(body.tables, &instance, name.value) else {
+            return Ok(None);
+        };
+        let held = body.temporary(Type::Object);
+        let object = self.expression(body, access.object)?;
+        let read = match self.accessor(body.tables, &instance, name.value) {
+            Some((get, ..)) => get.call(vec![mir::Expression::Local(held)]),
+            None => {
+                let (class, index, _) = self.member(body, access.object, name.value)?;
+
+                mir::Expression::Field(Box::new(mir::Expression::Local(held)), class, index)
+            }
+        };
+        let values = vec![mir::Expression::Assign(held, Box::new(object))];
+
+        Ok(Some((Target::Indexed(set, values, body.temporary(kind)), kind, read)))
     }
 
     /// Where an assignment to `target` writes, its type, and what reads the value it holds before the write.
@@ -6025,6 +6207,12 @@ impl<'program> Front<'program, '_> {
         target: &Expression<'_>,
     ) -> Result<(Target, Type, mir::Expression), Unsupported> {
         match target.unparenthesized() {
+            Expression::ConstantAccess(name) if self.is_field(name) => {
+                let (object, class, index, kind) = self.own_field(body, target)?;
+                let read = mir::Expression::Field(Box::new(object.clone()), class, index);
+
+                Ok((Target::Field(object, class, index), kind, read))
+            }
             Expression::ConstantAccess(name) => match body.local(name.name.value()) {
                 Some(local) => Ok(match body.cells.get(&local).copied() {
                     Some((class, kind)) => {
@@ -6038,6 +6226,9 @@ impl<'program> Front<'program, '_> {
                 None => self.refuse(target, "A write of other than a local or a field"),
             },
             Expression::Access(Access::Property(access)) => {
+                if let Some(written) = self.written_through(body, access)? {
+                    return Ok(written);
+                }
                 let (object, class, index, kind) = self.field(body, access)?;
                 // A write that reads the field first works out the object once, and keeps it in a local of its own.
                 let kept = body.temporary(Type::Object);
@@ -6251,6 +6442,13 @@ impl<'program> Front<'program, '_> {
 
             // A value JSON can't hold throws, as on the engine.
             if builtin.symbol == "sharp_json_encode" {
+                // An object's description names its fields, and `Json.encode` reads such a property through its `get`.
+                let read_through = body.tables.templates.values().any(|template| {
+                    template.json.is_some() && template.fields.iter().any(|(name, _)| name.ends_with(b"#field"))
+                });
+                if read_through {
+                    return self.refuse(expression, "`Json.encode` in a program whose `get` body reads `field`");
+                }
                 let held = body.temporary(builtin.returns);
                 let why = mir::Expression::Runtime("sharp_json_error", Type::Text, Vec::new());
                 let thrown = mir::Expression::Exception(mir::Exception::Format, Box::new(why));
@@ -7184,6 +7382,8 @@ impl<'program> Front<'program, '_> {
             cells: HashMap::default(),
             returns,
             yields: None,
+            // A lambda holds no `field` of its accessor yet, so one that writes it is refused.
+            field: None,
         };
         let object = inner.temporary(Type::Object);
         let mut declared = Vec::new();
@@ -7572,8 +7772,21 @@ struct Runs<'program> {
     receiver: Option<&'program FunctionLikeParameter<'program>>,
     parameters: Option<&'program FunctionLikeParameterList<'program>>,
     body: Code<'program>,
-    /// Where an indexer's `set` is written, which takes the value it writes as `value` after its parameters.
+    /// Where a `set` is written, which takes the value it writes as `value` after its parameters.
     assigned: Option<u32>,
+    /// In a property's accessor, whether the property's `get` has a body, which names its field.
+    field: Option<bool>,
+    /// Whether it is a property's `set`, which [`setter`] names.
+    sets: bool,
+    /// Where its name is written.
+    name_span: Span,
+}
+
+impl Runs<'_> {
+    /// Whether `name` is the method it runs as.
+    fn is_named(&self, name: &[u8]) -> bool {
+        if self.sets { setter(self.name) == name } else { self.name == name }
+    }
 }
 
 /// What a function runs: a method's body, or the value of a computed property.
@@ -7582,6 +7795,62 @@ enum Code<'program> {
     Body(&'program MethodBody<'program>),
     Value(&'program Expression<'program>),
     Block(&'program Block<'program>),
+    /// The expression of a `set => …`, run for what it does.
+    Effect(&'program Expression<'program>),
+    /// A `set;` whose property's `get` has a body: it writes the field.
+    Store,
+}
+
+/// The accessors of a property that uses `field` or has a `set` body.
+#[derive(Clone, Copy)]
+struct Accessors<'program> {
+    get: Option<&'program PropertyHookConcreteBody<'program>>,
+    /// The `set` or `init`, and its body, or none for one that only writes the field.
+    set: Option<(&'program PropertyHook<'program>, Option<&'program PropertyHookConcreteBody<'program>>)>,
+}
+
+fn hook_body<'program>(hook: &'program PropertyHook<'program>) -> Option<&'program PropertyHookConcreteBody<'program>> {
+    match &hook.body {
+        PropertyHookBody::Concrete(body) => Some(body),
+        PropertyHookBody::Abstract(_) => None,
+    }
+}
+
+/// The field that holds the value of the property `name`. One whose `get` has a body is read through it, so its field
+/// takes a name no member has.
+fn storage(name: &[u8], gets: bool) -> Vec<u8> {
+    if gets { [name, b"#field"].concat() } else { name.to_vec() }
+}
+
+/// The method a write of the property `name` calls.
+fn setter(name: &[u8]) -> Vec<u8> {
+    [name, b"#set"].concat()
+}
+
+fn redispatches(modifiers: &Sequence<'_, Modifier<'_>>) -> bool {
+    modifiers
+        .iter()
+        .any(|modifier| matches!(modifier, Modifier::Virtual(_) | Modifier::Abstract(_) | Modifier::Override(_)))
+}
+
+fn declared_setter(name: &[u8], kind: Written) -> DeclaredMethod {
+    DeclaredMethod {
+        name: setter(name),
+        type_parameters: Vec::new(),
+        parameters: vec![kind],
+        returns: None,
+        is_static: false,
+        is_virtual: false,
+        is_abstract: false,
+        computed: false,
+        is_async: false,
+        yields: false,
+        variadic: false,
+        optional: Vec::new(),
+        takes_console: false,
+        when_used: false,
+        receives: false,
+    }
 }
 
 /// What a property with only a `get` that runs code runs.
@@ -7708,6 +7977,9 @@ fn runs_of<'program>(
                         parameters: Some(&method.parameter_list),
                         body: Code::Body(&method.body),
                         assigned: None,
+                        field: None,
+                        sets: false,
+                        name_span: method.name.span,
                     })
                 })
                 .collect(),
@@ -7718,12 +7990,16 @@ fn runs_of<'program>(
                     parameters: Some(&indexer.parameter_list),
                     body: Code::Body(&accessor.body),
                     assigned,
+                    field: None,
+                    sets: false,
+                    name_span: accessor.name.span,
                 };
                 let get = indexer.get().map(|get| runs(GET, get, None));
                 let set = indexer.set().map(|set| runs(SET, set, Some(set.name.span.start.offset)));
 
                 get.into_iter().chain(set).collect()
             }
+            ClassLikeMember::Property(Property::Hooked(property)) => accessor_runs(property),
             member => runs(member, owner).into_iter().collect(),
         }
     })
@@ -7738,6 +8014,9 @@ fn runs<'program>(member: &'program ClassLikeMember<'program>, owner: &'program 
             parameters: Some(&method.parameter_list),
             body: Code::Body(&method.body),
             assigned: None,
+            field: None,
+            sets: false,
+            name_span: method.name.span,
         }),
         ClassLikeMember::Operator(operator) => Some(Runs {
             name: php_operator_name(&operator.symbol, operator.parameter_list.parameters.len())?,
@@ -7745,6 +8024,9 @@ fn runs<'program>(member: &'program ClassLikeMember<'program>, owner: &'program 
             parameters: Some(&operator.parameter_list),
             body: Code::Body(&operator.body),
             assigned: None,
+            field: None,
+            sets: false,
+            name_span: operator.span(),
         }),
         ClassLikeMember::Property(Property::Computed(property)) => Some(Runs {
             name: property.variable.name.strip_prefix(b"$").unwrap_or(property.variable.name),
@@ -7752,19 +8034,46 @@ fn runs<'program>(member: &'program ClassLikeMember<'program>, owner: &'program 
             parameters: None,
             body: Code::Value(property.body.expression),
             assigned: None,
-        }),
-        ClassLikeMember::Property(Property::Hooked(property)) => Some(Runs {
-            name: property.item.variable().name.strip_prefix(b"$").unwrap_or(property.item.variable().name),
-            receiver: None,
-            parameters: None,
-            body: match get_body(property)? {
-                PropertyHookConcreteBody::Expression(body) => Code::Value(body.expression),
-                PropertyHookConcreteBody::Block(block) => Code::Block(block),
-            },
-            assigned: None,
+            field: None,
+            sets: false,
+            name_span: property.variable.span,
         }),
         _ => None,
     }
+}
+
+/// What a property's `get` and `set` run.
+fn accessor_runs<'program>(property: &'program HookedProperty<'program>) -> Vec<Runs<'program>> {
+    let variable = property.item.variable();
+    let name = variable.name.strip_prefix(b"$").unwrap_or(variable.name);
+    let gets = property.hook_list.hooks.iter().any(|hook| hook.name.value == b"get" && hook_body(hook).is_some());
+
+    property
+        .hook_list
+        .hooks
+        .iter()
+        .filter_map(|hook| {
+            let sets = hook.name.value != b"get";
+            let body = match hook_body(hook) {
+                Some(PropertyHookConcreteBody::Expression(body)) if sets => Code::Effect(body.expression),
+                Some(PropertyHookConcreteBody::Expression(body)) => Code::Value(body.expression),
+                Some(PropertyHookConcreteBody::Block(block)) => Code::Block(block),
+                None if sets => Code::Store,
+                None => return None,
+            };
+
+            Some(Runs {
+                name,
+                receiver: None,
+                parameters: None,
+                body,
+                assigned: sets.then_some(hook.name.span.start.offset),
+                field: Some(gets),
+                sets,
+                name_span: hook.name.span,
+            })
+        })
+        .collect()
 }
 
 fn variable_name(name: &[u8]) -> Vec<u8> {
