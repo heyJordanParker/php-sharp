@@ -4,6 +4,7 @@ use std::cell::Cell;
 use std::ffi::c_void;
 use std::panic::AssertUnwindSafe;
 use std::panic::catch_unwind;
+use std::time::Duration;
 
 use crate::Scalar;
 use crate::array;
@@ -31,7 +32,9 @@ use crate::mixed::text_of;
 use crate::names;
 use crate::names::Words;
 use crate::number;
+use crate::pcre;
 use crate::process;
+use crate::random;
 use crate::resource;
 use crate::resource::Resource;
 use crate::stream;
@@ -583,6 +586,77 @@ const FUNCTIONS: &[(&str, Function)] = &[
 
         Err((b"ValueError", why.to_owned()))
     }),
+    ("preg_grep(string $pattern, array $array, int $flags=)", preg_grep),
+    ("realpath(string $path)", |a| Ok(or_false(file::realpath(&bytes(at(a, 0))).map(written)))),
+    ("sleep(int $seconds)", |a| {
+        let Ok(seconds) = u64::try_from(int(at(a, 0))) else {
+            let why = "sleep(): Argument #1 ($seconds) must be greater than or equal to 0";
+
+            return Err((b"ValueError", why.to_owned()));
+        };
+        std::thread::sleep(Duration::from_secs(seconds));
+
+        Ok(Mixed::Int(0))
+    }),
+    ("usleep(int $microseconds)", |a| {
+        process::usleep(int(at(a, 0))).map_err(value_error)?;
+
+        Ok(Mixed::Null)
+    }),
+    ("base_convert(string $num, int $from_base, int $to_base)", |a| {
+        let converted = math::base_convert(&bytes(at(a, 0)), int(at(a, 1)), int(at(a, 2)), &mut names::warn);
+
+        converted.map(written).map_err(|error| (b"ValueError".as_slice(), error.message()))
+    }),
+    ("random_bytes(int $length)", |a| random::random_bytes(int(at(a, 0))).map(written).map_err(value_error)),
+    ("random_int(int $min, int $max)", |a| {
+        random::random_int(int(at(a, 0)), int(at(a, 1))).map(Mixed::Int).map_err(value_error)
+    }),
+    ("hrtime(bool $as_number=)", |a| {
+        let now = clock::hrtime();
+        if a.first().is_some_and(Mixed::to_bool) {
+            return Ok(Mixed::Int(now));
+        }
+        let parts = [now.div_euclid(1_000_000_000), now.rem_euclid(1_000_000_000)];
+
+        Ok(Mixed::Array(Array::list(parts.into_iter().map(Mixed::Int))))
+    }),
+    ("number_format(float $num, int $decimals=, ?string $decimal_separator=, ?string $thousands_separator=)", |a| {
+        let places = a.get(1).map_or(0, int);
+        let point = given(a, 2).map_or_else(|| b".".to_vec(), bytes);
+        let separator = given(a, 3).map_or_else(|| b",".to_vec(), bytes);
+
+        Ok(written(math::number_format(float(at(a, 0)), places, &point, &separator)))
+    }),
+    ("wordwrap(string $string, int $width=, string $break=, bool $cut_long_words=)", |a| {
+        let width = a.get(1).map_or(75, int);
+        let line_break = optional(a, 2).unwrap_or_else(|| b"\n".to_vec());
+        let cut = a.get(3).is_some_and(Mixed::to_bool);
+
+        string::wordwrap(&bytes(at(a, 0)), width, &line_break, cut).map(written).map_err(value_error)
+    }),
+    (
+        "levenshtein(string $string1, string $string2, int $insertion_cost=, int $replacement_cost=, \
+      int $deletion_cost=)",
+        |a| {
+            let cost = |place| a.get(place).map_or(1, int);
+            let distance = string::levenshtein(&bytes(at(a, 0)), &bytes(at(a, 1)), cost(2), cost(3), cost(4));
+
+            Ok(Mixed::Int(distance))
+        },
+    ),
+    ("preg_quote(string $str, ?string $delimiter=)", |a| {
+        let delimiter = given(a, 1).map(bytes);
+
+        Ok(written(pcre::preg_quote(&bytes(at(a, 0)), delimiter.as_deref())))
+    }),
+    ("gethostname()", |_| Ok(or_false(process::gethostname().map(written)))),
+    ("array_column(array $array, int|string|null $column_key, int|string|null $index_key=)", |a| {
+        let (column, index) = (given(a, 1).map(key), given(a, 2).map(key));
+        let rows = array_of(at(a, 0))?;
+
+        Ok(Mixed::Array(array::array_column(&rows, column.as_ref(), index.as_ref(), &mut names::warn)))
+    }),
 ];
 
 /// The argument at the place, which a function reads only where the table says it is given.
@@ -897,6 +971,28 @@ fn class_alias(arguments: &[Mixed]) -> Given {
     }
 
     Ok(Mixed::Bool(added))
+}
+
+fn preg_grep(arguments: &[Mixed]) -> Given {
+    if arguments.get(2).is_some_and(|flags| int(flags) != 0) {
+        return Err((b"Error", "preg_grep() with flags is not answered yet".to_owned()));
+    }
+    let subjects = array_of(at(arguments, 1))?;
+    let entries: Vec<_> = subjects.iter().map(|(key, value)| (key, bytes(&value), value)).collect();
+    let texts: Vec<&[u8]> = entries.iter().map(|(_, text, _)| text.as_slice()).collect();
+    let Ok((matched, _)) = pcre::preg_grep(&bytes(at(arguments, 0)), &texts, &mut names::warn) else {
+        return Ok(Mixed::Bool(false));
+    };
+    // What matched comes in the subjects' order, so each is found after the one before.
+    let mut kept = Array::default();
+    let mut rest = entries.iter();
+    for found in matched {
+        if let Some((key, _, value)) = rest.find(|(_, text, _)| std::ptr::eq(text.as_slice(), found)) {
+            kept.insert(key.clone(), value.clone());
+        }
+    }
+
+    Ok(Mixed::Array(kept))
 }
 
 /// What the function gives, unless what it called has thrown.
