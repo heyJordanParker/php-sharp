@@ -31,15 +31,16 @@ impl<'program> Front<'program, '_> {
         let any = Some(Type::Mixed);
         match kind {
             Type::List(mir::Element::Mixed) => {
-                let mut values = Vec::new();
+                let mut items = Vec::new();
                 for element in array.elements.iter() {
-                    let ArrayElement::Value(element) = element else {
-                        return self.refuse(expression, "A literal that spreads");
-                    };
-                    values.push(self.expression_as(body, element.value, any)?);
+                    items.push(match element {
+                        ArrayElement::Value(element) => (false, element.value),
+                        ArrayElement::Variadic(element) => (true, element.value),
+                        _ => return self.refuse(expression, "A literal that has keys or holes"),
+                    });
                 }
 
-                Ok(Some(mir::Expression::List(mir::Element::Mixed, values)))
+                Ok(Some(self.listed(body, expression, Type::Mixed, &items)?))
             }
             Type::Table { text, values: mir::Element::Mixed } => {
                 let key = if text { Type::Text } else { Type::Int };
