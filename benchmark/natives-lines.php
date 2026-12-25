@@ -17,6 +17,7 @@ const LINE = 1.2;
 const MOVED = [
     'pack' => [null, 'th_ue5fw4j7ocna'],
     'unpack' => [null, 'th_ue5fw4j7ocna'],
+    'mb_ord' => [null, 'th_hm2rzbqkdzlc'],
     'strlen' => [null, 'th_hm2rzbqkdzlc'],
     'substr' => [null, 'th_hm2rzbqkdzlc'],
     'abs' => [null, 'th_hm2rzbqkdzlc'],
