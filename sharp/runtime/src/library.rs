@@ -704,6 +704,9 @@ const FUNCTIONS: &[(&str, Function)] = &[
         Err((b"ValueError", why.to_owned()))
     }),
     ("preg_grep(string $pattern, array $array, int $flags=)", preg_grep),
+    ("preg_split(string $pattern, string $subject, int $limit=, int $flags=)", writers::preg_split),
+    ("preg_last_error()", |_| Ok(Mixed::Int(pcre::preg_last_error().map_or(0, |error| error as i64)))),
+    ("preg_last_error_msg()", |_| Ok(written(pcre::preg_last_error_msg(pcre::preg_last_error()).as_bytes().to_vec()))),
     ("realpath(path $path)", |a| Ok(or_false(file::realpath(&bytes(at(a, 0))).map(written)))),
     ("sleep(int $seconds)", |a| {
         let Ok(seconds) = u64::try_from(int(at(a, 0))) else {

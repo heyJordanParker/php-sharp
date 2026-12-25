@@ -1,5 +1,6 @@
 //! ext/pcre/php_pcre.c's `preg_match`, `preg_match_all`, `preg_replace`, `preg_split` and `preg_grep`, on PCRE2.
 
+use std::cell::Cell;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::collections::VecDeque;
@@ -69,6 +70,28 @@ pub fn preg_last_error_msg(error: Option<PregError>) -> &'static str {
     }
 }
 
+thread_local! {
+    static LAST_ERROR: Cell<Option<PregError>> = const { Cell::new(None) };
+}
+
+/// PHP's `preg_last_error`: why the last call that matched failed, or `None` where it didn't.
+#[must_use]
+pub fn preg_last_error() -> Option<PregError> {
+    LAST_ERROR.get()
+}
+
+/// Keeps a call's error for [`preg_last_error`].
+fn noted<T>(answer: Result<T, PregError>) -> Result<T, PregError> {
+    LAST_ERROR.set(answer.as_ref().err().copied());
+
+    answer
+}
+
+/// `preg_split`'s flag to leave out a piece that holds nothing.
+pub const SPLIT_NO_EMPTY: i64 = 1;
+/// `preg_split`'s flag to give what each group of a delimiter matched.
+pub const SPLIT_DELIM_CAPTURE: i64 = 2;
+
 /// What a match fills PHP's `$matches` with.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Matches<'subject> {
@@ -98,9 +121,9 @@ pub fn preg_match<'subject>(
     subject: &'subject [u8],
     warn: &mut Warn<'_>,
 ) -> Result<Option<Matches<'subject>>, PregError> {
-    let regex = cached("preg_match", pattern, warn)?;
+    let regex = noted(cached("preg_match", pattern, warn))?;
 
-    MATCHER.with(|matcher| regex.matches(matcher, subject, warn))
+    noted(MATCHER.with(|matcher| regex.matches(matcher, subject, warn)))
 }
 
 /// [`preg_match`] from the byte at `offset`, as `$offset` asks.
@@ -114,18 +137,18 @@ pub fn preg_match_from<'subject>(
     offset: usize,
     warn: &mut Warn<'_>,
 ) -> Result<Option<Matches<'subject>>, PregError> {
-    let regex = cached("preg_match", pattern, warn)?;
+    let regex = noted(cached("preg_match", pattern, warn))?;
     if offset > subject.len() {
-        return Err(PregError::Internal);
+        return noted(Err(PregError::Internal));
     }
 
-    MATCHER.with(|matcher| {
+    noted(MATCHER.with(|matcher| {
         let search = regex.search(matcher, subject);
         // SAFETY: `search` holds this pattern's data, and runs its match against `subject`.
         let count = unsafe { search.run(offset, regex.options()) };
         // SAFETY: the match above filled the data from `subject`.
         unsafe { regex.found(search.data, count, subject, warn) }
-    })
+    }))
 }
 
 /// [`preg_match_all`] from the byte at `offset`.
@@ -139,12 +162,12 @@ pub fn preg_match_all_from<'subject>(
     offset: usize,
     warn: &mut Warn<'_>,
 ) -> Result<Vec<Matches<'subject>>, PregError> {
-    let regex = cached("preg_match_all", pattern, warn)?;
+    let regex = noted(cached("preg_match_all", pattern, warn))?;
     if offset > subject.len() {
-        return Err(PregError::Internal);
+        return noted(Err(PregError::Internal));
     }
 
-    MATCHER.with(|matcher| regex.all(matcher, subject, offset))
+    noted(MATCHER.with(|matcher| regex.all(matcher, subject, offset)))
 }
 
 /// The name of each group of a pattern that compiles, the whole match among them, by its number.
@@ -163,9 +186,9 @@ pub fn preg_groups(pattern: &[u8]) -> Vec<Option<Rc<[u8]>>> {
 ///
 /// Returns the error where PHP returns false, as [`preg_match`] does.
 pub fn preg_test(pattern: &[u8], subject: &[u8], warn: &mut Warn<'_>) -> Result<bool, PregError> {
-    let regex = cached("preg_match", pattern, warn)?;
+    let regex = noted(cached("preg_match", pattern, warn))?;
 
-    MATCHER.with(|matcher| {
+    noted(MATCHER.with(|matcher| {
         let search = regex.search(matcher, subject);
         // SAFETY: `search` holds this pattern's data, and runs its match against `subject`.
         match unsafe { search.run(0, regex.options()) } {
@@ -173,7 +196,7 @@ pub fn preg_test(pattern: &[u8], subject: &[u8], warn: &mut Warn<'_>) -> Result<
             count if count < 0 => Err(match_error(count)),
             _ => Ok(true),
         }
-    })
+    }))
 }
 
 /// PHP's `preg_match_all` with `PREG_SET_ORDER`: each match of `pattern` in `subject`, with its groups.
@@ -186,9 +209,9 @@ pub fn preg_match_all<'subject>(
     subject: &'subject [u8],
     warn: &mut Warn<'_>,
 ) -> Result<Vec<Matches<'subject>>, PregError> {
-    let regex = cached("preg_match_all", pattern, warn)?;
+    let regex = noted(cached("preg_match_all", pattern, warn))?;
 
-    MATCHER.with(|matcher| regex.all(matcher, subject, 0))
+    noted(MATCHER.with(|matcher| regex.all(matcher, subject, 0)))
 }
 
 /// What [`preg_grep`] answers: the subjects that matched, and the error that stopped it early.
@@ -206,9 +229,11 @@ pub fn preg_grep<'subject>(
     subjects: &[&'subject [u8]],
     warn: &mut Warn<'_>,
 ) -> Result<Grep<'subject>, PregError> {
-    let regex = cached("preg_grep", pattern, warn)?;
+    let regex = noted(cached("preg_grep", pattern, warn))?;
+    let found = MATCHER.with(|matcher| regex.grep(matcher, subjects));
+    LAST_ERROR.set(found.1);
 
-    Ok(MATCHER.with(|matcher| regex.grep(matcher, subjects)))
+    Ok(found)
 }
 
 /// PHP's `preg_split` of `subject` at each match of `pattern`, with no limit and no flags.
@@ -221,9 +246,30 @@ pub fn preg_split<'subject>(
     subject: &'subject [u8],
     warn: &mut Warn<'_>,
 ) -> Result<Vec<&'subject [u8]>, PregError> {
-    let regex = cached("preg_split", pattern, warn)?;
+    let regex = noted(cached("preg_split", pattern, warn))?;
+    let mut pieces = Vec::new();
+    noted(MATCHER.with(|matcher| regex.split(matcher, subject, (-1, 0), |piece| pieces.extend(piece))))?;
 
-    MATCHER.with(|matcher| regex.split(matcher, subject))
+    Ok(pieces)
+}
+
+/// [`preg_split`] with PHP's `$limit` and `$flags`. A piece is `None` where it is a group that matched nothing.
+///
+/// # Errors
+///
+/// Returns the error where PHP returns false, as [`preg_match`] does.
+pub fn preg_split_pieces<'subject>(
+    pattern: &[u8],
+    subject: &'subject [u8],
+    limit: i64,
+    flags: i64,
+    warn: &mut Warn<'_>,
+) -> Result<Vec<Option<&'subject [u8]>>, PregError> {
+    let regex = noted(cached("preg_split", pattern, warn))?;
+    let mut pieces = Vec::new();
+    noted(MATCHER.with(|matcher| regex.split(matcher, subject, (limit, flags), |piece| pieces.push(piece))))?;
+
+    Ok(pieces)
 }
 
 /// PHP's `preg_replace` of one pattern in one subject.
@@ -241,9 +287,57 @@ pub fn preg_replace(
     limit: i64,
     warn: &mut Warn<'_>,
 ) -> Result<(Vec<u8>, i64), PregError> {
-    let regex = cached("preg_replace", pattern, warn)?;
+    let regex = noted(cached("preg_replace", pattern, warn))?;
 
-    MATCHER.with(|matcher| regex.replace(matcher, replacement, subject, limit))
+    noted(MATCHER.with(|matcher| regex.replace(matcher, replacement, subject, limit)))
+}
+
+/// PHP's `preg_replace_callback` of one pattern in one subject, as [`preg_replace`] answers.
+///
+/// `replacement` gives what takes a match's place, and may match patterns itself. It answers `None` where it threw,
+/// which ends the call with `Ok(None)`.
+///
+/// # Errors
+///
+/// Returns the error where PHP returns null, as [`preg_replace`] does.
+pub fn preg_replace_callback<'subject>(
+    pattern: &[u8],
+    subject: &'subject [u8],
+    limit: i64,
+    warn: &mut Warn<'_>,
+    replacement: &mut dyn FnMut(Matches<'subject>) -> Option<Vec<u8>>,
+) -> Result<Option<(Vec<u8>, i64)>, PregError> {
+    let regex = noted(cached("preg_replace_callback", pattern, warn))?;
+    // The callback's own matches use the thread's match data, so this search has its own.
+    let search = MATCHER.with(|matcher| regex.own_search(matcher, subject));
+    let mut replaced = Vec::with_capacity(subject.len());
+    let mut start = 0;
+    let mut count = 0;
+    let mut threw = false;
+    let walked = regex.each_match(search, (0, limit), |offsets, data| {
+        let &[from, to, ..] = offsets else {
+            return false;
+        };
+        // SAFETY: the data holds the match `offsets` came from.
+        let mark = unsafe { mark_of(data) };
+        let matched = Matches { groups: regex.groups_of(offsets, subject), mark };
+        replaced.extend_from_slice(&subject[start..from]);
+        start = to;
+        count += 1;
+        match replacement(matched) {
+            Some(replacement) => replaced.extend(replacement),
+            None => threw = true,
+        }
+
+        !threw
+    });
+    noted(walked)?;
+    if threw {
+        return Ok(None);
+    }
+    replaced.extend_from_slice(&subject[start..]);
+
+    Ok(Some((replaced, count)))
 }
 
 /// PHP's `PCRE_CACHE_SIZE`.
@@ -481,10 +575,11 @@ impl Regex {
         start: usize,
     ) -> Result<Vec<Matches<'subject>>, PregError> {
         let mut sets = Vec::new();
-        self.each_match(matcher, subject, (start, -1), |offsets, data| {
+        self.each_match(self.search(matcher, subject), (start, -1), |offsets, data| {
             // SAFETY: the data holds the match `offsets` came from.
             let mark = unsafe { mark_of(data) };
             sets.push(Matches { groups: self.groups_of(offsets, subject), mark });
+            true
         })?;
 
         Ok(sets)
@@ -530,7 +625,15 @@ impl Regex {
 
     /// A search of `subject`, in the thread's match data where it holds every group.
     fn search<'search>(&'search self, matcher: &Matcher, subject: &'search [u8]) -> Search<'search> {
-        let owned = self.groups > MATCHER_GROUPS;
+        self.search_in(matcher, subject, self.groups > MATCHER_GROUPS)
+    }
+
+    /// A search of `subject` in match data of its own.
+    fn own_search<'search>(&'search self, matcher: &Matcher, subject: &'search [u8]) -> Search<'search> {
+        self.search_in(matcher, subject, true)
+    }
+
+    fn search_in<'search>(&'search self, matcher: &Matcher, subject: &'search [u8], owned: bool) -> Search<'search> {
         let data = if owned {
             // SAFETY: the data is made for this pattern, and freed when the search drops.
             unsafe { ffi::pcre2_match_data_create_from_pattern_8(self.code.as_ptr(), null_mut()) }
@@ -541,19 +644,50 @@ impl Regex {
         Search { regex: self, context: matcher.context, data, owned, subject }
     }
 
-    /// php_pcre_split_impl: the pieces of `subject` between the matches.
-    fn split<'subject>(&self, matcher: &Matcher, subject: &'subject [u8]) -> Result<Vec<&'subject [u8]>, PregError> {
-        let mut pieces = Vec::new();
-        let mut start = 0;
-        self.each_match(matcher, subject, (0, -1), |offsets, _| {
-            if let &[from, to, ..] = offsets {
-                pieces.push(&subject[start..from]);
-                start = to;
-            }
-        })?;
-        pieces.push(&subject[start..]);
+    /// php_pcre_split_impl: gives `piece` the parts of `subject` between the matches, and the delimiters' groups where
+    /// `flags` ask for them.
+    fn split<'subject>(
+        &self,
+        matcher: &Matcher,
+        subject: &'subject [u8],
+        (limit, flags): (i64, i64),
+        mut piece: impl FnMut(Option<&'subject [u8]>),
+    ) -> Result<(), PregError> {
+        let no_empty = flags & SPLIT_NO_EMPTY != 0;
+        let mut left = if limit == 0 { -1 } else { limit };
+        let mut last = 0;
+        // A limit of 1, and one below -1, takes the whole subject with no match.
+        if left == -1 || left > 1 {
+            self.each_match(self.search(matcher, subject), (0, -1), |offsets, _| {
+                let [from, to, groups @ ..] = offsets else {
+                    return false;
+                };
+                let (from, to) = (*from, *to);
+                if !no_empty || from != last {
+                    piece(Some(subject.get(last..from).unwrap_or_default()));
+                    if left != -1 {
+                        left -= 1;
+                    }
+                }
+                if flags & SPLIT_DELIM_CAPTURE != 0 {
+                    for group in groups.chunks_exact(2) {
+                        if let &[start, end] = group
+                            && (!no_empty || start != end)
+                        {
+                            piece(subject.get(start..end));
+                        }
+                    }
+                }
+                last = to;
 
-        Ok(pieces)
+                left == -1 || left > 1
+            })?;
+        }
+        if !no_empty || last < subject.len() {
+            piece(Some(&subject[last..]));
+        }
+
+        Ok(())
     }
 
     /// php_pcre_replace_impl.
@@ -567,13 +701,14 @@ impl Regex {
         let mut replaced = Vec::with_capacity(subject.len());
         let mut start = 0;
         let mut count = 0;
-        self.each_match(matcher, subject, (0, limit), |offsets, _| {
+        self.each_match(self.search(matcher, subject), (0, limit), |offsets, _| {
             if let &[from, to, ..] = offsets {
                 replaced.extend_from_slice(&subject[start..from]);
                 expand(replacement, subject, offsets, &mut replaced);
                 start = to;
                 count += 1;
             }
+            true
         })?;
         replaced.extend_from_slice(&subject[start..]);
 
@@ -583,12 +718,11 @@ impl Regex {
     /// Gives `visit` the offsets of each match and its groups in turn, `limit` matches at most where it is 0 or more.
     fn each_match(
         &self,
-        matcher: &Matcher,
-        subject: &[u8],
+        mut search: Search<'_>,
         (start, limit): (usize, i64),
-        mut visit: impl FnMut(&[usize], *mut ffi::MatchData),
+        mut visit: impl FnMut(&[usize], *mut ffi::MatchData) -> bool,
     ) -> Result<(), PregError> {
-        let mut search = self.search(matcher, subject);
+        let subject = search.subject;
         let data = search.data;
         let mut left = u64::try_from(limit).unwrap_or(u64::MAX);
         let mut offset = start;
@@ -599,10 +733,12 @@ impl Regex {
             && left > 0
         {
             left -= 1;
-            visit(offsets, data);
             let &[from, to, ..] = offsets else {
                 break;
             };
+            if !visit(offsets, data) {
+                break;
+            }
             offset = to;
             options = ffi::NO_UTF_CHECK;
             if to == from {
