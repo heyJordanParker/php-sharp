@@ -46,11 +46,13 @@ web_runtime="${web_runtime/libsharp_runtime.a/libsharp_web.a}"
 export SHARP_WEB_ARCHIVE="$web_runtime"
 
 # The bin first: it installs the third-party crates' package, which replaces units other builds compiled here, so a crate
-# built before it could no longer load them.
-# clippy-driver compiles each workspace crate as rustc does and lints it, so both builds lint as they compile.
+# built before it could no longer load them. clippy-driver compiles each workspace crate as rustc does and lints it, so
+# both builds lint as they compile. Each turns on the features sharp/bin/build-mago's test build does, so on macOS, whose
+# job's test build holds the native compiler, neither compiles a workspace crate again but those the interpreter changes.
 lint=(env "RUSTC_WORKSPACE_WRAPPER=$(cd "$root/ext/sharp" && rustup which clippy-driver)" CARGO_BUILD_WARNINGS=deny)
-"${lint[@]}" "$root/sharp/bin/build-mago" --bin --features mago/native
-"${lint[@]}" "$root/sharp/bin/build-mago" --crate mago-native --features mago-native/llvm,mago-native/interpret \
+"${lint[@]}" "$root/sharp/bin/build-mago" --bin --features mago/native,mago-allocator/rayon,mago-prelude/build
+"${lint[@]}" "$root/sharp/bin/build-mago" --crate mago-native \
+  --features mago-native/llvm,mago-native/interpret,mago-allocator/rayon \
   --test interpret --example phpt_host
 sharp="$build/mago-native/debug/sharp"
 
