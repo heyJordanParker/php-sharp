@@ -19,7 +19,7 @@ mod math;
 mod mbstring;
 mod memory;
 mod mt;
-mod normalizer;
+mod names;
 mod number;
 mod output;
 mod pack;
