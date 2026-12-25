@@ -86,8 +86,9 @@ impl NativeCommand {
             |file: &File| is_compiled(file, self.tests) || file.is_standard_library && file.file_type == FileType::Host;
         let mut declared = Vec::new();
         let mut bindings = Vec::new();
+        let effects = server.effects();
         let declare = |checked: &CheckedProgram<'_>, codebase: &CodebaseMetadata| {
-            let classes = front::declare(checked, codebase, self.tests)?;
+            let classes = front::declare(checked, codebase, self.tests, effects)?;
 
             Ok::<_, front::Unsupported>((classes, front::bindings(checked, codebase, self.tests)?))
         };
