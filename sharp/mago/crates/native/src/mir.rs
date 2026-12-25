@@ -420,7 +420,7 @@ pub enum Expression {
     Boxed(Type, Box<Expression>),
     /// The value of any type as an object of one of the classes, which the name says, as PHP checks a class type. It
     /// stops the program for any other value.
-    Instance(Box<Expression>, Vec<ClassId>, Vec<u8>),
+    Instance(Box<Expression>, Vec<ClassId>, Vec<u8>, Vec<u8>),
     /// A new `List` of the elements of the first list, then of the second.
     ListJoin(Element, Box<Expression>, Box<Expression>),
     /// The element of the list at the index, a value of the type. Throws for an index the list does not have.
@@ -486,7 +486,7 @@ pub enum Expression {
     Mixed(MixedOperator, Box<Expression>, Box<Expression>),
     /// PHP's check of a value of any type against the declared types the mask names, as sharp/runtime's
     /// `sharp_mixed_check` reads it.
-    Checked(u64, Box<Expression>),
+    Checked(u64, Box<Expression>, Vec<u8>),
     FloatToInt(Box<Expression>),
 }
 

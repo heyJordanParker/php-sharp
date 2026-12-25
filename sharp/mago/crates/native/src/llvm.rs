@@ -719,8 +719,11 @@ impl<'context> Arrays<'context> {
             bool: declare("sharp_mixed_bool", context.bool_type().fn_type(&[word, word], false)),
             float: declare("sharp_mixed_float", context.f64_type().fn_type(&[word, word], false)),
             operator: declare("sharp_mixed_operator", nothing.fn_type(&[word, word, word, word, word, pointer], false)),
-            check: declare("sharp_mixed_check", nothing.fn_type(&[word, word, word, pointer], false)),
-            instance: declare("sharp_instance", object.fn_type(&[word, word, pointer, word], false)),
+            check: declare(
+                "sharp_mixed_check",
+                context.i64_type().fn_type(&[word, word, word, pointer, pointer], false),
+            ),
+            instance: declare("sharp_instance", object.fn_type(&[word, word, pointer, word, pointer], false)),
         }
     }
 }
@@ -1421,6 +1424,18 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
 
     /// What a runtime function that gives a value gives.
     /// Throws here what a call by name threw, which its result has no place for.
+    /// Raises what a check that `refused` threw. A check that holds leaves a pending exception where it is.
+    fn crossed_when(&self, refused: IntValue<'context>) -> Result<(), Failure> {
+        let (threw, goes_on) = (self.block("refused"), self.block("held"));
+        self.builder.build_conditional_branch(refused, threw, goes_on)?;
+        self.builder.position_at_end(threw);
+        self.crossed()?;
+        self.builder.build_unconditional_branch(goes_on)?;
+        self.builder.position_at_end(goes_on);
+
+        Ok(())
+    }
+
     fn crossed(&self) -> Result<(), Failure> {
         let function = self.module.get_function("sharp_thrown").unwrap_or_else(|| {
             let signature = self.context.ptr_type(AddressSpace::default()).fn_type(&[], false);
@@ -2128,8 +2143,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Expression::Boxed(kind, value) => self.boxed(*kind, value)?,
             Expression::Cast(kind, value) => self.cast(*kind, value)?,
             Expression::Mixed(operator, one, two) => self.mixed_operator(*operator, one, two)?,
-            Expression::Checked(mask, value) => self.type_checked(*mask, value)?,
-            Expression::Instance(value, classes, _) => self.instance(value, classes)?,
+            Expression::Checked(mask, value, told) => self.type_checked(*mask, value, told)?,
+            Expression::Instance(value, classes, _, told) => self.instance(value, classes, told)?,
             Expression::Join(parts) => self.join(parts)?,
             Expression::List(element, values) => self.list(*element, values)?,
             Expression::ListJoin(element, left, right) => self.list_join(*element, left, right)?,
@@ -2773,17 +2788,32 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         Ok(self.builder.build_load(value_type(self.context, Type::Mixed), out, "")?)
     }
 
-    fn type_checked(&mut self, mask: u64, value: &'body Expression) -> Result<BasicValueEnum<'context>, Failure> {
+    fn type_checked(
+        &mut self,
+        mask: u64,
+        value: &'body Expression,
+        told: &[u8],
+    ) -> Result<BasicValueEnum<'context>, Failure> {
         let value = self.value(value)?;
         let [word, tag] = self.words(value)?;
         let mask = self.context.i64_type().const_int(mask, false);
         let out = self.out()?;
-        self.builder.build_call(self.runtime.arrays.check, &[word.into(), tag.into(), mask.into(), out.into()], "")?;
+        let told = self.literal(told);
+        let arguments = [word.into(), tag.into(), mask.into(), out.into(), told.into()];
+        let refused = self.called(self.runtime.arrays.check, &arguments)?.into_int_value();
+        let zero = self.context.i64_type().const_zero();
+        let refused = self.builder.build_int_compare(IntPredicate::NE, refused, zero, "")?;
+        self.crossed_when(refused)?;
 
         Ok(self.builder.build_load(value_type(self.context, Type::Mixed), out, "")?)
     }
 
-    fn instance(&mut self, value: &'body Expression, classes: &[ClassId]) -> Result<BasicValueEnum<'context>, Failure> {
+    fn instance(
+        &mut self,
+        value: &'body Expression,
+        classes: &[ClassId],
+        told: &[u8],
+    ) -> Result<BasicValueEnum<'context>, Failure> {
         let value = self.value(value)?;
         let [word, tag] = self.words(value)?;
         let tables: Vec<_> = classes.iter().map(|class| self.classes[class.0].table).collect();
@@ -2793,9 +2823,13 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         global.set_constant(true);
         global.set_linkage(Linkage::Private);
         let count = self.context.i64_type().const_int(classes.len() as u64, false);
-        let arguments = [word.into(), tag.into(), global.as_pointer_value().into(), count.into()];
+        let told = self.literal(told);
+        let arguments = [word.into(), tag.into(), global.as_pointer_value().into(), count.into(), told.into()];
+        let object = self.called(self.runtime.arrays.instance, &arguments)?;
+        let refused = self.builder.build_is_null(object.into_pointer_value(), "")?;
+        self.crossed_when(refused)?;
 
-        self.called(self.runtime.arrays.instance, &arguments)
+        Ok(object)
     }
 
     fn for_each(

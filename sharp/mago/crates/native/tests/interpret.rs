@@ -2056,3 +2056,89 @@ switch ($x) { case 'a': echo 1; continue; default: echo 2; } } echo PHP_EOL;";
 
     Ok(())
 }
+
+/// PHP 8.5 prints these lines, and goes on after each.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_value_of_the_wrong_type_throws_php_s_type_error_where_a_catch_takes_it() -> Result<(), Box<dyn std::error::Error>>
+{
+    let source = b"<?php
+
+class Held
+{
+}
+
+class Other
+{
+}
+
+class Made
+{
+    private Held $held;
+
+    public function __construct()
+    {
+        $this->held = new Held();
+    }
+
+    private static function take(Held $held): void {}
+
+    private static function give(mixed $any): Held
+    {
+        return $any;
+    }
+
+    private function set(mixed $any): void
+    {
+        $this->held = $any;
+    }
+
+    public static function start(int $n): int
+    {
+        $any = $n > 0 ? new Other() : 0;
+        $said = '';
+        try {
+            self::take($any);
+        } catch (TypeError $e) {
+            $said = $said . $e->getMessage() . \"\\n\";
+        } finally {
+            $said = $said . \"finally\\n\";
+        }
+        try {
+            self::give($any);
+        } catch (TypeError $e) {
+            $said = $said . $e->getMessage() . \"\\n\";
+        }
+        try {
+            (new Made())->set($any);
+        } catch (TypeError $e) {
+            $said = $said . $e->getMessage() . \"\\n\";
+        }
+        eval('echo $said;');
+        eval('
+            function take(int $count): void {}
+            function give(mixed $any): string { return $any; }
+            try { take([]); } catch (TypeError $e) { echo $e->getMessage(), PHP_EOL; } finally { echo \\'finally\\', PHP_EOL; }
+            try { give([]); } catch (TypeError $e) { echo $e->getMessage(), PHP_EOL; }
+        ');
+        eval('echo \\'on\\', PHP_EOL;');
+        return 0;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(1)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    assert_eq!(
+        compiled(&program)?,
+        "Made::take(): Argument #1 ($held) must be of type Held, Other given\nfinally\n\
+         Made::give(): Return value must be of type Held, Other returned\n\
+         Cannot assign Other to property Made::$held of type Held\n\
+         take(): Argument #1 ($count) must be of type int, array given\nfinally\n\
+         give(): Return value must be of type string, array returned\non\n0\n"
+    );
+
+    Ok(())
+}
