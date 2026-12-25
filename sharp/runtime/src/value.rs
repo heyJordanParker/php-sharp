@@ -291,6 +291,7 @@ impl Chars for Text {
         self
     }
 
+    #[inline]
     fn utf8(&self) -> Option<&str> {
         let kept = &self.bytes().hash;
         match kept.load(Ordering::Relaxed) & UTF8_CHECKED {
