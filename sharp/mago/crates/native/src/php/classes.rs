@@ -168,14 +168,11 @@ impl Front<'_> {
             ForeachTarget::KeyValue(target) => (Some(target.key), target.value),
         };
         let mut turn = Vec::new();
+        // PHP writes the value's target before the key's.
         for (target, symbol) in
-            key.map(|key| (key, "sharp_iteration_key")).into_iter().chain([(value, "sharp_iteration_value")])
+            std::iter::once((value, "sharp_iteration_value")).chain(key.map(|key| (key, "sharp_iteration_key")))
         {
-            let Expression::Variable(Variable::Direct(variable)) = target else {
-                return self.refuse(target, "A `foreach` into anything but a variable");
-            };
-            let local = self.store(body, target, variable.name, (Type::Mixed, None))?;
-            turn.push(mir::Statement::Set(local, entry(symbol, mir::Expression::Local(at))));
+            self.written_to(body, target, entry(symbol, mir::Expression::Local(at)), &mut turn)?;
         }
         turn.append(&mut self.statements(body, each.body.statements())?);
         body.set = before;
