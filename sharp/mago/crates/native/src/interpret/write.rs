@@ -872,13 +872,7 @@ impl Writer<'_> {
                 let position = self.take(File::Word)?;
                 self.instructions.push(Instruction::Constant { to: position, word: 0 });
                 let at = self.instructions.len();
-                self.instructions.push(Instruction::YieldFrom {
-                    to,
-                    from: held,
-                    sent,
-                    position,
-                    dropped: u32::MAX,
-                });
+                self.instructions.push(Instruction::YieldFrom { to, from: held, sent, position, dropped: u32::MAX });
                 self.closed(at, to)?;
             }
             Expression::Runtime(
