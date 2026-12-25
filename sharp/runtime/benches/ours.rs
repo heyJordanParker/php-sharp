@@ -163,12 +163,12 @@ fn stream_cases() {
             std::iter::from_fn(|| file.fgets()).map(|line| line.len()).sum::<usize>()
         });
     }
-    let Some(errors) = stream::tmpfile() else {
-        return;
-    };
     case("proc_open", "short", None, || {
-        let command: [&[u8]; 1] = [b"true"];
-        child::proc_open(black_box(&command), &errors, false, &mut |_| {}).map(|opened| opened.child.proc_close())
+        let program = child::Program::Listed(vec![b"true".to_vec()]);
+        let descriptors =
+            vec![(0, child::Descriptor::Pipe { read: true }), (1, child::Descriptor::Pipe { read: false })];
+        child::proc_open(black_box(&program), descriptors, &child::Setting::default(), &mut |_| {})
+            .map(|opened| opened.process.proc_close())
     });
 }
 
