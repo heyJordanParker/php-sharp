@@ -1,5 +1,6 @@
 //! PHP's built-in classes, one file for each.
 
+pub(crate) mod array_object;
 pub(crate) mod fiber;
 pub(crate) mod reflection_class;
 pub(crate) mod reflection_function;
