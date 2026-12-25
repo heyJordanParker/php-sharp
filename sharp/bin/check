@@ -1777,6 +1777,69 @@ speed_project_needs_edit() {
     return 1
   fi
 }
+# speed.php keeps one prepared copy of a project for each build it measures. After it prepares one, it keeps the two
+# others used last, and deletes each older one no run holds (th_tisoa3e3yeed). Four stub builds prepare four copies of a
+# small project, then a run that stops in its compile holds the oldest left while two more builds prepare theirs.
+speed_deletes_old_copies() {
+  local folder="$TMPDIR/speed-old-copies" build copies=() held left
+  rm -rf "$folder"
+  mkdir -p "$folder/project" "$folder/bin"
+  echo '{}' > "$folder/project/composer.json"
+  echo '{}' > "$folder/project/composer.lock"
+  printf '#!/bin/sh\n' > "$folder/bin/composer"
+  chmod +x "$folder/bin/composer"
+  # A stub build is a sharp that formats nothing and logs no law, so each run stops once its cold compile ends, after it
+  # prepared its copy. While $folder/hold exists, the compile says so and stops until a line arrives on $folder/go.
+  for build in 1 2 3 4 5 6; do
+    # shellcheck disable=SC2016 # The script is the stub's, whose $ the shell must not expand.
+    printf '#!/bin/sh\n# build %s\ncase "$*" in\n*--version) echo "sharp 1.2.3" ;;\n*build) if [ -e %s/hold ]; then rm %s/hold; echo > %s/holding; read -r line < %s/go; fi ;;\nesac\n' \
+      "$build" "$folder" "$folder" "$folder" "$folder" > "$folder/sharp-$build"
+    chmod +x "$folder/sharp-$build"
+  done
+  measure() {
+    PATH="$folder/bin:$PATH" php "$root/benchmark/speed.php" "$folder/sharp-$1" --project "$folder/project" --edit a \
+      > "$folder/printed-$1" 2>&1 || true
+  }
+  # The copy build $1 prepared.
+  copy_of() {
+    sed -n "s|^prepared copy \(project-prepared-[0-9a-f]*\).*|$folder/\1|p" "$folder/printed-$1"
+  }
+  # Gives each copy's lock the last use its build had, so builds a second apart in name are an hour apart in use.
+  used_at() {
+    touch -t "20200101$(printf '%02d' "$1")00" "${copies[$1]}.lock"
+  }
+  for build in 1 2 3 4; do
+    measure "$build"
+    copies[build]="$(copy_of "$build")"
+    used_at "$build"
+  done
+  left="$(find "$folder" -maxdepth 1 -type d -name 'project-prepared-????????????' | wc -l)"
+  if ((left != 3)) || [[ -e ${copies[1]} || -e ${copies[1]}.steps ]]; then
+    echo "speed_deletes_old_copies: four builds left $left prepared copies, and the oldest or its steps may be one:" >&2
+    cat "$folder/printed-4" >&2
+    return 1
+  fi
+  mkfifo "$folder/holding" "$folder/go"
+  touch "$folder/hold"
+  measure 2 &
+  held=$!
+  # The held run writes a line to holding once it holds its copy and reaches its compile.
+  timeout 60 head -n 1 "$folder/holding" > /dev/null
+  used_at 2
+  for build in 5 6; do
+    measure "$build"
+    copies[build]="$(copy_of "$build")"
+    used_at "$build"
+  done
+  echo > "$folder/go"
+  wait "$held"
+  if [[ ! -d ${copies[2]} || -e ${copies[3]} ]]; then
+    echo "speed_deletes_old_copies: the copy a run held should be there, and the older free one gone:" >&2
+    ls -a "$folder" >&2
+    cat "$folder/printed-6" >&2
+    return 1
+  fi
+}
 # No script runs the Linux image by the bare name php-sharp-linux: sharp/docker/run tags each tree's image by its hash
 # alone, so a run by the bare name would use the image of whichever tree left it.
 bare_image_name() {
@@ -1795,6 +1858,7 @@ gate_workflows() {
   step syntax_frontend
   step lint_workflows
   step speed_project_needs_edit
+  step speed_deletes_old_copies
   step sparse_checkouts_suit_their_mode
   step release_takes_its_land_run_as_input
   step release_takes_its_land_runs_commit
