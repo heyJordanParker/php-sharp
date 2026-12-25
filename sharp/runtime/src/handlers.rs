@@ -9,6 +9,7 @@ use crate::console;
 use crate::ini;
 use crate::mixed::Mixed;
 use crate::names;
+use crate::names::Kept;
 
 pub const E_WARNING: i64 = 2;
 pub const E_NOTICE: i64 = 8;
@@ -23,9 +24,9 @@ thread_local! {
     /// Each exception handler set, the one in use last.
     static EXCEPTIONS: RefCell<Vec<Mixed>> = const { RefCell::new(Vec::new()) };
     /// What `register_shutdown_function` was given that has yet to run, each with its arguments.
-    static SHUTDOWN: RefCell<VecDeque<(Mixed, Vec<Mixed>)>> = const { RefCell::new(VecDeque::new()) };
+    static SHUTDOWN: RefCell<VecDeque<(Kept, Vec<Mixed>)>> = const { RefCell::new(VecDeque::new()) };
     /// What `spl_autoload_register` was given, in the order PHP asks them.
-    static LOADERS: RefCell<Vec<Mixed>> = const { RefCell::new(Vec::new()) };
+    static LOADERS: RefCell<Vec<Kept>> = const { RefCell::new(Vec::new()) };
     /// The classes being loaded, none of which PHP loads again meanwhile.
     static LOADING: RefCell<Vec<Vec<u8>>> = const { RefCell::new(Vec::new()) };
     /// Whether an error handler runs, during which PHP has none.
@@ -129,8 +130,9 @@ pub(crate) fn uncaught(exception: impl FnOnce() -> Mixed) {
 
 /// PHP's `spl_autoload_register`, which keeps one of each loader.
 pub fn register_loader(loader: Mixed, first: bool) {
+    let loader = Kept::new(loader);
     LOADERS.with_borrow_mut(|loaders| {
-        if loaders.iter().any(|held| same(held, &loader)) {
+        if loaders.iter().any(|held| same(&held.callable, &loader.callable)) {
             return;
         }
         let place = if first { 0 } else { loaders.len() };
@@ -142,7 +144,7 @@ pub fn register_loader(loader: Mixed, first: bool) {
 #[must_use]
 pub fn unregister_loader(loader: &Mixed) -> bool {
     let dropped = LOADERS.with_borrow_mut(|loaders| {
-        let place = loaders.iter().position(|held| same(held, loader))?;
+        let place = loaders.iter().position(|held| same(&held.callable, loader))?;
 
         Some(loaders.remove(place))
     });
@@ -153,7 +155,7 @@ pub fn unregister_loader(loader: &Mixed) -> bool {
 /// PHP's `spl_autoload_functions`.
 #[must_use]
 pub fn loaders() -> Vec<Mixed> {
-    LOADERS.with_borrow(Clone::clone)
+    LOADERS.with_borrow(|loaders| loaders.iter().map(|loader| loader.callable.clone()).collect())
 }
 
 /// Whether two callables are the same one.
@@ -179,8 +181,8 @@ pub fn load_class(name: &[u8]) {
         return;
     }
     LOADING.with_borrow_mut(|loading| loading.push(folded));
-    for loader in loaders() {
-        drop(names::call_value(&loader, vec![Mixed::text(name)]));
+    for loader in LOADERS.with_borrow(Clone::clone) {
+        drop(loader.call(vec![Mixed::text(name)]));
         if crate::throw::throwing() || names::knows(name) {
             break;
         }
@@ -190,7 +192,7 @@ pub fn load_class(name: &[u8]) {
 
 /// PHP's `register_shutdown_function`.
 pub fn register_shutdown(function: Mixed, arguments: Vec<Mixed>) {
-    SHUTDOWN.with_borrow_mut(|functions| functions.push_back((function, arguments)));
+    SHUTDOWN.with_borrow_mut(|functions| functions.push_back((Kept::new(function), arguments)));
 }
 
 /// Ends a program as PHP does: it runs the shutdown functions in the order they were registered, those one of them
@@ -198,7 +200,7 @@ pub fn register_shutdown(function: Mixed, arguments: Vec<Mixed>) {
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_shutdown() {
     while let Some((function, arguments)) = SHUTDOWN.with_borrow_mut(VecDeque::pop_front) {
-        drop(names::call_value(&function, arguments));
+        drop(function.call(arguments));
         // One that throws ends the run of them, as an exception no code catches.
         if crate::throw::throwing() {
             break;
