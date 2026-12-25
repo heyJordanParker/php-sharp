@@ -22,6 +22,7 @@ pub mod graph;
 pub mod identifier;
 pub mod issue;
 pub mod metadata;
+pub mod method_code;
 pub mod misc;
 pub mod populator;
 pub mod reference;

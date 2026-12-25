@@ -3,11 +3,14 @@ use mago_fingerprint::Fingerprintable;
 use mago_names::ResolvedNames;
 use mago_names::binding::php_method_name;
 use mago_names::binding::php_operator_name;
+use mago_span::HasSpan;
+use mago_span::Span;
 use mago_syntax::cst::Class;
 use mago_syntax::cst::ClassLikeConstant;
 use mago_syntax::cst::Constant;
 use mago_syntax::cst::Enum;
 use mago_syntax::cst::EnumCase;
+use mago_syntax::cst::Extension;
 use mago_syntax::cst::Function;
 use mago_syntax::cst::Interface;
 use mago_syntax::cst::Method;
@@ -25,6 +28,7 @@ use mago_word::ascii_lowercase_constant_name_word;
 use mago_word::ascii_lowercase_word;
 use mago_word::word;
 
+use crate::method_code::FileTokens;
 use crate::signature::DefSignatureNode;
 use crate::signature::FileSignature;
 
@@ -44,6 +48,7 @@ pub fn build_file_signature<'arena>(
     resolved_names: &'arena ResolvedNames<'arena>,
 ) -> FileSignature {
     let mut builder = SignatureBuilder::new(resolved_names, program.trivia.nodes, program.dialect.is_sharp());
+    builder.tokens = program.dialect.is_sharp().then(|| FileTokens::new(program.file_id, program.source_text));
     builder.walk_program(program, &mut ());
 
     let hash = program.fingerprint(resolved_names, &builder.fingerprint_options);
@@ -60,6 +65,10 @@ struct SignatureBuilder<'arena> {
     ast_nodes: Vec<DefSignatureNode>,
     /// Whether the file is a `.sharp` one, whose class-likes the codebase keys by their exact names, spec section 24.
     sharp: bool,
+    /// The tokens of a `.sharp` file, which its methods' code is read from.
+    tokens: Option<FileTokens<'arena>>,
+    /// The receiver of the PHP# extension block the walk is in.
+    receiver: Option<Span>,
 }
 
 impl<'arena> SignatureBuilder<'arena> {
@@ -74,6 +83,8 @@ impl<'arena> SignatureBuilder<'arena> {
             class_stack: Vec::new(),
             ast_nodes: Vec::new(),
             sharp,
+            tokens: None,
+            receiver: None,
         }
     }
 
@@ -210,15 +221,27 @@ impl<'ast, 'arena> MutWalker<'ast, 'arena, ()> for SignatureBuilder<'arena> {
         }
     }
 
+    fn walk_in_extension(&mut self, extension: &'ast Extension<'arena>, _context: &mut ()) {
+        self.receiver = Some(extension.receiver.span());
+    }
+
+    fn walk_out_extension(&mut self, _extension: &'ast Extension<'arena>, _context: &mut ()) {
+        self.receiver = None;
+    }
+
     fn walk_in_method(&mut self, method: &'ast Method<'arena>, _context: &mut ()) {
         let name = php_method_name(method);
         let hash = method.fingerprint(self.resolved_names, &self.fingerprint_options);
         let signature_hash = method.fingerprint(self.resolved_names, &self.sig_only_options);
 
-        let node = self.create_node(name, true, false, true, hash, signature_hash);
+        let mut node = self.create_node(name, true, false, true, hash, signature_hash);
 
         // Add method to the current class if we're inside one
         if let Some(class_node) = self.class_stack.last_mut() {
+            let class = class_node.name.as_bytes();
+            let tokens = self.tokens.as_ref();
+            let code = tokens.and_then(|tokens| tokens.method(method, class, self.receiver, self.resolved_names));
+            node.code = code.map(Box::new);
             class_node.children.push(node);
         }
     }
