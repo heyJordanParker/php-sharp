@@ -107,7 +107,9 @@ pub unsafe extern "C" fn sharp_uncaught(exception: *const Exception) -> ! {
         // SAFETY: the caller's exception is an object, whose holder it gives up here.
         unsafe { held.take() }
     });
-    // SAFETY: the caller's contract above.
+    // What the program's handler threw is the one no code catches then.
+    let exception = if throwing() { sharp_thrown().cast() } else { exception };
+    // SAFETY: the caller's contract above, and what compiled code raised is an exception object.
     let exception = unsafe { &*exception };
     // A PHP class's exception keeps its file and line in properties.
     // SAFETY: the holder taken here is never let go, as the process ends.
