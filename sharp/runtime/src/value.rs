@@ -984,6 +984,12 @@ impl Drop for Fields {
 pub trait Kept: Any {
     /// Calls `seen` on each value it holds, which the cycle collector follows.
     fn values(&mut self, seen: &mut dyn FnMut(&mut Mixed));
+
+    /// Whether code of its own has yet to run before it is freed, such as a generator's open `finally`.
+    fn closes(&self) -> bool;
+
+    /// Runs that code, once.
+    fn close(&mut self);
 }
 
 /// An object that keeps what it holds itself, which is out of it while its own code runs.
@@ -1005,6 +1011,24 @@ unsafe extern "C" fn visit_own(object: NonNull<Header>, each: Each, context: *mu
             }
         });
     }
+}
+
+/// A holder of the object, where it has code to run before it is freed.
+///
+/// # Safety
+///
+/// `object` is live, and nothing else reads it now.
+pub(crate) unsafe fn closing(object: NonNull<Header>) -> Option<Reference> {
+    // SAFETY: the caller's contract above.
+    let table = unsafe { &object.as_ref().table };
+    if !std::ptr::eq(table.get(), &raw const OWN) {
+        return None;
+    }
+    // SAFETY: only an object of `Own` has this table.
+    let own = unsafe { &mut object.cast::<Object<Own>>().as_mut().body };
+    let closes = own.kept.get_mut().as_ref().is_some_and(|kept| kept.closes());
+
+    closes.then(|| Reference::clone(&std::mem::ManuallyDrop::new(Reference(object))))
 }
 
 impl Body for Own {
@@ -1030,6 +1054,16 @@ impl Reference {
     #[must_use]
     pub fn kept(&self) -> Option<&Cell<Option<Box<dyn Kept>>>> {
         self.own_body().map(|own| &own.kept)
+    }
+
+    /// Runs what `keeping`'s object has to run before it is freed.
+    pub(crate) fn close(&self) {
+        if let Some(cell) = self.kept()
+            && let Some(mut kept) = cell.take()
+        {
+            kept.close();
+            cell.set(Some(kept));
+        }
     }
 
     /// A new object of the class, whose fields are null. `declared` is what the table of names knows the class by.
