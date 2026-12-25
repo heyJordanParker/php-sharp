@@ -61,6 +61,7 @@ use crate::mir::MixedOperator;
 use crate::mir::Type;
 
 mod closures;
+mod generator;
 mod interpolation;
 mod lambda;
 mod magic;
@@ -1582,6 +1583,12 @@ impl<'program> Front<'program> {
         if let Some(hint) = &method.return_type_hint {
             body.told = told_return(&self.method_written(class, method), &hint.hint);
         }
+        let generator = self.script && generator::yields(Node::Method(method));
+        let returns = if generator { Some((Type::Mixed, None)) } else { returns };
+        if generator {
+            // The type the method declares is the generator's, and its `return` gives what `getReturn` does.
+            (body.returns, body.checked) = (returns, None);
+        }
         if constructor {
             self.promote(&mut body, method, &mut statements)?;
         }
@@ -1602,6 +1609,9 @@ impl<'program> Front<'program> {
                     body.unset.remove(index);
                 }
             }
+        }
+        if generator && !ends(&statements) {
+            statements.push(mir::Statement::Return(Some(mir::Expression::Null(Type::Mixed))));
         }
         if body.returns.is_some() && !ends(&statements) {
             let of = self.method_written(class, method);
@@ -2033,8 +2043,10 @@ impl<'program> Front<'program> {
         each: &Foreach<'_>,
         written: &mut Vec<mir::Statement>,
     ) -> Result<(), Unsupported> {
-        let array = self.value_of(body, each.expression, Type::Array)?;
-        let held = body.temporary((Type::Array, None));
+        // A text's subject may be a generator.
+        let subject = if self.script { Type::Mixed } else { Type::Array };
+        let array = self.value_of(body, each.expression, subject)?;
+        let held = body.temporary((subject, None));
         written.push(mir::Statement::Set(held, array));
         let before = body.set.clone();
         let (key, value) = match &each.target {
@@ -2276,6 +2288,9 @@ impl<'program> Front<'program> {
             }
             Expression::Instantiation(new) => {
                 return Ok(mir::Statement::Evaluate(self.instantiation(body, expression, new)?.0));
+            }
+            Expression::Yield(yielded) if self.script => {
+                return Ok(mir::Statement::Evaluate(self.yielded(body, yielded)?.0));
             }
             Expression::Construct(Construct::Print(print)) if self.script => {
                 let text = self.text_of(body, print.value)?;
@@ -2674,6 +2689,7 @@ impl<'program> Front<'program> {
             },
             Expression::Instantiation(new) => self.instantiation(body, expression, new),
             Expression::CompositeString(string) => self.interpolated(body, expression, string),
+            Expression::Yield(yielded) if self.script => self.yielded(body, yielded),
             // The key of `$a[k]` inside a string, where a name stands for its own text.
             Expression::Identifier(name) => Ok((mir::Expression::Text(name.value().to_vec()), Type::Text)),
             Expression::Closure(_) | Expression::ArrowFunction(_) if self.script => self.lambda_value(body, expression),
