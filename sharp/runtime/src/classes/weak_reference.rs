@@ -7,12 +7,10 @@ use std::ffi::c_void;
 use std::mem::ManuallyDrop;
 
 use crate::mixed::Mixed;
-use crate::mixed::borrowed;
 use crate::names;
 use crate::names::BuiltIn;
 use crate::names::Words;
 use crate::value::Reference;
-use crate::value::Slot;
 use crate::value::Table;
 
 /// The object a reference names, which the reference never holds.
@@ -81,12 +79,6 @@ fn reference_to(value: &Mixed) -> Mixed {
     });
 
     Mixed::Object(reference)
-}
-
-/// `WeakReference::create` as compiled code calls it.
-#[unsafe(no_mangle)]
-pub extern "C" fn sharp_weak_reference(value: &Slot) -> Words {
-    Words::new(reference_to(&borrowed(value)))
 }
 
 unsafe extern "C" fn create(_: *const c_void, arguments: *const Words, count: usize) -> Words {
