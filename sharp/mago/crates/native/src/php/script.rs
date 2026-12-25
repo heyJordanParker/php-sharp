@@ -17,6 +17,7 @@ use mago_syntax::cst::FunctionLikeParameterList;
 use mago_syntax::cst::Hint;
 use mago_syntax::cst::Instantiation;
 use mago_syntax::cst::Modifier;
+use mago_syntax::cst::Node;
 use mago_syntax::cst::Statement;
 use mago_syntax::cst::Try;
 use mago_syntax::cst::Variable;
@@ -700,7 +701,9 @@ impl Front<'_> {
         let mut statements = Vec::new();
         self.script_parameters(&mut body, &function.parameter_list, &mut statements)?;
         let parameters = body.locals.len();
-        body.checked = self.check_of(function.return_type_hint.as_ref().map(|hint| &hint.hint));
+        if !super::generator::yields(Node::Function(function)) {
+            body.checked = self.check_of(function.return_type_hint.as_ref().map(|hint| &hint.hint));
+        }
         for statement in function.body.statements.iter() {
             self.statement(&mut body, statement, &mut statements)?;
         }

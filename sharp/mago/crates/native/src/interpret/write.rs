@@ -116,7 +116,12 @@ fn code(program: &Program, function: &Function, texts: &mut Vec<Text>) -> Result
     let at = function.name.windows(2).position(|pair| pair == b"::");
     let class = at.map_or_else(Vec::new, |at| function.name[..at].to_vec());
 
-    Ok(Code { class, instructions: writer.instructions, parameters, returns: function.returns, values })
+    let words = usize::from(writer.most[File::Word as usize]);
+    let instructions = writer.instructions;
+    let generator =
+        instructions.iter().any(|one| matches!(one, Instruction::Yield { .. } | Instruction::YieldFrom { .. }));
+
+    Ok(Code { class, instructions, parameters, returns: function.returns, values, words, generator })
 }
 
 /// Whether working the expression out writes a local.
@@ -197,7 +202,9 @@ impl Writer<'_> {
                 | "sharp_look"
                 | "sharp_unset_path"
                 | "sharp_sited"
-                | "sharp_call_value",
+                | "sharp_call_value"
+                | "sharp_yield"
+                | "sharp_yield_from",
                 ..,
             )
             | Expression::Named(..)
@@ -810,6 +817,29 @@ impl Writer<'_> {
                 // The object is the first argument, so the callee's first value.
                 let (slot, object) = (advance(0, *slot)?, values);
                 self.instructions.push(Instruction::Invoke { slot, object, words, values, to: into });
+            }
+            Expression::Runtime("sharp_yield", _, passed) => {
+                let (value, key) = passed.split_last().ok_or("A `yield` of nothing")?;
+                let held = self.take(File::Value)?;
+                self.write_to(value, Slot { file: File::Value, at: held })?;
+                let key = match key.first() {
+                    Some(key) => {
+                        let at = self.take(File::Value)?;
+                        self.write_to(key, Slot { file: File::Value, at })?;
+                        at
+                    }
+                    None => NONE,
+                };
+                self.instructions.push(Instruction::Yield { to, key, value: held });
+            }
+            Expression::Runtime("sharp_yield_from", _, passed) => {
+                let from = passed.first().ok_or("A `yield from` of nothing")?;
+                let held = self.take(File::Value)?;
+                self.write_to(from, Slot { file: File::Value, at: held })?;
+                let sent = self.take(File::Value)?;
+                let position = self.take(File::Word)?;
+                self.instructions.push(Instruction::Constant { to: position, word: 0 });
+                self.instructions.push(Instruction::YieldFrom { to, from: held, sent, position });
             }
             Expression::Runtime(
                 symbol @ ("sharp_call_function"

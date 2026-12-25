@@ -154,7 +154,16 @@ impl Front<'_> {
             let object = Box::new(mir::Expression::Local(this));
             statements.push(mir::Statement::Set(local, mir::Expression::Field(object, class, at)));
         }
-        inner.checked = self.check_of(hint.as_ref().map(|hint| &hint.hint));
+        let generator = match expression {
+            Expression::ArrowFunction(arrow) => super::generator::yields(Node::Expression(arrow.expression)),
+            Expression::Closure(closure) => {
+                closure.body.statements.iter().any(|statement| super::generator::yields(Node::Statement(statement)))
+            }
+            _ => false,
+        };
+        if !generator {
+            inner.checked = self.check_of(hint.as_ref().map(|hint| &hint.hint));
+        }
         match expression {
             Expression::ArrowFunction(arrow) => {
                 let mut given = self.value_of(&mut inner, arrow.expression, Type::Mixed)?;
