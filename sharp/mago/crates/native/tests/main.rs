@@ -647,6 +647,93 @@ class Reads
 }
 
 #[test]
+fn a_weak_map_maps_objects_to_values_until_each_key_is_freed() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br"<?php
+
+namespace App;
+
+final class Key
+{
+    public function __construct(public string $name)
+    {
+    }
+}
+
+final class Value
+{
+    public function __construct(public int $id)
+    {
+    }
+}
+
+class Maps
+{
+    private static function held(\WeakMap $map): int
+    {
+        $key = new Key('gone');
+        $map[$key] = new Value(2);
+
+        return count($map);
+    }
+
+    public static function run(int $turns): string
+    {
+        $seen = '';
+        $map = new \WeakMap();
+        $first = new Key('first');
+        $map[$first] = new Value(1);
+        $seen .= $map[$first]->id . ' ' . count($map) . ' ' . self::held($map) . ' ' . count($map) . ' ';
+        $seen .= (isset($map[$first]) ? 'set' : 'unset') . ' ';
+        $map[$first] = 'again';
+        $seen .= $map[$first] . ' ' . $map->count() . ' ';
+        $second = new Key('second');
+        $seen .= (isset($map[$second]) ? 'set' : 'unset') . ' ';
+        try {
+            $seen .= $map[$second];
+        } catch (\Error $error) {
+            $seen .= \preg_replace('/#\d+/', '#N', $error->getMessage()) . ' ';
+        }
+        try {
+            $map['text'] = 1;
+        } catch (\TypeError $error) {
+            $seen .= $error->getMessage() . ' ';
+        }
+        unset($map[$first]);
+        $seen .= count($map) . ' ';
+        $map[$second] = [1, 2];
+        $second = new Key('third');
+        $seen .= count($map) . ' ';
+        $plain = new \stdClass();
+        $plain->keys = 3;
+        $map[$plain] = $plain->keys;
+        $seen .= count($map) . ' ';
+        $plain = new \stdClass();
+        $seen .= count($map) . ' ';
+        $seen .= (new \ReflectionClass($map))->getShortName();
+
+        return $seen;
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(1)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) = mago_native::php::lower(&[("Maps.php", &source[..])], b"App\\Maps", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0) })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    // PHP 8.5's own answer.
+    assert_eq!(
+        String::from_utf8(output.stdout)?,
+        "1 1 2 1 set again 1 unset Object App\\Key#N not contained in WeakMap WeakMap key must be an object 0 0 1 0 WeakMap\n"
+    );
+
+    Ok(())
+}
+
+#[test]
 fn a_package_s_reflection_class_describes_and_makes_the_program_s_classes() -> Result<(), Box<dyn std::error::Error>> {
     let source = br"<?php
 

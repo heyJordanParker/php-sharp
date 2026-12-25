@@ -205,6 +205,30 @@ impl Reference {
         Self(NonNull::from(Box::leak(Box::new(object))).cast())
     }
 
+    /// The object's number, or 0 for an object that has none.
+    pub(crate) fn number(&self) -> u32 {
+        self.numbered().map_or(0, |number| number.handle.get())
+    }
+
+    /// Has the object's free tell the maps that hold it as a key, and gives its number.
+    ///
+    /// # Panics
+    ///
+    /// Panics for an object with no number, which no map can hold yet.
+    pub(crate) fn watch(&self) -> u32 {
+        let Some(number) = self.numbered().filter(|number| number.handle.get() != 0) else {
+            panic!("a WeakMap holds no key without an object number yet");
+        };
+        number.flags.set(number.flags.get() | WATCHED);
+
+        number.handle.get()
+    }
+
+    fn numbered(&self) -> Option<&Number> {
+        // SAFETY: an object whose table says it is numbered holds its `Number` after its header.
+        (self.header().table.get().numbered == 1).then(|| unsafe { self.body::<Number>() })
+    }
+
     /// What an object `built_in` made with the table holds, or none for any other object.
     pub(crate) fn held_by<T>(&self, table: &'static Table) -> Option<&T>
     where
@@ -1224,6 +1248,9 @@ unsafe extern "C" {
     safe fn sharp_handles_grow();
 }
 
+/// The flag of a numbered object that a `WeakMap` holds as a key, which compiled code reads as any flag at all.
+const WATCHED: u32 = 1;
+
 /// The word of a numbered object, right after its header: PHP's number of it, or 0 before it takes one, then its flags.
 #[repr(C)]
 struct Number {
@@ -1260,6 +1287,9 @@ impl Number {
         let handle = self.handle.replace(0);
         if handle == 0 {
             return;
+        }
+        if self.flags.replace(0) & WATCHED != 0 {
+            crate::classes::weak_map::sharp_weak_freed(handle);
         }
         let list = sharp_handles_here();
         // SAFETY: the list is this thread's own, and no other reference to it lives.

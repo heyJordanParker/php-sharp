@@ -171,10 +171,11 @@ impl Front<'_> {
             Expression::Variable(Variable::Direct(variable)) if !is_this(target) => {
                 mir::Statement::Set(self.store(body, target, variable.name, (Type::Mixed, None))?, value)
             }
-            Expression::ArrayAccess(_) | Expression::ArrayAppend(_) => match self.write_entry(body, target)? {
-                (array, Some(key)) => mir::Statement::ArraySet(array, key, value),
-                (array, None) => mir::Statement::ArrayPush(array, value),
-            },
+            Expression::ArrayAccess(_) | Expression::ArrayAppend(_) => {
+                let (place, key) = self.write_entry(body, target)?;
+
+                self.entry_written(body, place, key, value)
+            }
             Expression::Access(access) => {
                 let (object, class, index, property) = self.property(body, access)?;
                 let value = match property.kind {

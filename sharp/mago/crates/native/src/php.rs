@@ -1937,6 +1937,18 @@ impl<'program> Front<'program> {
                     written.push(self.script_unset(body, value)?);
                 }
             }
+            Statement::Unset(unset) if unset.values.iter().all(|value| matches!(value, Expression::ArrayAccess(_))) => {
+                for value in unset.values.iter() {
+                    let Expression::ArrayAccess(access) = value else {
+                        continue;
+                    };
+                    let place = self.array_place(body, access.array)?;
+                    let key = self.value_of(body, access.index, Type::Mixed)?;
+                    self.offsets(&[b"offsetunset"]);
+                    let unset = mir::Expression::Mutate("sharp_offset_unset", Box::new(place), vec![key], None);
+                    written.push(mir::Statement::Evaluate(unset));
+                }
+            }
             Statement::Expression(statement) => match statement.expression {
                 Expression::Throw(throw) => written.push(self.throw(body, throw.exception)?),
                 expression => written.push(self.effect(body, expression)?),
@@ -2375,7 +2387,7 @@ impl<'program> Front<'program> {
                     Some(self.store(body, array, variable.name, (Type::Mixed, None))?)
                 } else {
                     let found = body.names.get(variable.name).copied().filter(|_| body.set.contains(variable.name));
-                    found.filter(|local| body.locals.get(local.0) == Some(&Type::Array))
+                    found.filter(|local| matches!(body.locals.get(local.0), Some(Type::Array | Type::Mixed)))
                 };
                 match found {
                     Some(local) => Ok(mir::Place::Local(local)),
@@ -2384,7 +2396,7 @@ impl<'program> Front<'program> {
             }
             Expression::Access(access) => {
                 let (object, class, index, property) = self.property(body, access)?;
-                if property.kind.0 != Type::Array || body.unset.contains(&index) {
+                if !matches!(property.kind.0, Type::Array | Type::Mixed) || body.unset.contains(&index) {
                     return self.refuse(array, "A write into what may not be an array");
                 }
 
@@ -2392,6 +2404,67 @@ impl<'program> Front<'program> {
             }
             _ => self.refuse(array, "A write into an array that no variable or property holds"),
         }
+    }
+
+    /// The value of the expression whose entry is read, where the program knows no type of it, so it may be an object.
+    fn untyped(&mut self, body: &mut Body, held: &Expression<'_>) -> Result<Option<mir::Expression>, Unsupported> {
+        if !self.asks_entries() {
+            return Ok(None);
+        }
+        let (value, kind) = self.value(body, held)?;
+        if kind != Type::Mixed {
+            return Ok(None);
+        }
+        self.offsets(&[b"offsetget", b"offsetexists"]);
+
+        Ok(Some(value))
+    }
+
+    /// Has the program hold the methods an object's `[...]` calls, and PHP's exceptions, which one without them throws.
+    fn offsets(&mut self, methods: &[&[u8]]) {
+        self.named.extend(methods.iter().map(|method| method.to_vec()));
+        self.raises = true;
+    }
+
+    /// Whether the program knows no type of what the place holds.
+    fn untyped_place(&self, body: &Body, place: &mir::Place) -> bool {
+        let kind = match place {
+            mir::Place::Local(local) => body.locals.get(local.0).copied(),
+            mir::Place::Field(_, class, index) => {
+                self.used.get(class.0).and_then(|used| used.properties.get(*index)).map(|field| field.kind.0)
+            }
+        };
+
+        kind == Some(Type::Mixed) && self.asks_entries()
+    }
+
+    /// Whether `[...]` on a value of no known type asks what the value is. A text's does not yet, and PHP's own
+    /// classes hold nothing there but arrays.
+    fn asks_entries(&self) -> bool {
+        !self.script && !self.scoped && self.classes[self.class].file != BUILT_IN
+    }
+
+    /// The write of the value to the key, or to the end, of what the place holds.
+    pub(super) fn entry_written(
+        &mut self,
+        body: &Body,
+        place: mir::Place,
+        key: Option<mir::Expression>,
+        value: mir::Expression,
+    ) -> mir::Statement {
+        if !self.untyped_place(body, &place) {
+            return match key {
+                Some(key) => mir::Statement::ArraySet(place, key, value),
+                None => mir::Statement::ArrayPush(place, value),
+            };
+        }
+        self.offsets(&[b"offsetset"]);
+        let (symbol, passed) = match key {
+            Some(key) => ("sharp_offset_set", vec![key, value]),
+            None => ("sharp_offset_push", vec![value]),
+        };
+
+        mir::Statement::Evaluate(mir::Expression::Mutate(symbol, Box::new(place), passed, None))
     }
 
     /// A write to a key of an array, or to its end.
@@ -2492,10 +2565,8 @@ impl<'program> Front<'program> {
                         return self.refuse(expression, "This assignment to an array's entry");
                     }
                     let value = self.value_of(body, assignment.rhs, Type::Mixed)?;
-                    return Ok(match self.write_entry(body, assignment.lhs)? {
-                        (array, Some(key)) => mir::Statement::ArraySet(array, key, value),
-                        (array, None) => mir::Statement::ArrayPush(array, value),
-                    });
+                    let (place, key) = self.write_entry(body, assignment.lhs)?;
+                    return Ok(self.entry_written(body, place, key, value));
                 }
                 (assignment.lhs, operator, Some(assignment.rhs))
             }
@@ -2517,6 +2588,9 @@ impl<'program> Front<'program> {
         match target {
             Expression::ArrayAccess(_) if operator == Some(Some(mir::Binary::Add)) && value.is_none() => {
                 match self.write_entry(body, target)? {
+                    (array, _) if self.untyped_place(body, &array) => {
+                        self.refuse(target, "An increment of an entry of a value of no known type")
+                    }
                     (array, Some(key)) => Ok(mir::Statement::ArrayIncrement(array, key)),
                     (_, None) => self.refuse(target, "An increment of no key"),
                 }
@@ -2762,6 +2836,12 @@ impl<'program> Front<'program> {
             Expression::Array(array) => self.array_of(body, expression, array.elements.iter()),
             Expression::LegacyArray(array) => self.array_of(body, expression, array.elements.iter()),
             Expression::ArrayAccess(access) => {
+                if let Some(held) = self.untyped(body, access.array)? {
+                    let key = self.value_of(body, access.index, Type::Mixed)?;
+                    let read = mir::Expression::Runtime("sharp_offset_get", Type::Mixed, vec![held, key]);
+
+                    return Ok((read, Type::Mixed));
+                }
                 let array = Box::new(self.value_of(body, access.array, Type::Array)?);
                 let key = Box::new(self.value_of(body, access.index, Type::Mixed)?);
                 Ok((mir::Expression::ArrayGet(array, key), Type::Mixed))
@@ -2800,6 +2880,12 @@ impl<'program> Front<'program> {
                 let (Some(Expression::ArrayAccess(access)), None) = (values.next().copied(), values.next()) else {
                     return self.refuse(expression, "An `isset` of anything but one array's entry");
                 };
+                if let Some(held) = self.untyped(body, access.array)? {
+                    let key = self.value_of(body, access.index, Type::Mixed)?;
+                    let asked = mir::Expression::Runtime("sharp_offset_isset", Type::Bool, vec![held, key]);
+
+                    return Ok((asked, Type::Bool));
+                }
                 let array = Box::new(self.value_of(body, access.array, Type::Array)?);
                 let key = Box::new(self.value_of(body, access.index, Type::Mixed)?);
                 Ok((mir::Expression::ArrayIsset(array, key), Type::Bool))
@@ -3244,6 +3330,10 @@ impl<'program> Front<'program> {
                 let (value, found) = self.value(body, array)?;
                 if found == Type::Object {
                     return Ok((self.counted(body, array, value)?, Type::Int));
+                }
+                if found == Type::Mixed && self.asks_entries() {
+                    self.offsets(&[b"count"]);
+                    return Ok((mir::Expression::Runtime("sharp_offset_count", Type::Int, vec![value]), Type::Int));
                 }
                 let array = Box::new(self.value_of(body, array, Type::Array)?);
                 return Ok((mir::Expression::ArrayCount(array), Type::Int));

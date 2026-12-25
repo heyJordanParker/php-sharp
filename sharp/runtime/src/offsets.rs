@@ -1,0 +1,140 @@
+//! `$value[$key]` where the program knows no type of `$value`: an array's entry, or the method of an object that PHP's
+//! `ArrayAccess` and `Countable` name.
+
+use crate::compiled::key;
+use crate::compiled::owned;
+use crate::mixed::Array;
+use crate::mixed::Mixed;
+use crate::mixed::borrowed;
+use crate::names;
+use crate::names::Words;
+use crate::value::Slot;
+
+/// Calls the object's method, which takes another holder of the object and of each value, or throws PHP's `Error` for
+/// an object that has none.
+fn call(object: &Mixed, method: &[u8], values: &[&Mixed]) -> Mixed {
+    let class = names::class_of(object, b"");
+    if !names::has_method(&class, method) {
+        let message = format!("Cannot use object of type {} as array", String::from_utf8_lossy(&class));
+        assert!(names::raise(b"error", &message), "{message}");
+
+        return Mixed::Null;
+    }
+    let arguments: Vec<Words> =
+        std::iter::once(object).chain(values.iter().copied()).map(|value| Words::new(value.clone())).collect();
+    let answer = names::call_method(method, &arguments, b"");
+
+    // SAFETY: a call gives one holder of its result.
+    unsafe { answer.take() }
+}
+
+/// Throws PHP's `Error` for a value that has no entries.
+fn refuse(value: &Mixed) {
+    let message = format!("Cannot use a value of type {} as an array", names::type_name(value));
+    assert!(names::raise(b"error", &message), "{message}");
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_offset_get(value: &Slot, key_slot: &Slot) -> Words {
+    let (held, at) = (borrowed(value), borrowed(key_slot));
+    let found = match &*held {
+        Mixed::Array(array) => array.get(&key(&at)).unwrap_or(Mixed::Null),
+        Mixed::Null => Mixed::Null,
+        object @ Mixed::Object(_) => call(object, b"offsetGet", &[&at]),
+        other => {
+            refuse(other);
+            Mixed::Null
+        }
+    };
+
+    Words::new(found)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_offset_isset(value: &Slot, key_slot: &Slot) -> bool {
+    let (held, at) = (borrowed(value), borrowed(key_slot));
+    match &*held {
+        Mixed::Array(array) => array.is_set(&key(&at)),
+        object @ Mixed::Object(_) => call(object, b"offsetExists", &[&at]).to_bool(),
+        _ => false,
+    }
+}
+
+/// Changes what the slot holds by `change`, and puts it back.
+fn changed(slot: &mut Slot, change: impl FnOnce(&mut Mixed)) {
+    let [word, tag] = *slot;
+    let mut value = owned(word, tag);
+    change(&mut value);
+    *slot = value.into_slot();
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_offset_set(slot: &mut Slot, key_word: u64, key_tag: u64, value_word: u64, value_tag: u64) {
+    let (at, value) = (borrowed(&[key_word, key_tag]), borrowed(&[value_word, value_tag]));
+    changed(slot, |held| match held {
+        Mixed::Array(array) => array.insert(key(&at), Mixed::clone(&value)),
+        Mixed::Null => {
+            let mut array = Array::new();
+            array.insert(key(&at), Mixed::clone(&value));
+            *held = Mixed::Array(array);
+        }
+        Mixed::Object(_) => drop(call(held, b"offsetSet", &[&at, &value])),
+        other => refuse(other),
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_offset_push(slot: &mut Slot, value_word: u64, value_tag: u64) {
+    let value = borrowed(&[value_word, value_tag]);
+    changed(slot, |held| match held {
+        Mixed::Array(array) => array.push(Mixed::clone(&value)),
+        Mixed::Null => {
+            let mut array = Array::new();
+            array.push(Mixed::clone(&value));
+            *held = Mixed::Array(array);
+        }
+        Mixed::Object(_) => drop(call(held, b"offsetSet", &[&Mixed::Null, &value])),
+        other => refuse(other),
+    });
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_offset_unset(slot: &mut Slot, key_word: u64, key_tag: u64) {
+    let at = borrowed(&[key_word, key_tag]);
+    changed(slot, |held| match held {
+        Mixed::Array(array) => {
+            array.remove(&key(&at));
+        }
+        Mixed::Object(_) => drop(call(held, b"offsetUnset", &[&at])),
+        Mixed::Null => {}
+        other => refuse(other),
+    });
+}
+
+/// How many entries an array or a `Countable` object holds.
+///
+/// # Panics
+///
+/// Panics for any other value in a program that holds no `TypeError` to throw.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_offset_count(value: &Slot) -> i64 {
+    let held = borrowed(value);
+    match &*held {
+        Mixed::Array(array) => i64::try_from(array.len()).unwrap_or(i64::MAX),
+        object @ Mixed::Object(_) if names::has_method(&names::class_of(object, b""), b"count") => {
+            match call(object, b"count", &[]) {
+                Mixed::Int(count) => count,
+                other => i64::from(other.to_bool()),
+            }
+        }
+        other => {
+            let message = format!(
+                "count(): Argument #1 ($value) must be of type Countable|array, {} given",
+                names::type_name(other)
+            );
+            assert!(names::raise(b"typeerror", &message), "{message}");
+
+            0
+        }
+    }
+}
