@@ -1,15 +1,14 @@
-//! The Lean runtime library and the `sharp-lean` runner, built in Mago's cache folder once per library source and Lean
-//! version, and the Lean a law runs on, found one way: the Lean Mago installed in its cache folder, else elan's
-//! toolchain of the pinned version, else the Lean Mago downloads into its cache folder.
+//! The law checker: the `sharp-lean` runner and the memory of the runtime library it loads, unpacked from the build Mago
+//! embeds into Mago's cache folder once per library source and Lean version.
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::ffi::OsString;
-use std::fmt::Write;
+use std::fmt::Write as _;
 use std::fs;
 use std::io;
 use std::io::Read;
-use std::io::Write as _;
+use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
@@ -47,11 +46,6 @@ const PACKAGE: [(&str, &str); 11] = [
     ("Sharp/Lean/Runner.lean", include_str!("../lean/Sharp/Lean/Runner.lean")),
 ];
 
-/// How far the download and the unzip of Lean's archive each read ahead of the step after them: `AHEAD` chunks of
-/// `CHUNK` bytes.
-const AHEAD: usize = 32;
-const CHUNK: u64 = 1024 * 1024;
-
 /// The processor seconds Lean work may use when Mago runs under no lower limit, as [`processor_seconds`] reads it: far
 /// above any real check, so that ordinary load never reaches it. The runner has no limit of its own: each theorem it
 /// proves has a time budget of its own.
@@ -61,11 +55,12 @@ const PROCESSOR_SECONDS: u64 = 120;
 /// once.
 const SETTLE: Duration = Duration::from_millis(100);
 
-/// The file in a library's build that names the folder of the Lean that built it, which the runner reads Lean's own
-/// modules from.
-const SYSROOT: &str = "sysroot";
+/// The runner and the library's memory in a checker's build, as `build.rs` archives them.
+const RUNNER: &str = ".lake/build/bin/sharp-lean";
+const IMAGE: &str = ".lake/build/bin/library.image";
 
-/// A build of the law checker: the zstd archive of its `.lake/build` and the archive's SHA-256, which names its build.
+/// A build of the law checker: the zstd archive of its runner and of the library's memory, and the archive's SHA-256,
+/// which names its build.
 pub(crate) struct Checker {
     bytes: &'static [u8],
     sha256: &'static str,
@@ -81,58 +76,6 @@ pub(crate) const CHECKER: Checker = Checker {
 
 /// No checker, which names the library's package alone, as a law's key reads it.
 const NO_CHECKER: Checker = Checker { bytes: &[], sha256: "" };
-
-/// Lean's release archive for one platform: its name, which is also the name of the one folder it holds, its SHA-256 and
-/// its size in bytes.
-struct Archive {
-    name: &'static str,
-    sha256: &'static str,
-    bytes: u64,
-}
-
-/// Lean's archive for the platform Mago is built for, as `gh release view v4.34.1 --repo leanprover/lean4 --json assets`
-/// lists it, or `None` where Mago installs no Lean.
-const ARCHIVE: Option<Archive> = if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-    Some(Archive {
-        name: "lean-4.34.1-darwin_aarch64",
-        sha256: "65f22a4f047738ec742667b3247e836a86ebf06eabc12655c3dee00637e37866",
-        bytes: 562_038_070,
-    })
-} else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
-    Some(Archive {
-        name: "lean-4.34.1-darwin",
-        sha256: "c2fee70250444e46c1106a27bddfef948d1e563eef431eaac05bb946b2f73d3a",
-        bytes: 564_348_102,
-    })
-} else if cfg!(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64")) {
-    Some(Archive {
-        name: "lean-4.34.1-linux",
-        sha256: "47bf4bbd78f70c2e9670598ab7124d92b6efb7330ff33e5fbb4030f6fd72e4e4",
-        bytes: 580_432_872,
-    })
-} else if cfg!(all(target_os = "linux", target_env = "gnu", target_arch = "aarch64")) {
-    Some(Archive {
-        name: "lean-4.34.1-linux_aarch64",
-        sha256: "fdb974c2cdb4627e090d5d4007b913e09d13c4868720fb5594e22808b3de9e37",
-        bytes: 581_946_052,
-    })
-} else {
-    None
-};
-
-/// The `lake` of the Lean a law runs on.
-#[derive(Debug)]
-pub(crate) struct Lake {
-    /// The Lean's folder, which holds `bin/lake` and Lean's own modules in `lib/lean`.
-    lean: PathBuf,
-}
-
-impl Lake {
-    /// The `lake` program in `bin` in the Lean's folder.
-    fn program(&self) -> PathBuf {
-        self.lean.join("bin").join(format!("lake{}", std::env::consts::EXE_SUFFIX))
-    }
-}
 
 /// The processor seconds each Lean process may use: `PROCESSOR_SECONDS`, or the lower limit Mago itself runs under, such
 /// as one `ulimit -t` set.
@@ -430,59 +373,28 @@ fn read_all(mut stream: impl Read + Send + 'static, index: usize, wrote: mpsc::S
 
 /// The runner executable in the library's build.
 pub(crate) fn runner(library: &Path) -> PathBuf {
-    library.join(".lake/build/bin").join(format!("sharp-lean{}", std::env::consts::EXE_SUFFIX))
+    let mut runner = library.join(RUNNER).into_os_string();
+    runner.push(std::env::consts::EXE_SUFFIX);
+
+    PathBuf::from(runner)
 }
 
-/// A command that runs the runner of `library` with the search path `lake env` gives it: the library's build and the
-/// Lean that built it, which [`build_in`] records, so no `lake` starts for a compile, and with Lean's task pool held to
-/// `threads` threads. On Windows the runner links Lean's shared libraries from that Lean's `bin` folder.
-pub(crate) fn runner_command(library: &Path, threads: usize) -> io::Result<Command> {
-    let sysroot = sysroot(library)?;
+/// A command that runs the runner of `library`, with Lean's task pool held to `threads` threads.
+pub(crate) fn runner_command(library: &Path, threads: usize) -> Command {
     let mut command = Command::new(runner(library));
+    command.env("LEAN_NUM_THREADS", threads.max(1).to_string());
+
     command
-        .env("LEAN_SYSROOT", &sysroot)
-        .env("LEAN_PATH", library.join(".lake/build/lib/lean"))
-        .env("LEAN_NUM_THREADS", threads.max(1).to_string());
-    if cfg!(windows) {
-        let path = std::env::var_os("PATH").unwrap_or_default();
-        let folders = std::iter::once(sysroot.join("bin")).chain(std::env::split_paths(&path));
-        command.env("PATH", std::env::join_paths(folders).map_err(io::Error::other)?);
-    }
-
-    Ok(command)
 }
 
-/// The folder of the Lean that built `library`, which holds Lean's own modules.
-pub(crate) fn sysroot(library: &Path) -> io::Result<PathBuf> {
-    let recorded = library.join(SYSROOT);
-    let sysroot =
-        fs::read_to_string(&recorded).map_err(|error| DatabaseError::io(IOAction::ReadFile, &recorded, error))?;
-
-    Ok(PathBuf::from(sysroot.trim()))
-}
-
-/// Records in `staging` the folder of the Lean whose `lake` built it.
-fn record_sysroot(staging: &Path, lake: &Lake) -> io::Result<()> {
-    let recorded = staging.join(SYSROOT);
-
-    fs::write(&recorded, lake.lean.as_os_str().as_encoded_bytes())
-        .map_err(|error| DatabaseError::io(IOAction::WriteFile, &recorded, error).into())
-}
-
-/// Whether `library` holds the runner and every package file with the bytes Mago embeds, and names the folder of the
-/// Lean that built it, which still holds Lean's modules.
+/// Whether `library` holds the runner and the library's memory.
 fn is_built(library: &Path) -> bool {
-    runner(library).is_file()
-        && fs::read_to_string(library.join(SYSROOT))
-            .is_ok_and(|sysroot| Path::new(sysroot.trim()).join("lib/lean").is_dir())
-        && PACKAGE
-            .iter()
-            .all(|(path, source)| fs::read(library.join(path)).is_ok_and(|bytes| bytes == source.as_bytes()))
+    runner(library).is_file() && library.join(IMAGE).is_file()
 }
 
-/// The error of a build of the law checker that failed for `failure`, the step that failed and its cause.
+/// The error of an unpack of the law checker that failed for `failure`, its cause.
 fn unbuilt(failure: impl std::fmt::Display) -> io::Error {
-    io::Error::other(format!("the law checker could not be built in Mago's cache folder: {failure}"))
+    io::Error::other(format!("the law checker could not be unpacked into Mago's cache folder: {failure}"))
 }
 
 /// The name of the library's build: a hash of each file of `package`, the whole of what the build reads, and of the
@@ -520,21 +432,17 @@ fn built_in(builds: &Path, checker: &Checker) -> Option<PathBuf> {
     is_built(&library).then_some(library)
 }
 
-/// Builds the library in `lean/` in Mago's cache folder of `environment`, from the build Mago embeds, as `build_in`
-/// does.
-pub(crate) fn build(environment: &BTreeMap<OsString, OsString>, lake: &Lake) -> io::Result<PathBuf> {
-    build_in(&cache_root(environment)?.join("lean"), lake, &CHECKER)
+/// Unpacks the library's build into `lean/` in Mago's cache folder of `environment`, as `build_in` does.
+pub(crate) fn build(environment: &BTreeMap<OsString, OsString>) -> io::Result<PathBuf> {
+    build_in(&cache_root(environment)?.join("lean"), &CHECKER)
 }
 
-/// Writes the library's package to `<key>.staging` in `builds`, unpacks `checker`, the build of that package, there,
-/// and renames it to `<key>`, once per library source and the Lean version it pins, and per `checker`, which `key`
-/// names, so no compile runs `lake`. Builds take turns under an exclusive lock on `build.lock` in `builds`, across
-/// threads and processes alike. A build that lost its runner or a package file, as a
-/// cache cleaner leaves it, or whose Lean is gone, as an uninstalled toolchain leaves it, is deleted and built again.
-/// A finished build deletes every other folder in `builds` but the Lean Mago installs there: older builds, any staging
-/// folder a dead build left, and the Lean an older Mago installed. A build records the folder of the Lean that built
-/// it, which the runner starts with.
-pub(crate) fn build_in(builds: &Path, lake: &Lake, checker: &Checker) -> io::Result<PathBuf> {
+/// Unpacks `checker`, the build of the library's package, into `<key>.staging` in `builds` and renames it to `<key>`,
+/// once per library source and the Lean version it pins, and per `checker`, which `key` names. Builds take turns under
+/// an exclusive lock on `build.lock` in `builds`, across threads and processes alike. A build that lost its runner or
+/// the library's memory, as a cache cleaner leaves it, is deleted and unpacked again. A finished build deletes every
+/// other folder in `builds`: older builds, any staging folder a dead build left, and the Lean an older Mago installed.
+pub(crate) fn build_in(builds: &Path, checker: &Checker) -> io::Result<PathBuf> {
     let _lock = lock::exclusive(&builds.join("build.lock"))?;
     if let Some(library) = built_in(builds, checker) {
         return Ok(library);
@@ -545,306 +453,17 @@ pub(crate) fn build_in(builds: &Path, lake: &Lake, checker: &Checker) -> io::Res
     for folder in [&library, &staging] {
         remove_folder(folder)?;
     }
-    for (path, source) in PACKAGE {
-        let target = staging.join(path);
-        let folder = target.parent().unwrap_or(&staging);
-        fs::create_dir_all(folder).map_err(|error| DatabaseError::io(IOAction::CreateFolder, folder, error))?;
-        fs::write(&target, source).map_err(|error| DatabaseError::io(IOAction::WriteFile, &target, error))?;
-    }
-
-    tar::Archive::new(zstd::Decoder::new(checker.bytes)?).unpack(&staging).map_err(unbuilt)?;
-    record_sysroot(&staging, lake)?;
+    zstd::Decoder::new(checker.bytes).and_then(|bytes| tar::Archive::new(bytes).unpack(&staging)).map_err(unbuilt)?;
     fs::rename(&staging, &library).map_err(unbuilt)?;
 
-    let lean = ARCHIVE.as_ref().map(|archive| builds.join(archive.name));
     for entry in fs::read_dir(builds).map_err(|error| DatabaseError::io(IOAction::OpenFolder, builds, error))? {
         let old = entry.map_err(|error| DatabaseError::io(IOAction::WalkFolder, builds, error))?.path();
-        if old.is_dir() && old != library && Some(&old) != lean.as_ref() {
+        if old.is_dir() && old != library {
             fs::remove_dir_all(&old).map_err(|error| DatabaseError::io(IOAction::DeleteFolder, &old, error))?;
         }
     }
 
     Ok(library)
-}
-
-/// What finding the Lean a law runs on came to.
-pub(crate) enum Toolchain {
-    /// The `lake` of the Lean found or installed.
-    Ready(Lake),
-    /// Neither Lean is installed, and the Mago build pins no Lean archive for its target.
-    Unsupported,
-    /// Mago could not install Lean, with what failed.
-    Failed(String),
-}
-
-/// The Lean a law runs on: [`installed`] in Mago's cache folder and elan's folder, as `environment` names them, else the
-/// Lean Mago downloads now. A Lean of another version, as a `lake` on the `PATH` may run, is never the one.
-pub(crate) fn toolchain(environment: &BTreeMap<OsString, OsString>) -> Toolchain {
-    let installed = cache_root(environment).ok().and_then(|cache| installed(&cache, elan_home(environment).as_deref()));
-    match installed.map_or_else(|| install(environment), |lake| Ok(Some(lake))) {
-        Ok(Some(lake)) => Toolchain::Ready(lake),
-        Ok(None) => Toolchain::Unsupported,
-        Err(error) => Toolchain::Failed(error.to_string()),
-    }
-}
-
-/// The `lake` of the installed Lean a law runs on: the one Mago installed in `lean/` in `cache`, else elan's toolchain
-/// of the pinned version in `elan`, the folder elan installs into, as elan names the toolchain. Mago's own Lean moves
-/// into place whole, so one found here is never half installed.
-fn installed(cache: &Path, elan: Option<&Path>) -> Option<Lake> {
-    let own = ARCHIVE.as_ref().map(|archive| cache.join("lean").join(archive.name));
-    let toolchain = TOOLCHAIN.trim().replace('/', "--").replace(':', "---");
-    let elan = elan.map(|elan| elan.join("toolchains").join(toolchain));
-
-    // A law reads Lean's own modules from `lib/lean` and runs none of the toolchain's programs, so a Lean with no
-    // `bin/lake`, as the sharp/docker image's `test` target, is one a law runs on.
-    own.into_iter().chain(elan).find(|lean| lean.join("lib").join("lean").is_dir()).map(|lean| Lake { lean })
-}
-
-/// The folder elan installs toolchains into, in `environment`: `$ELAN_HOME`, else `.elan` in `$HOME`.
-fn elan_home(environment: &BTreeMap<OsString, OsString>) -> Option<PathBuf> {
-    variable(environment, "ELAN_HOME").or_else(|| variable(environment, "HOME").map(|home| home.join(".elan")))
-}
-
-/// Installs the pinned Lean into `lean/` in Mago's cache folder of `environment` and returns its `lake`. `None` where
-/// Mago pins no Lean archive for the platform it is built for. An error names the step that failed.
-fn install(environment: &BTreeMap<OsString, OsString>) -> io::Result<Option<Lake>> {
-    let Some(archive) = &ARCHIVE else {
-        return Ok(None);
-    };
-    let cache = cache_root(environment)?;
-
-    install_from(&url(archive), archive, &cache)
-        .map(Some)
-        .map_err(|error| io::Error::other(format!("{}: {error}", cache.join("lean").join(archive.name).display())))
-}
-
-/// The address of `archive` in the release of the library's Lean version on GitHub.
-fn url(archive: &Archive) -> String {
-    let release = TOOLCHAIN.trim().rsplit_once(':').map_or(TOOLCHAIN.trim(), |(_, release)| release);
-
-    format!("https://github.com/leanprover/lean4/releases/download/{release}/{}.tar.zst", archive.name)
-}
-
-/// How many times an install downloads Lean when each download fails for a cause a new download can pass.
-const DOWNLOADS: u32 = 3;
-
-/// The pause before an install downloads Lean again, which grows by itself with each download.
-const DOWNLOAD_PAUSE: Duration = Duration::from_secs(1);
-
-/// Installs Lean from the archive at `url` into the folder of its name in `lean/` in `cache`, once, and returns its
-/// `lake`. Installs take turns under `install_lock`, across threads and processes alike, and the first one prints what
-/// it downloads. The archive unpacks into a staging folder while it downloads, and the staging folder moves into place
-/// only when the archive has its pinned size and SHA-256, so a dead or failed install leaves no Lean behind. An install
-/// first deletes the staging folder a dead install left. A download the network drops, or the server fails for now, is
-/// tried again, up to [`DOWNLOADS`] times in all.
-fn install_from(url: &str, archive: &Archive, cache: &Path) -> io::Result<Lake> {
-    let _lock = install_lock(cache)?;
-    let builds = cache.join("lean");
-    let lean = builds.join(archive.name);
-    let lake = Lake { lean: lean.clone() };
-    if lake.program().is_file() {
-        return Ok(lake);
-    }
-
-    tracing::info!(
-        "Downloading the law checker ({} MB) into Mago's cache folder, once.",
-        archive.bytes.div_ceil(1_000_000)
-    );
-    tracing::debug!("The law checker installs into {}.", lean.display());
-    let staging = builds.join(format!("{}.staging", archive.name));
-    let mut downloads = 1;
-    let unpacked = loop {
-        remove_folder(&staging)?;
-        match unpack(url, archive, &staging) {
-            Ok(()) => break fs::rename(staging.join(archive.name), &lean).and_then(|()| remove_folder(&staging)),
-            Err(InstallFailure::Transient(cause)) if downloads < DOWNLOADS => {
-                tracing::info!("The law checker's download failed ({cause}), so it downloads again.");
-                SystemClock.sleep(DOWNLOAD_PAUSE * downloads);
-                downloads += 1;
-            }
-            Err(InstallFailure::Transient(cause)) => {
-                break Err(io::Error::other(format!("downloading {url} failed on each of {DOWNLOADS} tries: {cause}")));
-            }
-            Err(InstallFailure::Permanent(error)) => break Err(error),
-        }
-    };
-    if let Err(error) = unpacked {
-        remove_folder(&staging)?;
-
-        return Err(error);
-    }
-
-    Ok(lake)
-}
-
-/// What stopped an install's download and unpack.
-enum InstallFailure {
-    /// The download failed for this cause, which a new download can pass: the network dropped or stalled it, or the
-    /// server failed for now.
-    Transient(String),
-    /// A failure no new download passes, as a refusal of the server, an archive of another size or SHA-256 than its
-    /// pin, or a disk that can't hold it, with what failed.
-    Permanent(io::Error),
-}
-
-impl From<io::Error> for InstallFailure {
-    fn from(error: io::Error) -> Self {
-        Self::Permanent(error)
-    }
-}
-
-/// Whether a download that failed with `error` can pass when tried again: the network dropped, stalled or never made
-/// the connection, or the server failed for now with a 5xx or 429 status. A body over the pinned size, a refusal such
-/// as a 404, and an address or TLS setup that is wrong fail the same way on every try.
-fn passes_on_a_retry(error: &ureq::Error) -> bool {
-    match error {
-        ureq::Error::StatusCode(status) => *status == 429 || *status >= 500,
-        ureq::Error::Io(_)
-        | ureq::Error::Timeout(_)
-        | ureq::Error::HostNotFound
-        | ureq::Error::ConnectionFailed
-        | ureq::Error::Protocol(_)
-        | ureq::Error::BodyStalled => true,
-        _ => false,
-    }
-}
-
-/// Downloads the archive at `url` and unpacks it into `staging`, each step on a thread of its own: the download, which
-/// hashes what it reads, the unzip, and the unpack. An archive of another size or SHA-256 than `archive` pins fails. An
-/// error names the first step that failed: a step that stops reading stops the steps before it, whose error then names
-/// no cause of its own.
-fn unpack(url: &str, archive: &Archive, staging: &Path) -> Result<(), InstallFailure> {
-    let failed = |cause: String, transient: bool| {
-        if transient {
-            InstallFailure::Transient(cause)
-        } else {
-            InstallFailure::Permanent(io::Error::other(format!("downloading {url} failed: {cause}")))
-        }
-    };
-    let body = ureq::get(url)
-        .header("User-Agent", "mago")
-        .call()
-        .map_err(|error| failed(error.to_string(), passes_on_a_retry(&error)))?
-        .into_body()
-        .into_with_config()
-        // ureq refuses any read once its limit is reached, the read that finds the end too.
-        .limit(archive.bytes + 1)
-        .reader();
-    let (downloaded, download) = read_ahead(Hashed { read: body, sha256: Sha256::new() });
-    let (unzipped, unzip) = read_ahead(zstd::Decoder::new(downloaded)?);
-    let mut tarball = tar::Archive::new(unzipped);
-    // The tarball ends in padding, read to its end so the unzip and the download end too.
-    let unpacked =
-        tarball.unpack(staging).and_then(|()| io::copy(&mut tarball.into_inner(), &mut io::sink()).map(drop));
-    let unpacked = match joined(unzip) {
-        Err(error) if error.kind() != io::ErrorKind::BrokenPipe => Err(error),
-        _ => unpacked,
-    }
-    .map_err(|error| io::Error::other(format!("{url} can't be unpacked: {}", with_causes(&error))));
-    let hashed = match joined(download) {
-        Ok(hashed) => hashed,
-        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => return Ok(unpacked?),
-        Err(error) => {
-            // A read of the body fails with ureq's own error inside, as a body over the limit does, or with the error
-            // of the connection it reads.
-            let ureq = error.get_ref().and_then(|inner| inner.downcast_ref::<ureq::Error>());
-            return Err(failed(error.to_string(), ureq.is_none_or(passes_on_a_retry)));
-        }
-    };
-    let digest = hex(&hashed.sha256.finalize());
-    if digest != archive.sha256 {
-        return Err(
-            io::Error::other(format!("{url} has the SHA-256 {digest}, not the pinned {}", archive.sha256)).into()
-        );
-    }
-
-    Ok(unpacked?)
-}
-
-/// A reader that hashes what it reads.
-struct Hashed<R> {
-    read: R,
-    sha256: Sha256,
-}
-
-impl<R: Read> Read for Hashed<R> {
-    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        let read = self.read.read(buffer)?;
-        self.sha256.update(&buffer[..read]);
-
-        Ok(read)
-    }
-}
-
-/// Reads `source` to its end on a thread of its own, up to `AHEAD` chunks ahead of the reader it returns. The thread
-/// gives `source` back once it read all of it, else the error that stopped it, or a `BrokenPipe` error once the reader
-/// was dropped before the end.
-fn read_ahead<R>(mut source: R) -> (Ahead, thread::JoinHandle<io::Result<R>>)
-where
-    R: Read + Send + 'static,
-{
-    let (chunks, received) = mpsc::sync_channel(AHEAD);
-    let thread = thread::spawn(move || {
-        loop {
-            let mut chunk = Vec::new();
-            (&mut source).take(CHUNK).read_to_end(&mut chunk)?;
-            if chunk.is_empty() {
-                return Ok(source);
-            }
-            chunks
-                .send(chunk)
-                .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "the step after it stopped reading"))?;
-        }
-    });
-
-    (Ahead { received, chunk: Vec::new(), read: 0 }, thread)
-}
-
-/// The reader of the chunks a `read_ahead` thread sends, which ends where the thread stops sending.
-struct Ahead {
-    received: mpsc::Receiver<Vec<u8>>,
-    chunk: Vec<u8>,
-    read: usize,
-}
-
-impl Read for Ahead {
-    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        while self.read == self.chunk.len() {
-            let Ok(chunk) = self.received.recv() else {
-                return Ok(0);
-            };
-            (self.chunk, self.read) = (chunk, 0);
-        }
-        let read = buffer.len().min(self.chunk.len() - self.read);
-        buffer[..read].copy_from_slice(&self.chunk[self.read..self.read + read]);
-        self.read += read;
-
-        Ok(read)
-    }
-}
-
-/// `error` followed by each error that caused it, since tar's errors name the step that failed and leave the cause, such
-/// as a full disk, to their source.
-fn with_causes(error: &io::Error) -> String {
-    let mut printed = error.to_string();
-    let mut cause = std::error::Error::source(error);
-    while let Some(error) = cause {
-        let _ = write!(printed, ": {error}");
-        cause = error.source();
-    }
-
-    printed
-}
-
-/// What `thread` gave back once it ended.
-fn joined<T>(thread: thread::JoinHandle<io::Result<T>>) -> io::Result<T> {
-    thread.join().map_err(|_| io::Error::other("a thread of the install panicked"))?
-}
-
-/// The exclusive lock on `install.lock` in `cache`, held across threads and processes alike until it is dropped.
-fn install_lock(cache: &Path) -> io::Result<fs::File> {
-    Ok(lock::exclusive(&cache.join("install.lock"))?)
 }
 
 /// The SHA-256 of `bytes` in lowercase hex.
@@ -902,18 +521,9 @@ fn variable(environment: &BTreeMap<OsString, OsString>, name: &str) -> Option<Pa
 #[cfg(all(test, unix))]
 #[allow(clippy::panic_in_result_fn)]
 mod tests {
-    use std::io::BufRead;
-    use std::io::BufReader;
-    use std::net::TcpListener;
-    use std::net::TcpStream;
-    use std::ops::RangeBounds;
-    use std::sync::Arc;
-    use std::sync::atomic::AtomicUsize;
-    use std::sync::atomic::Ordering;
 
     use mago_database::clock::FakeClock;
     use mago_database::clock::poll_until;
-    use mago_database::process;
 
     use super::*;
 
@@ -1068,384 +678,60 @@ mod tests {
         assert_eq!(processor_seconds_within(&limit(libc::RLIM_INFINITY, libc::RLIM_INFINITY)), 120);
     }
 
-    /// The `lake` of the archive `lean_archive` makes, which prints `lake`.
-    const LAKE: &str = "#!/bin/sh\necho lake\n";
-
-    /// The `lake` of a Lean in `lean` whose `bin/lake` runs `script`: a link to the script the tests check in, which
-    /// reads it from `bin/lake.steps`, as `sharp`'s integration tests make their programs.
-    fn lake_in(lean: &Path, script: &str) -> io::Result<Lake> {
-        let lake = Lake { lean: lean.to_path_buf() };
-        fs::create_dir_all(lean.join("bin"))?;
-        fs::create_dir_all(lean.join("lib").join("lean"))?;
-        let mut steps = lake.program().into_os_string();
-        steps.push(".steps");
-        fs::write(steps, script)?;
-        std::os::unix::fs::symlink(concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/common/script"), lake.program())?;
-
-        Ok(lake)
-    }
-
-    /// A Lean archive as Lean's releases make one, a zstd stream of a tarball whose one folder, `lean-test`, holds
-    /// `bin/lake` and `bin/lean`, a link to it.
-    fn lean_archive() -> io::Result<Vec<u8>> {
-        let mut tarball = tar::Builder::new(Vec::new());
-        let mut lake = tar::Header::new_gnu();
-        lake.set_size(LAKE.len() as u64);
-        lake.set_mode(0o755);
-        tarball.append_data(&mut lake, "lean-test/bin/lake", LAKE.as_bytes())?;
-        let mut lean = tar::Header::new_gnu();
-        lean.set_entry_type(tar::EntryType::Symlink);
-        lean.set_size(0);
-        tarball.append_link(&mut lean, "lean-test/bin/lean", "lake")?;
-
-        zstd::encode_all(tarball.into_inner()?.as_slice(), 0)
-    }
-
-    /// `served` over HTTP on a local port, and how many requests it answered.
-    fn serve(served: Vec<u8>) -> io::Result<(String, Arc<AtomicUsize>)> {
-        serve_dropping(served, 0..0)
-    }
-
-    /// `served` over HTTP on a local port, where the connection of each response whose number `dropped` holds drops
-    /// halfway through its body, as a network that drops a download does, and how many requests it answered.
-    fn serve_dropping(
-        served: Vec<u8>,
-        dropped: impl RangeBounds<usize> + Send + 'static,
-    ) -> io::Result<(String, Arc<AtomicUsize>)> {
-        listen(move |request, stream| {
-            write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", served.len())?;
-            let sent = if dropped.contains(&request) { served.len() / 2 } else { served.len() };
-            stream.write_all(&served[..sent])
-        })
-    }
-
-    /// A local port that answers each request with `status` and no body, and how many requests it answered.
-    fn serve_status(status: &'static str) -> io::Result<(String, Arc<AtomicUsize>)> {
-        listen(move |_, stream| write!(stream, "HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"))
-    }
-
-    /// A local port whose server reads each request and answers it with `answer`, given the request's number from 0,
-    /// and how many requests it answered. A request the server fails to answer fails the install that sent it.
-    fn listen(
-        answer: impl Fn(usize, &mut TcpStream) -> io::Result<()> + Send + 'static,
-    ) -> io::Result<(String, Arc<AtomicUsize>)> {
-        let listener = TcpListener::bind(("127.0.0.1", 0))?;
-        let url = format!("http://{}/lean-test.tar.zst", listener.local_addr()?);
-        let requests = Arc::new(AtomicUsize::new(0));
-        let answered = Arc::clone(&requests);
-        std::thread::spawn(move || -> io::Result<()> {
-            for stream in listener.incoming() {
-                let mut stream = stream?;
-                let mut reader = BufReader::new(&stream);
-                let mut line = String::new();
-                while reader.read_line(&mut line)? > 2 {
-                    line.clear();
-                }
-                answer(answered.fetch_add(1, Ordering::SeqCst), &mut stream)?;
-            }
-
-            Ok(())
-        });
-
-        Ok((url, requests))
-    }
-
-    /// The archive `lean-test` pinned to the SHA-256 and the size of `bytes`.
-    fn archive(bytes: &[u8]) -> Archive {
-        Archive { name: "lean-test", sha256: sha256(bytes), bytes: bytes.len() as u64 }
-    }
-
-    fn sha256(bytes: &[u8]) -> &'static str {
-        Box::leak(sha256_hex(bytes).into_boxed_str())
-    }
-
-    /// What the `bin/lean` installed in `cache`, a link to `bin/lake`, prints.
-    fn lean_in(cache: &Path) -> io::Result<String> {
-        let output = process::output(&mut Command::new(cache.join("lean/lean-test/bin/lean")))?;
-
-        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
-    }
-
-    /// Each Lean archive Mago pins is of the Lean version the library's package pins, at its release on GitHub, so a
-    /// new Lean version fails here until its archives are pinned.
-    #[test]
-    fn the_pinned_lean_archive_is_the_release_of_the_library_s_lean_version() {
-        if let Some(archive) = &ARCHIVE {
-            assert!(archive.name.starts_with("lean-4.34.1-"), "{}", archive.name);
-            assert_eq!(
-                url(archive),
-                format!("https://github.com/leanprover/lean4/releases/download/v4.34.1/{}.tar.zst", archive.name)
-            );
-        }
-    }
-
-    #[test]
-    fn installs_that_start_together_download_lean_once() -> io::Result<()> {
-        let bytes = lean_archive()?;
-        let archive = archive(&bytes);
-        let (url, requests) = serve(bytes)?;
-        let cache = tempfile::tempdir()?;
-
-        // Every install starts before any is joined, so the four run together.
-        let lakes = std::thread::scope(|scope| {
-            #[allow(clippy::needless_collect)]
-            let installs: Vec<_> =
-                std::iter::repeat_with(|| scope.spawn(|| install_from(&url, &archive, cache.path()))).take(4).collect();
-            installs
-                .into_iter()
-                .map(|install| install.join().map_err(|_| io::Error::other("an install panicked"))?)
-                .collect::<io::Result<Vec<Lake>>>()
-        })?;
-
-        assert_eq!(requests.load(Ordering::SeqCst), 1);
-        assert_eq!(lean_in(cache.path())?, "lake\n");
-        for lake in lakes {
-            assert_eq!(lake.lean, cache.path().join("lean/lean-test"));
-        }
-        assert!(!cache.path().join("lean/lean-test.staging").exists());
-
-        Ok(())
-    }
-
-    /// Installs that start together on an empty cache, as the compiles of `sharp/bin/spec` do, each get Lean when the
-    /// network drops the first download: the install that took the lock downloads again, and the others use its Lean.
-    #[test]
-    fn installs_that_start_together_each_get_lean_when_the_first_download_drops() -> io::Result<()> {
-        let bytes = lean_archive()?;
-        let archive = archive(&bytes);
-        let (url, requests) = serve_dropping(bytes, 0..1)?;
-        let cache = tempfile::tempdir()?;
-
-        let installed: Vec<Result<PathBuf, String>> = std::thread::scope(|scope| {
-            #[allow(clippy::needless_collect)]
-            let installs: Vec<_> =
-                std::iter::repeat_with(|| scope.spawn(|| install_from(&url, &archive, cache.path()))).take(4).collect();
-            installs
-                .into_iter()
-                .map(|install| match install.join() {
-                    Ok(installed) => installed.map(|lake| lake.lean).map_err(|error| error.to_string()),
-                    Err(_) => Err("an install panicked".to_owned()),
-                })
-                .collect()
-        });
-
-        assert_eq!(installed, vec![Ok(cache.path().join("lean/lean-test")); 4]);
-        assert_eq!(requests.load(Ordering::SeqCst), 2, "the dropped download and the one after it");
-        assert_eq!(lean_in(cache.path())?, "lake\n");
-        assert!(!cache.path().join("lean/lean-test.staging").exists());
-
-        Ok(())
-    }
-
-    /// A download that drops on every try fails the install once its three tries are spent, and a download the server
-    /// refuses is not tried again. Each error names the step and its cause, and leaves no Lean and no staging folder.
-    #[test]
-    fn a_download_that_drops_every_time_or_is_refused_fails_the_install_with_its_cause() -> io::Result<()> {
-        let bytes = lean_archive()?;
-        let archive = archive(&bytes);
-        for (failure, (url, requests), tries, cause) in [
-            (
-                "a download that drops on every try",
-                serve_dropping(bytes, ..)?,
-                3,
-                "failed on each of 3 tries: Peer disconnected",
-            ),
-            ("a download the server refuses", serve_status("404 Not Found")?, 1, "failed: http status: 404"),
-        ] {
-            let cache = tempfile::tempdir()?;
-
-            let failed = install_from(&url, &archive, cache.path()).err().map(|failed| failed.to_string());
-
-            assert_eq!(failed, Some(format!("downloading {url} {cause}")), "{failure}");
-            assert_eq!(requests.load(Ordering::SeqCst), tries, "{failure}");
-            assert!(!cache.path().join("lean/lean-test").exists(), "{failure}");
-            assert!(!cache.path().join("lean/lean-test.staging").exists(), "{failure}");
-        }
-
-        Ok(())
-    }
-
-    #[test]
-    fn an_install_deletes_the_staging_folder_a_killed_install_left() -> io::Result<()> {
-        let bytes = lean_archive()?;
-        let archive = archive(&bytes);
-        let (url, _) = serve(bytes)?;
-        let cache = tempfile::tempdir()?;
-        fs::create_dir_all(cache.path().join("lean/lean-test.staging/lean-test/bin"))?;
-        fs::write(cache.path().join("lean/lean-test.staging/lean-test/bin/half"), "half of Lean")?;
-
-        install_from(&url, &archive, cache.path())?;
-
-        assert!(!cache.path().join("lean/lean-test.staging").exists());
-        assert!(!cache.path().join("lean/lean-test/bin/half").exists());
-        assert_eq!(lean_in(cache.path())?, "lake\n");
-
-        Ok(())
-    }
-
-    #[test]
-    fn a_failed_install_leaves_no_lean_and_the_next_install_downloads_it_again() -> io::Result<()> {
-        let bytes = lean_archive()?;
-        let digest = sha256(&bytes);
-        let other = "0000000000000000000000000000000000000000000000000000000000000000";
-        let size = bytes.len() as u64;
-        let not_zstd = b"half of a tarball".to_vec();
-        for (failure, served, pinned, error) in [
-            (
-                "an archive whose SHA-256 is not the pinned one",
-                bytes.clone(),
-                Archive { name: "lean-test", sha256: other, bytes: size },
-                format!("has the SHA-256 {digest}, not the pinned {other}"),
-            ),
-            (
-                "an archive longer than its pinned size",
-                bytes.clone(),
-                Archive { name: "lean-test", sha256: digest, bytes: size - 1 },
-                format!("failed: the response body is larger than request limit: {size}"),
-            ),
-            (
-                "an archive that is no zstd stream",
-                not_zstd.clone(),
-                archive(&not_zstd),
-                "can't be unpacked: Unknown frame descriptor".to_owned(),
-            ),
-        ] {
-            let (url, _) = serve(served)?;
-            let cache = tempfile::tempdir()?;
-
-            let failed = install_from(&url, &pinned, cache.path()).err().map(|failed| failed.to_string());
-
-            assert!(failed.as_deref().is_some_and(|failed| failed.contains(&error)), "{failure}: {failed:?}");
-            assert!(!cache.path().join("lean/lean-test").exists(), "{failure}");
-            assert!(!cache.path().join("lean/lean-test.staging").exists(), "{failure}");
-
-            let (url, requests) = serve(bytes.clone())?;
-            install_from(&url, &archive(&bytes), cache.path())?;
-            assert_eq!(requests.load(Ordering::SeqCst), 1, "{failure}");
-            assert_eq!(lean_in(cache.path())?, "lake\n", "{failure}");
-        }
-
-        Ok(())
-    }
-
-    /// A law runs on one Lean, found one way: the Lean Mago installed in its cache folder, else elan's toolchain of the
-    /// pinned version. elan's toolchain of another version is never one of them.
-    #[test]
-    fn a_law_runs_on_mago_s_own_lean_else_on_elan_s_toolchain_of_the_pinned_version() -> io::Result<()> {
-        let cache = tempfile::tempdir()?;
-        let elan = tempfile::tempdir()?;
-        let pinned = elan.path().join("toolchains/leanprover--lean4---v4.34.1");
-        lake_in(&elan.path().join("toolchains/leanprover--lean4---v4.35.0"), LAKE)?;
-
-        assert!(installed(cache.path(), Some(elan.path())).is_none());
-
-        lake_in(&pinned, LAKE)?;
-        assert_eq!(installed(cache.path(), Some(elan.path())).map(|lake| lake.lean), Some(pinned));
-
-        if let Some(archive) = &ARCHIVE {
-            let own = cache.path().join("lean").join(archive.name);
-            lake_in(&own, LAKE)?;
-            assert_eq!(installed(cache.path(), Some(elan.path())).map(|lake| lake.lean), Some(own.clone()));
-            assert_eq!(installed(cache.path(), None).map(|lake| lake.lean), Some(own));
-        }
-
-        Ok(())
-    }
-
-    /// A law reads Lean's own modules from the toolchain's `lib/lean` and runs none of its programs, so a toolchain
-    /// that holds `lib/lean` and no `bin/lake`, as the sharp/docker image's `test` target does, is one a law runs on.
-    #[test]
-    fn a_toolchain_with_lean_s_modules_and_no_lake_is_one_a_law_runs_on() -> io::Result<()> {
-        let cache = tempfile::tempdir()?;
-        let elan = tempfile::tempdir()?;
-        let pinned = elan.path().join("toolchains/leanprover--lean4---v4.34.1");
-        fs::create_dir_all(pinned.join("lib/lean"))?;
-
-        assert_eq!(installed(cache.path(), Some(elan.path())).map(|lake| lake.lean), Some(pinned));
-
-        Ok(())
-    }
-
-    /// A checker whose runner holds `runner`, as `build.rs` archives the checker's `.lake/build` and hashes it.
+    /// A checker whose runner holds `runner`, as `build.rs` archives the runner and the library's memory and hashes the
+    /// archive.
     fn checker(runner: &[u8]) -> io::Result<Checker> {
         let mut bytes = Vec::new();
         let mut tarball = tar::Builder::new(zstd::Encoder::new(&mut bytes, 3)?);
-        let mut header = tar::Header::new_gnu();
-        header.set_size(runner.len() as u64);
-        header.set_mode(0o755);
-        tarball.append_data(&mut header, ".lake/build/bin/sharp-lean", runner)?;
+        for (path, content) in [(RUNNER, runner), (IMAGE, b"library".as_slice())] {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(content.len() as u64);
+            header.set_mode(0o755);
+            tarball.append_data(&mut header, path, content)?;
+        }
         tarball.into_inner()?.finish()?;
 
-        Ok(Checker { sha256: sha256(&bytes), bytes: Box::leak(bytes.into_boxed_slice()) })
+        Ok(Checker {
+            sha256: Box::leak(sha256_hex(&bytes).into_boxed_str()),
+            bytes: Box::leak(bytes.into_boxed_slice()),
+        })
     }
 
-    /// A finished build deletes the older builds beside it, and keeps the Lean Mago installed there.
+    /// A finished build deletes every older folder beside it, the Lean an older Mago installed there among them.
     #[test]
-    fn a_build_deletes_the_older_builds_and_keeps_the_lean_mago_installed() -> io::Result<()> {
-        let Some(archive) = &ARCHIVE else {
-            return Ok(());
-        };
+    fn a_build_deletes_the_older_builds_and_the_lean_an_older_mago_installed() -> io::Result<()> {
         let builds = tempfile::tempdir()?;
-        let lean = tempfile::tempdir()?;
-        let lake = lake_in(lean.path(), "#!/bin/sh\nexit 1\n")?;
-        fs::create_dir_all(builds.path().join(archive.name).join("bin"))?;
-        fs::create_dir_all(builds.path().join("0123456789abcdef0123456789abcdef"))?;
+        fs::create_dir_all(builds.path().join("lean-4.34.1-linux/bin"))?;
+        fs::create_dir_all(builds.path().join("0123456789abcdef0123456789abcdef.staging"))?;
 
-        let library = build_in(builds.path(), &lake, &checker(b"runner")?)?;
+        let library = build_in(builds.path(), &checker(b"runner")?)?;
 
         assert!(runner(&library).is_file());
-        assert!(builds.path().join(archive.name).join("bin").is_dir());
-        assert!(!builds.path().join("0123456789abcdef0123456789abcdef").exists());
+        assert!(!builds.path().join("lean-4.34.1-linux").exists());
+        assert!(!builds.path().join("0123456789abcdef0123456789abcdef.staging").exists());
 
         Ok(())
     }
 
-    /// A build's `.olean` files load only beside the modules of the Lean that wrote them, so a build whose Lean is gone,
-    /// as an uninstalled toolchain leaves it, is unpacked again and records the Lean there is.
-    #[test]
-    fn a_build_whose_lean_is_gone_is_built_again_by_the_lean_there_is() -> io::Result<()> {
-        let builds = tempfile::tempdir()?;
-        let lean = tempfile::tempdir()?;
-        fs::create_dir_all(lean.path().join("lib/lean"))?;
-        let lake = lake_in(lean.path(), "#!/bin/sh\nexit 1\n")?;
-        let checker = checker(b"unpacked")?;
-        let library = builds.path().join(key(&PACKAGE, &checker));
-        for (path, source) in PACKAGE {
-            fs::create_dir_all(library.join(path).parent().unwrap_or(&library))?;
-            fs::write(library.join(path), source)?;
-        }
-        fs::create_dir_all(library.join(".lake/build/bin"))?;
-        fs::write(runner(&library), "built by a Lean that is gone")?;
-        fs::write(library.join(SYSROOT), builds.path().join("gone").display().to_string())?;
-
-        assert_eq!(built_in(builds.path(), &checker), None);
-        let built = build_in(builds.path(), &lake, &checker)?;
-
-        assert_eq!(built, library);
-        assert_eq!(fs::read_to_string(runner(&library))?, "unpacked");
-        assert_eq!(fs::read_to_string(library.join(SYSROOT))?.trim(), lean.path().display().to_string());
-        assert_eq!(built_in(builds.path(), &checker), Some(library));
-
-        Ok(())
-    }
-
-    /// A Mago that embeds its checker unpacks it on the first build that proves a law, under the build lock, and runs
-    /// no `lake`. The build is named by the checker too, so a Mago never runs another Mago's embedded checker.
+    /// A Mago that embeds its checker unpacks it on the first build that proves a law, under the build lock. The build
+    /// is named by the checker too, so a Mago never runs another Mago's embedded checker, and a build that lost its
+    /// library's memory is unpacked again.
     #[cfg(unix)]
     #[test]
-    fn a_build_unpacks_the_embedded_checker_and_runs_no_lake() -> io::Result<()> {
-        let lean = tempfile::tempdir()?;
-        let lake = lake_in(lean.path(), "#!/bin/sh\nexit 1\n")?;
-        fs::create_dir_all(lean.path().join("lib/lean"))?;
+    fn a_build_unpacks_the_embedded_checker_again_when_it_lost_the_library_s_memory() -> io::Result<()> {
         let checker = checker(b"runner")?;
         let builds = tempfile::tempdir()?;
 
-        let library = build_in(builds.path(), &lake, &checker)?;
+        let library = build_in(builds.path(), &checker)?;
 
         assert_eq!(library, builds.path().join(key(&PACKAGE, &checker)));
         assert_ne!(key(&PACKAGE, &checker), key(&PACKAGE, &NO_CHECKER), "the build is named by the checker it embeds");
         assert_eq!(fs::read(runner(&library))?, b"runner");
-        assert_eq!(built_in(builds.path(), &checker), Some(library));
+        assert_eq!(built_in(builds.path(), &checker), Some(library.clone()));
+        fs::remove_file(library.join(IMAGE))?;
+        assert_eq!(built_in(builds.path(), &checker), None);
+        assert_eq!(build_in(builds.path(), &checker)?, library);
+        assert!(library.join(IMAGE).is_file());
 
         Ok(())
     }

@@ -649,23 +649,13 @@ finish() {
 # of its slice by skipping the others by exact name, which both libtest and libtest-mimic's harnesses take as often as
 # needed.
 if $mago; then
-  # The tests run a PHP SDK worker from sharp/mago's vendor folder, and lake, which sharp build proves laws with:
-  # installing the pinned Lean first keeps the tests that run lake at once from each installing it. On Linux the tests
-  # run in the sharp/docker image, which carries it in its ELAN_HOME, as sharp/docker/Dockerfile explains, so no run
-  # downloads it.
+  # The tests run a PHP SDK worker from sharp/mago's vendor folder. sharp-lean's build.rs builds the law checker with
+  # the pinned Lean, which the sharp/docker image's build target carries in its ELAN_HOME, so no run on Linux downloads
+  # it, and no test on Linux reads it.
   part "composer install in sharp/mago, and the pinned Lean"
   composer install --no-interaction --no-progress --quiet --working-dir="$root/sharp/mago"
-  toolchain="$(cat "$root/sharp/mago/crates/sharp-lean/lean/lean-toolchain")"
-  if [[ $os == linux ]]; then
-    folder=${toolchain//\//--}
-    # A law reads Lean's own modules from lib/lean and runs no program of the toolchain, so the image's test target,
-    # which holds lib/lean alone, has the Lean the tests prove laws with.
-    if [[ ! -d ${ELAN_HOME:-}/toolchains/${folder//:/---}/lib/lean ]]; then
-      echo "The sharp/docker image carries no Lean $toolchain, which lean-toolchain pins. Pin it in sharp/docker/tools/Dockerfile." >&2
-      exit 1
-    fi
-  else
-    "$root/sharp/bin/network" elan toolchain install "$toolchain"
+  if [[ $os != linux ]]; then
+    "$root/sharp/bin/network" elan toolchain install "$(cat "$root/sharp/mago/crates/sharp-lean/lean/lean-toolchain")"
   fi
   if $build; then
     part "sharp/bin/build-mago"

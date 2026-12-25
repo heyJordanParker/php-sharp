@@ -60,7 +60,6 @@ use crate::common::compiling::replace_generation_file;
 use crate::common::compiling::sharp_folder_files;
 use crate::common::compiling::sharp_settings;
 use crate::common::compiling::source_lean_files;
-use crate::common::compiling::unwritable_cache;
 use crate::common::compiling::write;
 
 /// Each generation names the standard library that ships with sharp: the native fingerprint its `native.php` gives
@@ -6388,7 +6387,7 @@ fn compiles_that_start_together_on_an_empty_cache_each_prove_their_law_and_leave
 }
 
 #[test]
-fn compile_rebuilds_a_library_build_that_lost_its_lakefile_or_its_runner_and_proves_its_law() {
+fn compile_rebuilds_a_library_build_that_lost_its_memory_or_its_runner_and_proves_its_law() {
     // One cache keeps its library build through both losses, as a user's does, so the library builds from an empty
     // cache once. Each compile is a new project, whose law has no proof yet, so each compile reaches the library build
     // (#1233).
@@ -6398,7 +6397,7 @@ fn compile_rebuilds_a_library_build_that_lost_its_lakefile_or_its_runner_and_pro
     };
     let output = compile_in_cache(&lawful_project(&[("app/Shared/Money.sharp", LAWFUL_MONEY)]));
     assert!(output.status.success(), "{}", printed(&output));
-    for lost in ["lakefile.toml", ".lake/build/bin"] {
+    for lost in [".lake/build/bin/library.image", ".lake/build/bin"] {
         let lost_path = library_builds(cache.path()).remove(0).join(lost);
         if lost_path.is_dir() {
             std::fs::remove_dir_all(&lost_path).unwrap();
@@ -6432,14 +6431,14 @@ fn compile_deletes_the_staging_folder_a_dead_build_left_and_proves_its_law() {
 }
 
 #[test]
-fn compiles_that_start_together_on_a_library_build_that_lost_its_lakefile_each_prove_their_law_and_leave_one_build() {
+fn compiles_that_start_together_on_a_library_build_that_lost_its_memory_each_prove_their_law_and_leave_one_build() {
     let cache = tempfile::tempdir().unwrap();
     let compile_in_cache =
         |project: &Path| process::output(command(project, "never").env("XDG_CACHE_HOME", cache.path())).unwrap();
     let output = compile_in_cache(lawful_project(&[("app/Shared/Money.sharp", LAWFUL_MONEY)]).path());
     assert!(output.status.success(), "{}", printed(&output));
     let library = library_builds(cache.path()).remove(0);
-    std::fs::remove_file(library.join("lakefile.toml")).unwrap();
+    std::fs::remove_file(library.join(".lake/build/bin/library.image")).unwrap();
     let projects: Vec<_> = (0..4).map(|_| lawful_project(&[("app/Shared/Money.sharp", LAWFUL_MONEY)])).collect();
 
     let outputs: Vec<Output> = std::thread::scope(|scope| {
@@ -6452,7 +6451,7 @@ fn compiles_that_start_together_on_a_library_build_that_lost_its_lakefile_each_p
         assert!(output.status.success(), "{}", printed(output));
         assert_eq!(source_lean_files(project.path()), Vec::<PathBuf>::new());
     }
-    assert!(library.join("lakefile.toml").is_file(), "the library build has its lakefile again");
+    assert!(library.join(".lake/build/bin/library.image").is_file(), "the library build has its memory again");
     assert_eq!(library_builds(cache.path()), [library], "one library build is left, with no staging folder");
 }
 
@@ -6496,64 +6495,26 @@ fn compile_proves_the_laws_of_two_stale_files_with_one_runner() {
     assert!(generation_file(&compiled(root, "app/Shared/Wallet.sharp")).is_some());
 }
 
-/// A law runs on one Lean, found one way, and a `lake` on the `PATH` is never it: neither a compile that builds the law
-/// checker nor one that finds it built calls the `lake` first on the `PATH`, which fails every call.
+/// `sharp` carries the law checker ready to prove, so a machine with no Lean and no elan proves its first law from an
+/// empty cache folder, and downloads no Lean into it: the one folder there is the checker's build.
 #[cfg(unix)]
 #[test]
-fn a_law_never_runs_on_the_lake_on_the_path() {
-    let lake = tempfile::tempdir().unwrap();
-    let started = lake.path().join("started");
-    common::script(&lake.path().join("lake"), &format!("echo \"$*\" >> '{}'\nexit 1\n", started.display()));
-    let path = std::env::var_os("PATH").unwrap();
-    let path =
-        std::env::join_paths(std::iter::once(lake.path().to_path_buf()).chain(std::env::split_paths(&path))).unwrap();
+fn compile_proves_a_law_from_an_empty_cache_folder_with_no_lean_on_the_machine() {
     let cache = tempfile::tempdir().unwrap();
+    let none = tempfile::tempdir().unwrap();
+    let project = lawful_project(&[("app/Shared/Money.sharp", LAWFUL_MONEY)]);
 
-    for run in ["builds the law checker", "finds it built"] {
-        let project = lawful_project(&[("app/Shared/Money.sharp", LAWFUL_MONEY)]);
-        let output =
-            process::output(command(project.path(), "never").env("XDG_CACHE_HOME", cache.path()).env("PATH", &path))
-                .unwrap();
+    let output = process::output(
+        command(project.path(), "never")
+            .env("XDG_CACHE_HOME", cache.path())
+            .env("PATH", none.path())
+            .env("ELAN_HOME", none.path()),
+    )
+    .unwrap();
 
-        assert!(output.status.success(), "{run}: {}", printed(&output));
-        assert!(generation_file(&compiled(project.path(), "app/Shared/Money.sharp")).is_some(), "{run}");
-    }
-    assert_eq!(std::fs::read_to_string(&started).unwrap_or_default(), "", "the calls to the lake on the PATH");
-}
-
-/// A file whose law needs proving needs the law checker; with no Lean installed and none Mago can install, each such
-/// file is refused with `law-checker-unavailable`, which names the step of the install that failed and its cause, and
-/// every other file compiles. Here the install can't create Mago's cache folder, which is a file.
-#[test]
-fn compile_reports_an_unavailable_law_checker_on_each_file_that_needs_it_and_whose_compiled_file_is_not_current() {
-    let cache = unwritable_cache().join("mago");
-    let (unavailable, cause) = if cfg!(target_env = "musl") {
-        (
-            "error - law-checker-unavailable: Laws need the law checker, and this musl build of the checker can't install it, because the law checker has no musl build. On glibc Linux, the checker's glibc build installs it itself.".to_owned(),
-            String::new(),
-        )
-    } else {
-        (
-            format!(
-                "error - law-checker-unavailable: The law checker could not be installed: {}",
-                cache.join("lean/lean-4.34.1-").display()
-            ),
-            format!(": can't create the folder `{}`: File exists (os error 17).", cache.display()),
-        )
-    };
-    let directory = lawful_project(&[("app/Shared/Money.sharp", LAWFUL_MONEY), ("app/Order.sharp", ORDER)]);
-    let root = directory.path();
-
-    let output = compile_without_lean(root);
-
-    assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
-    let issues = issue_lines(&output);
-    let [issue] = issues.as_slice() else { panic!("one issue: {}", printed(&output)) };
-    assert!(issue.starts_with(&format!("app/Shared/Money.sharp:8:5:{unavailable}")), "{}", printed(&output));
-    assert!(issue.ends_with(&cause), "{}", printed(&output));
-    assert!(!printed(&output).contains("elan"), "{}", printed(&output));
-    assert!(generation_file(&compiled(root, "app/Order.sharp")).is_some());
-    assert!(!root.join(".sharp/inputs.json").exists(), "the next compile tries to install the law checker again");
+    assert!(output.status.success(), "{}", printed(&output));
+    assert!(generation_file(&compiled(project.path(), "app/Shared/Money.sharp")).is_some());
+    assert_eq!(library_builds(cache.path()).len(), 1, "the checker's build alone");
 }
 
 /// A project of `kind`, `"project"` or `"library"`, with `app/` under `autoload` and `tests/` under `autoload-dev`,

@@ -2,8 +2,7 @@
 set -euo pipefail
 
 # Builds sharp/docker's two images, build as php-sharp-linux and test as php-sharp-linux-test, and pushes each to
-# ghcr.io under the hash sharp/docker/run computes, the blob hash of both Dockerfiles, closure.lean and the import lines
-# sharp/docker/lean-imports prints, so every sharp/docker/run pulls it. It runs logged in to ghcr.io, in sharp.yml's
+# ghcr.io under the hash sharp/docker/run computes, the blob hash of both Dockerfiles, so every sharp/docker/run pulls it. It runs logged in to ghcr.io, in sharp.yml's
 # CHANGES, which every Docker job needs, and in base-images.yml. A pull request pushes too, since the hash names the
 # image's content: on #1874's run each of 20 Docker jobs built the image itself, as nothing had pushed its new hash, and
 # SPEED alone spent 4 min 18 s on it (#1880). A push or pull request run builds no target whose tag ghcr.io already
@@ -25,9 +24,7 @@ cpu_ticks() {
 cpu_started="$(cpu_ticks)"
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 registry=ghcr.io/heyjordanparker
-lean_imports="$("$root/sharp/docker/lean-imports")"
-hash="$({ cat "$root/sharp/docker/tools/Dockerfile" "$root/sharp/docker/Dockerfile" "$root/sharp/docker/closure.lean"
-  printf '%s\n' "$lean_imports"; } | git -C "$root" hash-object --stdin)"
+hash="$(cat "$root/sharp/docker/tools/Dockerfile" "$root/sharp/docker/Dockerfile" | git -C "$root" hash-object --stdin)"
 tools_tag="$registry/php-sharp-tools:$(git -C "$root" hash-object "$root/sharp/docker/tools/Dockerfile")"
 
 # Whether this run builds an image whose tag ghcr.io already holds: only base-images.yml's daily and dispatched runs do.
@@ -75,7 +72,6 @@ for entry in ${targets[@]+"${targets[@]}"}; do
   docker buildx build --pull \
     --platform linux/amd64 \
     --build-arg "BASE_IMAGE=$registry/debian:trixie" \
-    --build-arg "LEAN_IMPORTS=$lean_imports" \
     --build-arg SOURCE_DATE_EPOCH=0 \
     --build-context "tools=oci-layout://$tools_folder" \
     --target "${entry%%:*}" \

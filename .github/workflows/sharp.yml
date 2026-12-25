@@ -82,7 +82,6 @@ jobs:
             /sharp/baseline/
             /sharp/docker/
             /sharp/mago/Cargo.toml
-            /sharp/mago/crates/sharp-lean/lean/Sharp/Lean/*.lean
             /sharp/mago/src/**/*.rs
             /sharp/mago/tests/**/*.rs
             /sharp/mago/crates/analyzer/tests/**/*.rs
@@ -226,9 +225,6 @@ jobs:
             /sharp/docker/run
             /sharp/docker/Dockerfile
             /sharp/docker/tools/Dockerfile
-            /sharp/docker/lean-imports
-            /sharp/docker/closure.lean
-            /sharp/mago/crates/sharp-lean/lean/Sharp/Lean/
             /sharp/docker/runtime/configure-options
             /sharp/engine-deps/curl-8.11.1.tar.xz
             /sharp/engine-deps/libzip-1.11.2.tar.xz
@@ -885,8 +881,8 @@ jobs:
   # PLAIN_PHP runs it, so it builds nothing: building that sharp again took 272 of its 408 s on run 45122643706. It runs
   # only in a land run and counts that landing, as rustc-perf counts each merged commit, and it holds no pull request: the counts moved between rounds of one build, so 12 of the 40 newest failed pull request runs
   # failed on SPEED, as run 48898436843 (#2465). What it counted is the run's speed artifact, and a landed push run's is
-  # the baseline of every change after it. It runs in the sharp/docker image, which carries valgrind, Composer and the
-  # pinned Lean, so it downloads none of them. BUILD_RELEASE builds the binary against a glibc older than the image's, as
+  # the baseline of every change after it. It runs in the sharp/docker image, which carries valgrind and Composer, so it
+  # downloads neither. BUILD_RELEASE builds the binary against a glibc older than the image's, as
   # its comment explains.
   SPEED:
     if: *land
@@ -900,7 +896,7 @@ jobs:
       packages: read
     env:
       BASE_IMAGE: ghcr.io/heyjordanparker/debian:trixie
-      # The test target of sharp/docker's image: the Lean a law reads, with no Rust or Go, which no test runs.
+      # The test target of sharp/docker's image, with no Rust, Go or Lean, which no test runs.
       SHARP_IMAGE: test
     steps:
       # As CHANGES' checkout explains. benchmark/speed.php generates its projects with benchmark/c2k.php, the law
@@ -921,9 +917,6 @@ jobs:
             /sharp/docker/run
             /sharp/docker/Dockerfile
             /sharp/docker/tools/Dockerfile
-            /sharp/docker/lean-imports
-            /sharp/docker/closure.lean
-            /sharp/mago/crates/sharp-lean/lean/Sharp/Lean/
             /sharp/mago/Cargo.toml
             /sharp/composer/
             /benchmark/speed.php
@@ -1012,7 +1005,7 @@ jobs:
         shard: [1, 2]
     env:
       BASE_IMAGE: ghcr.io/heyjordanparker/debian:trixie
-      # The test target of sharp/docker's image: the Lean a law reads, with no Rust or Go, which no test runs.
+      # The test target of sharp/docker's image, with no Rust, Go or Lean, which no test runs.
       SHARP_IMAGE: test
     # The servers the database providers' test reaches, as Zend/tests/sharp/database_migrations.phpt reads
     # SHARP_TEST_MYSQL and SHARP_TEST_POSTGRES, and the Redis the Redis stores' tests read from SHARP_TEST_REDIS: a
@@ -1132,7 +1125,7 @@ jobs:
         shard: [1, 2, 3]
     env:
       BASE_IMAGE: ghcr.io/heyjordanparker/debian:trixie
-      # The test target of sharp/docker's image: the Lean a law reads, with no Rust or Go, which no test runs.
+      # The test target of sharp/docker's image, with no Rust, Go or Lean, which no test runs.
       SHARP_IMAGE: test
     steps:
       # As CHANGES' checkout explains. The test binaries read their fixtures under sharp/mago and sharp/composer's
@@ -1154,8 +1147,6 @@ jobs:
             /sharp/docker/run
             /sharp/docker/Dockerfile
             /sharp/docker/tools/Dockerfile
-            /sharp/docker/lean-imports
-            /sharp/docker/closure.lean
             /sharp/mago/
             # sharp/mago's workspace holds sharp/runtime, which compiles PHP's own PCRE2.
             /sharp/runtime/
@@ -1262,7 +1253,7 @@ jobs:
         shard: [1, 2]
     env:
       BASE_IMAGE: ghcr.io/heyjordanparker/debian:trixie
-      # The test target of sharp/docker's image: the Lean a law reads, with no Rust or Go, which no test runs.
+      # The test target of sharp/docker's image, with no Rust, Go or Lean, which no test runs.
       SHARP_IMAGE: test
     steps:
       - name: git checkout
@@ -1283,16 +1274,6 @@ jobs:
         run: |
           build="sharp/build/linux-$(uname -m)"
           sharp/docker/run "$build/sapi/cli/php" sharp/bin/spec --shard ${{ matrix.shard }}/2
-      # sharp downloads Lean into lean/lean-<version>-<platform> of its cache folder only when it finds no pinned Lean,
-      # beside the law checker's builds, which lean/ holds under their hashes. The sharp/docker image carries the pinned
-      # Lean, as sharp/docker/Dockerfile explains.
-      - name: mago downloaded no Lean
-        run: |
-          if compgen -G 'sharp/build/cache/mago/lean/lean-*' > /dev/null; then
-            echo "::error::sharp downloaded Lean into sharp/build/cache/mago/lean, so the sharp/docker image's Lean was missing."
-            exit 1
-          fi
-          echo "sharp ran the examples' laws on the sharp/docker image's Lean, $(cat sharp/mago/crates/sharp-lean/lean/lean-toolchain), and downloaded none."
       - name: Write the job's CPU-seconds and peak memory
         if: always()
         uses: ./.github/actions/usage
@@ -1335,9 +1316,6 @@ jobs:
             /sharp/docker/run
             /sharp/docker/Dockerfile
             /sharp/docker/tools/Dockerfile
-            /sharp/docker/lean-imports
-            /sharp/docker/closure.lean
-            /sharp/mago/crates/sharp-lean/lean/Sharp/Lean/
             /sharp/mago/Cargo.toml
             /sharp/composer/
             /benchmark/runtime.sh
@@ -1862,7 +1840,6 @@ jobs:
             /sharp/bin/
             /sharp/docker/
             /sharp/mago/Cargo.toml
-            /sharp/mago/crates/sharp-lean/lean/Sharp/Lean/
       - name: git checkout, again after a failed first attempt
         if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1909,7 +1886,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Measure the job's CPU-seconds and peak memory
         uses: ./.github/actions/usage
-      # sharp's cache folder, where the law checker builds its Lean library, in the checkout's build folder, as
+      # sharp's cache folder, where sharp unpacks the law checker, in the checkout's build folder, as
       # sharp/docker/run puts it on Linux, so no job reads a build an earlier job left in the runner's home.
       - name: Keep mago's cache folder in the checkout
         run: echo "XDG_CACHE_HOME=$GITHUB_WORKSPACE/sharp/build/cache" >> "$GITHUB_ENV"
