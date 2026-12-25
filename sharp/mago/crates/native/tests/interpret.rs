@@ -2177,3 +2177,69 @@ class Made
 
     Ok(())
 }
+
+/// PHP 8.5 prints these lines.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_method_that_reaches_its_end_gives_null_or_throws_php_s_type_error() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Made
+{
+    private static function untyped(int $n)
+    {
+        if ($n > 5) {
+            return 'big';
+        }
+    }
+
+    private static function typed(int $n): string
+    {
+        if ($n > 5) {
+            return 'big';
+        }
+    }
+
+    private static function nullable(int $n): ?int
+    {
+        while ($n < 0) {
+            return $n;
+        }
+    }
+
+    public static function start(int $n): int
+    {
+        $said = self::typed(9) . (self::untyped($n) === null ? ' null ' : ' other ');
+        try {
+            self::typed($n);
+        } catch (TypeError $e) {
+            $said = $said . $e->getMessage() . ' ';
+        }
+        try {
+            self::nullable($n);
+        } catch (TypeError $e) {
+            $said = $said . $e->getMessage();
+        }
+        eval('echo $said, PHP_EOL;');
+        eval('
+            function fallen(): int {}
+            try { fallen(); } catch (TypeError $e) { echo $e->getMessage(), PHP_EOL; }
+        ');
+        return 0;
+    }
+}
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(1)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    assert_eq!(
+        compiled(&program)?,
+        "big null Made::typed(): Return value must be of type string, none returned \
+         Made::nullable(): Return value must be of type ?int, none returned\n\
+         fallen(): Return value must be of type int, none returned\n0\n"
+    );
+
+    Ok(())
+}

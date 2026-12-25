@@ -1008,6 +1008,20 @@ impl<'program> Front<'program> {
         }
     }
 
+    /// What ends a body that returns a value and reaches its end: `null` where it declares no type, and PHP's
+    /// `TypeError` where it declares one, by a check no value passes.
+    fn fallen_off(&mut self, of: &[u8], hint: Option<&Hint<'_>>) -> mir::Statement {
+        let Some(hint) = hint else {
+            return mir::Statement::Return(Some(mir::Expression::Null(Type::Mixed)));
+        };
+        let told = [of, b"(): Return value must be of type ", &type_written(hint), b", none returned"].concat();
+        let outer = std::mem::replace(&mut self.told, told);
+        let thrown = self.check(0, mir::Expression::Null(Type::Mixed));
+        self.told = outer;
+
+        mir::Statement::Evaluate(thrown)
+    }
+
     /// A method as PHP's messages write it, `Class::method`.
     fn method_written(&self, class: usize, method: &Method<'_>) -> Vec<u8> {
         [self.classes[class].full, b"::", method.name.value].concat()
@@ -1590,7 +1604,8 @@ impl<'program> Front<'program> {
             }
         }
         if body.returns.is_some() && !ends(&statements) {
-            return self.refuse(method, "A method whose last statement is no `return`");
+            let of = self.method_written(class, method);
+            statements.push(self.fallen_off(&of, method.return_type_hint.as_ref().map(|hint| &hint.hint)));
         }
         if !body.unset.is_empty() {
             return Err(self.unsupported("A property the constructor may leave unset"));
