@@ -346,3 +346,12 @@ fn a_backslash_is_added_past_the_first_block_of_a_long_text() {
     assert_eq!(string::quotemeta(&text), quoted);
     assert_eq!(string::stripslashes(&string::addslashes(&text)), text);
 }
+
+#[test]
+fn quoted_printable_breaks_long_lines_and_reads_them_back() {
+    let text = [b"a".repeat(80), b"=\x01\r\n \r\n".to_vec()].concat();
+    let wanted = [b"a".repeat(75), b"=\r\naaaaa=3D=01\r\n=20\r\n".to_vec()].concat();
+    assert_eq!(string::quoted_printable_encode(&text), wanted);
+    assert_eq!(string::quoted_printable_decode(&wanted), text);
+    assert_eq!(string::quoted_printable_decode(b"a= \nb=4x=\0c"), b"ab=4x");
+}
