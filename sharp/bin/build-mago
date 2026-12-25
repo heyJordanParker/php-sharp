@@ -12,7 +12,8 @@ set -euo pipefail
 # such as --quiet. Each crate's integration test takes the crate's name without mago-, so `--test syntax` builds
 # mago-syntax's test binary alone, from the units the workspace's build holds. Every build selects the whole workspace,
 # since a cargo run that selects fewer packages resolves their features apart from it and compiles the crates they
-# share again under new hashes (#908). It builds the PHP# engine sharp links first. `--engine` builds the engine alone,
+# share again under new hashes (#908). It builds the PHP# engine sharp links first, but for a `--crate` package that links
+# no engine. `--engine` builds the engine alone,
 # which a CI job runs first, and a cargo check or clippy never needs. `--engine --debug` builds it as the PHP# suite
 # runs it, with --enable-debug-assertions and zend_test, in sharp/build/<os>-<arch> beside the suite's php and phpdbg, so the Mac
 # job builds one engine, which sharp links too and the suite runs on, and on Linux BUILD_LINUX does too, with the shared
@@ -1320,14 +1321,25 @@ build_engine() {
     fi
   fi
 }
-if [[ $mode == engine || -z ${MAGO_ENGINE:-} ]]; then
+# A --crate build takes no engine when its package's tree holds neither mago-engine, which links the engine, nor
+# libsqlite3-sys, which links the engine's SQLite: sharp-runtime's holds neither, and the engine was most of its build.
+links_engine=true
+if [[ $mode == crate ]]; then
+  # shellcheck disable=SC2086 # $features holds cargo's own words.
+  tree="$(RUSTUP_TOOLCHAIN=$toolchain "$cargo" tree --locked --manifest-path "$root/sharp/mago/Cargo.toml" \
+    --package "$package" --edges normal,build,dev --prefix none $features)"
+  grep -qE '^(mago-engine|libsqlite3-sys) v' <<< "$tree" || links_engine=false
+fi
+if [[ $mode == engine ]] || { $links_engine && [[ -z ${MAGO_ENGINE:-} ]]; }; then
   build_engine
 fi
 # libsqlite3-sys links the engine's SQLite in every crate that links the engine, php-http and mago, as build_engine
 # installs it. Its build script reads these, and without SQLITE3_STATIC it names the library as -lsqlite3, which no
 # Rust archive bundles, so the final link resolves it against the engine's archive alone.
-sqlite_copy="$(crates_sqlite "${MAGO_ENGINE:-$install}")"
-export SQLITE3_LIB_DIR="$sqlite_copy/lib" SQLITE3_INCLUDE_DIR="$sqlite_copy/include"
+if $links_engine; then
+  sqlite_copy="$(crates_sqlite "${MAGO_ENGINE:-$install}")"
+  export SQLITE3_LIB_DIR="$sqlite_copy/lib" SQLITE3_INCLUDE_DIR="$sqlite_copy/include"
+fi
 
 # php-http, sapi/http, serves a PHP# app from inside the engine's process, so it links the debug engine's thread-safe
 # libphp, the one the suites run on, with its own vendored sources and the toolchain rust-toolchain.toml pins, as make builds
@@ -1386,7 +1398,7 @@ fi
 # the engine's install above runs only when one of its inputs is newer: when vendor/autoload.php is missing, or
 # composer.lock is newer than it (#1177).
 autoload="$root/sharp/mago/vendor/autoload.php"
-if [[ ! -f $autoload || "$root/sharp/mago/composer.lock" -nt $autoload ]]; then
+if $links_engine && [[ ! -f $autoload || "$root/sharp/mago/composer.lock" -nt $autoload ]]; then
   "$record" "composer install in sharp/mago" -- composer install --no-interaction --no-progress --quiet \
     --working-dir="$root/sharp/mago"
 fi

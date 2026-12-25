@@ -234,6 +234,8 @@ php
 **/tests/**/*.diff
 **/tests/**/*.out*
 **/tests/**/*.php
+# The PHP side of sharp/runtime's tests.
+!/sharp/runtime/tests/*.php
 **/tests/**/*.exp
 **/tests/**/*.log
 **/tests/**/*.sh

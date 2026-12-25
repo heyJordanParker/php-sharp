@@ -38,6 +38,7 @@ use super::anonymous::find_anonymous;
 use super::find;
 use super::full_name;
 use super::included::declare_assigned;
+use super::included::declare_shared;
 use super::lambda;
 use crate::front::Unsupported;
 use crate::mir;
@@ -109,7 +110,15 @@ pub fn parse_error(file: &str, source: &[u8]) -> Option<(String, i64)> {
 }
 
 /// Whether the program that runs a text has a class of the name that the text can make objects of.
-pub type Compiled = fn(&[u8]) -> bool;
+#[derive(Clone, Copy)]
+pub struct Compiled {
+    /// Whether the program compiled a class of the name.
+    pub class: fn(&[u8]) -> bool,
+    /// Which arguments PHP's function of the name writes, a bit for each place, and which of those it reads first.
+    pub writes: Writes,
+}
+
+pub type Writes = fn(&[u8]) -> (u32, u32);
 
 /// A method of a class a text declares.
 pub struct Declaring {
@@ -185,7 +194,7 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
         traits: Vec::new(),
     });
 
-    let built_in = classes.iter().enumerate().filter(|(_, held)| held.file == BUILT_IN && compiled(held.full));
+    let built_in = classes.iter().enumerate().filter(|(_, held)| held.file == BUILT_IN && (compiled.class)(held.full));
     let foreign = built_in.map(|(at, _)| at).collect();
     let mut front = Front {
         file: name,
@@ -214,6 +223,7 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
         named: HashSet::default(),
         runs_text: false,
         raises: false,
+        writes: compiled.writes,
         foreign,
         caught: Vec::new(),
         lambdas: Vec::new(),
@@ -760,6 +770,7 @@ impl Front<'_> {
         }
         let block = function.body.statements.as_slice();
         declare_assigned(&mut body, block);
+        declare_shared(&mut body, block, &mut statements);
         for statement in block {
             self.statement(&mut body, statement, &mut statements)?;
         }

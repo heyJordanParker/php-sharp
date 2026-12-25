@@ -1,0 +1,298 @@
+//! PHP's functions that write a variable they are given, which their rows mark with `&`. A writing parameter with a
+//! `=` after it is only written, so a call doesn't read what its variable held.
+
+use super::Given;
+use super::at;
+use super::bytes;
+use super::called;
+use super::int;
+use super::value_error;
+use super::written;
+use crate::ValueError;
+use crate::array;
+use crate::mixed::Array;
+use crate::mixed::Mixed;
+use crate::mt;
+use crate::names;
+use crate::pcre;
+use crate::sort;
+use crate::string;
+use crate::value::Key;
+use crate::value::Text;
+
+/// A function that writes the arguments its row marks with `&`.
+pub(super) type Writer = fn(&mut [Mixed]) -> Given;
+
+const PATTERN_ORDER: i64 = 1;
+const SET_ORDER: i64 = 2;
+const OFFSET_CAPTURE: i64 = 256;
+const UNMATCHED_AS_NULL: i64 = 512;
+
+pub(super) const WRITERS: &[(&str, Writer)] = &[
+    ("sort(array &$array, int $flags=)", |a| sorted(a, sort::sort, 0)),
+    ("rsort(array &$array, int $flags=)", |a| sorted(a, sort::rsort, 0)),
+    ("asort(array &$array, int $flags=)", |a| sorted(a, sort::asort, 0)),
+    ("arsort(array &$array, int $flags=)", |a| sorted(a, sort::arsort, 0)),
+    ("ksort(array &$array, int $flags=)", |a| sorted(a, sort::ksort, 0)),
+    ("krsort(array &$array, int $flags=)", |a| sorted(a, sort::krsort, 0)),
+    ("natsort(array &$array)", |a| sorted(a, sort::asort, sort::SORT_NATURAL)),
+    ("natcasesort(array &$array)", |a| sorted(a, sort::asort, sort::SORT_NATURAL | sort::SORT_FLAG_CASE)),
+    ("usort(array &$array, callable $callback)", |a| compared(a, sort::usort)),
+    ("uasort(array &$array, callable $callback)", |a| compared(a, sort::uasort)),
+    ("uksort(array &$array, callable $callback)", |a| compared(a, sort::uksort)),
+    ("shuffle(array &$array)", shuffle),
+    ("array_pop(array &$array)", |a| Ok(held(a)?.pop().unwrap_or(Mixed::Null))),
+    ("array_push(array &$array, mixed ...$values)", array_push),
+    ("array_shift(array &$array)", |a| Ok(array::array_shift(held(a)?).unwrap_or(Mixed::Null))),
+    ("array_unshift(array &$array, mixed ...$values)", array_unshift),
+    ("array_splice(array &$array, int $offset, ?int $length=, mixed $replacement=)", array_splice),
+    ("settype(mixed &$var, string $type)", settype),
+    ("str_replace(array|string $search, array|string $replace, string|array $subject, &$count=)", str_replace),
+    ("preg_match(string $pattern, string $subject, &$matches=, int $flags=, int $offset=)", preg_match),
+    ("preg_match_all(string $pattern, string $subject, &$matches=, int $flags=, int $offset=)", preg_match_all),
+];
+
+/// The array the first argument holds, which the function changes.
+fn held(arguments: &mut [Mixed]) -> Result<&mut Array, (&'static [u8], String)> {
+    match arguments.first_mut() {
+        Some(Mixed::Array(array)) => Ok(array),
+        _ => Err((b"TypeError", "An argument must be of type array".to_owned())),
+    }
+}
+
+fn sorted(arguments: &mut [Mixed], sort: fn(&mut Array, i64, &mut crate::Warn<'_>), flags: i64) -> Given {
+    let flags = arguments.get(1).map_or(flags, int);
+    sort(held(arguments)?, flags, &mut names::warn);
+
+    Ok(Mixed::Bool(true))
+}
+
+fn compared(arguments: &mut [Mixed], sort: fn(&mut Array, &mut array::Callback<'_>)) -> Given {
+    let callback = at(arguments, 1).clone();
+    let array = held(arguments)?;
+    called(&callback, |compare| {
+        sort(array, compare);
+
+        Mixed::Bool(true)
+    })
+}
+
+fn shuffle(arguments: &mut [Mixed]) -> Given {
+    let array = held(arguments)?;
+    let mut values: Vec<Mixed> = array.iter().map(|(_, value)| value).collect();
+    for left in (1..values.len()).rev() {
+        let picked = mt::mt_rand_between(0, left as i64).map_err(value_error)?;
+        values.swap(left, usize::try_from(picked).unwrap_or(0));
+    }
+    *array = Array::from(values);
+
+    Ok(Mixed::Bool(true))
+}
+
+fn array_push(arguments: &mut [Mixed]) -> Given {
+    let values = arguments.get(1..).unwrap_or_default().to_vec();
+    let array = held(arguments)?;
+    for value in values {
+        array.push(value);
+    }
+
+    Ok(Mixed::Int(array.len() as i64))
+}
+
+fn array_unshift(arguments: &mut [Mixed]) -> Given {
+    let values = arguments.get(1..).unwrap_or_default().to_vec();
+    let array = held(arguments)?;
+    array::array_unshift(array, &values);
+
+    Ok(Mixed::Int(array.len() as i64))
+}
+
+fn array_splice(arguments: &mut [Mixed]) -> Given {
+    let offset = int(at(arguments, 1));
+    let length = super::given(arguments, 2).map(int);
+    let replacement = match at(arguments, 3) {
+        Mixed::Array(array) => array.clone(),
+        Mixed::Null => Array::new(),
+        one => Array::list([one.clone()]),
+    };
+
+    Ok(Mixed::Array(array::array_splice(held(arguments)?, offset, length, &replacement)))
+}
+
+fn settype(arguments: &mut [Mixed]) -> Given {
+    let kind = bytes(at(arguments, 1)).to_ascii_lowercase();
+    let Some(value) = arguments.first_mut() else {
+        return Ok(Mixed::Bool(false));
+    };
+    let held = value.clone();
+    *value = match kind.as_slice() {
+        b"int" | b"integer" => Mixed::Int(int(&held)),
+        b"float" | b"double" => Mixed::Float(super::float(&held)),
+        b"bool" | b"boolean" => Mixed::Bool(held.to_bool()),
+        b"string" if matches!(held, Mixed::Object(_)) => {
+            let class = String::from_utf8_lossy(&names::class_of(&held, b"")).into_owned();
+
+            return Err((b"Error", format!("Object of class {class} could not be converted to string")));
+        }
+        b"string" => written(bytes(&held)),
+        b"null" => Mixed::Null,
+        b"array" => match held {
+            Mixed::Array(array) => Mixed::Array(array),
+            Mixed::Null => Mixed::Array(Array::new()),
+            Mixed::Object(_) => return Err((b"Error", "settype() of an object is not answered yet".to_owned())),
+            one => Mixed::Array(Array::list([one])),
+        },
+        b"resource" => return Err(value_error(ValueError("Cannot convert to resource type"))),
+        b"object" => return Err((b"Error", "settype() to an object is not answered yet".to_owned())),
+        _ => return Err(value_error(ValueError("settype(): Argument #2 ($type) must be a valid type"))),
+    };
+
+    Ok(Mixed::Bool(true))
+}
+
+fn str_replace(arguments: &mut [Mixed]) -> Given {
+    let list = |value: &Mixed| match value {
+        Mixed::Array(array) => array.iter().map(|(_, value)| bytes(&value)).collect(),
+        other => vec![bytes(other)],
+    };
+    let search: Vec<Vec<u8>> = list(at(arguments, 0));
+    // One replacement replaces every search string.
+    let replace: Vec<Vec<u8>> = match at(arguments, 1) {
+        Mixed::Array(_) => list(at(arguments, 1)),
+        one => vec![bytes(one); search.len()],
+    };
+    let search: Vec<&[u8]> = search.iter().map(Vec::as_slice).collect();
+    let replace: Vec<&[u8]> = replace.iter().map(Vec::as_slice).collect();
+    let mut count = 0;
+    let mut replaced =
+        |subject: &Mixed| written(string::str_replace_counting(&search, &replace, &bytes(subject), &mut count));
+    let answer = match at(arguments, 2) {
+        Mixed::Array(subjects) => {
+            let mut held = subjects.clone();
+            for (key, value) in subjects.iter() {
+                held.insert(key, replaced(&value));
+            }
+            Mixed::Array(held)
+        }
+        subject => replaced(subject),
+    };
+    if let Some(wanted) = arguments.get_mut(3) {
+        *wanted = Mixed::Int(count as i64);
+    }
+
+    Ok(answer)
+}
+
+/// The arguments of `preg_match` and `preg_match_all` after `$matches`: the flags, of those the call takes, and the
+/// byte the search starts at.
+fn flags_and_offset(arguments: &[Mixed], name: &str, orders: i64) -> Result<(i64, usize), (&'static [u8], String)> {
+    let flags = arguments.get(3).map_or(0, int);
+    if flags & !(OFFSET_CAPTURE | UNMATCHED_AS_NULL | orders) != 0 {
+        let why = format!("{name}(): Argument #4 ($flags) must be a PREG_* constant");
+
+        return Err((b"ValueError", why));
+    }
+    let offset = arguments.get(4).map_or(0, int);
+    let length = bytes(at(arguments, 1)).len() as i64;
+    let offset = if offset < 0 { (length + offset).max(0) } else { offset };
+
+    Ok((flags, usize::try_from(offset).unwrap_or(0)))
+}
+
+/// What `$matches` holds for one group.
+fn captured(group: Option<&[u8]>, subject: &[u8], flags: i64) -> Mixed {
+    let value = match group {
+        Some(value) => Mixed::text(value),
+        None if flags & UNMATCHED_AS_NULL != 0 => Mixed::Null,
+        None => Mixed::text(b""),
+    };
+    if flags & OFFSET_CAPTURE == 0 {
+        return value;
+    }
+    let offset = group.map_or(-1, |group| (group.as_ptr() as usize - subject.as_ptr() as usize) as i64);
+
+    Mixed::Array(Array::list([value, Mixed::Int(offset)]))
+}
+
+fn name_key(name: &[u8]) -> Key {
+    Key::Text(Text::new(name.to_vec()))
+}
+
+/// The array of one match, with its first `groups` groups.
+fn one_set(matched: &pcre::Matches<'_>, subject: &[u8], groups: usize, flags: i64) -> Array {
+    let mut set = Array::new();
+    for number in 0..groups.max(matched.groups.len()) {
+        let group = matched.groups.get(number);
+        let value = group.and_then(|group| group.value);
+        if let Some(name) = group.and_then(|group| group.name.as_deref()) {
+            let key = name_key(name);
+            // Where two groups share a name, an unmatched one leaves the name's earlier value.
+            if value.is_some() || set.get(&key).is_none() {
+                set.insert(key, captured(value, subject, flags));
+            }
+        }
+        set.insert(Key::Word(number as i64), captured(value, subject, flags));
+    }
+    if let Some(mark) = &matched.mark {
+        set.insert(name_key(b"MARK"), Mixed::text(mark));
+    }
+
+    set
+}
+
+/// Sets `$matches`, where the call asked for it.
+fn filled(arguments: &mut [Mixed], matches: Array) {
+    if let Some(wanted) = arguments.get_mut(2) {
+        *wanted = Mixed::Array(matches);
+    }
+}
+
+fn preg_match(arguments: &mut [Mixed]) -> Given {
+    let (flags, offset) = flags_and_offset(arguments, "preg_match", 0)?;
+    let (pattern, subject) = (bytes(at(arguments, 0)), bytes(at(arguments, 1)));
+    let Ok(found) = pcre::preg_match_from(&pattern, &subject, offset, &mut names::warn) else {
+        filled(arguments, Array::new());
+
+        return Ok(Mixed::Bool(false));
+    };
+    let groups = if flags & UNMATCHED_AS_NULL != 0 { pcre::preg_groups(&pattern).len() } else { 0 };
+    let set = found.as_ref().map_or_else(Array::new, |matched| one_set(matched, &subject, groups, flags));
+    filled(arguments, set);
+
+    Ok(Mixed::Int(i64::from(found.is_some())))
+}
+
+fn preg_match_all(arguments: &mut [Mixed]) -> Given {
+    let (flags, offset) = flags_and_offset(arguments, "preg_match_all", PATTERN_ORDER | SET_ORDER)?;
+    let (pattern, subject) = (bytes(at(arguments, 0)), bytes(at(arguments, 1)));
+    let Ok(found) = pcre::preg_match_all_from(&pattern, &subject, offset, &mut names::warn) else {
+        filled(arguments, Array::new());
+
+        return Ok(Mixed::Bool(false));
+    };
+    let count = found.len();
+    let groups = pcre::preg_groups(&pattern);
+    let matches = if flags & SET_ORDER != 0 {
+        let groups = if flags & UNMATCHED_AS_NULL != 0 { groups.len() } else { 0 };
+        let sets = found.iter().map(|matched| Mixed::Array(one_set(matched, &subject, groups, flags)));
+
+        Array::list(sets)
+    } else {
+        let mut columns = Array::new();
+        for (number, name) in groups.iter().enumerate() {
+            let column = found
+                .iter()
+                .map(|matched| captured(matched.groups.get(number).and_then(|group| group.value), &subject, flags));
+            let column = Mixed::Array(Array::list(column));
+            if let Some(name) = name {
+                columns.insert(name_key(name), column.clone());
+            }
+            columns.insert(Key::Word(number as i64), column);
+        }
+
+        columns
+    };
+    filled(arguments, matches);
+
+    Ok(Mixed::Int(count as i64))
+}

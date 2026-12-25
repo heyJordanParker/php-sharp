@@ -378,6 +378,32 @@ fn table(object: *const c_void) -> usize {
     unsafe { table.read() }.addr()
 }
 
+/// What every object of a class the interpreter runs is stored by, so `serialize` reads it once for the class.
+pub struct Form {
+    pub class: Vec<u8>,
+    /// Each property in the order of the object's fields: its name, who reaches it and the class that declares it.
+    pub properties: Vec<(Vec<u8>, Visibility, Vec<u8>)>,
+    /// Whether it has `__serialize`.
+    pub serializes: bool,
+    /// Whether it has `__sleep`.
+    pub sleeps: bool,
+}
+
+/// The form of the class the table of names knows by `declared`.
+#[must_use]
+pub fn form(declared: u32) -> Option<Form> {
+    let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
+    let class = names.classes.get(names.interpreted.get(declared as usize)?)?;
+    let properties = class.slots.iter();
+
+    Some(Form {
+        class: class.name.clone(),
+        properties: properties.map(|slot| (slot.name.clone(), slot.visibility, slot.declared_by.clone())).collect(),
+        serializes: class.methods.contains_key(b"__serialize".as_slice()),
+        sleeps: class.methods.contains_key(b"__sleep".as_slice()),
+    })
+}
+
 /// The class and the properties of an object of a declared class, none for any other.
 #[must_use]
 pub fn shape(object: &Reference) -> Option<Shape> {

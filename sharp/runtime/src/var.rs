@@ -1,6 +1,9 @@
 //! ext/standard/var.c.
 
+use std::collections::HashMap;
+use std::ffi::c_void;
 use std::num::IntErrorKind;
+use std::rc::Rc;
 
 use crate::Warn;
 use crate::console;
@@ -9,7 +12,7 @@ use crate::mixed::Mixed;
 use crate::mixed::key_of;
 use crate::mixed::text_of;
 use crate::names;
-use crate::names::Property;
+use crate::names::Form;
 use crate::names::Shape;
 use crate::names::Visibility;
 use crate::number::float_text;
@@ -30,11 +33,41 @@ pub fn serialize(value: &Mixed) -> Vec<u8> {
     written
 }
 
-/// The values written so far, which PHP numbers from 1, and the number each object got.
+/// The values written so far, which PHP numbers from 1.
 #[derive(Default)]
 struct Stored {
     values: usize,
-    objects: Vec<(Reference, usize)>,
+    /// The number each object got, by its address, as `php_add_var_hash` keeps them.
+    objects: HashMap<*const c_void, usize, foldhash::fast::RandomState>,
+    /// Each object written, held so that no later one takes its address.
+    held: Vec<Reference>,
+    /// What objects are written by, for each class the table of names knows.
+    classes: HashMap<u32, Rc<Class>, foldhash::fast::RandomState>,
+}
+
+/// What objects of a class are written by.
+struct Class {
+    form: Form,
+    /// Each property's name as the stored text writes it.
+    keys: Vec<Vec<u8>>,
+    /// What an object with every property starts with, so most are written with one copy.
+    header: Vec<u8>,
+}
+
+impl Class {
+    fn new(form: Form) -> Self {
+        let keys = form.properties.iter().map(|(name, visibility, declared_by)| {
+            let mut key = Vec::new();
+            store_text(&mangled(name, *visibility, declared_by), &mut key);
+
+            key
+        });
+        let keys: Vec<Vec<u8>> = keys.collect();
+        let mut header = Vec::new();
+        store_header(&form.class, keys.len(), &mut header);
+
+        Self { form, keys, header }
+    }
 }
 
 fn store(value: &Mixed, stored: &mut Stored, written: &mut Vec<u8>) {
@@ -60,13 +93,30 @@ fn store(value: &Mixed, stored: &mut Stored, written: &mut Vec<u8>) {
 /// An object the first time it is written, and after that the number it got. Its class's `__serialize` or `__sleep`
 /// says what of it is written.
 fn store_object(value: &Mixed, object: &Reference, stored: &mut Stored, written: &mut Vec<u8>) {
-    if let Some((_, number)) = stored.objects.iter().find(|(held, _)| held.same(object)) {
+    if let Some(number) = stored.objects.get(&object.object()) {
         written.extend_from_slice(b"r:");
         written.extend_from_slice(itoa::Buffer::new().format(*number).as_bytes());
         written.push(b';');
         return;
     }
-    let Some(shape) = shape(object) else {
+    // The values of an object whose class the interpreter doesn't run, read all at once. The interpreter's are read
+    // where they are.
+    let mut read = None;
+    let class = match object.declared().and_then(|declared| stored.class(declared)) {
+        Some(class) => Some(class),
+        None => names::shape(object).map(|shape| {
+            let properties = shape.properties.into_iter();
+            let (properties, values): (Vec<_>, Vec<_>) = properties
+                .map(|property| ((property.name, property.visibility, property.declared_by), property.value))
+                .unzip();
+            read = Some(values);
+            let has = |method: &[u8]| names::has_method(&shape.class, method);
+            let (serializes, sleeps) = (has(b"__serialize"), has(b"__sleep"));
+
+            Rc::new(Class::new(Form { class: shape.class, properties, serializes, sleeps }))
+        }),
+    };
+    let Some(class) = class.filter(|class| !has_form_of_its_own(&class.form.class)) else {
         let mut class = names::class_of(value, b"Closure");
         if class.starts_with(b"Closure@") {
             class.truncate(b"Closure".len());
@@ -75,70 +125,107 @@ fn store_object(value: &Mixed, object: &Reference, stored: &mut Stored, written:
         let _ = names::raise(b"Exception", &why);
         return;
     };
-    stored.objects.push((object.clone(), stored.values));
-    let class = &shape.class;
-    let has = |method: &[u8]| names::has_method(class, method);
-    let call = |method: &[u8]| names::invoke_method(method, vec![value.clone()], class);
-    let entries: Vec<(Key, Mixed)> = if has(b"__serialize") {
+    stored.objects.insert(object.object(), stored.values);
+    stored.held.push(object.clone());
+    let name = &class.form.class;
+    let field = |at: usize| match &read {
+        Some(values) => values.get(at).cloned(),
+        None => object.field(at),
+    };
+    let call = |method: &[u8]| names::invoke_method(method, vec![value.clone()], name);
+    if class.form.serializes {
         let Mixed::Array(held) = call(b"__serialize") else {
-            let why = format!("{}::__serialize() must return an array", String::from_utf8_lossy(class));
+            let why = format!("{}::__serialize() must return an array", String::from_utf8_lossy(name));
             let _ = names::raise(b"TypeError", &why);
             return;
         };
-        held.iter().collect()
-    } else if has(b"__sleep") {
+        store_header(name, held.len(), written);
+        for (key, value) in held.iter() {
+            match key {
+                Key::Word(key) => store_int(key, written),
+                Key::Text(key) => store_text(&key, written),
+            }
+            store(&value, stored, written);
+        }
+    } else if class.form.sleeps {
         let Mixed::Array(wanted) = call(b"__sleep") else {
             let _ = names::raise(b"Error", "serialize() of what __sleep() gave is not answered yet");
             return;
         };
-        wanted
+        let found: Vec<usize> = wanted
             .iter()
-            .filter_map(|(_, name)| {
-                let name = text_of(&name, &mut names::warn);
-                let property = shape.properties.iter().find(|property| property.name == name)?;
+            .filter_map(|(_, wanted)| {
+                let wanted = text_of(&wanted, &mut names::warn);
+                let at = class.form.properties.iter().position(|(name, ..)| *name == wanted);
+                if at.is_none() {
+                    let wanted = String::from_utf8_lossy(&wanted);
+                    names::warn(&format!(
+                        "serialize(): \"{wanted}\" returned as member variable from __sleep() but does not exist"
+                    ));
+                }
 
-                Some((Key::Text(Text::new(mangled(property))), property.value.clone()))
+                at
             })
-            .collect()
+            .collect();
+        store_header(name, found.len(), written);
+        for at in found {
+            written.extend_from_slice(&class.keys[at]);
+            store(&field(at).unwrap_or(Mixed::Null), stored, written);
+        }
     } else {
-        shape
-            .properties
-            .iter()
-            .map(|property| (Key::Text(Text::new(mangled(property))), property.value.clone()))
-            .collect()
+        written.extend_from_slice(&class.header);
+        for (at, key) in class.keys.iter().enumerate() {
+            written.extend_from_slice(key);
+            store(&field(at).unwrap_or(Mixed::Null), stored, written);
+        }
+    }
+    written.push(b'}');
+}
+
+impl Stored {
+    /// What objects of the class the table of names knows by `declared` are written by.
+    fn class(&mut self, declared: u32) -> Option<Rc<Class>> {
+        if let Some(class) = self.classes.get(&declared) {
+            return Some(Rc::clone(class));
+        }
+        let class = Rc::new(Class::new(names::form(declared)?));
+        self.classes.insert(declared, Rc::clone(&class));
+
+        Some(class)
+    }
+}
+
+/// The name PHP stores a property by, which says who reaches it.
+fn mangled(name: &[u8], visibility: Visibility, declared_by: &[u8]) -> Vec<u8> {
+    let holder = match visibility {
+        Visibility::Public => return name.to_vec(),
+        Visibility::Protected => b"*",
+        Visibility::Private => declared_by,
     };
+
+    [b"\0", holder, b"\0", name].concat()
+}
+
+fn store_header(class: &[u8], count: usize, written: &mut Vec<u8>) {
     written.extend_from_slice(b"O:");
     written.extend_from_slice(itoa::Buffer::new().format(class.len()).as_bytes());
     written.extend_from_slice(b":\"");
     written.extend_from_slice(class);
     written.extend_from_slice(b"\":");
-    written.extend_from_slice(itoa::Buffer::new().format(entries.len()).as_bytes());
+    written.extend_from_slice(itoa::Buffer::new().format(count).as_bytes());
     written.extend_from_slice(b":{");
-    for (key, value) in entries {
-        match key {
-            Key::Word(key) => store_int(key, written),
-            Key::Text(key) => store_text(&key, written),
-        }
-        store(&value, stored, written);
-    }
-    written.push(b'}');
 }
 
-/// The name PHP stores a property by, which says who reaches it.
-fn mangled(property: &Property) -> Vec<u8> {
-    let holder: &[u8] = match property.visibility {
-        Visibility::Public => return property.name.clone(),
-        Visibility::Protected => b"*",
-        Visibility::Private => &property.declared_by,
-    };
-
-    [b"\0", holder, b"\0", &property.name].concat()
-}
-
+/// Writes `i:`, the int and `;` as one copy, since a list's every entry writes its key so.
 fn store_int(value: i64, written: &mut Vec<u8>) {
-    written.extend_from_slice(b"i:");
-    written.extend_from_slice(itoa::Buffer::new().format(value).as_bytes());
-    written.push(b';');
+    let mut digits = itoa::Buffer::new();
+    let digits = digits.format(value).as_bytes();
+    let mut text = [0; 24];
+    let end = digits.len() + 2;
+    text[..2].copy_from_slice(b"i:");
+    text[2..end].copy_from_slice(digits);
+    text[end] = b';';
+    written.extend_from_slice(&text[..=end]);
 }
 
 fn store_text(text: &[u8], written: &mut Vec<u8>) {
@@ -172,8 +259,13 @@ fn store_array(array: &Array, stored: &mut Stored, written: &mut Vec<u8>) {
 
 /// The object's class and properties, none for one PHP writes in a form of its own, which this has no more of.
 fn shape(object: &Reference) -> Option<Shape> {
-    // A text's closure has a class of its own, named `Closure@` and its number.
-    names::shape(object).filter(|shape| !shape.class.starts_with(b"Closure") && shape.class != b"Generator")
+    names::shape(object).filter(|shape| !has_form_of_its_own(&shape.class))
+}
+
+/// Whether PHP writes objects of the class in a form of its own. A text's closure has a class of its own, named
+/// `Closure@` and its number.
+fn has_form_of_its_own(class: &[u8]) -> bool {
+    class.starts_with(b"Closure") || class == b"Generator"
 }
 
 /// PHP's `var_dump` of one value, written to the output.

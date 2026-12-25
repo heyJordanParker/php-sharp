@@ -1,10 +1,13 @@
 //! Each expected value is what PHP's function answers for the same input.
 
+use std::fmt::Write;
+
 mod any;
 mod array;
 mod base64;
 mod bcmath;
 mod builtin;
+mod byte_loops;
 mod constants;
 mod copies;
 mod csv;
@@ -22,8 +25,10 @@ mod mbstring;
 mod memory;
 mod mt;
 mod names;
+mod normalizer;
 mod number;
 mod output;
+mod shared;
 mod pack;
 mod pcre;
 mod process;
@@ -31,8 +36,19 @@ mod resource;
 mod scope;
 mod stream;
 mod string;
+mod string_members;
 mod system;
 mod url;
 mod value;
 mod var;
 mod version;
+
+/// A digest in hex, as PHP's `hash` answers it.
+fn hex(digest: impl AsRef<[u8]>) -> String {
+    digest.as_ref().iter().fold(String::new(), |mut hex, byte| {
+        let Ok(()) = write!(hex, "{byte:02x}") else {
+            panic!("a string takes every write");
+        };
+        hex
+    })
+}

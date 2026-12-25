@@ -241,6 +241,14 @@ impl Writer<'_> {
         self.locals.get(local.0).copied().ok_or_else(|| "A local the function does not have".to_owned())
     }
 
+    /// The register of the values file that holds a part of a call on a shared value.
+    fn shared_part(&mut self, part: Option<&Expression>) -> Result<Register, String> {
+        let at = self.take(File::Value)?;
+        self.write_to(part.ok_or("A shared value's call of no value")?, Slot { file: File::Value, at })?;
+
+        Ok(at)
+    }
+
     /// The file the expression's value goes in.
     fn file_of(&self, expression: &Expression) -> Result<File, String> {
         Ok(match expression {
@@ -270,9 +278,6 @@ impl Writer<'_> {
                 | "sharp_property_isset"
                 | "sharp_property_unset"
                 | "sharp_to_array"
-                | "sharp_iteration_next"
-                | "sharp_iteration_key"
-                | "sharp_iteration_value"
                 | "sharp_std_class_new"
                 | "sharp_unpack"
                 | "sharp_iterable"
@@ -284,7 +289,7 @@ impl Writer<'_> {
                 ..,
             )
             | Expression::Named(..)
-            | Expression::Runtime("sharp_unset" | "sharp_defined", ..)
+            | Expression::Runtime("sharp_unset" | "sharp_defined" | "sharp_shared_new" | "sharp_shared_get", ..)
             | Expression::New(..)
             | Expression::Allocate(_)
             | Expression::Initialize(..) => File::Value,
@@ -622,7 +627,15 @@ impl Writer<'_> {
                 out.extend(breaks);
                 self.land(&out, self.here());
             }
-            Statement::ForEach { array, key, value, body } => {
+            Statement::ForEach { array, site, key, value, body } => {
+                let site = match site {
+                    Some((file, line)) => {
+                        let at = self.text(file);
+                        self.text(line.to_string().as_bytes());
+                        at
+                    }
+                    None => u32::MAX,
+                };
                 let array = self.local(*array)?.at;
                 let key = match key {
                     Some(key) => self.local(*key)?.at,
@@ -632,7 +645,7 @@ impl Writer<'_> {
                 let position = self.take(File::Word)?;
                 self.instructions.push(Instruction::Constant { to: position, word: 0 });
                 let top = self.here();
-                let done = self.jump(Instruction::Next { array, position, key, value, to: 0 });
+                let done = self.jump(Instruction::Next { array, position, key, value, site, to: 0 });
                 self.loops.push((Vec::new(), Vec::new()));
                 self.around.push(self.guards.len());
                 self.statements(body)?;
@@ -864,17 +877,20 @@ impl Writer<'_> {
                 self.write_to(value, local)?;
                 self.copy(into, local.at);
             }
-            Expression::Around(before, value, after) => {
-                self.statements(before)?;
-                self.write_to(value, into)?;
-                self.statements(after)?;
-            }
             Expression::Replace(local, value) => {
                 let local = self.local(*local)?;
                 let new = Slot { file: local.file, at: self.take(local.file)? };
                 self.write_to(value, new)?;
                 self.copy(into, local.at);
                 self.copy(local, new.at);
+            }
+            Expression::Around(before, value, after) => {
+                self.statements(before)?;
+                // Held apart, since a statement after may write the local the value goes to.
+                let held = Slot { file: into.file, at: self.take(into.file)? };
+                self.write_to(value, held)?;
+                self.statements(after)?;
+                self.copy(into, held.at);
             }
             Expression::Then(first, second) => {
                 let file = self.file_of(first)?;
@@ -992,9 +1008,6 @@ impl Writer<'_> {
                 | "sharp_property_isset"
                 | "sharp_property_unset"
                 | "sharp_to_array"
-                | "sharp_iteration_next"
-                | "sharp_iteration_key"
-                | "sharp_iteration_value"
                 | "sharp_std_class_new"
                 | "sharp_unpack"
                 | "sharp_iterable"
@@ -1018,9 +1031,6 @@ impl Writer<'_> {
                     "sharp_property_isset" => By::Isset,
                     "sharp_property_unset" => By::Remove,
                     "sharp_to_array" => By::ToArray,
-                    "sharp_iteration_next" => By::Next,
-                    "sharp_iteration_key" => By::Key,
-                    "sharp_iteration_value" => By::EntryValue,
                     "sharp_std_class_new" => By::StdClass,
                     "sharp_unpack" => By::Unpack,
                     "sharp_iterable" => By::Iterable,
@@ -1036,9 +1046,6 @@ impl Writer<'_> {
                     | By::Isset
                     | By::Remove
                     | By::ToArray
-                    | By::Next
-                    | By::Key
-                    | By::EntryValue
                     | By::StdClass
                     | By::Unpack
                     | By::Iterable
@@ -1055,6 +1062,20 @@ impl Writer<'_> {
                 };
                 let (named, arguments) = passed.split_at_checked(parts).ok_or("A call of no name")?;
                 self.call_named(named.iter(), by, arguments, to)?;
+            }
+            Expression::Runtime("sharp_shared_new", _, passed) => {
+                let from = self.shared_part(passed.first())?;
+                self.instructions.push(Instruction::SharedNew { to, from });
+            }
+            Expression::Runtime("sharp_shared_get", _, passed) => {
+                let from = self.shared_part(passed.first())?;
+                self.instructions.push(Instruction::SharedRead { to, from });
+            }
+            Expression::Runtime("sharp_shared_set", _, passed) => {
+                let shared = self.shared_part(passed.first())?;
+                let from = self.shared_part(passed.get(1))?;
+                self.instructions.push(Instruction::SharedWrite { shared, from });
+                self.instructions.push(Instruction::Constant { to, word: 1 });
             }
             Expression::Runtime("sharp_unset", ..) => self.instructions.push(Instruction::Unset { to }),
             Expression::Runtime("sharp_defined", _, read) => {

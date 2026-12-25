@@ -2462,6 +2462,8 @@ $s = new stdClass(); $s->x = 1; var_dump($s); echo serialize([$s, $s, 5, $s]), \
 $s->self = $s; var_dump($s); print_r($s); echo \"\\n\"; echo serialize($s), \"\\n\";
 function make() { $t = new stdClass(); return spl_object_id($t); }
 echo make() === make() ? \"same\" : \"other\", \";\", spl_object_id($h) < spl_object_id($h->o) ? \"lt\" : \"ge\", \";\", strlen(spl_object_hash($h)), \"\\n\";
+class Forgetful { public $a = 1; public function __sleep() { return [\"a\", \"gone\"]; } }
+echo serialize(new Forgetful()), \"\\n\";
 try { serialize(function () {}); } catch (Exception $e) { echo $e->getMessage(), \"\\n\"; }
 ";
     let folder = tempfile::tempdir()?;
@@ -2473,8 +2475,312 @@ try { serialize(function () {}); } catch (Exception $e) { echo $e->getMessage(),
     functions.insert(0, printing(call));
 
     let program = Program { classes, functions, main: FunctionId(0) };
-    let said = "object(Held)#1 (4) {\n  [\"a\"]=>\n  int(1)\n  [\"b\":protected]=>\n  array(2) {\n    [0]=>\n    float(2.5)\n    [1]=>\n    string(1) \"x\"\n  }\n  [\"c\":\"Held\":private]=>\n  NULL\n  [\"o\"]=>\n  object(Held)#2 (4) {\n    [\"a\"]=>\n    int(1)\n    [\"b\":protected]=>\n    array(2) {\n      [0]=>\n      float(2.5)\n      [1]=>\n      string(1) \"x\"\n    }\n    [\"c\":\"Held\":private]=>\n    NULL\n    [\"o\"]=>\n    NULL\n  }\n}\nHeld Object\n(\n    [a] => 1\n    [b:protected] => Array\n        (\n            [0] => 2.5\n            [1] => x\n        )\n\n    [c:Held:private] => \n    [o] => Held Object\n        (\n            [a] => 1\n            [b:protected] => Array\n                (\n                    [0] => 2.5\n                    [1] => x\n                )\n\n            [c:Held:private] => \n            [o] => \n        )\n\n)\n\n\\Held::__set_state(array(\n   'a' => 1,\n   'b' => \n  array (\n    0 => 2.5,\n    1 => 'x',\n  ),\n   'c' => NULL,\n   'o' => \n  \\Held::__set_state(array(\n     'a' => 1,\n     'b' => \n    array (\n      0 => 2.5,\n      1 => 'x',\n    ),\n     'c' => NULL,\n     'o' => NULL,\n  )),\n))\nO:4:\"Held\":4:{s:1:\"a\";i:1;s:4:\"~*~b\";a:2:{i:0;d:2.5;i:1;s:1:\"x\";}s:7:\"~Held~c\";N;s:1:\"o\";O:4:\"Held\":4:{s:1:\"a\";i:1;s:4:\"~*~b\";a:2:{i:0;d:2.5;i:1;s:1:\"x\";}s:7:\"~Held~c\";N;s:1:\"o\";N;}}\narray (\n  0 => \n  \\Held::__set_state(array(\n     'a' => 1,\n     'b' => \n    array (\n      0 => 2.5,\n      1 => 'x',\n    ),\n     'c' => NULL,\n     'o' => NULL,\n  )),\n)\narray(1) {\n  [0]=>\n  object(Held)#2 (4) {\n    [\"a\"]=>\n    int(1)\n    [\"b\":protected]=>\n    array(2) {\n      [0]=>\n      float(2.5)\n      [1]=>\n      string(1) \"x\"\n    }\n    [\"c\":\"Held\":private]=>\n    NULL\n    [\"o\"]=>\n    NULL\n  }\n}\nobject(Shown)#3 (1) {\n  [\"seen\"]=>\n  int(2)\n}\nShown Object\n(\n    [seen] => 2\n)\n\n\\Shown::__set_state(array(\n   'secret' => 1,\n))\nO:6:\"Stored\":1:{s:1:\"k\";i:1;}\nO:5:\"Slept\":2:{s:8:\"~Slept~c\";i:3;s:1:\"a\";i:1;}\nobject(stdClass)#3 (1) {\n  [\"x\"]=>\n  int(1)\n}\na:4:{i:0;O:8:\"stdClass\":1:{s:1:\"x\";i:1;}i:1;r:2;i:2;i:5;i:3;r:2;}\na:4:{i:0;i:1;i:1;a:1:{i:0;i:2;}i:2;O:8:\"stdClass\":1:{s:1:\"x\";i:1;}i:3;r:5;}\nobject(stdClass)#3 (2) {\n  [\"x\"]=>\n  int(1)\n  [\"self\"]=>\n  *RECURSION*\n}\nstdClass Object\n(\n    [x] => 1\n    [self] => stdClass Object\n *RECURSION*\n)\n\nO:8:\"stdClass\":2:{s:1:\"x\";i:1;s:4:\"self\";r:1;}\nsame;lt;32\nSerialization of 'Closure' is not allowed\n0\n";
+    let said = "object(Held)#1 (4) {\n  [\"a\"]=>\n  int(1)\n  [\"b\":protected]=>\n  array(2) {\n    [0]=>\n    float(2.5)\n    [1]=>\n    string(1) \"x\"\n  }\n  [\"c\":\"Held\":private]=>\n  NULL\n  [\"o\"]=>\n  object(Held)#2 (4) {\n    [\"a\"]=>\n    int(1)\n    [\"b\":protected]=>\n    array(2) {\n      [0]=>\n      float(2.5)\n      [1]=>\n      string(1) \"x\"\n    }\n    [\"c\":\"Held\":private]=>\n    NULL\n    [\"o\"]=>\n    NULL\n  }\n}\nHeld Object\n(\n    [a] => 1\n    [b:protected] => Array\n        (\n            [0] => 2.5\n            [1] => x\n        )\n\n    [c:Held:private] => \n    [o] => Held Object\n        (\n            [a] => 1\n            [b:protected] => Array\n                (\n                    [0] => 2.5\n                    [1] => x\n                )\n\n            [c:Held:private] => \n            [o] => \n        )\n\n)\n\n\\Held::__set_state(array(\n   'a' => 1,\n   'b' => \n  array (\n    0 => 2.5,\n    1 => 'x',\n  ),\n   'c' => NULL,\n   'o' => \n  \\Held::__set_state(array(\n     'a' => 1,\n     'b' => \n    array (\n      0 => 2.5,\n      1 => 'x',\n    ),\n     'c' => NULL,\n     'o' => NULL,\n  )),\n))\nO:4:\"Held\":4:{s:1:\"a\";i:1;s:4:\"~*~b\";a:2:{i:0;d:2.5;i:1;s:1:\"x\";}s:7:\"~Held~c\";N;s:1:\"o\";O:4:\"Held\":4:{s:1:\"a\";i:1;s:4:\"~*~b\";a:2:{i:0;d:2.5;i:1;s:1:\"x\";}s:7:\"~Held~c\";N;s:1:\"o\";N;}}\narray (\n  0 => \n  \\Held::__set_state(array(\n     'a' => 1,\n     'b' => \n    array (\n      0 => 2.5,\n      1 => 'x',\n    ),\n     'c' => NULL,\n     'o' => NULL,\n  )),\n)\narray(1) {\n  [0]=>\n  object(Held)#2 (4) {\n    [\"a\"]=>\n    int(1)\n    [\"b\":protected]=>\n    array(2) {\n      [0]=>\n      float(2.5)\n      [1]=>\n      string(1) \"x\"\n    }\n    [\"c\":\"Held\":private]=>\n    NULL\n    [\"o\"]=>\n    NULL\n  }\n}\nobject(Shown)#3 (1) {\n  [\"seen\"]=>\n  int(2)\n}\nShown Object\n(\n    [seen] => 2\n)\n\n\\Shown::__set_state(array(\n   'secret' => 1,\n))\nO:6:\"Stored\":1:{s:1:\"k\";i:1;}\nO:5:\"Slept\":2:{s:8:\"~Slept~c\";i:3;s:1:\"a\";i:1;}\nobject(stdClass)#3 (1) {\n  [\"x\"]=>\n  int(1)\n}\na:4:{i:0;O:8:\"stdClass\":1:{s:1:\"x\";i:1;}i:1;r:2;i:2;i:5;i:3;r:2;}\na:4:{i:0;i:1;i:1;a:1:{i:0;i:2;}i:2;O:8:\"stdClass\":1:{s:1:\"x\";i:1;}i:3;r:5;}\nobject(stdClass)#3 (2) {\n  [\"x\"]=>\n  int(1)\n  [\"self\"]=>\n  *RECURSION*\n}\nstdClass Object\n(\n    [x] => 1\n    [self] => stdClass Object\n *RECURSION*\n)\n\nO:8:\"stdClass\":2:{s:1:\"x\";i:1;s:4:\"self\";r:1;}\nsame;lt;32\n\nWarning: serialize(): \"gone\" returned as member variable from __sleep() but does not exist in {view} on line 16\nO:9:\"Forgetful\":1:{s:1:\"a\";i:1;}\nSerialization of 'Closure' is not allowed\n0\n";
+    let view = view.canonicalize()?.display().to_string();
+    assert_eq!(compiled(&program)?, said.replace("{view}", &view));
+
+    Ok(())
+}
+
+/// PHP 8.5 prints these.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_text_calls_the_functions_that_write_their_arguments() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Made
+{
+    public static function run(string $view): int
+    {
+        require $view;
+        return 0;
+    }
+}
+";
+    let text = r#"<?php
+$rows = [3, 1, 2];
+var_dump(sort($rows));
+echo implode(",", $rows), "\n";
+rsort($rows);
+echo implode(",", $rows), "\n";
+$map = ['b' => 2, 'a' => 1, 'c' => 3];
+asort($map); echo json_encode($map), "\n";
+arsort($map); echo json_encode($map), "\n";
+ksort($map); echo json_encode($map), "\n";
+krsort($map); echo json_encode($map), "\n";
+uasort($map, function ($a, $b) { return $a - $b; }); echo json_encode($map), "\n";
+uksort($map, 'strcmp'); echo json_encode($map), "\n";
+usort($map, function ($a, $b) { return $b - $a; }); echo json_encode($map), "\n";
+$files = ['img10', 'img2', 'IMG1'];
+natsort($files); echo json_encode($files), "\n";
+natcasesort($files); echo json_encode($files), "\n";
+mt_srand(7); $deck = [1, 2, 3, 4, 5]; shuffle($deck); echo implode($deck), "\n";
+$stack = [1];
+echo array_push($stack, 2, 3), " ", array_pop($stack), " ", array_unshift($stack, 0), " ", array_shift($stack), "\n";
+$stack = array_pop($stack);
+var_dump($stack);
+$list = [1, 2, 3, 4];
+$cut = array_splice($list, 1, 2, ['a', 'b', 'c']);
+echo json_encode($cut), json_encode($list), "\n";
+$held = ['in' => [2, 1]];
+sort($held['in']); array_push($held['in'], 9); echo json_encode($held), "\n";
+echo preg_match('/(?<word>[a-z]+)(\d)?/', "12 abc", $found), " ", json_encode($found), "\n";
+echo preg_match('/(a)(x)?(c)/', "zac", $found, PREG_OFFSET_CAPTURE), " ", json_encode($found), "\n";
+echo preg_match('/(a)(x)?/', "a", $found, PREG_UNMATCHED_AS_NULL), " ", json_encode($found), "\n";
+echo preg_match('/q/', "abc", $none), " ", json_encode($none), "\n";
+echo preg_match('/b/', "abc"), "\n";
+echo preg_match_all('/(?<d>\d)([a-z])?/', "1a 2 3c", $all), " ", json_encode($all), "\n";
+echo preg_match_all('/\d/', "1a 2", $all, PREG_SET_ORDER), " ", json_encode($all), "\n";
+echo preg_match_all('/(z)/', "abc", $all), " ", json_encode($all), "\n";
+echo str_replace('a', 'o', "banana", $count), " $count\n";
+echo str_replace('a', 'o', "banana"), "\n";
+echo json_encode(array_map(null, [1, 2, 3], ['a' => 4])), "\n";
+echo json_encode(array_map(function ($a, $b) { return $a . $b; }, ['x' => 'p', 'y' => 'q'], [1])), "\n";
+try { array_map(null, [1], 2); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+$value = "12px"; settype($value, "integer"); var_dump($value);
+try { $text = "x"; array_push($text, 1); } catch (TypeError $e) { echo $e->getMessage(), "\n"; } var_dump($text);
+try { settype($value, "nope"); } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+"#;
+    let folder = tempfile::tempdir()?;
+    let view = folder.path().join("view.php");
+    std::fs::write(&view, text)?;
+    let path = view.as_os_str().as_encoded_bytes().to_vec();
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(path)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"run", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    let said = "bool(true)\n1,2,3\n3,2,1\n{\"a\":1,\"b\":2,\"c\":3}\n{\"c\":3,\"b\":2,\"a\":1}\n{\"a\":1,\"b\":2,\"c\":3}\n{\"c\":3,\"b\":2,\"a\":1}\n{\"a\":1,\"b\":2,\"c\":3}\n{\"a\":1,\"b\":2,\"c\":3}\n[3,2,1]\n{\"2\":\"IMG1\",\"1\":\"img2\",\"0\":\"img10\"}\n{\"2\":\"IMG1\",\"1\":\"img2\",\"0\":\"img10\"}\n34251\n3 3 3 0\nint(2)\n[2,3][1,\"a\",\"b\",\"c\",4]\n{\"in\":[1,2,9]}\n1 {\"0\":\"abc\",\"word\":\"abc\",\"1\":\"abc\"}\n1 [[\"ac\",1],[\"a\",1],[\"\",-1],[\"c\",2]]\n1 [\"a\",\"a\",null]\n0 []\n1\n3 {\"0\":[\"1a\",\"2\",\"3c\"],\"d\":[\"1\",\"2\",\"3\"],\"1\":[\"1\",\"2\",\"3\"],\"2\":[\"a\",\"\",\"c\"]}\n2 [[\"1\"],[\"2\"]]\n0 [[],[]]\nbonono 3\nbonono\n[[1,4],[2,null],[3,null]]\n[\"p1\",\"q\"]\narray_map(): Argument #3 must be of type array, int given\nint(12)\narray_push(): Argument #1 ($array) must be of type array, string given\nstring(1) \"x\"\nsettype(): Argument #2 ($type) must be a valid type\n0\n";
     assert_eq!(compiled(&program)?, said);
+
+    Ok(())
+}
+
+/// PHP 8.5 prints these.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_text_formats_as_php_does() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Made
+{
+    public static function run(string $view): int
+    {
+        require $view;
+        return 0;
+    }
+}
+";
+    let text = r##"<?php
+try { echo sprintf('%s|%5s|%-5s|%05s|%\'*6s|%.2s', "ab","ab","ab","ab","ab","abc"), "\n"; } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { echo sprintf('%d|%5d|%-5d|%05d|%+d|%+05d|%-05d|%\'x5d', 42,42,42,-42,42,-7,-3,9), "\n"; } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { echo sprintf('%u|%x|%X|%o|%b|%c%c', -1,255,255,8,5,65,322), "\n"; } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { echo sprintf('%10x|%-10b|%010X', -1,5,48879), "\n"; } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { echo sprintf('%f|%.2f|%10.3f|%-10.1f|%010.2f|%+.1f|%F', 3.14159,2.345,-3.5,1.05,-1.5,2.0,1e20), "\n"; } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { echo sprintf('%e|%.3E|%.0e|%e|%+e', 12345.678,0.000123,25,0,-1), "\n"; } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { echo sprintf('%g|%g|%g|%g|%G|%.3g|%.20g|%h|%H', 0.00001,100000.0,1000000.0,-0.0,1.5e-10,3.14159,0.1,0.5,1e100), "\n"; } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { echo sprintf('%.15F|%.53f|%f|%.3f|%e|%g|%s', 0.1,1.5,INF,-INF,NAN,INF,1.0E+25), "\n"; } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { echo sprintf('%2$s %1$s %2$05d', "a","7"), "\n"; } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { echo sprintf('%*d|%-*d|%.*f|%*.*f', 5,1,4,2,2,3.14159,8,3,2.5), "\n"; } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { echo sprintf('%ld|%lf|%%|%x', 1,2), "\n"; } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { echo sprintf('%d %d %f %d %s %s %d', "12abc",true,"3.5e2",null,false,1.5,[1]), "\n"; } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { echo sprintf('%.1f|%.0f|%.0f|%.2f|%.15g', 0.05,0.5,1.5,1.005,0.1), "\n"; } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { echo sprintf('[%-#3s]', "a"), "\n"; } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { echo sprintf('%d %d', 1), "\n"; } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { echo sprintf('%y', 1), "\n"; } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { echo sprintf('%', 1), "\n"; } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { echo sprintf('%0$d', 1), "\n"; } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { echo sprintf('%*d', "a",1), "\n"; } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { echo sprintf('%.*f', -1,1.5), "\n"; } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { echo sprintf('%3$s', 1), "\n"; } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { echo sprintf('%\'', 1), "\n"; } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { echo sprintf('%99999999999d', 1), "\n"; } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+try { echo sprintf('%.*g', -1,0.1), "\n"; } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+echo sprintf("%+f|%+e|%+g|%10.2f|%-10F|%05f|%E|%G", INF, INF, INF, -INF, NAN, -INF, NAN, -INF), "\n";
+try { echo vsprintf("%s %s", [1]); } catch (Throwable $e) { echo get_class($e), ": ", $e->getMessage(), "\n"; }
+echo printf("%05.1f\n", 3), "\n";
+"##;
+    let folder = tempfile::tempdir()?;
+    let view = folder.path().join("view.php");
+    std::fs::write(&view, text)?;
+    let path = view.as_os_str().as_encoded_bytes().to_vec();
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(path)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"run", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    let said = "ab|   ab|ab   |000ab|****ab|ab\n42|   42|42   |-0042|+42|-0007|-3   |xxxx9\n18446744073709551615|ff|FF|10|101|AB\nffffffffffffffff|101       |000000BEEF\n3.141590|2.35|    -3.500|1.1       |-000001.50|+2.0|100000000000000000000.000000\n1.234568e+4|1.230E-4|2e+1|0.000000e+0|-1.000000e+0\n1.0e-5|100000|1.0e+6|-0|1.5E-10|3.14|0.10000000000000000555|0.5|1.0E+100\n0.100000000000000|1.50000000000000000000000000000000000000000000000000000|INF|-INF|NaN|INF|1.0E+25\n7 a 00007\n    1|2   |3.14|   2.500\nArgumentCountError: 4 arguments are required, 3 given\n12 1 350.000000 0  1.5 1\n0.1|0|2|1.00|0.1\nValueError: Unknown format specifier \"#\"\nArgumentCountError: 3 arguments are required, 2 given\nValueError: Unknown format specifier \"y\"\nValueError: Missing format specifier at end of string\nValueError: Argument number specifier must be greater than zero and less than 2147483647\nValueError: Width must be an integer\nValueError: Precision -1 is only supported for %g, %G, %h and %H\nArgumentCountError: 4 arguments are required, 2 given\nValueError: Missing padding character\nValueError: Width must be between 0 and 2147483647\n0.1\nINF|INF|INF|-INF|NaN|-INF|NaN|-INF\nValueError: The arguments array must contain 2 items, 1 given\n003.0\n6\n0\n";
+    assert_eq!(compiled(&program)?, said);
+
+    Ok(())
+}
+
+/// PHP 8.5 prints these.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_text_reads_a_directory_and_moves_in_a_stream() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Made
+{
+    public static function run(string $view): int
+    {
+        require $view;
+        return 0;
+    }
+}
+";
+    let text = r##"<?php
+$d = __DIR__ . '/dirt';
+mkdir($d); file_put_contents("$d/b", "hello\nworld"); file_put_contents("$d/a", "");
+var_dump(scandir($d), scandir($d, 1));
+$h = opendir($d); $seen = [];
+$e = readdir($h); while ($e !== false) { $seen[] = $e; $e = readdir($h); }
+sort($seen); echo json_encode($seen), "\n";
+rewinddir($h); var_dump(is_string(readdir($h))); closedir($h);
+try { readdir($h); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+var_dump(opendir("$d/none"), scandir("$d/none"));
+try { scandir(""); } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+$f = fopen("$d/b", "r+");
+var_dump(fgetc($f), ftell($f), fseek($f, 2, SEEK_CUR), ftell($f), fgetc($f), fseek($f, -5, SEEK_END), fgets($f), fseek($f, -1), ftell($f));
+rewind($f); echo "[", fpassthru($f), "]\n";
+var_dump(ftruncate($f, 3), ftell($f)); rewind($f); var_dump(fread($f, 100), fgetc($f));
+try { ftruncate($f, -1); } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+var_dump(fclose($f));
+unlink("$d/a"); unlink("$d/b"); rmdir($d);
+"##;
+    let folder = tempfile::tempdir()?;
+    let view = folder.path().join("view.php");
+    std::fs::write(&view, text)?;
+    let path = view.as_os_str().as_encoded_bytes().to_vec();
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(path)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"run", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    let said = "array(4) {\n  [0]=>\n  string(1) \".\"\n  [1]=>\n  string(2) \"..\"\n  [2]=>\n  string(1) \"a\"\n  [3]=>\n  string(1) \"b\"\n}\narray(4) {\n  [0]=>\n  string(1) \"b\"\n  [1]=>\n  string(1) \"a\"\n  [2]=>\n  string(2) \"..\"\n  [3]=>\n  string(1) \".\"\n}\n[\".\",\"..\",\"a\",\"b\"]\nbool(true)\nreaddir(): Argument #1 ($dir_handle) must be an open stream resource\n\nWarning: opendir({folder}/dirt/none): Failed to open directory: No such file or directory in {view} on line 10\n\nWarning: scandir({folder}/dirt/none): Failed to open directory: No such file or directory in {view} on line 10\n\nWarning: scandir(): (errno 2): No such file or directory in {view} on line 10\nbool(false)\nbool(false)\nscandir(): Argument #1 ($directory) must not be empty\nstring(1) \"h\"\nint(1)\nint(0)\nint(3)\nstring(1) \"l\"\nint(0)\nstring(5) \"world\"\nint(-1)\nint(11)\n[hello\nworld11]\nbool(true)\nint(11)\nstring(3) \"hel\"\nbool(false)\nftruncate(): Argument #2 ($size) must be greater than or equal to 0\nbool(true)\n0\n";
+    let view = view.canonicalize()?;
+    let folder = view.parent().ok_or("no folder")?.display().to_string();
+    let said = said.replace("{view}", &view.display().to_string()).replace("{folder}", &folder);
+    assert_eq!(compiled(&program)?, said);
+
+    Ok(())
+}
+
+/// PHP 8.5 prints these.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_text_packs_and_unpacks_as_php_does() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Made
+{
+    public static function run(string $view): int
+    {
+        require $view;
+        return 0;
+    }
+}
+";
+    let text = r##"<?php
+try { echo bin2hex(pack("a3A3Z3", "a", "b", "cdef")), "\n"; } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { echo bin2hex(pack("a*A*Z*", "ab", "cd", "ef")), "\n"; } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { echo bin2hex(pack("h3H3", "abc", "abc")), "\n"; } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { echo bin2hex(pack("H*", "0g")), "\n"; } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { echo bin2hex(pack("cCsSnv", -1, 255, -2, 65535, 258, 258)), "\n"; } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { echo bin2hex(pack("iIlLNV", -1, 2, -3, 4, 5, 6)), "\n"; } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { echo bin2hex(pack("qQJP", -1, 2, 3, 4)), "\n"; } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { echo bin2hex(pack("fgGdeE", 1.5, 1.5, 1.5, -2.5, -2.5, -2.5)), "\n"; } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { echo bin2hex(pack("x3a1", "z")), "\n"; } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { echo bin2hex(pack("a4X2a1", "abcd", "Z")), "\n"; } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { echo bin2hex(pack("C@4C", 1, 2)), "\n"; } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { echo bin2hex(pack("C3X2@2", 1,2,3)), "\n"; } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { echo bin2hex(pack("y", 1)), "\n"; } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { echo bin2hex(pack("N")), "\n"; } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { echo bin2hex(pack("a")), "\n"; } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { echo bin2hex(pack("H5", "ab")), "\n"; } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { echo bin2hex(pack("X")), "\n"; } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { echo bin2hex(pack("C", 1, 2)), "\n"; } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+$d = pack("nNa4H4c", 1, 2, "ab ", "beef", -3);
+try { echo json_encode(unpack("nshort/Nlong/a4name/H4hex/clast", $d)), "\n"; } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { echo json_encode(unpack("n/Nb", $d)), "\n"; } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { echo json_encode(unpack("C*", "AB")), "\n"; } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { echo json_encode(unpack("C2x/nrest", "abcd")), "\n"; } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { echo json_encode(unpack("A*t", "hi  \0 ")), "\n"; } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { echo json_encode(unpack("Z*z", "ab\0cd")), "\n"; } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { echo json_encode(unpack("a2/a2", "abcd")), "\n"; } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { echo json_encode(unpack("h*", "\x1f")), "\n"; } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { echo json_encode(unpack("c2/x/C", "\xff\x01\x00\x05")), "\n"; } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { echo json_encode(unpack("@2/a2", "abcd")), "\n"; } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { echo json_encode(unpack("C/X/Cagain", "q")), "\n"; } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { echo json_encode(unpack("N", "ab")), "\n"; } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { echo json_encode(unpack("a5", "ab")), "\n"; } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { echo json_encode(unpack("y", "ab")), "\n"; } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { echo json_encode(unpack("x9", "ab")), "\n"; } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { echo json_encode(unpack("n", "ab", 3)), "\n"; } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { echo json_encode(unpack("n", "xab", 1)), "\n"; } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { echo json_encode(unpack("f1f/gg/Ee", pack("fgE", 0.5, 2, 3))), "\n"; } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { echo json_encode(unpack("s2v", pack("s2", -5, 6))), "\n"; } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { echo json_encode(unpack("C1", "a")), "\n"; } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { echo json_encode(unpack("C1k", "a")), "\n"; } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { echo json_encode(unpack("C2k", "ab")), "\n"; } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { echo json_encode(unpack("Cone/C*", "abc")), "\n"; } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+"##;
+    let folder = tempfile::tempdir()?;
+    let view = folder.path().join("view.php");
+    std::fs::write(&view, text)?;
+    let path = view.as_os_str().as_encoded_bytes().to_vec();
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(path)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"run", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    let said = "610000622020636400\n61626364656600\nba0cabc0\n\nWarning: pack(): Type H: illegal hex digit g in {view} on line 5\n00\nfffffeffffff01020201\nffffffff02000000fdffffff040000000000000506000000\nffffffffffffffff020000000000000000000000000000030400000000000000\n0000c03f0000c03f3fc0000000000000000004c000000000000004c0c004000000000000\n0000007a\n61625a\n0100000002\n0100\nType y: unknown format code\nType N: too few arguments\nType a: not enough arguments\n\nWarning: pack(): Type H: not enough characters in string in {view} on line 17\nab\n\nWarning: pack(): Type X: outside of string in {view} on line 18\n\n\nWarning: pack(): 1 arguments unused in {view} on line 19\n01\n{\"short\":1,\"long\":2,\"name\":\"ab \\u0000\",\"hex\":\"beef\",\"last\":-3}\n{\"1\":1,\"b\":2}\n{\"1\":65,\"2\":66}\n{\"x1\":97,\"x2\":98,\"rest\":25444}\n{\"t\":\"hi\"}\n{\"z\":\"ab\"}\n{\"1\":\"cd\"}\n{\"1\":\"f1\"}\n{\"1\":5,\"2\":1}\n{\"1\":\"cd\"}\n{\"1\":113,\"again\":113}\n\nWarning: unpack(): Type N: not enough input values, need 4 values but only 2 were provided in {view} on line 32\nfalse\n\nWarning: unpack(): Type a: not enough input values, need 5 values but only 2 were provided in {view} on line 33\nfalse\nInvalid format type y\n\nWarning: unpack(): Type x: not enough input values, need 1 values but only 0 were provided in {view} on line 35\nfalse\nunpack(): Argument #3 ($offset) must be contained in argument #2 ($data)\n{\"1\":24930}\n{\"f\":0.5,\"g\":2,\"e\":3}\n{\"v1\":-5,\"v2\":6}\n{\"1\":97}\n{\"k\":97}\n{\"k1\":97,\"k2\":98}\n{\"one\":97,\"1\":98,\"2\":99}\n0\n";
+    let view = view.canonicalize()?;
+    let folder = view.parent().ok_or("no folder")?.display().to_string();
+    let said = said.replace("{view}", &view.display().to_string()).replace("{folder}", &folder);
+    assert_eq!(compiled(&program)?, said);
+
+    Ok(())
+}
+
+/// PHP 8.5 prints these.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_text_links_moves_and_splits_as_php_does() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Made
+{
+    public static function run(string $view): int
+    {
+        require $view;
+        return 0;
+    }
+}
+";
+    let text = "<?php
+$d = sys_get_temp_dir() . \"/zc-fs-\" . getmypid(); mkdir($d); chdir($d);
+var_export([file_put_contents(\"a\", \"hello\"), filesize(\"a\"), symlink(\"a\", \"s\"), readlink(\"s\"), link(\"a\", \"h\"), rename(\"h\", \"r\"), touch(\"t\"), touch(\"a\", 1000000000), filemtime(\"a\"), chmod(\"a\", 0600), fileperms(\"a\") % 512, clearstatcache(), filetype(\"a\"), filetype(\"s\"), filetype(\".\"), fileinode(\"a\") === fileinode(\"r\")]); echo \"\\n\";
+var_dump(filesize(\"no\"), symlink(\"a\", \"s\"), readlink(\"no\"), link(\"no\", \"x\"), rename(\"no\", \"x\"), chmod(\"no\", 0600), touch(\"no/such\"), filetype(\"no\"));
+vprintf(\"%s-%d\\n\", [\"a\", 5]); echo vsprintf(\"%s%s\", [\"c\", \"b\"]), \";\", chunk_split(\"abcd\", 3, \"|\"), \";\", strrchr(\"a/b/c\", \"/\"), var_export(strrchr(\"abc\", \"x\"), true), \";\", strripos(\"abcABC\", \"B\"), var_export(strripos(\"abc\", \"z\"), true), \"\\n\";
+var_export(array_intersect_assoc([\"a\" => \"g\", \"b\" => \"x\", 0 => \"y\"], [\"a\" => \"g\", 0 => \"z\"])); echo \"\\n\";
+echo setlocale(LC_ALL, \"C\"), \";\", setlocale(LC_CTYPE, 0), \";\", \"\\n\";
+foreach ([\"a\", \"s\", \"r\", \"t\"] as $f) { unlink($f); } chdir(\"/\"); rmdir($d);
+try { chunk_split(\"a\", 0); } catch (ValueError $e) { echo $e->getMessage(), \"\\n\"; }
+";
+    let folder = tempfile::tempdir()?;
+    let view = folder.path().join("view.php");
+    std::fs::write(&view, text)?;
+    let path = view.as_os_str().as_encoded_bytes().to_vec();
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(path)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"run", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    let view = view.canonicalize()?.display().to_string();
+    let said = "array (\n  0 => 5,\n  1 => 5,\n  2 => true,\n  3 => 'a',\n  4 => true,\n  5 => true,\n  6 => true,\n  7 => true,\n  8 => 1000000000,\n  9 => true,\n  10 => 384,\n  11 => NULL,\n  12 => 'file',\n  13 => 'link',\n  14 => 'dir',\n  15 => true,\n)\n\nWarning: filesize(): stat failed for no in {view} on line 4\n\nWarning: symlink(): File exists in {view} on line 4\n\nWarning: readlink(): No such file or directory in {view} on line 4\n\nWarning: link(): No such file or directory in {view} on line 4\n\nWarning: rename(no,x): No such file or directory in {view} on line 4\n\nWarning: chmod(): No such file or directory in {view} on line 4\n\nWarning: touch(): Unable to create file no/such because No such file or directory in {view} on line 4\n\nWarning: filetype(): Lstat failed for no in {view} on line 4\nbool(false)\nbool(false)\nbool(false)\nbool(false)\nbool(false)\nbool(false)\nbool(false)\nbool(false)\na-5\ncb;abc|d|;/cfalse;4false\narray (\n  'a' => 'g',\n)\nC;C;\nchunk_split(): Argument #2 ($length) must be greater than 0\n0\n";
+    assert_eq!(compiled(&program)?, said.replace("{view}", &view));
 
     Ok(())
 }
@@ -4275,6 +4581,30 @@ class Made
         $o->nothing = null;
         foreach ($o->nothing as $v) {
         }
+        // A loop in a loop takes no more stack on each turn.
+        $i = 0;
+        while ($i < 1000000) {
+            foreach ([$i] as $v) {
+            }
+            $i++;
+        }
+        // One line reads objects whose properties stand at different places, and reads them after an `unset`.
+        $first = new stdClass;
+        $first->a = 'a1';
+        $first->b = 'b1';
+        $second = new stdClass;
+        $second->b = 'b2';
+        $second->a = 'a2';
+        foreach ([$first, $second, $first] as $each) {
+            $said .= $each->a;
+            $said .= $each->b;
+        }
+        unset($first->a);
+        foreach ([$second, $first, $second] as $each) {
+            $said .= isset($each->a) ? $each->a : '-';
+            $said .= $each->b;
+        }
+        $said .= PHP_EOL;
         try {
             $o->name->a = 1;
         } catch (Error $e) {
@@ -4303,6 +4633,7 @@ class Made
          \nWarning: foreach() argument must be of type array|object, null given in Made.php on line 42\n\
          Ada 4 Ada!\nname;count;inner;Ada!\nyn\nnn\nab\n2\n\
          Only arrays and Traversables can be unpacked, int given\n\
+         a1b1a2b2a1b1a2b2-b1a2b2\n\
          Attempt to assign property \"a\" on string\n"
     );
 
@@ -4350,6 +4681,119 @@ class Walks
 
     let program = Program { classes, functions, main: FunctionId(0) };
     assert_eq!(compiled(&program)?, "2,4,6 yx,dc 2,3,4 2,4,6 2,3 1,2 any all\n0\n");
+
+    Ok(())
+}
+
+/// PHP 8.5 prints these lines.
+#[cfg(feature = "llvm")]
+#[test]
+fn compiled_php_and_a_text_call_a_function_that_never_returns() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br#"<?php
+
+class Stops
+{
+    private static function fail(string $why): never
+    {
+        throw new RuntimeException($why);
+    }
+
+    private static function forgets(): never
+    {
+    }
+
+    private static function half(int $n): int
+    {
+        if ($n % 2 === 0) {
+            return intdiv($n, 2);
+        }
+
+        self::fail("odd $n");
+    }
+
+    public static function start(string $text): int
+    {
+        $said = self::half(8);
+        try {
+            self::half(3);
+        } catch (RuntimeException $error) {
+            $said = $said . " " . $error->getMessage();
+        }
+        try {
+            self::forgets();
+        } catch (TypeError $error) {
+            $said = $said . " " . $error->getMessage();
+        }
+        $halve = function (): never {
+            self::fail("closure");
+        };
+        try {
+            $halve();
+        } catch (RuntimeException $error) {
+            $said = $said . " " . $error->getMessage();
+        }
+        eval($text);
+
+        return 0;
+    }
+}
+"#;
+    let text = r#"function stop(): never {} try { stop(); } catch (TypeError $e) { echo $said, " | ", $e->getMessage(), "\n"; }"#;
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(text.as_bytes().to_vec())]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Stops.php", source)], b"Stops", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    assert_eq!(
+        compiled(&program)?,
+        "4 odd 3 Stops::forgets(): never-returning method must not implicitly return closure | stop(): \
+         never-returning function must not implicitly return\n0\n"
+    );
+
+    Ok(())
+}
+
+/// PHP 8.5 prints this line.
+#[cfg(feature = "llvm")]
+#[test]
+fn two_variables_of_a_function_hold_one_value() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br#"<?php
+
+class Counts
+{
+    private static function counted(int $start): string
+    {
+        $count = &$start;
+        $count = $count + 1;
+        $count++;
+        $count += 10;
+        $text = "a";
+        $same = &$text;
+        $same .= "b";
+        for ($turn = 0; $turn < 3; $turn++) {
+            $text = $text . $turn;
+        }
+
+        return $start . " " . $count . " " . $same;
+    }
+
+    public static function start(string $text): int
+    {
+        eval('function both($given) { $one = &$given; $one = [$one, 2]; return count($given); }');
+        eval($text);
+
+        return 0;
+    }
+}
+"#;
+    let text = r#"echo Counts::counted(5), " ", both(1), "\n";
+function counted(int $start): string { $one = &$start; $one++; return $start; } echo counted(1), "\n";"#;
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(text.as_bytes().to_vec())]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Counts.php", source)], b"Counts", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    assert_eq!(compiled(&program)?, "17 17 ab012 2\n2\n0\n");
 
     Ok(())
 }

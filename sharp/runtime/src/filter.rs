@@ -7,6 +7,7 @@ use crate::url::parse_url;
 
 /// `filter_var` with `FILTER_VALIDATE_BOOLEAN` and `FILTER_NULL_ON_FAILURE`.
 #[must_use]
+#[inline]
 pub fn boolean(text: &[u8]) -> Option<bool> {
     let spaces = |byte: &u8| matches!(byte, b' ' | b'\t' | b'\r' | b'\x0B' | b'\n');
     let start = text.iter().position(|byte| !spaces(byte)).unwrap_or(text.len());
@@ -126,10 +127,15 @@ pub fn hostname(name: &[u8]) -> bool {
             return false;
         };
         let dotted = last == b'-' && end < name.len() && labels.peek().is_none();
+        // A name in ASCII is read in vectors, and the locale is asked only about one that is not.
+        let plain = label.iter().fold(true, |all, &byte| {
+            let held = byte.is_ascii_alphanumeric() || byte == b'-';
+            all & held
+        });
         if label.len() > 63
             || !is_alnum(first)
             || !(is_alnum(last) || dotted)
-            || !label.iter().all(|&byte| is_alnum(byte) || byte == b'-')
+            || !(plain || label.iter().all(|&byte| is_alnum(byte) || byte == b'-'))
         {
             return false;
         }

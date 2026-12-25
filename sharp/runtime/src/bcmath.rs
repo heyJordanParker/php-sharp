@@ -11,6 +11,7 @@ use crate::ValueError;
 /// # Errors
 ///
 /// Returns PHP's `ValueError` for a `scale` outside 0 to 2147483647, and for a text that is no decimal number.
+#[inline]
 pub fn bccomp(first: &[u8], second: &[u8], scale: i64) -> Result<i64, ValueError> {
     let Some(scale) = usize::try_from(scale).ok().filter(|&scale| i32::try_from(scale).is_ok()) else {
         return Err(ValueError("bccomp(): Argument #3 ($scale) must be between 0 and 2147483647"));
@@ -25,6 +26,11 @@ pub fn bccomp(first: &[u8], second: &[u8], scale: i64) -> Result<i64, ValueError
     })
 }
 
+/// Where `byte` is first. A short text is read here, as the call into `memchr` costs more than reading it.
+fn find(byte: u8, text: &[u8]) -> Option<usize> {
+    if text.len() < 32 { text.iter().position(|&read| read == byte) } else { memchr(byte, text) }
+}
+
 /// A decimal number cut to a scale: no leading zeros before the point, and no trailing zeros after it.
 #[derive(PartialEq, Eq)]
 struct Number<'text> {
@@ -34,14 +40,18 @@ struct Number<'text> {
 }
 
 impl<'text> Number<'text> {
-    /// bc_str2num, which reads a text up to its first NUL.
+    /// bc_str2num, which reads a text up to its first NUL. A NUL is no digit, so only a text that is refused is
+    /// searched for one.
     fn read(text: &'text [u8], scale: usize) -> Option<Self> {
-        let text = memchr(0, text).map_or(text, |end| &text[..end]);
+        Self::parse(text, scale).or_else(|| Self::parse(&text[..memchr(0, text)?], scale))
+    }
+
+    fn parse(text: &'text [u8], scale: usize) -> Option<Self> {
         let unsigned = match text {
             [b'+' | b'-', rest @ ..] => rest,
             rest => rest,
         };
-        let (whole, fraction) = match memchr(b'.', unsigned) {
+        let (whole, fraction) = match find(b'.', unsigned) {
             Some(point) => (&unsigned[..point], &unsigned[point + 1..]),
             None => (unsigned, &unsigned[unsigned.len()..]),
         };

@@ -4,8 +4,6 @@ use mago_syntax::cst::Access;
 use mago_syntax::cst::Argument;
 use mago_syntax::cst::ClassLikeMemberSelector;
 use mago_syntax::cst::Expression;
-use mago_syntax::cst::Foreach;
-use mago_syntax::cst::ForeachTarget;
 use mago_syntax::cst::Instantiation;
 use mago_syntax::cst::PropertyAccess;
 use mago_syntax::cst::Variable;
@@ -63,7 +61,7 @@ impl Front<'_> {
     }
 
     /// Whether the expression holds a value of any type, so the program finds its property by name while it runs.
-    fn loose(&self, body: &Body, expression: &Expression<'_>) -> bool {
+    pub(super) fn loose(&self, body: &Body, expression: &Expression<'_>) -> bool {
         match expression {
             Expression::Variable(Variable::Direct(variable)) => {
                 let held = body.names.get(variable.name).and_then(|local| body.locals.get(local.0));
@@ -131,60 +129,6 @@ impl Front<'_> {
         let checked = mir::Expression::Checked(mask, Box::new(made), super::UNTOLD.to_vec(), Vec::new());
 
         mir::Expression::Cast(Type::Array, Box::new(checked))
-    }
-
-    /// The statements of a `foreach` over a value of any type, or none where the loop runs over an array the program
-    /// holds by its type. It reads each entry from the value as the loop reaches it.
-    pub(super) fn loose_each(
-        &mut self,
-        body: &mut Body,
-        each: &Foreach<'_>,
-        written: &mut Vec<mir::Statement>,
-    ) -> Result<bool, Unsupported> {
-        if !self.loose(body, each.expression) {
-            return Ok(false);
-        }
-        let subject = self.value_of(body, each.expression, Type::Mixed)?;
-        let held = body.temporary((Type::Mixed, None));
-        let at = body.temporary((Type::Int, None));
-        written.push(mir::Statement::Set(held, subject));
-        let entry = |symbol: &'static str, at: mir::Expression| {
-            let at = super::boxed(Type::Int, at);
-            mir::Expression::Runtime(symbol, Type::Mixed, vec![mir::Expression::Local(held), at])
-        };
-        let file = mir::Expression::Text(self.file.as_bytes().to_vec());
-        let line = super::boxed(Type::Int, mir::Expression::Int(i64::from(self.line_of(each.expression))));
-        // Only the first step can warn, and it names the line of the `foreach`.
-        let next = |from: mir::Expression| {
-            let from = super::boxed(Type::Int, from);
-            let passed = vec![mir::Expression::Local(held), from, file.clone(), line.clone()];
-            let found = mir::Expression::Runtime("sharp_iteration_next", Type::Mixed, passed);
-            mir::Expression::Cast(Type::Int, Box::new(found))
-        };
-        written.push(mir::Statement::Set(at, next(mir::Expression::Int(0))));
-        let before = body.set.clone();
-        let (key, value) = match &each.target {
-            ForeachTarget::Value(target) => (None, target.value),
-            ForeachTarget::KeyValue(target) => (Some(target.key), target.value),
-        };
-        let mut turn = Vec::new();
-        // PHP writes the value's target before the key's.
-        for (target, symbol) in
-            std::iter::once((value, "sharp_iteration_value")).chain(key.map(|key| (key, "sharp_iteration_key")))
-        {
-            self.written_to(body, target, entry(symbol, mir::Expression::Local(at)), &mut turn)?;
-        }
-        turn.append(&mut self.statements(body, each.body.statements())?);
-        body.set = before;
-        let here = Box::new(mir::Expression::Local(at));
-        let after =
-            mir::Expression::Binary(mir::Binary::Add, Type::Int, here.clone(), Box::new(mir::Expression::Int(1)));
-        let none = Box::new(mir::Expression::Int(0));
-        let condition = mir::Expression::Binary(mir::Binary::LessOrEqual, Type::Int, none, here);
-        let step = vec![mir::Statement::Set(at, next(after))];
-        written.push(mir::Statement::Loop { condition, body: turn, step, test_first: true });
-
-        Ok(true)
     }
 
     /// What a `foreach` of a text runs over, which PHP's warning names by the line of the `foreach`.

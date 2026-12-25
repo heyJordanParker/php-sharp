@@ -123,15 +123,18 @@ impl std::fmt::Display for Unparsed {
 
 impl std::error::Error for Unparsed {}
 
+/// What a text's lowering asks the program it runs in.
+const COMPILED: php::Compiled = php::Compiled { class: names::makes, writes: library::writes };
+
 fn lowered_script(file: &str, text: &[u8]) -> Result<Script, Box<dyn std::error::Error>> {
-    php::lower_script(file, text, names::makes).map_err(|refused| {
+    php::lower_script(file, text, COMPILED).map_err(|refused| {
         let source = [b"<?php ", text].concat();
         unparsed(file, &source).map_or_else(|| refused.into(), Into::into)
     })
 }
 
 fn lowered_file(file: &str, source: &[u8]) -> Result<Script, Box<dyn std::error::Error>> {
-    php::lower_file(file, source, names::makes)
+    php::lower_file(file, source, COMPILED)
         .map_err(|refused| unparsed(file, source).map_or_else(|| refused.into(), Into::into))
 }
 
