@@ -237,6 +237,120 @@ fn arguments(value: &[u8]) -> Vec<&[u8]> {
     found
 }
 
+/// The parts of `value` between each `separator` that stands in no bracket, with the space beside it left out.
+fn split(value: &[u8], separator: u8) -> Vec<&[u8]> {
+    let mut found = Vec::new();
+    let (mut open, mut from) = (0usize, 0);
+    for (index, byte) in value.iter().enumerate() {
+        match byte {
+            b'<' | b'(' | b'[' => open += 1,
+            b'>' | b')' | b']' => open = open.saturating_sub(1),
+            byte if *byte == separator && open == 0 => {
+                found.push(value[from..index].trim_ascii());
+                from = index + 1;
+            }
+            _ => {}
+        }
+    }
+    found.push(value[from..].trim_ascii());
+
+    found
+}
+
+/// The kind of the type, as `TypeKind` names it.
+fn kind(value: &[u8]) -> &'static str {
+    if parameter(value).is_some() {
+        return "TypeParameter";
+    }
+    let value = without_null(value);
+    if split(value, b'|').len() > 1 {
+        "Union"
+    } else if split(value, b'&').len() > 1 {
+        "Intersection"
+    } else if value.starts_with(b"[") {
+        "Tuple"
+    } else if value.starts_with(b"Function<") || value == b"callable" {
+        "Function"
+    } else {
+        "Named"
+    }
+}
+
+/// The class values a union, an intersection or a function type is made of, a function's result before its
+/// parameters.
+fn parts(value: &[u8]) -> Vec<&[u8]> {
+    let bare = without_null(value);
+    match kind(value) {
+        "Union" => split(bare, b'|'),
+        "Intersection" => split(bare, b'&'),
+        "Function" => {
+            let inner = bare.strip_prefix(b"Function<").and_then(|inner| inner.strip_suffix(b")>"));
+            // The parameters open at the last `(` that closes at the end.
+            let opened = inner.and_then(|inner| {
+                let mut open = 0usize;
+                let at = inner.iter().rposition(|byte| match byte {
+                    b')' => {
+                        open += 1;
+                        false
+                    }
+                    b'(' if open == 0 => true,
+                    b'(' => {
+                        open -= 1;
+                        false
+                    }
+                    _ => false,
+                })?;
+
+                Some((&inner[..at], &inner[at + 1..]))
+            });
+            let Some((returns, parameters)) = opened else {
+                return vec![b"Any?"];
+            };
+            let parameters = split(parameters, b',').into_iter().filter(|parameter| !parameter.is_empty());
+
+            std::iter::once(returns).chain(parameters).collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
+/// The kind of the type, as `TypeKind` names it.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_class_kind(value: ManuallyDrop<Text>) -> Text {
+    Text::new(kind(&value).as_bytes().to_vec())
+}
+
+/// The class values the type is made of.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_class_parts(value: ManuallyDrop<Text>) -> List<Text> {
+    List::new(parts(&value).into_iter().map(|part| Text::new(part.to_vec())).collect())
+}
+
+/// The parts of the type from the one at `from`, where it is of the kind, and none otherwise.
+fn parts_of(value: &[u8], wanted: &str, from: usize) -> List<Text> {
+    let found = if kind(value) == wanted { parts(value) } else { Vec::new() };
+
+    List::new(found.into_iter().skip(from).map(|part| Text::new(part.to_vec())).collect())
+}
+
+/// The class values of a function type's parameters.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_class_parameter_types(value: ManuallyDrop<Text>) -> List<Text> {
+    parts_of(&value, "Function", 1)
+}
+
+/// The class values of a union's members.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_class_union_members(value: ManuallyDrop<Text>) -> List<Text> {
+    parts_of(&value, "Union", 0)
+}
+
+/// The class values of an intersection's members.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_class_intersection_members(value: ManuallyDrop<Text>) -> List<Text> {
+    parts_of(&value, "Intersection", 0)
+}
+
 /// Whether the type takes null.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_class_is_nullable(value: ManuallyDrop<Text>) -> bool {
