@@ -2,8 +2,6 @@
 //! `filter_var`'s hostname check answer 70,000 random inputs, long enough for their vector paths where they have one, as PHP 8.5 does.
 //! `byte_loops.php` makes the same inputs and prints each digest.
 
-use std::fmt::Write;
-
 use sha2::Digest;
 use sha2::Sha256;
 use sharp_runtime::Scalar;
@@ -135,14 +133,7 @@ fn byte_loops_answer_random_inputs_as_php_does() {
         answers[5].update(joined);
         answers[6].update(format!("i{};", u8::from(filter::hostname(&inputs.name()))));
     }
-    let digests = answers.map(|answer| {
-        answer.finalize().iter().fold(String::new(), |mut hex, byte| {
-            let Ok(()) = write!(hex, "{byte:02x}") else {
-                panic!("a string takes every write");
-            };
-            hex
-        })
-    });
+    let digests = answers.map(|answer| crate::hex(answer.finalize()));
 
     assert_eq!(digests, PHP.map(|(_, digest)| digest.to_owned()));
 }
