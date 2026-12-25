@@ -21137,18 +21137,21 @@ static void sharp_dispatch(zval *event, zend_string *id, zval *result)
 	sharp_listener_result(result);
 }
 
-/* The newest hold, which the next emit joins, or NULL while no Database.transaction is open. */
-static zval *sharp_newest_hold(void)
+/* The hold an emit by the code that runs `execute_data` joins, which its transaction's chain names under
+ * `sharp.emits`, or NULL outside every Database.transaction. */
+static zval *sharp_open_hold(zend_execute_data *execute_data)
 {
-	uint32_t holds = zend_hash_num_elements(&SHARP_G(held_emits));
+	zend_string *key = ZSTR_INIT_LITERAL("sharp.emits", false);
+	zval *named = sharp_scope_value(execute_data, key);
+	zend_string_release(key);
 
-	return holds ? zend_hash_index_find(&SHARP_G(held_emits), holds - 1) : NULL;
+	return named ? zend_hash_index_find(&SHARP_G(held_emits), Z_LVAL_P(named)) : NULL;
 }
 
 /* emit hands the event to the app's dispatcher, which sees every event, one no listener hears included, whoever
  * emits it: an app class, a PHP# package in vendor/ or plain PHP, and gives the Async<void> `await emit` awaits, which
- * runs the listeners. While a Database.transaction is open, spec section 29, the event waits in its hold instead, so
- * every dispatcher, the app's own included, hears only emits that landed, and the Async ends at once. */
+ * runs the listeners. In a Database.transaction, spec section 29, the event waits in its hold instead, so every
+ * dispatcher, the app's own included, hears only emits that landed, and the Async ends at once. */
 ZEND_FUNCTION(Sharp_Internal_emit)
 {
 	zval *event, *hold, held;
@@ -21159,7 +21162,7 @@ ZEND_FUNCTION(Sharp_Internal_emit)
 		Z_PARAM_STR(id)
 	ZEND_PARSE_PARAMETERS_END();
 
-	hold = sharp_newest_hold();
+	hold = sharp_open_hold(execute_data);
 	if (!hold) {
 		sharp_dispatch(event, id, return_value);
 		return;
@@ -21172,7 +21175,7 @@ ZEND_FUNCTION(Sharp_Internal_emit)
 	sharp_emitted("none", sizeof("none") - 1, NULL, return_value);
 }
 
-/* Opens a hold for the transaction Database.transaction begins, inside any hold already open. */
+/* Opens a hold for the transaction Database.transaction begins, and gives the number that names it. */
 ZEND_FUNCTION(Sharp_Internal_holdEmits)
 {
 	zval hold;
@@ -21180,39 +21183,43 @@ ZEND_FUNCTION(Sharp_Internal_holdEmits)
 	ZEND_PARSE_PARAMETERS_NONE();
 
 	array_init(&hold);
-	zend_hash_index_update(&SHARP_G(held_emits), zend_hash_num_elements(&SHARP_G(held_emits)), &hold);
+	zend_hash_next_index_insert(&SHARP_G(held_emits), &hold);
+	RETURN_LONG(SHARP_G(held_emits).nNextFreeElement - 1);
 }
 
-/* Closes the newest hold into `hold`, false when none is open. */
-static bool sharp_close_hold(zval *hold)
+/* Closes the hold `number` names into `hold`, false when it is not open. */
+static bool sharp_close_hold(zend_long number, zval *hold)
 {
-	uint32_t holds = zend_hash_num_elements(&SHARP_G(held_emits));
+	zval *open = zend_hash_index_find(&SHARP_G(held_emits), number);
 
-	if (!holds) {
+	if (!open) {
 		sharp_throw_invalid_operation("No emit is held: Database.transaction opens the hold each release or drop closes.");
 		return false;
 	}
-	ZVAL_COPY(hold, zend_hash_index_find(&SHARP_G(held_emits), holds - 1));
-	zend_hash_index_del(&SHARP_G(held_emits), holds - 1);
+	ZVAL_COPY(hold, open);
+	zend_hash_index_del(&SHARP_G(held_emits), number);
 
 	return true;
 }
 
-/* Closes the newest hold once its transaction commits: each emit it held joins the hold around it, or, when none is
- * open, reaches the app's dispatcher in emit order. Gives the Async<void> Database.transaction awaits, which runs each
- * dispatch in order, so an exception a dispatch throws drops the emits after it. */
+/* Closes a hold once its transaction commits: each emit it held joins the hold of the transaction around this one, or,
+ * when there is none, reaches the app's dispatcher in emit order. Gives the Async<void> Database.transaction awaits,
+ * which runs each dispatch in order, so an exception a dispatch throws drops the emits after it. */
 ZEND_FUNCTION(Sharp_Internal_releaseEmits)
 {
+	zend_long number;
 	zval hold, *held, dispatches, dispatched;
 
-	ZEND_PARSE_PARAMETERS_NONE();
+	ZEND_PARSE_PARAMETERS_START(1, 1)
+		Z_PARAM_LONG(number)
+	ZEND_PARSE_PARAMETERS_END();
 
-	if (!sharp_close_hold(&hold)) {
+	if (!sharp_close_hold(number, &hold)) {
 		RETURN_THROWS();
 	}
 	array_init(&dispatches);
 	ZEND_HASH_FOREACH_VAL(Z_ARRVAL(hold), held) {
-		zval *outer = sharp_newest_hold();
+		zval *outer = sharp_open_hold(execute_data);
 		if (outer) {
 			Z_TRY_ADDREF_P(held);
 			add_next_index_zval(outer, held);
@@ -21232,14 +21239,17 @@ ZEND_FUNCTION(Sharp_Internal_releaseEmits)
 	zval_ptr_dtor(&dispatches);
 }
 
-/* Closes the newest hold once its transaction rolls back, so no dispatcher hears the emits it held. */
+/* Closes a hold once its transaction rolls back, so no dispatcher hears the emits it held. */
 ZEND_FUNCTION(Sharp_Internal_dropEmits)
 {
+	zend_long number;
 	zval hold;
 
-	ZEND_PARSE_PARAMETERS_NONE();
+	ZEND_PARSE_PARAMETERS_START(1, 1)
+		Z_PARAM_LONG(number)
+	ZEND_PARSE_PARAMETERS_END();
 
-	if (!sharp_close_hold(&hold)) {
+	if (!sharp_close_hold(number, &hold)) {
 		RETURN_THROWS();
 	}
 	zval_ptr_dtor(&hold);
