@@ -15,6 +15,7 @@ use std::sync::RwLock;
 use crate::classes::fiber;
 use crate::classes::array_object;
 use crate::classes::linked_list;
+use crate::classes::object_storage;
 use crate::classes::reflection_class;
 use crate::classes::reflection_function;
 use crate::classes::reflection_property;
@@ -278,6 +279,10 @@ static NAMES: LazyLock<RwLock<Names>> = LazyLock::new(|| {
             held.parent = folded(linked_list::LIST_CLASS.name);
         }
     }
+    names.declare_built_in(&object_storage::CLASS);
+    let above = [b"Iterator".as_slice(), b"Traversable", b"ArrayAccess", b"Countable"].map(<[u8]>::to_vec);
+    let above = names.listed(&above);
+    names.classes.entry(folded(object_storage::CLASS.name)).or_default().above = above;
     for (name, call) in linked_list::QUEUE_METHODS {
         names.declare_built_in_method(linked_list::QUEUE_CLASS.name, name, call, true);
     }
