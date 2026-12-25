@@ -10,6 +10,7 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
 use std::process::Output;
+use std::process::Stdio;
 
 use mago_database::process;
 use mago_sharp_lean::PACKAGE_FOLDER;
@@ -184,6 +185,8 @@ fn compile_proves_two_stale_law_files_and_refuses_each_one_whose_method_breaks_i
 struct RunnerRequest {
     /// Each generated module's name and source.
     modules: Vec<(String, String)>,
+    /// The request's bytes before its checks, which a test keeps to ask the runner about the same modules.
+    through_modules: Vec<u8>,
 }
 
 /// The request of the one runner `counting_cache` started in `folder`: its header and the threads and the heartbeats of
@@ -209,6 +212,7 @@ fn runner_request(folder: &Path) -> RunnerRequest {
         string(&mut at);
     }
     let modules = (0..length(&mut at)).map(|_| (string(&mut at), string(&mut at))).collect();
+    let through_modules = request[..at].to_vec();
     for _ in 0..length(&mut at) {
         for _ in 0..length(&mut at) {
             string(&mut at);
@@ -223,7 +227,7 @@ fn runner_request(folder: &Path) -> RunnerRequest {
     }
     assert_eq!(at, request.len(), "the request ends after its checks");
 
-    RunnerRequest { modules }
+    RunnerRequest { modules, through_modules }
 }
 
 /// The generated Lean module of `name` in the request of the one runner `counting_cache` started in `folder`.
@@ -1453,6 +1457,73 @@ fn a_law_over_a_struct_reads_the_checks_of_the_instant_its_field_holds() {
 
     assert!(output.status.success(), "{}", printed(&output));
     assert!(generation_file(&compiled(root, "app/Shared/Slot.sharp")).is_some());
+}
+
+/// The precondition of an enum case's nullable field quantifies over a variable of its own, apart from the case's
+/// fields, so it reads only the value the field holds. Sharing a field's name, it said that every `Span` keeps the
+/// checks of `Span`'s constructor, which is false, and any claim about the case followed from it.
+#[cfg(unix)]
+#[test]
+fn a_precondition_of_a_case_s_nullable_field_says_nothing_of_other_values() {
+    let directory = lawful_project(&[
+        (
+            "app/Shared/Post.sharp",
+            "namespace App.Shared;\n\npublic enum Post\n{\n    case Draft;\n    case Published(string id, Span? at);\n\n    public bool isDraft() => this is Post.Draft;\n\n    law aPostThatIsNotPublishedIsADraft(Post post) => post is Post.Published || post.isDraft();\n}\n",
+        ),
+        (
+            "app/Shared/Span.sharp",
+            "namespace App.Shared;\n\npublic class Span\n{\n    public Span(\n        public int length { get; },\n    ) {\n        if (length < 0) {\n            throw new ArgumentException(\"negative\");\n        }\n    }\n}\n",
+        ),
+    ]);
+    let lake = tempfile::tempdir().unwrap();
+    let cache = counting_cache(lake.path());
+
+    let output = process::output(command(directory.path(), "never").env("XDG_CACHE_HOME", &cache)).unwrap();
+
+    assert!(output.status.success(), "{}", printed(&output));
+    let modules = runner_request(lake.path()).modules;
+    let post = &modules.iter().find(|(module, _)| module == "Code.«App».«Shared».«Post»").unwrap().1;
+    assert!(
+        post.contains(
+            "| (.«Published» «$1» «$2») => (∀ «$3», «$2» = some «$3» → («App».«Shared».«Span».«$valid» «$3»))"
+        ),
+        "{post}"
+    );
+
+    // Lean refuses a proof that every `Span` is valid from the precondition of a published post that holds none. The
+    // test asks the law checker itself, with the modules the compile gave it and that proof as the one theorem to check.
+    let proof = "theorem every.proof (id : _) (published : «App».«Shared».«Post».«$valid» (.«Published» id none))\n    (span : «App».«Shared».«Span») : «App».«Shared».«Span».«$valid» span :=\n  published span rfl";
+    let mut asked = runner_request(lake.path()).through_modules;
+    let string = |asked: &mut Vec<u8>, text: &str| {
+        asked.extend(u32::try_from(text.len()).unwrap().to_be_bytes());
+        asked.extend(text.as_bytes());
+    };
+    let one = |asked: &mut Vec<u8>| asked.extend(1_u32.to_be_bytes());
+    one(&mut asked);
+    one(&mut asked);
+    string(&mut asked, "Code.«App».«Shared».«Post»");
+    one(&mut asked);
+    string(&mut asked, "every");
+    string(&mut asked, proof);
+    string(&mut asked, "");
+    asked.push(1);
+    string(&mut asked, "");
+    std::fs::write(lake.path().join("asked"), asked).unwrap();
+    let library = std::fs::read_dir(cache.join("mago/lean"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|build| build.is_dir())
+        .unwrap();
+    // `spawn` keeps the standard input the request comes on, which `output` closes.
+    let mut runner = Command::new(library.join(".lake/build/bin/sharp-lean"));
+    runner.stdin(std::fs::File::open(lake.path().join("asked")).unwrap());
+    runner.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let answer = process::spawn(&mut runner).unwrap().wait_with_output().unwrap();
+
+    // The answer is its header, one check's index, its kind, one judgment, and that judgment's kind, 3 for a proof
+    // Lean rejects, and 0 for a theorem proved.
+    assert_eq!(answer.stdout.get(25), Some(&3), "{}", printed(&answer));
+    assert!(String::from_utf8_lossy(&answer.stdout).contains("mismatch"), "{}", printed(&answer));
 }
 
 /// A move starts from a case whose `Instant`s keep `Instant`'s checks, so an invariant that a clock's time never
