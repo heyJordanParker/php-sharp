@@ -2729,6 +2729,10 @@ class Counted {
 }
 function many() { yield from new Counted(); }
 foreach (many() as $k => $v) { echo "$k=$v "; }
+function held($say) { try { $self = yield 1; yield 2; } finally { echo $say; } }
+function leave($say) { $g = held($say); $g->current(); $g->send($g); }
+for ($i = 0; $i < 20000; $i++) { leave($i == 0 ? "closed " : ""); }
+echo "end", PHP_EOL;
 "#;
     let call = Expression::Call(FunctionId(1), vec![Expression::Text(text.as_bytes().to_vec())]);
     let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"start", 1)?;
@@ -2739,7 +2743,7 @@ foreach (many() as $k => $v) { echo "$k=$v "; }
         compiled(&program)?,
         "0:5 1:6 2:7 123 done 60\n0=7 1=8 2=9 k=3 a=1 b=2 \n24 1 thrown in finally Cannot rewind a generator that was already run\n\
          inner x\nCannot get return value of a generator that hasn't returned\n\
-         1 finally after\nfinally after in out 1\na=1 b=2 0\n"
+         1 finally after\nfinally after in out 1\na=1 b=2 closed end\n0\n"
     );
 
     Ok(())
