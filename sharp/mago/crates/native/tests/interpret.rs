@@ -1468,6 +1468,15 @@ try {
     echo $e->getMessage(), ';';
 }
 echo strlen(null), str_repeat('a', '2'), print_r([1], true), count(range('a', 'c')), PHP_EOL;
+function odd($n) {
+    return $n % 2 == 1;
+}
+echo implode(',', array_filter([1, 2, 3], 'odd')), ';', array_any([2, 4], 'odd') ? 'any' : 'none', ';';
+echo implode(',', array_diff([1, 2, 3], [2])), ';', str_pad('a', 3, '-'), ';', dirname('/a/b/c'), ';', hexdec('ff');
+echo ';', strstr('name@host', '@'), ';', stripos('abc', 'z') === false ? 'no' : 'yes', PHP_EOL;
+echo count(array_flip([1.5]));
+error_reporting(0);
+echo count(array_flip([1.5])), PHP_EOL;
 ";
     let folder = tempfile::tempdir()?;
     let view = folder.path().join("view.php");
@@ -1478,14 +1487,20 @@ echo strlen(null), str_repeat('a', '2'), print_r([1], true), count(range('a', 'c
     functions.insert(0, printing(call));
 
     let program = Program { classes, functions, main: FunctionId(0) };
-    let said = concat!(
+    let said = format!(
+        concat!(
         "strlen() expects exactly 1 argument, 0 given;",
         "strlen() expects exactly 1 argument, 2 given;",
         "str_repeat() expects exactly 2 arguments, 1 given;",
         "strlen(): Argument #1 ($string) must be of type string, array given;",
         "str_repeat(): Argument #2 ($times) must be of type int, string given;",
         "array_values(): Argument #1 ($array) must be of type array, int given;",
-        "0aaArray\n(\n    [0] => 1\n)\n3\n0\n",
+        "0aaArray\n(\n    [0] => 1\n)\n3\n",
+        "1,3;none;1,3;a--;/a/b;255;@host;no\n",
+        "\nWarning: array_flip(): Can only flip string and integer values, entry skipped in {} on line 39\n",
+        "00\n0\n",
+        ),
+        view.canonicalize()?.display()
     );
     assert_eq!(compiled(&program)?, said);
 
