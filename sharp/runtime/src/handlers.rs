@@ -171,7 +171,7 @@ fn same(first: &Mixed, second: &Mixed) -> bool {
 /// Asks each loader for the class of the name, until the program declares it or one throws.
 pub fn load_class(name: &[u8]) {
     // A program with no loader pays no more than this.
-    if LOADERS.with_borrow(Vec::is_empty) || names::has_class(name) {
+    if LOADERS.with_borrow(Vec::is_empty) || names::knows(name) {
         return;
     }
     let folded = name.to_ascii_lowercase();
@@ -181,7 +181,7 @@ pub fn load_class(name: &[u8]) {
     LOADING.with_borrow_mut(|loading| loading.push(folded));
     for loader in loaders() {
         drop(names::call_value(&loader, vec![Mixed::text(name)]));
-        if crate::throw::throwing() || names::has_class(name) {
+        if crate::throw::throwing() || names::knows(name) {
             break;
         }
     }
