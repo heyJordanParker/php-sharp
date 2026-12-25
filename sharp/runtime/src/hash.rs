@@ -1,32 +1,390 @@
-//! ext/hash's `hash` and `hash_equals`.
+//! ext/hash: its algorithms, HMAC, PBKDF2 and HKDF. The algorithms are ext/hash's own C, which build.rs compiles, but
+//! for MD5 and SHA-2, which crates answer with the CPU's own instructions for them.
+
+use std::ffi::CStr;
+use std::ffi::c_char;
+use std::ffi::c_void;
 
 use sha2::Digest;
+use sha2::Sha224;
 use sha2::Sha256;
+use sha2::Sha384;
 use sha2::Sha512;
+use sha2::Sha512_224;
+use sha2::Sha512_256;
 
 use crate::ValueError;
 use crate::string::bin2hex;
+
+/// ext/hash's `php_hash_ops`.
+#[repr(C)]
+struct Ops {
+    algo: *const c_char,
+    init: unsafe extern "C" fn(*mut c_void, *mut Table),
+    update: unsafe extern "C" fn(*mut c_void, *const u8, usize),
+    finish: unsafe extern "C" fn(*mut u8, *mut c_void),
+    copy: *const c_void,
+    serialize: *const c_void,
+    unserialize: *const c_void,
+    serialize_spec: *const c_char,
+    digest_size: usize,
+    block_size: usize,
+    context_size: usize,
+    is_crypto: u32,
+    context_align: usize,
+}
+
+/// src/engine/hash.h's `zend_string`, `zval` and `HashTable`.
+#[repr(C)]
+struct Zstring {
+    len: usize,
+    val: *const u8,
+}
+
+#[repr(C)]
+struct Zval {
+    kind: i32,
+    long: i64,
+    text: *mut Zstring,
+}
+
+#[repr(C)]
+struct Table {
+    seed: *mut Zval,
+    secret: *mut Zval,
+}
+
+/// The most strictly aligned state among the algorithms is XXH3's, at 64 bytes.
+#[derive(Clone)]
+#[repr(C, align(64))]
+struct Block([u8; 64]);
+
+/// One of the `seed` and `secret` options of a call.
+pub enum Setting<'option> {
+    Int(i64),
+    Text(&'option [u8]),
+}
+
+#[derive(Clone, Copy)]
+enum Kind {
+    Crate(fn(&[&[u8]]) -> Vec<u8>, usize),
+    Engine(&'static Ops),
+}
+
+/// One algorithm of `hash_algos`.
+#[derive(Clone, Copy)]
+pub struct Algorithm(Kind);
+
+fn digested<D>(parts: &[&[u8]]) -> Vec<u8>
+where
+    D: Digest,
+{
+    let mut digest = D::new();
+    for part in parts {
+        digest.update(part);
+    }
+
+    digest.finalize().to_vec()
+}
+
+fn md5_of(parts: &[&[u8]]) -> Vec<u8> {
+    let mut digest = <md5::Md5 as md5::Digest>::new();
+    for part in parts {
+        md5::Digest::update(&mut digest, part);
+    }
+
+    md5::Digest::finalize(digest).to_vec()
+}
+
+macro_rules! algorithms {
+    ($($before:literal => $first:ident),*; $($name:literal => $symbol:ident),*) => {
+        unsafe extern "C" {
+            $(static $first: Ops;)*
+            $(static $symbol: Ops;)*
+        }
+
+        /// The names `hash_algos` answers, in its order.
+        #[must_use]
+        pub fn algorithms() -> Vec<(&'static str, Algorithm)> {
+            let engine = |ops: &'static Ops| Algorithm(Kind::Engine(ops));
+            let crated = |of: fn(&[&[u8]]) -> Vec<u8>, block| Algorithm(Kind::Crate(of, block));
+            // SAFETY: ext/hash defines each table as a constant.
+            unsafe {
+                let mut algorithms = vec![
+                    $(($before, engine(&$first)),)*
+                    ("md5", crated(md5_of, 64)),
+                    ("sha1", engine(&php_hash_sha1_ops)),
+                    ("sha224", crated(digested::<Sha224>, 64)),
+                    ("sha256", crated(digested::<Sha256>, 64)),
+                    ("sha384", crated(digested::<Sha384>, 128)),
+                    ("sha512/224", crated(digested::<Sha512_224>, 128)),
+                    ("sha512/256", crated(digested::<Sha512_256>, 128)),
+                    ("sha512", crated(digested::<Sha512>, 128)),
+                    $(($name, engine(&$symbol)),)*
+                ];
+                // PHP lists Snefru under a second name, right after its first.
+                if let Some(at) = algorithms.iter().position(|&(name, _)| name == "snefru") {
+                    algorithms.insert(at + 1, ("snefru256", algorithms[at].1));
+                }
+
+                algorithms
+            }
+        }
+    };
+}
+
+unsafe extern "C" {
+    static php_hash_sha1_ops: Ops;
+}
+
+algorithms! {
+    "md2" => php_hash_md2_ops,
+    "md4" => php_hash_md4_ops;
+    "sha3-224" => php_hash_sha3_224_ops,
+    "sha3-256" => php_hash_sha3_256_ops,
+    "sha3-384" => php_hash_sha3_384_ops,
+    "sha3-512" => php_hash_sha3_512_ops,
+    "ripemd128" => php_hash_ripemd128_ops,
+    "ripemd160" => php_hash_ripemd160_ops,
+    "ripemd256" => php_hash_ripemd256_ops,
+    "ripemd320" => php_hash_ripemd320_ops,
+    "whirlpool" => php_hash_whirlpool_ops,
+    "tiger128,3" => php_hash_3tiger128_ops,
+    "tiger160,3" => php_hash_3tiger160_ops,
+    "tiger192,3" => php_hash_3tiger192_ops,
+    "tiger128,4" => php_hash_4tiger128_ops,
+    "tiger160,4" => php_hash_4tiger160_ops,
+    "tiger192,4" => php_hash_4tiger192_ops,
+    "snefru" => php_hash_snefru_ops,
+    "gost" => php_hash_gost_ops,
+    "gost-crypto" => php_hash_gost_crypto_ops,
+    "adler32" => php_hash_adler32_ops,
+    "crc32" => php_hash_crc32_ops,
+    "crc32b" => php_hash_crc32b_ops,
+    "crc32c" => php_hash_crc32c_ops,
+    "fnv132" => php_hash_fnv132_ops,
+    "fnv1a32" => php_hash_fnv1a32_ops,
+    "fnv164" => php_hash_fnv164_ops,
+    "fnv1a64" => php_hash_fnv1a64_ops,
+    "joaat" => php_hash_joaat_ops,
+    "murmur3a" => php_hash_murmur3a_ops,
+    "murmur3c" => php_hash_murmur3c_ops,
+    "murmur3f" => php_hash_murmur3f_ops,
+    "xxh32" => php_hash_xxh32_ops,
+    "xxh64" => php_hash_xxh64_ops,
+    "xxh3" => php_hash_xxh3_64_ops,
+    "xxh128" => php_hash_xxh3_128_ops,
+    "haval128,3" => php_hash_3haval128_ops,
+    "haval160,3" => php_hash_3haval160_ops,
+    "haval192,3" => php_hash_3haval192_ops,
+    "haval224,3" => php_hash_3haval224_ops,
+    "haval256,3" => php_hash_3haval256_ops,
+    "haval128,4" => php_hash_4haval128_ops,
+    "haval160,4" => php_hash_4haval160_ops,
+    "haval192,4" => php_hash_4haval192_ops,
+    "haval224,4" => php_hash_4haval224_ops,
+    "haval256,4" => php_hash_4haval256_ops,
+    "haval128,5" => php_hash_5haval128_ops,
+    "haval160,5" => php_hash_5haval160_ops,
+    "haval192,5" => php_hash_5haval192_ops,
+    "haval224,5" => php_hash_5haval224_ops,
+    "haval256,5" => php_hash_5haval256_ops
+}
+
+impl Algorithm {
+    /// The algorithm of a name, whatever its case.
+    #[must_use]
+    pub fn named(name: &[u8]) -> Option<Self> {
+        algorithms().into_iter().find(|(known, _)| name.eq_ignore_ascii_case(known.as_bytes())).map(|(_, found)| found)
+    }
+
+    /// Whether `hash_hmac` takes it.
+    #[must_use]
+    pub fn cryptographic(self) -> bool {
+        match self.0 {
+            Kind::Crate(..) => true,
+            Kind::Engine(ops) => ops.is_crypto & 1 == 1,
+        }
+    }
+
+    fn block_size(self) -> usize {
+        match self.0 {
+            Kind::Crate(_, block) => block,
+            Kind::Engine(ops) => ops.block_size,
+        }
+    }
+
+    /// The digest of `parts`, one after the other.
+    #[must_use]
+    pub fn digest(self, parts: &[&[u8]]) -> Vec<u8> {
+        match self.0 {
+            Kind::Crate(of, _) => of(parts),
+            Kind::Engine(ops) => engine(ops, parts, None, None).unwrap_or_default(),
+        }
+    }
+
+    /// [`Algorithm::digest`] under the `seed` or `secret` options, which only MurmurHash and xxHash read.
+    ///
+    /// # Errors
+    ///
+    /// Returns what the algorithm throws over its options.
+    pub fn digest_with(
+        self,
+        data: &[u8],
+        seed: Option<Setting<'_>>,
+        secret: Option<Setting<'_>>,
+    ) -> Result<Vec<u8>, String> {
+        match self.0 {
+            Kind::Crate(of, _) => Ok(of(&[data])),
+            Kind::Engine(ops) => engine(ops, &[data], seed, secret),
+        }
+    }
+
+    /// PHP's `hash_hmac`, in bytes.
+    #[must_use]
+    pub fn hmac(self, key: &[u8], parts: &[&[u8]]) -> Vec<u8> {
+        let block = self.block_size();
+        let mut padded = if key.len() > block { self.digest(&[key]) } else { key.to_vec() };
+        padded.resize(block, 0);
+        for byte in &mut padded {
+            *byte ^= 0x36;
+        }
+        let mut hashed = vec![padded.as_slice()];
+        hashed.extend_from_slice(parts);
+        let inner = self.digest(&hashed);
+        for byte in &mut padded {
+            *byte ^= 0x36 ^ 0x5c;
+        }
+
+        self.digest(&[&padded, &inner])
+    }
+
+    /// PHP's `hash_pbkdf2`, `size` bytes of it, or one digest where `size` is 0.
+    #[must_use]
+    pub fn pbkdf2(self, password: &[u8], salt: &[u8], iterations: i64, size: usize) -> Vec<u8> {
+        let mut derived = Vec::with_capacity(size);
+        let mut block: u32 = 1;
+        loop {
+            let mut digest = self.hmac(password, &[salt, &[24, 16, 8, 0].map(|shift| (block >> shift) as u8)]);
+            let mut mixed = digest.clone();
+            for _ in 1..iterations {
+                digest = self.hmac(password, &[&digest]);
+                mixed.iter_mut().zip(&digest).for_each(|(into, from)| *into ^= from);
+            }
+            derived.extend_from_slice(&mixed);
+            if derived.len() >= size {
+                break;
+            }
+            block = block.wrapping_add(1);
+        }
+        if size != 0 {
+            derived.truncate(size);
+        }
+
+        derived
+    }
+
+    /// PHP's `hash_hkdf`, `size` bytes of it, or one digest where `size` is 0.
+    #[must_use]
+    pub fn hkdf(self, key: &[u8], size: usize, info: &[u8], salt: &[u8]) -> Vec<u8> {
+        let extracted = self.hmac(salt, &[key]);
+        let size = if size == 0 { extracted.len() } else { size };
+        let mut derived = Vec::with_capacity(size);
+        let mut digest = Vec::new();
+        let mut round: u8 = 1;
+        while derived.len() < size {
+            digest = self.hmac(&extracted, &[&digest, info, &[round]]);
+            derived.extend_from_slice(&digest);
+            round = round.wrapping_add(1);
+        }
+        derived.truncate(size);
+
+        derived
+    }
+
+    /// The size of a digest.
+    #[must_use]
+    pub fn size(self) -> usize {
+        match self.0 {
+            Kind::Crate(of, _) => of(&[]).len(),
+            Kind::Engine(ops) => ops.digest_size,
+        }
+    }
+}
+
+fn engine(
+    ops: &Ops,
+    parts: &[&[u8]],
+    seed: Option<Setting<'_>>,
+    secret: Option<Setting<'_>>,
+) -> Result<Vec<u8>, String> {
+    let mut context = vec![Block([0; 64]); ops.context_size.div_ceil(64).max(1)];
+    let context = context.as_mut_ptr().cast::<c_void>();
+    let mut texts = [Zstring { len: 0, val: std::ptr::null() }, Zstring { len: 0, val: std::ptr::null() }];
+    let [seed_text, secret_text] = &mut texts;
+    let held = |setting: Option<Setting<'_>>, text: &mut Zstring| {
+        setting.map(|setting| match setting {
+            Setting::Int(long) => Zval { kind: 4, long, text: std::ptr::from_mut(text) },
+            Setting::Text(bytes) => {
+                *text = Zstring { len: bytes.len(), val: bytes.as_ptr() };
+                Zval { kind: 6, long: 0, text: std::ptr::from_mut(text) }
+            }
+        })
+    };
+    let (mut seed, mut secret) = (held(seed, seed_text), held(secret, secret_text));
+    let pointer = |value: &mut Option<Zval>| value.as_mut().map_or(std::ptr::null_mut(), std::ptr::from_mut);
+    let mut table = Table { seed: pointer(&mut seed), secret: pointer(&mut secret) };
+    let table = if table.seed.is_null() && table.secret.is_null() { std::ptr::null_mut() } else { &raw mut table };
+
+    let mut digest = vec![0; ops.digest_size];
+    // SAFETY: it empties this thread's message.
+    unsafe { sharp_hash_clear() };
+    // SAFETY: the context is zeroed, of the size and alignment the table asks, and the options outlive the call.
+    unsafe { (ops.init)(context, table) };
+    if let Some(thrown) = thrown() {
+        return Err(thrown);
+    }
+    for part in parts {
+        // SAFETY: the context was started, and `part` holds its length.
+        unsafe { (ops.update)(context, part.as_ptr(), part.len()) };
+    }
+    // SAFETY: the digest has the size the table writes.
+    unsafe { (ops.finish)(digest.as_mut_ptr(), context) };
+
+    Ok(digest)
+}
+
+unsafe extern "C" {
+    fn sharp_hash_clear();
+    fn sharp_hash_message() -> *const c_char;
+}
+
+/// What the last algorithm started on this thread threw.
+fn thrown() -> Option<String> {
+    // SAFETY: it gives the thread's own buffer.
+    let message = unsafe { sharp_hash_message() };
+    // SAFETY: src/engine/hash.c keeps the message NUL-terminated.
+    let message = unsafe { CStr::from_ptr(message) };
+
+    (!message.is_empty()).then(|| message.to_string_lossy().into_owned())
+}
 
 /// PHP's `hash`, in hex.
 ///
 /// # Errors
 ///
-/// Returns a `ValueError` for an algorithm other than `sha256` and `sha512`.
+/// Returns PHP's `ValueError` for a name no algorithm has.
 pub fn hash(algorithm: &[u8], data: &[u8]) -> Result<Vec<u8>, ValueError> {
-    if algorithm.eq_ignore_ascii_case(b"sha256") {
-        Ok(bin2hex(&Sha256::digest(data)))
-    } else if algorithm.eq_ignore_ascii_case(b"sha512") {
-        Ok(bin2hex(&Sha512::digest(data)))
-    } else {
-        Err(ValueError("hash(): only the sha256 and sha512 algorithms are built"))
-    }
+    Algorithm::named(algorithm)
+        .map(|algorithm| bin2hex(&algorithm.digest(&[data])))
+        .ok_or(ValueError("hash(): Argument #1 ($algo) must be a valid hashing algorithm"))
 }
 
 /// PHP's `md5`: the digest as 32 lowercase hex digits, or its 16 bytes when `binary`.
 #[must_use]
 pub fn md5(data: &[u8], binary: bool) -> Vec<u8> {
-    let digest = <md5::Md5 as md5::Digest>::digest(data);
-    if binary { digest.to_vec() } else { bin2hex(&digest) }
+    let digest = md5_of(&[data]);
+    if binary { digest } else { bin2hex(&digest) }
 }
 
 /// PHP's `hash_equals`: it reads all of `given` whatever the two hold, so its time tells nothing about `known`.

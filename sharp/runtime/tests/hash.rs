@@ -1,7 +1,10 @@
 use sharp_runtime::ValueError;
+use sharp_runtime::hash::Algorithm;
+use sharp_runtime::hash::algorithms;
 use sharp_runtime::hash::hash;
 use sharp_runtime::hash::hash_equals;
 use sharp_runtime::hash::md5;
+use sharp_runtime::string::bin2hex;
 
 #[test]
 fn hash_writes_sha2_in_hex() {
@@ -10,7 +13,8 @@ fn hash_writes_sha2_in_hex() {
         Ok(b"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad".to_vec())
     );
     assert_eq!(hash(b"sha512", b"abc").map(|digest| digest.len()), Ok(128));
-    assert_eq!(hash(b"md5", b"abc"), Err(ValueError("hash(): only the sha256 and sha512 algorithms are built")));
+    let unknown = ValueError("hash(): Argument #1 ($algo) must be a valid hashing algorithm");
+    assert_eq!(hash(b"none", b"abc"), Err(unknown));
 }
 
 #[test]
@@ -24,4 +28,21 @@ fn hash_equals_takes_only_the_same_bytes() {
 fn md5_writes_phps_digest() {
     assert_eq!(md5(b"abc", false), b"900150983cd24fb0d6963f7d28e17f72");
     assert_eq!(md5(b"abc", true).len(), 16);
+}
+
+#[test]
+fn every_algorithm_of_the_engines_answers_as_php_does() {
+    assert_eq!(hash(b"xxh64", b"abc"), Ok(b"44bc2cf5ad770999".to_vec()));
+    assert_eq!(hash(b"CRC32B", b"abc"), Ok(b"352441c2".to_vec()));
+    assert_eq!(hash(b"sha1", b"abc"), Ok(b"a9993e364706816aba3e25717850c26c9cd0d89d".to_vec()));
+    assert_eq!(hash(b"md4", b"abc"), Ok(b"a448017aaf21d8525fc10ae87aa6729d".to_vec()));
+    assert_eq!(hash(b"sha3-224", b"").map(|digest| digest.len()), Ok(56));
+    assert_eq!(algorithms().len(), 60);
+}
+
+#[test]
+fn keys_are_derived_as_their_standards_say() {
+    let sha1 = Algorithm::named(b"sha1").map(|sha1| sha1.pbkdf2(b"password", b"salt", 2, 20));
+
+    assert_eq!(sha1.map(|key| bin2hex(&key)), Some(b"ea6c014dc72d6f8ccd1ed92ace1d41f0d8de8957".to_vec()));
 }

@@ -118,6 +118,69 @@ fn main() {
     multibyte();
     globbing();
     crypts();
+    hashes();
+}
+
+/// The files of ext/hash that hold its algorithms, but for those hash.c, its PHP functions, is in.
+const HASHES: [&str; 17] = [
+    "hash_adler32",
+    "hash_crc32",
+    "hash_fnv",
+    "hash_gost",
+    "hash_haval",
+    "hash_joaat",
+    "hash_md",
+    "hash_murmur",
+    "hash_ripemd",
+    "hash_sha",
+    "hash_sha3",
+    "hash_snefru",
+    "hash_tiger",
+    "hash_whirlpool",
+    "hash_xxhash",
+    "murmur/PMurHash",
+    "murmur/PMurHash128",
+];
+
+/// ext/hash's algorithms, as ext/hash/config.m4 compiles them, and the MD5 and SHA-1 of ext/standard they name.
+fn hashes() {
+    let folder = "../../ext/hash";
+    let sha3 = format!("{folder}/sha3/generic64lc");
+    println!("cargo::rerun-if-changed={folder}");
+    let out = std::env::var("OUT_DIR").unwrap_or_default();
+    let mut build = cc::Build::new();
+    build.include("src/engine").include(folder).include(&sha3).include("../..").include("../../ext/standard");
+    build.warnings(false).flag("-include").flag("src/engine/engine.h").flag("-include").flag("src/engine/hash.h");
+    for excluded in ["KeccakP200_excluded", "KeccakP400_excluded", "KeccakP800_excluded"] {
+        build.define(excluded, None);
+    }
+    for source in HASHES {
+        build.file(format!("{folder}/{source}.c"));
+    }
+    build.file("src/engine/hash.c");
+    // Keccak's own files include nothing of PHP's, and their names would clash with the engine's.
+    let mut keccak = cc::Build::new();
+    keccak.include(&sha3).warnings(false);
+    for excluded in ["KeccakP200_excluded", "KeccakP400_excluded", "KeccakP800_excluded"] {
+        keccak.define(excluded, None);
+    }
+    keccak.file(format!("{sha3}/KeccakHash.c")).file(format!("{sha3}/KeccakSponge.c"));
+    keccak.file(format!("{sha3}/KeccakP-1600-opt64.c"));
+    // ext/standard holds each digest in a file with its PHP functions, which need the engine, so only what follows
+    // them is compiled.
+    for (name, after) in [("md5", "#include <string.h>"), ("sha1", "static void SHA1Transform(uint32_t[5]")] {
+        let source = format!("../../ext/standard/{name}.c");
+        println!("cargo::rerun-if-changed={source}");
+        let text = std::fs::read_to_string(&source).unwrap_or_default();
+        let kept = text.find(after).map_or("", |at| &text[at..]);
+        assert!(!kept.is_empty(), "{source} no longer holds `{after}`");
+        let written = format!("{out}/{name}.c");
+        let digest = format!("#include <string.h>\n#include \"{name}.h\"\n{kept}");
+        assert!(std::fs::write(&written, digest).is_ok(), "the build writes its output folder");
+        build.file(written);
+    }
+    build.compile("sharp_hash");
+    keccak.compile("sharp_keccak");
 }
 
 /// The hashes PHP's `crypt` compiles, ext/standard/crypt_*.c, over the header of src/engine in place of the engine's.
