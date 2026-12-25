@@ -947,7 +947,8 @@ impl Writer<'_> {
             }
             Expression::Instance(value, _, class) => {
                 let from = self.operand(value)?;
-                self.instructions.push(Instruction::Instance { to, from, class: class.as_slice().into() });
+                let name = self.text(class);
+                self.instructions.push(Instruction::Instance { to, from, name });
             }
             Expression::Checked(types, value) => {
                 let types = u16::try_from(*types).map_err(|_| "A check of more types than PHP has")?;
