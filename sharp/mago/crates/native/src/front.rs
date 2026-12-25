@@ -7986,7 +7986,8 @@ impl<'program> Front<'program, '_> {
         };
 
         Ok(Some(match name {
-            b"holdEmits" => nothing("holdEmits", false),
+            // No compiled `emit` is held, so a hold needs no number of its own.
+            b"holdEmits" => mir::Expression::Int(0),
             b"dropEmits" => nothing("dropEmits", false),
             b"releaseEmits" => nothing("releaseEmits", true),
             b"scopeValue" => {
