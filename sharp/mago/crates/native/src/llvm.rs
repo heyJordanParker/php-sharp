@@ -374,6 +374,7 @@ fn emit<'context>(
             kinds: Vec::new(),
             scopes: Vec::new(),
             kept: Vec::new(),
+            mark: 0,
             site: None,
             exception: &exception,
             literal,
@@ -799,6 +800,8 @@ struct Writer<'context, 'program, 'body> {
     scopes: Vec<Scope<'context, 'body>>,
     /// The objects the expression being written holds, which a throw releases.
     kept: Vec<BasicValueEnum<'context>>,
+    /// How many of `kept` were kept before the statement being written began.
+    mark: usize,
     /// Where the source writes the expression being written.
     site: Option<&'body Site>,
     exception: &'program ExceptionLayout<'context>,
@@ -942,7 +945,10 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     /// Writes each statement, and says whether the run goes on past the last one.
     fn statements(&mut self, statements: &'body [Statement]) -> Result<bool, Failure> {
         for statement in statements {
-            if !self.statement(statement)? {
+            let outer = std::mem::replace(&mut self.mark, self.kept.len());
+            let goes_on = self.statement(statement)?;
+            self.mark = outer;
+            if !goes_on {
                 return Ok(false);
             }
             if self.closes && !self.closing {
@@ -1032,20 +1038,21 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 let (test, turn) = (self.block("test"), self.block("turn"));
                 let (next, after) = (self.block("next"), self.block("after"));
                 self.builder.build_unconditional_branch(if *test_first { test } else { turn })?;
+                // A `??` in the condition may `continue` or `break` this loop.
+                self.scopes.push(Scope::Loop { next, after });
                 self.builder.position_at_end(test);
                 let condition = self.condition(condition)?;
                 self.builder.build_conditional_branch(condition, turn, after)?;
                 self.builder.position_at_end(turn);
                 self.end_if_timed_out()?;
-                self.scopes.push(Scope::Loop { next, after });
                 if self.statements(body)? {
                     self.builder.build_unconditional_branch(next)?;
                 }
-                self.scopes.pop();
                 self.builder.position_at_end(next);
                 if self.statements(step)? {
                     self.builder.build_unconditional_branch(test)?;
                 }
+                self.scopes.pop();
                 self.builder.position_at_end(after);
             }
             Statement::Break(out) | Statement::Continue(out) => {
@@ -2318,6 +2325,18 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 self.raise(thrown)?;
                 // Nothing runs here, and the code around the throw is still written.
                 let after = self.block("after_throw");
+                self.builder.position_at_end(after);
+                value_type(self.context, *kind).const_zero()
+            }
+            Expression::Leave(statement, kind) => {
+                // What the statement so far kept is released here, as a throw releases it.
+                let kept = self.kept.split_off(self.mark);
+                for &value in &kept {
+                    self.release(value)?;
+                }
+                self.statement(statement)?;
+                self.kept.extend(kept);
+                let after = self.block("after_leave");
                 self.builder.position_at_end(after);
                 value_type(self.context, *kind).const_zero()
             }

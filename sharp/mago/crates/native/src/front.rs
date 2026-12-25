@@ -60,6 +60,7 @@ use mago_syntax::cst::IndexerAccessor;
 use mago_syntax::cst::Inheritance;
 use mago_syntax::cst::Interface;
 use mago_syntax::cst::Label;
+use mago_syntax::cst::Leave;
 use mago_syntax::cst::Literal;
 use mago_syntax::cst::LocalDeclaration;
 use mago_syntax::cst::LocalIdentifier;
@@ -4989,6 +4990,22 @@ impl<'program> Front<'program, '_> {
         Ok((mir::Expression::IsNull(Box::new(mir::Expression::Assign(held, Box::new(value)))), held))
     }
 
+    /// The `return`, `continue` or `break` the right side of a `??` runs.
+    fn leave(&self, body: &mut Body<'_>, leave: &Leave<'_>) -> Result<mir::Statement, Unsupported> {
+        Ok(match leave {
+            Leave::Return(r#return) => mir::Statement::Return(match r#return.value {
+                Some(value) => Some(self.expression_as(body, value, body.returns)?),
+                None => None,
+            }),
+            Leave::Continue(r#continue) => {
+                mir::Statement::Continue(body.loops_out(r#continue.label.as_ref().map(|label| label.value)))
+            }
+            Leave::Break(r#break) => {
+                mir::Statement::Break(body.loops_out(r#break.label.as_ref().map(|label| label.value)))
+            }
+        })
+    }
+
     /// `left ?? right`: the left value unless it is null, and only then the right one.
     fn coalesce(
         &self,
@@ -5011,7 +5028,10 @@ impl<'program> Front<'program, '_> {
         if stored.is_maybe() && !kind.is_maybe() {
             value = mir::Expression::Unwrap(Box::new(value));
         }
-        let other = self.branch(body, right, kind)?;
+        let other = match right.unparenthesized() {
+            Expression::Leave(leave) => mir::Expression::Leave(Box::new(self.leave(body, leave)?), kind),
+            _ => self.branch(body, right, kind)?,
+        };
 
         Ok(mir::Expression::Conditional(Box::new(tested), Box::new(other), Box::new(value)))
     }
@@ -5254,6 +5274,20 @@ impl<'program> Front<'program, '_> {
         Ok(written)
     }
 
+    /// A loop's condition, where `continue` and `break` leave that loop, which `label` names.
+    fn condition_of(
+        &self,
+        body: &mut Body<'_>,
+        label: Option<&Label<'_>>,
+        condition: &Expression<'_>,
+    ) -> Result<mir::Expression, Unsupported> {
+        body.loops.push(label.map(|label| label.name.value.to_vec()));
+        let written = self.expression(body, condition);
+        body.loops.pop();
+
+        written
+    }
+
     /// The statements of one pass of a loop, which `label` names.
     fn turn(
         &self,
@@ -5322,13 +5356,13 @@ impl<'program> Front<'program, '_> {
                 written.push(mir::Statement::If { condition, then, otherwise });
             }
             Statement::While(r#while) => {
-                let condition = self.expression(body, r#while.condition)?;
+                let condition = self.condition_of(body, r#while.label.as_ref(), r#while.condition)?;
                 let turn = self.turn(body, r#while.label.as_ref(), r#while.body.statements())?;
                 written.push(mir::Statement::Loop { condition, body: turn, step: Vec::new(), test_first: true });
             }
             Statement::DoWhile(r#do) => {
                 let turn = self.turn(body, r#do.label.as_ref(), std::slice::from_ref(r#do.statement))?;
-                let condition = self.expression(body, r#do.condition)?;
+                let condition = self.condition_of(body, r#do.label.as_ref(), r#do.condition)?;
                 written.push(mir::Statement::Loop { condition, body: turn, step: Vec::new(), test_first: false });
             }
             Statement::For(r#for) => {
@@ -5347,7 +5381,7 @@ impl<'program> Front<'program, '_> {
                 let mut conditions = r#for.conditions.iter();
                 let condition = match (conditions.next(), conditions.next()) {
                     (None, _) => mir::Expression::Bool(true),
-                    (Some(condition), None) => self.expression(body, condition)?,
+                    (Some(condition), None) => self.condition_of(body, r#for.label.as_ref(), condition)?,
                     _ => return self.refuse(statement, "A `for` with several conditions"),
                 };
                 let step = r#for
