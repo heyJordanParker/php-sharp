@@ -1,5 +1,5 @@
 --TEST--
-Calls at once on one Database keep apart: two transactions both commit, a write beside a refused one is kept, parallel writes in a body commit and roll back with it, a listener opens its own, a timed out body gives its turn on, and a wait that can never end throws, on SQLite, PostgreSQL and MySQL
+Calls at once on one Database keep apart: two transactions both commit, a write beside a refused one is kept, parallel writes in a body commit and roll back with it, a listener opens its own, only a transaction holds back its own events, a timed out body gives its turn on, and a wait that can never end throws, on SQLite, PostgreSQL and MySQL
 --EXTENSIONS--
 pdo_sqlite
 --CONFLICTS--
@@ -55,7 +55,7 @@ $root = container_project('database-beside-a-transaction', [
 
         public class Sales
         {
-            public Sales(private Database database, private Clock clock) { }
+            public Sales(private Database database, private Clock clock, private Database other) { }
 
             private Tally tally = new Tally();
 
@@ -95,6 +95,25 @@ $root = container_project('database-beside-a-transaction', [
                 return await this.stored();
             }
 
+            public async string eventBesideARefusedOne()
+            {
+                await this.clear();
+                await Async.parallel(this.refusedAfterStatements(this.database, "held"), this.emitBeside());
+
+                return await this.stored();
+            }
+
+            public async string eventsOfTwoDatabases()
+            {
+                await this.clear();
+                await Async.parallel(
+                    this.refusedAfterStatements(this.database, "lost"),
+                    this.announceOn(this.other, "kept"),
+                );
+
+                return `${await this.stored()} and ${await this.storedIn(this.other)}`;
+            }
+
             public async string timedOutBody()
             {
                 await this.clear();
@@ -116,9 +135,48 @@ $root = container_project('database-beside-a-transaction', [
                 await this.database.execute("DELETE FROM sales");
             }
 
-            private async string stored()
+            private async int refusedAfterStatements(Database database, string name)
             {
-                const rows = await this.database.query("SELECT name FROM sales ORDER BY name");
+                try {
+                    return await database.transaction(() => this.emitThenRefuse(database, name));
+                } catch (InvalidOperationException) {
+                    return 0;
+                }
+            }
+
+            private async int emitThenRefuse(Database database, string name)
+            {
+                await emit new Sold(database, name);
+                for (int statement = 0; statement < 20; statement++) {
+                    await database.scalar("SELECT count(*) FROM sales");
+                }
+                throw new InvalidOperationException("refused");
+            }
+
+            private async int emitBeside()
+            {
+                await this.other.scalar("SELECT 1");
+                await emit new Sold(this.database, "beside");
+
+                return 1;
+            }
+
+            private async int announceOn(Database database, string name) =>
+                await database.transaction(() => this.emitOn(database, name));
+
+            private async int emitOn(Database database, string name)
+            {
+                await database.scalar("SELECT count(*) FROM sales");
+                await emit new Sold(database, name);
+
+                return await database.execute("INSERT INTO sales (name) VALUES (?)", [name]);
+            }
+
+            private async string stored() => await this.storedIn(this.database);
+
+            private async string storedIn(Database database)
+            {
+                const rows = await database.query("SELECT name FROM sales ORDER BY name");
 
                 string stored = "";
                 for (const row of rows) {
@@ -231,6 +289,8 @@ $cases = [
     'a write beside a refused transaction' => 'besideARefusedOne',
     'parallel writes in a body' => 'parallelInABody',
     'a listener opens its own' => 'listenerOpensItsOwn',
+    'an event beside a refused transaction' => 'eventBesideARefusedOne',
+    'events of two databases' => 'eventsOfTwoDatabases',
     'a timed out body' => 'timedOutBody',
     'a wait that cannot end' => 'waitThatCannotEnd',
 ];
@@ -238,7 +298,9 @@ $runs = [];
 foreach ($databases as $provider => $database) {
     Sharp\Internal\drive($database->execute('DROP TABLE IF EXISTS sales'));
     Sharp\Internal\drive($database->execute('CREATE TABLE sales (name VARCHAR(20))'));
-    $sales = new App\Shop\Sales($database, new Sharp\Testing\FakeClock(new Sharp\Time\Instant(1_000_000)));
+    $other = new Sharp\Data\SystemSqliteDatabase(':memory:');
+    Sharp\Internal\drive($other->execute('CREATE TABLE sales (name VARCHAR(20))'));
+    $sales = new App\Shop\Sales($database, new Sharp\Testing\FakeClock(new Sharp\Time\Instant(1_000_000)), $other);
     $lines = [];
     foreach ($cases as $case => $method) {
         try {
@@ -259,6 +321,8 @@ two transactions at once: [a][b]
 a write beside a refused transaction: [beside]
 parallel writes in a body: [a][b]
 a listener opens its own: [a][b][heard a][heard b]
+an event beside a refused transaction: [heard beside]
+events of two databases:  and [heard kept][kept]
 a timed out body: [beside][timed out]
 a wait that cannot end: [beside][deadlock]
 databases agree: yes
