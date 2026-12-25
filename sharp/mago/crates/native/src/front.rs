@@ -104,6 +104,7 @@ mod cycles;
 mod facts;
 mod inheritance;
 mod parse;
+mod reflect;
 mod type_of;
 
 const ASYNC: &[u8] = b"Sharp\\Async";
@@ -532,6 +533,8 @@ pub struct Declared {
     base: Option<Vec<u8>>,
     /// Whether it declares a constructor.
     constructs: bool,
+    /// What `constructor()` gives of the constructor the class declares or inherits.
+    reflected: Option<reflect::Reflected>,
     /// Whether a backed struct computes its value, which its `==` then compares.
     computes_value: bool,
     /// The exception type of `Sharp` the class extends.
@@ -2570,6 +2573,7 @@ impl<'program> Front<'program, '_> {
             implements,
             base: None,
             constructs: false,
+            reflected: None,
             computes_value: false,
             value: None,
             exception: None,
@@ -3406,6 +3410,7 @@ impl<'program> Front<'program, '_> {
         }
 
         let bounds = self.bounds_of(class.type_parameters, &type_parameters);
+        let reflected = self.reflected(class, &type_parameters)?;
 
         Ok(Declared {
             file: self.checked.file().name.to_vec(),
@@ -3423,6 +3428,7 @@ impl<'program> Front<'program, '_> {
             implements,
             base: None,
             constructs,
+            reflected,
             exception,
             is_interface: false,
             is_abstract: class.is_abstract,
@@ -3576,6 +3582,7 @@ impl<'program> Front<'program, '_> {
                 implements: self.heritage(class.inheritance, &type_parameters)?,
                 base: None,
                 constructs: false,
+                reflected: None,
                 computes_value: false,
                 value: value.clone(),
                 variant: {
@@ -6922,6 +6929,13 @@ impl<'program> Front<'program, '_> {
                 && let Some(value) = self.scope_native(body, expression, name.value, arguments)?
             {
                 return Ok(value);
+            }
+            if !names_global(object)
+                && name.value == b"defaultValue"
+                && let [Argument::Positional(declaring), Argument::Positional(_), Argument::Positional(position)] =
+                    arguments.arguments.as_slice()
+            {
+                return self.default_value(body, declaring.value, position.value);
             }
             let builtin = if names_global(object) {
                 builtins::function(name.value, arguments.arguments.len())

@@ -107,12 +107,14 @@ pub(super) fn flatten(templates: &mut HashMap<Vec<u8>, Declared>) -> Result<(), 
         let named = |held: &[u8]| class.implements.iter().any(|(own, _)| own == held);
         implements.extend(above.implements.iter().filter(|(held, _)| !named(held)).cloned());
         let inherited = above.methods.iter().find(|method| method.name == CONSTRUCTOR).cloned();
+        let reflected = above.reflected.clone();
         if let Some(class) = templates.get_mut(&key) {
             class.fields = fields;
             class.implements = implements;
             if !class.constructs {
                 class.methods.retain(|method| method.name != CONSTRUCTOR);
                 class.methods.extend(inherited);
+                class.reflected = reflected;
             }
         }
     }
