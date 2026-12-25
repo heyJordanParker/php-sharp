@@ -2056,3 +2056,46 @@ switch ($x) { case 'a': echo 1; continue; default: echo 2; } } echo PHP_EOL;";
 
     Ok(())
 }
+
+const STD_CLASS: &str = "$o = new stdClass();
+$o->name = 'Ada';
+$o->count = 1;
+$o->count += 2;
+$o->count++;
+$o->inner = new \\stdClass;
+$o->inner->word = $o->name . '!';
+echo $o->name, ' ', $o->count, ' ', $o->inner->word, PHP_EOL;
+echo $o->missing;
+echo 'end', PHP_EOL;
+";
+
+/// What PHP 8.5 prints, up to the warning's file.
+const STD_CLASS_PRINTS: &str = "Ada 4 Ada!\n\nWarning: Undefined property: stdClass::$missing in ";
+
+#[test]
+fn a_text_s_std_class_gives_php_s_answers() -> Result<(), Box<dyn std::error::Error>> {
+    let mut output = Vec::new();
+    mago_native::eval::run(STD_CLASS.as_bytes(), &mut output)?;
+    let output = String::from_utf8(output)?;
+
+    assert!(output.starts_with(STD_CLASS_PRINTS) && output.ends_with("end\n"), "{output}");
+
+    Ok(())
+}
+
+#[cfg(feature = "llvm")]
+#[test]
+fn compiled_php_s_std_class_gives_php_s_answers() -> Result<(), Box<dyn std::error::Error>> {
+    let source = format!(
+        "<?php\n\nclass Made\n{{\n    public static function run(int $turns): int\n    {{\n{STD_CLASS}        return $turns;\n    }}\n}}\n"
+    );
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(1)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source.as_bytes())], b"Made", b"run", 1)?;
+    functions.insert(0, printing(call));
+
+    let output = compiled(&Program { classes, functions, main: FunctionId(0) })?;
+
+    assert!(output.starts_with(STD_CLASS_PRINTS) && output.ends_with("end\n1\n"), "{output}");
+
+    Ok(())
+}
