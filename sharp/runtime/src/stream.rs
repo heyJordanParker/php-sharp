@@ -315,6 +315,56 @@ impl Stream {
         self.file.seek(SeekFrom::Start(0)).is_ok()
     }
 
+    /// PHP's `fstat`, or `None` where it returns false.
+    #[must_use]
+    pub fn fstat(&self) -> Option<[(&'static [u8], i64); 13]> {
+        self.file.metadata().ok().map(|found| crate::file::entries_of(&found))
+    }
+
+    /// PHP's `stream_isatty`.
+    #[must_use]
+    pub fn isatty(&self) -> bool {
+        // SAFETY: the descriptor is the file's own.
+        unsafe { libc::isatty(self.file.as_raw_fd()) == 1 }
+    }
+
+    /// The next `length` bytes, or fewer where the stream ends first.
+    pub fn read_up_to(&mut self, length: usize) -> Vec<u8> {
+        let mut read = Vec::new();
+        while read.len() < length {
+            let more = self.fread(length - read.len());
+            if more.is_empty() {
+                break;
+            }
+            read.extend_from_slice(&more);
+        }
+
+        read
+    }
+
+    /// Writes every byte, and answers how many, or `None` where the system refuses them.
+    pub fn write_all(&mut self, bytes: &[u8]) -> Option<i64> {
+        let mut written = 0;
+        while written < bytes.len() {
+            let count = usize::try_from(self.fwrite(&bytes[written..])?).ok()?;
+            if count == 0 {
+                break;
+            }
+            written += count;
+        }
+
+        i64::try_from(written).ok()
+    }
+
+    /// PHP's `flock` of C's `operation`: whether it locked, and whether another holds the lock.
+    pub fn flock(&mut self, operation: libc::c_int) -> (bool, bool) {
+        // SAFETY: the descriptor is the file's own.
+        let locked = unsafe { libc::flock(self.file.as_raw_fd(), operation) } == 0;
+        let held = !locked && std::io::Error::last_os_error().kind() == std::io::ErrorKind::WouldBlock;
+
+        (locked, held)
+    }
+
     /// PHP's `stream_set_blocking`.
     pub fn stream_set_blocking(&mut self, blocking: bool) -> bool {
         let descriptor = self.file.as_raw_fd();

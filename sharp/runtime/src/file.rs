@@ -363,7 +363,12 @@ pub fn stat_entries(path: &[u8], link: bool, warn: &mut Warn<'_>) -> Option<[(&'
         stat("stat", path, warn)
     }?;
 
-    Some([
+    Some(entries_of(&found))
+}
+
+/// The numbers `stat` answers, in PHP's order.
+pub(crate) fn entries_of(found: &std::fs::Metadata) -> [(&'static [u8], i64); 13] {
+    [
         (b"dev", found.dev() as i64),
         (b"ino", found.ino() as i64),
         (b"mode", i64::from(found.mode())),
@@ -377,7 +382,27 @@ pub fn stat_entries(path: &[u8], link: bool, warn: &mut Warn<'_>) -> Option<[(&'
         (b"ctime", found.ctime()),
         (b"blksize", found.blksize() as i64),
         (b"blocks", found.blocks() as i64),
-    ])
+    ]
+}
+
+/// PHP's `error_log` with no log set: the line goes to standard error. Whether it was written.
+#[must_use]
+pub fn log_to_standard_error(line: &[u8]) -> bool {
+    std::io::Write::write_all(&mut std::io::stderr(), line).is_ok()
+}
+
+/// PHP's `error_log` to a file: `message` after what it holds.
+pub fn append(path: &[u8], message: &[u8], warn: &mut Warn<'_>) -> bool {
+    let path = local(path);
+    let written = std::fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(path)
+        .and_then(|mut file| std::io::Write::write_all(&mut file, message));
+
+    written
+        .map_err(|error| warn(&told("error_log", path, &format!("Failed to open stream: {}", reason(&error)))))
+        .is_ok()
 }
 
 /// PHP's `linkinfo`: the device of the path's own entry, or -1 once it has warned that there is none.
