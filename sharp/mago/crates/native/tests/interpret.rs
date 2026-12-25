@@ -5108,3 +5108,16 @@ fn a_text_reads_an_increment_s_value() -> Result<(), Box<dyn std::error::Error>>
 
     Ok(())
 }
+
+#[test]
+fn a_text_runs_a_statement_for_what_it_calls() -> Result<(), Box<dyn std::error::Error>> {
+    let file = std::env::temp_dir().join("sharp-interpret-dropped.php");
+    let text = "<?php function say($word, $held) { echo $word; return $held; } $x = 1; \
+        say('a', false) || say('b', true); say('c', true) && say('d', true); $x; 42; $x ? say('e', 1) : say('f', 1);";
+    std::fs::write(&file, text)?;
+    let mut output = Vec::new();
+    mago_native::eval::include(&file, false, &mut output)?;
+    assert_eq!(String::from_utf8(output)?, "abcde");
+
+    Ok(())
+}
