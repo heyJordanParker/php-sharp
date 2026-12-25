@@ -374,6 +374,8 @@ pub enum Exception {
     Error,
     /// PHP's `TypeError`.
     Type,
+    /// PHP's `ArgumentCountError`.
+    ArgumentCount,
 }
 
 impl Exception {
@@ -389,7 +391,7 @@ impl Exception {
         Self::ALL.len() as u64 + class.0 as u64
     }
 
-    pub const ALL: [Exception; 9] = [
+    pub const ALL: [Exception; 10] = [
         Exception::Argument,
         Exception::ArgumentOutOfRange,
         Exception::InvalidOperation,
@@ -399,6 +401,7 @@ impl Exception {
         Exception::Io,
         Exception::Error,
         Exception::Type,
+        Exception::ArgumentCount,
     ];
 
     #[must_use]
@@ -413,6 +416,7 @@ impl Exception {
             Exception::Io => "IOException",
             Exception::Error => "Error",
             Exception::Type => "TypeError",
+            Exception::ArgumentCount => "ArgumentCountError",
         }
     }
 }

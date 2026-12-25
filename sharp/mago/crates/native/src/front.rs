@@ -6190,6 +6190,10 @@ impl<'program> Front<'program, '_> {
                 if kind == mir::Exception::Argument {
                     kinds.push(mir::Exception::ArgumentOutOfRange);
                 }
+                // PHP's `ArgumentCountError` extends `TypeError`.
+                if kind == mir::Exception::Type {
+                    kinds.push(mir::Exception::ArgumentCount);
+                }
                 let own = tables.classes.iter().filter_map(|(instance, info)| {
                     let base = tables.templates.get(&instance.class)?.exception?;
                     kinds.contains(&base).then(|| mir::Exception::tag_of(info.id))
@@ -9510,6 +9514,9 @@ fn exception_of(class: &[u8]) -> Option<mir::Exception> {
     // `TypeError` is PHP's own, which `Property.set` throws for a value of another type.
     if class == b"typeerror" {
         return Some(mir::Exception::Type);
+    }
+    if class == b"argumentcounterror" {
+        return Some(mir::Exception::ArgumentCount);
     }
     let name = class.strip_prefix(b"sharp\\")?;
 
