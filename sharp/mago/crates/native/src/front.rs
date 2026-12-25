@@ -3215,6 +3215,14 @@ impl<'program> Front<'program, '_> {
         {
             return Some(owner);
         }
+        // A union of exception types is a `Throwable`.
+        let thrown = |atomic: &TAtomic| {
+            matches!(atomic, TAtomic::Object(TObject::Named(object))
+                if self.codebase.is_instance_of(object.name, word("throwable")))
+        };
+        if found.types.len() > 1 && found.types.iter().all(thrown) {
+            return Some(Concrete::Object(Instance { class: b"throwable".to_vec(), arguments: Vec::new() }));
+        }
         // A union of built-in types holds a value of any type.
         let built_in = |atomic: &TAtomic| matches!(atomic, TAtomic::Scalar(_) | TAtomic::Array(_));
         if found.types.len() > 1 && found.types.iter().all(built_in) {
@@ -4250,8 +4258,15 @@ impl<'program> Front<'program, '_> {
                     || self.refuse(class.name, "This constructor"),
                     |(local, instance)| Ok((mir::Expression::Local(*local), instance)),
                 )?;
-                let message = self.message(&mut body, &initializer.argument_list, class.name)?;
-                statements.push(mir::Statement::Message(object, message));
+                let Some(kind) = tables.templates.get(&instance.class).and_then(|template| template.exception) else {
+                    return self.refuse(class.name, "This constructor");
+                };
+                let (message, cause) = self.raised(&mut body, kind, &initializer.argument_list, class.name)?;
+                statements.push(mir::Statement::Message(object.clone(), message));
+                if let Some(cause) = cause {
+                    let caused = mir::Expression::Caused(Box::new(object), Box::new(cause));
+                    statements.push(mir::Statement::Evaluate(caused));
+                }
             }
             Some(initializer) => {
                 statements.push(self.base_constructor(
@@ -5642,45 +5657,45 @@ impl<'program> Front<'program, '_> {
         let Some(arguments) = &instantiation.argument_list else {
             return self.refuse(expression, "An exception with no message");
         };
-        // A cause held in a variable is dropped, since no compiled code reads an exception's cause yet.
-        let caused: Vec<&Argument<'_>> = arguments.arguments.iter().collect();
-        if kind != mir::Exception::ArgumentOutOfRange
-            && let [Argument::Positional(message), Argument::Positional(cause)] = caused.as_slice()
-            && matches!(cause.value, Expression::Variable(_) | Expression::ConstantAccess(_))
-        {
-            if self.type_of(body, message.value)? != Type::Text {
-                return self.refuse(message.value, "A message that is no `string`");
-            }
-            let message = self.expression(body, message.value)?;
+        let (message, cause) = self.raised(body, kind, arguments, expression)?;
+        let new = self.at(expression, mir::Expression::Exception(kind, Box::new(message)));
 
-            return Ok(self.at(expression, mir::Expression::Exception(kind, Box::new(message))));
-        }
-        let message = match (kind, arguments.arguments.len()) {
-            (mir::Exception::ArgumentOutOfRange, 2) | (_, 1) => self.message(body, arguments, expression)?,
-            _ => return self.refuse(expression, "An exception with other than a message"),
-        };
-
-        Ok(self.at(expression, mir::Expression::Exception(kind, Box::new(message))))
+        Ok(match cause {
+            Some(cause) => mir::Expression::Caused(Box::new(new), Box::new(cause)),
+            None => new,
+        })
     }
 
-    /// The message an exception's arguments give: the last. `ArgumentOutOfRangeException` names its parameter first,
-    /// which no compiled code reads yet.
-    fn message(
+    /// The message and the cause the arguments of an exception of `kind` give. Its other parameters, a parameter's name
+    /// or a code, take a literal, which no compiled code reads yet.
+    fn raised(
         &self,
         body: &mut Body<'_>,
+        kind: mir::Exception,
         arguments: &ArgumentList<'_>,
         node: impl HasSpan,
-    ) -> Result<mir::Expression, Unsupported> {
-        let mut message = None;
+    ) -> Result<(mir::Expression, Option<mir::Expression>), Unsupported> {
+        let (message_at, cause_at) = match kind {
+            mir::Exception::Argument => (0, 2),
+            mir::Exception::ArgumentOutOfRange => (1, 2),
+            _ => (0, 1),
+        };
+        let (mut message, mut cause) = (None, None);
         for (written, argument) in arguments.arguments.iter().enumerate() {
             let (parameter, value) = match argument {
                 Argument::Positional(argument) => (Some(written), argument.value),
                 Argument::Named(argument) => (self.checked.types().named_parameter(argument), argument.value),
             };
-            if parameter == Some(arguments.arguments.len() - 1) {
+            let literal = matches!(value.unparenthesized(), Expression::Literal(_));
+            if parameter == Some(message_at) {
                 message = Some(value);
-            } else if !matches!(value.unparenthesized(), Expression::Literal(_)) {
-                return self.refuse(value, "A parameter's name that is no literal");
+            } else if parameter == Some(cause_at) {
+                if message.is_none() && !literal {
+                    return self.refuse(value, "A cause written before the message");
+                }
+                cause = (!literal).then_some(value);
+            } else if !literal {
+                return self.refuse(value, "A parameter's name or a code that is no literal");
             }
         }
         let Some(message) = message else {
@@ -5689,8 +5704,10 @@ impl<'program> Front<'program, '_> {
         if self.type_of(body, message)? != Type::Text {
             return self.refuse(message, "A message that is no `string`");
         }
+        let message = self.expression(body, message)?;
+        let cause = cause.map(|cause| self.expression_as(body, cause, Some(Type::Object))).transpose()?;
 
-        self.expression(body, message)
+        Ok((message, cause))
     }
 
     /// Whether objects of the class are exceptions: one of `Sharp`'s, `Throwable`, or a program's own.
@@ -6019,6 +6036,9 @@ impl<'program> Front<'program, '_> {
             // A class value is its class's name as PHP writes it. A class with type arguments, and a type that is no
             // class, have another text.
             Expression::TypeOf(type_of) => self.type_of_value(body, expression, type_of)?,
+            Expression::Is(test) if self.tests_exception(body, test.value, test.pattern) => {
+                self.exception_test(body, test.value, test.pattern)?
+            }
             Expression::Is(test) => {
                 // An enum with data and a machine hold which case they are, so their own object is tested.
                 let union = self.class_of(body, test.value).is_some_and(|instance| {
@@ -6099,6 +6119,10 @@ impl<'program> Front<'program, '_> {
             Expression::Instantiation(instantiation) => {
                 if instantiation.constructor.is_some() {
                     return self.refuse(expression, "A `new` with a name");
+                }
+                let sharps = |instance: Instance| exception_of(&instance.class).is_some();
+                if self.class_of(body, expression).is_some_and(sharps) {
+                    return self.thrown(body, expression);
                 }
                 let found = self.class_of(body, expression).and_then(|instance| {
                     let class = self.info(body.tables, &instance)?;
@@ -6600,6 +6624,46 @@ impl<'program> Front<'program, '_> {
             } else if let Some(scope) = body.scopes.last_mut() {
                 scope.insert(name, held);
             }
+        }
+
+        Ok(mir::Expression::Then(Box::new(assigned), Box::new(found)))
+    }
+
+    /// Whether `value is T`, or `value is T name`, tests an exception for an exception class.
+    fn tests_exception(&self, body: &Body<'_>, value: &Expression<'_>, pattern: &Pattern<'_>) -> bool {
+        let Pattern::Type(TypePattern { hint: Hint::Identifier(name), fields: None, properties: None, .. }) = pattern
+        else {
+            return false;
+        };
+        let tested = Instance { class: self.checked.names().get(name).to_ascii_lowercase(), arguments: Vec::new() };
+
+        Self::is_exception(body.tables, &tested)
+            && self.class_of(body, value).is_some_and(|instance| Self::is_exception(body.tables, &instance))
+    }
+
+    /// Whether `value` holds an exception of the class `pattern` names, or of one that extends it, which `name` then
+    /// holds.
+    fn exception_test(
+        &self,
+        body: &mut Body<'_>,
+        value: &Expression<'_>,
+        pattern: &Pattern<'_>,
+    ) -> Result<mir::Expression, Unsupported> {
+        let Pattern::Type(TypePattern { hint, variable, .. }) = pattern else {
+            return self.refuse(value, "This `is`");
+        };
+        let held = body.temporary(Type::Object);
+        let assigned = mir::Expression::Assign(held, Box::new(self.expression(body, value)?));
+        let read = || Box::new(mir::Expression::Local(held));
+        let mut found = mir::Expression::Unary(mir::Unary::Not, Box::new(mir::Expression::IsNull(read())));
+        let tags = self.caught(body.tables, hint)?;
+        if !tags.is_empty() {
+            found = mir::Expression::And(Box::new(found), Box::new(mir::Expression::ExceptionIs(read(), tags)));
+        }
+        if let Some(variable) = variable
+            && let Some(scope) = body.scopes.last_mut()
+        {
+            scope.insert(variable.value.to_vec(), held);
         }
 
         Ok(mir::Expression::Then(Box::new(assigned), Box::new(found)))
@@ -7679,7 +7743,7 @@ impl<'program> Front<'program, '_> {
                 _ => return self.refuse(expression, "This method of a `List`"),
             });
         }
-        if name.value == b"getMessage"
+        if matches!(name.value, b"getMessage" | b"getPrevious")
             && let Some(object) = object
             && self.class_of(body, object).is_some_and(|instance| Self::is_exception(tables, &instance))
         {
@@ -7688,7 +7752,10 @@ impl<'program> Front<'program, '_> {
                 None => self.expression(body, object)?,
             };
 
-            return Ok(mir::Expression::ExceptionMessage(Box::new(exception)));
+            return Ok(match name.value {
+                b"getMessage" => mir::Expression::ExceptionMessage(Box::new(exception)),
+                _ => mir::Expression::ExceptionPrevious(Box::new(exception)),
+            });
         }
         // A tuple's element that holds a function is called by its name.
         if let Some(object) = object

@@ -4273,6 +4273,7 @@ SHARP
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
+import Sharp.Data.SaveChangesError;
 import Sharp.IO.Console;
 
 public class Commands
@@ -4293,10 +4294,28 @@ public class Commands
         ledger.note(`${rows} rows`);
         await this.refused(ledger, "refused", false);
         await this.refused(ledger, "conflict", true);
+        await this.wrapped(ledger);
         await ledger.transaction(() => ledger.execute("after", []));
 
         for (const line of ledger.lines) {
             this.console.writeLine(line);
+        }
+    }
+
+    private async void wrapped(Ledger ledger)
+    {
+        try {
+            await ledger.transaction(async () => {
+                const rows = await ledger.execute("save", []);
+
+                if (rows > 0) {
+                    throw new SaveChangesError("saving failed", new ArgumentException("conflict"));
+                }
+
+                return rows;
+            });
+        } catch (Throwable failure) {
+            ledger.note(failure.getPrevious()?.getPrevious()?.getMessage() ?? "no cause");
         }
     }
 
@@ -4327,6 +4346,8 @@ SHARP
     printf '%s\n' begin outer inner commit '2 rows' begin refused rollback refused
     for attempt in 1 2 3 4 5; do printf '%s\n' begin conflict rollback; done
     echo 'Database.transaction: the transaction conflicted with another 5 times, so it was not run again'
+    for attempt in 1 2 3 4 5; do printf '%s\n' begin save rollback; done
+    echo conflict
     printf '%s\n' begin after commit
 } | diff - database.out
 echo "The native program's Database transactions ran as expected."
@@ -5617,6 +5638,139 @@ OUTPUT
 echo "The native program's struct equality over collections ran as expected."
 }
 
+# An exception holds the one that caused it, through a chain of three, and a million pairs that hold each other are
+# freed. One no code catches names itself, spec section 16.
+causes() {
+cd "$project"
+"$sharp" new console causes-app
+cd causes-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        try
+        {
+            this.save();
+        }
+        catch (IOException failure)
+        {
+            this.console.writeLine(failure.getMessage());
+            this.console.writeLine(failure.getPrevious()?.getMessage() ?? "-");
+            this.console.writeLine(failure.getPrevious()?.getPrevious()?.getMessage() ?? "-");
+        }
+        const refused = new Refused("refused", new FormatException("conflict"));
+        this.console.writeLine(`${refused.getMessage()} ${refused.getPrevious()?.getMessage() ?? "-"}`);
+        const wrapped = new IOException("five tries", refused);
+        this.console.writeLine(wrapped.getPrevious()?.getPrevious()?.getMessage() ?? "-");
+        try
+        {
+            throw new Refused("thrown", wrapped);
+        }
+        catch (Refused failure)
+        {
+            this.console.writeLine(failure.getPrevious()?.getPrevious()?.getMessage() ?? "-");
+        }
+        const named = new ArgumentException("bad name", "name");
+        this.console.writeLine(`${named.getMessage()} ${named.getPrevious() == null}`);
+        int made = 0;
+        while (made < 1000000)
+        {
+            this.ring();
+            made += 1;
+        }
+        this.console.writeLine(`${made}`);
+        this.save();
+    }
+
+    private void ring()
+    {
+        const first = new Link("first");
+        first.next = new Link("second", first);
+    }
+
+    private void save()
+    {
+        try
+        {
+            this.write();
+        }
+        catch (InvalidOperationException failure)
+        {
+            throw new IOException("save failed", failure);
+        }
+    }
+
+    private void write()
+    {
+        try
+        {
+            throw new ArgumentException("bad row");
+        }
+        catch (ArgumentException failure)
+        {
+            throw new InvalidOperationException("write failed", failure);
+        }
+    }
+}
+SHARP
+cat > app/Refused.sharp <<'SHARP'
+namespace App;
+
+import Throwable;
+
+internal class Refused : IOException
+{
+    public Refused(string message, Throwable? previous = null) : super(message, previous) {}
+}
+SHARP
+cat > app/Link.sharp <<'SHARP'
+namespace App;
+
+import Throwable;
+
+internal class Link : IOException
+{
+    public Throwable? next { get; set; } = null;
+
+    public Link(string message, Throwable? previous = null) : super(message, previous) {}
+}
+SHARP
+"$sharp" debug native "$project/causes" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+memory="$("$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" -r '
+$run = proc_open([$argv[1]], [1 => ["file", "causes.out", "w"], 2 => ["file", "causes.err", "w"]], $pipes);
+if (proc_close($run) !== 101) {
+    exit(1);
+}
+echo intdiv(getrusage(1)["ru_maxrss"], PHP_OS_FAMILY === "Darwin" ? 1048576 : 1024);
+' "$project/causes")"
+diff - causes.out <<'OUTPUT'
+save failed
+write failed
+bad row
+refused conflict
+conflict
+refused
+bad name true
+1000000
+OUTPUT
+diff - causes.err <<'OUTPUT'
+error: IOException: save failed
+  at app/Commands.sharp:59
+OUTPUT
+if ((memory > 32)); then
+  echo "The native program's 1,000,000 exceptions that hold each other held $memory MB." >&2
+  exit 1
+fi
+echo "The native program's causes of exceptions ran as expected."
+}
+
 # A class value's `name()` is the type's full name as PHP# writes it, spec section 25.
 names() {
 cd "$project"
@@ -5901,7 +6055,7 @@ jobs="$("$root/sharp/bin/jobs")"
 mkfifo "$project/slots"
 exec 9<> "$project/slots"
 for ((slot = 0; slot < jobs; slot++)); do echo >&9; done
-sections=(commands tasks cycles web timeouts budgets inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers members json collections parse getters accessors objects hashed cases gstat named variants library indexer yield paused closing closed headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names)
+sections=(causes commands tasks cycles web timeouts budgets inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers members json collections parse getters accessors objects hashed cases gstat named variants library indexer yield paused closing closed headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names)
 pids=()
 for section in "${sections[@]}"; do
   read -r -u 9

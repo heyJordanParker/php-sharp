@@ -494,6 +494,12 @@ pub enum Expression {
     Exception(Exception, Box<Expression>),
     /// The message of the exception, a `string`.
     ExceptionMessage(Box<Expression>),
+    /// The exception, once it holds the second as the one that caused it.
+    Caused(Box<Expression>, Box<Expression>),
+    /// The exception that caused it, or null.
+    ExceptionPrevious(Box<Expression>),
+    /// Whether the exception, which is not null, is of a type one of the tags names.
+    ExceptionIs(Box<Expression>, Vec<u64>),
     /// The name of the exception's class, as PHP# writes it, a `string`.
     ExceptionClass(Box<Expression>),
     /// The one object that holds the statics of a class, whose fields are zero or null until they are set.
