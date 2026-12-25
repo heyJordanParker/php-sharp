@@ -51,6 +51,9 @@ impl<F> Json<F> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Class {
     pub name: Vec<u8>,
+    /// The text of the class value of its objects, which `Class.of` reads from their table. None for a class the
+    /// compiler adds.
+    pub value: Option<Vec<u8>>,
     pub fields: Vec<Type>,
     /// The function each interface method's slot runs on its objects, or none where it implements no such method.
     pub methods: Vec<Option<FunctionId>>,
@@ -363,6 +366,8 @@ pub enum Expression {
     Initialize(Box<Expression>, ClassId, Vec<(usize, Expression)>),
     /// The field of an object of the class, by its index.
     Field(Box<Expression>, ClassId, usize),
+    /// The class value of the object, which its table holds.
+    ClassOf(Box<Expression>),
     /// Sets the field, and gives the new value.
     SetField(Box<Expression>, ClassId, usize, Box<Expression>),
     /// Calls the function the slot holds for the class of the object, the first argument, which gives a value of the

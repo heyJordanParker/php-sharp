@@ -4611,6 +4611,22 @@ namespace App.Orders;
 
 public class Counted {}
 SHARP
+cat > app/Shape.sharp <<'SHARP'
+namespace App;
+
+internal interface Shape
+{
+    int sides();
+}
+SHARP
+cat > app/Square.sharp <<'SHARP'
+namespace App;
+
+internal class Square<TItem> : Shape
+{
+    public int sides() => 4;
+}
+SHARP
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
@@ -4632,6 +4648,10 @@ public class Commands
             this.console.writeLine(text);
         }
         this.console.writeLine(`${this.named<Counted>() == typeof(Counted)}`);
+        this.console.writeLine(Class.of(new Counted()).name());
+        Shape shape = new Square<int>();
+        this.console.writeLine(Class.of(shape).name());
+        this.console.writeLine(`${Class.of(shape) == typeof(Square<int>)} ${shape.sides()}`);
     }
 
     private Class<TItem> named<TItem>() => typeof(TItem);
@@ -4645,6 +4665,9 @@ List<App.Orders.Counted>
 int
 App\Orders\Counted
 true
+App.Orders.Counted
+App.Square<int>
+true 4
 OUTPUT
 echo "The native program's class names ran as expected."
 
