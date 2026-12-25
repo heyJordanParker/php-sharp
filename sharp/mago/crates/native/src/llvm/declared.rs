@@ -157,7 +157,9 @@ pub(super) fn wrappers(program: &Program) -> Vec<Wrapper> {
         };
         let signature = signature.map(|parameters| {
             let written_name = if method == MAKES { b"__construct".as_slice() } else { method };
-            let mut lines = [class, b"::", written_name].concat();
+            // A function outside a class has no class to be written after.
+            let separator: &[u8] = if class.is_empty() { b"" } else { b"::" };
+            let mut lines = [class, separator, written_name].concat();
             for held in parameters {
                 let mask = held.mask.map_or_else(String::new, |mask| mask.to_string());
                 let optional = if held.default.is_some() { b"1" } else { b"0" };

@@ -269,6 +269,16 @@ pub fn declare_function(name: &[u8], call: Call, context: *const c_void) {
     names.functions.insert(folded(name), Callable { call, context });
 }
 
+/// Declares a function a compiled program's files declare outside a class. PHP's own of the same name stays, as the
+/// guard in the file of a polyfill would have it.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_declare_free_function(name: Text, call: Call, context: *const c_void) {
+    crate::library::declare();
+    let name = std::mem::ManuallyDrop::new(name);
+    let mut names = NAMES.write().unwrap_or_else(PoisonError::into_inner);
+    names.functions.entry(folded(&name)).or_insert(Callable { call, context });
+}
+
 pub fn declare_class(
     name: &[u8],
     table: *const c_void,
@@ -1269,7 +1279,9 @@ fn failed(message: &str, arguments: &[Words]) -> Words {
 ///
 /// Panics where no function has the name.
 pub fn call_function(name: &[u8], arguments: &[Words]) -> Words {
-    let found = NAMES.read().unwrap_or_else(PoisonError::into_inner).functions.get(&folded(name)).copied();
+    // A string may write the name from the root, as `\\App\\name`.
+    let rooted = folded(name.strip_prefix(b"\\").unwrap_or(name));
+    let found = NAMES.read().unwrap_or_else(PoisonError::into_inner).functions.get(&rooted).copied();
 
     match found {
         Some(callable) => run(callable, arguments),
