@@ -4824,13 +4824,118 @@ OUTPUT
 echo "The native program's machines ran as expected."
 }
 
+# A class writes its own JSON: its jsonSerialize, a get body that reads field, and a value it computes.
+serialize_program() {
+cd "$project"
+"$sharp" new console serialize-app
+cd serialize-app
+cat > app/Money.sharp <<'SHARP'
+namespace App;
+
+internal class Money : JsonSerializable
+{
+    public Money(private int cents) {}
+
+    public Any? jsonSerialize() => `${this.cents} cents`;
+}
+SHARP
+cat > app/Itself.sharp <<'SHARP'
+namespace App;
+
+internal class Itself : JsonSerializable
+{
+    public int count { get; } = 3;
+    public string name { get; } = "me";
+
+    public Any? jsonSerialize() => this;
+}
+SHARP
+cat > app/Wraps.sharp <<'SHARP'
+namespace App;
+
+internal class Wraps : JsonSerializable
+{
+    public Any? jsonSerialize() => new Money(7);
+}
+SHARP
+cat > app/Breaks.sharp <<'SHARP'
+namespace App;
+
+internal class Breaks : JsonSerializable
+{
+    public Any? jsonSerialize()
+    {
+        throw new ArgumentException("no JSON here");
+    }
+}
+SHARP
+cat > app/Person.sharp <<'SHARP'
+namespace App;
+
+internal class Person
+{
+    public string name { get => field.uppercase(); set; } = "ann";
+    public Money balance { get; } = new Money(5);
+}
+SHARP
+cat > app/Email.sharp <<'SHARP'
+namespace App;
+
+internal struct Email : string
+{
+    public string value => `${this.user}@x.test`;
+    public string user { get; init; } = "ann";
+
+    public static Result<Email, ParseError> parse(Any? value) => Result.Ok(new Email());
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Encoding.Json;
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        this.console.writeLine(Json.encode(new Money(12)));
+        this.console.writeLine(Json.encode(new Itself()));
+        this.console.writeLine(Json.encode(new Wraps()));
+        this.console.writeLine(Json.encode(new Person()));
+        this.console.writeLine(Json.encode([new Money(1), new Money(2)]));
+        this.console.writeLine(Json.encode(new Email()));
+        try {
+            this.console.writeLine(Json.encode([new Money(1), new Breaks()]));
+        } catch (ArgumentException failure) {
+            this.console.writeLine(failure.getMessage());
+        }
+    }
+}
+SHARP
+"$sharp" debug native "$project/serialize" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/serialize" > serialize.out
+diff - serialize.out <<'OUTPUT'
+"12 cents"
+{"count":3,"name":"me"}
+"7 cents"
+{"name":"ANN","balance":"5 cents"}
+["1 cents","2 cents"]
+"ann@x.test"
+no JSON here
+OUTPUT
+echo "The native program's self-written JSON ran as expected."
+}
+
 # Each program above is a project of its own, so they run at once, as many as sharp/bin/jobs prints. What each said
 # prints in the order above.
 jobs="$("$root/sharp/bin/jobs")"
 mkfifo "$project/slots"
 exec 9<> "$project/slots"
 for ((slot = 0; slot < jobs; slot++)); do echo >&9; done
-programs=(commands async cycles web inherit collections any transaction parse getters accessors values tuples backed union status power members json objects cases gstat named variants library indexer yield paused closing closed headers labels database unions equality numbers literals priority shown plain enumeq events machine)
+programs=(commands async cycles web inherit collections any transaction parse getters accessors values tuples backed union status power members json objects cases gstat named variants library indexer yield paused closing closed headers labels database unions equality numbers literals priority shown plain enumeq events machine serialize)
 running=()
 for program in "${programs[@]}"; do
   read -r -u 9
