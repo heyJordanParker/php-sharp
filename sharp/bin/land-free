@@ -3,11 +3,11 @@ set -euo pipefail
 
 # sharp/bin/land-free <thread id>: whether the thread may start a land run, as GitLab CI's resource_group runs one job
 # at a time that needs a resource, here master's next commit. It exits 0 when it may. Otherwise it names the run ahead
-# and exits 1. Another thread's run is ahead when its head stands on master's newest commit, it is queued or running or
-# passed less than 20 minutes ago, its land/ branch still exists, and it is that thread's first run on this master. So a
-# builder gives up its turn by a second try or by deleting its branch, and a run that failed keeps nobody out. GitHub
-# lists a push's run some seconds after the push, so another thread's land/ head on master's newest commit, made less
-# than 20 minutes ago, is ahead too while no run is listed for it.
+# and exits 1. Another thread's run is ahead when its head stands on master's newest commit, its land/ branch still
+# exists, and it passed less than 20 minutes ago, or it is queued or running, none of its jobs failed and it is that
+# thread's first run on this master. So a builder gives up its turn by a second try or by deleting its branch, and a run
+# that can no longer pass keeps nobody out. GitHub lists a push's run some seconds after the push, so another thread's
+# land/ head on master's newest commit, made less than 20 minutes ago, is ahead too while no run is listed for it.
 if (($# != 1)); then
   echo "usage: sharp/bin/land-free <thread id>" >&2
   exit 2
@@ -41,6 +41,14 @@ ran_on_master() {
   return 1
 }
 
+# Whether a job of run <run> failed already, while the run's other jobs go on.
+has_failed_job() {
+  local jobs
+  jobs=$(sharp/bin/network gh api "repos/{owner}/{repo}/actions/runs/$1/jobs?per_page=100&filter=latest" --paginate \
+    --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "timed_out") | .name') || exit 2
+  [[ -n $jobs ]]
+}
+
 while read -r run head branch status conclusion ended; do
   [[ $branch == land/* && $branch != "land/$thread" ]] || continue
   if [[ $status == completed ]] && { [[ $conclusion != success ]] || ((now - ended >= 1200)); }; then
@@ -48,10 +56,11 @@ while read -r run head branch status conclusion ended; do
   fi
   grep -qxF "refs/heads/$branch" <<< "$branches" || continue
   on_master "$head" || continue
-  if ! ran_on_master "$branch" "$run"; then
-    echo "Run $run checks $branch on master ${master:0:11}, so only one of you can land."
-    exit 1
+  if [[ $status != completed ]] && { ran_on_master "$branch" "$run" || has_failed_job "$run"; }; then
+    continue
   fi
+  echo "Run $run checks $branch on master ${master:0:11}, so only one of you can land."
+  exit 1
 done <<< "$runs"
 
 while read -r head ref; do
