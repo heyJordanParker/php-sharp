@@ -24,7 +24,6 @@ impl Front<'_> {
     /// `new` of a built-in class that no file declares in its place.
     pub(super) fn built_in_new(
         &mut self,
-        body: &mut Body,
         new: &Instantiation<'_>,
     ) -> Result<Option<Value>, Unsupported> {
         let Expression::Identifier(name) = new.class else {
@@ -37,10 +36,12 @@ impl Front<'_> {
         if !is_std_class(full) || self.class_at(name).is_some() {
             return Ok(None);
         }
-        let written = new.argument_list.as_ref().map_or(&[][..], |list| list.arguments.as_slice());
-        let arguments: Vec<_> = written.iter().map(|argument| argument.value()).collect();
+        if new.argument_list.as_ref().is_some_and(|list| !list.arguments.is_empty()) {
+            return self.refuse(new.class, "An argument to `stdClass`");
+        }
+        let made = mir::Expression::Runtime("sharp_std_class_new", Type::Mixed, Vec::new());
 
-        self.named_call(body, "sharp_new", &[b"stdClass"], &arguments).map(Some)
+        Ok(Some((made, Type::Mixed)))
     }
 
     /// Whether the expression holds a value of any type, so the program finds its property by name while it runs.
