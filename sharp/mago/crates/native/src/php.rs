@@ -1076,6 +1076,7 @@ impl<'program> Front<'program> {
             cases: Vec::new(),
             exception: None,
             cyclic: false,
+            numbered: false,
             properties: Vec::new(),
             inherited: Vec::new(),
             parent: Vec::new(),
