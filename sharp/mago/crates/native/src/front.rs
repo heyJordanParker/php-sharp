@@ -5672,6 +5672,21 @@ impl<'program> Front<'program, '_> {
             || tables.templates.get(&instance.class).is_some_and(|template| template.exception.is_some())
     }
 
+    /// Whether `condition` tests an exception for a class the program compiles none of, so no exception is one and
+    /// what runs only then is not compiled.
+    fn never_holds(&self, body: &Body<'_>, condition: &Expression<'_>) -> bool {
+        let Expression::Is(test) = condition.unparenthesized() else { return false };
+        let Pattern::Type(TypePattern { hint: Hint::Identifier(name), variable: None, .. }) = test.pattern else {
+            return false;
+        };
+        let class = self.checked.names().get(name).to_ascii_lowercase();
+
+        class != b"throwable"
+            && exception_of(&class).is_none()
+            && !body.tables.templates.contains_key(&class)
+            && self.class_of(body, test.value).is_some_and(|instance| Self::is_exception(body.tables, &instance))
+    }
+
     /// `expression`, with the line `node` is on.
     fn at(&self, node: &impl HasSpan, expression: mir::Expression) -> mir::Expression {
         let file = self.checked.file();
@@ -6311,6 +6326,10 @@ impl<'program> Front<'program, '_> {
                     }
                 };
                 self.narrowed(body, expression, kind, write(target, value))
+            }
+            Expression::Conditional(conditional) if self.never_holds(body, conditional.condition) => {
+                let kind = self.type_of(body, conditional.r#else)?;
+                self.branch(body, conditional.r#else, kind)?
             }
             Expression::Conditional(conditional) => {
                 let Some(then) = conditional.then else {
