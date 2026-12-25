@@ -5,6 +5,7 @@ use mago_database::file::FileId;
 use mago_hash::HashMap;
 use mago_hash::HashSet;
 use mago_names::resolver::NameResolver;
+use mago_span::HasSpan;
 use mago_syntax::cst::Access;
 use mago_syntax::cst::Call;
 use mago_syntax::cst::ClassConstantAccess;
@@ -69,12 +70,16 @@ const RESERVED: &str = "abstract and array as break callable case catch class cl
 /// The message of PHP's `ParseError` for a source that does not parse, as far as the token it did not expect. PHP also
 /// says for some tokens which ones it expected.
 #[must_use]
-pub fn parse_error(file: &str, source: &[u8]) -> Option<String> {
+pub fn parse_error(file: &str, source: &[u8]) -> Option<(String, i64)> {
     let arena = LocalArena::new();
     let program = parse_file_content(&arena, FileId::new(file.as_bytes()), source);
-    let token = match program.errors.first()? {
+    let error = program.errors.first()?;
+    let before = source.iter().take(error.span().start.offset as usize);
+    let line = before.filter(|byte| **byte == b'\n').count() + 1;
+    let line = i64::try_from(line).unwrap_or(0);
+    let token = match error {
         ParseError::UnexpectedToken(_, token, _) => String::from_utf8_lossy(token).into_owned(),
-        _ => return Some("syntax error, unexpected end of file".to_owned()),
+        _ => return Some(("syntax error, unexpected end of file".to_owned(), line)),
     };
     let first = token.chars().next().unwrap_or_default();
     let what = match first {
@@ -91,7 +96,7 @@ pub fn parse_error(file: &str, source: &[u8]) -> Option<String> {
         _ => format!("token \"{token}\""),
     };
 
-    Some(format!("syntax error, unexpected {what}"))
+    Some((format!("syntax error, unexpected {what}"), line))
 }
 
 /// Whether the program that runs a text has a class of the name that the text can make objects of.
@@ -289,8 +294,9 @@ impl Front<'_> {
         if let Some(word) = self.scope_word(new.class) {
             let written = new.argument_list.as_ref().map_or(&[][..], |list| list.arguments.as_slice());
             let arguments: Vec<_> = written.iter().map(|argument| argument.value()).collect();
+            let (made, _) = self.named_call(body, "sharp_new", &[word], &arguments)?;
 
-            return self.named_call(body, "sharp_new", &[word], &arguments).map(Some);
+            return Ok(Some((self.sited(new, made), mir::Type::Mixed)));
         }
         let Expression::Identifier(class) = new.class else {
             return Ok(None);
@@ -305,7 +311,19 @@ impl Front<'_> {
         let written = new.argument_list.as_ref().map_or(&[][..], |list| list.arguments.as_slice());
         let arguments: Vec<_> = written.iter().map(|argument| argument.value()).collect();
 
-        self.named_call(body, "sharp_new", &[class], &arguments).map(Some)
+        let (made, _) = self.named_call(body, "sharp_new", &[class], &arguments)?;
+
+        Ok(Some((self.sited(new, made), mir::Type::Mixed)))
+    }
+
+    /// What a script's `new` made, with the file and line of the `new` where it is an exception.
+    pub(super) fn sited(&self, node: &impl HasSpan, made: mir::Expression) -> mir::Expression {
+        let file = mir::Expression::Text(self.file.as_bytes().to_vec());
+        let line = mir::Expression::Int(i64::from(self.line_of(node)));
+        let passed =
+            vec![made, super::boxed(mir::Type::Text, file), super::boxed(mir::Type::Int, line)];
+
+        mir::Expression::Runtime("sharp_sited", mir::Type::Mixed, passed)
     }
 
     /// A script's `try`, whose `catch`es take an exception by its class's name while it runs.
