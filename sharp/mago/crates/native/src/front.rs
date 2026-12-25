@@ -839,8 +839,10 @@ impl Tables {
                     Some((*slot, any::any_shape(&held[*slot])?))
                 })
             });
+            let found = Concrete::Object(instance.clone());
             let mut layout = mir::Class {
                 json,
+                value: type_of::type_text(&templates, &interfaces, &found),
                 name: template.name.clone(),
                 fields,
                 methods: vec![None; slots.len()],
@@ -954,6 +956,7 @@ impl Tables {
                 next += usize::from(template.static_constructor);
                 statics_layouts.push(mir::Class {
                     json: None,
+                    value: None,
                     name: [template.name.as_slice(), b"::statics"].concat(),
                     fields: kinds,
                     methods: vec![None; slots.len()],
@@ -1116,6 +1119,7 @@ impl Tables {
                 exception: None,
                 cyclic,
                 json: None,
+                value: None,
             };
             added.classes.push(class);
             added.classes.len() - 1
@@ -7107,6 +7111,11 @@ impl<'program> Front<'program, '_> {
         }
         let target =
             self.checked.types().call_target(expression).map(|target| target.class.as_bytes().to_ascii_lowercase());
+        if target.as_deref() == Some(b"sharp\\class")
+            && let [Argument::Positional(value)] = arguments.arguments.as_slice()
+        {
+            return self.class_of_value(body, expression, value.value);
+        }
         let slot = target.as_ref().and_then(|class| self.called_slot(body, class, object, name.value));
         if let Some(slot) = slot {
             let Some(object) = object else {
