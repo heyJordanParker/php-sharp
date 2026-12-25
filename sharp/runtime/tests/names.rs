@@ -28,7 +28,7 @@ fn a_warning_names_the_call_that_raises_it_where_warnings_are_asked_for() {
 fn a_value_read_from_its_words_keeps_the_holders_it_had() {
     let object = Reference::instance(0, 0, 1);
     let held = Reference::instance(0, 0, 0);
-    object.set_field(0, Mixed::Object(held.clone())).unwrap();
+    assert!(object.set_field(0, Mixed::Object(held.clone())).is_some());
 
     let words = Words::new(Mixed::Object(object.clone()));
     // SAFETY: `Words::new` made them, and nothing took their holder before.
