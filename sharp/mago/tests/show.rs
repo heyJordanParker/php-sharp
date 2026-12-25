@@ -460,3 +460,30 @@ fn a_view_prints_its_file_its_members_and_its_uses_at_their_lines_in_the_view() 
     assert!(property_shown.starts_with("app/Shop/Card.sharphtml:4\n"), "{property_shown}");
     assert!(property_shown.contains("app/Shop/Card.sharphtml:1"), "{property_shown}");
 }
+
+#[test]
+fn a_method_a_map_keys_by_prints_with_the_uses_its_code_writes() {
+    let project = shop();
+    write(
+        project.path(),
+        "app/Shop/Key.sharp",
+        "namespace App.Shop;\n\npublic class Key\n{\n    public static bool operator ==(Key a, Key b) => true;\n    public int hash() => 1;\n}\n",
+    );
+    write(
+        project.path(),
+        "app/Shop/Stock.sharp",
+        "namespace App.Shop;\n\nclass Stock\n{\n    public int count(Key key)\n    {\n        const stock = new Map<Key, int>();\n        stock[key] = key.hash();\n\n        return stock.count();\n    }\n}\n",
+    );
+
+    let output = show(project.path(), "Key.hash");
+    let class = show(project.path(), "App.Shop.Key");
+
+    assert!(class.status.success(), "{}", printed(&class));
+    let class_shown = String::from_utf8_lossy(&class.stdout);
+    assert!(!class_shown.contains("app/Shop/Key.sharp:8"), "{class_shown}");
+    let shown = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{}", printed(&output));
+    assert!(shown.starts_with("app/Shop/Key.sharp:6\npublic int hash()\n"), "{shown}");
+    assert!(shown.contains("app/Shop/Stock.sharp:8"), "{shown}");
+    assert!(shown.contains("1 use"), "{shown}");
+}
