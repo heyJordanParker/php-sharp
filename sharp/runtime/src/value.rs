@@ -6,6 +6,7 @@
 use std::any::Any;
 use std::any::TypeId;
 use std::cell::Cell;
+use std::cell::OnceCell;
 use std::ffi::c_void;
 use std::hash::BuildHasher;
 use std::marker::PhantomData;
@@ -351,6 +352,19 @@ impl Text {
         let length = buffer.len();
 
         Self(Reference::new(Bytes { start: NonNull::from(buffer).cast(), length, of: None, hash: AtomicU64::new(0) }))
+    }
+
+    /// What `wrap` makes of the text of each byte, which each thread makes once and then shares, as PHP interns its
+    /// `ZSTR_CHAR`.
+    pub(crate) fn of_each_byte<T>(bytes: impl Iterator<Item = u8>, wrap: impl Fn(Self) -> T) -> Vec<T> {
+        thread_local! {
+            static MADE: [OnceCell<Text>; 256] = const { [const { OnceCell::new() }; 256] };
+        }
+
+        // The thread's table is found once for them all.
+        MADE.with(|made| {
+            bytes.map(|byte| wrap(made[usize::from(byte)].get_or_init(|| Self::new(vec![byte])).clone())).collect()
+        })
     }
 
     /// The bytes of `range`, which share this text's buffer.
