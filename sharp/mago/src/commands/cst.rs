@@ -247,15 +247,32 @@ impl CstCommand {
 
 /// A word of a `.sharp` file, with what it is: one of the Language Server Protocol's semantic token types.
 #[derive(Serialize)]
-struct Word<'source> {
-    r#type: &'static str,
-    text: Cow<'source, str>,
-    start: u32,
-    end: u32,
+pub(crate) struct Word<'source> {
+    pub(crate) r#type: &'static str,
+    pub(crate) text: Cow<'source, str>,
+    pub(crate) start: u32,
+    pub(crate) end: u32,
 }
 
 /// Prints each word of a `.sharp` file with what it is, as lines or as JSON.
 fn print_words(program: &Program, json: bool) -> Result<(), Error> {
+    let words = words(program).into_iter().filter(|word| word.r#type != PUNCTUATION).collect::<Vec<_>>();
+    if json {
+        println!("{}", serde_json::to_string_pretty(&words)?);
+    } else {
+        for word in words {
+            println!("{} {}", word.r#type, word.text);
+        }
+    }
+
+    Ok(())
+}
+
+/// The type of a bracket, a comma, a colon or a semicolon, which no highlighter colors.
+const PUNCTUATION: &str = "punctuation";
+
+/// Each word of a `.sharp` file with what it is, in order, without its whitespace.
+pub(crate) fn words<'source>(program: &Program<'source>) -> Vec<Word<'source>> {
     let mut names = BTreeMap::new();
     name_types(Node::Program(program), NodeKind::Program, NodeKind::Program, &mut names);
 
@@ -277,8 +294,8 @@ fn print_words(program: &Program, json: bool) -> Result<(), Error> {
 
         let name = names.range(..=start).next_back().filter(|(_, (name_end, _))| start < *name_end);
         let r#type = match token.kind {
-            TokenKind::Whitespace
-            | TokenKind::LeftBrace
+            TokenKind::Whitespace => continue,
+            TokenKind::LeftBrace
             | TokenKind::RightBrace
             | TokenKind::DollarLeftBrace
             | TokenKind::LeftBracket
@@ -287,7 +304,7 @@ fn print_words(program: &Program, json: bool) -> Result<(), Error> {
             | TokenKind::RightParenthesis
             | TokenKind::Semicolon
             | TokenKind::Comma
-            | TokenKind::Colon => continue,
+            | TokenKind::Colon => PUNCTUATION,
             TokenKind::InlineShebang => "comment",
             kind if kind.is_comment() => "comment",
             TokenKind::LiteralString
@@ -312,15 +329,7 @@ fn print_words(program: &Program, json: bool) -> Result<(), Error> {
         words.push(Word { r#type, text: String::from_utf8_lossy(token.value), start, end });
     }
 
-    if json {
-        println!("{}", serde_json::to_string_pretty(&words)?);
-    } else {
-        for word in words {
-            println!("{} {}", word.r#type, word.text);
-        }
-    }
-
-    Ok(())
+    words
 }
 
 /// Records what each name below `node` is, from the node that holds it and the one above that.

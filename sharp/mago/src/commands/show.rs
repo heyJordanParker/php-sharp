@@ -23,6 +23,7 @@ use rayon::prelude::*;
 
 use crate::commands::compile::restored_server;
 use crate::commands::compile::whole_workspace;
+use crate::commands::similar;
 use crate::config::Configuration;
 use crate::error::Error;
 
@@ -143,6 +144,9 @@ impl ShowCommand {
 
         if let Some(declaration) = subject {
             self.write_uses(&server, &declaration, &mut shown);
+            if matches!(declaration.what, What::Callee(FunctionLikeIdentifier::Method(..))) {
+                shown.push_str(&like(&server, &declaration));
+            }
         }
         print!("{shown}");
         // The process ends here, so the analysis is left for the system to free.
@@ -184,6 +188,42 @@ impl ShowCommand {
             }
         }
     }
+}
+
+/// The project's methods that are like `declaration`, one line each, or nothing when none is.
+fn like(server: &Server, declaration: &Declaration) -> String {
+    let files = server.database().files().filter(|file| file.file_type == FileType::Host).collect::<Vec<_>>();
+    let found = similar::alike(&files, declaration.line_of.file_id, declaration.line_of.start.offset);
+    if found.is_empty() {
+        return String::new();
+    }
+
+    let holds = |span: Span, name: Span| {
+        span.file_id == name.file_id && span.start.offset <= name.start.offset && name.end.offset <= span.end.offset
+    };
+    let named: Vec<Declaration> =
+        functions(server, |_, span| found.iter().any(|method| holds(span, method.name))).collect();
+    let rows: Vec<(u32, &Declaration, String)> = found
+        .iter()
+        .filter_map(|method| {
+            let declaration = named.iter().find(|declaration| {
+                declaration.line_of.file_id == method.name.file_id
+                    && declaration.line_of.start.offset == method.name.start.offset
+            })?;
+            let file = file_of(server, method.name).ok()?;
+            let line = line_of(&file, method.name.start.offset) + 1;
+
+            Some((method.share, declaration, format!("{}:{line}", String::from_utf8_lossy(&file.name))))
+        })
+        .collect();
+    let width = rows.iter().map(|(_, declaration, _)| declaration.name.len()).max().unwrap_or_default();
+
+    let mut shown = String::from("\nLike it:\n");
+    for (share, declaration, place) in rows {
+        let _ = writeln!(shown, "  {share}%  {:width$}   {place}", declaration.name);
+    }
+
+    shown
 }
 
 /// The built-in type `name` is, or is a member of.
