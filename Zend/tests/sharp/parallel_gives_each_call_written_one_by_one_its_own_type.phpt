@@ -72,4 +72,4 @@ Invalid assignment to `refused`: it is declared as `string`.
 Invalid argument type for argument #2 of `Async.parallel`: expected `Async<int>`, but found `int`.
 `this.one()` gives an Async<int>, and this argument needs the int. Write `await this.one()`.
 Too many type arguments for `Async.parallel`: expected 0, but found 1.
-`this.two()` gives an Async<string>, and this argument needs the string. Write `await this.two()`.
+Async<string> cannot be used as Async<int>.
