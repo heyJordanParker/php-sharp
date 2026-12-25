@@ -650,6 +650,44 @@ pub fn substr_count(text: &[u8], needle: &[u8], offset: i64, length: Option<i64>
     Ok(count as i64)
 }
 
+/// PHP's `strtr` of pairs: at each place the longest key that stands there gives way to its value, and what a pair
+/// wrote is not read again. An empty key is left out, with a warning.
+pub fn strtr_pairs(text: &[u8], pairs: &[(Vec<u8>, Vec<u8>)], warn: &mut Warn<'_>) -> Vec<u8> {
+    let mut held = std::collections::HashMap::with_capacity(pairs.len());
+    let mut lengths = Vec::new();
+    for (from, to) in pairs {
+        if from.is_empty() {
+            warn("strtr(): Ignoring replacement of empty string");
+            continue;
+        }
+        held.insert(from.as_slice(), to.as_slice());
+        lengths.push(from.len());
+    }
+    lengths.sort_unstable_by(|first, second| second.cmp(first));
+    lengths.dedup();
+    let mut written = Vec::with_capacity(text.len());
+    let mut at = 0;
+    while at < text.len() {
+        let found = lengths.iter().find_map(|&length| {
+            let part = text.get(at..at + length)?;
+
+            held.get(part).map(|to| (length, *to))
+        });
+        match found {
+            Some((length, to)) => {
+                written.extend_from_slice(to);
+                at += length;
+            }
+            None => {
+                written.push(text[at]);
+                at += 1;
+            }
+        }
+    }
+
+    written
+}
+
 /// PHP's `substr_replace` of one string: the range [`substr`] would take gives way to `replacement`.
 #[must_use]
 pub fn substr_replace(text: &[u8], replacement: &[u8], from: i64, length: Option<i64>) -> Vec<u8> {
