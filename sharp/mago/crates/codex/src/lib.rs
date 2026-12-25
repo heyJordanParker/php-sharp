@@ -21,6 +21,7 @@ pub mod flags;
 pub mod graph;
 pub mod identifier;
 pub mod issue;
+pub mod member_reads;
 pub mod metadata;
 pub mod misc;
 pub mod populator;
