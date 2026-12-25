@@ -420,8 +420,13 @@ pub unsafe extern "C" fn sharp_instance(word: u64, tag: u64, tables: *const *con
     let object = word as usize as *mut c_void;
     // SAFETY: the caller gives `count` pointers.
     let tables = unsafe { std::slice::from_raw_parts(tables, count as usize) };
-    // SAFETY: a value tagged an object holds one, whose second slot is its table.
-    let held = tag == crate::mixed::OBJECT && tables.contains(&unsafe { *object.cast::<*const c_void>().add(1) });
+    // A value tagged an object holds one.
+    let held = tag == crate::mixed::OBJECT && {
+        // SAFETY: an object starts with its holders and then its table.
+        let slot = unsafe { object.cast::<*const c_void>().add(1) };
+        // SAFETY: the slot is inside the object.
+        tables.contains(&unsafe { slot.read() })
+    };
     assert!(held, "TypeError: a value of a type its place does not take");
 
     object
