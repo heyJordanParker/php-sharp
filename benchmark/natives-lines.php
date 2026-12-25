@@ -101,6 +101,7 @@ $commands = [
 ];
 $times = ['ours' => [], 'theirs' => [], 'php' => []];
 $answers = [];
+$read = [];
 
 for ($round = 0; $round < MOST_ROUNDS; $round++) {
     if ($round === ROUNDS) {
@@ -120,16 +121,27 @@ for ($round = 0; $round < MOST_ROUNDS; $round++) {
         putenv('SPEED_ROWS=' . implode(' ', $unsettled));
     }
     foreach ($commands as $side => $command) {
-        $process = proc_open($command, [1 => ['pipe', 'w']], $pipes);
-        $output = stream_get_contents($pipes[1]);
-        if (proc_close($process) !== 0) {
-            fwrite(STDERR, implode(' ', $command) . " failed.\n");
-            exit(1);
+        $running = [];
+        for ($part = 0; $part < $parts; $part++) {
+            $process = proc_open($command, [1 => ['pipe', 'w']], $pipes, null, ['SHARP_PART' => "$part/$parts"] + getenv());
+            $running[] = [$process, $pipes[1]];
+        }
+        $output = '';
+        foreach ($running as [$process, $pipe]) {
+            $output .= stream_get_contents($pipe);
+            if (proc_close($process) !== 0) {
+                fwrite(STDERR, implode(' ', $command) . " failed.\n");
+                exit(1);
+            }
         }
         foreach (explode("\n", trim($output)) as $printed) {
             [$name, $size, $time, $answer] = explode("\t", $printed);
             // A twin named with a `~` suffix, such as the `regex` crate's, is printed for information and judges nothing.
             if (str_contains($name, '~')) {
+                if (str_ends_with($name, '~read')) {
+                    $of = substr($name, 0, -strlen('~read')) . "\t$size";
+                    $read[$of] = min($read[$of] ?? INF, (float) $time);
+                }
                 continue;
             }
             $row = "$name\t$size";

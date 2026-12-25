@@ -20,6 +20,7 @@ mod hash;
 mod html;
 mod ini;
 mod json;
+mod layout;
 mod math;
 mod mbstring;
 mod memory;
