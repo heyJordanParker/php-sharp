@@ -41,7 +41,7 @@ fn every_encoding_is_converted_by_libmbfl() {
     assert_eq!(mb::mb_strlen(&sjis, Some(b"SJIS"), &mut quiet), Ok(2));
     assert_eq!(mb::mb_ord(&sjis, Some(b"sjis"), &mut quiet), Ok(Some(0x3042)));
     assert_eq!(mb::mb_chr(0x3042, Some(b"SJIS"), &mut quiet), Ok(Some(vec![0x82, 0xA0])));
-    assert_eq!(mb::mb_scrub(b"a\xFFb", None, &mut quiet), Ok(b"a?b".to_vec()));
+    assert_eq!(mb::mb_scrub(b"a\xFFb", None, &mut quiet), Ok(b"a?b".to_vec().into()));
     assert_eq!(mb::mb_check_encoding(&Mixed::text(b"a\xFF"), None, &mut quiet), Ok(false));
 }
 
@@ -74,7 +74,7 @@ fn a_checked_string_answers_the_same_again_and_stays_the_same_key() {
     array.insert(Key::Text(valid.clone()), Mixed::Int(1));
     for _ in 0..2 {
         assert_eq!(mb::mb_strlen(&valid, None, &mut |_| {}), Ok(2));
-        assert_eq!(mb::mb_scrub(&broken, None, &mut |_| {}), Ok(b"a?".to_vec()));
+        assert_eq!(mb::mb_scrub(&broken, None, &mut |_| {}), Ok(b"a?".to_vec().into()));
     }
     assert!(array.get(&Key::Text(Text::new("é!".as_bytes().to_vec()))).is_some());
     array.insert(Key::Text(broken), Mixed::Int(2));

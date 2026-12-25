@@ -11,6 +11,7 @@ use std::ffi::c_int;
 use std::ffi::c_uint;
 use std::ffi::c_void;
 
+use memchr::memchr_iter;
 use memchr::memmem;
 
 use crate::Warn;
@@ -637,17 +638,27 @@ macro_rules! part_functions {
         /// # Errors
         ///
         /// Returns PHP's `ValueError` for an encoding PHP does not know.
-        pub fn $name(
-            haystack: &[u8],
+        pub fn $name<T>(
+            chars: &T,
             needle: &[u8],
             before_needle: bool,
             encoding: Option<&[u8]>,
             warn: &mut Warn<'_>,
-        ) -> Result<Option<Vec<u8>>, ValueError> {
+        ) -> Result<Option<Vec<u8>>, ValueError>
+        where
+            T: Chars + ?Sized,
+        {
             let encoding = encoding_of(encoding, stringify!($name), 4, warn)?;
+            let haystack = chars.chars_bytes();
             let Found::At(at) = $search(haystack, needle, encoding, 0, $reverse) else {
                 return Ok(None);
             };
+            // A string keeps whether it is UTF-8, so its part is cut with no second check.
+            if let Some(valid) = as_utf8(chars, encoding) {
+                let (from, count) = if before_needle { (0, at) } else { (at, usize::MAX) };
+
+                return Ok(Some(cut(valid, from, count).as_bytes().to_vec()));
+            }
 
             Ok(Some(if before_needle {
                 substring(haystack, 0, at, encoding)
@@ -696,7 +707,13 @@ where
         return Err(empty());
     }
 
-    Ok(memmem::find_iter(&haystack, &needle).count() as i64)
+    // memchr counts one byte's places many at a time.
+    let count = match *needle {
+        [byte] => memchr_iter(byte, &haystack).count(),
+        _ => memmem::find_iter(&haystack, &needle).count(),
+    };
+
+    Ok(count as i64)
 }
 
 /// PHP's `mb_str_split`.
@@ -1384,18 +1401,22 @@ pub fn mb_chr(code: i64, encoding: Option<&[u8]>, warn: &mut Warn<'_>) -> Result
 /// # Errors
 ///
 /// Returns PHP's `ValueError` for an encoding PHP does not know.
-pub fn mb_scrub<T>(chars: &T, encoding: Option<&[u8]>, warn: &mut Warn<'_>) -> Result<Vec<u8>, ValueError>
+pub fn mb_scrub<'text, T>(
+    chars: &'text T,
+    encoding: Option<&[u8]>,
+    warn: &mut Warn<'_>,
+) -> Result<Cow<'text, [u8]>, ValueError>
 where
     T: Chars + ?Sized,
 {
     let encoding = encoding_of(encoding, "mb_scrub", 2, warn)?;
     let text = chars.chars_bytes();
     if as_utf8(chars, encoding).is_some() {
-        return Ok(text.to_vec());
+        return Ok(Cow::Borrowed(text));
     }
     let settings = settings();
 
-    Ok(convert(text, encoding, encoding, settings.mode, settings.substitute).0)
+    Ok(Cow::Owned(convert(text, encoding, encoding, settings.mode, settings.substitute).0))
 }
 
 fn valid<T>(chars: &T, encoding: &Encoding) -> bool
