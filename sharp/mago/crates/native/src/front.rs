@@ -493,6 +493,8 @@ pub struct Declared {
     key: Vec<u8>,
     name: Vec<u8>,
     type_parameters: Vec<Vec<u8>>,
+    /// Each type parameter's bound, `Any?` where none is written, or none for one that is not compiled.
+    bounds: Vec<Option<Written>>,
     fields: Vec<(Vec<u8>, Written)>,
     statics: Vec<(Vec<u8>, Written)>,
     static_constructor: bool,
@@ -2321,6 +2323,7 @@ impl<'program> Front<'program, '_> {
         let mut methods = Vec::new();
         let mut defaults = Vec::new();
         let type_parameters = names_of(interface.type_parameters.as_ref());
+        let bounds = self.bounds_of(interface.type_parameters.as_ref(), &type_parameters);
         for member in &interface.members {
             match member {
                 ClassLikeMember::Method(method) => {
@@ -2395,6 +2398,7 @@ impl<'program> Front<'program, '_> {
                 .collect::<Vec<_>>()
                 .join(&b'.'),
             type_parameters,
+            bounds,
             fields: Vec::new(),
             statics: Vec::new(),
             static_constructor: false,
@@ -3224,12 +3228,15 @@ impl<'program> Front<'program, '_> {
             return self.refuse(class.name, "A generic exception class");
         }
 
+        let bounds = self.bounds_of(class.type_parameters, &type_parameters);
+
         Ok(Declared {
             file: self.checked.file().name.to_vec(),
             key: self.key(class),
             // The name PHP# writes, with its namespace.
             name: self.checked.names().get(class.name).split(|byte| *byte == b'\\').collect::<Vec<_>>().join(&b'.'),
             type_parameters,
+            bounds,
             fields,
             statics,
             static_constructor,
@@ -3354,6 +3361,7 @@ impl<'program> Front<'program, '_> {
                 key: full.to_ascii_lowercase(),
                 name: full.split(|byte| *byte == b'\\').collect::<Vec<_>>().join(&b'.'),
                 type_parameters: type_parameters.clone(),
+                bounds: self.bounds_of(class.type_parameters, &type_parameters),
                 fields,
                 statics: Vec::new(),
                 static_constructor: false,

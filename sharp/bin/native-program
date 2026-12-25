@@ -4690,6 +4690,13 @@ internal enum Payment
     case Cash;
 }
 SHARP
+cat > app/Crate.sharp <<'SHARP'
+namespace App;
+
+internal class Crate<TItem : Shape> : Held<List<TItem>>
+{
+}
+SHARP
 cat > app/Box.sharp <<'SHARP'
 namespace App;
 
@@ -4762,6 +4769,10 @@ public class Commands
         this.parts(typeof(Counted));
         this.console.writeLine(`${typeof(Box<int>).genericDefinition() == typeof(Box)}`);
         this.console.writeLine(`${typeof(List<int>).genericDefinition() == typeof(List)}`);
+        // A generic class's definition gives its interfaces its own type parameters.
+        this.parts(typeof(Box).interfaces()[2]);
+        this.parts(typeof(Box).interfaces()[2].typeArguments()[0]);
+        this.parts(typeof(Crate).interfaces()[0]);
     }
 
     private void parts(Class<Any?> type)
@@ -4857,6 +4868,12 @@ App.Orders.Counted [] -
   false App.Orders.Counted
 true
 true
+App.Held [TItem] App.Held
+  false App.Held
+TItem [] -
+  false TItem
+App.Held [List<TItem : App.Shape>] App.Held
+  false App.Held
 OUTPUT
 echo "The native program's class names ran as expected."
 
