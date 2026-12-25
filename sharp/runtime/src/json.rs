@@ -88,9 +88,9 @@ pub(crate) fn json_problem(value: &Mixed) -> Option<(Vec<u8>, Vec<u8>)> {
         Mixed::Float(float) if float.is_nan() => b"NAN".to_vec(),
         Mixed::Float(float) if *float > 0.0 => b"INF".to_vec(),
         Mixed::Float(_) => b"-INF".to_vec(),
-        Mixed::Array(array) => return part_problem(array.iter()),
+        Mixed::Array(array) => return part_problem(|| array.iter()),
         Mixed::Map(table) => {
-            return part_problem(table.iter().map(|(key, slot)| (key.clone(), Mixed::of_slot(slot))));
+            return part_problem(|| table.iter().map(|(key, slot)| (key.clone(), Mixed::of_slot(slot))));
         }
         Mixed::Set(_) => b"Sharp.Set".to_vec(),
         Mixed::Object(object) => {
@@ -109,14 +109,18 @@ pub(crate) fn json_problem(value: &Mixed) -> Option<(Vec<u8>, Vec<u8>)> {
 }
 
 /// The first of the entries JSON can't hold, under its key.
-fn part_problem(entries: impl Iterator<Item = (Key, Mixed)> + Clone) -> Option<(Vec<u8>, Vec<u8>)> {
-    let list = entries.clone().enumerate().all(|(position, (key, _))| key == Key::Word(position as i64));
-    entries.into_iter().find_map(|(key, value)| {
+fn part_problem<Entries>(entries: impl Fn() -> Entries) -> Option<(Vec<u8>, Vec<u8>)>
+where
+    Entries: Iterator<Item = (Key, Mixed)>,
+{
+    entries().find_map(|(key, value)| {
         let (path, held) = json_problem(&value)?;
         let key = match key {
             Key::Word(word) => word.to_string().into_bytes(),
             Key::Text(text) => text.to_vec(),
         };
+        // Read only once a part is found, so a value JSON holds costs one walk.
+        let list = entries().enumerate().all(|(position, (key, _))| key == Key::Word(position as i64));
         let (open, close): (&[u8], &[u8]) = if list { (b"[", b"]") } else { (b"[\"", b"\"]") };
 
         Some(([open, &key, close, &path].concat(), held))
