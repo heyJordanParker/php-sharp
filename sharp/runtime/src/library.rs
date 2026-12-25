@@ -294,27 +294,10 @@ fn values(value: &Mixed) -> Result<Vec<Mixed>, (&'static [u8], String)> {
     Ok(array_of(value)?.iter().map(|(_, value)| value).collect())
 }
 
-/// Calls what PHP takes as a callable: a function's name, `Class::method`, or a class or object and a method's name.
+/// Calls what PHP takes as a callable, and takes what it gives.
 fn call(callable: &Mixed, arguments: Vec<Mixed>) -> Given {
-    let returned = match callable {
-        Mixed::String(name) => match name.windows(2).position(|pair| pair == b"::") {
-            Some(at) => names::invoke_static(&name[..at], &name[at + 2..], arguments, b""),
-            None => names::invoke_function(name, arguments),
-        },
-        Mixed::Array(pair) => {
-            let (Some(holder), Some(method)) = (pair.get(&Key::Word(0)), pair.get(&Key::Word(1))) else {
-                return Err((b"TypeError", "A callable array holds a class and a method".to_owned()));
-            };
-            let method = bytes(&method);
-            match holder {
-                object @ Mixed::Object(_) => {
-                    let arguments = std::iter::once(object).chain(arguments).collect();
-                    names::invoke_method(&method, arguments, b"")
-                }
-                class => names::invoke_static(&bytes(&class), &method, arguments, b""),
-            }
-        }
-        _ => return Err((b"TypeError", "A value of this type is not callable yet".to_owned())),
+    let Some(returned) = names::call_value(callable, arguments) else {
+        return Err((b"TypeError", "A value of this type is not callable".to_owned()));
     };
     if crate::throw::throwing() {
         return Err((b"Error", String::new()));
