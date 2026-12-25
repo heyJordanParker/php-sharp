@@ -4634,13 +4634,54 @@ OUTPUT
 echo "The native program's enum equality ran as expected."
 }
 
+# An event is a class whose parameters are its properties, read through an interface it names.
+events_program() {
+cd "$project"
+"$sharp" new console events-app
+cd events-app
+cat > app/OrderEvent.sharp <<'SHARP'
+namespace App;
+
+internal interface OrderEvent { int orderId { get; } }
+SHARP
+cat > app/OrderTagged.sharp <<'SHARP'
+namespace App;
+
+internal event OrderTagged(int orderId, Set<string> tags) : OrderEvent;
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    private int numberOf(OrderEvent e) => e.orderId;
+
+    public void main()
+    {
+        const tagged = new OrderTagged(7, ["vip", "new", "vip"]);
+        this.console.writeLine(`${tagged.tags.count()} ${this.numberOf(tagged)} ${tagged.orderId}`);
+    }
+}
+SHARP
+"$sharp" debug native "$project/events" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/events" > events.out
+diff - events.out <<'OUTPUT'
+2 7 7
+OUTPUT
+echo "The native program's events ran as expected."
+}
+
 # Each program above is a project of its own, so they run at once, as many as sharp/bin/jobs prints. What each said
 # prints in the order above.
 jobs="$("$root/sharp/bin/jobs")"
 mkfifo "$project/slots"
 exec 9<> "$project/slots"
 for ((slot = 0; slot < jobs; slot++)); do echo >&9; done
-programs=(commands async cycles web inherit collections any transaction parse getters accessors values tuples backed union status power members json objects cases gstat named variants library indexer yield paused closing closed headers labels database unions equality numbers literals priority shown plain enumeq)
+programs=(commands async cycles web inherit collections any transaction parse getters accessors values tuples backed union status power members json objects cases gstat named variants library indexer yield paused closing closed headers labels database unions equality numbers literals priority shown plain enumeq events)
 running=()
 for program in "${programs[@]}"; do
   read -r -u 9
