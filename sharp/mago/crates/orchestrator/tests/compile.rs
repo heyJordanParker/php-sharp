@@ -1269,6 +1269,50 @@ fn a_body_edit_two_calls_away_that_changes_its_effects_changes_the_callers_funct
     );
 }
 
+/// A save solves the effects of the groups of methods its edit changed, and of their callers only where an answer
+/// comes out different, with the errors a first build of the edit finds.
+#[test]
+fn an_edit_solves_the_effects_of_the_callers_whose_answer_it_changes() {
+    let meter = "namespace App;\n\npublic effect abstract class Meter\n{\n    public abstract int now();\n}\n";
+    let tick = |price: &str| {
+        format!(
+            "namespace App;\n\npublic class Tick\n{{\n    public Tick(private Meter meter) {{ }}\n\n    public int price() => {price};\n}}\n"
+        )
+    };
+    let order = "namespace App;\n\npublic class Order\n{\n    public Order(private Tick tick) { }\n\n    public int price() => this.tick.price();\n}\n";
+    let cart = "namespace App;\n\npublic class Cart\n{\n    public Cart(private Order order) { }\n\n    public int total => this.order.price();\n}\n";
+    let other = "namespace App;\n\npublic class Other\n{\n    public int one() => 1;\n\n    public int two() => this.one() + 1;\n\n    public int three() => this.two() + 1;\n}\n";
+    let files = |price: &str| {
+        let tick = tick(price);
+
+        project(&[
+            ("app/Meter.sharp", meter),
+            ("app/Tick.sharp", tick.as_str()),
+            ("app/Order.sharp", order),
+            ("app/Cart.sharp", cart),
+            ("app/Other.sharp", other),
+        ])
+    };
+    let states = [files("1"), files("this.meter.now()"), files("2"), files("1 + 2")];
+
+    let mut warm = analyzed(&states[0]);
+    let first = warm.work().groups_solved;
+    let mut solved = Vec::new();
+    for edit in [&states[1], &states[2], &states[3]] {
+        let before = warm.work().groups_solved;
+        warm.update_database(edit.read_only());
+        let found = messages(&warm.analyze_incremental(None).expect("the warm path runs").issues);
+        solved.push(warm.work().groups_solved - before);
+        let mut fresh = analyzed_for_lowering(edit);
+        assert_eq!(found, messages(&fresh.analyze().expect("the analysis runs").issues));
+    }
+
+    // An effect added three calls from the getter reaches each caller, and so does taking it away.
+    assert!(solved[0] < first && solved[1] == solved[0], "{first} {solved:?}");
+    // An edit that keeps the answer stops at the three bodies of the file it edits: `price`, the constructor and `parse`.
+    assert_eq!(solved[2], 3, "{first} {solved:?}");
+}
+
 /// Spec section 6.1: a getter reaches no effect. An edit that gives one an effect, after an earlier compile of the
 /// same service, refuses the getter's file with the error and compiles what a clean compile of the edit compiles,
 /// and the edit's analysis and its compile solve the project's effects once between them.

@@ -454,6 +454,10 @@ const EFFECT_SUMMARIES: &[u8] = b"effect-summaries";
 /// `effects`.
 const EFFECTS: &[u8] = b"effects";
 
+/// The name of the blob of an analysis's tree that holds each effects group's answer the last solve made, by all that
+/// decides it, which the next solve takes, whatever analysis it answers.
+const EFFECT_GROUPS: &[u8] = b"effect-groups";
+
 /// The name of the blob of an analysis's tree that holds the law reach over the analysis named by the state's `reach`.
 const REACH: &[u8] = b"reach";
 
@@ -690,6 +694,8 @@ struct StoredQueries {
     objects: Objects,
     /// The [`EFFECTS`] blob, by the name of the analysis whose solve it holds.
     effects: Option<(ObjectId, ObjectId)>,
+    /// The [`EFFECT_GROUPS`] blob.
+    effect_groups: Option<ObjectId>,
     /// The [`REACH`] blob, by the name of the analysis whose law reach it holds.
     reach: Option<(ObjectId, ObjectId)>,
     /// The [`USE_FINDINGS`] blob, by the name of the analysis whose use findings it holds.
@@ -1142,6 +1148,8 @@ pub struct Work {
     pub encoded_parts: HashSet<Part>,
     /// How many times the service solved the project's effects.
     pub solves: usize,
+    /// How many groups of methods the service solved the effects of, rather than took a kept answer for.
+    pub groups_solved: usize,
     /// How many files' effect summaries the service read from a store.
     pub summaries_read: usize,
     /// How many times a compile walked the reach of the project's laws.
@@ -1289,6 +1297,9 @@ pub struct IncrementalAnalysisService {
     /// gives, made or read from the store the first time [`Self::effects`] is asked after the name changed, which the
     /// project-wide passes and the compile read.
     effects: OnceLock<(ObjectId, Effects)>,
+    /// Each group's answer the last solve made, encoded as [`SolvedGroups`] is, which the next takes: each is kept by
+    /// all that decides it, so no change makes one wrong.
+    solved_groups: Mutex<Option<Arc<[u8]>>>,
     /// The store the service last stored its analysis in or restored it from, which holds the effect summaries of
     /// each file, with the effects solve it holds.
     queries: Mutex<Option<StoredQueries>>,
@@ -1369,6 +1380,7 @@ impl std::fmt::Debug for IncrementalAnalysisService {
             .field("class_logs", &self.class_logs)
             .field("library", &self.library.is_some())
             .field("effects", &self.effects.get().map(|(name, _)| name))
+            .field("solved_groups", &self.solved_groups.lock().unwrap_or_else(PoisonError::into_inner).is_some())
             .field(
                 "queries",
                 &self
@@ -1517,6 +1529,7 @@ impl IncrementalAnalysisService {
             class_logs: ClassLogs::default(),
             library: None,
             effects: OnceLock::new(),
+            solved_groups: Mutex::new(None),
             queries: Mutex::default(),
             #[cfg(not(target_arch = "wasm32"))]
             reach: None,
@@ -1826,6 +1839,10 @@ impl IncrementalAnalysisService {
                 .and_then(|store| store.effects)
                 .filter(|(stored, _)| *stored == self.effects_name(declarations)),
         };
+        let effect_groups = match self.solved_groups.lock().unwrap_or_else(PoisonError::into_inner).as_deref() {
+            Some(groups) => Some(batch.write_blob(groups).map_err(not_stored)?),
+            None => same_store.and_then(|store| store.effect_groups),
+        };
         let own = [&self.native_symbol_references, &self.external_symbol_references, &self.late_symbol_references];
         let references = plain.map_or(own, |plain| {
             [&plain.native_symbol_references, &plain.external_symbol_references, &plain.late_symbol_references]
@@ -1963,6 +1980,9 @@ impl IncrementalAnalysisService {
         if let Some((_, blob)) = effects {
             tree.insert(EFFECTS, Kind::Blob, blob);
         }
+        if let Some(blob) = effect_groups {
+            tree.insert(EFFECT_GROUPS, Kind::Blob, blob);
+        }
         if let Some((_, blob)) = reach {
             tree.insert(REACH, Kind::Blob, blob);
         }
@@ -1999,6 +2019,7 @@ impl IncrementalAnalysisService {
         *queries = Some(StoredQueries {
             objects: Objects::at(objects.folder()),
             effects,
+            effect_groups,
             reach,
             use_findings,
             reached_files,
@@ -2100,6 +2121,7 @@ impl IncrementalAnalysisService {
             return Ok(false);
         };
         let effects = state.effects.zip(tree.get(EFFECTS)).map(|(name, (_, blob))| (ObjectId::from_bytes(name), blob));
+        let effect_groups = tree.get(EFFECT_GROUPS).map(|(_, blob)| blob);
         let reach = state.reach.zip(tree.get(REACH)).map(|(name, (_, blob))| (ObjectId::from_bytes(name), blob));
         let use_findings =
             state.use_findings.zip(tree.get(USE_FINDINGS)).map(|(name, (_, blob))| (ObjectId::from_bytes(name), blob));
@@ -2117,6 +2139,7 @@ impl IncrementalAnalysisService {
                     HOSTED_STALE,
                     EFFECT_SUMMARIES,
                     EFFECTS,
+                    EFFECT_GROUPS,
                     REACH,
                     USE_FINDINGS,
                     REACHED_FILES,
@@ -2219,6 +2242,7 @@ impl IncrementalAnalysisService {
         *self.queries.get_mut().unwrap_or_else(PoisonError::into_inner) = Some(StoredQueries {
             objects: Objects::at(objects.folder()),
             effects,
+            effect_groups,
             reach,
             use_findings,
             reached_files,

@@ -39,6 +39,7 @@ use crate::utils::names::sharp_class_like_name;
 use crate::utils::names::sharp_effect_name;
 
 pub(crate) mod check;
+pub mod groups;
 pub(crate) mod summary;
 
 /// A reason a body is impure other than a change of state.
@@ -657,7 +658,7 @@ impl Item {
 }
 
 /// Where an item of a body comes from: its own call or write, or a call whose callee has `via`'s item.
-#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct Origin {
     span: Span,
     cause: (Word, Word),
@@ -872,6 +873,14 @@ pub fn overridden_bodies(codebase: &CodebaseMetadata, body: Body) -> Vec<Body> {
         .collect()
 }
 
+/// What a solve takes its groups' answers from, and where it keeps those it makes.
+struct Kept<'kept> {
+    names: &'kept [groups::SummaryName],
+    previous: &'kept groups::SolvedGroups,
+    next: &'kept mut groups::SolvedGroups,
+    solved: &'kept mut usize,
+}
+
 impl Effects {
     /// Combines `summaries` into what each body does through every call: one solve over the strongly connected
     /// parts of the call graph, callees first, each part iterated until nothing grows.
@@ -890,6 +899,35 @@ impl Effects {
         summaries: &[&'summary EffectSummary],
         library: &'summary dyn LibrarySummaries,
     ) -> Effects {
+        Self::solve_keeping(codebase, summaries, library, None)
+    }
+
+    /// [`Self::solve_reaching`] over `summaries` named by `names`, which takes from `previous` the answer of each group
+    /// of methods that call each other whose key it holds, and solves the rest. It gives the answers this solve made,
+    /// for the next, and how many groups it solved.
+    #[must_use]
+    pub fn solve_changed<'summary>(
+        codebase: &CodebaseMetadata,
+        summaries: &[&'summary EffectSummary],
+        names: &[groups::SummaryName],
+        library: Option<&'summary dyn LibrarySummaries>,
+        previous: &groups::SolvedGroups,
+    ) -> (Effects, groups::SolvedGroups, usize) {
+        let mut next = groups::SolvedGroups::default();
+        let mut solved = 0;
+        let kept = Kept { names, previous, next: &mut next, solved: &mut solved };
+        let effects = Self::solve_keeping(codebase, summaries, library.unwrap_or(&NoLibrary), Some(kept));
+
+        (effects, next, solved)
+    }
+
+    fn solve_keeping<'summary>(
+        codebase: &CodebaseMetadata,
+        summaries: &[&'summary EffectSummary],
+        library: &'summary dyn LibrarySummaries,
+        kept: Option<Kept<'_>>,
+    ) -> Effects {
+        let given = summaries.len();
         let mut reached: Vec<&'summary EffectSummary> = summaries.to_vec();
         let mut known: HashSet<Body> = summaries.iter().map(|summary| summary.body).collect();
         let mut next = 0;
@@ -1001,62 +1039,105 @@ impl Effects {
         // nothing grows. `quiet` is the solve for a body that builds `this`, spec section 6.2: no observer runs while
         // an object is built, so a write of `this` there or in a method it calls on `this` adds no observer, and a
         // call on `this` brings in the callee's quiet items, while any other call brings in its full ones.
-        let fixpoint = |full: Option<&[Vec<(Item, Origin)>]>| {
-            let mut solved: Vec<Vec<(Item, Origin)>> =
-                summaries.iter().zip(&shared_results).map(|(summary, shared)| own_items(summary, shared)).collect();
-            for part in strongly_connected_parts(&successors) {
-                loop {
-                    let mut grew = false;
-                    for &body in &part {
-                        for (call, call_targets) in calls[body].iter().zip(&targets[body]) {
-                            let on_this = call.receiver.contains(&Changed::This);
-                            if full.is_some()
-                                && on_this
-                                && matches!(call.callee, Body::Accessor(_, _, kind)
+        let fixpoint = |part: &[usize], solved: &mut Vec<Vec<(Item, Origin)>>, full: Option<&[Vec<(Item, Origin)>]>| {
+            loop {
+                let mut grew = false;
+                for &body in part {
+                    for (call, call_targets) in calls[body].iter().zip(&targets[body]) {
+                        let on_this = call.receiver.contains(&Changed::This);
+                        if full.is_some()
+                            && on_this
+                            && matches!(call.callee, Body::Accessor(_, _, kind)
                                     if matches!(kind.as_bytes(), b"willSet" | b"didSet"))
-                            {
-                                continue;
-                            }
-                            for &target in call_targets {
-                                let source = match full {
-                                    Some(full) if !on_this => &full[target],
-                                    _ => &solved[target],
-                                };
-                                let reached: Vec<(usize, Item, Item)> = source
-                                    .iter()
-                                    .filter(|(item, _)| {
-                                        let effectless = built_in_sharp[target] || accessors[target];
-                                        !(effectless && matches!(item, Item::Effect(_)))
-                                    })
-                                    .flat_map(|(item, _)| {
-                                        through(codebase, *item, call).map(move |mapped| (target, *item, mapped))
-                                    })
-                                    .collect();
-                                for (source, callee_item, item) in reached {
-                                    if !solved[body].iter().any(|(known, _)| *known == item) {
-                                        let origin = Origin {
-                                            span: call.span,
-                                            cause: (empty_word(), empty_word()),
-                                            via: Some((source, callee_item)),
-                                        };
-                                        solved[body].push((item, origin));
-                                        grew = true;
-                                    }
+                        {
+                            continue;
+                        }
+                        for &target in call_targets {
+                            let source = match full {
+                                Some(full) if !on_this => &full[target],
+                                _ => &solved[target],
+                            };
+                            let reached: Vec<(usize, Item, Item)> = source
+                                .iter()
+                                .filter(|(item, _)| {
+                                    let effectless = built_in_sharp[target] || accessors[target];
+                                    !(effectless && matches!(item, Item::Effect(_)))
+                                })
+                                .flat_map(|(item, _)| {
+                                    through(codebase, *item, call).map(move |mapped| (target, *item, mapped))
+                                })
+                                .collect();
+                            for (source, callee_item, item) in reached {
+                                if !solved[body].iter().any(|(known, _)| *known == item) {
+                                    let origin = Origin {
+                                        span: call.span,
+                                        cause: (empty_word(), empty_word()),
+                                        via: Some((source, callee_item)),
+                                    };
+                                    solved[body].push((item, origin));
+                                    grew = true;
                                 }
                             }
                         }
                     }
+                }
 
-                    if !grew {
-                        break;
-                    }
+                if !grew {
+                    break;
                 }
             }
-
-            solved
         };
-        let mut solved = fixpoint(None);
-        let quiet = fixpoint(Some(&solved));
+        let own: Vec<Vec<(Item, Origin)>> =
+            summaries.iter().zip(&shared_results).map(|(summary, shared)| own_items(summary, shared)).collect();
+        let mut solved = own.clone();
+        let mut quiet = own;
+        let parts = strongly_connected_parts(&successors);
+        match kept {
+            None => {
+                for part in &parts {
+                    fixpoint(part, &mut solved, None);
+                }
+                for part in &parts {
+                    fixpoint(part, &mut quiet, Some(&solved));
+                }
+            }
+            Some(kept) => {
+                // A summary the library gave is named by its own bytes, which change with the compiler alone.
+                let names: Vec<groups::SummaryName> = kept
+                    .names
+                    .iter()
+                    .copied()
+                    .chain(summaries[given..].iter().map(|summary| groups::named(summary)))
+                    .collect();
+                let solve = groups::Solve {
+                    codebase,
+                    names: &names,
+                    calls: &calls,
+                    targets: &targets,
+                    shared_results: &shared_results,
+                    built_in_sharp: &built_in_sharp,
+                    accessors: &accessors,
+                };
+                let count = summaries.len();
+                let mut state = groups::Solved {
+                    full: solved,
+                    quiet,
+                    full_hashes: vec![[0; 32]; count],
+                    quiet_hashes: vec![[0; 32]; count],
+                };
+                for part in &parts {
+                    let key = solve.key(part, &state);
+                    if !solve.take(kept.previous, kept.next, key, part, &mut state) {
+                        fixpoint(part, &mut state.full, None);
+                        fixpoint(part, &mut state.quiet, Some(&state.full));
+                        solve.keep_group(kept.next, key, part, &mut state);
+                        *kept.solved += 1;
+                    }
+                }
+                solved = state.full;
+                quiet = state.quiet;
+            }
+        }
         for (body, quiet) in quiet.into_iter().enumerate() {
             if built_in_sharp[body] {
                 solved[body] = quiet;

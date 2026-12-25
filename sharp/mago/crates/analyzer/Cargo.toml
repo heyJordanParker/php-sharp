@@ -48,6 +48,8 @@ itertools = { workspace = true }
 indexmap = { workspace = true }
 mago-allocator = { workspace = true }
 diffy = { workspace = true }
+bincode = { workspace = true }
+blake3 = { workspace = true }
 itoa = { workspace = true }
 ryu = { workspace = true }
 memchr = { workspace = true }
