@@ -35,7 +35,7 @@ impl Inputs {
     }
 
     fn spaced(&mut self) -> Vec<u8> {
-        let mut run = |inputs: &mut Self| {
+        let run = |inputs: &mut Self| {
             let length = if inputs.below(4) == 0 { inputs.below(120) } else { inputs.below(4) };
             (0..length).map(|_| b" \n\r\t\x0B\0"[inputs.below(6)]).collect::<Vec<u8>>()
         };
