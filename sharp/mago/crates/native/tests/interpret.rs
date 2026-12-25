@@ -2267,6 +2267,9 @@ echo preg_match_all('/\d/', "1a 2", $all, PREG_SET_ORDER), " ", json_encode($all
 echo preg_match_all('/(z)/', "abc", $all), " ", json_encode($all), "\n";
 echo str_replace('a', 'o', "banana", $count), " $count\n";
 echo str_replace('a', 'o', "banana"), "\n";
+echo json_encode(array_map(null, [1, 2, 3], ['a' => 4])), "\n";
+echo json_encode(array_map(function ($a, $b) { return $a . $b; }, ['x' => 'p', 'y' => 'q'], [1])), "\n";
+try { array_map(null, [1], 2); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
 $value = "12px"; settype($value, "integer"); var_dump($value);
 try { $text = "x"; array_push($text, 1); } catch (TypeError $e) { echo $e->getMessage(), "\n"; } var_dump($text);
 try { settype($value, "nope"); } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
@@ -2280,7 +2283,7 @@ try { settype($value, "nope"); } catch (ValueError $e) { echo $e->getMessage(), 
     functions.insert(0, printing(call));
 
     let program = Program { classes, functions, main: FunctionId(0) };
-    let said = "bool(true)\n1,2,3\n3,2,1\n{\"a\":1,\"b\":2,\"c\":3}\n{\"c\":3,\"b\":2,\"a\":1}\n{\"a\":1,\"b\":2,\"c\":3}\n{\"c\":3,\"b\":2,\"a\":1}\n{\"a\":1,\"b\":2,\"c\":3}\n{\"a\":1,\"b\":2,\"c\":3}\n[3,2,1]\n{\"2\":\"IMG1\",\"1\":\"img2\",\"0\":\"img10\"}\n{\"2\":\"IMG1\",\"1\":\"img2\",\"0\":\"img10\"}\n34251\n3 3 3 0\nint(2)\n[2,3][1,\"a\",\"b\",\"c\",4]\n{\"in\":[1,2,9]}\n1 {\"0\":\"abc\",\"word\":\"abc\",\"1\":\"abc\"}\n1 [[\"ac\",1],[\"a\",1],[\"\",-1],[\"c\",2]]\n1 [\"a\",\"a\",null]\n0 []\n1\n3 {\"0\":[\"1a\",\"2\",\"3c\"],\"d\":[\"1\",\"2\",\"3\"],\"1\":[\"1\",\"2\",\"3\"],\"2\":[\"a\",\"\",\"c\"]}\n2 [[\"1\"],[\"2\"]]\n0 [[],[]]\nbonono 3\nbonono\nint(12)\narray_push(): Argument #1 ($array) must be of type array, string given\nstring(1) \"x\"\nsettype(): Argument #2 ($type) must be a valid type\n0\n";
+    let said = "bool(true)\n1,2,3\n3,2,1\n{\"a\":1,\"b\":2,\"c\":3}\n{\"c\":3,\"b\":2,\"a\":1}\n{\"a\":1,\"b\":2,\"c\":3}\n{\"c\":3,\"b\":2,\"a\":1}\n{\"a\":1,\"b\":2,\"c\":3}\n{\"a\":1,\"b\":2,\"c\":3}\n[3,2,1]\n{\"2\":\"IMG1\",\"1\":\"img2\",\"0\":\"img10\"}\n{\"2\":\"IMG1\",\"1\":\"img2\",\"0\":\"img10\"}\n34251\n3 3 3 0\nint(2)\n[2,3][1,\"a\",\"b\",\"c\",4]\n{\"in\":[1,2,9]}\n1 {\"0\":\"abc\",\"word\":\"abc\",\"1\":\"abc\"}\n1 [[\"ac\",1],[\"a\",1],[\"\",-1],[\"c\",2]]\n1 [\"a\",\"a\",null]\n0 []\n1\n3 {\"0\":[\"1a\",\"2\",\"3c\"],\"d\":[\"1\",\"2\",\"3\"],\"1\":[\"1\",\"2\",\"3\"],\"2\":[\"a\",\"\",\"c\"]}\n2 [[\"1\"],[\"2\"]]\n0 [[],[]]\nbonono 3\nbonono\n[[1,4],[2,null],[3,null]]\n[\"p1\",\"q\"]\narray_map(): Argument #3 must be of type array, int given\nint(12)\narray_push(): Argument #1 ($array) must be of type array, string given\nstring(1) \"x\"\nsettype(): Argument #2 ($type) must be a valid type\n0\n";
     assert_eq!(compiled(&program)?, said);
 
     Ok(())
@@ -2389,6 +2392,83 @@ unlink("$d/a"); unlink("$d/b"); rmdir($d);
 
     let program = Program { classes, functions, main: FunctionId(0) };
     let said = "array(4) {\n  [0]=>\n  string(1) \".\"\n  [1]=>\n  string(2) \"..\"\n  [2]=>\n  string(1) \"a\"\n  [3]=>\n  string(1) \"b\"\n}\narray(4) {\n  [0]=>\n  string(1) \"b\"\n  [1]=>\n  string(1) \"a\"\n  [2]=>\n  string(2) \"..\"\n  [3]=>\n  string(1) \".\"\n}\n[\".\",\"..\",\"a\",\"b\"]\nbool(true)\nreaddir(): Argument #1 ($dir_handle) must be an open stream resource\n\nWarning: opendir({folder}/dirt/none): Failed to open directory: No such file or directory in {view} on line 10\n\nWarning: scandir({folder}/dirt/none): Failed to open directory: No such file or directory in {view} on line 10\n\nWarning: scandir(): (errno 2): No such file or directory in {view} on line 10\nbool(false)\nbool(false)\nscandir(): Argument #1 ($directory) must not be empty\nstring(1) \"h\"\nint(1)\nint(0)\nint(3)\nstring(1) \"l\"\nint(0)\nstring(5) \"world\"\nint(-1)\nint(11)\n[hello\nworld11]\nbool(true)\nint(11)\nstring(3) \"hel\"\nbool(false)\nftruncate(): Argument #2 ($size) must be greater than or equal to 0\nbool(true)\n0\n";
+    let view = view.canonicalize()?;
+    let folder = view.parent().ok_or("no folder")?.display().to_string();
+    let said = said.replace("{view}", &view.display().to_string()).replace("{folder}", &folder);
+    assert_eq!(compiled(&program)?, said);
+
+    Ok(())
+}
+
+/// PHP 8.5 prints these.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_text_packs_and_unpacks_as_php_does() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Made
+{
+    public static function run(string $view): int
+    {
+        require $view;
+        return 0;
+    }
+}
+";
+    let text = r##"<?php
+try { echo bin2hex(pack("a3A3Z3", "a", "b", "cdef")), "\n"; } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { echo bin2hex(pack("a*A*Z*", "ab", "cd", "ef")), "\n"; } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { echo bin2hex(pack("h3H3", "abc", "abc")), "\n"; } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { echo bin2hex(pack("H*", "0g")), "\n"; } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { echo bin2hex(pack("cCsSnv", -1, 255, -2, 65535, 258, 258)), "\n"; } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { echo bin2hex(pack("iIlLNV", -1, 2, -3, 4, 5, 6)), "\n"; } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { echo bin2hex(pack("qQJP", -1, 2, 3, 4)), "\n"; } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { echo bin2hex(pack("fgGdeE", 1.5, 1.5, 1.5, -2.5, -2.5, -2.5)), "\n"; } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { echo bin2hex(pack("x3a1", "z")), "\n"; } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { echo bin2hex(pack("a4X2a1", "abcd", "Z")), "\n"; } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { echo bin2hex(pack("C@4C", 1, 2)), "\n"; } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { echo bin2hex(pack("C3X2@2", 1,2,3)), "\n"; } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { echo bin2hex(pack("y", 1)), "\n"; } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { echo bin2hex(pack("N")), "\n"; } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { echo bin2hex(pack("a")), "\n"; } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { echo bin2hex(pack("H5", "ab")), "\n"; } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { echo bin2hex(pack("X")), "\n"; } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { echo bin2hex(pack("C", 1, 2)), "\n"; } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+$d = pack("nNa4H4c", 1, 2, "ab ", "beef", -3);
+try { echo json_encode(unpack("nshort/Nlong/a4name/H4hex/clast", $d)), "\n"; } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { echo json_encode(unpack("n/Nb", $d)), "\n"; } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { echo json_encode(unpack("C*", "AB")), "\n"; } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { echo json_encode(unpack("C2x/nrest", "abcd")), "\n"; } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { echo json_encode(unpack("A*t", "hi  \0 ")), "\n"; } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { echo json_encode(unpack("Z*z", "ab\0cd")), "\n"; } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { echo json_encode(unpack("a2/a2", "abcd")), "\n"; } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { echo json_encode(unpack("h*", "\x1f")), "\n"; } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { echo json_encode(unpack("c2/x/C", "\xff\x01\x00\x05")), "\n"; } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { echo json_encode(unpack("@2/a2", "abcd")), "\n"; } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { echo json_encode(unpack("C/X/Cagain", "q")), "\n"; } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { echo json_encode(unpack("N", "ab")), "\n"; } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { echo json_encode(unpack("a5", "ab")), "\n"; } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { echo json_encode(unpack("y", "ab")), "\n"; } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { echo json_encode(unpack("x9", "ab")), "\n"; } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { echo json_encode(unpack("n", "ab", 3)), "\n"; } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { echo json_encode(unpack("n", "xab", 1)), "\n"; } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { echo json_encode(unpack("f1f/gg/Ee", pack("fgE", 0.5, 2, 3))), "\n"; } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { echo json_encode(unpack("s2v", pack("s2", -5, 6))), "\n"; } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { echo json_encode(unpack("C1", "a")), "\n"; } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { echo json_encode(unpack("C1k", "a")), "\n"; } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { echo json_encode(unpack("C2k", "ab")), "\n"; } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+try { echo json_encode(unpack("Cone/C*", "abc")), "\n"; } catch (ValueError $e) { echo $e->getMessage(), "\n"; }
+"##;
+    let folder = tempfile::tempdir()?;
+    let view = folder.path().join("view.php");
+    std::fs::write(&view, text)?;
+    let path = view.as_os_str().as_encoded_bytes().to_vec();
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(path)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"run", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    let said = "610000622020636400\n61626364656600\nba0cabc0\n\nWarning: pack(): Type H: illegal hex digit g in {view} on line 5\n00\nfffffeffffff01020201\nffffffff02000000fdffffff040000000000000506000000\nffffffffffffffff020000000000000000000000000000030400000000000000\n0000c03f0000c03f3fc0000000000000000004c000000000000004c0c004000000000000\n0000007a\n61625a\n0100000002\n0100\nType y: unknown format code\nType N: too few arguments\nType a: not enough arguments\n\nWarning: pack(): Type H: not enough characters in string in {view} on line 17\nab\n\nWarning: pack(): Type X: outside of string in {view} on line 18\n\n\nWarning: pack(): 1 arguments unused in {view} on line 19\n01\n{\"short\":1,\"long\":2,\"name\":\"ab \\u0000\",\"hex\":\"beef\",\"last\":-3}\n{\"1\":1,\"b\":2}\n{\"1\":65,\"2\":66}\n{\"x1\":97,\"x2\":98,\"rest\":25444}\n{\"t\":\"hi\"}\n{\"z\":\"ab\"}\n{\"1\":\"cd\"}\n{\"1\":\"f1\"}\n{\"1\":5,\"2\":1}\n{\"1\":\"cd\"}\n{\"1\":113,\"again\":113}\n\nWarning: unpack(): Type N: not enough input values, need 4 values but only 2 were provided in {view} on line 32\nfalse\n\nWarning: unpack(): Type a: not enough input values, need 5 values but only 2 were provided in {view} on line 33\nfalse\nInvalid format type y\n\nWarning: unpack(): Type x: not enough input values, need 1 values but only 0 were provided in {view} on line 35\nfalse\nunpack(): Argument #3 ($offset) must be contained in argument #2 ($data)\n{\"1\":24930}\n{\"f\":0.5,\"g\":2,\"e\":3}\n{\"v1\":-5,\"v2\":6}\n{\"1\":97}\n{\"k\":97}\n{\"k1\":97,\"k2\":98}\n{\"one\":97,\"1\":98,\"2\":99}\n0\n";
     let view = view.canonicalize()?;
     let folder = view.parent().ok_or("no folder")?.display().to_string();
     let said = said.replace("{view}", &view.display().to_string()).replace("{folder}", &folder);
