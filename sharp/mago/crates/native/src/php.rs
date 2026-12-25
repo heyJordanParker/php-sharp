@@ -980,12 +980,20 @@ impl<'program> Front<'program> {
         let Some((held, method)) = self.method_of(class, b"count") else {
             return self.refuse(node, "A call of a method the class does not declare");
         };
-        if self.is_interface(held) || method.is_abstract() || self.overridden(class, b"count") {
-            let slot = self.slot_of(held, b"count");
-            return Ok(mir::Expression::Invoke(slot, Some(Type::Int), vec![object]));
-        }
-
-        Ok(mir::Expression::Call(self.function_of(held, b"count"), vec![object]))
+        let Some((returns, _)) = self.signature(held, method)?.1 else {
+            return self.refuse(node, "A `count` method that returns nothing");
+        };
+        let by_object = self.is_interface(held) || method.is_abstract() || self.overridden(class, b"count");
+        let call = if by_object {
+            mir::Expression::Invoke(self.slot_of(held, b"count"), Some(returns), vec![object])
+        } else {
+            mir::Expression::Call(self.function_of(held, b"count"), vec![object])
+        };
+        // PHP casts what `count` returns to an `int`.
+        Ok(match returns {
+            Type::Int => call,
+            other => mir::Expression::Cast(Type::Int, Box::new(boxed(other, call))),
+        })
     }
 
     /// The method a class or interface has by the name, its own or one it inherits, and which declares it.
