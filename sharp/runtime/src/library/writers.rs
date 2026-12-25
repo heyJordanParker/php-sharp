@@ -12,6 +12,7 @@ use super::value_error;
 use super::written;
 use crate::ValueError;
 use crate::array;
+use crate::child;
 use crate::compiled::key_value;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
@@ -52,6 +53,10 @@ pub(super) const WRITERS: &[(&str, Writer)] = &[
     ("array_unshift(array &$array, mixed ...$values)", array_unshift),
     ("array_splice(array &$array, int $offset, ?int $length=, mixed $replacement=)", array_splice),
     ("settype(mixed &$var, string $type)", settype),
+    ("exec(path $command, &$output=, &$result_code=)", exec),
+    ("system(path $command, &$result_code=)", system),
+    ("flock($stream, int $operation, &$would_block=)", flock),
+    ("passthru(path $command, &$result_code=)", passthru),
     ("parse_str(string $string, &$result=)", |a| {
         let [text, result, ..] = a else {
             return Err((b"ArgumentCountError", "parse_str() expects exactly 2 arguments, 1 given".to_owned()));
@@ -78,6 +83,90 @@ pub(super) const WRITERS: &[(&str, Writer)] = &[
         preg_replace_callback_array,
     ),
 ];
+
+/// The command of `function`, run, with its exit code written where the program asked for it.
+fn ran(function: &str, arguments: &mut [Mixed], code_at: usize) -> Result<Option<Vec<u8>>, (&'static [u8], String)> {
+    let command = bytes(at(arguments, 0));
+    if command.is_empty() {
+        return Err((b"ValueError", format!("{function}(): Argument #1 ($command) must not be empty")));
+    }
+    let Some(ran) = child::shell(function, &command, &mut names::warn) else {
+        return Ok(None);
+    };
+    if let Some(code) = arguments.get_mut(code_at) {
+        *code = Mixed::Int(ran.code);
+    }
+
+    Ok(Some(ran.output))
+}
+
+/// A line without the white space C's `isspace` names at its end.
+fn line_end_trimmed(line: &[u8]) -> &[u8] {
+    let kept = line.iter().rposition(|byte| !matches!(byte, b' ' | b'\t' | b'\n' | b'\r' | b'\x0B' | b'\x0C'));
+
+    &line[..kept.map_or(0, |last| last + 1)]
+}
+
+fn lines(output: &[u8]) -> impl Iterator<Item = &[u8]> {
+    output.split_inclusive(|&byte| byte == b'\n').map(line_end_trimmed)
+}
+
+fn exec(arguments: &mut [Mixed]) -> Given {
+    let Some(output) = ran("exec", arguments, 2)? else {
+        return Ok(Mixed::Bool(false));
+    };
+    if let Some(held) = arguments.get_mut(1) {
+        let mut listed = match held {
+            Mixed::Array(listed) => listed.clone(),
+            _ => Array::new(),
+        };
+        for line in lines(&output) {
+            listed.push(Mixed::text(line));
+        }
+        *held = Mixed::Array(listed);
+    }
+
+    Ok(Mixed::text(lines(&output).last().unwrap_or_default()))
+}
+
+fn system(arguments: &mut [Mixed]) -> Given {
+    let Some(output) = ran("system", arguments, 1)? else {
+        return Ok(Mixed::Bool(false));
+    };
+    crate::console::write(|out| out.write_all(&output));
+
+    Ok(Mixed::text(lines(&output).last().unwrap_or_default()))
+}
+
+fn passthru(arguments: &mut [Mixed]) -> Given {
+    let Some(output) = ran("passthru", arguments, 1)? else {
+        return Ok(Mixed::Bool(false));
+    };
+    crate::console::write(|out| out.write_all(&output));
+
+    Ok(Mixed::Null)
+}
+
+fn flock(arguments: &mut [Mixed]) -> Given {
+    let operation = int(at(arguments, 1));
+    let act = match operation & 3 {
+        1 => libc::LOCK_SH,
+        2 => libc::LOCK_EX,
+        3 => libc::LOCK_UN,
+        _ => {
+            let why = "flock(): Argument #2 ($operation) must be one of LOCK_SH, LOCK_EX, or LOCK_UN";
+
+            return Err((b"ValueError", why.to_owned()));
+        }
+    };
+    let waits = if operation & 4 == 0 { 0 } else { libc::LOCK_NB };
+    let (locked, held) = super::streamed(arguments, "flock", |open| open.flock(act | waits))?;
+    if let Some(would_block) = arguments.get_mut(2) {
+        *would_block = Mixed::Int(i64::from(held));
+    }
+
+    Ok(Mixed::Bool(locked))
+}
 
 /// The array the first argument holds, which the function changes.
 fn held(arguments: &mut [Mixed]) -> Result<&mut Array, (&'static [u8], String)> {
