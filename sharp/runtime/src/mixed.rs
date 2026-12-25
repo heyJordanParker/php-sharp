@@ -955,6 +955,7 @@ impl Array {
         }
         let shared = Shared::new(ManuallyDrop::into_inner(borrowed(slot)));
         *slot = [word(shared.clone()), SHARED];
+        table.colour();
         self.colour(true);
 
         shared
@@ -968,6 +969,7 @@ impl Array {
         } else {
             table.put(key, [word(shared), SHARED]);
         }
+        table.colour();
         self.colour(true);
     }
 
