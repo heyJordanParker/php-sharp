@@ -14,6 +14,7 @@ use crate::resource::Resource;
 use crate::value;
 use crate::value::Body;
 use crate::value::COUNTED_TAG;
+use crate::value::Entry;
 use crate::value::Header;
 use crate::value::Key;
 use crate::value::Keyed;
@@ -526,6 +527,7 @@ impl Array {
         unsafe { self.0.body() }
     }
 
+    #[inline]
     fn own(&mut self) -> &mut Store {
         // SAFETY: an `Array` refers to an object whose body is `Store`.
         unsafe { self.0.own() }
@@ -709,17 +711,23 @@ impl Array {
     }
 
     pub fn insert(&mut self, key: Key, value: Mixed) {
-        if let (Store::List(values), Key::Word(word)) = (self.taking(&value), &key)
-            && let Ok(at) = usize::try_from(*word)
-            && at <= values.len()
-        {
-            match values.get_mut(at) {
-                Some(held) => drop(std::mem::replace(held, value)),
-                None => values.push(value),
+        let cyclic = can_cycle(&value);
+        // The copy of a shared array comes first, so it is the copy that is colored.
+        match self.own() {
+            Store::Table(table) => {
+                table.put(key, value.into_slot());
             }
-            return;
+            Store::List(values) => match key {
+                Key::Word(word) if usize::try_from(word).is_ok_and(|at| at < values.len()) => {
+                    drop(std::mem::replace(&mut values[word as usize], value));
+                }
+                Key::Word(word) if usize::try_from(word).is_ok_and(|at| at == values.len()) => values.push(value),
+                key => {
+                    self.table().put(key, value.into_slot());
+                }
+            },
         }
-        self.table().put(key, value.into_slot());
+        self.colour(cyclic);
     }
 
     /// Writes what `change` makes of the key's value, none when the array lacks the key, looking the key up once.
@@ -924,16 +932,34 @@ impl Array {
     }
 
     /// The entries, in the order they were added.
-    pub fn iter(&self) -> impl Iterator<Item = (Key, Mixed)> {
-        let (list, table) = match self.store() {
-            Store::List(values) => (Some(values), None),
-            Store::Table(table) => (None, Some(table)),
-        };
-        let listed = list.into_iter().flatten().zip(0..).map(|(value, at)| (Key::Word(at), value.clone()));
+    pub fn iter(&self) -> Iter<'_> {
+        match self.store() {
+            Store::List(values) => Iter::List(values.iter().enumerate()),
+            Store::Table(table) => Iter::Table(table.places()),
+        }
+    }
+}
 
-        listed.chain(
-            table.into_iter().flat_map(|table| table.iter().map(|(key, slot)| (key.clone(), Mixed::of_slot(slot)))),
-        )
+/// The entries of an array, in the order they were added. It asks which of the two an array is once, and each entry is
+/// one step of that one's own walk.
+pub enum Iter<'array> {
+    List(std::iter::Enumerate<std::slice::Iter<'array, Mixed>>),
+    Table(std::slice::Iter<'array, Option<Entry>>),
+}
+
+impl Iterator for Iter<'_> {
+    type Item = (Key, Mixed);
+
+    #[inline(always)]
+    fn next(&mut self) -> Option<(Key, Mixed)> {
+        match self {
+            Iter::List(values) => values.next().map(|(at, value)| (Key::Word(at as i64), value.clone())),
+            Iter::Table(places) => places.find_map(Option::as_ref).map(|entry| {
+                let (key, slot) = entry.pair();
+
+                (key.clone(), Mixed::of_slot(slot))
+            }),
+        }
     }
 }
 

@@ -199,6 +199,7 @@ impl Reference {
     /// # Safety
     ///
     /// The object starts its body with a `T`.
+    #[inline]
     pub(crate) unsafe fn own<T>(&mut self) -> &mut T
     where
         T: Body + Clone,
@@ -725,13 +726,20 @@ pub const SLOT: Layout = Layout { name: "Map value's slot", offsets: &[], size: 
 
 /// One entry of a `Map`, or one element of a `Set`, whose slot is unused: zend_hash.c's `Bucket`.
 #[derive(Debug, Clone)]
-struct Entry {
+pub(crate) struct Entry {
     /// An int key itself, or the hash of a `string` key.
     hash: u64,
     key: Key,
     value: Slot,
     /// The entry after this one in its chain, or [`END`].
     next: u32,
+}
+
+impl Entry {
+    #[inline]
+    pub(crate) fn pair(&self) -> (&Key, &Slot) {
+        (&self.key, &self.value)
+    }
 }
 
 /// The place that ends a chain.
@@ -1292,6 +1300,7 @@ impl Keyed {
     }
 
     /// What the object holds, once no other holder reads it: a table with other holders becomes a copy first.
+    #[inline]
     fn own(&mut self) -> &mut Entries {
         // SAFETY: a `Keyed` refers to an object whose body is `Entries`.
         unsafe { self.0.own() }
@@ -1325,6 +1334,11 @@ impl Keyed {
     /// The entries, in the order they were added.
     pub fn iter(&self) -> impl Iterator<Item = (&Key, &Slot)> {
         self.entries().listed.iter().flatten().map(|entry| (&entry.key, &entry.value))
+    }
+
+    /// The places of the entries, with a gap where one was removed.
+    pub(crate) fn places(&self) -> std::slice::Iter<'_, Option<Entry>> {
+        self.entries().listed.iter()
     }
 
     /// The value of the key, when the table has it. A table with other holders becomes a copy first.
@@ -1364,11 +1378,15 @@ impl Keyed {
 
     /// Adds or replaces the key's value, and gives whether the key is new.
     pub fn put(&mut self, key: Key, value: Slot) -> bool {
+        let entries = self.own();
         // Past the tag of a `string` come an array and an object.
-        if self.own().mixed && value[1] > COUNTED_TAG {
+        let cyclic = entries.mixed && value[1] > COUNTED_TAG;
+        let new = entries.put(key, value);
+        if cyclic {
             self.0.colour_as(&ENTRIES);
         }
-        self.own().put(key, value)
+
+        new
     }
 
     pub fn remove(&mut self, key: &Key) -> bool {
