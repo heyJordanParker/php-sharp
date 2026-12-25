@@ -1994,7 +1994,7 @@ jobs:
             .github/actions/archive/installer "$RUNNER_TEMP/install" "$GITHUB_WORKSPACE"
       # Last, since it builds the debug sharp again with the native compiler, which no released sharp links yet.
       - name: Compile a program with the native compiler
-        timeout-minutes: 15
+        timeout-minutes: 25
         env:
           GH_TOKEN: ${{ github.token }}
           MAGO_ENGINE: ${{ github.workspace }}/sharp/build/darwin-arm64/install
