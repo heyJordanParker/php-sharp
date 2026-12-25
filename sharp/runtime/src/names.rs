@@ -77,6 +77,55 @@ pub enum Visibility {
     Private,
 }
 
+/// A property of a class the interpreter runs.
+pub struct Slot {
+    pub name: Vec<u8>,
+    pub visibility: Visibility,
+    pub declared_by: Vec<u8>,
+    pub kind: Kind,
+}
+
+/// The values a property's type takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Any,
+    Bool,
+    Int,
+    Float,
+    String,
+    Array,
+    Object,
+}
+
+impl Kind {
+    /// The value as the property holds it, where its type takes it.
+    fn holds(self, value: Mixed) -> Result<Mixed, Mixed> {
+        match (self, value) {
+            (Kind::Float, Mixed::Int(value)) => Ok(Mixed::Float(value as f64)),
+            (Kind::Any, value)
+            | (Kind::Bool, value @ Mixed::Bool(_))
+            | (Kind::Int, value @ Mixed::Int(_))
+            | (Kind::Float, value @ Mixed::Float(_))
+            | (Kind::String, value @ Mixed::String(_))
+            | (Kind::Array, value @ Mixed::Array(_))
+            | (Kind::Object, value @ Mixed::Object(_)) => Ok(value),
+            (_, value) => Err(value),
+        }
+    }
+
+    fn written(self) -> &'static str {
+        match self {
+            Kind::Any => "mixed",
+            Kind::Bool => "bool",
+            Kind::Int => "int",
+            Kind::Float => "float",
+            Kind::String => "string",
+            Kind::Array => "array",
+            Kind::Object => "object",
+        }
+    }
+}
+
 /// Reads one property of an object, and gives one holder of its value.
 pub type Read = unsafe extern "C" fn(object: *const c_void) -> Words;
 
@@ -126,6 +175,8 @@ struct Class {
     /// The class it extends, or nothing.
     parent: Vec<u8>,
     fields: Vec<Declaration>,
+    /// The properties of a class the interpreter runs, whose objects hold each at its place here.
+    slots: Vec<Slot>,
     make: Option<Callable>,
     methods: HashMap<Vec<u8>, Method>,
     /// Whether the interpreter runs it, so its objects are no compiled ones.
@@ -212,6 +263,12 @@ pub fn declare_method(
     held.methods.insert(folded(method), method_held);
 }
 
+/// Declares the properties of a class the interpreter runs, in the order its objects hold them.
+pub fn declare_slots(class: &[u8], slots: Vec<Slot>) {
+    let mut names = NAMES.write().unwrap_or_else(PoisonError::into_inner);
+    names.classes.entry(folded(class)).or_default().slots = slots;
+}
+
 /// Declares the properties of a declared class, in PHP's order.
 pub fn declare_fields(class: &[u8], fields: &[Field]) {
     let declarations = fields.iter().map(|field| Declaration {
@@ -239,8 +296,20 @@ pub fn shape(object: &Reference) -> Option<Shape> {
     if let Some(properties) = std_class::properties(object) {
         return Some(dynamic_shape(&properties));
     }
-    let object = object.object();
     let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
+    if let Some((_, class)) = names.interpreted_class(object) {
+        let properties = class.slots.iter().enumerate().filter_map(|(at, slot)| {
+            Some(Property {
+                name: slot.name.clone(),
+                visibility: slot.visibility,
+                declared_by: slot.declared_by.clone(),
+                value: object.field(at)?,
+            })
+        });
+
+        return Some(Shape { class: class.name.clone(), properties: properties.collect() });
+    }
+    let object = object.object();
     let class = names.classes.get(names.tables.get(&table(object))?)?;
     let properties = class.fields.iter().map(|field| Property {
         name: field.name.clone(),
@@ -254,12 +323,48 @@ pub fn shape(object: &Reference) -> Option<Shape> {
 
 /// The value of the property of the name, where the object's class declares it.
 pub(crate) fn field(object: &Reference, name: &[u8]) -> Option<Mixed> {
-    let object = object.object();
     let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
+    if let Some((_, class)) = names.interpreted_class(object) {
+        return object.field(class.slots.iter().position(|slot| slot.name == name)?);
+    }
+    let object = object.object();
     let class = names.classes.get(names.tables.get(&table(object))?)?;
     let field = class.fields.iter().find(|field| field.name == name)?;
 
     Some(read(field.read, object))
+}
+
+/// Writes the property of the name, where the object's class is one the interpreter runs and declares it, and throws
+/// PHP's `TypeError` where its type does not take the value. Gives the value back where there is no such property.
+pub(crate) fn set_field(object: &Reference, name: &[u8], value: Mixed) -> Option<Mixed> {
+    let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
+    let found = names.interpreted_class(object).and_then(|(_, class)| {
+        let at = class.slots.iter().position(|slot| slot.name == name)?;
+
+        Some((at, class.slots[at].kind, class.name.clone()))
+    });
+    drop(names);
+    let Some((at, kind, class)) = found else {
+        return Some(value);
+    };
+    match kind.holds(value) {
+        // Dropping the old value may run code of the program, so no lock is held here.
+        Ok(value) => {
+            let _ = object.set_field(at, value);
+        }
+        Err(value) => {
+            let message = format!(
+                "Cannot assign {} to property {}::${} of type {}",
+                type_name(&value),
+                String::from_utf8_lossy(&class),
+                String::from_utf8_lossy(name),
+                kind.written()
+            );
+            assert!(raise(b"TypeError", &message), "{message}");
+        }
+    }
+
+    None
 }
 
 fn dynamic_shape(properties: &Array) -> Shape {
@@ -299,6 +404,13 @@ enum Found {
 }
 
 impl Names {
+    /// The class of an object the interpreter runs, by the name it is declared under.
+    fn interpreted_class(&self, object: &Reference) -> Option<(&[u8], &Class)> {
+        let key = self.interpreted.get(object.declared()? as usize)?;
+
+        Some((key, self.classes.get(key)?))
+    }
+
     /// Whether the class is the ancestor or extends it. Both names are folded.
     fn descends(&self, class: &[u8], ancestor: &[u8]) -> bool {
         let mut at = class;
@@ -539,7 +651,12 @@ pub fn class_of(value: &Mixed, of: &[u8]) -> Vec<u8> {
         None => names.tables.get(&table(object.object())),
     };
 
-    held.map_or_else(|| of.to_vec(), Clone::clone)
+    let Some(key) = held else {
+        return of.to_vec();
+    };
+    let written = object.declared().and_then(|_| names.classes.get(key)).map(|class| &class.name);
+
+    written.unwrap_or(key).clone()
 }
 
 /// The class the class of the name extends, or nothing.
@@ -617,16 +734,19 @@ fn property_of(held: &Mixed, name: &Mixed, from: &[u8]) -> Mixed {
     if let Some(found) = object.with_properties(|properties| properties.get(&Key::Text(name.clone()))) {
         return found.unwrap_or(Mixed::Null);
     }
-    let object = object.object();
     let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
+    let readable =
+        |class: &Class, visibility| folded(from) == folded(&class.name) || matches!(visibility, Visibility::Public);
+    if let Some((_, class)) = names.interpreted_class(object) {
+        let at = class.slots.iter().position(|slot| slot.name == **name && readable(class, slot.visibility));
+
+        return at.and_then(|at| object.field(at)).unwrap_or(Mixed::Null);
+    }
+    let object = object.object();
     let Some(class) = names.tables.get(&table(object)).and_then(|held| names.classes.get(held)) else {
         return Mixed::Null;
     };
-    let within = folded(from) == folded(&class.name);
-    let found = class
-        .fields
-        .iter()
-        .find(|field| field.name.as_slice() == &**name && (within || matches!(field.visibility, Visibility::Public)));
+    let found = class.fields.iter().find(|field| field.name.as_slice() == &**name && readable(class, field.visibility));
 
     found.map_or(Mixed::Null, |field| read(field.read, object))
 }
