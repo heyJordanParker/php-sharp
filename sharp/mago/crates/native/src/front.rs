@@ -4294,6 +4294,13 @@ impl<'program> Front<'program, '_> {
         {
             return Ok(builtin.returns);
         }
+        // `??` of a function value is that function's type, since the value after it takes the same.
+        if let Expression::Binary(binary) = expression.unparenthesized()
+            && matches!(binary.operator, BinaryOperator::NullCoalesce(_))
+            && let Ok(kind @ Type::Function(_)) = self.type_of(body, binary.lhs)
+        {
+            return Ok(kind);
+        }
         match self.concrete(self.checked.types().expression_type(expression), body.arguments) {
             Some(found) => Ok(found.kind()),
             None => self.refuse(expression, "A value that is no `int`, `float`, `bool`, `string` or object"),
