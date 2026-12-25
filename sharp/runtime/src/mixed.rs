@@ -26,7 +26,7 @@ use crate::value::give_up;
 
 /// PHP's `mixed`. Compiled code reads one where it lies: the tag a slot holds in its first byte, and the word of the
 /// value 8 bytes in, of which a `bool` writes the first byte alone.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 #[repr(C, u8)]
 pub enum Mixed {
     Null,
@@ -41,6 +41,23 @@ pub enum Mixed {
     Map(Keyed),
     /// PHP#'s `Set`, each element under itself as its key.
     Set(Keyed),
+}
+
+impl Clone for Mixed {
+    #[inline]
+    fn clone(&self) -> Self {
+        match self {
+            // A scalar is its bytes, and one copy of all 16 needs no step for each of its types, as a derived clone's does.
+            // SAFETY: none of them owns anything.
+            Mixed::Null | Mixed::Bool(_) | Mixed::Int(_) | Mixed::Float(_) => unsafe { std::ptr::read(self) },
+            Mixed::String(text) => Mixed::String(text.clone()),
+            Mixed::Array(array) => Mixed::Array(array.clone()),
+            Mixed::Object(object) => Mixed::Object(object.clone()),
+            Mixed::Resource(resource) => Mixed::Resource(resource.clone()),
+            Mixed::Map(table) => Mixed::Map(table.clone()),
+            Mixed::Set(table) => Mixed::Set(table.clone()),
+        }
+    }
 }
 
 const _: () = assert!(size_of::<Mixed>() == size_of::<Slot>(), "a list's value is as large as a slot");
