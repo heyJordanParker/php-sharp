@@ -33,6 +33,7 @@ use crate::commands::edit::position;
 use crate::commands::r#move;
 use crate::commands::show::Declaration;
 use crate::commands::show::What;
+use crate::commands::show::constructor;
 use crate::commands::show::counted;
 use crate::commands::show::dotted;
 use crate::commands::show::family;
@@ -160,7 +161,9 @@ impl RenameCommand {
                 places.entry(used.file).or_default().insert(file.contents_offset(at, false));
             }
         }
-        for (file_id, offset) in declared_at(server, declaration) {
+        let written = is_class.then(|| constructor(server, &declaration.name)).flatten();
+        let written = written.map(|constructor| (constructor.line_of.file_id, constructor.line_of.start.offset));
+        for (file_id, offset) in declared_at(server, declaration).into_iter().chain(written) {
             let file = file(server, file_id)?;
             let at = name_start(&file, offset, short);
             places.entry(file_id).or_default().insert(file.contents_offset(at, false));
