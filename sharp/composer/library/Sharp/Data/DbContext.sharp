@@ -372,6 +372,24 @@ public class DbContext
         query.checkWritable("executeUpdate");
         const model = this.modelOf(type);
         const writer = this.writer(query);
+        const written = this.assignments("executeUpdate", model, writer, targets, values);
+        List<string> assignments = [];
+        for (const name of written.keys()) {
+            assignments.add(`${name} = ${written.get(name)?.sql ?? ""}`);
+        }
+        const sql = `UPDATE ${model.table} SET ${assignments.join(", ")}${query.matching(model, writer)}`;
+
+        return await this.database.execute(sql, writer.values());
+    }
+
+    // The expression each column takes of `values`, each written into the column its target names.
+    private Map<string, Clause> assignments(
+        string call,
+        EntityModel model,
+        QueryWriter writer,
+        List<QueryText> targets,
+        List<QueryText> values,
+    ) {
         List<string> columns = [];
         Map<string, List<int>> sets = [:];
         List<List<string>> paths = [];
@@ -383,10 +401,11 @@ public class DbContext
             }
             sets.set(path[0], [...(sets.get(path[0]) ?? []), index]);
         }
-        List<string> assignments = [];
+        Map<string, Clause> assignments = [:];
         for (const name of columns) {
+            const before = writer.values().count();
             const column = model.columns.firstOrNull(candidate => candidate.name == name);
-            string expression = name;
+            string expression = call == "executeUpsert" ? `${model.table}.${name}` : name;
             for (const index of sets.get(name) ?? []) {
                 const path = paths[index];
                 const value = values[index];
@@ -394,25 +413,169 @@ public class DbContext
                     expression = this.jsonSet(expression, path.slice(1), value, model, writer);
                 } else if (column != null && column.columnNames().count() > 1) {
                     const names = column.columnNames();
-                    const cells = this.cellsOfColumn(column, DbContext.captured(value, writer), writer.dialect);
+                    const cells = this.cellsOfColumn(column, DbContext.captured(call, value, writer), writer.dialect);
                     for (let position = 0; position < names.count(); position++) {
-                        assignments.add(`${names[position]} = ${writer.mark(cells[position])}`);
+                        const bound = writer.values().count();
+                        const mark = writer.mark(cells[position]);
+                        assignments.set(names[position], new Clause(mark, writer.values().slice(bound)));
                     }
                     expression = "";
                 } else if (column != null && column.isJson && DbContext.isCapture(value, writer)) {
-                    const cells = this.cellsOfColumn(column, DbContext.captured(value, writer), writer.dialect);
+                    const cells = this.cellsOfColumn(column, DbContext.captured(call, value, writer), writer.dialect);
                     expression = writer.mark(cells[0]);
                 } else {
                     expression = writer.write(value, model, model.table);
                 }
             }
             if (expression != "") {
-                assignments.add(`${name} = ${expression}`);
+                const bound = writer.values().slice(before);
+                assignments.set(name, new Clause(expression, bound));
             }
         }
-        const sql = `UPDATE ${model.table} SET ${assignments.join(", ")}${query.matching(model, writer)}`;
 
-        return await this.database.execute(sql, writer.values());
+        return assignments;
+    }
+
+    // Adds `rows`, or writes into the row whose `match` columns, its primary key when none, are there.
+    internal async int executeUpsert(
+        Class<Object> type,
+        Query query,
+        List<Object> rows,
+        List<QueryText> matched,
+        List<QueryText> targets,
+        List<QueryText> values,
+        bool isDoNothing,
+    ) {
+        query.checkUntouched("executeUpsert");
+        if (rows.isEmpty()) {
+            return 0;
+        }
+        this.participate();
+        const model = this.modelOf(type);
+        const dialect = this.dialect();
+        // A key the database numbers that a row leaves unset is not sent, so rows that send different columns go apart.
+        Map<string, List<string>> columns = [:];
+        Map<string, List<List<Any?>>> cells = [:];
+        for (const row of rows) {
+            List<string> names = [];
+            List<Any?> given = [];
+            const stored = this.cellsOf(model, row, dialect);
+            for (let position = 0; position < model.columns.count(); position++) {
+                const column = model.columns[position];
+                if (model.generated && column.isKey && (stored[position][0] == null || stored[position][0] == 0)) {
+                    continue;
+                }
+                names = [...names, ...column.columnNames()];
+                given = [...given, ...stored[position]];
+            }
+            const shape = names.join(", ");
+            columns.set(shape, names);
+            cells.set(shape, [...(cells.get(shape) ?? []), given]);
+        }
+        List<QueryText> statements = [];
+        List<string> sql = [];
+        List<List<Any?>> bound = [];
+        const limit = dialect == Dialect.Sqlite ? 32766 : 65535;
+        for (const shape of columns.keys()) {
+            const names = columns.get(shape) ?? [];
+            const given = cells.get(shape) ?? [];
+            const writer = this.writer(query, qualifyRows: true);
+            const tail = this.conflict(query, model, writer, names, matched, targets, values, isDoNothing);
+            const after = tail.values;
+            const size = global.intdiv(limit - after.count(), names.count());
+            for (let first = 0; first < given.count(); first += size) {
+                const part = given.slice(first, global.min(first + size, given.count()));
+                const marks = `(${names.map(name => "?").join(", ")})`;
+                sql.add(`INSERT INTO ${model.table} (${shape}) VALUES ${part.map(row => marks).join(", ")}${tail.sql}`);
+                bound.add([...part.flatMap(row => row), ...after]);
+            }
+        }
+        if (sql.count() == 1) {
+            return await this.database.upsert(sql[0], bound[0]);
+        }
+
+        return await this.database.transaction(() => DbContext.upsertEach(this.database, sql, bound));
+    }
+
+    // Runs the statements in order, where only the database is reachable.
+    private static async int upsertEach(Database database, List<string> sql, List<List<Any?>> bound)
+    {
+        int written = 0;
+        for (let index = 0; index < sql.count(); index++) {
+            written += await database.upsert(sql[index], bound[index]);
+        }
+
+        return written;
+    }
+
+    // What the statement that adds `names` says about a row that is there.
+    private Clause conflict(
+        Query query,
+        EntityModel model,
+        QueryWriter writer,
+        List<string> names,
+        List<QueryText> matched,
+        List<QueryText> targets,
+        List<QueryText> values,
+        bool isDoNothing,
+    ) {
+        const keys =
+            matched.isEmpty()
+                ? model.keys.flatMap(column => column.columnNames())
+                : matched.map(target => target.template(writer.dialect));
+        const isMySql = writer.dialect == Dialect.MySql;
+        Map<string, Clause> assignments = [:];
+        if (!isDoNothing && !targets.isEmpty()) {
+            assignments = this.assignments("executeUpsert", model, writer, targets, values);
+        } else if (!isDoNothing) {
+            const primary = model.keys.flatMap(column => column.columnNames());
+            for (const name of names) {
+                if (!keys.contains(name) && !primary.contains(name)) {
+                    assignments.set(name, new Clause(`excluded.${name}`));
+                }
+            }
+        }
+        // The query filters get their own writer: MySQL's statement writes them, with their values, before each column.
+        const filtered = this.writer(query, qualifyRows: true);
+        const condition = filtered.filters(model, model.table).join(" AND ");
+        const columns = assignments.keys();
+        List<string> written = [];
+        List<Any?> bound = [];
+        if (!isMySql) {
+            const on = ` ON CONFLICT (${keys.join(", ")})`;
+            if (assignments.isEmpty()) {
+                return new Clause(`${on} DO NOTHING`);
+            }
+            for (const name of columns) {
+                const value = assignments.get(name) ?? new Clause(name);
+                written.add(`${name} = ${value.sql}`);
+                bound = [...bound, ...value.values];
+            }
+
+            return new Clause(
+                `${on} DO UPDATE SET ${written.join(", ")}${condition == "" ? "" : ` WHERE ${condition}`}`,
+                [...bound, ...filtered.values()],
+            );
+        }
+        // MySQL takes no key: its statement changes the row that any unique index found. So the first assignment fails
+        // unless that row holds the key, by giving a subquery two rows where it takes one.
+        const same = keys.map(name => `${model.table}.${name} <=> excluded.${name}`).join(" AND ");
+        written.add(`${keys[0]} = IF(${same}, ${model.table}.${keys[0]}, (SELECT 1 UNION SELECT 2))`);
+        // MySQL assigns left to right, and a later condition reads what an earlier assignment wrote, so the columns the
+        // filters read are written last.
+        const read = columns.filter(name => global.str_contains(condition, `${model.table}.${name}`));
+        for (const name of [...columns.filter(name => !read.contains(name)), ...read]) {
+            const value = assignments.get(name) ?? new Clause(name);
+            if (condition == "") {
+                written.add(`${name} = ${value.sql}`);
+                bound = [...bound, ...value.values];
+                continue;
+            }
+            written.add(`${name} = IF(${condition}, ${value.sql}, ${model.table}.${name})`);
+            bound = [...bound, ...filtered.values(), ...value.values];
+        }
+
+        return new Clause(` AS excluded ON DUPLICATE KEY UPDATE ${written.join(", ")}`, bound);
     }
 
     internal async int executeDelete(Class<Object> type, Query query)
@@ -430,7 +593,7 @@ public class DbContext
         global.preg_match("/^\\x01v\\d+;$/", value.template(writer.dialect)) == 1;
 
     // The captured value a `set` writes into several columns, which the database can't compute there.
-    private static Any? captured(QueryText value, QueryWriter writer)
+    private static Any? captured(string call, QueryText value, QueryWriter writer)
     {
         const template = value.template(writer.dialect);
         if (template == "NULL") {
@@ -438,7 +601,7 @@ public class DbContext
         }
         if (!DbContext.isCapture(value, writer)) {
             throw new ArgumentException(
-                "DbSet.executeUpdate: a column stored in several columns takes a value computed before the query.",
+                `DbSet.${call}: a column stored in several columns takes a value computed before the query.`,
             );
         }
 
@@ -451,7 +614,7 @@ public class DbContext
         const isCapture = DbContext.isCapture(value, writer);
         string written = "";
         if (isCapture) {
-            written = writer.json(DbContext.captured(value, writer));
+            written = writer.json(DbContext.captured("executeUpdate", value, writer));
         } else {
             written = writer.write(value, model, model.table);
         }
@@ -469,7 +632,8 @@ public class DbContext
         return `json_set(${column}, '$.${path.join(".")}', ${isCapture ? `json(${written})` : written})`;
     }
 
-    private QueryWriter writer(Query query) => new QueryWriter(this.dialect(), this, query.ignored);
+    private QueryWriter writer(Query query, bool qualifyRows = false) =>
+        new QueryWriter(this.dialect(), this, query.ignored, qualifyRows);
 
     // The query filters of the entity class `type`, without the ones `ignored` names, with their values as they are now.
     internal List<QueryText> filtersOf(Class<Any?> type, List<Object> ignored)
