@@ -34,6 +34,7 @@ use super::Kind;
 use super::NEW;
 use super::THROWABLE;
 use super::Unit;
+use super::anonymous::find_anonymous;
 use super::find;
 use super::full_name;
 use super::included::declare_assigned;
@@ -168,6 +169,7 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
         let resolved = NameResolver::new(&arena).resolve(program);
         let unit = Unit { place, file, strict: 0, names: &resolved };
         find(program.statements.as_slice(), &unit, &mut classes);
+        find_anonymous(Node::Program(program), &unit, &arena, &mut classes);
         names.push(resolved);
         let ends = source.iter().enumerate().filter(|(_, byte)| **byte == b'\n');
         newlines.push(ends.map(|(at, _)| at).collect::<Vec<_>>());
@@ -186,6 +188,7 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
         members: &[],
         implements: Vec::new(),
         class: None,
+        anonymous: None,
         parent: None,
         enumeration: None,
         traits: Vec::new(),
@@ -271,7 +274,7 @@ impl Front<'_> {
         methods: &mut Vec<Declaring>,
     ) -> Result<(), Unsupported> {
         let declared = &self.classes[class];
-        if declared.unit != 0 || (declared.class.is_none() && declared.enumeration.is_none()) {
+        if declared.unit != 0 || (!declared.is_class() && declared.enumeration.is_none()) {
             return Ok(());
         }
         let has_objects = declared.class.is_some_and(|node| !node.modifiers.iter().any(Modifier::is_abstract));
