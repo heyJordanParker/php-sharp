@@ -37,6 +37,7 @@ use super::Unit;
 use super::find;
 use super::full_name;
 use super::included::declare_assigned;
+use super::included::declare_shared;
 use super::lambda;
 use crate::front::Unsupported;
 use crate::mir;
@@ -751,6 +752,7 @@ impl Front<'_> {
         }
         let block = function.body.statements.as_slice();
         declare_assigned(&mut body, block);
+        declare_shared(&mut body, block, &mut statements);
         for statement in block {
             self.statement(&mut body, statement, &mut statements)?;
         }

@@ -44,21 +44,40 @@ impl Shared {
         drop(ManuallyDrop::into_inner(borrowed(&old)));
     }
 
+    /// The holder as the value a register of the interpreter keeps.
+    #[must_use]
+    pub fn into_value(self) -> Mixed {
+        Mixed::Object(self.0)
+    }
+
+    /// The shared value a register keeps.
+    ///
+    /// # Safety
+    ///
+    /// `into_value` made the value.
+    #[must_use]
+    pub unsafe fn of_value(value: &Mixed) -> Option<Self> {
+        match value {
+            Mixed::Object(held) => Some(Self(held.clone())),
+            _ => None,
+        }
+    }
+
     fn held(&self) -> &Cell<Slot> {
         // SAFETY: only `new` makes a `Shared`, whose body is a `Held`.
         &unsafe { self.0.body::<Held>() }.0
     }
 }
 
-/// A new shared value, which takes the value's holder.
+/// A new shared value, which holds the value once more.
 ///
 /// # Safety
 ///
-/// The words hold one holder of their value.
+/// `value` points at the words of a value.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn sharp_shared_new(value: Words) -> Shared {
+pub unsafe extern "C" fn sharp_shared_new(value: *const Words) -> Shared {
     // SAFETY: the caller's contract above.
-    Shared::new(unsafe { value.take() })
+    Shared::new(unsafe { read(value) })
 }
 
 #[unsafe(no_mangle)]
@@ -66,13 +85,25 @@ pub extern "C" fn sharp_shared_get(shared: ManuallyDrop<Shared>) -> Words {
     Words::new(shared.get())
 }
 
-/// Writes the shared value, which takes the new value's holder.
+/// Writes the shared value, which holds the new value once more.
 ///
 /// # Safety
 ///
-/// The words hold one holder of their value.
+/// `value` points at the words of a value.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn sharp_shared_set(shared: ManuallyDrop<Shared>, value: Words) {
+pub unsafe extern "C" fn sharp_shared_set(shared: ManuallyDrop<Shared>, value: *const Words) -> bool {
     // SAFETY: the caller's contract above.
-    shared.set(unsafe { value.take() });
+    shared.set(unsafe { read(value) });
+
+    true
+}
+
+/// The value the words hold, as another holder of it.
+///
+/// # Safety
+///
+/// `value` points at the words of a value.
+unsafe fn read(value: *const Words) -> Mixed {
+    // SAFETY: the caller's contract above, and a slot is laid out as the words are.
+    Mixed::of_slot(unsafe { &*value.cast::<Slot>() })
 }

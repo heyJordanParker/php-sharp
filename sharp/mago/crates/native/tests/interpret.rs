@@ -3518,3 +3518,161 @@ class Made
 
     Ok(())
 }
+
+/// PHP 8.5 prints these lines.
+#[cfg(feature = "llvm")]
+#[test]
+fn compiled_php_hands_a_callback_no_loop_takes_to_the_library() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br#"<?php
+
+class Walks
+{
+    private static function double(int $x): int
+    {
+        return $x * 2;
+    }
+
+    public static function start(int $n): int
+    {
+        $numbers = [1, $n, 3];
+        $twice = fn (int $x): int => $x * 2;
+        $said = implode(",", array_map($twice, $numbers));
+        $said = $said . " " . implode(",", array_map('strrev', ['xy', 'cd']));
+        $said = $said . " " . implode(",", array_map(function (int $x): int {
+            $next = $x + 1;
+
+            return $next;
+        }, $numbers));
+        $said = $said . " " . implode(",", array_map(fn (int $a, int $b): int => $a + $b, $numbers, $numbers));
+        $said = $said . " " . implode(",", array_filter($numbers, fn (int $key): bool => $key > 0, ARRAY_FILTER_USE_KEY));
+        $said = $said . " " . implode(",", array_filter([0, 1, null, 2]));
+        $said = $said . (array_any($numbers, $twice) ? " any" : " none");
+        $said = $said . (array_all($numbers, $twice) ? " all" : " some") . "\n";
+        eval('echo $said;');
+
+        return 0;
+    }
+}
+"#;
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(2)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Walks.php", source)], b"Walks", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    assert_eq!(compiled(&program)?, "2,4,6 yx,dc 2,3,4 2,4,6 2,3 1,2 any all\n0\n");
+
+    Ok(())
+}
+
+/// PHP 8.5 prints these lines.
+#[cfg(feature = "llvm")]
+#[test]
+fn compiled_php_and_a_text_call_a_function_that_never_returns() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br#"<?php
+
+class Stops
+{
+    private static function fail(string $why): never
+    {
+        throw new RuntimeException($why);
+    }
+
+    private static function forgets(): never
+    {
+    }
+
+    private static function half(int $n): int
+    {
+        if ($n % 2 === 0) {
+            return intdiv($n, 2);
+        }
+
+        self::fail("odd $n");
+    }
+
+    public static function start(string $text): int
+    {
+        $said = self::half(8);
+        try {
+            self::half(3);
+        } catch (RuntimeException $error) {
+            $said = $said . " " . $error->getMessage();
+        }
+        try {
+            self::forgets();
+        } catch (TypeError $error) {
+            $said = $said . " " . $error->getMessage();
+        }
+        $halve = function (): never {
+            self::fail("closure");
+        };
+        try {
+            $halve();
+        } catch (RuntimeException $error) {
+            $said = $said . " " . $error->getMessage();
+        }
+        eval($text);
+
+        return 0;
+    }
+}
+"#;
+    let text = r#"function stop(): never {} try { stop(); } catch (TypeError $e) { echo $said, " | ", $e->getMessage(), "\n"; }"#;
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(text.as_bytes().to_vec())]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Stops.php", source)], b"Stops", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    assert_eq!(
+        compiled(&program)?,
+        "4 odd 3 Stops::forgets(): never-returning method must not implicitly return closure | stop(): \
+         never-returning function must not implicitly return\n0\n"
+    );
+
+    Ok(())
+}
+
+/// PHP 8.5 prints this line.
+#[cfg(feature = "llvm")]
+#[test]
+fn two_variables_of_a_function_hold_one_value() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br#"<?php
+
+class Counts
+{
+    private static function counted(int $start): string
+    {
+        $count = &$start;
+        $count = $count + 1;
+        $count++;
+        $count += 10;
+        $text = "a";
+        $same = &$text;
+        $same .= "b";
+        for ($turn = 0; $turn < 3; $turn++) {
+            $text = $text . $turn;
+        }
+
+        return $start . " " . $count . " " . $same;
+    }
+
+    public static function start(string $text): int
+    {
+        eval('function both($given) { $one = &$given; $one = [$one, 2]; return count($given); }');
+        eval($text);
+
+        return 0;
+    }
+}
+"#;
+    let text = r#"echo Counts::counted(5), " ", both(1), "\n";
+function counted(int $start): string { $one = &$start; $one++; return $start; } echo counted(1), "\n";"#;
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(text.as_bytes().to_vec())]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Counts.php", source)], b"Counts", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    assert_eq!(compiled(&program)?, "17 17 ab012 2\n2\n0\n");
+
+    Ok(())
+}
