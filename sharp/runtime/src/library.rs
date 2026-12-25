@@ -7,6 +7,7 @@ use std::cell::Cell;
 use std::ffi::c_void;
 use std::panic::AssertUnwindSafe;
 use std::panic::catch_unwind;
+use std::sync::Once;
 use std::time::Duration;
 
 use self::writers::Writer;
@@ -1167,16 +1168,19 @@ const WRITING: &str = "&";
 /// Declares every function by its name. One that writes an argument is also declared by `&` and its name, which answers
 /// a list of what it gave and then each argument as it left it.
 pub fn declare() {
-    let reading = FUNCTIONS.iter().map(|(signature, function)| (*signature, Run::Reads(*function)));
-    let writing = writers::WRITERS.iter().map(|(signature, function)| (*signature, Run::Writes(*function)));
-    for (signature, function) in reading.chain(writing) {
-        let row: &'static Row = Box::leak(Box::new(Row::read(signature, function)));
-        let context = std::ptr::from_ref(row).cast();
-        names::declare_function(row.name.as_bytes(), run, context);
-        if matches!(function, Run::Writes(_)) {
-            names::declare_function([WRITING, row.name].concat().as_bytes(), run_writing, context);
+    static DECLARED: Once = Once::new();
+    DECLARED.call_once(|| {
+        let reading = FUNCTIONS.iter().map(|(signature, function)| (*signature, Run::Reads(*function)));
+        let writing = writers::WRITERS.iter().map(|(signature, function)| (*signature, Run::Writes(*function)));
+        for (signature, function) in reading.chain(writing) {
+            let row: &'static Row = Box::leak(Box::new(Row::read(signature, function)));
+            let context = std::ptr::from_ref(row).cast();
+            names::declare_function(row.name.as_bytes(), run, context);
+            if matches!(function, Run::Writes(_)) {
+                names::declare_function([WRITING, row.name].concat().as_bytes(), run_writing, context);
+            }
         }
-    }
+    });
 }
 
 /// Which arguments the function of the name writes, a bit for each place, and which of those it reads first.

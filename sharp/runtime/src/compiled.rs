@@ -16,12 +16,12 @@ use crate::mixed::number_key;
 use crate::mixed::number_of;
 use crate::mixed::numeric_order;
 use crate::mixed::text_of;
+use crate::names;
 use crate::value::Key;
 use crate::value::Slot;
 use crate::value::Text;
 
 /// The key PHP reads a value as.
-///
 /// # Panics
 ///
 /// Panics for an array and an object, which are no keys.
@@ -157,6 +157,12 @@ fn incremented(value: &Mixed) -> Mixed {
         Mixed::Null => Mixed::Int(1),
         Mixed::Int(value) => value.checked_add(1).map_or(Mixed::Float(*value as f64 + 1.0), Mixed::Int),
         Mixed::Float(value) => Mixed::Float(value + 1.0),
+        Mixed::Array(_) | Mixed::Map(_) | Mixed::Set(_) | Mixed::Object(_) | Mixed::Resource(_) => {
+            let why = format!("Cannot increment {}", names::type_name(value));
+            assert!(names::raise(b"TypeError", &why), "{why}");
+
+            value.clone()
+        }
         _ => panic!("Cannot increment this value"),
     }
 }
@@ -272,6 +278,13 @@ fn arithmetic(operator: u64, one: &Mixed, two: &Mixed) -> Mixed {
 
         return Mixed::Array(union);
     }
+    if refuses(one) || refuses(two) {
+        let symbol = ["+", "-", "*", "/", "%"].get(operator as usize).copied().unwrap_or("?");
+        let why = format!("Unsupported operand types: {} {symbol} {}", names::type_name(one), names::type_name(two));
+        assert!(names::raise(b"TypeError", &why), "{why}");
+
+        return Mixed::Null;
+    }
     let (one, two) = (number(one), number(two));
     if operator == 4 {
         let whole = |number: &Number| match number {
@@ -348,6 +361,12 @@ pub extern "C" fn sharp_mixed_operator(
 ) {
     let (one, two) = (Mixed::of_slot(&[one_word, one_tag]), Mixed::of_slot(&[two_word, two_tag]));
     *out = self::operator(operator, &one, &two).into_slot();
+}
+
+/// Whether PHP's arithmetic refuses the value, whatever the other one is.
+#[must_use]
+pub fn refuses(value: &Mixed) -> bool {
+    matches!(value, Mixed::Array(_) | Mixed::Map(_) | Mixed::Set(_) | Mixed::Object(_) | Mixed::Resource(_))
 }
 
 /// Whether the operator divides by zero, and whether it is `%`, which PHP words apart.
@@ -443,7 +462,6 @@ pub fn refusal(given: &Mixed, told: &[u8]) -> String {
 /// # Panics
 ///
 /// Panics where the program has no compiled `TypeError`.
-///
 /// # Safety
 ///
 /// `tables` holds `count` pointers.
@@ -453,24 +471,78 @@ pub unsafe extern "C" fn sharp_instance(
     tag: u64,
     tables: *const *const c_void,
     count: u64,
+    name: Text,
     told: Text,
 ) -> *mut c_void {
+    let name = std::mem::ManuallyDrop::new(name);
     let object = word as usize as *mut c_void;
     // SAFETY: the caller gives `count` pointers.
     let tables = unsafe { std::slice::from_raw_parts(tables, count as usize) };
-    // A value tagged an object holds one.
-    let held = tag == crate::mixed::OBJECT && {
-        // SAFETY: an object starts with its holders and then its table.
-        let slot = unsafe { object.cast::<*const c_void>().add(1) };
-        // SAFETY: the slot is inside the object.
-        tables.contains(&unsafe { slot.read() })
-    };
-    if held {
+    let held = holds(word, tag, tables);
+    let value = Mixed::of_slot(&[word, tag]);
+    if held || crate::names::is_a(&value, &name) {
         return object;
     }
-    refused(&owned(word, tag), &told);
+    refused(&value, &told);
 
     std::ptr::null_mut()
+}
+
+/// # Safety
+///
+/// `tables` points at `count` pointers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_instance_of(
+    word: u64,
+    tag: u64,
+    tables: *const *const c_void,
+    count: u64,
+    name: Text,
+) -> u64 {
+    let name = std::mem::ManuallyDrop::new(name);
+    // SAFETY: the caller gives `count` pointers.
+    let tables = unsafe { std::slice::from_raw_parts(tables, count as usize) };
+
+    u64::from(holds(word, tag, tables) || crate::names::is_a(&Mixed::of_slot(&[word, tag]), &name))
+}
+
+/// Gives 1 or 0 as `names::instance_of` answers, or throws PHP's `Error` and gives 2.
+///
+/// # Panics
+///
+/// Panics where the program has no compiled `Error`.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_instance_of_named(word: u64, tag: u64, class: u64, kind: u64) -> u64 {
+    let (value, class) = (Mixed::of_slot(&[word, tag]), Mixed::of_slot(&[class, kind]));
+    let Some(is) = crate::names::instance_of(&value, &class) else {
+        let why = crate::names::NO_CLASS_NAME;
+        assert!(crate::names::raise(b"error", why), "{why}");
+        return 2;
+    };
+
+    u64::from(is)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_check_classes(word: u64, tag: u64, classes: Text, told: Text) -> u64 {
+    let (classes, told) = (std::mem::ManuallyDrop::new(classes), std::mem::ManuallyDrop::new(told));
+    let value = Mixed::of_slot(&[word, tag]);
+    let other = crate::names::is_of_another(&value, &classes);
+    if other {
+        refused(&value, &told);
+    }
+
+    u64::from(other)
+}
+
+fn holds(word: u64, tag: u64, tables: &[*const c_void]) -> bool {
+    // A value tagged an object holds one.
+    tag == crate::mixed::OBJECT && {
+        // SAFETY: an object starts with its holders and then its table.
+        let slot = unsafe { (word as usize as *const *const c_void).add(1) };
+        // SAFETY: the slot is inside the object.
+        tables.contains(&unsafe { slot.read() })
+    }
 }
 
 /// The value as a place of the types takes it, or the value back where PHP throws a `TypeError`.

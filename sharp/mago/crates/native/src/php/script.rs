@@ -36,9 +36,12 @@ use super::THROWABLE;
 use super::Unit;
 use super::find;
 use super::full_name;
+use super::included::declare_assigned;
 use super::lambda;
 use crate::front::Unsupported;
 use crate::mir;
+
+pub type Made = (mir::ClassId, Option<mir::FunctionId>, Vec<u8>, Vec<Vec<u8>>);
 
 /// What a text or a file lowers to. The first function runs the top-level statements.
 pub struct Script {
@@ -48,7 +51,8 @@ pub struct Script {
     pub declared: Vec<(Vec<u8>, mir::FunctionId)>,
     /// The classes it declares, and what runs each one's constructor where it has objects.
     /// Each also says the class it extends, or nothing.
-    pub made: Vec<(mir::ClassId, Option<mir::FunctionId>, Vec<u8>)>,
+    pub made: Vec<Made>,
+    pub interfaces: Vec<(Vec<u8>, Vec<Vec<u8>>)>,
     /// The methods of those classes, their parents' among them.
     pub methods: Vec<Declaring>,
     /// The variables of the top-level statements, by name with no `$`, and the local of the first function each is.
@@ -192,6 +196,7 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
         file: name,
         class: top,
         text: top,
+        reading: Vec::new(),
         classes,
         names,
         newlines,
@@ -221,6 +226,7 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
     };
     let mut body = Body { returns: Some((mir::Type::Mixed, None)), ..Body::default() };
     let mut written = Vec::new();
+    declare_assigned(&mut body, statements);
     front.top_level(&mut body, statements, &mut written)?;
     let variables = body.names.iter();
     let variables = variables.map(|(name, local)| (name.strip_prefix(b"$").unwrap_or(name).to_vec(), *local)).collect();
@@ -236,14 +242,13 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
     for class in 0..top {
         front.declare_class(class, &mut made, &mut methods)?;
     }
-    let (mut classes, mut functions) = front.program(Vec::new())?;
+    let (classes, mut functions) = front.program(Vec::new())?;
     // Each closure's object is called by name, as `__invoke`.
-    for lambda::Lambda { class, invoke } in std::mem::take(&mut front.lambdas) {
-        let Some(held) = classes.get_mut(class.0) else {
+    for lambda::Lambda { class, invoke, .. } in std::mem::take(&mut front.lambdas) {
+        let Some(held) = classes.get(class.0) else {
             continue;
         };
-        held.name = lambda::numbered();
-        made.push((class, None, Vec::new()));
+        made.push((class, None, Vec::new(), Vec::new()));
         let name = b"__invoke".to_vec();
         let declared_by = held.name.clone();
         methods.push(Declaring { class, name, function: invoke, visibility: 0, instance: true, declared_by });
@@ -251,7 +256,9 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
     let caught = std::mem::take(&mut front.caught);
     functions.insert(0, script);
 
-    Ok(Script { classes, functions, declared, made, methods, variables, caught })
+    let interfaces = front.interfaces().filter(|held| !held.name.is_empty());
+    let interfaces = interfaces.map(|held| (held.name, held.above)).collect();
+    Ok(Script { classes, functions, declared, made, interfaces, methods, variables, caught })
 }
 
 impl Front<'_> {
@@ -259,7 +266,7 @@ impl Front<'_> {
     fn declare_class(
         &mut self,
         class: usize,
-        made: &mut Vec<(mir::ClassId, Option<mir::FunctionId>, Vec<u8>)>,
+        made: &mut Vec<Made>,
         methods: &mut Vec<Declaring>,
     ) -> Result<(), Unsupported> {
         let declared = &self.classes[class];
@@ -273,7 +280,7 @@ impl Front<'_> {
             self.function_of(class, NEW)
         });
         let parent = self.parent_of(class)?.map_or_else(Vec::new, |parent| self.classes[parent].full.to_vec());
-        made.push((id, constructor, parent));
+        made.push((id, constructor, parent, self.above(class)));
         let mut seen = HashSet::default();
         let mut at = Some(class);
         while let Some(held) = at {
@@ -682,7 +689,7 @@ impl Front<'_> {
 
     /// The names of the classes an object of the declared type may be of, joined by `|`, or nothing where the type
     /// takes any object or none.
-    fn script_classes(&self, hint: Option<&Hint<'_>>) -> Result<Vec<u8>, Unsupported> {
+    pub(super) fn script_classes(&self, hint: Option<&Hint<'_>>) -> Result<Vec<u8>, Unsupported> {
         let unit = self.classes[self.text].unit;
         let Some(names) = self.names.get(unit) else {
             return Err(self.unsupported("A file that does not parse"));
@@ -742,7 +749,9 @@ impl Front<'_> {
             body.told = super::told_return(function.name.value, &hint.hint);
             body.returned = self.script_classes(Some(&hint.hint))?;
         }
-        for statement in function.body.statements.iter() {
+        let block = function.body.statements.as_slice();
+        declare_assigned(&mut body, block);
+        for statement in block {
             self.statement(&mut body, statement, &mut statements)?;
         }
         let returned = function.return_type_hint.as_ref().map(|hint| &hint.hint);

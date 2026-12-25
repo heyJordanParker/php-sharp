@@ -683,6 +683,156 @@ class More extends Made
     assert!(refused.is_err_and(|error| error.to_string().contains("`static` in a class that another extends")));
 }
 
+#[test]
+fn a_constant_that_refers_back_to_itself_is_refused() {
+    let source: &[u8] = b"<?php class Loop {
+    const C = Loop::D;
+    const D = [Loop::C];
+    public static function run(int $n): int { $read = Loop::C; return $n; }
+}
+";
+    let refused = mago_native::php::lower(&[("Loop.php", source)], b"Loop", b"run", 1);
+
+    assert!(refused.is_err_and(|error| error.to_string().contains("A constant whose value refers back to itself")));
+}
+
+/// The lines PHP 8.5 prints for the same code.
+#[test]
+fn a_constant_is_declared_and_read_by_its_bare_name() -> Result<(), Box<dyn std::error::Error>> {
+    let source: &[u8] = b"<?php class Made {
+    public static function run(int $n): string {
+        eval('const LIMIT = 4; const TWICE = LIMIT * 2;');
+        define('NAMED', 'ada');
+        $said = TWICE . ' ' . NAMED . ' ' . eval('return NAMED . LIMIT;') . ' ';
+        $said .= eval('namespace App; const OWN = 1; return OWN . NAMED . \\App\\OWN;');
+        try {
+            $said .= MISSING;
+        } catch (Error $e) {
+            $said .= ' ' . $e->getMessage();
+        }
+        return $said;
+    }
+}
+";
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"run", 1)?;
+    let mut main = printing(Expression::Int(0));
+    main.body = vec![
+        Statement::WriteLine(vec![Part::Value(Expression::Call(FunctionId(1), vec![Expression::Int(1)]))]),
+        Statement::Return(Some(Expression::Int(0))),
+    ];
+    functions.insert(0, main);
+
+    let output = compiled(&Program { classes, functions, main: FunctionId(0) })?;
+
+    assert_eq!(output, "8 ada ada4 1ada1 Undefined constant \"MISSING\"\n");
+
+    Ok(())
+}
+
+/// The lines PHP 8.5 prints for the same code.
+#[test]
+fn a_text_includes_files_and_evals_with_its_own_variables() -> Result<(), Box<dyn std::error::Error>> {
+    let folder = tempfile::tempdir()?;
+    let set = folder.path().join("set.php");
+    std::fs::write(&set, b"<?php $later = $given . '!'; $given = 'changed'; return 'set';")?;
+    let code = format!(
+        "<?php
+function load($path, $given) {{ $back = require $path; return $back . ' ' . $later . ' ' . $given; }}
+$given = 'ada';
+$back = include '{set}';
+echo $back, ' ', $later, ' ', $given, ' ';
+echo load('{set}', 'bo'), ' ';
+$count = 2;
+echo eval('$count++; return $count * 2;'), ' ', $count, ' ';
+",
+        set = set.display()
+    );
+    let main_file = folder.path().join("main.php");
+    std::fs::write(&main_file, code)?;
+    let mut output = Vec::new();
+
+    mago_native::eval::include(&main_file, false, &mut output)?;
+
+    assert_eq!(String::from_utf8(output)?, "set ada! changed set bo! changed 6 3 ");
+
+    Ok(())
+}
+
+#[test]
+fn a_request_that_has_to_end_stops_a_text_in_its_loop_and_its_recursion() -> Result<(), Box<dyn std::error::Error>> {
+    let folder = tempfile::tempdir()?;
+    let main_file = folder.path().join("main.php");
+    for code in ["<?php while (true) {}", "<?php function down() { down(); } down();"] {
+        std::fs::write(&main_file, code)?;
+        sharp_runtime::ending::ENDED.with(|ended| sharp_runtime::ending::set_ended(ended, true));
+
+        let ran = mago_native::eval::include(&main_file, false, &mut Vec::new());
+        sharp_runtime::ending::ENDED.with(|ended| sharp_runtime::ending::set_ended(ended, false));
+
+        assert_eq!(ran.err().map(|why| why.to_string()), Some("Maximum execution time exceeded".to_owned()), "{code}");
+    }
+
+    Ok(())
+}
+
+#[test]
+fn runs_inside_runs_end_before_the_native_stack_does() -> Result<(), Box<dyn std::error::Error>> {
+    let folder = tempfile::tempdir()?;
+    let main_file = folder.path().join("main.php");
+    std::fs::write(&main_file, "<?php function down() { yield from down(); } foreach (down() as $one) {}")?;
+
+    let ran = mago_native::eval::include(&main_file, false, &mut Vec::new());
+
+    let why = ran.err().map(|why| why.to_string()).unwrap_or_default();
+    assert!(why.contains("Maximum call stack size reached"), "{why}");
+
+    Ok(())
+}
+
+/// The lines PHP 8.5 prints for the same code.
+#[test]
+fn an_included_file_sets_a_variable_the_next_one_reads_without_the_includer_naming_it()
+-> Result<(), Box<dyn std::error::Error>> {
+    let folder = tempfile::tempdir()?;
+    std::fs::write(folder.path().join("a.php"), b"<?php $x = 'set by a';")?;
+    std::fs::write(folder.path().join("b.php"), b"<?php return $x . ';' . count(get_defined_vars()) . ' ';")?;
+    let main_file = folder.path().join("main.php");
+    std::fs::write(
+        &main_file,
+        b"<?php
+function load() { include __DIR__ . '/a.php'; echo include __DIR__ . '/b.php'; echo count(get_defined_vars()); }
+include __DIR__ . '/a.php';
+echo include __DIR__ . '/b.php';
+load();
+",
+    )?;
+    let mut output = Vec::new();
+
+    mago_native::eval::include(&main_file, false, &mut output)?;
+
+    assert_eq!(String::from_utf8(output)?, "set by a;1 set by a;1 1");
+
+    Ok(())
+}
+
+/// The lines PHP 8.5 prints for the same code.
+#[test]
+fn a_text_asks_the_class_of_a_value() -> Result<(), Box<dyn std::error::Error>> {
+    let folder = tempfile::tempdir()?;
+    let main_file = folder.path().join("main.php");
+    std::fs::write(
+        &main_file,
+        b"<?php class Box {} $box = new Box; $held = [$box]; echo $box::class, ' ', $held[0]::class;",
+    )?;
+    let mut output = Vec::new();
+
+    mago_native::eval::include(&main_file, false, &mut output)?;
+
+    assert_eq!(String::from_utf8(output)?, "Box Box");
+
+    Ok(())
+}
+
 /// Each call PHP 8.5 answers this way: who reaches a private and a protected method, and what `__call` takes.
 #[test]
 fn a_call_by_name_reaches_what_php_lets_the_caller_reach() -> Result<(), Box<dyn std::error::Error>> {
@@ -2028,7 +2178,7 @@ class Made
 }
 ";
     let text = "<?php
-var_export(preg_grep(\"/a/\", [\"x\"=>\"ab\", 3=>\"c\", 4=>\"ba\"])); echo \"\\n\";
+var_export(preg_grep(\"/a/\", [\"x\"=>\"ab\", 3=>\"c\", 4=>\"xa\"])); echo \"\\n\";
 var_export(preg_grep(\"/(/\", [\"a\"])); echo \"\\n\";
 echo sleep(0), \";\", usleep(1), base_convert(\"ff\", 16, 2), \";\", strlen(random_bytes(4)), \";\", random_int(5, 5), \";\";
 echo is_int(hrtime(true)) ? \"i\" : \"n\", count(hrtime()), \";\", number_format(1234567.891, 2), \";\", number_format(0.5), \";\", number_format(1234.5, 1, \",\", \" \"), \"\\n\";
@@ -2051,7 +2201,7 @@ try { random_bytes(0); } catch (ValueError $e) { echo $e->getMessage(), \"\\n\";
     let program = Program { classes, functions, main: FunctionId(0) };
     let view = view.canonicalize()?.display().to_string();
     let said = concat!(
-        "array (\n  'x' => 'ab',\n  4 => 'ba',\n)\n",
+        "array (\n  'x' => 'ab',\n  4 => 'xa',\n)\n",
         "\nWarning: preg_grep(): Compilation failed: missing closing parenthesis at offset 1 in {view} on line 3\n",
         "false\n0;11111111;4;5;i2;1,234,567.89;1;1 234,5\nThe quick\nbrown fox;3;a\\.b\\*c\\#;h\n",
         "array (\n  2 => 'a',\n  5 => 'b',\n)\nfalse;r\n",
@@ -3350,6 +3500,524 @@ class Made
     Ok(())
 }
 
+/// PHP 8.5 prints these lines, and ends each message of an argument with the caller's file and line.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_class_is_of_the_interfaces_its_parent_implements() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br#"<?php
+
+interface Named
+{
+}
+
+interface Refused
+{
+}
+
+class Base implements Named
+{
+}
+
+class Child extends Base
+{
+}
+
+class Other
+{
+}
+
+class Denied extends Exception implements Refused
+{
+}
+
+class Late extends Denied
+{
+}
+
+class Made
+{
+    private ?Named $held = null;
+
+    private static function take(Named $named): void {}
+
+    private static function maybe(?Named $named): void {}
+
+    private static function give(mixed $any): ?Named
+    {
+        return $any;
+    }
+
+    private function set(mixed $any): void
+    {
+        $this->held = $any;
+    }
+
+    private static function of(mixed $any): string
+    {
+        $said = $any instanceof Named ? "is\n" : "is not\n";
+        try {
+            self::take($any);
+            $said = $said . "taken\n";
+        } catch (TypeError $e) {
+            $said = $said . $e->getMessage() . "\n";
+        }
+        try {
+            self::maybe($any);
+            $said = $said . "maybe\n";
+        } catch (TypeError $e) {
+            $said = $said . $e->getMessage() . "\n";
+        }
+        try {
+            self::give($any);
+            $said = $said . "given\n";
+        } catch (TypeError $e) {
+            $said = $said . $e->getMessage() . "\n";
+        }
+        try {
+            (new Made())->set($any);
+            $said = $said . "set\n";
+        } catch (TypeError $e) {
+            $said = $said . $e->getMessage() . "\n";
+        }
+
+        return $said;
+    }
+
+    private static function thrown(int $late): string
+    {
+        try {
+            if ($late > 0) {
+                throw new Late('late');
+            }
+            throw new Exception('other');
+        } catch (Refused $e) {
+            return 'refused ' . $e->getMessage() . "\n";
+        } catch (Throwable $e) {
+            return 'thrown ' . $e->getMessage() . "\n";
+        }
+    }
+
+    public static function start(int $n): int
+    {
+        $said = self::of(new Child()) . self::of(new Other()) . self::thrown($n) . self::thrown(0);
+        eval('echo $said;');
+        $said = self::of(eval('class Written implements Named {} return new Written();'));
+        eval('echo $said;');
+        eval('
+            interface Kept {}
+            interface Lost {}
+            class Root implements Kept {}
+            class Leaf extends Root {}
+            class Bare {}
+            class Gone extends Exception implements Lost {}
+            class Gone2 extends Gone {}
+            function take(Kept $kept): void {}
+            function give(mixed $any): ?Kept { return $any; }
+            foreach ([new Leaf(), new Bare()] as $any) {
+                echo $any instanceof Kept ? "is\n" : "is not\n";
+                try { take($any); echo "taken\n"; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+                try { give($any); echo "given\n"; } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+            }
+            try { throw new Gone2("late"); } catch (Lost $e) { echo "lost ", $e->getMessage(), "\n"; }
+            try { throw new Exception("other"); }
+            catch (Lost $e) { echo "lost\n"; }
+            catch (Throwable $e) { echo "thrown ", $e->getMessage(), "\n"; }
+        ');
+
+        return 0;
+    }
+}
+"#;
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(1)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    assert_eq!(
+        compiled(&program)?,
+        "is\ntaken\nmaybe\ngiven\nset\n\
+         is not\nMade::take(): Argument #1 ($named) must be of type Named, Other given\n\
+         Made::maybe(): Argument #1 ($named) must be of type ?Named, Other given\n\
+         Made::give(): Return value must be of type ?Named, Other returned\n\
+         Cannot assign Other to property Made::$held of type ?Named\n\
+         refused late\nthrown other\n\
+         is\ntaken\nmaybe\ngiven\nset\n\
+         is\ntaken\ngiven\nis not\n\
+         take(): Argument #1 ($kept) must be of type Kept, Bare given\n\
+         give(): Return value must be of type ?Kept, Bare returned\n\
+         lost late\nthrown other\n0\n"
+    );
+
+    Ok(())
+}
+
+#[cfg(feature = "llvm")]
+#[test]
+fn an_instanceof_and_a_type_answer_as_php_does_for_a_class_of_a_text() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br#"<?php
+
+interface Root
+{
+}
+
+interface Child extends Root
+{
+}
+
+interface Nobody
+{
+}
+
+enum Plain
+{
+    case One;
+}
+
+enum Sized: int implements Root
+{
+    case Big = 1;
+}
+
+class Other
+{
+}
+
+class Made
+{
+    private static function nobody(?Nobody $nobody): void {}
+
+    private static function root(?Root $root): void {}
+
+    private static function is(mixed $any, mixed $name): string
+    {
+        return $any instanceof $name ? "yes " : "no ";
+    }
+
+    private static function of(mixed $any): string
+    {
+        $said = ($any instanceof Root ? "yes " : "no ") . ($any instanceof Nobody ? "yes " : "no ");
+        try {
+            self::nobody($any);
+            $said = $said . "taken\n";
+        } catch (TypeError $e) {
+            $said = $said . $e->getMessage() . "\n";
+        }
+        try {
+            self::root($any);
+            $said = $said . "taken\n";
+        } catch (TypeError $e) {
+            $said = $said . $e->getMessage() . "\n";
+        }
+
+        return $said;
+    }
+
+    public static function start(int $n): int
+    {
+        $written = eval('class Written implements Child {} return new Written();');
+        $said = self::of($written) . self::of(new Other()) . self::of(Sized::Big);
+        eval('echo $said;');
+        $double = eval('return fn ($i) => $i * 2;');
+        $said = ($double instanceof Closure ? "yes " : "no ") . ($n instanceof Closure ? "yes " : "no ");
+        $said = $said . (Sized::Big instanceof UnitEnum ? "yes " : "no ");
+        $said = $said . (Sized::Big instanceof BackedEnum ? "yes " : "no ");
+        $said = $said . (Plain::One instanceof BackedEnum ? "yes " : "no ");
+        $said = $said . (Plain::One instanceof Plain ? "yes\n" : "no\n");
+        $said = $said . self::is($written, 'Root') . self::is($written, '\\Child') . self::is($written, 'root');
+        $said = $said . self::is($written, new Other()) . self::is(new Other(), new Other());
+        $said = $said . self::is($double, 'Closure') . self::is($n, 'Root') . "\n";
+        try {
+            self::is($written, $n);
+        } catch (Error $e) {
+            $said = $said . $e->getMessage() . "\n";
+        }
+        eval('echo $said;');
+        eval('
+            interface Far extends Child {}
+            class Near implements Far {}
+            function far(?Root $root): void {}
+            function none(?Nobody $nobody): void {}
+            $double = fn ($i) => $i * 2;
+            $near = new Near();
+            echo $near instanceof Root ? "yes " : "no ";
+            $name = "Child";
+            echo $near instanceof $name ? "yes " : "no ";
+            echo $double instanceof Closure ? "yes\n" : "no\n";
+            far($near);
+            try { none($near); } catch (TypeError $e) { echo $e->getMessage(), "\n"; }
+        ');
+
+        return 0;
+    }
+}
+"#;
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(1)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    assert_eq!(
+        compiled(&program)?,
+        "yes no Made::nobody(): Argument #1 ($nobody) must be of type ?Nobody, Written given\n\
+         taken\n\
+         no no Made::nobody(): Argument #1 ($nobody) must be of type ?Nobody, Other given\n\
+         Made::root(): Argument #1 ($root) must be of type ?Root, Other given\n\
+         yes no Made::nobody(): Argument #1 ($nobody) must be of type ?Nobody, Sized given\n\
+         taken\n\
+         yes no yes yes no yes\n\
+         yes yes yes no yes yes no \n\
+         Class name must be a valid object or a string\n\
+         yes yes yes\n\
+         none(): Argument #1 ($nobody) must be of type ?Nobody, Near given\n\
+         0\n"
+    );
+
+    Ok(())
+}
+
+#[cfg(feature = "llvm")]
+#[test]
+fn an_assignment_inside_an_expression_gives_the_value_the_variable_then_holds() -> Result<(), Box<dyn std::error::Error>>
+{
+    let source = br#"<?php
+
+class Made
+{
+    private int $left = 3;
+
+    private float $rate = 0.5;
+
+    private ?string $name = null;
+
+    private array $seen = [];
+
+    private function next(): ?string
+    {
+        if ($this->left === 0) {
+            return null;
+        }
+        $this->left = $this->left - 1;
+
+        return "line" . $this->left;
+    }
+
+    private static function both(int $a, int $b): string
+    {
+        return "$a,$b";
+    }
+
+    private function cached(string $key): string
+    {
+        return $this->seen[$key] ??= "made $key " . $this->next();
+    }
+
+    private static function say(string $said): void
+    {
+        eval('echo $said;');
+    }
+
+    public static function start(int $n): int
+    {
+        $made = new Made();
+        $said = '';
+        while (($line = $made->next()) !== null) {
+            $said = $said . $line . ";";
+        }
+        if ($copy = $said) {
+            $said = $said . "\n";
+        }
+        $said = $said . self::both($i = $n, $i += 4) . " " . (($j = 2) * $j) . "\n";
+        $list = [$a = 1, $b = $a + 1];
+        $said = $said . $list[0] . $list[1] . $b . " " . ($text = "x") . ($text .= "y") . $text . "\n";
+        $said = $said . ($made->rate = 2) . " " . ($made->name ??= "first") . " " . ($made->name ??= "second") . "\n";
+        $map = [];
+        $said = $said . ($map['k'] = 'v') . $map['k'] . "\n";
+        $made->left = 2;
+        $said = $said . $made->cached('a') . "|" . $made->cached('a') . "|" . $made->left . "\n";
+        $unset ??= 7;
+        $unset ??= 8;
+        $said = $said . $unset . "\n";
+        self::say($said);
+
+        return 0;
+    }
+}
+"#;
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(1)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    assert_eq!(
+        compiled(&program)?,
+        "line2;line1;line0;\n1,5 4\n122 xxyxy\n2 first first\nvv\nmade a line1|made a line1|1\n7\n0\n"
+    );
+
+    Ok(())
+}
+
+#[cfg(feature = "llvm")]
+#[test]
+fn an_assignment_to_a_computed_key_runs_the_key_once() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br#"<?php
+
+class Held
+{
+    private array $seen = [];
+
+    private string $name = 'n';
+
+    private int $asked = 0;
+
+    private function key(): string
+    {
+        $this->asked = $this->asked + 1;
+
+        return 'k' . $this->asked;
+    }
+
+    private static function say(string $said): void
+    {
+        eval('echo $said;');
+    }
+
+    public static function start(int $n): int
+    {
+        $held = new Held();
+        $said = ($held->seen[$held->key()] = "a") . ($held->seen[$held->key()] ??= "b") . $held->asked . "\n";
+        $said = $said . ($held->seen['x' . $held->name] ??= "c") . ($held->seen['x' . $held->name] ??= "d") . "\n";
+        $list = [];
+        $i = 0;
+        $said = $said . ($list[$i += 0] = "e") . ($list[] = "f") . $i . $list[0] . $list[1] . "\n";
+        self::say($said);
+
+        return 0;
+    }
+}
+"#;
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(1)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Held.php", source)], b"Held", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    assert_eq!(compiled(&program)?, "ab2\ncc\nef0ef\n0\n");
+
+    Ok(())
+}
+
+#[cfg(feature = "llvm")]
+#[test]
+fn a_text_reads_the_value_an_assignment_inside_an_expression_stores() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br#"<?php
+
+class Read
+{
+    public static function start(int $n): int
+    {
+        eval('$rows = [3, 2, 1]; $n = 0;
+            while (($line = $rows[$n] ?? null) !== null) { echo $line; $n++; }
+            $m = []; $i = 0;
+            echo " ", ($m[$i += 0] = "a"), ($m[] = "b"), ($m["k"] ??= "c"), ($m["k"] ??= "d"), $i, "\\n";');
+
+        return 0;
+    }
+}
+"#;
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(1)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Read.php", source)], b"Read", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    assert_eq!(compiled(&program)?, "321 abcc0\n0\n");
+
+    Ok(())
+}
+
+#[cfg(feature = "llvm")]
+#[test]
+fn compiled_php_holds_a_closure_as_a_value_and_calls_it() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br#"<?php
+
+class Keeps
+{
+    private Closure $held;
+
+    private array $all = [];
+
+    private int $base = 10;
+
+    private ?Closure $later = null;
+
+    public function __construct()
+    {
+        $this->held = fn (int $x): int => $x + $this->base;
+    }
+
+    private static function make(int $by): Closure
+    {
+        return function (int $x) use ($by): int {
+            $twice = $x * $by;
+
+            return $twice;
+        };
+    }
+
+    private function held(int $x): int
+    {
+        return ($this->held)($x);
+    }
+
+    private function add(string $name, callable $run): void
+    {
+        $this->all[$name] = $run;
+    }
+
+    public static function start(int $n): int
+    {
+        $keeps = new Keeps();
+        $greet = static fn (string $name = "you"): string => "hi $name";
+        $triple = self::make(3);
+        $keeps->add('greet', $greet);
+        $keeps->add('triple', $triple);
+        $said = $greet("a") . " " . $greet() . " " . $triple($n) . " " . $keeps->held(5) . "\n";
+        foreach ($keeps->all as $name => $run) {
+            $said = $said . $name . "=" . ($name === 'greet' ? $run("b") : $run(4)) . " ";
+        }
+        $said = $said . call_user_func($triple, 7) . " " . $keeps->all['triple'](8) . "\n";
+        $said = $said . ($greet instanceof Closure ? "closure" : "other") . "\n";
+        $keeps->later = fn (int $a): Closure => fn (int $b): int => $a * $b + $keeps->base;
+        $said = $said . (($keeps->later)(2))(3) . " " . (($keeps->later)(4))(5) . "\n";
+        for ($i = 0; $i < 1000; $i++) {
+            $again = fn (): string => $said;
+            $keeps->add('again', $again);
+        }
+        $said = '' . $keeps->all['again']();
+        try {
+            $triple("x");
+        } catch (TypeError $error) {
+            $said = $said . "refused\n";
+        }
+        self::say($said);
+
+        return 0;
+    }
+
+    private static function say(string $said): void
+    {
+        eval('echo $said;');
+    }
+}
+"#;
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(2)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Keeps.php", source)], b"Keeps", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    assert_eq!(compiled(&program)?, "hi a hi you 6 15\ngreet=hi b triple=12 21 24\nclosure\n16 30\nrefused\n0\n");
+
+    Ok(())
+}
+
 /// PHP 8.5 prints these lines.
 #[cfg(feature = "llvm")]
 #[test]
@@ -3850,6 +4518,119 @@ class Made
          Only arrays and Traversables can be unpacked, int given\n\
          a1b1a2b2a1b1a2b2-b1a2b2\n\
          Attempt to assign property \"a\" on string\n"
+    );
+
+    Ok(())
+}
+
+/// PHP 8.5 prints these lines.
+#[cfg(feature = "llvm")]
+#[test]
+fn compiled_php_hands_a_callback_no_loop_takes_to_the_library() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br#"<?php
+
+class Walks
+{
+    private static function double(int $x): int
+    {
+        return $x * 2;
+    }
+
+    public static function start(int $n): int
+    {
+        $numbers = [1, $n, 3];
+        $twice = fn (int $x): int => $x * 2;
+        $said = implode(",", array_map($twice, $numbers));
+        $said = $said . " " . implode(",", array_map('strrev', ['xy', 'cd']));
+        $said = $said . " " . implode(",", array_map(function (int $x): int {
+            $next = $x + 1;
+
+            return $next;
+        }, $numbers));
+        $said = $said . " " . implode(",", array_map(fn (int $a, int $b): int => $a + $b, $numbers, $numbers));
+        $said = $said . " " . implode(",", array_filter($numbers, fn (int $key): bool => $key > 0, ARRAY_FILTER_USE_KEY));
+        $said = $said . " " . implode(",", array_filter([0, 1, null, 2]));
+        $said = $said . (array_any($numbers, $twice) ? " any" : " none");
+        $said = $said . (array_all($numbers, $twice) ? " all" : " some") . "\n";
+        eval('echo $said;');
+
+        return 0;
+    }
+}
+"#;
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(2)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Walks.php", source)], b"Walks", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    assert_eq!(compiled(&program)?, "2,4,6 yx,dc 2,3,4 2,4,6 2,3 1,2 any all\n0\n");
+
+    Ok(())
+}
+
+/// PHP 8.5 prints these lines.
+#[cfg(feature = "llvm")]
+#[test]
+fn compiled_php_and_a_text_call_a_function_that_never_returns() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br#"<?php
+
+class Stops
+{
+    private static function fail(string $why): never
+    {
+        throw new RuntimeException($why);
+    }
+
+    private static function forgets(): never
+    {
+    }
+
+    private static function half(int $n): int
+    {
+        if ($n % 2 === 0) {
+            return intdiv($n, 2);
+        }
+
+        self::fail("odd $n");
+    }
+
+    public static function start(string $text): int
+    {
+        $said = self::half(8);
+        try {
+            self::half(3);
+        } catch (RuntimeException $error) {
+            $said = $said . " " . $error->getMessage();
+        }
+        try {
+            self::forgets();
+        } catch (TypeError $error) {
+            $said = $said . " " . $error->getMessage();
+        }
+        $halve = function (): never {
+            self::fail("closure");
+        };
+        try {
+            $halve();
+        } catch (RuntimeException $error) {
+            $said = $said . " " . $error->getMessage();
+        }
+        eval($text);
+
+        return 0;
+    }
+}
+"#;
+    let text = r#"function stop(): never {} try { stop(); } catch (TypeError $e) { echo $said, " | ", $e->getMessage(), "\n"; }"#;
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(text.as_bytes().to_vec())]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Stops.php", source)], b"Stops", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    assert_eq!(
+        compiled(&program)?,
+        "4 odd 3 Stops::forgets(): never-returning method must not implicitly return closure | stop(): \
+         never-returning function must not implicitly return\n0\n"
     );
 
     Ok(())

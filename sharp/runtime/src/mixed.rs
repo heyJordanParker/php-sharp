@@ -213,12 +213,7 @@ impl Mixed {
             (Mixed::Int(one), Mixed::Int(two)) => one == two,
             (Mixed::Float(one), Mixed::Float(two)) => one == two,
             (Mixed::String(one), Mixed::String(two)) => **one == **two,
-            // One array is identical to itself, a `NAN` in it or not.
-            (Mixed::Array(one), Mixed::Array(two)) => {
-                one.same(two)
-                    || one.len() == two.len()
-                        && one.iter().zip(two.iter()).all(|(one, two)| one.0 == two.0 && one.1.identical(&two.1))
-            }
+            (Mixed::Array(one), Mixed::Array(two)) => same_arrays(one, two, true),
             (Mixed::Object(one), Mixed::Object(two)) => word(one.clone()) == word(two.clone()),
             (Mixed::Resource(one), Mixed::Resource(two)) => one.same(two),
             (Mixed::Map(one), Mixed::Map(two)) | (Mixed::Set(one), Mixed::Set(two)) => {
@@ -318,11 +313,7 @@ impl Mixed {
                     None => number::float_text(*float, Some(14)) == **text,
                 }
             }
-            (Mixed::Array(one), Mixed::Array(two)) => {
-                one.same(two)
-                    || one.len() == two.len()
-                        && one.iter().all(|(key, value)| two.get(&key).is_some_and(|other| value.equals(&other)))
-            }
+            (Mixed::Array(one), Mixed::Array(two)) => same_arrays(one, two, false),
             (Mixed::Object(_), Mixed::Object(_)) => {
                 assert!(self.identical(other), "comparing two objects needs their classes' properties");
 
@@ -331,6 +322,38 @@ impl Mixed {
             _ => false,
         }
     }
+}
+
+/// PHP's `===` of two arrays where `strict`, and else `==`. It keeps the arrays still to compare in a list of its own,
+/// so no depth of nesting runs out of stack.
+fn same_arrays(one: &Array, two: &Array, strict: bool) -> bool {
+    let mut rest = vec![(one.clone(), two.clone())];
+    while let Some((one, two)) = rest.pop() {
+        // One array is equal to itself, a `NAN` in it or not.
+        if one.same(&two) {
+            continue;
+        }
+        if one.len() != two.len() {
+            return false;
+        }
+        let mut ordered = two.iter();
+        for (key, value) in one.iter() {
+            // `===` takes the keys in their order, and `==` takes each key wherever it stands.
+            let other = if strict {
+                ordered.next().filter(|(other, _)| *other == key).map(|(_, value)| value)
+            } else {
+                two.get(&key)
+            };
+            match (value, other) {
+                (Mixed::Array(value), Some(Mixed::Array(other))) => rest.push((value, other)),
+                (value, Some(other)) if strict && value.identical(&other) => {}
+                (value, Some(other)) if !strict && value.equals(&other) => {}
+                _ => return false,
+            }
+        }
+    }
+
+    true
 }
 
 /// compare_long_to_string: by number when the string is one, else by bytes.

@@ -9,12 +9,14 @@
 mod generator;
 mod write;
 
+use std::cell::Cell;
 use std::io::Write;
 use std::rc::Rc;
 use std::sync::atomic::AtomicUsize;
 
 use sharp_runtime::classes::std_class;
 use sharp_runtime::compiled;
+use sharp_runtime::ending;
 use sharp_runtime::mixed::Array;
 use sharp_runtime::mixed::Mixed;
 use sharp_runtime::names;
@@ -23,11 +25,13 @@ use sharp_runtime::value::Key;
 use sharp_runtime::value::Reference;
 use sharp_runtime::value::Text;
 
+use crate::eval;
 use crate::mir::Binary;
 use crate::mir::Local;
 use crate::mir::Program;
 use crate::mir::Type;
 use crate::mir::Unary;
+use crate::php::REST;
 
 /// Runs the program's `main` and writes what it prints to `output`. Gives `main`'s exit code.
 ///
@@ -100,11 +104,24 @@ impl Prepared {
         output: &mut impl Write,
     ) -> Result<Mixed, String> {
         let key = |name: &[u8]| Key::Text(Text::new(name.to_vec()));
+        let named = |key: &Key| {
+            self.variables.iter().any(|(name, _)| matches!(key, Key::Text(text) if &**text == name.as_slice()))
+        };
         let mut held: Vec<_> = self
             .variables
             .iter()
             .map(|(name, register)| {
-                let value = if name == b"this" { Some(this.clone()) } else { scope.get(&key(name)) };
+                let value = if name == b"this" {
+                    Some(this.clone())
+                } else if name == REST {
+                    let mut rest = Array::new();
+                    for (key, value) in scope.iter().filter(|(key, _)| !named(key)) {
+                        rest.insert(key, value);
+                    }
+                    Some(Mixed::Array(rest))
+                } else {
+                    scope.get(&key(name))
+                };
 
                 (*register, value.unwrap_or_else(unset))
             })
@@ -113,6 +130,18 @@ impl Prepared {
         let returned = returned.map_err(Fault::message);
         for ((name, _), (_, value)) in self.variables.iter().zip(held) {
             if name == b"this" {
+                continue;
+            }
+            if name == REST {
+                let gone: Vec<_> = scope.iter().map(|(key, _)| key).filter(|key| !named(key)).collect();
+                for key in &gone {
+                    scope.remove(key);
+                }
+                if let Mixed::Array(rest) = &value {
+                    for (key, value) in rest.iter() {
+                        scope.insert(key, value);
+                    }
+                }
                 continue;
             }
             if is_unset(&value) {
@@ -418,6 +447,11 @@ enum Instruction {
         name: u32,
         told: u32,
     },
+    InstanceOf {
+        to: Register,
+        from: Register,
+        class: Register,
+    },
     Check {
         mask: u16,
         to: Register,
@@ -460,6 +494,22 @@ enum Instruction {
         by: By,
         first: Register,
         count: Register,
+    },
+    /// `eval`, `include` or `require` in a text.
+    /// PHP's `get_defined_vars` in a text.
+    Variables {
+        to: Register,
+        scope: u32,
+    },
+    Run {
+        to: Register,
+        runs: eval::Runs,
+        /// The register of the text, or of the file's path.
+        code: Register,
+        once: bool,
+        /// What `__FILE__` gives in an `eval`'s text.
+        file: u32,
+        scope: u32,
     },
     /// Makes a variable of a text unset.
     Unset {
@@ -652,6 +702,8 @@ struct Written {
     kept: Vec<AtomicUsize>,
     /// The classes each `catch` of a text names.
     caught: Vec<Vec<u8>>,
+    /// The variables each `eval`, `include` and `require` of a text shares with what it runs.
+    scopes: Vec<write::Scope>,
 }
 
 /// An open `try`.
@@ -673,6 +725,10 @@ enum Fault {
     Thrown,
     /// A `throw` of what compiled code cannot catch: no object, or one of a class the text declares.
     Uncatchable,
+    /// The web request ran past its time or its memory, which no `catch` and no `finally` sees.
+    Ended,
+    /// Runs inside runs took the native stack they may take.
+    Deep,
     /// A state no middle form the front writes reaches.
     Form,
     Output,
@@ -685,6 +741,8 @@ impl Fault {
             Fault::DivideByZero | Fault::ModuloByZero => "DivideByZeroException",
             Fault::Thrown => "An exception left the text",
             Fault::Uncatchable => "A `throw` of an object no compiled `catch` can take yet",
+            Fault::Ended => "Maximum execution time exceeded",
+            Fault::Deep => "Maximum call stack size reached. Infinite recursion?",
             Fault::Form => "An instruction met a value of another type",
             Fault::Output => "The output can't be written",
         }
@@ -730,7 +788,80 @@ fn execute(
     returned
 }
 
+/// How many runs may be inside one another, past which the recursion is taken to be endless.
+const DEEPEST: u32 = 8192;
+
+/// The runs that stay on the thread's own stack, which the smallest thread here holds.
+const ON_THE_THREAD: u32 = 32;
+
+thread_local! {
+    static NESTED: Cell<u32> = const { Cell::new(0) };
+}
+
+/// One run inside the ones that go on. A call keeps its frame on the heap, but a run inside a run, as a callback, a
+/// magic method, a generator and an included file start, takes native stack.
+struct Nesting;
+
+impl Nesting {
+    fn enter() -> Result<Self, Fault> {
+        let depth = NESTED.get();
+        if depth == DEEPEST {
+            return Err(Fault::Deep);
+        }
+        NESTED.set(depth + 1);
+
+        Ok(Self)
+    }
+
+    /// Runs on more stack from the heap once the thread's own runs short.
+    fn on_enough_stack<T>(&self, run: impl FnOnce() -> T) -> T {
+        if NESTED.get() <= ON_THE_THREAD {
+            return run();
+        }
+
+        stacker::maybe_grow(512 << 10, 8 << 20, run)
+    }
+}
+
+impl Drop for Nesting {
+    fn drop(&mut self) {
+        NESTED.set(NESTED.get() - 1);
+    }
+}
+
+/// The variables a text holds: the ones its code never names, then each named one that is set.
+fn variables_of(held: &write::Scope, values: &[Mixed]) -> Array {
+    let value = |register: Register| values.get(usize::from(register)).filter(|value| !is_unset(value));
+    let rest = held.iter().find(|(name, _)| &**name == REST).and_then(|&(_, register)| value(register));
+    let mut variables = match rest {
+        Some(Mixed::Array(rest)) => rest.clone(),
+        _ => Array::new(),
+    };
+    for (name, register) in held.iter().filter(|(name, _)| &**name != REST) {
+        if let Some(value) = value(*register) {
+            variables.insert(Key::Text(name.clone()), value.clone());
+        }
+    }
+
+    variables
+}
+
 fn run_frames(
+    written: &Rc<Written>,
+    main: usize,
+    arguments: Vec<Mixed>,
+    values: &mut Vec<Mixed>,
+    words: &mut Vec<i64>,
+    suspension: Option<&mut generator::Suspension>,
+    runs: (&[u8], &Mixed),
+    output: &mut impl Write,
+) -> Result<Mixed, Fault> {
+    let nesting = Nesting::enter()?;
+
+    nesting.on_enough_stack(|| turns(written, main, arguments, values, words, suspension, runs, output))
+}
+
+fn turns(
     written: &Rc<Written>,
     main: usize,
     arguments: Vec<Mixed>,
@@ -823,6 +954,9 @@ fn run_frames(
                         let arguments = arguments.collect();
                         v[$to.at as usize] = generator::made(written, $callee as usize, arguments);
                         continue;
+                    }
+                    if ending::asked() {
+                        return Err(Fault::Ended);
                     }
                     frames.push(Frame { function, at, words: base, values: value_base, to: $to });
                     function = $callee as usize;
@@ -978,7 +1112,13 @@ fn run_frames(
                 Instruction::Unary { operator, to, from } => word!(to) = unary(operator, word!(from))?,
                 Instruction::ToFloat { to, from } => word!(to) = bits(word!(from) as f64),
                 Instruction::ToInt { to, from } => word!(to) = float(word!(from)) as i64,
-                Instruction::Jump { to } => at = to as usize,
+                Instruction::Jump { to } => {
+                    // Only a loop jumps back.
+                    if (to as usize) < at && ending::asked() {
+                        return Err(Fault::Ended);
+                    }
+                    at = to as usize;
+                }
                 Instruction::JumpIfZero { value, to } => jump_unless!(word!(value) != 0, to),
                 Instruction::JumpIfNotZero { value, to } => jump_unless!(word!(value) == 0, to),
                 Instruction::JumpUnlessEqual { left, right, to } => jump_unless!(word!(left) == word!(right), to),
@@ -1218,27 +1358,39 @@ fn run_frames(
                 Instruction::CastFloat { to, from } => word!(to) = bits(compiled::float_of(&value!(from))),
                 Instruction::CastBool { to, from } => word!(to) = i64::from(value!(from).to_bool()),
                 Instruction::Operator { operator, to, left, right } => {
-                    if let Some(modulo) = compiled::divides_by_zero(u64::from(operator), &value!(right)) {
+                    // PHP refuses an array or an object before it looks for a zero.
+                    let typed = !compiled::refuses(&value!(left)) && !compiled::refuses(&value!(right));
+                    if typed && let Some(modulo) = compiled::divides_by_zero(u64::from(operator), &value!(right)) {
                         let fault = if modulo { Fault::ModuloByZero } else { Fault::DivideByZero };
                         divided!(Err::<(), Fault>(fault));
                     }
-                    value!(to) = compiled::operator(u64::from(operator), &value!(left), &value!(right));
+                    value!(to) = called!(compiled::operator(u64::from(operator), &value!(left), &value!(right)));
                 }
                 Instruction::Check { mask, to, from, told, classes } => {
                     let classes = written.texts.get(classes as usize).ok_or(Fault::Form)?;
                     let held = value!(from).clone();
-                    let other = matches!(held, Mixed::Object(_))
-                        && !classes.is_empty()
-                        && classes
-                            .split(|byte| *byte == b'|')
-                            .all(|class| names::knows(class) && !names::is_a(&held, class));
-                    let read = if other { Err(held) } else { compiled::read_as(held, u64::from(mask)) };
+                    let read = if names::is_of_another(&held, classes) {
+                        Err(held)
+                    } else {
+                        compiled::read_as(held, u64::from(mask))
+                    };
                     match read {
                         Ok(read) => value!(to) = read,
                         Err(held) => {
                             let told = written.texts.get(told as usize).ok_or(Fault::Form)?;
                             let why = compiled::refusal(&held, told);
                             let Some(error) = names::made(b"TypeError", &why) else {
+                                return Err(Fault::Form);
+                            };
+                            throw!(error);
+                        }
+                    }
+                }
+                Instruction::InstanceOf { to, from, class } => {
+                    match names::instance_of(&value!(from), &value!(class)) {
+                        Some(is) => word!(to) = i64::from(is),
+                        None => {
+                            let Some(error) = names::made(b"Error", names::NO_CLASS_NAME) else {
                                 return Err(Fault::Form);
                             };
                             throw!(error);
@@ -1260,6 +1412,32 @@ fn run_frames(
                     }
                 }
                 Instruction::Null { to } => value!(to) = Mixed::Null,
+                Instruction::Variables { to, scope } => {
+                    let held = written.scopes.get(scope as usize).ok_or(Fault::Form)?;
+                    value!(to) = Mixed::Array(variables_of(held, v));
+                }
+                Instruction::Run { to, runs, code: run, once, file, scope } => {
+                    let held = written.scopes.get(scope as usize).ok_or(Fault::Form)?;
+                    let mut variables = variables_of(held, v);
+                    let run = compiled::text(&value!(run));
+                    let file = String::from_utf8_lossy(&written.texts[file as usize]);
+                    let from = if frames.is_empty() && code.class.is_empty() { class } else { code.class.as_slice() };
+                    let ran = eval::run_from_text(runs, &run, once, &file, &mut variables, this.clone(), from);
+                    let mut rest = None;
+                    for (name, register) in held {
+                        if &**name == REST {
+                            rest = Some(*register);
+                            continue;
+                        }
+                        let key = Key::Text(name.clone());
+                        value!(*register) = variables.get(&key).unwrap_or_else(unset);
+                        variables.remove(&key);
+                    }
+                    if let Some(register) = rest {
+                        value!(register) = Mixed::Array(variables);
+                    }
+                    value!(to) = called!(ran);
+                }
                 Instruction::Echo { from } => {
                     let Mixed::String(text) = &value!(from) else {
                         return Err(Fault::Form);
@@ -1288,7 +1466,7 @@ fn run_frames(
                         return Err(Fault::Form);
                     };
                     let written = array_mut(held)?;
-                    compiled::with_key(key, |key| compiled::increment(written, key));
+                    called!(compiled::with_key(key, |key| compiled::increment(written, key)));
                 }
                 Instruction::Get { to, array, key } => {
                     let held = array_of(&value!(array))?;
@@ -1309,7 +1487,7 @@ fn run_frames(
                         return Err(Fault::Form);
                     };
                     let written = array_mut(held)?;
-                    if compiled::with_key(key, |key| compiled::increment_set(written, key)) {
+                    if called!(compiled::with_key(key, |key| compiled::increment_set(written, key))) {
                         at = to as usize;
                     }
                 }

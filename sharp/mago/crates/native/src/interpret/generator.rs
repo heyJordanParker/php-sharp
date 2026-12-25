@@ -91,8 +91,8 @@ fn declared() -> u32 {
     static DECLARE: Once = Once::new();
     static DECLARED: AtomicU32 = AtomicU32::new(0);
     DECLARE.call_once(|| {
-        names::declare_interpreted(b"Iterator", b"Traversable");
-        let declared = names::declare_interpreted(b"Generator", b"Iterator");
+        names::declare_interpreted(b"Iterator", b"Traversable", &[]);
+        let declared = names::declare_interpreted(b"Generator", b"Iterator", &[]);
         DECLARED.store(declared, Ordering::Release);
         for (number, name) in METHODS.iter().enumerate() {
             let context = std::ptr::without_provenance::<c_void>(number);

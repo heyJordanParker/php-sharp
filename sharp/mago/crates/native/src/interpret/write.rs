@@ -3,6 +3,7 @@
 use sharp_runtime::value::Text;
 use std::sync::atomic::AtomicUsize;
 
+use crate::eval::Runs;
 use crate::interpret::By;
 use crate::interpret::Code;
 use crate::interpret::File;
@@ -25,20 +26,24 @@ use crate::mir::Statement;
 use crate::mir::Type;
 use crate::mir::Unary;
 
+/// The variables a text passes to what it runs, each by its name and its register.
+pub(super) type Scope = Vec<(Text, Register)>;
+
 pub(super) fn program(program: &Program) -> Result<Written, String> {
     let mut texts = Vec::new();
     let mut kept = Vec::new();
+    let mut scopes = Vec::new();
     let functions = program
         .functions
         .iter()
-        .map(|function| code(program, function, &mut texts, &mut kept))
+        .map(|function| code(program, function, &mut texts, &mut kept, &mut scopes))
         .collect::<Result<_, _>>()?;
 
     let methods = program.classes.iter();
     let methods =
         methods.map(|class| class.methods.iter().map(|held| held.map(|function| function.0 as u32)).collect());
 
-    Ok(Written { functions, declared: Vec::new(), methods: methods.collect(), texts, kept, caught: Vec::new() })
+    Ok(Written { functions, declared: Vec::new(), methods: methods.collect(), texts, kept, caught: Vec::new(), scopes })
 }
 
 /// The register of the values file each of a function's locals is, for one that holds a value of any type.
@@ -84,6 +89,7 @@ struct Writer<'program> {
     program: &'program Program,
     texts: &'program mut Vec<Text>,
     kept: &'program mut Vec<AtomicUsize>,
+    scopes: &'program mut Vec<Scope>,
     locals: Vec<Slot>,
     instructions: Vec<Instruction>,
     /// The first free register of each file, and the most ever taken.
@@ -101,12 +107,14 @@ fn code(
     function: &Function,
     texts: &mut Vec<Text>,
     kept: &mut Vec<AtomicUsize>,
+    scopes: &mut Vec<Scope>,
 ) -> Result<Code, String> {
     let (locals, next) = slots(function)?;
     let mut writer = Writer {
         program,
         texts,
         kept,
+        scopes,
         locals,
         instructions: Vec::new(),
         next,
@@ -189,6 +197,43 @@ impl Writer<'_> {
         Ok(first)
     }
 
+    /// `eval`, `include` or `require` in a text: what it runs, whether once or the file an `eval` is written in, then
+    /// each variable's name and local.
+    fn run_text(&mut self, symbol: &str, arguments: &[Expression], to: Register) -> Result<(), String> {
+        let [code, second, held @ ..] = arguments else {
+            return Err("A text to run with nothing to run".to_owned());
+        };
+        let code = self.operand(code)?;
+        let runs = match symbol {
+            "sharp_eval" => Runs::Eval,
+            "sharp_include" => Runs::Include,
+            _ => Runs::Require,
+        };
+        let (once, file) = match second {
+            Expression::Bool(once) => (*once, self.text(b"")),
+            Expression::Text(file) => (false, self.text(file)),
+            _ => return Err("A text to run from no place".to_owned()),
+        };
+        let scope = self.scope(held)?;
+        self.instructions.push(Instruction::Run { to, runs, code, once, file, scope });
+
+        Ok(())
+    }
+
+    /// The text's variables, each written as its name and its local.
+    fn scope(&mut self, held: &[Expression]) -> Result<u32, String> {
+        let mut scope = Vec::with_capacity(held.len() / 2);
+        for pair in held.chunks(2) {
+            let [Expression::Text(name), Expression::Local(local)] = pair else {
+                return Err("A variable with no name or no local".to_owned());
+            };
+            scope.push((Text::new(name.clone()), self.local(*local)?.at));
+        }
+        self.scopes.push(scope);
+
+        Ok((self.scopes.len() - 1) as u32)
+    }
+
     fn local(&self, local: Local) -> Result<Slot, String> {
         self.locals.get(local.0).copied().ok_or_else(|| "A local the function does not have".to_owned())
     }
@@ -205,6 +250,8 @@ impl Writer<'_> {
             | Expression::Mixed(..)
             | Expression::Checked(..)
             | Expression::Instance(..)
+            | Expression::InstanceOf(..)
+            | Expression::Given("sharp_eval" | "sharp_include" | "sharp_require" | "sharp_variables", ..)
             | Expression::Runtime(
                 "sharp_call_function"
                 | "sharp_call_static"
@@ -800,10 +847,22 @@ impl Writer<'_> {
                 let from = self.local(*local)?.at;
                 self.copy(into, from);
             }
+            Expression::Given(symbol @ ("sharp_eval" | "sharp_include" | "sharp_require"), _, arguments) => {
+                self.run_text(symbol, arguments, to)?;
+            }
+            Expression::Given("sharp_variables", _, held) => {
+                let scope = self.scope(held)?;
+                self.instructions.push(Instruction::Variables { to, scope });
+            }
             Expression::Assign(local, value) => {
                 let local = self.local(*local)?;
                 self.write_to(value, local)?;
                 self.copy(into, local.at);
+            }
+            Expression::Around(before, value, after) => {
+                self.statements(before)?;
+                self.write_to(value, into)?;
+                self.statements(after)?;
             }
             Expression::Replace(local, value) => {
                 let local = self.local(*local)?;
@@ -1091,6 +1150,11 @@ impl Writer<'_> {
                 let from = self.operand(value)?;
                 let (name, told) = (self.text(class), self.text(told));
                 self.instructions.push(Instruction::Instance { to, from, name, told });
+            }
+            Expression::InstanceOf(value, class) => {
+                let from = self.operand(value)?;
+                let class = self.operand(class)?;
+                self.instructions.push(Instruction::InstanceOf { to, from, class });
             }
             Expression::Checked(types, value, told, classes) => {
                 let types = u16::try_from(*types).map_err(|_| "A check of more types than PHP has")?;

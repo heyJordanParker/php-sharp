@@ -28,6 +28,7 @@ use inkwell::types::BasicTypeEnum;
 use inkwell::types::FunctionType;
 use inkwell::types::StructType;
 use inkwell::values::BasicMetadataValueEnum;
+use inkwell::values::BasicValue;
 use inkwell::values::BasicValueEnum;
 use inkwell::values::FloatValue;
 use inkwell::values::FunctionValue;
@@ -379,15 +380,26 @@ fn emit<'context>(
     // is called by name. `main` declares the names before anything else, since not every platform runs a list of
     // constructors.
     let mut names_declared = None;
-    let by_name =
-        ["sharp_eval", "sharp_include", "sharp_require", "sharp_call_method", "sharp_property_set", "sharp_unpack"];
-    if by_name.iter().any(|name| module.get_function(name).is_some()) {
+    let by_name = [
+        "sharp_eval",
+        "sharp_include",
+        "sharp_require",
+        "sharp_call_method",
+        "sharp_call_value",
+        "sharp_property_set",
+        "sharp_unpack",
+    ];
+    let checks_classes = ["sharp_check_classes", "sharp_instance_of_named"].iter().any(|name| {
+        let held = module.get_function(name);
+        held.is_some_and(|held| held.as_global_value().as_pointer_value().get_first_use().is_some())
+    });
+    if checks_classes || by_name.iter().any(|name| module.get_function(name).is_some()) {
         let constructor = module.add_function("declare.names", nothing.fn_type(&[], false), Some(Linkage::Internal));
         let builder = context.create_builder();
         builder.position_at_end(context.append_basic_block(constructor, "entry"));
         let names = writer(constructor);
-        let five = [pointer.into(), pointer.into(), pointer.into(), pointer.into(), pointer.into()];
-        let declare_class = module.add_function("sharp_declare_class", nothing.fn_type(&five, false), None);
+        let shape = [pointer.into(); 6];
+        let declare_class = module.add_function("sharp_declare_class", nothing.fn_type(&shape, false), None);
         let byte = context.i8_type();
         let six = [pointer.into(), pointer.into(), pointer.into(), pointer.into(), byte.into(), pointer.into()];
         let declare_method = module.add_function("sharp_declare_method", nothing.fn_type(&six, false), None);
@@ -421,13 +433,22 @@ fn emit<'context>(
             });
             methods.push((wrapper, declared::called(context, module, &values, signature, taken)?));
         }
+        let two = [pointer.into(), pointer.into()];
+        let declare_interfaces = module.add_function("sharp_declare_interfaces", nothing.fn_type(&two, false), None);
         for (index, (class, layout)) in program.classes.iter().zip(&classes).enumerate() {
             let name = names.literal(&class.name);
+            if class.interface {
+                let above = names.literal(&class.above.join(&b'|'));
+                builder.build_call(declare_interfaces, &[name.into(), above.into()], "")?;
+                continue;
+            }
             let makes =
                 methods.iter().find(|(wrapper, _)| wrapper.class == class.name && wrapper.method == declared::MAKES);
             let make = makes.map_or_else(|| pointer.const_null(), |(_, called)| *called);
             let parent = names.literal(&class.parent);
-            let arguments = [name.into(), layout.table.into(), make.into(), pointer.const_null().into(), parent.into()];
+            let above = names.literal(&class.above.join(&b'|'));
+            let none = pointer.const_null().into();
+            let arguments = [name.into(), layout.table.into(), make.into(), none, parent.into(), above.into()];
             builder.build_call(declare_class, &arguments, "")?;
             let mut fields = Vec::new();
             for (at, reader) in &readers[index] {
@@ -718,6 +739,9 @@ struct Arrays<'context> {
     operator: FunctionValue<'context>,
     check: FunctionValue<'context>,
     instance: FunctionValue<'context>,
+    instance_of: FunctionValue<'context>,
+    instance_of_named: FunctionValue<'context>,
+    check_classes: FunctionValue<'context>,
 }
 
 impl<'context> Arrays<'context> {
@@ -750,7 +774,19 @@ impl<'context> Arrays<'context> {
                 "sharp_mixed_check",
                 context.i64_type().fn_type(&[word, word, word, pointer, pointer], false),
             ),
-            instance: declare("sharp_instance", object.fn_type(&[word, word, pointer, word, pointer], false)),
+            instance: declare("sharp_instance", object.fn_type(&[word, word, pointer, word, pointer, pointer], false)),
+            instance_of: declare(
+                "sharp_instance_of",
+                context.i64_type().fn_type(&[word, word, pointer, word, pointer], false),
+            ),
+            instance_of_named: declare(
+                "sharp_instance_of_named",
+                context.i64_type().fn_type(&[word, word, word, word], false),
+            ),
+            check_classes: declare(
+                "sharp_check_classes",
+                context.i64_type().fn_type(&[word, word, pointer, pointer], false),
+            ),
         }
     }
 }
@@ -2287,8 +2323,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Expression::Boxed(kind, value) => self.boxed(*kind, value)?,
             Expression::Cast(kind, value) => self.cast(*kind, value)?,
             Expression::Mixed(operator, one, two) => self.mixed_operator(*operator, one, two)?,
-            Expression::Checked(mask, value, told, _) => self.type_checked(*mask, value, told)?,
-            Expression::Instance(value, classes, _, told) => self.instance(value, classes, told)?,
+            Expression::Checked(mask, value, told, named) => self.type_checked(*mask, value, told, named)?,
+            Expression::InstanceOf(value, class) => self.instance_of(value, class)?.into(),
+            Expression::Instance(value, classes, name, told) => self.instance(value, classes, name, told)?,
             Expression::Join(parts) => self.join(parts)?,
             Expression::List(element, values) => self.list(*element, values)?,
             Expression::ListJoin(element, left, right) => self.list_join(*element, left, right)?,
@@ -2543,6 +2580,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 let call = self.builder.build_call(function, &passed, "")?;
                 return Ok(call.try_as_basic_value().basic());
             }
+            Expression::Runtime("sharp_call_value", _, arguments) => self.value_called(arguments)?,
             Expression::Runtime(symbol, returns, arguments) => {
                 // A read of a property runs none of the program's code until it warns, so it reads a local where it is:
                 // the local stays the one holder, and the cycle collector hears of no holder lost.
@@ -2593,7 +2631,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                     self.release(argument)?;
                 }
                 // These throw, and their result has no place for what they threw.
-                if matches!(*symbol, "sharp_property_set" | "sharp_unpack") {
+                if matches!(*symbol, "sharp_property_set" | "sharp_unpack" | "sharp_constant" | "sharp_define") {
                     self.crossed()?;
                 }
                 return Ok(call.try_as_basic_value().basic());
@@ -2720,7 +2758,31 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         self.keep(name);
         let values = self.values(arguments)?;
         self.kept.truncate(mark);
+        let result = self.called_by_name("sharp_call_method", Some(name), values)?;
+        self.release(name)?;
+        self.crossed()?;
 
+        Ok(result)
+    }
+
+    /// Calls what the first of the values is, a closure or a callable's name or pair, with the others.
+    fn value_called(&mut self, arguments: &'body [Expression]) -> Result<BasicValueEnum<'context>, Failure> {
+        let mark = self.kept.len();
+        let values = self.values(arguments)?;
+        self.kept.truncate(mark);
+        let result = self.called_by_name("sharp_call_value", None, values)?;
+        self.crossed()?;
+
+        Ok(result)
+    }
+
+    /// A call the table of names answers, which takes the holder of each value.
+    fn called_by_name(
+        &mut self,
+        symbol: &str,
+        name: Option<BasicValueEnum<'context>>,
+        values: Vec<BasicValueEnum<'context>>,
+    ) -> Result<BasicValueEnum<'context>, Failure> {
         let value = value_type(self.context, Type::Mixed);
         let count = u32::try_from(values.len()).map_err(|_| Failure::new("a call has too many arguments"))?;
         let run = value.array_type(count);
@@ -2732,22 +2794,22 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             let slot = unsafe { self.builder.build_in_bounds_gep(run, held, &index, "") }?;
             self.builder.build_store(slot, argument)?;
         }
-        let function = self.module.get_function("sharp_call_method").unwrap_or_else(|| {
-            let pointer = self.context.ptr_type(AddressSpace::default());
-            let signature = value.fn_type(&[pointer.into(), pointer.into(), integer.into(), pointer.into()], false);
-            self.module.add_function("sharp_call_method", signature, None)
-        });
+        let pointer = self.context.ptr_type(AddressSpace::default());
         // The class whose method this code is, which decides what it may call.
         let written = self.function.get_name().to_bytes();
         let from = written.windows(2).position(|pair| pair == b"::").map_or(&[][..], |at| &written[..at]);
         let from = self.literal(from);
         let count = integer.const_int(u64::from(count), false);
-        let passed = [name.into(), held.into(), count.into(), from.into()];
-        let result = self.called(function, &passed)?;
-        self.release(name)?;
-        self.crossed()?;
+        let mut passed: Vec<BasicMetadataValueEnum<'context>> = Vec::with_capacity(4);
+        passed.extend(name.map(BasicMetadataValueEnum::from));
+        passed.extend([BasicMetadataValueEnum::from(held), count.into(), from.into()]);
+        let function = self.module.get_function(symbol).unwrap_or_else(|| {
+            let mut taken: Vec<BasicMetadataTypeEnum<'context>> = vec![pointer.into(); usize::from(name.is_some())];
+            taken.extend([BasicMetadataTypeEnum::from(pointer), integer.into(), pointer.into()]);
+            self.module.add_function(symbol, value.fn_type(&taken, false), None)
+        });
 
-        Ok(result)
+        self.called(function, &passed)
     }
 
     fn array_of(&mut self, items: &'body [Item]) -> Result<BasicValueEnum<'context>, Failure> {
@@ -2956,6 +3018,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         self.builder.build_call(self.runtime.arrays.operator, &arguments, "")?;
         self.release(one)?;
         self.release(two)?;
+        self.crossed()?;
 
         Ok(self.builder.build_load(value_type(self.context, Type::Mixed), out, "")?)
     }
@@ -2965,9 +3028,18 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         mask: u64,
         value: &'body Expression,
         told: &[u8],
+        classes: &[u8],
     ) -> Result<BasicValueEnum<'context>, Failure> {
         let value = self.value(value)?;
         let [word, tag] = self.words(value)?;
+        if !classes.is_empty() {
+            let (classes, told) = (self.literal(classes), self.literal(told));
+            let arguments = [word.into(), tag.into(), classes.into(), told.into()];
+            let refused = self.called(self.runtime.arrays.check_classes, &arguments)?.into_int_value();
+            let zero = self.context.i64_type().const_zero();
+            let refused = self.builder.build_int_compare(IntPredicate::NE, refused, zero, "")?;
+            self.crossed_when(refused)?;
+        }
         let mask = self.context.i64_type().const_int(mask, false);
         let out = self.out()?;
         let told = self.literal(told);
@@ -2984,24 +3056,74 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         &mut self,
         value: &'body Expression,
         classes: &[ClassId],
+        name: &[u8],
         told: &[u8],
     ) -> Result<BasicValueEnum<'context>, Failure> {
         let value = self.value(value)?;
         let [word, tag] = self.words(value)?;
+        let (tables, count) = self.tables(classes);
+        let (name, told) = (self.literal(name), self.literal(told));
+        let arguments = [word.into(), tag.into(), tables.into(), count.into(), name.into(), told.into()];
+        let object = self.called(self.runtime.arrays.instance, &arguments)?;
+        let refused = self.builder.build_is_null(object.into_pointer_value(), "")?;
+        self.crossed_when(refused)?;
+
+        Ok(object)
+    }
+
+    fn instance_of(
+        &mut self,
+        value: &'body Expression,
+        class: &'body Expression,
+    ) -> Result<IntValue<'context>, Failure> {
+        let value = self.value(value)?;
+        let [word, tag] = self.words(value)?;
+        let zero = self.context.i64_type().const_zero();
+        let written = match class {
+            Expression::Boxed(_, name) => match &**name {
+                Expression::Text(name) => Some(name),
+                _ => None,
+            },
+            _ => None,
+        };
+        let is = if let Some(name) = written {
+            let is_it = |held: &Vec<u8>| held.eq_ignore_ascii_case(name);
+            let classes: Vec<_> = (0..self.declared.len())
+                .map(ClassId)
+                .filter(|class| {
+                    let held = &self.declared[class.0];
+                    !held.interface && (is_it(&held.name) || held.above.iter().any(is_it))
+                })
+                .collect();
+            let (tables, count) = self.tables(&classes);
+            let name = self.literal(name);
+            let arguments = [word.into(), tag.into(), tables.into(), count.into(), name.into()];
+            self.called(self.runtime.arrays.instance_of, &arguments)?.into_int_value()
+        } else {
+            let class = self.value(class)?;
+            let [named, kind] = self.words(class)?;
+            let arguments = [word.into(), tag.into(), named.into(), kind.into()];
+            let is = self.called(self.runtime.arrays.instance_of_named, &arguments)?.into_int_value();
+            let two = self.context.i64_type().const_int(2, false);
+            let refused = self.builder.build_int_compare(IntPredicate::EQ, is, two, "")?;
+            self.release(class)?;
+            self.crossed_when(refused)?;
+            is
+        };
+        self.release(value)?;
+
+        Ok(self.builder.build_int_compare(IntPredicate::NE, is, zero, "")?)
+    }
+
+    fn tables(&self, classes: &[ClassId]) -> (PointerValue<'context>, IntValue<'context>) {
         let tables: Vec<_> = classes.iter().map(|class| self.classes[class.0].table).collect();
         let tables = self.context.ptr_type(AddressSpace::default()).const_array(&tables);
         let global = self.module.add_global(tables.get_type(), None, "classes");
         global.set_initializer(&tables);
         global.set_constant(true);
         global.set_linkage(Linkage::Private);
-        let count = self.context.i64_type().const_int(classes.len() as u64, false);
-        let told = self.literal(told);
-        let arguments = [word.into(), tag.into(), global.as_pointer_value().into(), count.into(), told.into()];
-        let object = self.called(self.runtime.arrays.instance, &arguments)?;
-        let refused = self.builder.build_is_null(object.into_pointer_value(), "")?;
-        self.crossed_when(refused)?;
 
-        Ok(object)
+        (global.as_pointer_value(), self.context.i64_type().const_int(classes.len() as u64, false))
     }
 
     fn for_each(

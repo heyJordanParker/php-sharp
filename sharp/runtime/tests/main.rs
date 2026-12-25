@@ -9,6 +9,7 @@ mod bcmath;
 mod builtin;
 mod byte_loops;
 mod constants;
+mod copies;
 mod csv;
 mod cycles;
 mod date;

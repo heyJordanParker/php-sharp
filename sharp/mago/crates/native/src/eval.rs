@@ -10,7 +10,6 @@ use std::panic::catch_unwind;
 use std::path::Path;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::Once;
 use std::time::SystemTime;
 
 use mago_hash::HashMap;
@@ -67,6 +66,45 @@ pub fn run_in(
     let prepared = prepare(lowered_script(file, text)?)?;
 
     Ok(prepared.evaluate_in(scope, this, class, output)?)
+}
+
+/// Which of PHP's constructs a text runs other code by.
+#[derive(Clone, Copy)]
+pub(crate) enum Runs {
+    Eval,
+    Include,
+    Require,
+}
+
+/// Runs what a text's `eval`, `include` or `require` names, with the variables the text holds. It gives what that
+/// returns, and leaves what it throws on its way out.
+pub(crate) fn run_from_text(
+    runs: Runs,
+    run: &[u8],
+    once: bool,
+    file: &str,
+    scope: &mut Array,
+    this: Mixed,
+    class: &[u8],
+) -> Mixed {
+    let returned = guarded(|| {
+        if matches!(runs, Runs::Eval) {
+            return run_in(run, file, scope, this, class, &mut Console);
+        }
+        let path = Path::new(OsStr::from_bytes(run));
+        if let Some(found) = included(path, once, |prepared| prepared.evaluate_in(scope, this, class, &mut Console))? {
+            return Ok(found);
+        }
+        let path = String::from_utf8_lossy(run);
+        if matches!(runs, Runs::Require) {
+            return Err(format!("require: no file at {path}").into());
+        }
+        names::warn(&format!("include({path}): Failed to open stream: No such file or directory"));
+
+        Ok(Mixed::Bool(false))
+    });
+    // SAFETY: the words hold the one holder that was just written into them.
+    unsafe { ended(returned.map(Words::new)).take() }
 }
 
 /// A text or a file that does not parse, with what PHP's `ParseError` says of it.
@@ -134,24 +172,31 @@ fn visibility_of(number: u8) -> Visibility {
 }
 
 fn prepare(script: Script) -> Result<Rc<Prepared>, String> {
-    static LIBRARY: Once = Once::new();
-    LIBRARY.call_once(library::declare);
-    let Script { classes, functions, declared, made, methods, variables, caught } = script;
+    library::declare();
+    let Script { classes, functions, declared, made, interfaces, methods, variables, caught } = script;
     let program = Program { classes, functions, main: FunctionId(0) };
     let mut prepared = Prepared::new(&program)?;
     prepared.binds(&program, variables)?;
     prepared.catches(caught);
     let mut identities = vec![u32::MAX; program.classes.len()];
-    for (class, _, parent) in &made {
+    for (name, above) in &interfaces {
+        names::declare_interfaces(name, above);
+    }
+    for (class, _, parent, above) in &made {
         if let (Some(identity), Some(held)) = (identities.get_mut(class.0), program.classes.get(class.0)) {
-            *identity = names::declare_interpreted(&held.name, parent);
+            *identity = names::declare_interpreted(&held.name, parent, above);
             names::declare_slots(&held.name, slots(held));
+        }
+    }
+    for (identity, held) in identities.iter_mut().zip(&program.classes) {
+        if held.above.iter().any(|name| name == b"Closure") {
+            *identity = names::declare_interpreted(&held.name, b"", &held.above);
         }
     }
     prepared.declared_as(identities);
     let prepared = Rc::new(prepared);
     declare(&prepared, declared);
-    for (class, constructor, _) in made {
+    for (class, constructor, ..) in made {
         let Some(held) = program.classes.get(class.0) else {
             continue;
         };

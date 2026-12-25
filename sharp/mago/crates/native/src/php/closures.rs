@@ -1,5 +1,6 @@
-//! PHP's functions that take a closure. A closure written in the call has no object: its code is the body of one
-//! function of its own, which reads the array and calls no other.
+//! PHP's functions that take a closure. A closure written in the call that only returns a value has no object: its code
+//! is the body of one function of its own, which reads the array and calls no other. Every other callback is a value the
+//! library's function calls.
 
 use mago_span::HasSpan;
 use mago_syntax::cst::Expression;
@@ -55,49 +56,73 @@ pub(super) fn variables(node: Node<'_, '_>, found: &mut Vec<Vec<u8>>) {
 }
 
 impl Front<'_> {
-    fn closure_of<'call>(&self, expression: &'call Expression<'call>) -> Result<Closure<'call>, Unsupported> {
+    /// The closure the call writes, when the loop can run it: one that only returns a value, takes by value no more
+    /// than it is given, and reads variables that are set.
+    fn looped<'call>(&self, body: &Body, expression: &'call Expression<'call>, over: Over) -> Option<Closure<'call>> {
         let (parameters, gives) = match expression {
             Expression::ArrowFunction(arrow) => (&arrow.parameter_list, arrow.expression),
             Expression::Closure(closure) => {
                 let mut statements = closure.body.statements.iter();
-                let only = match (statements.next(), statements.next()) {
-                    (Some(Statement::Return(only)), None) => only.value,
-                    _ => None,
-                };
-                let Some(gives) = only else {
-                    return self.refuse(expression, "A closure that does more than return a value");
-                };
-
-                (&closure.parameter_list, gives)
+                match (statements.next(), statements.next()) {
+                    (Some(Statement::Return(only)), None) => (&closure.parameter_list, only.value?),
+                    _ => return None,
+                }
             }
-            _ => return self.refuse(expression, "A callback that is no closure written in the call"),
+            _ => return None,
         };
+        let most = if over == Over::Map { 1 } else { 2 };
+        let taken = parameters.parameters.iter().all(|parameter| {
+            parameter.ampersand.is_none()
+                && parameter.ellipsis.is_none()
+                && self.kind(parameter, parameter.hint.as_ref()).is_ok_and(|(kind, _)| kind != Type::Object)
+        });
+        if parameters.parameters.len() > most || !taken {
+            return None;
+        }
         let mut reads = Vec::new();
         variables(Node::Expression(gives), &mut reads);
         reads.retain(|name| !parameters.parameters.iter().any(|parameter| parameter.variable.name == name));
+        let set = reads.iter().all(|name| body.names.contains_key(name) && (self.dynamic() || body.set.contains(name)));
 
-        Ok(Closure { parameters, gives, reads })
+        set.then_some(Closure { parameters, gives, reads })
     }
 
-    /// A call of one of the functions, as a call of the function that walks the array.
+    /// A call of one of the functions, as a call of the function that walks the array, or else of the library's.
     pub(super) fn over<'call>(
         &mut self,
         body: &mut Body,
         expression: &Expression<'_>,
+        name: &[u8],
         arguments: &[&'call Expression<'call>],
         (over, callback, array): (Over, usize, usize),
     ) -> Result<Value, Unsupported> {
-        if arguments.len() != 2 {
-            return self.refuse(expression, "A call with a mode or with more than one array");
-        }
-        let closure = self.closure_of(arguments[callback])?;
+        let closure = match arguments {
+            [_, _] => self.looped(body, arguments[callback], over),
+            _ => None,
+        };
+        let Some(closure) = closure else {
+            let returns = match over {
+                Over::Map | Over::Filter => Type::Array,
+                Over::Any | Over::All => Type::Bool,
+            };
+            let mut passed = vec![boxed(Type::Text, mir::Expression::Text(name.to_vec()))];
+            for argument in arguments {
+                passed.push(self.value_of(body, argument, Type::Mixed)?);
+            }
+            if !self.script {
+                (self.runs_text, self.raises) = (true, true);
+            }
+            let called = mir::Expression::Runtime("sharp_call_value", Type::Mixed, passed);
+
+            return Ok((mir::Expression::Cast(returns, Box::new(called)), returns));
+        };
         let array = self.value_of(body, arguments[array], Type::Array)?;
 
         let mut inner = Body::default();
         let walked = inner.temporary((Type::Array, None));
         let mut passed = vec![array];
         for name in &closure.reads {
-            let held = body.names.get(name).copied().filter(|_| self.dynamic() || body.set.contains(name));
+            let held = body.names.get(name).copied();
             let Some((held, kind)) = held.and_then(|held| Some((held, *body.locals.get(held.0)?))) else {
                 return self.refuse(expression, "A closure that reads a variable that may not be set");
             };
@@ -110,21 +135,20 @@ impl Front<'_> {
 
         let entry = inner.temporary((Type::Mixed, None));
         let key = inner.temporary((Type::Mixed, None));
-        let written = closure.parameters.parameters.len();
-        if written > 2 || (written == 2 && over == Over::Map) {
-            return self.refuse(expression, "A closure with more parameters than it is given");
-        }
         let mut turn = Vec::new();
         for (parameter, given) in closure.parameters.parameters.iter().zip([entry, key]) {
-            if parameter.ampersand.is_some() || parameter.ellipsis.is_some() {
-                return self.refuse(expression, "A closure that takes by reference or any count");
-            }
             let kind = self.kind(parameter, parameter.hint.as_ref())?;
             let value = mir::Expression::Local(given);
             let check = self.check_of(parameter.hint.as_ref());
             let value = match (kind.0, self.mask_of(kind.0)) {
                 (Type::Mixed, _) => match check {
-                    Some(mask) => self.check(mask, value, super::UNTOLD),
+                    Some(mask) => {
+                        let mut checked = self.check(mask, value, super::UNTOLD);
+                        if let mir::Expression::Checked(.., classes) = &mut checked {
+                            *classes = self.script_classes(parameter.hint.as_ref())?;
+                        }
+                        checked
+                    }
                     None => value,
                 },
                 (Type::Object, _) | (_, None) => return self.refuse(expression, "A closure that takes an object"),
