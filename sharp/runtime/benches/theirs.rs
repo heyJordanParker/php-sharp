@@ -33,6 +33,7 @@ use sha2::Sha256;
 // Linking sharp-runtime gives the twins its allocator, so they allocate as fast as ours.
 use sharp_runtime::Scalar;
 use subtle::ConstantTimeEq;
+use unicode_normalization::UnicodeNormalization;
 use url::Url;
 
 mod measure;
@@ -283,6 +284,29 @@ fn stream_cases() {
             .stdout(std::process::Stdio::piped())
             .status()
     });
+}
+
+/// `text` with `cased` applied to its first character.
+fn first_cased<Cased: Iterator<Item = char>>(text: &str, cased: impl Fn(char) -> Cased) -> String {
+    let mut rest = text.chars();
+    let mut first: String = rest.next().map(cased).into_iter().flatten().collect();
+    first.push_str(rest.as_str());
+    first
+}
+
+/// `text` with the first letter of each word in uppercase and the rest in lowercase.
+fn title_cased(text: &str) -> String {
+    let mut titled = String::with_capacity(text.len());
+    let mut within = false;
+    for character in text.chars() {
+        if within {
+            titled.extend(character.to_lowercase());
+        } else {
+            titled.extend(character.to_uppercase());
+        }
+        within = character.is_alphabetic();
+    }
+    titled
 }
 
 fn main() {
@@ -645,6 +669,12 @@ fn main() {
         case("mb_strtoupper", size, None, || black_box(&text).to_uppercase());
         case("mb_strtolower", size, None, || black_box(&text).to_lowercase());
         case("mb_trim", size, None, || black_box(&spaced).trim().to_owned());
+        case("mb_ltrim", size, None, || black_box(&spaced).trim_start().to_owned());
+        case("mb_rtrim", size, None, || black_box(&spaced).trim_end().to_owned());
+        case("mb_ucfirst", size, None, || first_cased(black_box(&text), char::to_uppercase));
+        case("mb_lcfirst", size, None, || first_cased(black_box(&text), char::to_lowercase));
+        case("mb_convert_case", size, None, || title_cased(black_box(&text)));
+        case("normalizer_normalize", size, None, || black_box(&text).nfc().collect::<String>());
         case("mb_str_pad", size, None, || {
             let mut padded = black_box(&text).clone();
             padded.extend(std::iter::repeat_n('·', (24 * count).saturating_sub(text.chars().count())));
