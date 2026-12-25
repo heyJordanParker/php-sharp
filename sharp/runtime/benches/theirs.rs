@@ -512,6 +512,12 @@ fn main() {
         let file = std::env::temp_dir().join(format!("theirs-{size}.ini"));
         std::fs::write(&file, &settings).unwrap_or_default();
         case("parse_ini_file", size, None, || sections(&std::fs::read_to_string(black_box(&file)).unwrap_or_default()));
+        case("pathinfo", size, None, || {
+            let path = std::path::Path::new(black_box(string));
+            (path.parent(), path.file_name(), path.extension(), path.file_stem())
+        });
+        case("readfile", size, None, || std::fs::read(black_box(&file)));
+        case("glob", size, None, || std::fs::exists(black_box(&file)));
         answered!("strnatcmp", size, |v| text(v), i64::from(black_box(data).cmp(black_box(data)) as i8));
         answered!("strnatcasecmp", size, |v| text(v), {
             let lowered = |held: &[u8]| held.to_ascii_lowercase();
@@ -925,6 +931,9 @@ fn main() {
         let named: Vec<(String, usize)> = (0..ints.len()).map(|n| (format!("Key{n}"), n)).collect();
         case("array_change_key_case", size, None, || {
             black_box(&named).iter().map(|(key, value)| (key.to_ascii_lowercase(), *value)).collect::<IndexMap<_, _>>()
+        });
+        case("array_rand", size, None, || {
+            rand::seq::index::sample(&mut rand::rng(), black_box(&ints).len(), 2).into_vec()
         });
         for (name, shared) in [("array_udiff", false), ("array_uintersect", true)] {
             case(name, size, None, || walked(black_box(&ints), black_box(&ints), shared));

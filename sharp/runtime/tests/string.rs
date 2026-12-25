@@ -355,3 +355,12 @@ fn quoted_printable_breaks_long_lines_and_reads_them_back() {
     assert_eq!(string::quoted_printable_decode(&wanted), text);
     assert_eq!(string::quoted_printable_decode(b"a= \nb=4x=\0c"), b"ab=4x");
 }
+
+#[test]
+fn pathinfo_tells_the_parts_php_tells() {
+    let parts = string::pathinfo(b"/a/b.tar.gz", string::PATHINFO_ALL);
+    let wanted: [(&[u8], &[u8]); 4] =
+        [(b"dirname", b"/a"), (b"basename", b"b.tar.gz"), (b"extension", b"gz"), (b"filename", b"b.tar")];
+    assert_eq!(parts, wanted);
+    assert_eq!(string::pathinfo(b"", string::PATHINFO_ALL).len(), 2);
+}

@@ -313,6 +313,7 @@ foreach (['short' => 3, 'long' => 1000] as $size => $entries) {
         $named["Key$n"] = $n;
     }
     run('array_change_key_case', $size, 'array_change_key_case($named)', ['named' => $named]);
+    run('array_rand', $size, 'array_rand($array, 2)', ['array' => $array], static fn (array $keys): string => (string) count($keys));
     run('usort', $size, '$copy = $unsorted; usort($copy, static fn ($one, $two) => $one <=> $two)', $given);
     run('sort_ints', $size, '$copy = $unsorted; sort($copy)', $given);
     run('sort_strings', $size, '$copy = $strings; sort($copy)', ['strings' => array_map(static fn (int $n): string => "key$n", $unsorted)]);
@@ -385,6 +386,9 @@ foreach (['short' => $short, 'long' => $long] as $size => $data) {
     $file = sys_get_temp_dir() . "/natives-$size.ini";
     file_put_contents($file, $settings);
     run('parse_ini_file', $size, 'parse_ini_file($file, true)', ['file' => $file]);
+    run('pathinfo', $size, 'pathinfo($data)', $given);
+    run('readfile', $size, 'ob_start(); readfile($file); ob_end_clean()', ['file' => $file]);
+    run('glob', $size, 'glob($file)', ['file' => $file]);
     run('substr_compare', $size, "substr_compare(\$data, 'Hello', 0, 5)", $given, $same);
     run('hex2bin', $size, 'hex2bin($hex)', ['hex' => bin2hex($given['data'])]);
     run('stristr', $size, "stristr(\$data, 'WORLD')", $given, $same);

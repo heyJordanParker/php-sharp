@@ -11,6 +11,7 @@ use crate::mixed::Array;
 use crate::mixed::Mixed;
 use crate::mixed::key_of;
 use crate::mixed::text_of;
+use crate::mt;
 use crate::names;
 use crate::number::is_numeric;
 use crate::number::numeric_prefix;
@@ -1347,4 +1348,38 @@ pub fn array_change_key_case(array: &Array, upper: bool) -> Array {
     }
 
     changed
+}
+
+/// PHP's `array_rand`: one key of `array`, or a list of `wanted` of them in the order they are in.
+///
+/// # Errors
+///
+/// Returns PHP's `ValueError` for an empty array, and for a `wanted` below 1 or past its entries.
+pub fn array_rand(array: &Array, wanted: i64) -> Result<Mixed, ValueError> {
+    let count = array.len();
+    if count == 0 {
+        return Err(ValueError("array_rand(): Argument #1 ($array) must not be empty"));
+    }
+    let key_at = |at: usize| array.iter().nth(at).map_or(Mixed::Null, |(key, _)| key_value(&key));
+    if wanted == 1 {
+        return Ok(key_at(mt::below_count(count)));
+    }
+    let Some(wanted) = usize::try_from(wanted).ok().filter(|&wanted| wanted > 0 && wanted <= count) else {
+        return Err(ValueError(
+            "array_rand(): Argument #2 ($num) must be between 1 and the number of elements in argument #1 ($array)",
+        ));
+    };
+    let left_out = wanted > count / 2;
+    let mut drawn = vec![false; count];
+    let mut missing = if left_out { count - wanted } else { wanted };
+    while missing > 0 {
+        let at = mt::below_count(count);
+        if !drawn[at] {
+            drawn[at] = true;
+            missing -= 1;
+        }
+    }
+    let kept = array.iter().zip(drawn).filter(|&(_, drawn)| drawn != left_out);
+
+    Ok(Mixed::Array(Array::list(kept.map(|((key, _), _)| key_value(&key)))))
 }

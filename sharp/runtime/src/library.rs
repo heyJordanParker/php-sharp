@@ -1117,6 +1117,37 @@ const FUNCTIONS: &[(&str, Function)] = &[
 
         Ok(text.map_or(Mixed::Bool(false), |text| parsed_ini(&text, a, &path)))
     }),
+    ("array_rand(array $array, int $num=)", |a| {
+        array::array_rand(&array_of(at(a, 0))?, a.get(1).map_or(1, int)).map_err(value_error)
+    }),
+    ("pathinfo(string $path, int $flags=)", |a| {
+        let path = bytes(at(a, 0));
+        let flags = a.get(1).map_or(string::PATHINFO_ALL, int);
+        let parts = string::pathinfo(&path, flags);
+        if flags != string::PATHINFO_ALL {
+            return Ok(Mixed::text(parts.first().map_or(b"", |&(_, part)| part)));
+        }
+        let mut told = Array::new();
+        for (name, part) in parts {
+            told.insert(Key::Text(Text::new(name.to_vec())), Mixed::text(part));
+        }
+
+        Ok(Mixed::Array(told))
+    }),
+    ("readfile(string $filename, bool $use_include_path=, $context=)", |a| {
+        let text = file::read_for("readfile", &bytes(at(a, 0)), &mut names::warn);
+
+        Ok(or_false(text.map(|text| {
+            console::write(|output| output.write_all(&text));
+
+            Mixed::Int(text.len() as i64)
+        })))
+    }),
+    ("glob(string $pattern, int $flags=)", |a| {
+        let paths = file::glob(&bytes(at(a, 0)), a.get(1).map_or(0, int), &mut names::warn);
+
+        Ok(or_false(paths.map(|paths| Mixed::Array(Array::list(paths.into_iter().map(written))))))
+    }),
     ("chunk_split(string $string, int $length=, string $separator=)", |a| {
         let length = a.get(1).map_or(76, int);
         let end = optional(a, 2).unwrap_or_else(|| b"\r\n".to_vec());

@@ -19,6 +19,7 @@ use sharp_runtime::array::array_map;
 use sharp_runtime::array::array_merge;
 use sharp_runtime::array::array_pad;
 use sharp_runtime::array::array_product;
+use sharp_runtime::array::array_rand;
 use sharp_runtime::array::array_reduce;
 use sharp_runtime::array::array_replace;
 use sharp_runtime::array::array_reverse;
@@ -385,4 +386,25 @@ fn an_entry_is_shared_by_its_key_and_its_value() {
     let mut values = caseless;
     let both = array_udiff_assoc(&arrays[0], &arrays[1..], &mut values, true);
     assert_eq!(texts(&both), [(Key::Word(0), b"a".to_vec()), (Key::Word(2), b"c".to_vec())]);
+}
+
+#[test]
+fn array_rand_picks_keys_in_their_order() {
+    let array = words(&["a", "b", "c", "d", "e"]);
+    for wanted in 2..=5 {
+        let Ok(Mixed::Array(keys)) = array_rand(&array, wanted) else {
+            panic!("a list of keys");
+        };
+        let keys: Vec<i64> = keys
+            .iter()
+            .map(|(_, key)| match key {
+                Mixed::Int(key) => key,
+                _ => -1,
+            })
+            .collect();
+        assert_eq!(keys.len(), wanted as usize);
+        assert!(keys.is_sorted_by(|one, next| one < next));
+    }
+    assert!(matches!(array_rand(&array, 1), Ok(Mixed::Int(0..5))));
+    assert!(matches!(array_rand(&array, 6), Err(ValueError(message)) if message.contains("Argument #2")));
 }
