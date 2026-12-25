@@ -18,7 +18,7 @@ The language owner, 12-24 and 12-25:
 
 > we should be able to cleanly have REST, RPCs (are those server methods in your lingo?), MCP, and a every other form of modern connectivity supported in the cleanest possible way, following first principles
 
-- A server method is a public method that a route maps, and a page's call of it is the RPC. It has three types. `prototype/server.md` lists how REST, gRPC, GraphQL, MCP, event streams and WebSockets reach each.
+- They are ways to reach one handler. A page's call of it is the RPC. A handler has three types, gRPC's: request and response, server streaming, and bidirectional streaming. `prototype/server.md` lists how REST, gRPC, GraphQL, MCP, event streams and WebSockets reach each.
 
 > what do we make implicit & what do we make explicit?
 
@@ -42,7 +42,7 @@ A developer wants an order list that filters as they type. A PHP# view gives fin
 
 ## Why
 
-One build checks both sides, so a renamed server method stops the build and not a customer's click.
+One build checks both sides, so a renamed handler stops the build and not a customer's click.
 
 ## Goal
 
@@ -275,7 +275,7 @@ Deviation: it writes WebAssembly. Components copy shadcn/ui, whose command copie
 +- **A component that both pages have in the same place stays,** with its fields, its scroll and what was typed in it. Only its parameters change. So a layout both pages start with is never drawn twice. The rest is replaced. Copied from SvelteKit.
 +- **A view takes a service as a `[Parameter]`,** and the handler that draws the page passes it. So a view gets its services through its constructor, as every class does.
 +- **A `scoped` class that a view takes lives as long as the open tab,** as in Blazor. The first page brings its object, and each later page gets the tab's own. A write to its field updates each view that reads it. On the server it lives for one request, as before.
-+- **A call of a server method that no route maps** is a compile error that says to map it, and so is one that two routes map, since a call needs one address. The route of a method that a page calls has a literal path and stands in no `if` or loop, because the build reads it.
++- **A call of a handler that no route maps** is a compile error that says to map it, and so is one that two routes map, since a call needs one address. The route of a method that a page calls has a literal path and stands in no `if` or loop, because the build reads it.
 +- **A call of a method that takes a `WebSocket`** gives the page its own end of it, the same class.
 +- **An icon** is a component, as `<Check class="size-4" />`, so one the app lacks is a compile error. Its size is in the markup.
 ```
@@ -307,12 +307,12 @@ Deviation: it writes WebAssembly. Components copy shadcn/ui, whose command copie
  - A PHP# developer can answer every address that no route holds.
  - A PHP# developer can let the pages of another site call an address.
 +- A PHP# developer can answer an address with what a method gives, a page or a value, for every client. (not built)
-+- A PHP# developer can call a server method from a page by its name. (not built)
++- A PHP# developer can call a handler from a page by its name. (not built)
 +- A PHP# developer can send a page or a program each new value as it comes. (not built)
 +- A PHP# developer can keep a connection open and send both ways. (not built)
 +- A PHP# developer can give programs in other languages a typed client, from one OpenAPI file. (not built)
-+- A PHP# developer can let gRPC clients call the app's server methods. (not built)
-+- A PHP# developer can let GraphQL clients call the app's server methods. (not built)
++- A PHP# developer can let gRPC clients call the app's handlers. (not built)
++- A PHP# developer can let GraphQL clients call the app's handlers. (not built)
  
  ## Visitors
  - A PHP# developer can sign a visitor in and out, and remember them.
@@ -362,10 +362,10 @@ Deviation: after a write, every read the page shows is asked again. SvelteKit's 
  - `Routes`: `get`, `post`, `put`, `patch`, `delete`, `map`, `mcp`, `group` and `fallback`.
 +  And `socket`, `openapi`, `grpc` and `graphql`.
 -- A handler is `Function<HttpResponse|Async<HttpResponse>(HttpContext, TRoute)>`.
-+- **A server method is a handler:** a public method that takes the route's one struct, as a tool's and a command's method do. It has three types:
-+  1. **Gives one answer:** `async List<Order> search(OrderSearch search)`, mapped by `get`, `post`, `put`, `patch` or `delete`.
-+  2. **Gives values over time:** `async AsyncIterable<List<Order>> live(OrderSearch search)`, mapped by the same calls. It answers with server-sent events, each value one JSON event.
-+  3. **Talks both ways:** `async void talk(RoomRoute room, WebSocket socket)`, mapped by `socket`. `socket.messages<ChatMessage>()` is an `AsyncIterable`, `socket.send(message)` sends one, and each is checked by its type.
++- **A handler** is a public method that takes the route's one struct, as a tool's and a command's method do. It has three types:
++  1. **Request and response:** `async List<Order> search(OrderSearch search)`, mapped by `get`, `post`, `put`, `patch` or `delete`.
++  2. **Server streaming:** `async AsyncIterable<List<Order>> live(OrderSearch search)`, mapped by the same calls. It answers with server-sent events, each value one JSON event.
++  3. **Bidirectional streaming:** `async void talk(RoomRoute room, WebSocket socket)`, mapped by `socket`. `socket.messages<ChatMessage>()` is an `AsyncIterable`, `socket.send(message)` sends one, and each is checked by its type.
 +- The path, the query and the body are read into `TRoute` as today, and a wrong value answers the same 400.
 +- **A handler that gives a view** answers with its HTML. `HttpResponse.html(view, status)` stays, for a page with another status.
 +- **One that gives a value** answers with JSON, `null` too. One that gives nothing answers 204.
