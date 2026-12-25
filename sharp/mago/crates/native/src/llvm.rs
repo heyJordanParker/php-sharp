@@ -2443,9 +2443,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             }
             Expression::Runtime("sharp_call_value", _, arguments) => self.value_called(arguments)?,
             Expression::Runtime(symbol, returns, arguments) => {
-                // The function reads each argument and keeps none, so where no argument can change a local, the local
-                // stays the one holder, and the cycle collector hears of no holder lost.
-                let lent = arguments.iter().all(steady);
+                // A read of a property runs none of the program's code until it warns, so it reads a local where it is:
+                // the local stays the one holder, and the cycle collector hears of no holder lost.
+                let lent = matches!(*symbol, "sharp_property" | "sharp_property_isset") && arguments.iter().all(steady);
                 let mark = self.kept.len();
                 let mut read = Vec::with_capacity(arguments.len());
                 let mut held = Vec::with_capacity(arguments.len());
@@ -3008,14 +3008,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             let keys = if key.is_some() { key_out } else { pointer.const_null() };
             let file = self.literal(file);
             let line = integer.const_int(u64::from(*line), false);
-            let arguments = [
-                self.locals[array.0].into(),
-                position.into(),
-                keys.into(),
-                value_out.into(),
-                file.into(),
-                line.into(),
-            ];
+            let arguments =
+                [self.locals[array.0].into(), position.into(), keys.into(), value_out.into(), file.into(), line.into()];
             self.called(function, &arguments)?.into_int_value()
         } else {
             let held = self.builder.build_load(pointer, self.locals[array.0], "")?;
