@@ -437,6 +437,38 @@ const FUNCTIONS: &[(&str, Function)] = &[
 
         Err((b"Error", String::new()))
     }),
+    ("spl_autoload_register(?callable $callback=, bool $throw=, bool $prepend=)", |a| {
+        let Some(loader) = given(a, 0) else {
+            let why = "spl_autoload_register() of the include path's loader is not answered yet";
+
+            return Err((b"Error", why.to_owned()));
+        };
+        handlers::register_loader(loader.clone(), a.get(2).is_some_and(Mixed::to_bool));
+
+        Ok(Mixed::Bool(true))
+    }),
+    ("spl_autoload_unregister(callable $callback)", |a| Ok(Mixed::Bool(handlers::unregister_loader(at(a, 0))))),
+    ("spl_autoload_functions()", |_| Ok(Mixed::Array(Array::from(handlers::loaders())))),
+    ("spl_autoload_call(string $class)", |a| {
+        handlers::load_class(&bytes(at(a, 0)));
+        if crate::throw::throwing() {
+            return Err((b"Error", String::new()));
+        }
+
+        Ok(Mixed::Null)
+    }),
+    ("class_exists(string $class, bool $autoload=)", |a| {
+        let name = bytes(at(a, 0));
+        let name = name.strip_prefix(b"\\").unwrap_or(&name);
+        if a.get(1).is_none_or(Mixed::to_bool) {
+            handlers::load_class(name);
+        }
+        if crate::throw::throwing() {
+            return Err((b"Error", String::new()));
+        }
+
+        Ok(Mixed::Bool(names::has_class(name)))
+    }),
 ];
 
 /// The argument at the place, which a function reads only where the table says it is given.
