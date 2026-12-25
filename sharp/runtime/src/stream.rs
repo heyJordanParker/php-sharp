@@ -25,6 +25,8 @@ pub struct Stream {
     /// Where the unread bytes of `buffer` start.
     at: usize,
     ended: bool,
+    /// Whether it writes where `echo` does, so what `echo` holds goes first.
+    echoed: bool,
 }
 
 /// PHP's `fopen` of a local file or of one of the `php://` streams of a command line, or `None` where it returns false.
@@ -55,7 +57,11 @@ pub fn fopen(path: &[u8], mode: &[u8], warn: &mut Warn<'_>) -> Option<Stream> {
     };
 
     match opened {
-        Ok(file) => Some(Stream::of(file)),
+        Ok(file) => {
+            let echoed = matches!(path, b"php://stdout" | b"php://stderr");
+
+            Some(Stream { echoed, ..Stream::of(file) })
+        }
         Err(error) => {
             warn(&said(&crate::file::reason(&error)));
 
@@ -90,7 +96,7 @@ impl From<OwnedFd> for Stream {
 
 impl Stream {
     fn of(file: File) -> Self {
-        Self { file, buffer: Vec::new(), at: 0, ended: false }
+        Self { file, buffer: Vec::new(), at: 0, ended: false, echoed: false }
     }
 
     /// Reads once into the buffer, and answers how many bytes came.
@@ -165,6 +171,10 @@ impl Stream {
 
     /// The bytes written, or why the system refused them.
     pub(crate) fn write(&mut self, bytes: &[u8]) -> std::io::Result<i64> {
+        if self.echoed {
+            // With standard output closed, the write below says what failed.
+            let _ = std::io::stdout().flush();
+        }
         // What was read ahead is not yet read, so the write goes where the program is.
         let ahead = self.buffer.len() - self.at;
         if ahead > 0 {
