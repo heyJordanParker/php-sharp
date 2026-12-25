@@ -207,6 +207,8 @@ pub enum Statement {
     /// Where the statement after it is written, which what that statement throws says.
     Line(Site),
     Set(Local, Expression),
+    /// The locals of a PHP function or script that are the globals of these names, until it returns.
+    Global(Vec<(Vec<u8>, Local)>),
     /// Runs an expression for what it does, such as a call, and drops its value.
     Evaluate(Expression),
     /// Writes the parts to standard output, then a newline.

@@ -1196,7 +1196,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
 
     fn statement(&mut self, statement: &'body Statement) -> Result<bool, Failure> {
         match statement {
-            Statement::Line(_) => {}
+            Statement::Line(_) | Statement::Global(_) => {}
             Statement::Set(local, value) => {
                 let value = self.value(value)?;
                 self.store(self.locals[local.0], value)?;

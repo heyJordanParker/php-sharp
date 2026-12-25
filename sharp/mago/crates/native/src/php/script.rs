@@ -232,6 +232,13 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
     let mut written = Vec::new();
     declare_assigned(&mut body, statements);
     front.top_level(&mut body, statements, &mut written)?;
+    let globals = body.names.iter().filter(|(name, local)| {
+        name.starts_with(b"$") && name.as_slice() != b"$this" && body.locals.get(local.0) == Some(&mir::Type::Mixed)
+    });
+    let globals: Vec<_> = globals.map(|(name, local)| (name[1..].to_vec(), *local)).collect();
+    if !globals.is_empty() {
+        written.insert(0, mir::Statement::Global(globals));
+    }
     let variables = body.names.iter();
     let variables = variables.map(|(name, local)| (name.strip_prefix(b"$").unwrap_or(name).to_vec(), *local)).collect();
     // The statements are written first, since a function they call takes its place after theirs. Each of their
@@ -546,6 +553,52 @@ impl Front<'_> {
         Ok(mir::Expression::Unary(mir::Unary::Not, Box::new(truth)))
     }
 
+    /// The `global` statements a function starts with, each of which makes its variable the global of its name. It
+    /// gives the statements after them.
+    pub(super) fn leading_globals<'block, 'arena>(
+        &self,
+        body: &mut Body,
+        statements: &'block [Statement<'arena>],
+        written: &mut Vec<mir::Statement>,
+    ) -> Result<&'block [Statement<'arena>], Unsupported> {
+        let mut names = Vec::new();
+        let mut rest = statements;
+        // A generator's frame leaves at a `yield`, which gives no global back.
+        let pauses = statements.iter().any(|one| super::generator::yields(Node::Statement(one)));
+        while let [first @ Statement::Global(global), after @ ..] = rest {
+            for variable in global.variables.iter() {
+                let Variable::Direct(variable) = variable else {
+                    return self.refuse(first, "A `global` of a computed name");
+                };
+                if body.shared.contains_key(variable.name) || body.scope.is_some() {
+                    return self.refuse(first, "A `global` held by reference");
+                }
+                if pauses {
+                    return self.refuse(first, "A `global` in a generator");
+                }
+                let local = if let Some(local) = body.names.get(variable.name) {
+                    *local
+                } else {
+                    let local = body.temporary((mir::Type::Mixed, None));
+                    body.names.insert(variable.name.to_vec(), local);
+                    local
+                };
+                if body.locals.get(local.0) != Some(&mir::Type::Mixed) {
+                    return self.refuse(first, "A `global` parameter");
+                }
+                body.set.remove(variable.name);
+                let name = variable.name.strip_prefix(b"$").unwrap_or(variable.name);
+                names.push((name.to_vec(), local));
+            }
+            rest = after;
+        }
+        if !names.is_empty() {
+            written.push(mir::Statement::Global(names));
+        }
+
+        Ok(rest)
+    }
+
     /// A script's `unset` of a variable, or of an entry an array in a variable holds.
     pub(super) fn script_unset(
         &mut self,
@@ -772,6 +825,7 @@ impl Front<'_> {
         body.named = function.name.value.to_vec();
         declare_assigned(&mut body, block);
         declare_shared(&mut body, block, &mut statements);
+        let block = self.leading_globals(&mut body, block, &mut statements)?;
         for statement in block {
             self.statement(&mut body, statement, &mut statements)?;
         }
