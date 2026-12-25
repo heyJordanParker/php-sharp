@@ -380,6 +380,11 @@ foreach (['short' => $short, 'long' => $long] as $size => $data) {
     }
     run('quoted_printable_encode', $size, 'quoted_printable_encode($data)', $given, $same);
     run('quoted_printable_decode', $size, 'quoted_printable_decode($data)', $given, $same);
+    $settings = str_repeat("[section]\nname = \"$data\"\nflags[] = on\n", $size === 'short' ? 1 : 20);
+    run('parse_ini_string', $size, 'parse_ini_string($settings, true)', ['settings' => $settings]);
+    $file = sys_get_temp_dir() . "/natives-$size.ini";
+    file_put_contents($file, $settings);
+    run('parse_ini_file', $size, 'parse_ini_file($file, true)', ['file' => $file]);
     run('substr_compare', $size, "substr_compare(\$data, 'Hello', 0, 5)", $given, $same);
     run('hex2bin', $size, 'hex2bin($hex)', ['hex' => bin2hex($given['data'])]);
     run('stristr', $size, "stristr(\$data, 'WORLD')", $given, $same);
