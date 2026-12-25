@@ -5697,10 +5697,18 @@ impl<'program> Front<'program, '_> {
             // class, have another text.
             Expression::TypeOf(type_of) => self.type_of_value(body, expression, type_of)?,
             Expression::Is(test) => {
-                let Some(value) = self.raw(body, test.value)? else {
-                    return self.present(body, expression, test.value, test.pattern);
+                // An enum with data and a machine hold which case they are, so their own object is tested.
+                let union = self.class_of(body, test.value).is_some_and(|instance| {
+                    body.tables.templates.get(&instance.class).is_some_and(|template| template.kind == Kind::Union)
+                });
+                let (value, kind) = match self.raw(body, test.value)? {
+                    Some(value) => (value, Type::Mixed),
+                    None if union && !self.may_be_null(body, test.value) => {
+                        (self.expression(body, test.value)?, self.type_of(body, test.value)?)
+                    }
+                    None => return self.present(body, expression, test.value, test.pattern),
                 };
-                let held = body.temporary(Type::Mixed);
+                let held = body.temporary(kind);
                 let tested = self.pattern(body, held, test.value, test.pattern)?;
                 let assigned = mir::Expression::Assign(held, Box::new(value));
 
@@ -6292,7 +6300,7 @@ impl<'program> Front<'program, '_> {
                 mir::Expression::Binary(operator, kind, Box::new(mir::Expression::Local(held)), Box::new(value))
             }
             // `Enum.Case(…)` tests the case, then each field it carries.
-            Pattern::Type(TypePattern { hint: Hint::Identifier(name), fields, properties: None, variable: None }) => {
+            Pattern::Type(TypePattern { hint: Hint::Identifier(name), fields, properties: None, variable }) => {
                 let key = self.checked.names().get(name).to_ascii_lowercase();
                 let template = body.tables.templates.get(&key).filter(|template| template.kind == Kind::Union);
                 let case = template.and_then(|template| {
@@ -6320,6 +6328,12 @@ impl<'program> Front<'program, '_> {
                     let read = mir::Expression::Field(Box::new(mir::Expression::Local(held)), class.id, index);
                     let matched = self.field_pattern(body, subject, read, &field, pattern)?;
                     test = mir::Expression::And(Box::new(test), Box::new(matched));
+                }
+                if let Some(variable) = variable {
+                    let bound = body.declare(variable.value, kind);
+                    let bind = mir::Expression::Assign(bound, Box::new(mir::Expression::Local(held)));
+                    let bind = mir::Expression::Then(Box::new(bind), Box::new(mir::Expression::Bool(true)));
+                    test = mir::Expression::And(Box::new(test), Box::new(bind));
                 }
 
                 test
