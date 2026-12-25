@@ -405,6 +405,8 @@ pub enum Exception {
     Error,
     /// PHP's `TypeError`.
     Type,
+    /// PHP's `ArgumentCountError`.
+    ArgumentCount,
 }
 
 impl Exception {
@@ -431,6 +433,7 @@ impl Exception {
         Exception::Base,
         Exception::Error,
         Exception::Type,
+        Exception::ArgumentCount,
     ];
 
     #[must_use]
@@ -446,6 +449,7 @@ impl Exception {
             Exception::Base => "Exception",
             Exception::Error => "Error",
             Exception::Type => "TypeError",
+            Exception::ArgumentCount => "ArgumentCountError",
         }
     }
 }
