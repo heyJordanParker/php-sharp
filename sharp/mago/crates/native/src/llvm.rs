@@ -2595,6 +2595,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 for argument in arguments {
                     let value = match argument {
                         Expression::Local(local) if lent => self.load(local.0)?,
+                        // A read neither keeps nor gives up a holder of a `string` written in the code.
+                        Expression::Text(_) if lent => self.value(argument)?,
                         argument => {
                             let value = self.value(argument)?;
                             self.keep(value);
@@ -2606,6 +2608,27 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 }
                 self.kept.truncate(mark);
                 let arguments = read;
+                // Each place in the code that reads a property keeps where it last found it.
+                let kept = matches!(*symbol, "sharp_property" | "sharp_property_isset").then(|| {
+                    let integer = self.context.i64_type();
+                    let kept = self.module.add_global(integer, None, "kept");
+                    kept.set_initializer(&integer.const_zero());
+                    kept.set_linkage(Linkage::Private);
+                    kept.as_pointer_value()
+                });
+                // A read finds its property in the code itself where the last read found it, and calls only otherwise.
+                let inline = match (*symbol, kept, arguments.as_slice()) {
+                    ("sharp_property", Some(kept), &[object, name, ..]) if is_mixed(object) => {
+                        let miss = self.block("miss");
+                        let value = self.kept_property(object, name.into_pointer_value(), kept, miss)?;
+                        let done = self.block("done");
+                        let hit = self.builder.get_insert_block().ok_or(Failure::new("a read outside a block"))?;
+                        self.builder.build_unconditional_branch(done)?;
+                        self.builder.position_at_end(miss);
+                        Some((value, hit, done))
+                    }
+                    _ => None,
+                };
                 // An `Any` is two words, which the runtime reads where they are.
                 let mut given = Vec::with_capacity(arguments.len());
                 for &argument in &arguments {
@@ -2615,28 +2638,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                         argument
                     });
                 }
-                // Each place in the code that reads a property keeps where it last found it.
-                let kept = matches!(*symbol, "sharp_property" | "sharp_property_isset").then(|| {
-                    let integer = self.context.i64_type();
-                    let kept = self.module.add_global(integer, None, "kept");
-                    kept.set_initializer(&integer.const_zero());
-                    kept.set_linkage(Linkage::Private);
-                    kept.as_pointer_value()
-                });
                 given.extend(kept.map(BasicValueEnum::from));
-                // A read finds its property in the code itself where the last read found it, and calls only otherwise.
-                let inline = match (*symbol, kept, arguments.as_slice()) {
-                    ("sharp_property", Some(kept), &[object, name, ..]) if is_mixed(object) => {
-                        let miss = self.block("miss");
-                        let value = self.kept_property(object, name.into_pointer_value(), kept, miss)?;
-                        let done = self.block("done");
-                        let hit = self.builder.get_insert_block().ok_or(Failure::new("a read outside a block"))?;
-                        self.builder.build_conditional_branch(self.context.bool_type().const_all_ones(), done, miss)?;
-                        self.builder.position_at_end(miss);
-                        Some((value, hit, done))
-                    }
-                    _ => None,
-                };
                 let function = self.module.get_function(symbol).unwrap_or_else(|| {
                     let parameters: Vec<BasicMetadataTypeEnum<'context>> =
                         given.iter().map(|argument| argument.get_type().into()).collect();
