@@ -7,6 +7,7 @@ use super::bytes;
 use super::given;
 use super::int;
 use super::written;
+use crate::Warn;
 use crate::mbstring;
 use crate::mixed::Mixed;
 use crate::names;
@@ -150,8 +151,60 @@ pub(super) const MULTIBYTE: &[(&str, Function)] = &[
 
         Ok(Mixed::Bool(true))
     }),
+    ("mb_strpos(string $haystack, string $needle, int $offset=, ?string $encoding=)", |a| {
+        positioned(a, mbstring::mb_strpos)
+    }),
+    ("mb_strrpos(string $haystack, string $needle, int $offset=, ?string $encoding=)", |a| {
+        positioned(a, mbstring::mb_strrpos)
+    }),
+    ("mb_stripos(string $haystack, string $needle, int $offset=, ?string $encoding=)", |a| {
+        positioned(a, mbstring::mb_stripos)
+    }),
+    ("mb_strripos(string $haystack, string $needle, int $offset=, ?string $encoding=)", |a| {
+        positioned(a, mbstring::mb_strripos)
+    }),
+    ("mb_strstr(string $haystack, string $needle, bool $before_needle=, ?string $encoding=)", |a| {
+        parted(a, mbstring::mb_strstr)
+    }),
+    ("mb_strrchr(string $haystack, string $needle, bool $before_needle=, ?string $encoding=)", |a| {
+        parted(a, mbstring::mb_strrchr)
+    }),
+    ("mb_stristr(string $haystack, string $needle, bool $before_needle=, ?string $encoding=)", |a| {
+        parted(a, mbstring::mb_stristr)
+    }),
+    ("mb_strrichr(string $haystack, string $needle, bool $before_needle=, ?string $encoding=)", |a| {
+        parted(a, mbstring::mb_strrichr)
+    }),
+    ("mb_trim(string $string, ?string $characters=, ?string $encoding=)", |a| trimmed(a, mbstring::mb_trim)),
+    ("mb_ltrim(string $string, ?string $characters=, ?string $encoding=)", |a| trimmed(a, mbstring::mb_ltrim)),
+    ("mb_rtrim(string $string, ?string $characters=, ?string $encoding=)", |a| trimmed(a, mbstring::mb_rtrim)),
     ("mb_convert_encoding(array|string $string, string $to_encoding, array|string|null $from_encoding=)", converted),
 ];
+
+type Position = fn(&[u8], &[u8], i64, Option<&[u8]>, &mut Warn<'_>) -> Result<Option<i64>, mbstring::ValueError>;
+type Part = fn(&[u8], &[u8], bool, Option<&[u8]>, &mut Warn<'_>) -> Result<Option<Vec<u8>>, mbstring::ValueError>;
+type Trim = fn(&[u8], Option<&[u8]>, Option<&[u8]>, &mut Warn<'_>) -> Result<Vec<u8>, mbstring::ValueError>;
+
+fn positioned(a: &[Mixed], search: Position) -> Given {
+    let (haystack, needle, offset) = (bytes(at(a, 0)), bytes(at(a, 1)), a.get(2).map_or(0, int));
+    let found = search(&haystack, &needle, offset, encoding(a, 3).as_deref(), &mut names::warn).map_err(thrown)?;
+
+    Ok(found.map_or(Mixed::Bool(false), Mixed::Int))
+}
+
+fn parted(a: &[Mixed], search: Part) -> Given {
+    let (haystack, needle, before) = (bytes(at(a, 0)), bytes(at(a, 1)), a.get(2).is_some_and(Mixed::to_bool));
+    let found = search(&haystack, &needle, before, encoding(a, 3).as_deref(), &mut names::warn).map_err(thrown)?;
+
+    Ok(found.map_or(Mixed::Bool(false), written))
+}
+
+fn trimmed(a: &[Mixed], trim: Trim) -> Given {
+    let characters = given(a, 1).map(bytes);
+    let left = trim(&bytes(at(a, 0)), characters.as_deref(), encoding(a, 2).as_deref(), &mut names::warn);
+
+    Ok(written(left.map_err(thrown)?))
+}
 
 /// PHP's `ValueError`, as a row throws it.
 fn thrown(error: mbstring::ValueError) -> (&'static [u8], String) {
