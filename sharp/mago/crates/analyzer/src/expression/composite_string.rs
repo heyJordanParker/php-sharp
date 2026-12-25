@@ -28,6 +28,7 @@ use crate::context::Context;
 use crate::context::block::BlockContext;
 use crate::error::AnalysisError;
 use crate::expression::binary::utils::display_operand;
+use crate::expression::call::record_language_call;
 use crate::expression::is_refused_type;
 use crate::expression::unary::cast_type_to_string;
 use crate::resolver::method::plain_text_method;
@@ -129,6 +130,17 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for CompositeString<'arena> {
                 resulting_strings = None;
 
                 continue;
+            }
+
+            if shows_its_text {
+                record_language_call(
+                    context.codebase,
+                    artifacts,
+                    &block_context.scope,
+                    &part_type,
+                    "toString",
+                    part.span(),
+                );
             }
 
             let casted_part_type = if context.dialect.is_sharp() && part_type.is_bool() {
