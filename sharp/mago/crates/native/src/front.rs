@@ -687,6 +687,8 @@ pub struct Bound {
     /// What it builds the service from, or why the native compiler builds none from it.
     value: Result<Value, &'static str>,
     lifetime: Lifetime,
+    /// Whether the standard library's module writes it, which an app's binding of the service replaces.
+    library: bool,
 }
 
 /// What a binding builds its service from.
@@ -725,7 +727,8 @@ pub fn bindings(checked: &CheckedProgram<'_>, codebase: &CodebaseMetadata) -> Re
             }
         };
         let service = binding.service_id.as_bytes().to_ascii_lowercase();
-        bindings.push(Bound { service, value, lifetime: binding.lifetime });
+        let library = checked.file().is_standard_library;
+        bindings.push(Bound { service, value, lifetime: binding.lifetime, library });
     }
 
     Ok(bindings)
@@ -782,12 +785,11 @@ impl Container<'_> {
             return Err(format!("`{consumer}` takes a parameter that is no class, which is not compiled yet."));
         };
         let taken = String::from_utf8_lossy(service);
-        let mut bound = self.bindings.iter().filter(|bound| bound.service == *service && arguments.is_empty());
+        let candidates = self.bindings.iter().filter(|bound| bound.service == *service && arguments.is_empty());
+        let own = candidates.clone().any(|bound| !bound.library);
+        let mut bound = candidates.filter(|bound| bound.library != own);
         let Some(binding) = bound.next() else {
-            return Err(format!(
-                "`{consumer}` takes a `{taken}` that no module of the app binds. A service the standard library binds \
-                 is not compiled yet."
-            ));
+            return Err(format!("`{consumer}` takes a `{taken}` that no module binds."));
         };
         if bound.any(|other| other.value != binding.value || other.lifetime != binding.lifetime) {
             return Err(format!("A `{taken}` that two modules bind is not compiled yet."));
@@ -3976,6 +3978,17 @@ impl<'program, 'check> Front<'program, 'check> {
                 vec![mir::Statement::Return(Some(value))]
             }
             MethodBody::Expression(arrow) => vec![self.effect(&mut body, arrow.expression)?],
+            // The one native body of the standard library that compiles.
+            MethodBody::Abstract(_)
+                if self.checked.file().is_standard_library
+                    && owner == b"SystemEnvironment"
+                    && method.name == b"commandLine" =>
+            {
+                let called =
+                    mir::Expression::Runtime("sharp_command_line", Type::List(mir::Element::Counted), Vec::new());
+
+                vec![mir::Statement::Return(Some(called))]
+            }
             MethodBody::Abstract(_) => return self.refuse(code, "A method with no body"),
         };
         let name = [owner, b"::", method.name].concat();

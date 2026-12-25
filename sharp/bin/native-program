@@ -3670,6 +3670,9 @@ cd module-app
 cat > app/Module.sharp <<'SHARP'
 namespace App;
 
+import Sharp.Net.Dns;
+import Sharp.System.Environment;
+
 module
 {
     singleton Tally = Tally;
@@ -3678,6 +3681,31 @@ module
     transient First = First;
     transient Second = Second;
     singleton Label(Store store, Tally tally) = new Label(`${store.name()} label`, tally);
+    singleton Home(Environment environment) = new Home(environment.require("SHARP_HOME"));
+    singleton Dns = NoDns;
+}
+SHARP
+cat > app/NoDns.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Net.Dns;
+import Sharp.Net.IpAddress;
+
+internal effect class NoDns : Dns
+{
+    public override async List<IpAddress> addresses(string host) => [];
+}
+SHARP
+cat > app/Home.sharp <<'SHARP'
+namespace App;
+
+internal class Home
+{
+    public Home(
+        private string folder,
+    ) {}
+
+    internal string read() => this.folder;
 }
 SHARP
 cat > app/Label.sharp <<'SHARP'
@@ -3768,6 +3796,8 @@ cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
 import Sharp.IO.Console;
+import Sharp.Net.Dns;
+import Sharp.System.Environment;
 
 public class Commands
 {
@@ -3776,19 +3806,33 @@ public class Commands
         private First first,
         private Second second,
         private Label label,
+        private Home home,
+        private Environment environment,
+        private Dns dns,
     ) {}
 
-    public void main()
+    public async void main()
     {
         this.console.writeLine(this.first.mark());
         this.console.writeLine(this.second.mark());
         this.console.writeLine(this.label.read());
+        this.console.writeLine(this.home.read());
+        this.console.writeLine(this.environment.require("SHARP_HOME"));
+        this.environment.setVariable("SHARP_HOME", "SHARP_HOME");
+        let name = this.environment.require("SHARP_HOME");
+        this.console.writeLine(this.environment.variables()[name] ?? "gone");
+        this.console.writeLine(this.environment.variable("SHARP_GONE") ?? "gone");
+        this.environment.changeDirectory("/");
+        this.console.writeLine(this.environment.currentDirectory());
+        this.console.writeLine(`${this.environment.arguments().count()} ${this.environment.machineName().length() > 0}`);
+        let found = await this.dns.addresses("localhost");
+        this.console.writeLine(`${found.count()}`);
     }
 }
 SHARP
 "$sharp" debug native "$project/modules" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
-"$project/modules" > modules.out
-printf '%s\n' '1 1' '2 1 memory' 'memory label 2' | diff - modules.out
+SHARP_HOME=/srv "$project/modules" > modules.out
+printf '%s\n' '1 1' '2 1 memory' 'memory label 2' /srv /srv SHARP_HOME gone / '1 true' 0 | diff - modules.out
 echo "The native program's module bindings ran as expected."
 
 cd "$root"

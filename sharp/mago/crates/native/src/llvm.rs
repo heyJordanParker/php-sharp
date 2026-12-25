@@ -372,9 +372,11 @@ fn emit<'context>(
     }
 
     let status = context.i32_type();
-    let main = module.add_function("main", status.fn_type(&[], false), None);
+    let pointer = context.ptr_type(AddressSpace::default());
+    let main = module.add_function("main", status.fn_type(&[status.into(), pointer.into()], false), None);
     let builder = context.create_builder();
     builder.position_at_end(context.append_basic_block(main, "entry"));
+    keep_arguments(context, module, &builder, main)?;
     let result = builder
         .build_call(functions[program.main.0], &[], "code")?
         .try_as_basic_value()
@@ -412,6 +414,24 @@ fn emit<'context>(
         None => status.const_zero(),
     };
     builder.build_return(Some(&code))?;
+
+    Ok(())
+}
+
+/// Hands `main`'s arguments to the runtime.
+fn keep_arguments<'context>(
+    context: &'context Context,
+    module: &Module<'context>,
+    builder: &Builder<'context>,
+    main: FunctionValue<'context>,
+) -> Result<(), Failure> {
+    let takes = [context.i32_type().into(), context.ptr_type(AddressSpace::default()).into()];
+    let keep = module.add_function("sharp_keep_arguments", context.void_type().fn_type(&takes, false), None);
+    let arguments = [
+        main.get_nth_param(0).ok_or(Failure::new("main takes no count"))?.into(),
+        main.get_nth_param(1).ok_or(Failure::new("main takes no arguments"))?.into(),
+    ];
+    builder.build_call(keep, &arguments, "")?;
 
     Ok(())
 }

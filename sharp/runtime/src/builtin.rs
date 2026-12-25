@@ -2,13 +2,22 @@
 //! caller's.
 
 use std::cmp::Ordering;
+use std::ffi::CStr;
+use std::ffi::c_char;
 use std::mem::ManuallyDrop;
+use std::os::unix::ffi::OsStringExt;
+use std::sync::OnceLock;
 
 use crate::base64;
+use crate::file;
 use crate::math;
+use crate::mixed::Mixed;
 use crate::number;
+use crate::process;
 use crate::string;
 use crate::url;
+use crate::value::Key;
+use crate::value::Keyed;
 use crate::value::List;
 use crate::value::Reference;
 use crate::value::Text;
@@ -353,6 +362,72 @@ mod text {
 
         List::new(fields.into_iter().map(|field| Text::new(field.unwrap_or_default())).collect())
     }
+}
+
+/// What `main` was started with, the program's path first.
+static ARGUMENTS: OnceLock<Vec<Vec<u8>>> = OnceLock::new();
+
+/// Keeps `main`'s arguments, which Rust reads by itself on only some C libraries.
+///
+/// # Safety
+///
+/// `values` points at `count` C strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_keep_arguments(count: i32, values: *const *const c_char) {
+    let count = usize::try_from(count).unwrap_or_default();
+    // SAFETY: the caller's contract above.
+    let values = unsafe { std::slice::from_raw_parts(values, count) };
+    // SAFETY: each is a C string.
+    let arguments = values.iter().map(|&value| unsafe { CStr::from_ptr(value) }.to_bytes().to_vec());
+    let _ = ARGUMENTS.set(arguments.collect());
+}
+
+/// The process's arguments, as `Environment.arguments` gives them.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_command_line() -> List<Text> {
+    List::new(ARGUMENTS.get().into_iter().flatten().map(|argument| Text::new(argument.clone())).collect())
+}
+
+/// PHP's `getenv` of one name, or null where it gives `false`.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_getenv(name: ManuallyDrop<Text>) -> Option<Text> {
+    process::getenv(&name).map(Text::new)
+}
+
+/// PHP's `getenv` of no name: each variable by its name.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_environment() -> Keyed {
+    let mut variables = Keyed::new(true);
+    for (name, value) in std::env::vars_os() {
+        let value = Mixed::String(Text::new(value.into_vec()));
+        variables.put(Key::Text(Text::new(name.into_vec())), value.into_slot());
+    }
+
+    variables
+}
+
+/// PHP's `putenv` of `NAME=value`, whose name the caller checks.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_putenv(assignment: ManuallyDrop<Text>) -> bool {
+    process::putenv(&assignment).unwrap_or(false)
+}
+
+/// PHP's `getcwd`, or null where it gives `false`.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_getcwd() -> Option<Text> {
+    file::getcwd().map(Text::new)
+}
+
+/// PHP's `chdir`.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_chdir(path: ManuallyDrop<Text>) -> bool {
+    file::chdir(&path)
+}
+
+/// PHP's `gethostname`, or null where it gives `false`.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_gethostname() -> Option<Text> {
+    process::gethostname().map(Text::new)
 }
 
 /// `Internal.processorCount`: the processors online, and 1 where the system cannot say.
