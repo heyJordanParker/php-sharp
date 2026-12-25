@@ -415,7 +415,6 @@ mod tests {
     use crate::library::Toolchain;
     use crate::read_ahead;
 
-    /// The variable that names the library a test built to `stopping`, which that test runs.
     /// The runtime library, built for these tests in a folder of the system's temporary folder, once per library source
     /// and Lean version as Mago builds it, with the Lean a law runs on.
     fn library() -> io::Result<PathBuf> {
@@ -612,7 +611,7 @@ mod tests {
         let modules = [
             module("Code.App.Fine", "import Sharp.Lean.Law\n\ndef App.Fine.one : Nat := 1\n"),
             module("Code.App.Also", "import Sharp.Lean.Law\n\ndef App.Also.two : Nat := 2\n"),
-            module("Code.App.Spin", "import Sharp.Lean.Law\n\n#eval (IO.Process.exit 152 : IO Unit)\n"),
+            module("Code.App.Stop", "import Sharp.Lean.Law\n\n#eval (IO.Process.exit 152 : IO Unit)\n"),
         ];
         let proving = |module: &str, statement: &'static str, text: &'static str| Check {
             modules: vec![module.to_owned()],
@@ -620,7 +619,7 @@ mod tests {
         };
         let checks = [
             proving("Code.App.Fine", "App.Fine.isOne", "theorem App.Fine.isOne.proof : App.Fine.one = 1 := rfl"),
-            elaborating(&["Code.App.Spin"]),
+            elaborating(&["Code.App.Stop"]),
             proving("Code.App.Also", "App.Also.isTwo", "theorem App.Also.isTwo.proof : App.Also.two = 2 := rfl"),
         ];
         let mut stopped = Vec::new();
@@ -631,8 +630,8 @@ mod tests {
         let Some(Answer::Refused(module, Refusal::Stopped(stop))) = answers.get(1) else {
             return Err(io::Error::other(format!("the second check was answered {answers:?}")));
         };
-        assert_eq!(module, "Code.App.Spin");
-        assert_eq!(stopped, [("Code.App.Spin".to_owned(), *stop)]);
+        assert_eq!(module, "Code.App.Stop");
+        assert_eq!(stopped, [("Code.App.Stop".to_owned(), *stop)]);
         assert_eq!(untimed(&answers), [Some(vec![Judgment::Proved]), None, Some(vec![Judgment::Proved])]);
 
         Ok(())
