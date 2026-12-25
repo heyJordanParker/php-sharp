@@ -2695,6 +2695,7 @@ dependencies = [
  "cc",
  "inkwell",
  "mago-allocator",
+ "mago-analyzer",
  "mago-codex",
  "mago-database",
  "mago-hash",

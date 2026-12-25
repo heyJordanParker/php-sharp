@@ -1,6 +1,7 @@
 //! `Class<T>.methods()`, `method(name)` and what a `Method` reads of itself: a method of the class of a class value,
 //! spec section 25.
 
+use mago_codex::identifier::function_like::FunctionLikeIdentifier;
 use mago_syntax::cst::ClassLikeMember;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::Hint;
@@ -49,6 +50,9 @@ pub(super) struct Method {
     facts: [bool; 4],
     returns: Typed,
     pub(super) parameters: Vec<Parameter>,
+    /// The classes of its effects, spec section 29, or none for a method that may have every effect.
+    #[expect(dead_code, reason = "`createInvoker` reads them")]
+    effects: Option<Vec<Vec<u8>>>,
 }
 
 #[derive(Debug, Clone)]
@@ -124,12 +128,17 @@ impl<'program> Front<'program, '_> {
                 method.modifiers.iter().any(|modifier| matches!(modifier, Modifier::Override(_))),
             ];
 
+            let id = FunctionLikeIdentifier::Method(key, lowered);
+            let solved = self.effects.and_then(|effects| effects.function_effects(self.codebase, &id));
+            let effects = solved.map(|effects| effects.iter().map(|effect| effect.as_bytes().to_vec()).collect());
+
             Some(Method {
                 name: method.name.value.to_vec(),
                 visibility,
                 facts,
                 returns,
                 parameters: parameters.collect(),
+                effects,
             })
         });
 
@@ -137,6 +146,8 @@ impl<'program> Front<'program, '_> {
         // The `parse` the compiler writes follows the methods the class declares, spec section 10.
         if self.codebase.parses(key) && !methods.iter().any(|method| method.name == b"parse") {
             methods.push(Method {
+                // A `parse` builds an object, so it has no effects, spec section 29.
+                effects: Some(Vec::new()),
                 name: b"parse".to_vec(),
                 visibility: b"Public",
                 facts: [true, false, false, false],
