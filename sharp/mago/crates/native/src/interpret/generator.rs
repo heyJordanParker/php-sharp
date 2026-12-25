@@ -126,6 +126,10 @@ pub(super) fn is_one(object: &Reference) -> bool {
     object.declared() == Some(declared())
 }
 
+pub(super) fn is_in(value: &Mixed) -> bool {
+    matches!(value, Mixed::Object(object) if is_one(object))
+}
+
 /// Throws PHP's exception of the class where the generator was called from.
 fn refused(class: &[u8], message: &str) -> Fault {
     if names::raise(class, message) { Fault::Thrown } else { Fault::Uncatchable }
