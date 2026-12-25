@@ -231,7 +231,7 @@ mod text {
             pub extern "C" fn $symbol(text: Taken, characters: ManuallyDrop<Option<Text>>) -> Text {
                 let characters = characters.as_ref().map(|characters| &**characters);
 
-                Text::new(quietly(|warn| mbstring::$function(&text, characters, None, warn)).unwrap_or_default())
+                Text::new(quietly(|warn| mbstring::$function(&text[..], characters, None, warn)).unwrap_or_default())
             }
         )* };
     }
@@ -246,7 +246,7 @@ mod text {
         ($($symbol:ident $function:ident,)*) => { $(
             #[unsafe(no_mangle)]
             pub extern "C" fn $symbol(text: Taken, encoding: Taken) -> Text {
-                Text::new(quietly(|warn| mbstring::$function(&text, Some(&encoding), warn)).unwrap_or_default())
+                Text::new(quietly(|warn| mbstring::$function(&text[..], Some(&encoding), warn)).unwrap_or_default())
             }
         )* };
     }
