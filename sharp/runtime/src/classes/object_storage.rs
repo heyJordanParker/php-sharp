@@ -82,6 +82,7 @@ pub(crate) static CLASS: BuiltIn = BuiltIn {
         (b"addAll", add_all),
         (b"removeAll", remove_all),
         (b"removeAllExcept", remove_all_except),
+        (b"__serialize", serialized),
     ],
     statics: &[],
 };
@@ -241,6 +242,20 @@ unsafe extern "C" fn set_info(_: *const c_void, arguments: *const Words, count: 
         }
 
         Mixed::Null
+    })
+}
+
+/// PHP's `__serialize`: each object before its value, then the properties, which a storage has none of.
+unsafe extern "C" fn serialized(_: *const c_void, arguments: *const Words, count: usize) -> Words {
+    method(arguments, count, |held, _| {
+        let entries = held.entries().into_iter().flat_map(|(key, object)| {
+            let value = held.values.borrow().get(&key).unwrap_or(Mixed::Null);
+
+            [object, value]
+        });
+        let entries = Mixed::Array(Array::from(entries.collect::<Vec<_>>()));
+
+        Mixed::Array(Array::from(vec![entries, Mixed::Array(Array::new())]))
     })
 }
 
