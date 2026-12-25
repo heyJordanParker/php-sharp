@@ -21,7 +21,10 @@ pub(super) fn reaching_themselves(holds: &[Vec<Concrete>], made: impl Fn(&Instan
                 Concrete::Map(_, value) => pending.push(value),
                 // A function value can have captured any object, and an `Async`, an `Iterable` and a value of any type
                 // can hold any.
-                Concrete::Function(..) | Concrete::Async(_) | Concrete::Iterable(_) | Concrete::Value(Type::Mixed) => {
+                Concrete::Function(..)
+                | Concrete::Async(_)
+                | Concrete::Iterable(_)
+                | Concrete::Value(Type::Mixed | Type::Object) => {
                     function = true;
                 }
                 Concrete::Value(_) | Concrete::Set(_) => {}
