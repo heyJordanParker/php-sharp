@@ -1,5 +1,5 @@
 /* This is a generated file, edit the .stub.php file instead.
- * Stub hash: 69447dca734dc238369e658154fbb6d01dedd314 */
+ * Stub hash: 24794e94a2ba6b7c8ea50b03218a347262111428 */
 
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_statics, 1, 2, IS_ARRAY, 0)
 	ZEND_ARG_TYPE_INFO(0, class, IS_STRING, 0)
@@ -457,12 +457,15 @@ ZEND_BEGIN_ARG_WITH_RETURN_OBJ_INFO_EX(arginfo_Sharp_Internal_emit, 0, 2, Genera
 	ZEND_ARG_TYPE_INFO(0, dispatcher, IS_STRING, 0)
 ZEND_END_ARG_INFO()
 
-#define arginfo_Sharp_Internal_holdEmits arginfo_Sharp_Internal_endTest
+#define arginfo_Sharp_Internal_holdEmits arginfo_Sharp_Internal_processorCount
 
-ZEND_BEGIN_ARG_WITH_RETURN_OBJ_INFO_EX(arginfo_Sharp_Internal_releaseEmits, 0, 0, Generator, 0)
+ZEND_BEGIN_ARG_WITH_RETURN_OBJ_INFO_EX(arginfo_Sharp_Internal_releaseEmits, 0, 1, Generator, 0)
+	ZEND_ARG_TYPE_INFO(0, hold, IS_LONG, 0)
 ZEND_END_ARG_INFO()
 
-#define arginfo_Sharp_Internal_dropEmits arginfo_Sharp_Internal_endTest
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_dropEmits, 0, 1, IS_VOID, 0)
+	ZEND_ARG_TYPE_INFO(0, hold, IS_LONG, 0)
+ZEND_END_ARG_INFO()
 
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_listenersFor, 0, 1, IS_ARRAY, 0)
 	ZEND_ARG_TYPE_INFO(0, event, IS_OBJECT, 0)
