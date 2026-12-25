@@ -1611,6 +1611,7 @@ impl Tables {
                 .chain(ending.body)
                 .collect();
             let class = mir::Class {
+                value: None,
                 name: b"singletons".to_vec(),
                 fields: kept.fields,
                 methods: Vec::new(),
@@ -1618,6 +1619,7 @@ impl Tables {
                 exception: None,
                 cyclic: false,
                 json: None,
+                writes: None,
             };
 
             (class, building, ending)
@@ -3269,8 +3271,8 @@ impl<'program, 'check> Front<'program, 'check> {
                     is_abstract: false,
                 }),
                 Statement::Interface(_) => {}
-                // Every `emit` compiles as the default dispatcher runs it.
-                Statement::Module(_) if binds_dispatcher(statement) => {
+                // Every `emit` compiles as the default dispatcher runs it, which the standard library's module binds.
+                Statement::Module(_) if !self.checked.file().is_standard_library && binds_dispatcher(statement) => {
                     return self.refuse(statement, "A binding of `Dispatcher`");
                 }
                 // An `extern` line states effects, which the checker reads.
@@ -8959,6 +8961,8 @@ impl<'program, 'check> Front<'program, 'check> {
             cells: HashMap::default(),
             returns: Some(Type::Object),
             yields: None,
+            field: None,
+            loops: Vec::new(),
         };
         let mut declared = Vec::new();
         for parameter in binding.parameter_list.iter().flat_map(|list| list.parameters.iter()) {
