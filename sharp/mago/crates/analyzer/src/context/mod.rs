@@ -108,6 +108,8 @@ pub struct Context<'ctx, 'arena> {
     pub(crate) async_refused: HashSet<Span>,
     /// The values stored in a local as an `Async<T>` that `await` takes only in parentheses, by their spans.
     pub(crate) compound_async_origins: HashSet<Span>,
+    /// The calls a local stores through a `??` whose fallback gives no `null`, by their spans.
+    pub(crate) coalesced_async_origins: HashSet<Span>,
     /// Where each receiver whose `Async<T>` a fix awaits in parentheses starts.
     pub(crate) awaited_receiver_starts: HashSet<u32>,
     /// Each local declared with a function type and a lambda, by its name: the type's span and the lambda's.
@@ -165,6 +167,7 @@ impl<'ctx, 'arena> Context<'ctx, 'arena> {
             async_read_origins: HashSet::default(),
             async_refused: HashSet::default(),
             compound_async_origins: HashSet::default(),
+            coalesced_async_origins: HashSet::default(),
             awaited_receiver_starts: HashSet::default(),
             lambda_locals: mago_hash::HashMap::default(),
         }
