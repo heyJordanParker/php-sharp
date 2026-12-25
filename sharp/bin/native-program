@@ -4530,13 +4530,59 @@ OUTPUT
 echo "The native program's objects in templates ran as expected."
 }
 
+# Two cases read as an interface they implement are equal when they are the same case.
+plain_program() {
+cd "$project"
+"$sharp" new console plain-app
+cd plain-app
+cat > app/Failure.sharp <<'SHARP'
+namespace App;
+
+internal interface Failure : Equatable { }
+SHARP
+cat > app/Declined.sharp <<'SHARP'
+namespace App;
+
+internal enum Declined : Failure { case Card; case Fraud; }
+SHARP
+cat > app/Lost.sharp <<'SHARP'
+namespace App;
+
+internal enum Lost : Failure { case Gone; }
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        Failure card = Declined.Card;
+        Failure fraud = Declined.Fraud;
+        Failure gone = Lost.Gone;
+        this.console.writeLine(`${card == Declined.Card} ${card == fraud} ${card == gone} ${card != gone}`);
+    }
+}
+SHARP
+"$sharp" debug native "$project/plain" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/plain" > plain.out
+diff - plain.out <<'OUTPUT'
+true false false true
+OUTPUT
+echo "The native program's cases read as their interface ran as expected."
+}
+
 # Each program above is a project of its own, so they run at once, as many as sharp/bin/jobs prints. What each said
 # prints in the order above.
 jobs="$("$root/sharp/bin/jobs")"
 mkfifo "$project/slots"
 exec 9<> "$project/slots"
 for ((slot = 0; slot < jobs; slot++)); do echo >&9; done
-programs=(commands async cycles web inherit collections any transaction parse getters accessors values tuples backed union status power members json objects cases gstat named variants library indexer yield paused closing closed headers labels database unions equality numbers literals priority shown)
+programs=(commands async cycles web inherit collections any transaction parse getters accessors values tuples backed union status power members json objects cases gstat named variants library indexer yield paused closing closed headers labels database unions equality numbers literals priority shown plain)
 running=()
 for program in "${programs[@]}"; do
   read -r -u 9
