@@ -2520,6 +2520,50 @@ echo "$a{$o['c']}", PHP_EOL;
 /// PHP 8.5 prints these lines.
 #[cfg(feature = "llvm")]
 #[test]
+fn a_text_reads_and_writes_the_properties_of_its_own_objects_from_outside() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Made
+{
+    public static function start(string $text): int
+    {
+        eval($text);
+        return 0;
+    }
+}
+";
+    let text = r#"
+class Box {
+    public $value = 4;
+    public int $n = 1;
+    public float $half = 0.5;
+    public function get() { return $this->value; }
+}
+$box = new Box();
+echo get_class($box), $box->value, $box->get(), isset($box->value) ? " set " : " unset ";
+$value = 7;
+$box->value = $value;
+echo $box->value, $box->get(), " ";
+$box->n = 5;
+$box->half = 2;
+echo $box->n, $box->half, " ";
+try { $box->n = "x"; } catch (TypeError $e) { echo $e->getMessage(); }
+echo PHP_EOL;
+"#;
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(text.as_bytes().to_vec())]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", &source[..])], b"Made", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    let printed = "Box44 set 77 52 Cannot assign string to property Box::$n of type int\n0\n";
+    assert_eq!(compiled(&program)?, printed);
+
+    Ok(())
+}
+
+/// PHP 8.5 prints these lines.
+#[cfg(feature = "llvm")]
+#[test]
 fn a_method_that_reaches_its_end_gives_null_or_throws_php_s_type_error() -> Result<(), Box<dyn std::error::Error>> {
     let source = b"<?php
 

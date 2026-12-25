@@ -21,14 +21,18 @@ use sharp_runtime::library;
 use sharp_runtime::mixed::Array;
 use sharp_runtime::mixed::Mixed;
 use sharp_runtime::names;
+use sharp_runtime::names::Kind;
+use sharp_runtime::names::Slot;
 use sharp_runtime::names::Visibility;
 use sharp_runtime::names::Words;
 use sharp_runtime::throw;
 use sharp_runtime::value::Text;
 
 use crate::interpret::Prepared;
+use crate::mir;
 use crate::mir::FunctionId;
 use crate::mir::Program;
+use crate::mir::Type;
 use crate::php;
 use crate::php::Declaring;
 use crate::php::Script;
@@ -99,6 +103,33 @@ fn unparsed(file: &str, source: &[u8]) -> Option<Unparsed> {
     Some(Unparsed { message, file: file.to_owned(), line })
 }
 
+fn slots(class: &mir::Class) -> Vec<Slot> {
+    let slot = |((name, visibility, declared_by), kind): (&(Vec<u8>, u8, Vec<u8>), &Type)| Slot {
+        name: name.clone(),
+        visibility: visibility_of(*visibility),
+        declared_by: declared_by.clone(),
+        kind: match kind {
+            Type::Mixed => Kind::Any,
+            Type::Bool => Kind::Bool,
+            Type::Int => Kind::Int,
+            Type::Float => Kind::Float,
+            Type::Text => Kind::String,
+            Type::Array => Kind::Array,
+            _ => Kind::Object,
+        },
+    };
+
+    class.properties.iter().zip(&class.fields).map(slot).collect()
+}
+
+fn visibility_of(number: u8) -> Visibility {
+    match number {
+        1 => Visibility::Protected,
+        2 => Visibility::Private,
+        _ => Visibility::Public,
+    }
+}
+
 fn prepare(script: Script) -> Result<Rc<Prepared>, String> {
     static LIBRARY: Once = Once::new();
     LIBRARY.call_once(library::declare);
@@ -111,6 +142,7 @@ fn prepare(script: Script) -> Result<Rc<Prepared>, String> {
     for (class, _, parent, above) in &made {
         if let (Some(identity), Some(held)) = (identities.get_mut(class.0), program.classes.get(class.0)) {
             *identity = names::declare_interpreted(&held.name, parent, above);
+            names::declare_slots(&held.name, slots(held));
         }
     }
     prepared.declared_as(identities);
@@ -135,11 +167,7 @@ fn prepare(script: Script) -> Result<Rc<Prepared>, String> {
             continue;
         };
         let declared = Declared { prepared: Rc::clone(&prepared), function: function.0 };
-        let visibility = match visibility {
-            1 => Visibility::Protected,
-            2 => Visibility::Private,
-            _ => Visibility::Public,
-        };
+        let visibility = visibility_of(visibility);
         names::declare_method(&held.name, &name, run_declared, kept(declared), visibility, &declared_by, instance);
     }
 
