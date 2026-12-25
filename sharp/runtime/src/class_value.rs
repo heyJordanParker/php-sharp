@@ -263,6 +263,9 @@ fn kind(value: &[u8]) -> &'static str {
         return "TypeParameter";
     }
     let value = without_null(value);
+    if parameter(value).is_some() {
+        return "TypeParameter";
+    }
     if split(value, b'|').len() > 1 {
         "Union"
     } else if split(value, b'&').len() > 1 {
@@ -279,7 +282,9 @@ fn kind(value: &[u8]) -> &'static str {
 /// The class values a union, an intersection or a function type is made of, a function's result before its
 /// parameters.
 fn parts(value: &[u8]) -> Vec<&[u8]> {
-    if parameter(value).is_some() {
+    if kind(value) == "TypeParameter" {
+        // Only a parameter in parentheses has a `?` of its own, the other one is its bound's.
+        let value = if value.starts_with(b"(") { without_null(value) } else { value };
         // Its bound follows the colon.
         let end = value.windows(3).position(|bytes| bytes == b" : ");
 
