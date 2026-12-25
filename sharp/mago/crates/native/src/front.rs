@@ -2290,9 +2290,10 @@ impl<'program> Front<'program, '_> {
                     methods.push(declared);
                 }
                 ClassLikeMember::Property(read @ Property::Hooked(property))
-                    if property.hook_list.hooks.len() == 1
+                    // A class writes an `init` property as it builds its object, so only its `get` is a slot.
+                    if property.hook_list.hooks.iter().any(|hook| hook.name.value == b"get")
                         && property.hook_list.hooks.iter().all(|hook| {
-                            hook.name.value.eq_ignore_ascii_case(b"get")
+                            matches!(hook.name.value, b"get" | b"init")
                                 && matches!(hook.body, PropertyHookBody::Abstract(_))
                         }) =>
                 {
