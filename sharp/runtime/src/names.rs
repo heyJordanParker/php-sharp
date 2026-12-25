@@ -4,7 +4,6 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::collections::HashSet;
 use std::ffi::c_void;
 use std::sync::LazyLock;
 use std::sync::PoisonError;
@@ -194,7 +193,6 @@ struct Names {
     /// The classes the interpreter runs, whose objects all hold one table, so each object says its class by its place
     /// here.
     interpreted: Vec<Vec<u8>>,
-    above: HashSet<Vec<u8>>,
 }
 
 static NAMES: LazyLock<RwLock<Names>> = LazyLock::new(RwLock::default);
@@ -247,6 +245,12 @@ pub fn declare_interpreted(name: &[u8], parent: &[u8], above: &[Vec<u8>]) -> u32
     held.interpreted = true;
 
     declared
+}
+
+pub fn declare_interfaces(name: &[u8], above: &[Vec<u8>]) {
+    let mut names = NAMES.write().unwrap_or_else(PoisonError::into_inner);
+    let above = names.listed(above);
+    names.classes.entry(folded(name)).or_default().above = above;
 }
 
 /// Declares what makes objects of a declared class.
@@ -438,11 +442,22 @@ impl Names {
         true
     }
 
-    fn listed(&mut self, above: &[Vec<u8>]) -> Vec<Vec<u8>> {
-        let above: Vec<Vec<u8>> = above.iter().map(|name| folded(name)).collect();
-        self.above.extend(above.iter().cloned());
+    fn listed(&self, above: &[Vec<u8>]) -> Vec<Vec<u8>> {
+        let mut found: Vec<Vec<u8>> = above.iter().map(|name| folded(name)).collect();
+        for name in above {
+            if let Some(held) = self.classes.get(&folded(name)) {
+                found.extend(held.above.iter().cloned());
+            }
+        }
 
-        above
+        found
+    }
+
+    fn class_of(&self, object: &Reference) -> Option<&Vec<u8>> {
+        match object.declared() {
+            Some(declared) => self.interpreted.get(declared as usize),
+            None => self.tables.get(&table(object.object())),
+        }
     }
 
     /// The highest class above `class` that has the method for classes below it, which a protected call is checked
@@ -836,19 +851,27 @@ pub fn is_a(value: &Mixed, class: &[u8]) -> bool {
     held.is_some_and(|held| names.descends(held, &folded(class)))
 }
 
+pub const NO_CLASS_NAME: &str = "Class name must be a valid object or a string";
+
 #[must_use]
-pub fn knows(class: &[u8]) -> bool {
-    let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
-    let key = folded(class);
+pub fn instance_of(value: &Mixed, class: &Mixed) -> Option<bool> {
+    match class {
+        Mixed::String(name) => Some(is_a(value, name.strip_prefix(b"\\").unwrap_or(name))),
+        Mixed::Object(object) => {
+            let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
+            let name = names.class_of(object).cloned();
+            drop(names);
 
-    names.classes.contains_key(&key) || names.above.contains(&key)
+            Some(name.is_some_and(|name| is_a(value, &name)))
+        }
+        _ => None,
+    }
 }
-
 #[must_use]
 pub fn is_of_another(value: &Mixed, wanted: &[u8]) -> bool {
     matches!(value, Mixed::Object(_))
         && !wanted.is_empty()
-        && wanted.split(|byte| *byte == b'|').all(|class| knows(class) && !is_a(value, class))
+        && !wanted.split(|byte| *byte == b'|').any(|class| is_a(value, class))
 }
 
 /// Throws a new object of PHP's class of the name to the compiled code that runs this, or gives false where the program
@@ -1169,6 +1192,17 @@ pub extern "C" fn sharp_declare_function(name: Text, call: Call, context: *const
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn sharp_declare_interfaces(name: Text, above: Text) {
+    let (name, above) = (std::mem::ManuallyDrop::new(name), std::mem::ManuallyDrop::new(above));
+
+    declare_interfaces(&name, &parted(&above));
+}
+
+fn parted(names: &[u8]) -> Vec<Vec<u8>> {
+    names.split(|byte| *byte == b'|').filter(|name| !name.is_empty()).map(<[u8]>::to_vec).collect()
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn sharp_declare_class(
     name: Text,
     table: *const c_void,
@@ -1179,10 +1213,8 @@ pub extern "C" fn sharp_declare_class(
 ) {
     let (name, parent) = (std::mem::ManuallyDrop::new(name), std::mem::ManuallyDrop::new(parent));
     let above = std::mem::ManuallyDrop::new(above);
-    let above: Vec<Vec<u8>> =
-        above.split(|byte| *byte == b'|').filter(|name| !name.is_empty()).map(<[u8]>::to_vec).collect();
 
-    declare_class(&name, table, make, context, &parent, &above);
+    declare_class(&name, table, make, context, &parent, &parted(&above));
 }
 
 /// The bit of `sharp_declare_method`'s shape that says a method takes its object first.
