@@ -2137,16 +2137,42 @@ fn a_text_s_std_class_gives_php_s_answers() -> Result<(), Box<dyn std::error::Er
 #[cfg(feature = "llvm")]
 #[test]
 fn compiled_php_s_std_class_gives_php_s_answers() -> Result<(), Box<dyn std::error::Error>> {
-    let source = format!(
-        "<?php\n\nclass Made\n{{\n    public static function run(int $turns): int\n    {{\n{STD_CLASS}        return $turns;\n    }}\n}}\n"
-    );
-    let call = Expression::Call(FunctionId(1), vec![Expression::Int(1)]);
-    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source.as_bytes())], b"Made", b"run", 1)?;
-    functions.insert(0, printing(call));
+    let source = br"<?php
+
+class Made
+{
+    public static function run(int $turns): string
+    {
+        $o = new stdClass();
+        $o->name = 'Ada';
+        $o->count = 1;
+        $o->count += 2;
+        $o->count++;
+        $o->inner = new \stdClass;
+        $o->inner->word = $o->name . '!';
+        $said = $o->name . ' ' . $o->count . ' ' . $o->inner->word . PHP_EOL;
+        $said .= $o->missing;
+        foreach ($o as $name => $value) {
+            $said .= $name . ';';
+        }
+        $held = (array) $o->inner;
+        $said .= $held['word'] . PHP_EOL;
+        $said .= (isset($o->name) ? 'y' : 'n') . (isset($o->none) ? 'y' : 'n') . PHP_EOL;
+        unset($o->inner, $o->count);
+        $said .= (isset($o->inner) ? 'y' : 'n') . (isset($o->count) ? 'y' : 'n');
+        return $said;
+    }
+}
+";
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"run", 1)?;
+    let mut main = printing(Expression::Int(0));
+    main.body = vec![Statement::WriteLine(vec![Part::Value(Expression::Call(FunctionId(1), vec![Expression::Int(1)]))]),
+        Statement::Return(Some(Expression::Int(0)))];
+    functions.insert(0, main);
 
     let output = compiled(&Program { classes, functions, main: FunctionId(0) })?;
 
-    assert!(output.starts_with(STD_CLASS_STARTS) && output.ends_with(&format!("{STD_CLASS_ENDS}1\n")), "{output}");
+    assert!(output.starts_with(STD_CLASS_STARTS) && output.ends_with("Ada 4 Ada!\nname;count;inner;Ada!\nyn\nnn\n"), "{output}");
 
     Ok(())
 }
