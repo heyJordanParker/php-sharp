@@ -70,7 +70,7 @@ pub fn str_contains(text: &[u8], needle: &[u8]) -> bool {
 const TRIES: usize = 64;
 
 /// Where `needle` first starts in `text`: at the places its first byte is, which are few in most texts.
-fn find(text: &[u8], needle: &[u8]) -> Option<usize> {
+pub(crate) fn find(text: &[u8], needle: &[u8]) -> Option<usize> {
     let [first, .., last] = *needle else {
         return needle.first().map_or(Some(0), |&byte| memchr(byte, text));
     };
@@ -471,6 +471,7 @@ pub fn ltrim<'text>(text: &'text [u8], characters: Option<&[u8]>, warn: &mut War
 /// # Panics
 ///
 /// Panics when the answer is longer than memory can be, where PHP ends the program.
+#[inline]
 pub fn str_repeat(text: &[u8], times: i64) -> Result<Vec<u8>, ValueError> {
     let Ok(times) = usize::try_from(times) else {
         return Err(ValueError("str_repeat(): Argument #2 ($times) must be greater than or equal to 0"));

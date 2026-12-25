@@ -39,6 +39,7 @@ pub mod mixed;
 pub mod mt;
 pub mod names;
 pub mod network;
+pub mod normalizer;
 pub mod number;
 pub mod pack;
 pub mod pcre;
