@@ -574,6 +574,8 @@ pub struct Tables {
 struct Added {
     classes: Vec<mir::Class>,
     functions: Vec<Option<mir::Function>>,
+    /// The function that is the `==` of each enum with data that a comparison has asked for.
+    enum_equalities: HashMap<Instance, mir::FunctionId>,
 }
 
 #[derive(Debug)]
@@ -1548,8 +1550,11 @@ impl Tables {
             Concrete::Value(kind @ (Type::Int | Type::Float | Type::Bool | Type::Text)) => compare(*kind, left, right),
             Concrete::Object(held) => match self.equalities.get(held) {
                 Some(function) => mir::Expression::Call(*function, vec![left, right]),
-                None if self.templates.get(&held.class)?.kind == Kind::Enum => compare(Type::Object, left, right),
-                None => return None,
+                None => match self.templates.get(&held.class)?.kind {
+                    Kind::Enum => compare(Type::Object, left, right),
+                    Kind::Union => mir::Expression::Call(self.enum_equality(held)?, vec![left, right]),
+                    _ => return None,
+                },
             },
             Concrete::Tuple(elements) => {
                 let kinds: Vec<Type> = elements.iter().map(Concrete::kind).collect();
@@ -1575,6 +1580,10 @@ impl Tables {
             Concrete::List(element) => {
                 mir::Expression::Call(self.list_equality(kind.kind(), element)?, vec![left, right])
             }
+            // Two `Set`s are equal when they hold the same elements, in any order.
+            Concrete::Set(element) if matches!(element.kind(), Type::Int | Type::Text) => {
+                mir::Expression::Runtime("sharp_set_equals", Type::Bool, vec![left, right])
+            }
             Concrete::Nullable(held) => match held.as_ref() {
                 Concrete::Value(value @ (Type::Int | Type::Float | Type::Bool)) => compare(value.maybe(), left, right),
                 held => {
@@ -1592,6 +1601,54 @@ impl Tables {
             },
             _ => return None,
         })
+    }
+
+    /// The function that says whether two values of the enum with data hold the same case and equal values in it. An
+    /// enum that holds itself calls the function again.
+    fn enum_equality(&self, instance: &Instance) -> Option<mir::FunctionId> {
+        let instance = enum_of(&self.templates, instance).unwrap_or_else(|| instance.clone());
+        let found = self.added.lock().unwrap_or_else(PoisonError::into_inner).enum_equalities.get(&instance).copied();
+        if found.is_some() {
+            return found;
+        }
+        let number = self.number_function();
+        self.added.lock().unwrap_or_else(PoisonError::into_inner).enum_equalities.insert(instance.clone(), number);
+        let [left, right] = [0, 1].map(mir::Local);
+        let mut body = Vec::new();
+        for (tag, (name, _)) in (0..).zip(&self.templates.get(&instance.class)?.cases) {
+            let class = [instance.class.as_slice(), b"\\", &name.to_ascii_lowercase()].concat();
+            let case = Instance { class, arguments: instance.arguments.clone() };
+            let template = self.templates.get(&case.class)?;
+            // A case the program never holds has no class, and no value of it is ever compared.
+            let Some(info) = self.classes.get(&case) else {
+                continue;
+            };
+            let mut same = is_case(right, info.id, tag);
+            for (slot, (_, written)) in template.fields.iter().enumerate().skip(TAG + 1) {
+                let field = |local| mir::Expression::Field(Box::new(mir::Expression::Local(local)), info.id, slot);
+                let equal = self.equal(&written.with(&info.arguments)?, field(left), field(right))?;
+                same = mir::Expression::And(Box::new(same), Box::new(equal));
+            }
+            body.push(mir::Statement::If {
+                condition: is_case(left, info.id, tag),
+                then: vec![mir::Statement::Return(Some(same))],
+                otherwise: Vec::new(),
+            });
+        }
+        body.push(mir::Statement::Return(Some(mir::Expression::Bool(false))));
+        let name = format!("enum==${}", number.0).into_bytes();
+        let function = mir::Function {
+            name,
+            parameters: 2,
+            locals: vec![Type::Object; 2],
+            returns: Some(Type::Bool),
+            asynchronous: false,
+            yields: None,
+            body,
+        };
+        self.write_function(number, function);
+
+        Some(number)
     }
 
     /// The function that says whether two `List`s hold equal values in the same order.
@@ -4244,6 +4301,27 @@ impl<'program> Front<'program, '_> {
         class.is_some_and(|class| class.kind == Kind::Enum)
     }
 
+    /// The `==` of two values of one enum with data that declares none.
+    fn case_equality(&self, body: &Body<'_>, lhs: &Expression<'_>, rhs: &Expression<'_>) -> Option<mir::FunctionId> {
+        let held = |side| {
+            let instance = self.class_of(body, side)?;
+
+            Some(enum_of(&body.tables.templates, &instance).unwrap_or(instance))
+        };
+        let instance = held(lhs)?;
+        let template = body.tables.templates.get(&instance.class).filter(|template| template.kind == Kind::Union)?;
+        if held(rhs)? != instance || body.tables.equalities.contains_key(&instance) {
+            return None;
+        }
+        // Each case's class is noted as used, so the function has one to compare.
+        for (name, _) in &template.cases {
+            let class = [instance.class.as_slice(), b"\\", &name.to_ascii_lowercase()].concat();
+            self.info(body.tables, &Instance { class, arguments: instance.arguments.clone() })?;
+        }
+
+        body.tables.enum_equality(&instance)
+    }
+
     /// Whether `expression` is read as an interface that only enums with no data implement, none declaring `==`, so two
     /// of its values are equal when they are the same case.
     fn holds_plain_cases(&self, body: &Body<'_>, expression: &Expression<'_>) -> bool {
@@ -5636,6 +5714,14 @@ impl<'program> Front<'program, '_> {
                     {
                         if self.may_be_null(body, binary.lhs) || self.may_be_null(body, binary.rhs) {
                             return self.refuse(expression, "An `==` of a struct that may be null");
+                        }
+                        if let Some(function) = self.case_equality(body, binary.lhs, binary.rhs) {
+                            let equal = mir::Expression::Call(function, vec![lhs, rhs]);
+
+                            return Ok(match operator {
+                                BinaryOperator::NotEqual(_) => mir::Expression::Unary(mir::Unary::Not, Box::new(equal)),
+                                _ => equal,
+                            });
                         }
                         let instance = self
                             .class_of(body, binary.lhs)
