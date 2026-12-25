@@ -5041,13 +5041,122 @@ OUTPUT
 echo "The native program's struct equality ran as expected."
 }
 
+# An emit runs each listener of the event, or of an interface it has, on a new object, by the class's name.
+emit_program() {
+cd "$project"
+"$sharp" new console emit-app
+cd emit-app
+cat > app/OrderEvent.sharp <<'SHARP'
+namespace App;
+
+internal interface OrderEvent { int orderId { get; } }
+SHARP
+cat > app/OrderPaid.sharp <<'SHARP'
+namespace App;
+
+internal event OrderPaid(int orderId, string by) : OrderEvent;
+SHARP
+cat > app/OrderShipped.sharp <<'SHARP'
+namespace App;
+
+internal event OrderShipped(int orderId) : OrderEvent;
+SHARP
+cat > app/Unheard.sharp <<'SHARP'
+namespace App;
+
+internal event Unheard();
+SHARP
+cat > app/Zed.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+internal class Zed
+{
+    public Zed(private Console console) {}
+
+    internal void paid(OrderPaid e) on OrderPaid { this.console.writeLine(`zed paid ${e.by}`); }
+}
+SHARP
+cat > app/Alpha.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+internal class Alpha
+{
+    private int heard = 0;
+
+    public Alpha(private Console console) {}
+
+    internal void all(OrderEvent e) on OrderEvent {
+        this.heard = this.heard + 1;
+        this.console.writeLine(`alpha heard ${e.orderId} ${this.heard}`);
+    }
+
+    internal async void both() on OrderPaid, OrderShipped { this.console.writeLine("alpha either"); }
+}
+SHARP
+cat > app/Fails.sharp <<'SHARP'
+namespace App;
+
+internal class Fails
+{
+    internal void paid(OrderPaid e) on OrderPaid {
+        if (e.orderId > 1) {
+            throw new ArgumentException(`no ${e.orderId}`);
+        }
+    }
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public async void main()
+    {
+        this.console.writeLine("start");
+        await emit new OrderPaid(1, "ann");
+        this.console.writeLine("after one");
+        await emit new OrderShipped(1);
+        await emit new Unheard();
+        try {
+            await emit new OrderPaid(2, "bo");
+        } catch (ArgumentException failure) {
+            this.console.writeLine(failure.getMessage());
+        }
+    }
+}
+SHARP
+"$sharp" debug native "$project/emit" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/emit" > emit.out
+diff - emit.out <<'OUTPUT'
+start
+alpha heard 1 1
+alpha either
+zed paid ann
+after one
+alpha heard 1 1
+alpha either
+alpha heard 2 1
+alpha either
+no 2
+OUTPUT
+echo "The native program's listeners ran as expected."
+}
+
 # Each program above is a project of its own, so they run at once, as many as sharp/bin/jobs prints. What each said
 # prints in the order above.
 jobs="$("$root/sharp/bin/jobs")"
 mkfifo "$project/slots"
 exec 9<> "$project/slots"
 for ((slot = 0; slot < jobs; slot++)); do echo >&9; done
-programs=(commands async cycles web inherit collections any transaction parse getters accessors values tuples backed union status power members json objects cases gstat named variants library indexer yield paused closing closed headers labels database unions equality numbers literals priority shown plain enumeq events machine serialize unioneq)
+programs=(commands async cycles web inherit collections any transaction parse getters accessors values tuples backed union status power members json objects cases gstat named variants library indexer yield paused closing closed headers labels database unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit)
 running=()
 for program in "${programs[@]}"; do
   read -r -u 9
