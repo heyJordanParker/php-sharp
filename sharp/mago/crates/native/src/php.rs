@@ -2440,9 +2440,6 @@ impl<'program> Front<'program> {
             {
                 return self.script_assign(body, expression, assignment.lhs, None, assignment.rhs);
             }
-            Expression::Assignment(assignment) if matches!(assignment.operator, AssignmentOperator::Coalesce(_)) => {
-                return self.coalesce_assigned(body, assignment.lhs, assignment.rhs);
-            }
             Expression::Assignment(assignment)
                 if matches!(assignment.operator, AssignmentOperator::Assign(_))
                     && matches!(assignment.lhs, Expression::Array(_) | Expression::List(_)) =>

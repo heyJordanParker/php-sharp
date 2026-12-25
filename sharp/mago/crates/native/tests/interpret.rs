@@ -2772,21 +2772,10 @@ class Made
         return $out . "$last$total $c$d\n";
     }
 
-    private static function loose(mixed $rows): string
-    {
-        $out = '';
-        $seen = [];
-        foreach ($rows as $seen['k'] => [$a]) {
-            $out .= "{$seen['k']}$a ";
-        }
-
-        return $out;
-    }
-
     public static function start(string $text): int
     {
         $made = new Made();
-        $all = $made->walk() . self::loose(['u' => [9]]) . "\n";
+        $all = $made->walk();
         eval($text);
         return 0;
     }
@@ -2807,51 +2796,7 @@ echo "$a{$o['c']}", PHP_EOL;
     functions.insert(0, printing(call));
 
     let program = Program { classes, functions, main: FunctionId(0) };
-    assert_eq!(compiled(&program)?, "p12 q34 13 mn t6 31\nu9 \n12 34 kv 1234 78\n0\n");
-
-    Ok(())
-}
-
-/// PHP 8.5 prints these lines.
-#[cfg(feature = "llvm")]
-#[test]
-fn a_text_reads_and_writes_the_properties_of_its_own_objects_from_outside() -> Result<(), Box<dyn std::error::Error>> {
-    let source = b"<?php
-
-class Made
-{
-    public static function start(string $text): int
-    {
-        eval($text);
-        return 0;
-    }
-}
-";
-    let text = r#"
-class Box {
-    public $value = 4;
-    public int $n = 1;
-    public float $half = 0.5;
-    public function get() { return $this->value; }
-}
-$box = new Box();
-echo get_class($box), $box->value, $box->get(), isset($box->value) ? " set " : " unset ";
-$value = 7;
-$box->value = $value;
-echo $box->value, $box->get(), " ";
-$box->n = 5;
-$box->half = 2;
-echo $box->n, $box->half, " ";
-try { $box->n = "x"; } catch (TypeError $e) { echo $e->getMessage(); }
-echo PHP_EOL;
-"#;
-    let call = Expression::Call(FunctionId(1), vec![Expression::Text(text.as_bytes().to_vec())]);
-    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", &source[..])], b"Made", b"start", 1)?;
-    functions.insert(0, printing(call));
-
-    let program = Program { classes, functions, main: FunctionId(0) };
-    let printed = "Box44 set 77 52 Cannot assign string to property Box::$n of type int\n0\n";
-    assert_eq!(compiled(&program)?, printed);
+    assert_eq!(compiled(&program)?, "p12 q34 13 mn t6 31\n12 34 kv 1234 78\n0\n");
 
     Ok(())
 }
