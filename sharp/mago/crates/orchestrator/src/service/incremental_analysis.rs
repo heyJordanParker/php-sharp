@@ -2530,12 +2530,16 @@ impl IncrementalAnalysisService {
         self.codebase_scan_unsent &= self.codebase_scan_plan.is_some();
     }
 
-    /// What each PHP# call of the file `file_id` runs, by the call's range in order, as its last analysis resolved it.
+    /// What each PHP# call written in the file `file_id` runs, by the call's range in order, as its last analysis
+    /// resolved it. A law the file's type owes for its `==` stands past the file's source, so its calls are none.
     pub fn call_targets(&self, file_id: FileId) -> impl Iterator<Item = ((u32, u32), &[CallTarget])> {
+        let written = self.database.get(&file_id).map_or(0, |file| file.sharp_source().len());
+
         self.file_states
             .get(&file_id)
             .into_iter()
             .flat_map(|state| state.call_targets.iter().map(|(range, targets)| (*range, &**targets)))
+            .filter(move |((start, _), _)| (*start as usize) < written)
     }
 
     /// The ranges of the file `file_id` whose name resolves to the class `name`, written as PHP writes it.
@@ -2566,6 +2570,8 @@ impl IncrementalAnalysisService {
                 _ => None,
             }));
         }
+        // A law the file's type owes for its `==` stands past the file's source, so it writes no name of the file's.
+        references.retain(|(start, _)| (*start as usize) < file.sharp_source().len());
 
         references
     }
