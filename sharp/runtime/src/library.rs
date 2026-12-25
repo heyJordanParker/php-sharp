@@ -1028,6 +1028,46 @@ const FUNCTIONS: &[(&str, Function)] = &[
 
         Ok(Mixed::Int(text.len() as i64))
     }),
+    ("str_split(string $string, int $length=)", |a| {
+        let text = bytes(at(a, 0));
+        let pieces = string::str_split(&text, a.get(1).map_or(1, int)).map_err(value_error)?;
+
+        Ok(Mixed::Array(Array::list(pieces.map(Mixed::text))))
+    }),
+    ("addslashes(string $string)", |a| Ok(written(string::addslashes(&bytes(at(a, 0)))))),
+    ("stripslashes(string $string)", |a| Ok(written(string::stripslashes(&bytes(at(a, 0)))))),
+    ("quotemeta(string $string)", |a| Ok(written(string::quotemeta(&bytes(at(a, 0)))))),
+    ("str_rot13(string $string)", |a| Ok(written(string::str_rot13(&bytes(at(a, 0)))))),
+    ("nl2br(string $string, bool $use_xhtml=)", |a| {
+        Ok(written(string::nl2br(&bytes(at(a, 0)), a.get(1).is_none_or(Mixed::to_bool))))
+    }),
+    ("substr_compare(string $haystack, string $needle, int $offset, ?int $length=, bool $case_insensitive=)", |a| {
+        let (text, other) = (bytes(at(a, 0)), bytes(at(a, 1)));
+        let caseless = a.get(4).is_some_and(Mixed::to_bool);
+        let order = string::substr_compare(&text, &other, int(at(a, 2)), given(a, 3).map(int), caseless);
+
+        order.map(Mixed::Int).map_err(value_error)
+    }),
+    ("hex2bin(string $string)", |a| {
+        Ok(or_false(match string::hex2bin(&bytes(at(a, 0))) {
+            Ok(read) => Some(written(read)),
+            Err(string::NotHex::OddLength) => {
+                names::warn("hex2bin(): Hexadecimal input string must have an even length");
+                None
+            }
+            Err(string::NotHex::Digit) => {
+                names::warn("hex2bin(): Input string must be hexadecimal string");
+                None
+            }
+        }))
+    }),
+    ("stristr(string $haystack, string $needle, bool $before_needle=)", |a| {
+        let (text, needle) = (bytes(at(a, 0)), bytes(at(a, 1)));
+        let found = string::stristr(&text, &needle, a.get(2).is_some_and(Mixed::to_bool));
+
+        Ok(or_false(found.map(Mixed::text)))
+    }),
+    ("soundex(string $string)", |a| Ok(Mixed::text(&string::soundex(&bytes(at(a, 0)))))),
     ("chunk_split(string $string, int $length=, string $separator=)", |a| {
         let length = a.get(1).map_or(76, int);
         let end = optional(a, 2).unwrap_or_else(|| b"\r\n".to_vec());

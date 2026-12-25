@@ -359,6 +359,13 @@ foreach (['short' => $short, 'long' => $long] as $size => $data) {
     run('ucfirst', $size, 'ucfirst($data)', $given, $same);
     run('ucwords', $size, 'ucwords($data)', $given, $same);
     run('preg_quote', $size, 'preg_quote($data)', $given, $same);
+    run('str_split', $size, 'str_split($data, 3)', $given);
+    foreach (['addslashes', 'stripslashes', 'quotemeta', 'str_rot13', 'nl2br', 'soundex'] as $name) {
+        run($name, $size, "$name(\$data)", $given, $same);
+    }
+    run('substr_compare', $size, "substr_compare(\$data, 'Hello', 0, 5)", $given, $same);
+    run('hex2bin', $size, 'hex2bin($hex)', ['hex' => bin2hex($given['data'])]);
+    run('stristr', $size, "stristr(\$data, 'WORLD')", $given, $same);
 }
 foreach (['short' => '/etc/hosts', 'long' => '/tmp/' . str_repeat('a', 200)] as $size => $path) {
     run('basename', $size, 'basename($path)', ['path' => $path], $same);
