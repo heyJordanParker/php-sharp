@@ -1773,6 +1773,64 @@ try { fread($m, 0); } catch (ValueError $e) { echo $e->getMessage(), \"\\n\"; }
     Ok(())
 }
 
+/// PHP 8.5 prints these.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_text_reads_and_writes_json_as_php_does() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Made
+{
+    public static function run(string $view): int
+    {
+        require $view;
+        return 0;
+    }
+}
+";
+    let text = "<?php
+echo json_encode([1, 'a' => 2.5]), ';', json_last_error(), ';', json_last_error_msg(), \"\\n\";
+var_export(json_encode(\"\\xff\"));
+echo ';', json_last_error(), ';', json_last_error_msg(), \"\\n\";
+var_export(json_decode('{\"a\":[1,true,null,\"x\"]}', true));
+echo ';', json_last_error(), \"\\n\";
+var_export(json_decode('[1,', true));
+echo ';', json_last_error(), ';', json_last_error_msg(), \"\\n\";
+var_export(json_decode('[[1]]', true, 1));
+echo ';', json_last_error(), \"\\n\";
+var_export(json_decode('[5]'));
+echo \"\\n\";
+var_export(json_decode('{\"b\":1}', null, 512, 1));
+echo \"\\n\";
+echo json_validate('{}') ? 'valid' : 'bad', ';', json_validate('{') ? 'valid' : 'bad', ';', json_last_error(), \"\\n\";
+try { json_decode('nope', false, 512, 4194304); } catch (JsonException $e) { echo $e->getMessage(), ';', $e->getCode(), ';', json_last_error(), \"\\n\"; }
+try { json_encode(\"\\xff\", 4194304); } catch (JsonException $e) { echo $e->getMessage(), ';', $e->getCode(), \"\\n\"; }
+try { json_decode('1', true, 0); } catch (ValueError $e) { echo $e->getMessage(), \"\\n\"; }
+try { json_validate('1', 0); } catch (ValueError $e) { echo $e->getMessage(), \"\\n\"; }
+";
+    let folder = tempfile::tempdir()?;
+    let view = folder.path().join("view.php");
+    std::fs::write(&view, text)?;
+    let path = view.as_os_str().as_encoded_bytes().to_vec();
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(path)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"run", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0) };
+    let said = concat!(
+        "{\"0\":1,\"a\":2.5};0;No error\n",
+        "false;5;Malformed UTF-8 characters, possibly incorrectly encoded\n",
+        "array (\n  'a' => \n  array (\n    0 => 1,\n    1 => true,\n    2 => NULL,\n    3 => 'x',\n  ),\n);0\n",
+        "NULL;4;Syntax error\nNULL;1\narray (\n  0 => 5,\n)\narray (\n  'b' => 1,\n)\n",
+        "valid;bad;4\nSyntax error;4;4\nMalformed UTF-8 characters, possibly incorrectly encoded;5\n",
+        "json_decode(): Argument #3 ($depth) must be greater than 0\n",
+        "json_validate(): Argument #2 ($depth) must be greater than 0\n0\n",
+    );
+    assert_eq!(compiled(&program)?, said);
+
+    Ok(())
+}
+
 /// PHP 8.5 prints this line.
 #[cfg(feature = "llvm")]
 #[test]
