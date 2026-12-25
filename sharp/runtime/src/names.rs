@@ -208,8 +208,6 @@ struct Class {
     methods: HashMap<Vec<u8>, Method>,
     /// The constants, by their names, which PHP reads in their own case.
     constants: HashMap<Vec<u8>, Constant>,
-    /// The interfaces it implements, or that it extends where it is one.
-    interfaces: Vec<Vec<u8>>,
     /// Whether the interpreter runs it, so its objects are no compiled ones.
     interpreted: bool,
 }
@@ -225,6 +223,7 @@ struct Names {
     /// The classes the interpreter runs, whose objects all hold one table, so each object says its class by its place
     /// here.
     interpreted: Vec<Vec<u8>>,
+    /// Every name a declared class or interface is below.
     above: HashSet<Vec<u8>>,
 }
 
@@ -280,6 +279,12 @@ pub fn declare_interpreted(name: &[u8], parent: &[u8], above: &[Vec<u8>]) -> u32
     held.interpreted = true;
 
     declared
+}
+
+pub fn declare_interfaces(name: &[u8], above: &[Vec<u8>]) {
+    let mut names = NAMES.write().unwrap_or_else(PoisonError::into_inner);
+    let above = names.listed(above);
+    names.classes.entry(folded(name)).or_default().above = above;
 }
 
 /// Declares what makes objects of a declared class.
@@ -345,16 +350,6 @@ pub fn declare_constant(
     let callable = Callable { call, context };
     let constant = Constant { visibility, declared_by: declared_by.to_vec(), case, callable };
     held.constants.insert(name.to_vec(), constant);
-}
-
-/// Declares the interfaces a class implements, or an interface extends.
-pub fn declare_interfaces(class: &[u8], interfaces: &[&[u8]]) {
-    let mut names = NAMES.write().unwrap_or_else(PoisonError::into_inner);
-    let held = names.classes.entry(folded(class)).or_default();
-    if held.name.is_empty() {
-        held.name = class.to_vec();
-    }
-    held.interfaces = interfaces.iter().map(|interface| folded(interface)).collect();
 }
 
 /// The class's constant of the name: its own, or one it has from a parent or an interface, which a private one is not.
@@ -519,10 +514,22 @@ impl Names {
     }
 
     fn listed(&mut self, above: &[Vec<u8>]) -> Vec<Vec<u8>> {
-        let above: Vec<Vec<u8>> = above.iter().map(|name| folded(name)).collect();
-        self.above.extend(above.iter().cloned());
+        let mut found: Vec<Vec<u8>> = above.iter().map(|name| folded(name)).collect();
+        for name in above {
+            if let Some(held) = self.classes.get(&folded(name)) {
+                found.extend(held.above.iter().cloned());
+            }
+        }
+        self.above.extend(found.iter().cloned());
 
-        above
+        found
+    }
+
+    fn class_of(&self, object: &Reference) -> Option<&Vec<u8>> {
+        match object.declared() {
+            Some(declared) => self.interpreted.get(declared as usize),
+            None => self.tables.get(&table(object.object())),
+        }
     }
 
     /// The constant of the name that the class of the folded name `key` declares, or takes from above it.
@@ -533,7 +540,7 @@ impl Names {
         {
             return Some(found);
         }
-        let above = std::iter::once(&class.parent).filter(|parent| !parent.is_empty()).chain(&class.interfaces);
+        let above = std::iter::once(&class.parent).filter(|parent| !parent.is_empty()).chain(&class.above);
 
         above.into_iter().find_map(|above| self.constant(above, name, false))
     }
@@ -1056,6 +1063,24 @@ pub fn is_a(value: &Mixed, class: &[u8]) -> bool {
     held.is_some_and(|held| names.descends(held, &names.named(class)))
 }
 
+pub const NO_CLASS_NAME: &str = "Class name must be a valid object or a string";
+
+#[must_use]
+pub fn instance_of(value: &Mixed, class: &Mixed) -> Option<bool> {
+    match class {
+        Mixed::String(name) => Some(is_a(value, name.strip_prefix(b"\\").unwrap_or(name))),
+        Mixed::Object(object) => {
+            let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
+            let name = names.class_of(object).cloned();
+            drop(names);
+
+            Some(name.is_some_and(|name| is_a(value, &name)))
+        }
+        _ => None,
+    }
+}
+
+/// Whether a class or an interface of the name is declared.
 #[must_use]
 pub fn knows(class: &[u8]) -> bool {
     let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
@@ -1067,7 +1092,7 @@ pub fn knows(class: &[u8]) -> bool {
 pub fn is_of_another(value: &Mixed, wanted: &[u8]) -> bool {
     matches!(value, Mixed::Object(_))
         && !wanted.is_empty()
-        && wanted.split(|byte| *byte == b'|').all(|class| knows(class) && !is_a(value, class))
+        && !wanted.split(|byte| *byte == b'|').any(|class| is_a(value, class))
 }
 
 /// Throws a new object of PHP's class of the name to the compiled code that runs this, or gives false where the program
@@ -1419,6 +1444,17 @@ pub extern "C" fn sharp_declare_function(name: Text, call: Call, context: *const
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn sharp_declare_interfaces(name: Text, above: Text) {
+    let (name, above) = (std::mem::ManuallyDrop::new(name), std::mem::ManuallyDrop::new(above));
+
+    declare_interfaces(&name, &parted(&above));
+}
+
+fn parted(names: &[u8]) -> Vec<Vec<u8>> {
+    names.split(|byte| *byte == b'|').filter(|name| !name.is_empty()).map(<[u8]>::to_vec).collect()
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn sharp_declare_class(
     name: Text,
     table: *const c_void,
@@ -1429,10 +1465,8 @@ pub extern "C" fn sharp_declare_class(
 ) {
     let (name, parent) = (std::mem::ManuallyDrop::new(name), std::mem::ManuallyDrop::new(parent));
     let above = std::mem::ManuallyDrop::new(above);
-    let above: Vec<Vec<u8>> =
-        above.split(|byte| *byte == b'|').filter(|name| !name.is_empty()).map(<[u8]>::to_vec).collect();
 
-    declare_class(&name, table, make, context, &parent, &above);
+    declare_class(&name, table, make, context, &parent, &parted(&above));
 }
 
 /// The bit of `sharp_declare_method`'s shape that says a method takes its object first.
@@ -1486,21 +1520,6 @@ pub extern "C" fn sharp_declare_constant(
 
 /// # Safety
 ///
-/// `interfaces` points at `count` names.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn sharp_declare_interfaces(class: Text, interfaces: *const Text, count: usize) {
-    let interfaces = if count == 0 {
-        &[]
-    } else {
-        // SAFETY: the caller's contract above.
-        unsafe { std::slice::from_raw_parts(interfaces, count) }
-    };
-    let interfaces: Vec<&[u8]> = interfaces.iter().map(|interface| &**interface).collect();
-    declare_interfaces(&std::mem::ManuallyDrop::new(class), &interfaces);
-}
-
-/// # Safety
-///
 /// `fields` points at `count` fields.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sharp_declare_fields(class: Text, fields: *const Field, count: usize) {
@@ -1520,6 +1539,31 @@ pub unsafe extern "C" fn sharp_declare_fields(class: Text, fields: *const Field,
 pub unsafe extern "C" fn sharp_call_function(name: Text, arguments: *const Words, count: usize) -> Words {
     // SAFETY: the caller's contract above.
     call_function(&std::mem::ManuallyDrop::new(name), unsafe { given(arguments, count) })
+}
+
+/// Calls what the first value is, with the others, from code of the class `from`, or throws PHP's `Error`.
+///
+/// # Safety
+///
+/// `arguments` points at `count` values, the callee first, each holder of which this takes.
+///
+/// # Panics
+///
+/// Panics where the program has no compiled `Error`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_call_value(arguments: *const Words, count: usize, from: Text) -> Words {
+    let from = std::mem::ManuallyDrop::new(from);
+    // SAFETY: the caller's contract above.
+    let mut given = unsafe { given(arguments, count) }.iter().map(|words| unsafe { words.take() });
+    let callee = given.next().unwrap_or(Mixed::Null);
+    let passed: Vec<Mixed> = given.collect();
+    crate::library::declare();
+
+    Words::new(call_from(&callee, passed, &from, &from).unwrap_or_else(|| {
+        assert!(raise(b"error", "Value not callable"), "Value not callable");
+
+        Mixed::Null
+    }))
 }
 
 /// # Safety

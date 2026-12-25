@@ -280,7 +280,9 @@ impl Writer<'_> {
             Expression::Local(local) | Expression::Assign(local, _) | Expression::Replace(local, _) => {
                 self.local(*local)?.file
             }
-            Expression::Then(_, value) | Expression::At(_, value) => self.file_of(value)?,
+            Expression::Then(_, value) | Expression::At(_, value) | Expression::Around(_, value, _) => {
+                self.file_of(value)?
+            }
             Expression::Conditional(_, then, _) => self.file_of(then)?,
             Expression::Cast(kind, _) => file(*kind)?,
             Expression::Call(function, _) => {
@@ -844,6 +846,11 @@ impl Writer<'_> {
                 self.write_to(value, local)?;
                 self.copy(into, local.at);
             }
+            Expression::Around(before, value, after) => {
+                self.statements(before)?;
+                self.write_to(value, into)?;
+                self.statements(after)?;
+            }
             Expression::Replace(local, value) => {
                 let local = self.local(*local)?;
                 let new = Slot { file: local.file, at: self.take(local.file)? };
@@ -1130,10 +1137,10 @@ impl Writer<'_> {
                 let (name, told) = (self.text(class), self.text(told));
                 self.instructions.push(Instruction::Instance { to, from, name, told });
             }
-            Expression::InstanceOf(value, _, class) => {
+            Expression::InstanceOf(value, class) => {
                 let from = self.operand(value)?;
-                let name = self.text(class);
-                self.instructions.push(Instruction::InstanceOf { to, from, name });
+                let class = self.operand(class)?;
+                self.instructions.push(Instruction::InstanceOf { to, from, class });
             }
             Expression::Checked(types, value, told, classes) => {
                 let types = u16::try_from(*types).map_err(|_| "A check of more types than PHP has")?;

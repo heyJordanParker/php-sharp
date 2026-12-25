@@ -313,7 +313,7 @@ fn type_written(hint: &Hint<'_>) -> Vec<u8> {
 /// Whether a declared type is held as a value of any type, which is checked where it is declared.
 fn is_checked(hint: &Hint<'_>) -> bool {
     if let Hint::Identifier(name) = hint {
-        return classes::is_std_class(name.value());
+        return classes::is_std_class(name.value()) || is_closure(name.value());
     }
     matches!(
         hint,
@@ -328,6 +328,10 @@ fn is_checked(hint: &Hint<'_>) -> bool {
             | Hint::Object(_)
             | Hint::Intersection(_)
     )
+}
+
+fn is_closure(name: &[u8]) -> bool {
+    name.strip_prefix(b"\\").unwrap_or(name).eq_ignore_ascii_case(b"Closure")
 }
 
 /// A value's type, and for an object the class it is, which is one of `Front::classes`.
@@ -438,6 +442,8 @@ struct Body {
     unset: HashSet<usize>,
     /// Where a method that runs text holds its variables for it.
     scope: Option<scope::Scope>,
+    /// The expressions already in a local, by where they stand, which run once however often they are read.
+    held: HashMap<(u32, u32), (mir::Local, Type)>,
 }
 
 impl Body {
@@ -697,7 +703,7 @@ impl<'program> Front<'program> {
                 break (tables, signatures);
             }
         };
-        let classes = self
+        let mut classes: Vec<mir::Class> = self
             .used
             .iter()
             .zip(tables)
@@ -721,6 +727,7 @@ impl<'program> Front<'program> {
                         inherited,
                         parent,
                         above,
+                        interface: false,
                         restricted,
                         signatures: Vec::new(),
                     };
@@ -759,11 +766,20 @@ impl<'program> Front<'program> {
                     inherited,
                     parent,
                     above: self.above(used.declared),
+                    interface: false,
                     restricted,
                     signatures: signatures.remove(&used.declared).unwrap_or_default(),
                 }
             })
             .collect();
+        for lambda in &self.lambdas {
+            if let Some(class) = classes.get_mut(lambda.class.0) {
+                class.name.clone_from(&lambda.name);
+            }
+        }
+        if self.runs_text {
+            classes.extend(self.interfaces());
+        }
 
         Ok((classes, functions))
     }
@@ -816,6 +832,11 @@ impl<'program> Front<'program> {
                 taken.push((function, self.taken(held, method)?));
             }
             signatures.insert(declared, taken);
+        }
+        for lambda in &self.lambdas {
+            if let Some(used) = self.used.get(lambda.class.0) {
+                signatures.insert(used.declared, vec![(lambda.invoke, lambda.taken.clone())]);
+            }
         }
 
         Ok(signatures)
@@ -960,6 +981,7 @@ impl<'program> Front<'program> {
             Some(Hint::String(_)) => Type::Text,
             Some(Hint::Array(_)) => Type::Array,
             Some(Hint::Self_(_) | Hint::Static(_)) => return Ok((Type::Object, Some(self.class))),
+            Some(Hint::Identifier(name)) if is_closure(name.value()) => Type::Mixed,
             Some(Hint::Identifier(name)) => match self.class_at(name) {
                 Some(class) => return Ok((Type::Object, Some(class))),
                 None if classes::is_std_class(name.value()) => Type::Mixed,
@@ -1023,6 +1045,15 @@ impl<'program> Front<'program> {
                 found.push(held.full.to_vec());
             }
             found.extend(held.implements.iter().map(|name| name.strip_prefix(b"\\").unwrap_or(name).to_vec()));
+            if held.name == b"Closure" {
+                found.push(b"Closure".to_vec());
+            }
+            if held.enumeration.is_some() {
+                found.push(b"UnitEnum".to_vec());
+                if self.cases_of(at).first().is_some_and(|case| matches!(case.item, EnumCaseItem::Backed(_))) {
+                    found.push(b"BackedEnum".to_vec());
+                }
+            }
             if self.find_method(at, b"__toString").is_some() {
                 found.push(b"Stringable".to_vec());
             }
@@ -1041,50 +1072,48 @@ impl<'program> Front<'program> {
     fn instance_of(&mut self, body: &mut Body, binary: &Binary<'_>) -> Result<(mir::Expression, Type), Unsupported> {
         let named = |at: usize| self.classes[at].full.to_vec();
         let name = match binary.rhs {
-            Expression::Self_(_) => named(self.text),
-            Expression::Static(_) => named(self.class),
+            Expression::Self_(_) => Some(named(self.text)),
+            Expression::Static(_) => Some(named(self.class)),
             Expression::Identifier(identifier) => {
                 let unit = self.classes[self.text].unit;
                 let name = full_name(&self.names[unit], identifier);
-                name.strip_prefix(b"\\").unwrap_or(name).to_vec()
+                Some(name.strip_prefix(b"\\").unwrap_or(name).to_vec())
             }
             Expression::Parent(_) => match self.parent_of(self.text)? {
-                Some(parent) => named(parent),
+                Some(parent) => Some(named(parent)),
                 None => return self.refuse(binary.rhs, "A `parent` of a class that extends none"),
             },
-            _ => return self.refuse(binary.rhs, "A computed class"),
+            _ => None,
         };
-        if name.eq_ignore_ascii_case(b"Closure") {
-            return self.refuse(binary, "An `instanceof` of a closure");
-        }
         let (value, kind) = self.value(body, binary.lhs)?;
-        let mut ids = Vec::new();
-        let classes = if self.script { 0 } else { self.classes.len() };
-        for declared in 0..classes {
-            let is = self.classes[declared].full.eq_ignore_ascii_case(&name)
-                || self.above(declared).iter().any(|above| above.eq_ignore_ascii_case(&name));
-            if !is || self.is_interface(declared) {
-                continue;
+        let value = boxed(kind, value);
+        let class = match name {
+            Some(name) => boxed(Type::Text, mir::Expression::Text(name)),
+            None => {
+                self.raises = true;
+                self.value_of(body, binary.rhs, Type::Mixed)?
             }
-            if self.classes[declared].enumeration.is_some() {
-                return self.refuse(binary, "An `instanceof` an enum answers");
-            }
-            ids.push(self.use_class(declared)?);
-        }
+        };
 
-        Ok((mir::Expression::InstanceOf(Box::new(boxed(kind, value)), ids, name), Type::Bool))
+        Ok((mir::Expression::InstanceOf(Box::new(value), Box::new(class)), Type::Bool))
     }
 
-    fn checked_classes(&mut self, hint: Option<&Hint<'_>>) -> Result<Vec<u8>, Unsupported> {
-        let classes = self.script_classes(hint)?;
-        for name in classes.split(|byte| *byte == b'|') {
-            let object = |at: &usize| !self.is_interface(*at) && self.classes[*at].enumeration.is_none();
-            if let Some(declared) = self.class_named(name).filter(object) {
-                self.use_class(declared)?;
-            }
-        }
-
-        Ok(classes)
+    fn interfaces(&self) -> impl Iterator<Item = mir::Class> {
+        (0..self.classes.len()).filter(|at| self.is_interface(*at)).map(|at| mir::Class {
+            name: self.classes[at].full.to_vec(),
+            above: self.above(at),
+            interface: true,
+            fields: Vec::new(),
+            methods: Vec::new(),
+            cases: Vec::new(),
+            exception: None,
+            cyclic: false,
+            properties: Vec::new(),
+            inherited: Vec::new(),
+            parent: Vec::new(),
+            restricted: Vec::new(),
+            signatures: Vec::new(),
+        })
     }
 
     /// The check of a value against the declared types `mask` names, whose `TypeError` says `told`.
@@ -1571,7 +1600,7 @@ impl<'program> Front<'program> {
                         let check = self.check_of(property.hint.as_ref());
                         let written = property.hint.as_ref().map_or_else(Vec::new, type_written);
                         let classes = match check {
-                            Some(_) => self.checked_classes(property.hint.as_ref())?,
+                            Some(_) => self.script_classes(property.hint.as_ref())?,
                             None => Vec::new(),
                         };
                         let private = private(property.modifiers.as_slice());
@@ -1601,7 +1630,7 @@ impl<'program> Front<'program> {
                         let check = self.check_of(parameter.hint.as_ref());
                         let written = parameter.hint.as_ref().map_or_else(Vec::new, type_written);
                         let classes = match check {
-                            Some(_) => self.checked_classes(parameter.hint.as_ref())?,
+                            Some(_) => self.script_classes(parameter.hint.as_ref())?,
                             None => Vec::new(),
                         };
                         let private = private(parameter.modifiers.as_slice());
@@ -1685,7 +1714,7 @@ impl<'program> Front<'program> {
                 let told = told_argument(&of, parameter, position);
                 let mut checked = self.check(mask, mir::Expression::Local(local), &told);
                 if let mir::Expression::Checked(.., classes) = &mut checked {
-                    *classes = self.checked_classes(parameter.hint.as_ref())?;
+                    *classes = self.script_classes(parameter.hint.as_ref())?;
                 }
                 statements.push(mir::Statement::Set(local, checked));
             }
@@ -1694,7 +1723,7 @@ impl<'program> Front<'program> {
         if let Some(hint) = &method.return_type_hint {
             body.told = told_return(&self.method_written(class, method), &hint.hint);
             if body.checked.is_some() {
-                body.returned = self.checked_classes(Some(&hint.hint))?;
+                body.returned = self.script_classes(Some(&hint.hint))?;
             }
         }
         let generator = self.script && generator::yields(Node::Method(method));
@@ -2448,6 +2477,9 @@ impl<'program> Front<'program> {
             {
                 return self.script_assign(body, expression, assignment.lhs, None, assignment.rhs);
             }
+            Expression::Assignment(assignment) if matches!(assignment.operator, AssignmentOperator::Coalesce(_)) => {
+                return self.coalesce_assigned(body, assignment.lhs, assignment.rhs);
+            }
             Expression::Assignment(assignment)
                 if matches!(assignment.operator, AssignmentOperator::Assign(_))
                     && matches!(assignment.lhs, Expression::Array(_) | Expression::List(_)) =>
@@ -2718,8 +2750,12 @@ impl<'program> Front<'program> {
     }
 
     fn value(&mut self, body: &mut Body, expression: &Expression<'_>) -> Result<Value, Unsupported> {
+        if let Some((local, kind)) = body.held.get(&assign::place_of(expression)) {
+            return Ok((mir::Expression::Local(*local), *kind));
+        }
         match expression {
             Expression::Parenthesized(inner) => self.value(body, inner.expression),
+            Expression::Assignment(assignment) => self.assigned(body, expression, assignment.lhs),
             Expression::Literal(Literal::Integer(integer)) => {
                 match integer.value.and_then(|value| i64::try_from(value).ok()) {
                     Some(value) => Ok((mir::Expression::Int(value), Type::Int)),
@@ -2859,7 +2895,7 @@ impl<'program> Front<'program> {
             Expression::Yield(yielded) if self.script => self.yielded(body, yielded),
             // The key of `$a[k]` inside a string, where a name stands for its own text.
             Expression::Identifier(name) => Ok((mir::Expression::Text(name.value().to_vec()), Type::Text)),
-            Expression::Closure(_) | Expression::ArrowFunction(_) if self.script => self.lambda_value(body, expression),
+            Expression::Closure(_) | Expression::ArrowFunction(_) => self.lambda_value(body, expression),
             Expression::ConstantAccess(constant) => Ok(self.bare_constant(constant)),
             Expression::Access(Access::ClassConstant(access))
                 if self.script && computed::asks_class_of_value(access) =>
@@ -3183,11 +3219,8 @@ impl<'program> Front<'program> {
         call: &FunctionCall<'_>,
     ) -> Result<Value, Unsupported> {
         let Expression::Identifier(name) = call.function else {
-            if self.script {
-                let arguments = self.arguments(call.argument_list.arguments.as_slice())?;
-                return self.value_call(body, call.function, &arguments);
-            }
-            return self.refuse(expression, "A call of a computed function");
+            let arguments = self.arguments(call.argument_list.arguments.as_slice())?;
+            return self.value_call(body, call.function, &arguments);
         };
         let name = name.value().strip_prefix(b"\\").unwrap_or(name.value()).to_ascii_lowercase();
         let arguments = self.arguments(call.argument_list.arguments.as_slice())?;
@@ -3213,9 +3246,10 @@ impl<'program> Front<'program> {
             return self.constant_call(body, expression, &name, &arguments);
         }
         if let Some(over) = closures::Over::named(&name) {
-            return self.over(body, expression, &arguments, over);
+            return self.over(body, expression, &name, &arguments, over);
         }
         match (name.as_slice(), arguments.as_slice()) {
+            (b"call_user_func", [callee, passed @ ..]) => return self.value_call(body, callee, passed),
             (b"sqrt", [argument]) => {
                 let value = self.value_of(body, argument, Type::Float)?;
                 return Ok((mir::Expression::Unary(mir::Unary::SquareRoot, Box::new(value)), Type::Float));

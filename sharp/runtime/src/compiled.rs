@@ -510,6 +510,23 @@ pub unsafe extern "C" fn sharp_instance_of(
     u64::from(holds(word, tag, tables) || crate::names::is_a(&Mixed::of_slot(&[word, tag]), &name))
 }
 
+/// Gives 1 or 0 as `names::instance_of` answers, or throws PHP's `Error` and gives 2.
+///
+/// # Panics
+///
+/// Panics where the program has no compiled `Error`.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_instance_of_named(word: u64, tag: u64, class: u64, kind: u64) -> u64 {
+    let (value, class) = (Mixed::of_slot(&[word, tag]), Mixed::of_slot(&[class, kind]));
+    let Some(is) = crate::names::instance_of(&value, &class) else {
+        let why = crate::names::NO_CLASS_NAME;
+        assert!(crate::names::raise(b"error", why), "{why}");
+        return 2;
+    };
+
+    u64::from(is)
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_check_classes(word: u64, tag: u64, classes: Text, told: Text) -> u64 {
     let (classes, told) = (std::mem::ManuallyDrop::new(classes), std::mem::ManuallyDrop::new(told));

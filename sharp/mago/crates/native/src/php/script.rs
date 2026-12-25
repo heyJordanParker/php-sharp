@@ -53,6 +53,7 @@ pub struct Script {
     /// The classes it declares, and what runs each one's constructor where it has objects.
     /// Each also says the class it extends, or nothing.
     pub made: Vec<Made>,
+    pub interfaces: Vec<(Vec<u8>, Vec<Vec<u8>>)>,
     /// The methods of those classes, their parents' among them.
     pub methods: Vec<Declaring>,
     /// The variables of the top-level statements, by name with no `$`, and the local of the first function each is.
@@ -235,13 +236,12 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
     for class in 0..top {
         front.declare_class(class, &mut made, &mut methods)?;
     }
-    let (mut classes, mut functions) = front.program(Vec::new())?;
+    let (classes, mut functions) = front.program(Vec::new())?;
     // Each closure's object is called by name, as `__invoke`.
-    for lambda::Lambda { class, invoke } in std::mem::take(&mut front.lambdas) {
-        let Some(held) = classes.get_mut(class.0) else {
+    for lambda::Lambda { class, invoke, .. } in std::mem::take(&mut front.lambdas) {
+        let Some(held) = classes.get(class.0) else {
             continue;
         };
-        held.name = lambda::numbered();
         made.push((class, None, Vec::new(), Vec::new()));
         let name = b"__invoke".to_vec();
         let declared_by = held.name.clone();
@@ -250,7 +250,9 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
     let caught = std::mem::take(&mut front.caught);
     functions.insert(0, script);
 
-    Ok(Script { classes, functions, declared, made, methods, variables, caught })
+    let interfaces = front.interfaces().filter(|held| !held.name.is_empty());
+    let interfaces = interfaces.map(|held| (held.name, held.above)).collect();
+    Ok(Script { classes, functions, declared, made, interfaces, methods, variables, caught })
 }
 
 impl Front<'_> {

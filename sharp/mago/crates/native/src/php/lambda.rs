@@ -28,14 +28,16 @@ const MAKE: &[u8] = b"__make";
 /// The number of the next closure's class, which the table of names tells from every other.
 static NUMBER: AtomicUsize = AtomicUsize::new(0);
 
-/// A closure's class, and the function its `__invoke` runs.
+/// A closure's class, the function its `__invoke` runs, and what that takes.
 pub(super) struct Lambda {
     pub class: mir::ClassId,
     pub invoke: mir::FunctionId,
+    pub name: Vec<u8>,
+    pub taken: Vec<mir::Taken>,
 }
 
 /// The name of the next closure's class.
-pub(super) fn numbered() -> Vec<u8> {
+fn numbered() -> Vec<u8> {
     format!("Closure@{}", NUMBER.fetch_add(1, Ordering::Relaxed)).into_bytes()
 }
 
@@ -125,7 +127,20 @@ impl Front<'_> {
 
         let make = self.function_of(place, MAKE);
         let invoke = self.function_of(place, INVOKE);
-        self.lambdas.push(Lambda { class, invoke });
+        let name = numbered();
+        let mut defaults = Vec::with_capacity(parameters.parameters.len());
+        for parameter in parameters.parameters.iter() {
+            let default = match &parameter.default_value {
+                Some(default) => Some(self.value_of(&mut Body::default(), default.value, Type::Mixed)?),
+                None => None,
+            };
+            let taken = parameter.variable.name.to_vec();
+            defaults.push(mir::Taken { name: taken, written: Vec::new(), mask: None, default });
+        }
+        self.lambdas.push(Lambda { class, invoke, name: name.clone(), taken: defaults });
+        if !self.script {
+            (self.runs_text, self.raises) = (true, true);
+        }
 
         let mut locals = vec![Type::Object];
         locals.extend(kinds.iter().map(|kind| kind.0));
@@ -167,7 +182,7 @@ impl Front<'_> {
         if !generator {
             inner.checked = self.check_of(hint.as_ref().map(|hint| &hint.hint));
             if inner.checked.is_some() {
-                inner.returned = self.checked_classes(hint.as_ref().map(|hint| &hint.hint))?;
+                inner.returned = self.script_classes(hint.as_ref().map(|hint| &hint.hint))?;
             }
         }
         match expression {
@@ -189,7 +204,8 @@ impl Front<'_> {
             _ => {}
         }
         let null = mir::Expression::Null(Type::Mixed);
-        let written = super::script::scripted(INVOKE, count, inner, statements, null);
+        let written =
+            super::script::scripted(&[&name, b"::".as_slice(), INVOKE].concat(), count, inner, statements, null);
         self.closures.insert(invoke.0 - self.first, written);
 
         Ok((mir::Expression::New(class, make, held), Type::Object))
@@ -205,6 +221,10 @@ impl Front<'_> {
         let mut passed = vec![self.value_of(body, callee, Type::Mixed)?];
         for argument in arguments {
             passed.push(self.value_of(body, argument, Type::Mixed)?);
+        }
+
+        if !self.script {
+            (self.runs_text, self.raises) = (true, true);
         }
 
         Ok((mir::Expression::Runtime("sharp_call_value", Type::Mixed, passed), Type::Mixed))

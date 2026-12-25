@@ -4,6 +4,7 @@ use std::cell::Cell;
 use std::ffi::c_void;
 use std::panic::AssertUnwindSafe;
 use std::panic::catch_unwind;
+use std::sync::Once;
 use std::time::Duration;
 
 use crate::Scalar;
@@ -988,10 +989,13 @@ pub fn reads_caller(name: &[u8]) -> bool {
 
 /// Puts each function in the table of names, where a call by name finds it.
 pub fn declare() {
-    for (signature, function) in FUNCTIONS {
-        let row: &'static Row = Box::leak(Box::new(Row::read(signature, *function)));
-        names::declare_function(row.name.as_bytes(), run, std::ptr::from_ref(row).cast());
-    }
+    static DECLARED: Once = Once::new();
+    DECLARED.call_once(|| {
+        for (signature, function) in FUNCTIONS {
+            let row: &'static Row = Box::leak(Box::new(Row::read(signature, *function)));
+            names::declare_function(row.name.as_bytes(), run, std::ptr::from_ref(row).cast());
+        }
+    });
 }
 
 unsafe extern "C" fn run(context: *const c_void, arguments: *const Words, count: usize) -> Words {
@@ -1408,6 +1412,9 @@ fn call(callable: &Mixed, arguments: Vec<Mixed>) -> Given {
 }
 
 fn array_map(arguments: &[Mixed]) -> Given {
+    if arguments.len() > 2 {
+        return mapped_together(arguments);
+    }
     let mut held = array_of(at(arguments, 1))?;
     if matches!(at(arguments, 0), Mixed::Null) {
         return Ok(Mixed::Array(held));
@@ -1418,6 +1425,27 @@ fn array_map(arguments: &[Mixed]) -> Given {
     }
 
     Ok(Mixed::Array(held))
+}
+
+/// `array_map` of more than one array: a list of what the callback gives for each place, `null` past an array's end.
+fn mapped_together(arguments: &[Mixed]) -> Given {
+    let (callback, arrays) = (at(arguments, 0), arguments.iter().skip(1));
+    let columns = arrays
+        .map(|array| Ok(array_of(array)?.iter().map(|(_, value)| value).collect::<Vec<_>>()))
+        .collect::<Result<Vec<_>, _>>()?;
+    let rows = columns.iter().map(Vec::len).max().unwrap_or(0);
+    let mapped = (0..rows)
+        .map(|place| {
+            let row = columns.iter().map(|column| column.get(place).cloned().unwrap_or(Mixed::Null));
+            if matches!(callback, Mixed::Null) {
+                return Ok(Mixed::Array(Array::list(row)));
+            }
+
+            call(callback, row.collect())
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+
+    Ok(Mixed::Array(Array::list(mapped)))
 }
 
 fn var_dump(arguments: &[Mixed]) -> Given {
