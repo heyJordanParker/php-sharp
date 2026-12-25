@@ -5591,13 +5591,70 @@ OUTPUT
 echo "The native program's calls on a result ran as expected."
 }
 
+# A `T?` tested for its type and for null, a `Map` of nulls, and IP addresses read and written.
+nullable_program() {
+cd "$project"
+"$sharp" new console nullable-app
+cd nullable-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.Net.IpAddress;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    private void show(Commands? held, int? count, string? word)
+    {
+        if (held is Commands present) {
+            present.console.writeLine("held");
+        }
+        if (count is int number) {
+            this.console.writeLine(`${number + 1}`);
+        }
+        this.console.writeLine(`${held is null} ${held is not null} ${count is not null} ${word is null}`);
+    }
+
+    public void main()
+    {
+        this.show(this, 4, null);
+        this.show(null, null, "a");
+        string pro = "pro";
+        string team = "team";
+        Map<string, int?> limits = ["pro": null];
+        this.console.writeLine(`${limits[pro] ?? 0} ${limits[team] ?? 0}`);
+        this.console.writeLine(`${limits.has(pro)} ${limits.has(team)}`);
+        this.console.writeLine(`${IpAddress.parse("10.0.0.1").ok()?.toString() ?? "none"}`);
+        this.console.writeLine(`${IpAddress.parse("::1").ok()?.toString() ?? "none"}`);
+        this.console.writeLine(`${IpAddress.parse("nope").ok() is null}`);
+    }
+}
+SHARP
+"$sharp" debug native "$project/nullable" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/nullable" > nullable.out
+diff - nullable.out <<'OUTPUT'
+held
+5
+false true true true
+true false false false
+0 0
+true false
+10.0.0.1
+::1
+true
+OUTPUT
+echo "The native program's nullable tests ran as expected."
+}
+
 # Each program above is a project of its own, so they run at once, as many as sharp/bin/jobs prints. What each said
 # prints in the order above.
 jobs="$("$root/sharp/bin/jobs")"
 mkfifo "$project/slots"
 exec 9<> "$project/slots"
 for ((slot = 0; slot < jobs; slot++)); do echo >&9; done
-programs=(commands async cycles web inherit collections any transaction parse getters accessors values tuples backed union status power members json objects cases gstat named variants library indexer yield paused closing closed headers labels database unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit hashed defaultjson refusedjson bagequal unionfield functions enumfrom resultcalls)
+programs=(commands async cycles web inherit collections any transaction parse getters accessors values tuples backed union status power members json objects cases gstat named variants library indexer yield paused closing closed headers labels database unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit hashed defaultjson refusedjson bagequal unionfield functions enumfrom resultcalls nullable)
 running=()
 for program in "${programs[@]}"; do
   read -r -u 9
