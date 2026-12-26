@@ -1354,6 +1354,10 @@ function check(string $root, int $shard = 1, int $shards = 1): int
     $checked = count($results);
     $ignored = count($examples) - $checked;
     echo "Checked $checked examples, ignored $ignored, and " . count($failing) . " fail.\n";
+    $guide = $shard === 1 ? guide_problems(dirname(PHP_BINARY, 3) . '/mago/debug/sharp') : [];
+    foreach ($guide as $problem) {
+        echo "FAIL $problem\n";
+    }
 
     $listed = array_filter(
         listed($root),
@@ -1376,12 +1380,42 @@ function check(string $root, int $shard = 1, int $shards = 1): int
         }
     }
     if ($commands === []) {
-        return 0;
+        return $guide === [] ? 0 : 1;
     }
     sort($commands, SORT_NATURAL);
     fwrite(STDERR, 'The examples that fail differ from ' . BASELINE . ". Write the new list with:\n" . implode("\n", $commands) . "\n");
 
     return 1;
+}
+
+/**
+ * The topics `sharp guide` can't print as a page: a name two headings give, and a page past 6,000 characters.
+ *
+ * @return list<string>
+ */
+function guide_problems(string $sharp): array
+{
+    exec(escapeshellarg($sharp) . ' guide', $lines, $status);
+    if ($status !== 0) {
+        return ["$sharp guide exited with $status."];
+    }
+    $names = array_map(static fn (string $line): string => explode('  ', $line)[0], $lines);
+    $problems = [];
+    foreach (array_count_values($names) as $name => $count) {
+        if ($count > 1) {
+            $problems[] = "$count headings give the guide the topic $name.";
+        }
+    }
+    foreach (array_unique($names) as $name) {
+        $page = [];
+        exec(escapeshellarg($sharp) . ' guide ' . escapeshellarg($name), $page);
+        $length = preg_match_all('/./su', implode("\n", $page));
+        if ($length > 6000) {
+            $problems[] = "`sharp guide $name` is $length characters, and a page holds 6,000. Split it with a heading.";
+        }
+    }
+
+    return $problems;
 }
 
 /**
