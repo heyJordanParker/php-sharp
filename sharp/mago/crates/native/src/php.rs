@@ -71,6 +71,7 @@ mod generator;
 mod included;
 mod interpolation;
 mod lambda;
+mod library;
 mod magic;
 mod scope;
 mod script;
@@ -3459,7 +3460,7 @@ impl<'program> Front<'program> {
         if self.script {
             let (written, read) = (self.writes)(&name);
             if written != 0 && arguments.len() > written.trailing_zeros() as usize {
-                return self.writing_call(body, expression, &name, &arguments, (written, read));
+                return self.writing_call(body, expression, &name, &arguments, (written, read), None);
             }
             if written == 0 && writes_argument(&name) {
                 return self.refuse(expression, "A call of a function that writes its argument");
@@ -3536,7 +3537,7 @@ impl<'program> Front<'program> {
             return Ok((mir::Expression::Given(symbol, returns, passed), returns));
         }
         let Some((symbol, parameters, returns)) = builtin(&name, arguments.len()) else {
-            return self.refuse(expression, "A call of this function");
+            return self.library_call(body, expression, &name, &arguments);
         };
         let mut passed = arguments
             .iter()
@@ -3561,6 +3562,7 @@ impl<'program> Front<'program> {
         name: &[u8],
         arguments: &[&Expression<'_>],
         (written, read): (u32, u32),
+        row: Option<i64>,
     ) -> Result<Value, Unsupported> {
         let writes = |place: usize| place < 32 && written & (1 << place) != 0;
         // These take the array out of its variable while they change it, so it isn't copied on every call.
@@ -3575,12 +3577,16 @@ impl<'program> Front<'program> {
             b"prev",
             b"reset",
         ];
-        let line = self.line_of(expression).to_string();
-        let called = [b"&", name].concat();
-        let mut passed: Vec<_> = [&called, self.file.as_bytes(), line.as_bytes()]
-            .iter()
-            .map(|part| mir::Expression::Text(part.to_vec()))
-            .collect();
+        // Compiled code names the function by its row, and a script by its name, with where the call is.
+        let (symbol, mut passed) = if let Some(number) = row {
+            ("sharp_library_row", vec![mir::Expression::Int(number)])
+        } else {
+            let line = self.line_of(expression).to_string();
+            let called = [b"&", name].concat();
+            let site = [&called, self.file.as_bytes(), line.as_bytes()];
+            ("sharp_call_function", site.iter().map(|part| mir::Expression::Text(part.to_vec())).collect())
+        };
+        let first = passed.len();
         let mut before = Vec::new();
         for (place, argument) in arguments.iter().enumerate() {
             if writes(place) {
@@ -3611,12 +3617,12 @@ impl<'program> Front<'program> {
                 let moved = mir::Expression::Replace(local, Box::new(mir::Expression::Null(Type::Mixed)));
                 value = mir::Expression::Conditional(Box::new(array), Box::new(moved), Box::new(held));
             }
-            if let Some(slot) = passed.get_mut(3 + place) {
+            if let Some(slot) = passed.get_mut(first + place) {
                 *slot = value;
             }
         }
         let left = body.temporary((Type::Mixed, None));
-        let call = mir::Expression::Runtime("sharp_call_function", Type::Mixed, passed);
+        let call = mir::Expression::Runtime(symbol, Type::Mixed, passed);
         before.push(mir::Statement::Set(left, call));
         let entry = |at: usize| {
             let array = mir::Expression::Cast(Type::Array, Box::new(mir::Expression::Local(left)));

@@ -38,6 +38,7 @@ mod password;
 mod pcre;
 mod process;
 mod random;
+mod rows;
 mod resource;
 mod scan;
 mod scope;

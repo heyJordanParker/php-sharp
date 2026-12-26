@@ -977,6 +977,13 @@ impl Writer<'_> {
                 let line = u32::try_from(line).map_err(|_| "A line past the last one")?;
                 self.instructions.push(Instruction::Property { to, held, name, file, line });
             }
+            Expression::Runtime("sharp_library_row", _, passed) => {
+                let Some((Expression::Int(number), arguments)) = passed.split_first() else {
+                    return Err("A call of the library names no row".to_owned());
+                };
+                let number = Expression::Text(number.to_string().into_bytes());
+                self.call_named(std::iter::once(&number), By::Row, arguments, to)?;
+            }
             Expression::Runtime(
                 symbol @ ("sharp_call_function"
                 | "sharp_call_static"

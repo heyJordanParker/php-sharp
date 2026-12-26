@@ -324,10 +324,23 @@ class Words
             if (str_contains($out, 'fox') && str_starts_with($out, 'fox') && is_numeric('12')) {
                 $out .= ' ' . count($merged) . ' ' . implode('', array_keys(array_slice($merged, 1, 3)));
             }
+            // These go through the library's table of PHP's functions.
+            $out .= ' ' . str_pad('a', 3, '-') . ' ' . ucwords('big day') . ' ' . array_sum([1, 2, 3]);
+            $stack = $words;
+            $last = array_pop($stack);
+            $found = preg_match('/(\\w+)-(\\d+)/', 'item-42', $matches);
+            $out .= ' ' . $last . ' ' . count($stack) . ' ' . $found . ' ' . $matches[2];
+            $out .= ' ' . (class_exists('Words') ? 'declared' : 'unknown');
+            $out .= ' ' . get_class(new Pair()) . ' ' . json_encode(new Pair());
         }
 
         return $out;
     }
+}
+
+class Pair
+{
+    public int $left = 1;
 }
 ";
     let text = Expression::Call(FunctionId(1), vec![int(1000)]);
@@ -339,7 +352,7 @@ class Words
     let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
-    assert_eq!(String::from_utf8(output.stdout)?, "fox,slow,slow,the 31|FOX|4 11 2 --- 9 012\n");
+    assert_eq!(String::from_utf8(output.stdout)?, "fox,slow,slow,the 31|FOX|4 11 2 --- 9 012 a-- Big Day 6 fox 3 1 42 declared Pair {\"left\":1}\n");
 
     Ok(())
 }

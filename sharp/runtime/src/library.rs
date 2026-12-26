@@ -1498,6 +1498,19 @@ fn signatures() -> impl Iterator<Item = (&'static str, Run)> {
 static ROWS: LazyLock<Vec<Row>> =
     LazyLock::new(|| signatures().map(|(signature, function)| Row::read(signature, function)).collect());
 
+/// Each function's name in the order of its row, with the arguments it writes and those of them it reads first. The
+/// compiler reads them as it builds, from `rows.txt`.
+#[must_use]
+pub fn row_table() -> String {
+    let line = |row: &Row| {
+        let (written, read) = writes(row.name.as_bytes());
+
+        [row.name, " ", &written.to_string(), " ", &read.to_string(), "\n"].concat()
+    };
+
+    ROWS.iter().map(line).collect()
+}
+
 /// The name and the parameters of PHP's function of the name.
 pub(crate) fn parameters(name: &[u8]) -> Option<(Vec<u8>, Parameters)> {
     let row = ROWS.iter().find(|row| row.name.as_bytes().eq_ignore_ascii_case(name))?;
