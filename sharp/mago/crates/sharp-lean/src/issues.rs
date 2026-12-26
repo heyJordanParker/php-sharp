@@ -222,9 +222,9 @@ pub(crate) fn theorem_out_of_time(law: &Law) -> Issue {
 }
 
 pub(crate) fn test_a_law_proves(test: &TestClaim) -> Issue {
-    let mut issue = Issue::error("a law proves this test")
+    let mut issue = Issue::error("a law can prove this test, and it isn't written yet")
         .with_code(IssueCode::TestALawProves.as_str())
-        .with_annotation(Annotation::primary(test.span).with_message("The checker proves every check of this test."))
+        .with_annotation(Annotation::primary(test.span).with_message("The checker can prove every check of this test."))
         .with_help(format!(
             "Write the law beside the class it tests, and delete the test:\n{}",
             test.written.join("\n")
