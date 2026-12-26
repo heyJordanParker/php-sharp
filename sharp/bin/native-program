@@ -84,10 +84,11 @@ export LLVM_SYS_231_PREFIX="$root/sharp/build/$platform-llvm/install"
 
 # The bin first: it installs the third-party crates' package, which replaces units other builds compiled here, so a crate
 # built before it could no longer load them. clippy-driver compiles each workspace crate as rustc does and lints it, so
-# both builds lint as they compile. Each turns on the features sharp/bin/build-mago's test build does, so on macOS, whose
-# job's test build holds the native compiler, neither compiles a workspace crate again but those the interpreter changes.
+# both builds lint as they compile. The package's name holds the features the caller passes and the cargo configurations
+# above its folder, so the bin runs from the root with the features of the Mac job's test build, and installs no second
+# package over that build's there. Neither build then compiles a workspace crate again but those the interpreter changes.
 lint=(env "RUSTC_WORKSPACE_WRAPPER=$(cd "$root/ext/sharp" && rustup which clippy-driver)" CARGO_BUILD_WARNINGS=deny)
-"${lint[@]}" "$root/sharp/bin/build-mago" --bin --features mago/native,mago-allocator/rayon,mago-prelude/build
+(cd "$root" && "${lint[@]}" sharp/bin/build-mago --bin --features mago/native)
 "${lint[@]}" "$root/sharp/bin/build-mago" --crate mago-native \
   --features mago-native/llvm,mago-native/interpret,mago-allocator/rayon \
   --test interpret --example phpt_host

@@ -5938,6 +5938,7 @@ version = "0.1.0"
 dependencies = [
  "aho-corasick",
  "allocator-api2",
+ "anyhow",
  "bitflags",
  "cc",
  "chrono",
