@@ -3048,7 +3048,7 @@ impl<'program> Front<'program> {
                 }
                 return Ok(mir::Statement::Evaluate(self.function_call(body, expression, call)?.0));
             }
-            Expression::Call(Call::Method(_) | Call::StaticMethod(_)) => {
+            Expression::Call(Call::Method(_) | Call::NullSafeMethod(_) | Call::StaticMethod(_)) => {
                 let (call, _) = self.call(body, expression)?;
                 return Ok(mir::Statement::Evaluate(call));
             }
@@ -3605,10 +3605,12 @@ impl<'program> Front<'program> {
                 Some((_, None)) => self.refuse(expression, "A value of a function that gives none"),
                 None => self.function_call(body, expression, call),
             },
-            Expression::Call(Call::Method(_) | Call::StaticMethod(_)) => match self.call(body, expression)? {
-                (call, Some(kind)) => Ok((call, kind.0)),
-                (_, None) => self.refuse(expression, "A value of a method that gives none"),
-            },
+            Expression::Call(Call::Method(_) | Call::NullSafeMethod(_) | Call::StaticMethod(_)) => {
+                match self.call(body, expression)? {
+                    (call, Some(kind)) => Ok((call, kind.0)),
+                    (_, None) => self.refuse(expression, "A value of a method that gives none"),
+                }
+            }
             Expression::Instantiation(new) => self.instantiation(body, expression, new),
             Expression::PartialApplication(partial) => self.callable(body, expression, partial),
             Expression::AnonymousClass(node) if self.script => self.anonymous_object(body, expression, node),
@@ -3672,12 +3674,20 @@ impl<'program> Front<'program> {
         let mut above = false;
         let (receiver, class, selector, list) = match expression {
             Expression::Call(Call::Method(call)) => {
+                if expressions::short_circuits(call.object) {
+                    return self.refuse(expression, "A call after `?->`, which null skips whole");
+                }
                 let (object, class) = match self.receiver(body, call.object)? {
                     (object, Some(class)) => (object, class),
                     (object, None) => return self.named(body, object, &call.method, &call.argument_list),
                 };
                 (Some(object), class, &call.method, &call.argument_list)
             }
+            // An object is never null, so only a value of any type has its `?->` to test.
+            Expression::Call(Call::NullSafeMethod(call)) => match self.receiver(body, call.object)? {
+                (object, Some(class)) => (Some(object), class, &call.method, &call.argument_list),
+                (object, None) => return self.safe_named(body, object, call),
+            },
             Expression::Call(Call::StaticMethod(call)) => {
                 let written = self.written_above(call.class);
                 if written.is_none()
