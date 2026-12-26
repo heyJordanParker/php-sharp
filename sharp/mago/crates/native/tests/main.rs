@@ -3313,3 +3313,67 @@ final class Dates
 
     Ok(())
 }
+
+/// The line PHP 8.5 prints for the same code.
+#[test]
+fn a_compiled_package_names_the_class_it_is_called_on_by_static() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+namespace App;
+
+class Model
+{
+    public const KIND = 'model';
+    protected static $count = 0;
+    public $name = 'none';
+    public static function make() { return new static(); }
+    public static function named(string $name) { $made = self::make(); $made->name = $name; return $made; }
+    public static function evaled() { return eval('return static::KIND;'); }
+    public static function kind() { return static::KIND . ' ' . get_called_class(); }
+    public static function table() { return static::KIND . 's'; }
+    public function describe() { return static::class . ':' . static::table() . ':' . $this->secret(); }
+    private function secret() { return static::KIND; }
+    public function copy() { $made = new static(); $made->name = $this->name . '2'; return $made; }
+    public function is($other) { return $other instanceof static ? 'y' : 'n'; }
+}
+class User extends Model
+{
+    public const KIND = 'user';
+    public static function table() { return 'people'; }
+}
+class Admin extends User
+{
+    public const KIND = 'admin';
+    public static function make() { $made = parent::make(); $made->name = 'root'; return $made; }
+}
+final class Statics
+{
+    public static function run(int $turns): string
+    {
+        $seen = get_class(Model::make()) . ' ' . get_class(User::make()) . ' ' . get_class(Admin::make()) . '|';
+        $a = Admin::named('x'); $u = User::named('bob'); $m = Model::named('m');
+        $seen .= get_class($a) . $a->name . ' ' . get_class($u) . $u->name . ' ' . get_class($m) . '|';
+        $seen .= User::kind() . ',' . Model::kind() . ',' . Admin::table() . '|';
+        $seen .= $u->describe() . ' ' . $a->describe() . ' ' . $m->describe() . '|';
+        $seen .= get_class($u->copy()) . $u->copy()->name . '|' . $u->is($a) . $a->is($u) . $m->is($u) . '|' . User::evaled() . Model::evaled();
+
+        return $seen;
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(1)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) =
+        mago_native::php::lower(&[("Statics.php", &source[..])], b"App\\Statics", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    assert_eq!(
+        String::from_utf8(output.stdout)?,
+        "App\\Model App\\User App\\Admin|App\\Adminx App\\Userbob App\\Model|user App\\User,model App\\Model,people|App\\User:people:user App\\Admin:people:admin App\\Model:models:model|App\\Userbob2|yny|usermodel\n"
+    );
+
+    Ok(())
+}
