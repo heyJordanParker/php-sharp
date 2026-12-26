@@ -8890,6 +8890,17 @@ impl<'program, 'check> Front<'program, 'check> {
         {
             return self.parsed(body, expression, arguments);
         }
+        // A struct or a class that declares no `parse` has the one the language gives it.
+        if let Some(Expression::Identifier(class)) = object
+            && name.value == b"parse"
+            && matches!(self.checked.names().binding(&class.name), Some(Binding::Class))
+        {
+            let class = self.checked.names().get(&class.name).to_ascii_lowercase();
+            let declares = |template: &Template| template.methods.iter().any(|method| method.name == b"parse");
+            if body.tables.templates.get(&class).is_some_and(|template| !declares(template)) {
+                return self.parsed(body, expression, arguments);
+            }
+        }
         // `Self` is no value, so a call on it is the call of a static method.
         let on_self = matches!(object, Some(Expression::Self_(_)));
         if on_self && body.this.is_some() {
