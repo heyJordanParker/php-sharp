@@ -56,15 +56,41 @@ fi
 # the 51 oldest runs scored at most 1.153.
 CI_COST_CPU_BAR=1.18
 
+# Prints page $1 of master's history, newest first: the hashes of its 100 commits and of their parents.
+ci_cost_history_page() {
+  (cd "$root" && sharp/bin/network gh api "repos/{owner}/{repo}/commits?sha=master&per_page=100&page=$1" \
+    --jq '[.[] | .sha, .parents[].sha]')
+}
+
+# Writes to $1/runs the newest 25 of the push runs in the $1/runs-* files whose commit master holds. A land carries any
+# number of commits, so it reads master's history, 10 pages at once, until it has 25 or the history ends.
+ci_cost_landed_runs() {
+  local first=1 page pid pids
+  while true; do
+    pids=()
+    for page in $(seq "$first" $((first + 9))); do
+      ci_cost_history_page "$page" > "$1/held-$page" &
+      pids+=($!)
+    done
+    for pid in "${pids[@]}"; do
+      wait "$pid"
+    done
+    jq -s add "$1"/held-* > "$1/held"
+    jq -s add "$1"/runs-* \
+      | jq --slurpfile held "$1/held" \
+        '[.[] | select(.head_sha | IN($held[0][]))][:25] | map({id, sha: .head_sha, suite: .check_suite_node_id})' \
+        > "$1/runs"
+    first=$((first + 10))
+    if [[ $(jq length "$1/runs") -ge 25 || $(jq length "$1/held-$((first - 1))") -eq 0 ]]; then
+      return
+    fi
+  done
+}
+
 ci_cost() {
   local workflow fetched page batch=0 suites_json suite suites=() status=0 pid pids=()
   fetched="$(mktemp -d)"
   workflow="$(cd "$root" && sharp/bin/network gh api "repos/{owner}/{repo}/actions/workflows/sharp.yml" --jq .id)"
-  for page in 1 2 3; do
-    (cd "$root" && sharp/bin/network gh api "repos/{owner}/{repo}/commits?sha=master&per_page=100&page=$page" \
-      --jq '[.[] | .sha, .parents[].sha]' > "$fetched/held-$page") &
-    pids+=($!)
-  done
   for page in 1 2; do
     (cd "$root" && sharp/bin/network gh api \
       "repos/{owner}/{repo}/actions/workflows/$workflow/runs?event=push&status=success&per_page=100&page=$page" \
@@ -75,11 +101,7 @@ ci_cost() {
     wait "$pid"
   done
   pids=()
-  jq -s add "$fetched"/held-* > "$fetched/held"
-  jq -s add "$fetched"/runs-* \
-    | jq --slurpfile held "$fetched/held" \
-      '[.[] | select(.head_sha | IN($held[0][]))][:25] | map({id, sha: .head_sha, suite: .check_suite_node_id})' \
-      > "$fetched/runs"
+  ci_cost_landed_runs "$fetched"
   if [[ $(jq length "$fetched/runs") -lt 25 ]]; then
     echo "sharp/bin/check ci-cost --landed needs 25 landed runs and master holds $(jq length "$fetched/runs")." >&2
     rm -r "$fetched"
@@ -1629,6 +1651,27 @@ ci_cost_landed_rise_names_commits() {
   done < "$folder/commits"
   rm -r "$folder"
 }
+# The 25th newest landed run can sit any number of commits back: here 120 commits a land, so 2,881 commits, with a push
+# run whose commit never reached master before each.
+ci_cost_landed_finds_lands_far_back() {
+  local folder status=0
+  folder="$(mktemp -d "${TMPDIR:-/tmp}/ci-cost.XXXXXX")"
+  jq -n '[range(30) | {id: ., head_sha: "dropped-\(.)", check_suite_node_id: "s"},
+    {id: ., head_sha: "commit-\(. * 120)", check_suite_node_id: "s"}]' > "$folder/runs-1"
+  (
+    ci_cost_history_page() {
+      jq -n --argjson page "$1" '[range(($page - 1) * 100; $page * 100) | select(. < 3600) | "commit-\(.)"]'
+    }
+    ci_cost_landed_runs "$folder"
+    [[ $(jq -c '[length, .[0].sha, .[24].sha]' "$folder/runs") == '[25,"commit-0","commit-2880"]' ]]
+  ) || status=1
+  if ((status)); then
+    echo "sharp/bin/check ci-cost --landed did not take the 25 newest landed runs, 120 commits apart:" >&2
+    cat "$folder/runs" >&2
+  fi
+  rm -r "$folder"
+  return "$status"
+}
 # A package is built once per key, so the CPU of a `package build` notice is no cost of the run that builds it, and the
 # newest 5 saved runs, each with a 20,000 CPU-s package build in the first job's usage notice, still pass (#2199).
 ci_cost_landed_leaves_out_package_builds() {
@@ -2039,6 +2082,7 @@ gate_workflows() {
   step declared_test_parts
   step build_once
   step artifact_names
+  step ci_cost_landed_finds_lands_far_back
   step ci_cost_landed_history_passes
   step ci_cost_landed_rise_names_commits
   step ci_cost_landed_leaves_out_package_builds
@@ -2233,9 +2277,11 @@ land_fixture() {
   # The release pre-land downloads is a fake archive whose sharp refuses a .sharp file that holds UNFORMATTED, and every
   # call of curl is logged, so a test counts the downloads.
   printf '#!/bin/sh\nfor file in "$@"; do case $file in *.sharp) grep -q UNFORMATTED "$file" && echo "would change $file" >&2 && exit 1 ;; esac; done\nexit 0\n' > "$folder/bin/fake-sharp"
-  printf '#!/bin/sh\necho "$*" >> "$(dirname "$0")/gh.log"\ncase "$*" in\n  *branch=*) [ ! -x "$(dirname "$0")/during" ] || "$(dirname "$0")/during" ;;\n  *actions/workflows*) [ ! -f "$(dirname "$0")/runs" ] || cat "$(dirname "$0")/runs" ;;\n  */jobs*) [ ! -f "$(dirname "$0")/failed-jobs" ] || cat "$(dirname "$0")/failed-jobs" ;;\n  *) printf "v0.1.0\\n" ;;\nesac\n' > "$folder/bin/gh"
+  printf '#!/bin/sh\necho "$*" >> "$(dirname "$0")/gh.log"\ncase "$*" in\n  *actions/workflows*) [ ! -x "$(dirname "$0")/during" ] || "$(dirname "$0")/during"; [ ! -f "$(dirname "$0")/runs" ] || cat "$(dirname "$0")/runs" ;;\n  */jobs*) [ ! -f "$(dirname "$0")/failed-jobs" ] || cat "$(dirname "$0")/failed-jobs" ;;\n  *) printf "v0.1.0\\n" ;;\nesac\n' > "$folder/bin/gh"
   printf '#!/bin/sh\necho "$*" >> "$(dirname "$0")/curl.log"\nbin=$(cd "$(dirname "$0")" && pwd)\nwhile [ $# -gt 0 ]; do case $1 in -o) out=$2 ;; https:*) url=$1 ;; esac; shift; done\ncase $url in\n  https://ghcr.io/token*) jq -nc "{token:1}" ;;\n  https://ghcr.io/v2/*) name=${url#*/v2/heyjordanparker/}; if grep -qx "${name%%%%/*}" "$bin/unpublished" 2> /dev/null; then printf 404; else printf 200; fi ;;\n  */releases/latest) printf "https://github.com/heyJordanParker/php-sharp/releases/tag/v0.1.0" ;;\n  *)\n    dir=$(dirname "$out")\n    name=$(basename "$out" .tar.gz)\n    mkdir -p "$dir/$name/bin"\n    cp "$bin/fake-sharp" "$dir/$name/bin/sharp"\n    chmod +x "$dir/$name/bin/sharp"\n    tar -czf "$out" -C "$dir" "$name"\n    rm -rf "$dir/$name" ;;\nesac\n' > "$folder/bin/curl"
-  chmod +x "$folder/bin/gh" "$folder/bin/curl"
+  # A cmod that answers each thread's priority and the waiting tasks from the files a test writes, none by default.
+  printf '#!/bin/sh\ncase "$*" in\n  "board read "*) printf "{\\"message\\":{\\"labels\\":{\\"priority\\":\\"%%s\\"}}}\\n" "$(cat "$(dirname "$0")/priority-$3" 2> /dev/null)" ;;\n  *--after*) echo "{\\"tasks\\":[],\\"cursor\\":\\"end\\"}" ;;\n  *) jq ".cursor = \\"end\\"" "$(dirname "$0")/waiting" 2> /dev/null || echo "{\\"tasks\\":[],\\"cursor\\":\\"end\\"}" ;;\nesac\n' > "$folder/bin/cmod"
+  chmod +x "$folder/bin/gh" "$folder/bin/curl" "$folder/bin/cmod"
 }
 # sharp/bin/check pre-land in the fixture's tree, with the steps that read the whole repository left out.
 pre_land_in() {
@@ -2257,6 +2303,74 @@ land_in() {
   local folder=$1 thread=$2 title=$3
   (cd "$folder/tree" && PATH="$folder/bin:$PATH" GIT_AUTHOR_NAME=check GIT_AUTHOR_EMAIL=check@example.com \
     GIT_COMMITTER_NAME=check GIT_COMMITTER_EMAIL=check@example.com sharp/bin/land "$thread" "$title" 2>&1)
+}
+# The branches of <thread> on the fixture's origin, one `<commit> <ref>` line each.
+land_branches() {
+  git -C "$1/tree" ls-remote --heads origin "refs/heads/land/$2" "refs/heads/land/$2-*"
+}
+delete_land_branches() {
+  local ref
+  while read -r _ ref; do
+    git -C "$1/tree" push -q origin --delete "$ref"
+  done < <(land_branches "$1" "$2")
+}
+# A sharp/bin/land that ends before or after any of its pushes leaves the thread's last checked commit or its new one on
+# the remote, and the next sharp/bin/land pushes the new one with no second pre-land check. A git ahead of the real one
+# on PATH ends the land where LAND_ENDS_AT says.
+land_ended_at_a_push_lands_on_the_next_run() {
+  local folder printed end old new held git failed=0
+  git=$(command -v git)
+  for end in before:1 after:1 before:2 after:2; do
+    folder="$TMPDIR/land-ends-${end/:/-}"
+    land_fixture "$folder"
+    echo one > "$folder/tree/one"
+    git -C "$folder/tree" add one
+    git -C "$folder/tree" commit -q -m "chore: one"
+    note_passed "$folder" mine
+    land_in "$folder" mine "chore: one" > /dev/null || return 1
+    old=$(git -C "$folder/tree" rev-parse HEAD)
+    git -C "$folder/tree" switch -q -C again origin/master
+    echo two > "$folder/tree/two"
+    git -C "$folder/tree" add two
+    git -C "$folder/tree" commit -q -m "chore: two"
+    note_passed "$folder" mine
+    # shellcheck disable=SC2016 # The program is the wrapper's own, whose variables the shell must not expand.
+    printf '%s\n' '#!/bin/sh' "git=$git" 'folder=$(dirname "$0")' \
+      'if [ "$1" = push ] && [ -n "$LAND_ENDS_AT" ]; then' \
+      '  push=$(($(cat "$folder/pushes" 2> /dev/null || echo 0) + 1))' \
+      '  echo "$push" > "$folder/pushes"' \
+      '  [ "$LAND_ENDS_AT" != "after:$push" ] || "$git" "$@"' \
+      '  case $LAND_ENDS_AT in *:"$push") kill -KILL "$(cat "$folder/land.pid")"; exit 1 ;; esac' \
+      'fi' \
+      'exec "$git" "$@"' > "$folder/bin/git"
+    chmod +x "$folder/bin/git"
+    # shellcheck disable=SC2016 # The inner shell expands its own PID.
+    if printed="$(cd "$folder/tree" && PATH="$folder/bin:$PATH" LAND_ENDS_AT=$end \
+      bash -c 'echo $$ > "$1"; exec sharp/bin/land mine "chore: two"' _ "$folder/bin/land.pid" 2>&1)"; then
+      echo "sharp/bin/land didn't end at push $end, and printed: $printed" >&2
+      return 1
+    fi
+    new=$(git -C "$folder/tree" rev-parse HEAD)
+    held=$(land_branches "$folder" mine)
+    if [[ $held != *"$old"* && $held != *"$new"* ]]; then
+      echo "A land ended $end left no land branch of the last checked commit or the new one: $held" >&2
+      failed=1
+    fi
+    if ! printed="$(land_in "$folder" mine "chore: two")"; then
+      echo "sharp/bin/land refused the land after one that ended $end: $printed" >&2
+      failed=1
+      continue
+    fi
+    held=$(land_branches "$folder" mine)
+    if [[ $(git -C "$folder/tree" rev-parse HEAD) != "$new" || $held != "$new"$'\t'* || $held == *$'\n'* ]]; then
+      echo "The land after one that ended $end didn't leave one land branch of $new: $held" >&2
+      failed=1
+    elif [[ $printed != *"git push origin ${held##*refs/heads/}:master"* ]]; then
+      echo "sharp/bin/land didn't print the line that lands its branch: $printed" >&2
+      failed=1
+    fi
+  done
+  return "$failed"
 }
 # Whether the fixture's commit holds the note of one step of pre-land.
 step_noted() {
@@ -2331,6 +2445,7 @@ a run that passed 19 minutes 59 seconds ago|completed|success|1199|land/other|1
 a run that passed 20 minutes ago|completed|success|1200|land/other|0
 a run that passed 21 minutes ago|completed|success|1260|land/other|0
 a run whose branch was deleted|completed|success|300|land/gone|0
+the builder's own earlier run|in_progress|null|0|land/mine-0.1.1-abc|0
 a failed run|completed|failure|300|land/other|0
 a cancelled run|completed|cancelled|300|land/other|0
 the builder's own run|in_progress|null|0|land/mine|0
@@ -2405,6 +2520,101 @@ CASES
   fi
   return "$failed"
 }
+# Writes what the fixture's cmod answers for the waiting tasks, from one `<thread> <priority> <minute it began> <command>`
+# line each.
+waiting_threads() {
+  local folder=$1 thread priority minute command
+  while read -r thread priority minute command; do
+    printf '%s\n' "$priority" > "$folder/bin/priority-$thread"
+    jq -n --arg id "$thread" --arg priority "$priority" --arg since "2026-01-01T00:$minute:00.000Z" \
+      --arg command "${command:-/w/sharp/bin/land-free $thread}" \
+      '{id: $id, labels: {priority: $priority}, task: {blockedBy: [{kind: "check", command: $command, since: $since}]}}'
+  done | jq -s '{tasks: .}' > "$folder/bin/waiting"
+}
+# Of the threads that wait for the turn, sharp/bin/land-free gives it to the one of the highest priority, then to the one
+# that waited longest, and the turn stays that thread's until it lands, though it no longer waits.
+land_gives_the_turn_to_the_first_in_line() {
+  local folder="$TMPDIR/land-turn" printed now=2000000000 failed=0
+  land_fixture "$folder"
+  turn() {
+    printed="$(cd "$folder/tree" && PATH="$folder/bin:$PATH" __SHARP_TEST_NOW=$now sharp/bin/land-free "$1" 2>&1)"
+  }
+  clear_turns() {
+    local ref
+    while read -r _ ref; do
+      git -C "$folder/tree" push -q origin --delete "$ref"
+    done < <(git -C "$folder/tree" ls-remote origin 'refs/land/turn/*')
+  }
+  waiting_threads "$folder" <<'WAITING'
+early high 01
+late urgent 02
+WAITING
+  if turn early; then
+    echo "sharp/bin/land-free gave a high thread the turn while an urgent one waits: $printed" >&2
+    failed=1
+  elif [[ $printed != *"late"*"urgent"*"ahead"* ]]; then
+    echo "sharp/bin/land-free didn't name the thread ahead: $printed" >&2
+    failed=1
+  fi
+  turn late || { echo "sharp/bin/land-free refused the urgent thread: $printed" >&2; failed=1; }
+  clear_turns
+  waiting_threads "$folder" <<'WAITING'
+late high 02
+early high 01
+WAITING
+  if turn late; then
+    echo "sharp/bin/land-free gave the turn to the thread that waited less: $printed" >&2
+    failed=1
+  fi
+  turn early || { echo "sharp/bin/land-free refused the thread that waited longest: $printed" >&2; failed=1; }
+  # Its block lifted, the thread no longer waits, and the next one in line still has to.
+  waiting_threads "$folder" <<'WAITING'
+late high 02
+WAITING
+  if turn late; then
+    echo "sharp/bin/land-free gave a second thread the turn while the first holds it: $printed" >&2
+    failed=1
+  elif [[ $printed != *"early has the turn"* ]]; then
+    echo "sharp/bin/land-free didn't name the thread whose turn it is: $printed" >&2
+    failed=1
+  fi
+  turn early || { echo "sharp/bin/land-free refused the thread whose turn it is: $printed" >&2; failed=1; }
+  # A turn not used in 20 minutes ends.
+  now=$((now + 1200))
+  turn late || { echo "sharp/bin/land-free kept a turn older than 20 minutes: $printed" >&2; failed=1; }
+  # A land ends its thread's turn.
+  echo one > "$folder/tree/one"
+  git -C "$folder/tree" add one
+  git -C "$folder/tree" commit -q -m "chore: one"
+  note_passed "$folder" late
+  : > "$folder/bin/priority-late"
+  if ! printed="$(__SHARP_TEST_NOW=$now land_in "$folder" late "chore: one")"; then
+    echo "sharp/bin/land refused the thread whose turn it is: $printed" >&2
+    failed=1
+  elif [[ -n $(git -C "$folder/tree" ls-remote origin 'refs/land/turn/*') ]]; then
+    echo "sharp/bin/land left its thread's turn after it pushed." >&2
+    failed=1
+  fi
+  delete_land_branches "$folder" late
+  # A thread that doesn't wait yet waited least, and one that waits for more than the turn isn't in line for it.
+  waiting_threads "$folder" <<'WAITING'
+early high 01
+WAITING
+  if turn newcomer; then
+    echo "sharp/bin/land-free let a thread of a lower priority past the one that waits: $printed" >&2
+    failed=1
+  fi
+  printf 'high\n' > "$folder/bin/priority-newcomer"
+  if turn newcomer; then
+    echo "sharp/bin/land-free let a thread that never waited past one that does: $printed" >&2
+    failed=1
+  fi
+  waiting_threads "$folder" <<'WAITING'
+early urgent 01 test -f /w/landed && /w/sharp/bin/land-free early
+WAITING
+  turn newcomer || { echo "sharp/bin/land-free counted a thread that waits for more than the turn: $printed" >&2; failed=1; }
+  return "$failed"
+}
 land_lets_one_of_two_at_once_push() {
   local folder="$TMPDIR/land-at-once" printed
   land_fixture "$folder"
@@ -2426,12 +2636,12 @@ land_lets_one_of_two_at_once_push() {
     return 1
   fi
   not_pushed "$folder" first || return 1
-  if [[ $printed != *"land/second pushed "*", so only one of you can land"* ]]; then
+  if [[ $printed != *"land/second-0.1.1-"*" pushed "*", so only one of you can land"* ]]; then
     echo "sharp/bin/land didn't name the head that was pushed first: $printed" >&2
     return 1
   fi
   rm "$folder/tree/.git/hooks/pre-push"
-  git -C "$folder/tree" push -q origin --delete land/second
+  delete_land_branches "$folder" second
   git -C "$folder/tree" rebase -q --force-rebase --no-keep-empty origin/master
   git -C "$folder/tree" commit -q --allow-empty -m "chore: again"
   note_passed "$folder" first
@@ -2454,9 +2664,9 @@ passed_note() {
 note_passed() {
   git -C "$1/tree" notes --ref="$2" add --force --message "$(passed_note)"
 }
-# Fails when the fixture's origin holds land/<thread>.
+# Fails when the fixture's origin holds a land branch of <thread>.
 not_pushed() {
-  if [[ -n $(git -C "$1/tree" ls-remote --heads origin "refs/heads/land/$2") ]]; then
+  if [[ -n $(land_branches "$1" "$2") ]]; then
     echo "sharp/bin/land pushed land/$2, where it should have refused first." >&2
     return 1
   fi
@@ -2525,7 +2735,7 @@ land_refuses_a_commit_with_no_note() {
   git -C "$folder/tree" commit -q --amend --allow-empty -m "chore: two"
   note_passed "$folder" switched
   # The land asks gh for its branch's runs between the rebase and the push.
-  printf '#!/bin/sh\ngit switch -q -c other\n' > "$folder/bin/during"
+  printf '#!/bin/sh\ngit switch -q -c other 2> /dev/null || true\n' > "$folder/bin/during"
   chmod +x "$folder/bin/during"
   if printed="$(land_in "$folder" switched "chore: two")"; then
     echo "sharp/bin/land pushed after its branch was switched, and printed: $printed" >&2
@@ -2562,7 +2772,7 @@ land_reads_its_own_threads_note() {
       echo "sharp/bin/land left refs/notes/$lane after it pushed." >&2
       return 1
     fi
-    git -C "$folder/tree" push -q origin --delete "land/$lane"
+    delete_land_branches "$folder" "$lane"
   done
 }
 # sharp/bin/land pushes the commit that was checked, so it rebases nothing: it refuses a commit that isn't on top of
@@ -2779,6 +2989,8 @@ gate_mago_checks() {
   step land_refuses_what_spec_guard_refuses
   step land_refuses_while_a_run_is_ahead
   step land_lets_one_of_two_at_once_push
+  step land_gives_the_turn_to_the_first_in_line
+  step land_ended_at_a_push_lands_on_the_next_run
   step land_reads_its_own_threads_note
   step land_refuses_a_commit_not_on_master
   step pre_land_notes_only_the_commit_it_checked

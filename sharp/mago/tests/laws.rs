@@ -1459,6 +1459,21 @@ fn a_law_over_a_struct_reads_the_checks_of_the_instant_its_field_holds() {
     assert!(generation_file(&compiled(root, "app/Shared/Slot.sharp")).is_some());
 }
 
+/// A law over times a method picks between, as the earlier of two, is proven from each case of the pick, so its steps
+/// never rewrite the whole goal with every definition before they split it.
+#[test]
+fn a_law_over_a_time_a_method_picks_is_proven_within_its_steps() {
+    let kept = "namespace App;\n\nimport Attribute;\nimport Sharp.DynamicallyAccessed;\n\n[Attribute]\n[DynamicallyAccessed]\ninternal final class Kept {}\n";
+    let door = "namespace App;\n\nimport Sharp.Time.Duration;\nimport Sharp.Time.Instant;\n\n[Kept]\npublic machine Door\n{\n    final case Open(Instant idleAt, Instant locksAt);\n    final case Idle(Instant locksAt);\n    final case Locked;\n\n    internal static Door.Open used(Instant opened, Instant touched)\n    {\n        const quiet = touched.plus(Duration.ofMinutes(30));\n        const longest = opened.plus(Duration.ofHours(24));\n\n        return Door.Open(touched.plus(Duration.ofMinutes(5)), quiet < longest ? quiet : longest);\n    }\n\n    internal static Door at(Door door, Instant now) =>\n        door is Door.Open open\n            ? (now >= open.locksAt ? Door.Locked : now >= open.idleAt ? Door.Idle(open.locksAt) : open)\n            : door is Door.Idle idle\n                ? (now >= idle.locksAt ? Door.Locked : idle)\n                : door;\n\n    law aDoorStaysUnlockedUntilThen(Instant opened, Instant touched, Instant now)\n        when now < touched.plus(Duration.ofMinutes(30)) && now < opened.plus(Duration.ofHours(24))\n        => !(Door.at(Door.used(opened, touched), now) is Door.Locked);\n}\n";
+    let directory = lawful_project(&[("app/Kept.sharp", kept), ("app/Door.sharp", door)]);
+    let root = directory.path();
+
+    let output = compile(root);
+
+    assert!(output.status.success(), "{}", printed(&output));
+    assert!(generation_file(&compiled(root, "app/Door.sharp")).is_some());
+}
+
 /// The precondition of an enum case's nullable field quantifies over a variable of its own, apart from the case's
 /// fields, so it reads only the value the field holds. Sharing a field's name, it said that every `Span` keeps the
 /// checks of `Span`'s constructor, which is false, and any claim about the case followed from it.

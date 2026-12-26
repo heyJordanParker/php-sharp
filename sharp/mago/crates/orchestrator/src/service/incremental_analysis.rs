@@ -1093,7 +1093,7 @@ struct SelectiveAnalysisOutput {
     late_symbol_references: SymbolReferences,
     late_symbol_references_by_file: HashMap<FileId, SymbolReferences>,
     reads_by_file: HashMap<FileId, AnalysisReads>,
-    /// What the before-analysis hooks and every callback of the hosts' pass read, for every file.
+    /// What the project-level hooks and every callback of the hosts' pass read, for every file.
     pass_reads: ExtensionReads,
     /// The entries of the workers' class logs the analysis's responses reported.
     class_logs: ClassLogs,
@@ -1204,7 +1204,7 @@ pub struct IncrementalAnalysisService {
     settings: Settings,
     parser_settings: ParserSettings,
     file_states: HashMap<FileId, Shared<FileState>>,
-    /// What the before-analysis hooks and every callback of the hosts' pass read in the last analysis, which counts for
+    /// What the project-level hooks and every callback of the hosts' pass read in the last analysis, which counts for
     /// every file, since a host can answer a later file from what it read for an earlier one.
     pass_reads: ExtensionReads,
     plugin_registry: Arc<PluginRegistry>,
@@ -2617,12 +2617,16 @@ impl IncrementalAnalysisService {
         self.codebase_scan_unsent &= self.codebase_scan_plan.is_some();
     }
 
-    /// What each PHP# call of the file `file_id` runs, by the call's range in order, as its last analysis resolved it.
+    /// What each PHP# call written in the file `file_id` runs, by the call's range in order, as its last analysis
+    /// resolved it. A law the file's type owes for its `==` stands past the file's source, so its calls are none.
     pub fn call_targets(&self, file_id: FileId) -> impl Iterator<Item = ((u32, u32), &[CallTarget])> {
+        let written = self.database.get(&file_id).map_or(0, |file| file.sharp_source().len());
+
         self.file_states
             .get(&file_id)
             .into_iter()
             .flat_map(|state| state.call_targets.iter().map(|(range, targets)| (*range, &**targets)))
+            .filter(move |((start, _), _)| (*start as usize) < written)
     }
 
     /// The ranges of the file `file_id` whose name resolves to the class `name`, written as PHP writes it.
@@ -2653,6 +2657,8 @@ impl IncrementalAnalysisService {
                 _ => None,
             }));
         }
+        // A law the file's type owes for its `==` stands past the file's source, so it writes no name of the file's.
+        references.retain(|(start, _)| (*start as usize) < file.sharp_source().len());
 
         references
     }
@@ -4507,6 +4513,7 @@ impl IncrementalAnalysisService {
                     .chain(state.reads.extension.code.listings.keys())
             })
             .chain(pass_reads.listings.keys())
+            .chain(self.pass_reads.after_analysis.listings.keys())
             .copied()
             .collect::<HashSet<_>>()
             .into_iter()
@@ -4522,15 +4529,27 @@ impl IncrementalAnalysisService {
                 state.reads.extension.issues.symbols.keys().chain(state.reads.extension.code.symbols.keys())
             })
             .chain(pass_reads.symbols.keys())
+            .chain(self.pass_reads.after_analysis.symbols.keys())
             .copied()
             .collect::<HashSet<_>>()
             .into_iter()
             .map(|read| (read, read_answer(read, &merged_codebase, &session)))
             .collect();
         let symbol_answered_apart = |(read, answer): (&SymbolRead, &u64)| symbol_answers.get(read) != Some(answer);
-        // Every file counts the before-analysis hooks' reads as its own, so a change to one runs every file again.
+        // Every file counts the project-level hooks' reads as its own, so a change to one runs every file again, and
+        // the after-analysis hooks report each file again.
         let extension_read_changed =
             pass_reads.symbols.iter().any(symbol_answered_apart) || pass_reads.listings.iter().any(answered_apart);
+        // An after-analysis hook reports again only on the files it is handed, so once what such a hook read changes, the
+        // files it reported on are analyzed again, and keep an error only while the hook reports it.
+        let after_analysis = &self.pass_reads.after_analysis;
+        let reported_on: HashSet<FileId> = if after_analysis.symbols.iter().any(symbol_answered_apart)
+            || after_analysis.listings.iter().any(answered_apart)
+        {
+            self.lifecycle_issues.iter().filter_map(|issue| issue.primary_span()).map(|span| span.file_id).collect()
+        } else {
+            HashSet::default()
+        };
         let in_changed_module_namespace = |name: &mago_word::Word| {
             changed_module_namespaces.contains(&mago_word::empty_word())
                 || namespaces_of(name).iter().any(|namespace| changed_module_namespaces.contains(namespace))
@@ -4590,7 +4609,7 @@ impl IncrementalAnalysisService {
                                 .any(|namespace| scanned_lowercase_class_likes.contains(namespace))
                     })
             });
-            if reads_apart || reads_changed(name, file_id) {
+            if reads_apart || reads_changed(name, file_id) || reported_on.contains(file_id) {
                 invalid_files.insert(name);
             }
             if !reads_apart
@@ -5708,7 +5727,7 @@ impl IncrementalAnalysisService {
         codebase.safe_symbols.clear();
         codebase.safe_symbol_members.clear();
 
-        let SessionReads { files, before_analysis: pass_reads, class_logs } =
+        let SessionReads { files, project_hooks: pass_reads, class_logs } =
             external_session.map(|session| session.take_reads()).unwrap_or_default();
         for (file_id, reads) in files {
             reads_by_file.entry(file_id).or_default().extension = reads;

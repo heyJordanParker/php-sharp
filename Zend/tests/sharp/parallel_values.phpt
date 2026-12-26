@@ -132,7 +132,7 @@ report('generator', $generators, $one, ran($generators, $one));
 $holder = new Holder();
 var_dump($holder->widths(range(1, 500)) === range(7, 3500, 7));
 PROGRAM);
-require __DIR__ . '/onThreads.inc';
+require __DIR__ . '/ParallelList/onThreads.inc';
 require "$project/program.php";
 ?>
 --CLEAN--

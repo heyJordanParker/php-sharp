@@ -21,7 +21,7 @@ facts a case holds, split into one fact for each branch and each value. An int s
 compute from the same values stay one term. -/
 register_simp_attr sharp_step
 
-/-- The lemmas of the fixed steps' second pass and of their last rewrite of a goal the passes leave open: those of
+/-- The lemmas of the fixed steps' rewrite of each goal their first pass splits into and leaves open: those of
 `sharp_step` and the ones that read an int step as the `Int` it gives. -/
 register_simp_attr sharp_full
 

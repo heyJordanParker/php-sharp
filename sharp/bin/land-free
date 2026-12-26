@@ -2,12 +2,18 @@
 set -euo pipefail
 
 # sharp/bin/land-free <thread id>: whether the thread may start a land run, as GitLab CI's resource_group runs one job
-# at a time that needs a resource, here master's next commit. It exits 0 when it may. Otherwise it names the run ahead
-# and exits 1. Another thread's run is ahead when its head stands on master's newest commit, its land/ branch still
+# at a time that needs a resource, here master's next commit. It exits 0 when it may. Otherwise it names the run or the
+# thread ahead and exits 1. Another thread's run is ahead when its head stands on master's newest commit, its land/ branch still
 # exists, and it passed less than 20 minutes ago, or it is queued or running and none of its jobs failed, whichever try
 # of its thread it is. So a builder gives up its turn by deleting its branch, and a run that can no longer pass keeps
 # nobody out. GitHub lists a push's run some seconds after the push, so another thread's land/ head on master's newest
 # commit, made less than 20 minutes ago, is ahead too while no run is listed for it.
+#
+# Threads take the turn in resource_group's oldest_first order, the thread's priority before its age. A thread waits
+# once its task is blocked on this command alone, and the Board holds when it began; a thread that doesn't wait yet
+# waited least. The first in line gets the turn as its check passes, which refs/land/turn/<master>/<thread>/<seconds>
+# on origin records, since its block then lifts and it still has to rebase and check its commit. The turn ends when the
+# thread lands, when master moves, or 20 minutes after it began.
 if (($# != 1)); then
   echo "usage: sharp/bin/land-free <thread id>" >&2
   exit 2
@@ -38,8 +44,12 @@ has_failed_job() {
   [[ -n $jobs ]]
 }
 
+own() {
+  [[ $1 == "land/$thread" || $1 == "land/$thread-"* ]]
+}
+
 while read -r run head branch status conclusion ended; do
-  [[ $branch == land/* && $branch != "land/$thread" ]] || continue
+  [[ $branch == land/* ]] && ! own "$branch" || continue
   if [[ $status == completed ]] && { [[ $conclusion != success ]] || ((now - ended >= 1200)); }; then
     continue
   fi
@@ -54,7 +64,7 @@ done <<< "$runs"
 
 while read -r head ref; do
   branch=${ref#refs/heads/}
-  [[ -n $head && $branch != "land/$thread" ]] || continue
+  [[ -n $head ]] && ! own "$branch" || continue
   ! grep -qF " $head " <<< "$runs" || continue
   git cat-file -e "$head^{commit}" 2> /dev/null || sharp/bin/network git fetch --quiet --no-tags origin "$head"
   # The age comes first, since most of these heads are old lands, whose runs are no longer among the listed ones.
@@ -63,3 +73,53 @@ while read -r head ref; do
   echo "$branch holds ${head:0:11}, pushed to master ${master:0:11}, and GitHub lists no run for it yet, so only one of you can land."
   exit 1
 done <<< "$heads"
+
+turns=$(sharp/bin/network git ls-remote origin 'refs/land/turn/*')
+ended=()
+while read -r _ ref; do
+  [[ -n $ref ]] || continue
+  IFS=/ read -r _ _ _ at holder granted <<< "$ref"
+  if [[ $at != "$master" ]] || ((now - granted >= 1200)); then
+    ended+=(":$ref")
+    continue
+  fi
+  [[ $holder != "$thread" ]] || exit 0
+  echo "$holder has the turn on master ${master:0:11} for $(((1200 - (now - granted)) / 60 + 1)) more minutes, so only one of you can land."
+  exit 1
+done <<< "$turns"
+
+priority=$(cmod board read "$thread" --json | jq -r '.message.labels.priority // ""')
+pages=()
+after=()
+while true; do
+  page=$(cmod board tasks --state waiting --limit 500 ${after[@]+"${after[@]}"} --json)
+  pages+=("$page")
+  # The Board names a cursor on every page, so an empty page is the end.
+  [[ $(jq '.tasks | length' <<< "$page") != 0 ]] || break
+  after=(--after "$(jq -r .cursor <<< "$page")")
+done
+# The thread first in line, and whether this one waits: a second line holds `waiting` when it does.
+line=$(printf '%s\n' "${pages[@]}" | jq -rs --arg thread "$thread" --arg priority "$priority" '
+  def rank: {urgent: 0, high: 1, medium: 2, low: 3}[.] // 4;
+  def checks: .task.blockedBy[] | select(.kind == "check");
+  [.[].tasks[]] as $tasks
+  | ([$tasks[] | select(.id == $thread) | checks
+      | select(.command | contains("sharp/bin/land-free " + $thread)) | .since] | min) as $since
+  | [$tasks[] | select(.id != $thread) | .id as $id | (.labels.priority // "") as $priority
+      | checks | select((.command | test("^([^ ]*/)?sharp/bin/land-free [^ ]+$")) and (.command | endswith(" " + $id)))
+      | {id: $id, priority: $priority, since: .since}]
+  | . + [{id: $thread, priority: $priority, since: ($since // "9999")}]
+  | min_by([(.priority | rank), .since, .id])
+  | "\(.id) \(.priority)", if $since then "waiting" else empty end')
+{
+  read -r first its
+  read -r waiting || true
+} <<< "$line"
+if [[ $first != "$thread" ]]; then
+  echo "$first waits for the turn at priority ${its:-none}, ahead of $thread, so only one of you can land."
+  exit 1
+fi
+if [[ $waiting == waiting ]]; then
+  sharp/bin/network git push --quiet --atomic origin "$(git rev-parse origin/master):refs/land/turn/$master/$thread/$now" \
+    ${ended[@]+"${ended[@]}"}
+fi

@@ -40,7 +40,7 @@ IF the change is for speed:
 ### Try it, measure it, and keep it only with a gain
 Build it, and measure before and after on the thread's scenario in `benchmark/speed.php`'s counts the moment both are built. Keep it with a gain, and revert it without one, in a new land when it was pushed. A profile picks each next cut until the bar is met.
 
-When the after binary can't be built locally within 3 minutes, measure the one the `land/<thread id>` run built against the newest release, from the run's artifacts and the release's assets.
+When the after binary can't be built locally within 3 minutes, measure the one the land run built against the newest release, from the run's artifacts and the release's assets.
 
 A named measurement that can't be met is replaced by the nearest one that can, with its spread. The report names the master commit the before ran on, the land's base. An experiment record rides in the lane's next code change.
 Never: caching our own work, a skipped or reused check, a test off a platform, a swapped benchmark, a fallback attempt, or work moved to another machine.
@@ -54,7 +54,7 @@ Never: a sleep that waits for something to happen, or an assertion on how much w
 
 This section adds to /build's step 3. Before your first check, read [checks.md](references/checks.md): it names the checks you run and the ones CI runs for you.
 
-Never run the full suite or a whole test folder. CI runs it on the exact commit that reaches `master`, and the result of your `land/<thread id>` run is the full suite's Evidence.
+Never run the full suite or a whole test folder. CI runs it on the exact commit that reaches `master`, and the result of your land run is the full suite's Evidence.
 
 ## Commit and push
 
@@ -63,23 +63,23 @@ This section adds to /build's step 4. Commit each thread's work the moment its D
 1. In your worktree, on your branch, run `git add -- <files only you changed>`, then commit with `git commit -F <message-file>` as a call of its own, the message ending in `Refs <thread id>`.
 2. Check that `git status --short` lists none of your files, and that `git log --oneline origin/master..HEAD` lists only this thread's commits and the chore commits the orchestrator told you to take.
 3. In your worktree, run `git fetch origin master` and `git rebase --force-rebase --no-keep-empty origin/master`. Send the commit to your test host tree, as [test-host.md](references/test-host.md) says, and run `sharp/bin/check pre-land` there. When your commits change `.github/workflows/sharp.yml`, first run each step they change, with the command, the part names and the environment the workflow uses, on Linux and on the Mac.
-4. Run `git fetch "$SHARP_HOST:lanes/<lane>/tree" +refs/notes/review:refs/notes/<thread id>`, then `sharp/bin/land <thread id> <title>` in the foreground. It pushes `land/<thread id>`. The script alone decides whose turn it is and which version the push gets, so send as soon as your commit is ready, also when a post named another turn or version.
+4. Run `git fetch "$SHARP_HOST:lanes/<lane>/tree" +refs/notes/review:refs/notes/<thread id>`, then `sharp/bin/land <thread id> <title>` in the foreground. It pushes `land/<thread id>-<version>-<commit>`, the land branch, and prints the lines that watch its run and push it to `master`. The script alone decides whose turn it is and which version the push gets, so send as soon as your commit is ready, also when a post named another turn or version.
 5. Keep your claim, and start /board's `gh run watch` line in the background.
-6. Once that run passed, run `git push origin land/<thread id>:master` at once, since every other builder waits for it. You wait for nobody's approval. When master moved first, repeat from step 3.
+6. Once that run passed, run `git push origin <land branch>:master` at once, since every other builder waits for it. You wait for nobody's approval. When master moved first, repeat from step 3.
 7. Then check every Done when line on the `sharp` that run built, and hand the thread over with /build's step 5. When a line fails, fix it from this thread before a release ships it.
 
-When `sharp/bin/land` names a run ahead of yours, block your thread with
+When `sharp/bin/land` names a run or a thread ahead of yours, block your thread with
 `cmod board tasks block <thread id> --by-check "<your worktree>/sharp/bin/land-free <thread id>" --every 1m`,
-and go on with your next thread. The block wakes you when you may land. Repeat from step 3 then.
+and go on with your next thread. That exact command holds your place in line: a higher priority goes first, then the longest wait. The block wakes you when you may land. Repeat from step 3 then.
 
 When your run passed and you will not push it, delete its branch with
-`git push origin --delete land/<thread id>`, so the next builder can start.
+`git push origin --delete <land branch>`, so the next builder can start.
 
 Start your next thread while CI runs, its commits on top of the land's: a failed job's fix goes first. A fix is a new commit, never a force-push.
 
 IF a land needs a redo while your branch holds the next thread's commits:
 ### Redo it from its own branch
-Run `git switch -c redo origin/land/<thread id>`. Then `git switch <lane>`, `git rebase --no-keep-empty origin/master` and `git branch -D redo`.
+Run `git switch -c redo origin/<land branch>`. Then `git switch <lane>`, `git rebase --no-keep-empty origin/master` and `git branch -D redo`.
 
 ### Write the changelog for a user, and name nobody
 The commit's `## Changelog`, the release notes, says what a user can do that the last release couldn't. A change no user sees has none, and a `ci`, `test`, `docs`, `build` or `refactor` title, never `feat`, `fix` or `perf`.

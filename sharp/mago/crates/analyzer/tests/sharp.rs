@@ -1976,6 +1976,23 @@ fn null_coalescing_assignment_makes_a_local_non_null_as_in_php() {
     assert_eq!(codes(&sharp_issues), codes(&php_issues));
 }
 
+/// A method call on an index read resolves on the collection the index's place declares, as one on a local or a
+/// property does, after a check has left the value holding nothing.
+#[test]
+fn a_method_on_an_index_read_resolves_on_the_declared_collection() {
+    let sharp = "namespace Demo;\n\nclass Shelf\n{\n    private List<string> field = [];\n\n    public string run(Map<string, List<string>> rows, string key)\n    {\n        List<string> local = [\"\"];\n        List<List<string>> found = [[\"\"], []];\n        this.field = [\"\"];\n        string text = \"\";\n        bool held = false;\n        if (local.isEmpty()) {\n            text = local.join(\";\");\n            held = local.isEmpty() || local.slice(0, 1).isEmpty();\n        }\n        if (this.field.isEmpty()) {\n            text = this.field.join(\";\");\n            held = this.field.isEmpty() || this.field.slice(0, 1).isEmpty();\n        }\n        if (found[0].isEmpty()) {\n            text = found[0].join(\";\");\n            held = found[0].isEmpty() || found[0].slice(0, 1).isEmpty();\n        }\n        if (rows[key]?.isEmpty() ?? false) {\n            text = rows[key]?.join(\";\") ?? \"\";\n            held = (rows[key]?.isEmpty() ?? false) || (rows[key]?.slice(0, 1).isEmpty() ?? false);\n        }\n        found[1].add(\"\");\n        if (!found[1].isEmpty()) {\n            return text;\n        }\n        return held ? found[1].join(\"; \") : text;\n    }\n}\n";
+
+    assert_eq!(issues(("src/Demo/Shelf.sharp", sharp), &[]), Vec::<String>::new());
+}
+
+/// A check that leaves a filled list's element holding nothing still types each call on that element.
+#[test]
+fn a_call_on_an_index_read_is_typed_after_a_check_that_leaves_it_holding_nothing() {
+    let sharp = "namespace Demo;\n\nclass Shelf\n{\n    public void run()\n    {\n        List<List<string>> found = [[], []];\n        found[1].add(\"\");\n        if (!found[1].isEmpty()) {\n            return;\n        }\n        string joined = found[1].join(\";\");\n    }\n}\n";
+
+    assert_eq!(issues(("src/Demo/Shelf.sharp", sharp), &[]), Vec::<String>::new());
+}
+
 /// A `??` whose right side never returns narrows its left side, and each error inside the left side is reported once.
 #[test]
 fn an_error_on_the_left_of_null_coalescing_with_a_throw_is_reported_once() {
@@ -9249,6 +9266,49 @@ fn an_application_selects_by_a_backed_enum_never_by_a_string_fixed_at_compile_ti
             "`==` compares `(row[\"plan\"] ?? \"\")` with `\"\"`, a string fixed at compile time.",
             "`\"plan\"` is a string fixed at compile time, so it names a field of a fixed shape, not a key of a `Map`.",
         ]
+    );
+}
+
+/// Spec section 5: a test file may declare the namespace it tests, so `internal-access` in one says which namespace to
+/// declare, and the test builds once it does.
+#[test]
+fn a_test_file_is_told_to_declare_the_namespace_it_tests() {
+    let price = "namespace App.Shop;\n\nclass Price\n{\n    public int views { get; set; } = 0;\n}\n";
+    let test = |namespace: &str, import: &str| -> &'static str {
+        format!(
+            "namespace {namespace};\n\n{import}public class PriceTest\n{{\n    public void looks() {{\n        Price price = new Price();\n        price.views = 1;\n    }}\n}}\n"
+        )
+        .leak()
+    };
+    let helps = |code: &'static str| -> Vec<String> {
+        analyze(&PLUGIN_REGISTRY, settings(), ("tests/PriceTest.sharp", code), &[("app/Shop/Price.sharp", price)])
+            .iter()
+            .filter(|issue| issue.code.as_deref() == Some("internal-access"))
+            .map(|issue| issue.help.clone().unwrap_or_default())
+            .collect()
+    };
+    let declare = "Declare `namespace App.Shop;` in this test file, which may declare the namespace it tests.";
+
+    let outside = helps(test("Tests", "import App.Shop.Price;\n\n"));
+    assert!(!outside.is_empty());
+    assert_eq!(outside, vec![declare; outside.len()]);
+    assert_eq!(helps(test("App.Shop", "")), Vec::<String>::new());
+
+    // A write to a public class's property reaches only its namespace too, spec section 6.1.
+    let public = "namespace App.Shop;\n\npublic class Price\n{\n    public int views { get; set; } = 0;\n}\n";
+    let write = analyze(
+        &PLUGIN_REGISTRY,
+        settings(),
+        ("tests/PriceTest.sharp", test("Tests", "import App.Shop.Price;\n\n")),
+        &[("app/Shop/Price.sharp", public)],
+    );
+    assert_eq!(
+        write
+            .iter()
+            .filter(|issue| issue.code.as_deref() == Some("internal-access"))
+            .map(|issue| issue.help.clone().unwrap_or_default())
+            .collect::<Vec<_>>(),
+        [declare]
     );
 }
 
@@ -28292,6 +28352,30 @@ fn a_readonly_value_never_goes_where_a_writable_one_is_expected() {
     );
 }
 
+/// Spec sections 13 and 29: a static property is held to its declared type as an object's property is.
+#[test]
+fn a_static_property_takes_only_a_value_its_declared_type_allows() {
+    let courier = (
+        "app/Shop/Courier.sharp",
+        "namespace App.Shop;\n\nimport Acme.Chrono;\n\npublic class Courier\n{\n    public static Function<int()>? whenRun { get; set; } = null;\n\n    public static Courier? current { get; set; } = null;\n\n    private static Function<int()>? hidden = null;\n\n    public void fill(readonly Courier held)\n    {\n        Courier.whenRun = () => Chrono.now();\n        Courier.whenRun ??= () => Chrono.now();\n        Courier.hidden = () => Chrono.now();\n        Courier.current = held;\n    }\n\n    public Function<int()>? kept() => Courier.hidden;\n}\n",
+    );
+
+    assert_eq!(
+        effect_issues(&[courier, CLOCK_STUB, NOW]),
+        [
+            "app/Shop/Courier.sharp:15:27 invalid-property-assignment-value: This lambda calls `Chrono.now`, which has the effect `Clock`, so a pure `Function<int()>?` cannot hold it.",
+            "app/Shop/Courier.sharp:16:29 invalid-property-assignment-value: This lambda calls `Chrono.now`, which has the effect `Clock`, so a pure `Function<int()>?` cannot hold it.",
+            "app/Shop/Courier.sharp:17:26 invalid-property-assignment-value: This lambda calls `Chrono.now`, which has the effect `Clock`, so a pure `Function<int()>?` cannot hold it.",
+        ]
+    );
+    assert_eq!(
+        messages(courier, &[CLOCK_STUB, NOW]),
+        [
+            "fill cannot store held in Courier.current: held is readonly, and a field or property keeps only a writable value."
+        ]
+    );
+}
+
 /// Spec section 13: through a readonly value only methods marked `readonly` run. A call of an unmarked one is an error
 /// that names the fix: the marker, when the method changes nothing in `this`, or the write that keeps it off.
 #[test]
@@ -30034,4 +30118,35 @@ fn a_check_that_runs_code_of_the_app_is_refused() {
         refused,
         [runs("Prices"), runs("Prices.round"), runs("Prices"), runs("Audience.Owner"), runs("typeof(Prices).fields")]
     );
+}
+
+/// A method a value doesn't have is refused when a loop writes the call's result back to the local it reads, as it is
+/// outside a loop.
+#[test]
+fn a_method_a_value_lacks_is_refused_when_a_loop_writes_its_result_back() {
+    for body in [
+        "let rest = 7;\n        let t = 0;\n        while (t < 2) {\n            rest = (rest / 2).floor();\n            t++;\n        }",
+        "let rest = 7;\n        let t = 0;\n        while (t < 2) {\n            rest = rest.floor();\n            t++;\n        }",
+        "int rest = 7;\n        let t = 0;\n        while (t < 2) {\n            rest = (rest / 2).floor();\n            t++;\n        }",
+        "let rest = 7;\n        let t = 0;\n        do {\n            rest = (rest / 2).floor();\n            t++;\n        } while (t < 2);",
+        "let rest = 7;\n        for (let t = 0; t < 2; t++) {\n            rest = (rest / 2).floor();\n        }",
+        "let rest = 7;\n        for (const step of [1, 2]) {\n            rest = (rest / step).floor();\n        }",
+    ] {
+        let code = format!(
+            "namespace Demo;\n\nclass Halver\n{{\n    public static void run()\n    {{\n        {body}\n    }}\n}}\n"
+        );
+        let found = reported(("src/Demo/Halver.sharp", code.leak()), &[]);
+
+        let refusal = "Method `floor` does not exist on `int`.";
+        assert!(!found.is_empty() && found.iter().all(|issue| issue.ends_with(refusal)), "{body}\n{found:#?}");
+    }
+}
+
+/// Spec section 14.1: a value tested against one of two function types of its union has that type, so it is called
+/// with that type's parameters.
+#[test]
+fn a_value_tested_against_one_function_type_of_a_union_has_that_type() {
+    let report = "namespace App;\n\npublic class Report\n{\n    public int none(Function<int(int)>|Function<int()> work) => work is Function<int()> plain ? plain() : 2;\n\n    public int one(Function<int(int)>|Function<int()> work) => work is Function<int(int)> single ? single(1) : 2;\n\n    public int pair([int, int]|[string, string] pair) => pair is [int, int] ? 1 : 2;\n}\n";
+
+    assert_eq!(issues(("app/Report.sharp", report), &[]), Vec::<String>::new());
 }
