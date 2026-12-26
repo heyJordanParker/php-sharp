@@ -1439,8 +1439,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Statement::Instance => {}
             Statement::Frame(object, arguments) if self.framed => self.enter_frame(object, arguments)?,
             Statement::Reframe(arguments) if self.framed => {
-                let arguments = self.value(arguments)?;
-                self.call_runtime("sharp_frame_arguments", &[arguments])?;
+                self.call_runtime("sharp_frame_again", &[])?;
+                self.keep_values(arguments)?;
             }
             Statement::Frame(..) | Statement::Reframe(_) => {}
             // Only a text holds these, and the interpreter runs every text.
@@ -3064,14 +3064,31 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
 
     fn enter_frame(&mut self, object: &'body Expression, arguments: &'body Expression) -> Result<(), Failure> {
         let object = self.value(object)?;
-        self.keep(object);
-        let arguments = self.value(arguments)?;
-        self.kept.pop();
         let length = self.context.i64_type().const_int(self.name.len() as u64, false);
         let name = self.builder.build_global_string_ptr(&String::from_utf8_lossy(self.name), "name")?;
         let name = name.as_pointer_value().into();
+        self.call_runtime("sharp_frame_enter", &[name, length.into(), object])?;
 
-        self.call_runtime("sharp_frame_enter", &[name, length.into(), object, arguments])
+        self.keep_values(arguments)
+    }
+
+    /// Gives the runtime the arguments to keep, one at a time where the function writes each.
+    fn keep_values(&mut self, arguments: &'body Expression) -> Result<(), Failure> {
+        let listed = match arguments {
+            Expression::ArrayOf(items) if items.iter().all(|item| matches!(item, Item::Next(_))) => items,
+            _ => {
+                let arguments = self.value(arguments)?;
+                return self.call_runtime("sharp_frame_values", &[arguments]);
+            }
+        };
+        for item in listed {
+            if let Item::Next(value) = item {
+                let value = self.value(value)?;
+                self.call_runtime("sharp_frame_value", &[value])?;
+            }
+        }
+
+        Ok(())
     }
 
     fn call_runtime(&self, symbol: &str, passed: &[BasicValueEnum<'context>]) -> Result<(), Failure> {

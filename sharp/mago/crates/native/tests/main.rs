@@ -3108,7 +3108,9 @@ fn written_for_a_comparison() -> Result<(), Box<dyn std::error::Error>> {
     let Ok(folder) = std::env::var("SHARP_OBJECTS") else {
         return Ok(());
     };
-    for (name, reads) in [("plain", ""), ("traced", "public static function why(Exception $e): array { return $e->getTrace(); }")] {
+    for (name, reads) in
+        [("plain", ""), ("traced", "public static function why(Exception $e): array { return $e->getTrace(); }")]
+    {
         let source = format!(
             "<?php class Work {{ {reads} public static function run(int $n): int {{ return $n < 2 ? $n : self::run($n - 1) + self::run($n - 2); }} }}"
         );
