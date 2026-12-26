@@ -670,4 +670,11 @@ pub enum MixedOperator {
     LessOrEqual,
     Greater,
     GreaterOrEqual,
+    BitwiseAnd,
+    BitwiseOr,
+    BitwiseXor,
+    ShiftLeft,
+    ShiftRight,
+    /// `~` of the first value. The second is not read.
+    BitwiseNot,
 }

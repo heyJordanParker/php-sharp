@@ -289,6 +289,59 @@ fn float(number: &Number) -> f64 {
 }
 
 /// PHP's `+`, `-`, `*`, `/` and `%`, in the order compiled code numbers them.
+/// PHP's `&`, `|`, `^`, `<<`, `>>` and `~`, which the first three and `~` run byte by byte on `string`s.
+fn bitwise(operator: u64, one: &Mixed, two: &Mixed) -> Mixed {
+    let joined = |one: u8, two: u8| match operator {
+        13 => one & two,
+        14 => one | two,
+        _ => one ^ two,
+    };
+    match (operator, one, two) {
+        (18, Mixed::String(one), _) => {
+            return Mixed::String(Text::new(one.iter().map(|byte| !byte).collect()));
+        }
+        (13..=15, Mixed::String(one), Mixed::String(two)) => {
+            let (one, two): (&[u8], &[u8]) = (one, two);
+            let mut made: Vec<u8> = one.iter().zip(two).map(|(one, two)| joined(*one, *two)).collect();
+            // `|` keeps the rest of the longer one, and the others stop at the shorter.
+            if operator == 14 {
+                let longer = if one.len() > two.len() { one } else { two };
+                made.extend_from_slice(&longer[made.len()..]);
+            }
+
+            return Mixed::String(Text::new(made));
+        }
+        _ => {}
+    }
+    if refuses(one) || refuses(two) {
+        let symbol = ["&", "|", "^", "<<", ">>", "~"].get(operator as usize - 13).copied().unwrap_or("?");
+        let why = format!("Unsupported operand types: {} {symbol} {}", names::type_name(one), names::type_name(two));
+        assert!(names::raise(b"TypeError", &why), "{why}");
+
+        return Mixed::Null;
+    }
+    let whole = |value: &Mixed| match number(value) {
+        Number::Int(value) => value,
+        Number::Float(value) => value as i64,
+    };
+    let (one, two) = (whole(one), whole(two));
+    if matches!(operator, 16 | 17) && two < 0 {
+        assert!(names::raise(b"ArithmeticError", "Bit shift by negative number"), "Bit shift by negative number");
+
+        return Mixed::Null;
+    }
+    let by = u32::try_from(two).unwrap_or(u32::MAX);
+
+    Mixed::Int(match operator {
+        13 => one & two,
+        14 => one | two,
+        15 => one ^ two,
+        16 => one.checked_shl(by).unwrap_or(0),
+        17 => one.checked_shr(by).unwrap_or(if one < 0 { -1 } else { 0 }),
+        _ => !one,
+    })
+}
+
 fn arithmetic(operator: u64, one: &Mixed, two: &Mixed) -> Mixed {
     if let (0, Mixed::Array(one), Mixed::Array(two)) = (operator, one, two) {
         let mut union = one.clone();
@@ -411,6 +464,7 @@ pub fn divides_by_zero(operator: u64, two: &Mixed) -> Option<bool> {
 pub fn operator(operator: u64, one: &Mixed, two: &Mixed) -> Mixed {
     match operator {
         0..=4 => arithmetic(operator, one, two),
+        13..=18 => bitwise(operator, one, two),
         5 => Mixed::Bool(one.equals(two)),
         6 => Mixed::Bool(!one.equals(two)),
         7 => Mixed::Bool(one.identical(two)),
