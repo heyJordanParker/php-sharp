@@ -61,6 +61,7 @@ pub mod process;
 pub mod random;
 pub mod record;
 pub mod resource;
+pub mod scan;
 pub mod shared;
 pub mod sort;
 pub mod statics;

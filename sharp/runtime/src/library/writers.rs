@@ -8,6 +8,7 @@ use super::bytes;
 use super::call;
 use super::called;
 use super::int;
+use super::streamed;
 use super::value_error;
 use super::written;
 use crate::ValueError;
@@ -25,6 +26,7 @@ use crate::mt;
 use crate::names;
 use crate::pcre;
 use crate::resource::Resource;
+use crate::scan;
 use crate::sort;
 use crate::stream;
 use crate::string;
@@ -72,6 +74,8 @@ pub(super) const WRITERS: &[(&str, Writer)] = &[
         proc_open,
     ),
     ("system(path $command, &$result_code=)", system),
+    ("sscanf(string $string, string $format, mixed &...$vars=)", sscanf),
+    ("fscanf($stream, string $format, mixed &...$vars=)", fscanf),
     ("flock($stream, int $operation, &$would_block=)", flock),
     ("passthru(path $command, &$result_code=)", passthru),
     ("parse_str(string $string, &$result=)", |a| {
@@ -446,6 +450,51 @@ fn shuffle(arguments: &mut [Mixed]) -> Given {
     *array = Array::from(values);
 
     Ok(Mixed::Bool(true))
+}
+
+fn sscanf(arguments: &mut [Mixed]) -> Given {
+    let text = bytes(at(arguments, 0));
+
+    scanned(arguments, &text, "sscanf")
+}
+
+fn fscanf(arguments: &mut [Mixed]) -> Given {
+    let line = streamed(arguments, "fscanf", stream::Stream::fgets)?;
+
+    line.map_or(Ok(Mixed::Bool(false)), |line| scanned(arguments, &line, "fscanf"))
+}
+
+/// Reads `text` under the format of the second argument, into the variables after it or else into an array.
+fn scanned(arguments: &mut [Mixed], text: &[u8], function: &str) -> Given {
+    let format = bytes(at(arguments, 1));
+    let variables = arguments.get_mut(2..).unwrap_or_default();
+    let ended = |variables: usize| if variables == 0 { Mixed::Null } else { Mixed::Int(-1) };
+    let fields = match scan::fields(&format, variables.len()) {
+        Ok(fields) => fields,
+        Err(scan::Refused::Value(why)) => return Err((b"ValueError", why)),
+        Err(scan::Refused::Warning(why)) => {
+            names::warn(&format!("{function}(): {why}"));
+
+            return Ok(ended(variables.len()));
+        }
+    };
+    let mut found = vec![Mixed::Null; if variables.is_empty() { fields } else { 0 }];
+    let into = if variables.is_empty() { &mut *found } else { &mut *variables };
+    let made = scan::scan(text, &format, |place, value| {
+        if let Some(slot) = into.get_mut(place) {
+            *slot = match value {
+                scan::Scanned::Int(value) => Mixed::Int(value),
+                scan::Scanned::Float(value) => Mixed::Float(value),
+                scan::Scanned::Text(value) => written(value),
+            };
+        }
+    });
+
+    Ok(match made {
+        None => ended(variables.len()),
+        Some(_) if variables.is_empty() => Mixed::Array(Array::list(found)),
+        Some(made) => Mixed::Int(made as i64),
+    })
 }
 
 fn array_push(arguments: &mut [Mixed]) -> Given {
