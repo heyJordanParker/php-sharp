@@ -306,6 +306,7 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
         traced: false,
         hook: None,
         static_starts: Vec::new(),
+        static_locals: HashMap::default(),
         scoped: false,
         functions: statements
             .iter()
