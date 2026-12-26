@@ -89,16 +89,31 @@ fn turn(commands: &mut [Term]) {
             if commands[back].head() == Some("push") {
                 break;
             }
-            let claim = match commands[back].items() {
-                Some([assert, denial]) if assert.name() == Some("assert") => match denial.items() {
-                    Some([not, claim]) if not.name() == Some("not") => claim.clone(),
-                    _ => continue,
-                },
-                _ => continue,
+            let turned = match commands[back].items() {
+                Some([assert, denial]) if assert.name() == Some("assert") => turned(denial),
+                _ => None,
             };
-            commands[back] = Term::list(vec![Term::atom("assert"), claim]);
-            break;
+            if let Some(claim) = turned {
+                commands[back] = Term::list(vec![Term::atom("assert"), claim]);
+                break;
+            }
         }
+    }
+}
+
+/// A case's question with the claim it denies asserted: the denial itself, or the last part of the `and`s and the
+/// `let`s that guard it.
+fn turned(question: &Term) -> Option<Term> {
+    let items = question.items()?;
+    match question.head()? {
+        "not" => items.get(1).cloned(),
+        "and" | "let" => {
+            let mut items = items.to_vec();
+            let last = items.len() - 1;
+            items[last] = turned(&items[last])?;
+            Some(Term::list(items))
+        }
+        _ => None,
     }
 }
 
