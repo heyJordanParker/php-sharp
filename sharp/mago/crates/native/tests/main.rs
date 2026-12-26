@@ -3632,3 +3632,34 @@ class Printers
 
     Ok(())
 }
+
+/// The line PHP 8.5 prints for the same code.
+#[test]
+fn a_compiled_package_catches_what_the_date_classes_throw() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br"<?php
+namespace App;
+
+final class Dates
+{
+    public static function run(int $turns): string
+    {
+        $seen = '';
+        try {
+            new \DateTime('nonsense');
+        } catch (\DateMalformedStringException $thrown) {
+            $seen = $seen . $thrown->getMessage() . ';';
+        }
+        try {
+            new \DateTimeZone('No/Where');
+        } catch (\DateInvalidTimeZoneException $thrown) {
+            $seen = $seen . $thrown->getMessage() . ';';
+        }
+        try {
+            new \DateInterval('bad');
+        } catch (\DateMalformedIntervalStringException $thrown) {
+            $seen = $seen . $thrown->getMessage() . ';';
+        }
+
+        return $seen;
+    }
+}

@@ -322,6 +322,7 @@ static NAMES: LazyLock<RwLock<Names>> = LazyLock::new(|| {
         names.classes.entry(folded(class.name)).or_default().above = above;
     }
     names.declare_built_in(&date_time::ZONE_CLASS);
+    names.declare_built_in(&date_time::INTERVAL_CLASS);
     names.declare_built_in(&reflection_attribute::CLASS);
     names.declare_built_in(&reflection_class::CLASS);
     names.declare_built_in(&reflection_class::OBJECT_CLASS);
@@ -752,6 +753,16 @@ pub fn shape(object: &Reference) -> Option<Shape> {
     if let Some(properties) = std_class::properties(object) {
         return Some(dynamic_shape(&properties));
     }
+    if let Some(properties) = date_time::interval_properties(object) {
+        let properties = properties.into_iter().map(|(name, value)| Property {
+            name: name.to_vec(),
+            visibility: Visibility::Public,
+            declared_by: Vec::new(),
+            value,
+        });
+
+        return Some(Shape { class: date_time::INTERVAL_CLASS.name.to_vec(), properties: properties.collect() });
+    }
     let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
     if let Some((_, class)) = names.interpreted_class(object) {
         let properties = class.slots.iter().enumerate().filter_map(|(at, slot)| {
@@ -832,6 +843,9 @@ pub(crate) fn property_value(object: &Reference, name: &[u8]) -> Option<Mixed> {
 
 /// The value of the property of the name, where the object's class declares it.
 pub(crate) fn field(object: &Reference, name: &[u8]) -> Option<Mixed> {
+    if let Some(value) = date_time::interval_property(object, name) {
+        return Some(value);
+    }
     let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
     if let Some((_, class)) = names.interpreted_class(object) {
         let at = class.slots.iter().rposition(|slot| slot.name == name)?;
@@ -876,6 +890,7 @@ fn refuse_hooked(class: &[u8], name: &[u8], only: &str) {
 /// Writes the property of the name, where the object's class is one the interpreter runs and declares it, and throws
 /// PHP's `TypeError` where its type does not take the value. Gives the value back where there is no such property.
 pub(crate) fn set_field(object: &Reference, name: &[u8], value: Mixed) -> Option<Mixed> {
+    let value = date_time::set_interval_property(object, name, value)?;
     let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
     let found = names.interpreted_class(object).and_then(|(_, class)| {
         let at = class.slots.iter().rposition(|slot| slot.name == name)?;
