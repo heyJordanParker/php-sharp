@@ -1,3 +1,0 @@
-namespace Demo;
-
-public class Sorted<TItem : Comparable<TItem>> {}

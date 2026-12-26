@@ -1,7 +1,0 @@
-namespace Sharp.Analysis.Analyzer.Assertion;
-
-public enum CountabilityAssertionKind
-{
-    case NonEmpty;
-    case NotCountable;
-}
