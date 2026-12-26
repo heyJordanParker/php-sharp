@@ -93,18 +93,17 @@ thread_local! {
 /// `object` is a live object whose table can visit what it holds.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sharp_cycle_root(object: NonNull<Header>) {
-    // Other threads read the object while a `parallel()` runs, so nothing is written to it and nothing collects.
-    if parallel::running() {
-        let _ = ROOTS.try_with(|roots| roots.borrow_mut().insert(object));
-        return;
-    }
     // A thread that ends lets go of its arrays after its roots are gone.
     let Ok(roots) = ROOTS.try_with(|roots| {
         let mut roots = roots.borrow_mut();
         roots.insert(object);
         // SAFETY: the caller's contract above.
         let table = unsafe { &object.as_ref().table };
-        if let Some(recorded) = value::recorded(table.get()) {
+        // Other threads read the object while a `parallel()` runs, so nothing is written to it then. Both this and
+        // the collection ask whether one runs only once there is something to do, so a root costs no more for it.
+        if let Some(recorded) = value::recorded(table.get())
+            && !parallel::running()
+        {
             table.set(recorded);
         }
         roots.len()
@@ -112,7 +111,7 @@ pub unsafe extern "C" fn sharp_cycle_root(object: NonNull<Header>) {
         return;
     };
     let threshold = THRESHOLD.get();
-    if roots >= threshold - 1 && !DISABLED.get() && !COLLECTING.get() {
+    if roots >= threshold - 1 && !DISABLED.get() && !COLLECTING.get() && !parallel::running() {
         // PHP's `gc_adjust_threshold`: runs that free little come further apart.
         let next = if gc_collect_cycles() < TOO_FEW {
             (threshold + THRESHOLD_STEP).min(THRESHOLD_MOST)
