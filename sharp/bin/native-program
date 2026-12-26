@@ -4957,7 +4957,21 @@ public class Commands
         Set<int> x = [1, 2];
         Set<int> y = [2, 1];
         this.console.writeLine(`${x == y} ${x != y} ${x == [2, 1]} ${x == []}`);
+        List<Line> lines = [new Line(5), new Line(7)];
+        this.console.writeLine(`${lines.remove(new Line(7))} ${lines.remove(new Line(7))} ${lines.count()}`);
     }
+}
+SHARP
+cat > app/Line.sharp <<'SHARP'
+namespace App;
+
+internal class Line
+{
+    internal Line(internal int cents { get; }) {}
+
+    public static bool operator ==(Line a, Line b) => a.cents == b.cents;
+
+    public int hash() => this.cents;
 }
 SHARP
 "$sharp" debug native "$project/equality" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
@@ -4967,6 +4981,7 @@ true false true true false
 true false
 true true
 true false true false
+true false 1
 OUTPUT
 echo "The native program's List and nullable struct equality ran as expected."
 }
