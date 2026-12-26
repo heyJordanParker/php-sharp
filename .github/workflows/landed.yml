@@ -1,6 +1,6 @@
 name: Landed
 
-# master moves only by a builder's fast-forward push of a land/<thread id> commit whose sharp.yml run passed, as GitLab
+# master moves only by a builder's fast-forward push of a land branch's commit whose sharp.yml run passed, as GitLab
 # Flow moves its development branch: sharp/bin/land rebases the builder's commits onto master, adds the release commit
 # that names the landing's version, and pushes the land branch, whose run checks that exact commit. This workflow runs on
 # that push to master. It finds the land run that passed at master's new commit, and then counts what the push cost: the
