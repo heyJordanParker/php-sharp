@@ -4051,6 +4051,8 @@ final class Box
     private ?\Vendor\Gone\Cache $cache = null;
 
     public function cache(): ?\Vendor\Gone\Cache { return $this->cache; }
+    public function other(): ?Box { return null; }
+    public function take(string $note): void {}
     public static function noted(string &$seen, string $note): string { $seen .= $note; return $note; }
 }
 final class Absent
@@ -4060,7 +4062,7 @@ final class Absent
         $box = new Box();
         $seen = '';
         try {
-            $box->cache()->getPath();
+            $box->cache()->getPath(Box::noted($seen, 'never '));
         } catch (\Error $error) {
             $seen .= $error->getMessage() . '|';
         }
@@ -4076,6 +4078,11 @@ final class Absent
         $held = $box->cache();
         try {
             $held->getPath();
+        } catch (\Error $error) {
+            $seen .= $error->getMessage() . '|';
+        }
+        try {
+            $box->other()->take(Box::noted($seen, 'never '));
         } catch (\Error $error) {
             $seen .= $error->getMessage();
         }
@@ -4095,7 +4102,7 @@ final class Absent
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     assert_eq!(
         String::from_utf8(output.stdout)?,
-        "Call to a member function getPath() on null|before Call to a member function make() on null|null|null|null|Call to a member function getPath() on null\n"
+        "Call to a member function getPath() on null|before Call to a member function make() on null|null|null|null|Call to a member function getPath() on null|Call to a member function take() on null\n"
     );
 
     Ok(())
