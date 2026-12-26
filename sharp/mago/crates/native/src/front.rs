@@ -8992,6 +8992,24 @@ impl<'program, 'check> Front<'program, 'check> {
                 values.remove(0);
             }
 
+            if builtin.symbol == "sharp_preg_replace_counted" {
+                let Some(mir::Expression::Local(count)) = values.pop() else {
+                    return self.refuse(expression, "`preg_replace` that counts into other than a local");
+                };
+                let held = body.temporary(builtin.returns);
+                let replaced = mir::Expression::Runtime(builtin.symbol, builtin.returns, values);
+                let counted = mir::Expression::Runtime("sharp_preg_replaced", Type::Int, Vec::new());
+                let kept = mir::Expression::Then(
+                    Box::new(mir::Expression::Assign(count, Box::new(counted))),
+                    Box::new(mir::Expression::Local(held)),
+                );
+
+                return Ok(mir::Expression::Then(
+                    Box::new(mir::Expression::Assign(held, Box::new(replaced))),
+                    Box::new(kept),
+                ));
+            }
+
             let called = mir::Expression::Runtime(builtin.symbol, builtin.returns, values);
 
             if builtin.symbol == "sharp_json_encode" {
