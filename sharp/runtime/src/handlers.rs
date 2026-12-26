@@ -133,7 +133,7 @@ pub fn report(level: i64, message: &str, file: &[u8], line: i64) {
         E_DEPRECATED | E_USER_DEPRECATED => "Deprecated",
         _ => "Warning",
     };
-    console::write(|output| {
+    console::log(|output| {
         write!(output, "\n{kind}: {message} in ")?;
         output.write_all(file)?;
         writeln!(output, " on line {line}")

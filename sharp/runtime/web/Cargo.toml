@@ -3,12 +3,14 @@ name = "sharp-web"
 version = "0.0.0"
 edition = "2024"
 publish = false
-description = "The library a native PHP# web program links: sharp/runtime and its HTTP server."
+description = "The library a native PHP# web program links: sharp/runtime, its HTTP server and the interpreter."
 
 [lib]
 crate-type = ["staticlib"]
 
 [dependencies]
+# The interpreter, which runs the PHP a program meets while it runs.
+mago-native = { path = "../../mago/crates/native", features = ["interpret"] }
 serde_json = "1"
 sharp-runtime = { path = "..", features = ["budget"] }
 # Built with --cfg tokio_unstable, as sapi/http builds it, so its caller sets RUSTFLAGS.
