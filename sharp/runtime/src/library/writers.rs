@@ -116,6 +116,8 @@ pub(super) const WRITERS: &[(&str, Writer)] = &[
         let converted = mbstring::mb_convert_encoding(&parsed, internal, Some(&from), &mut names::warn);
         *result = converted.map_err(|error| (b"ValueError".as_slice(), error.0))?.unwrap_or(parsed);
 
+        mbstring::took_input();
+
         Ok(Mixed::Bool(true))
     }),
     ("str_replace(array|string $search, array|string $replace, string|array $subject, &$count=)", str_replace),
