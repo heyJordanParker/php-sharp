@@ -1,5 +1,5 @@
 --TEST--
-Interop matrix: plain PHP extends, implements and uses a PHP# class, abstract class, interface with default bodies (its Defaults trait) and enum, by inheriting, overriding, `as` and `insteadof`, and PHP# extends, implements and uses plain PHP the same ways. Each method, `count`, `recordEntry` and the twins `total` and `Total`, is reached by a call with its exact name, a first-class callable, `Closure::fromCallable`, `method_exists`, `is_callable`, `ReflectionMethod`'s declaring class and `ReflectionClass::getMethods()`, and a call in another case is the undefined-method error naming the declared method. A plain PHP class can't declare both twins, spec section 24. Each row runs in a process of its own, with this one's opcache settings, so a row PHP refuses shows its refusal and the rows after it still run
+Interop matrix: plain PHP extends, implements and uses a PHP# class, abstract class, interface with default bodies (its Defaults trait) and enum, by inheriting, overriding, `as` and `insteadof`, and PHP# extends, implements and uses plain PHP the same ways. Each method, `count`, `recordEntry` and the twins `total` and `toTal`, is reached by a call with its exact name, a first-class callable, `Closure::fromCallable`, `method_exists`, `is_callable`, `ReflectionMethod`'s declaring class and `ReflectionClass::getMethods()`, and a call in another case is the undefined-method error naming the declared method. A plain PHP class can't declare both twins, spec section 24. Each row runs in a process of its own, with this one's opcache settings, so a row PHP refuses shows its refusal and the rows after it still run
 --FILE--
 <?php
 // The functions every row reaches its object's methods with.
@@ -18,7 +18,7 @@ function wrong_case(string $method): string
     return match ($method) {
         'count' => 'Count',
         'recordEntry' => 'recordentry',
-        'total', 'Total' => 'TOTAL',
+        'total', 'toTal' => 'TOTAL',
         default => strtoupper($method),
     };
 }
@@ -46,20 +46,20 @@ function show(object $object, array $methods): void
 PHP;
 
 const PLAIN_ENTRIES = 'trait PlainEntries { public function recordEntry(): int { return 22; } }';
-const ALL = ['count', 'recordEntry', 'total', 'Total'];
+const ALL = ['count', 'recordEntry', 'total', 'toTal'];
 const PLAIN = ['count', 'recordEntry', 'total'];
 
 // Each row: the plain PHP it declares, the object it reaches, and the methods it reaches.
 $rows = [
     'plain extends a PHP# class' => ['class Inherits extends InteropMatrix\Ledger {}', 'new Inherits()', ALL],
     'plain overrides a PHP# class, each twin' => [
-        'class Overrides extends InteropMatrix\Ledger { public function count(): int { return 11; } public function recordEntry(): int { return 12; } public function total(): int { return 13; } public function Total(): int { return 14; } }',
+        'class Overrides extends InteropMatrix\Ledger { public function count(): int { return 11; } public function recordEntry(): int { return 12; } public function total(): int { return 13; } public function toTal(): int { return 14; } }',
         'new Overrides()',
         ALL,
     ],
     'plain extends a PHP# abstract class' => ['class InheritsAbstract extends InteropMatrix\Account {}', 'new InheritsAbstract()', ALL],
     'plain overrides one twin of a PHP# abstract class' => [
-        'class OverridesAbstract extends InteropMatrix\Account { public function recordEntry(): int { return 12; } public function Total(): int { return 14; } }',
+        'class OverridesAbstract extends InteropMatrix\Account { public function recordEntry(): int { return 12; } public function toTal(): int { return 14; } }',
         'new OverridesAbstract()',
         ALL,
     ],
@@ -74,7 +74,7 @@ $rows = [
         ALL,
     ],
     'plain overrides one twin\'s default body' => [
-        'class OverridesTwin implements InteropMatrix\Recording { use InteropMatrix\Recording\Defaults; public function Total(): int { return 14; } }',
+        'class OverridesTwin implements InteropMatrix\Recording { use InteropMatrix\Recording\Defaults; public function toTal(): int { return 14; } }',
         'new OverridesTwin()',
         ALL,
     ],
@@ -86,9 +86,9 @@ $rows = [
         ['findOrFail'],
     ],
     'plain aliases default bodies with as' => [
-        'class Aliases implements InteropMatrix\Recording { use InteropMatrix\Recording\Defaults { recordEntry as entry; Total as grandTotal; } }',
+        'class Aliases implements InteropMatrix\Recording { use InteropMatrix\Recording\Defaults { recordEntry as entry; toTal as grandTotal; } }',
         'new Aliases()',
-        ['recordEntry', 'entry', 'Total', 'grandTotal'],
+        ['recordEntry', 'entry', 'toTal', 'grandTotal'],
     ],
     'plain picks a plain trait insteadof Defaults' => [
         PLAIN_ENTRIES . ' class Chooses implements InteropMatrix\Recording { use PlainEntries, InteropMatrix\Recording\Defaults { PlainEntries::recordEntry insteadof InteropMatrix\Recording\Defaults; InteropMatrix\Recording\Defaults::recordEntry as sharpEntry; } }',
@@ -124,70 +124,70 @@ foreach ($rows as $row => [$declarations, $object, $methods]) {
 ?>
 --EXPECT--
 == plain extends a PHP# class
-methods count, recordEntry, total, Total, parse
+methods count, recordEntry, total, toTal, parse
 count | call 1 | fcc 1 | fromCallable 1 | exists true/false | callable true/false | declared 'InteropMatrix\\Ledger' | Count Error: Call to undefined method Inherits::Count(); did you mean count()?
 recordEntry | call 2 | fcc 2 | fromCallable 2 | exists true/false | callable true/false | declared 'InteropMatrix\\Ledger' | recordentry Error: Call to undefined method Inherits::recordentry(); did you mean recordEntry()?
-total | call 3 | fcc 3 | fromCallable 3 | exists true/false | callable true/false | declared 'InteropMatrix\\Ledger' | TOTAL Error: Call to undefined method Inherits::TOTAL(); did you mean Total()?
-Total | call 4 | fcc 4 | fromCallable 4 | exists true/false | callable true/false | declared 'InteropMatrix\\Ledger' | TOTAL Error: Call to undefined method Inherits::TOTAL(); did you mean Total()?
+total | call 3 | fcc 3 | fromCallable 3 | exists true/false | callable true/false | declared 'InteropMatrix\\Ledger' | TOTAL Error: Call to undefined method Inherits::TOTAL(); did you mean toTal()?
+toTal | call 4 | fcc 4 | fromCallable 4 | exists true/false | callable true/false | declared 'InteropMatrix\\Ledger' | TOTAL Error: Call to undefined method Inherits::TOTAL(); did you mean toTal()?
 == plain overrides a PHP# class, each twin
 
-Fatal error: Cannot redeclare Overrides::Total() in Command line code on line 39
+Fatal error: Cannot redeclare Overrides::toTal() in Command line code on line 39
 Stack trace:
 #0 {main}
 == plain extends a PHP# abstract class
-methods count, recordEntry, total, Total
+methods count, recordEntry, total, toTal
 count | call 1 | fcc 1 | fromCallable 1 | exists true/false | callable true/false | declared 'InteropMatrix\\Account' | Count Error: Call to undefined method InheritsAbstract::Count(); did you mean count()?
 recordEntry | call 2 | fcc 2 | fromCallable 2 | exists true/false | callable true/false | declared 'InteropMatrix\\Account' | recordentry Error: Call to undefined method InheritsAbstract::recordentry(); did you mean recordEntry()?
-total | call 3 | fcc 3 | fromCallable 3 | exists true/false | callable true/false | declared 'InteropMatrix\\Account' | TOTAL Error: Call to undefined method InheritsAbstract::TOTAL(); did you mean Total()?
-Total | call 4 | fcc 4 | fromCallable 4 | exists true/false | callable true/false | declared 'InteropMatrix\\Account' | TOTAL Error: Call to undefined method InheritsAbstract::TOTAL(); did you mean Total()?
+total | call 3 | fcc 3 | fromCallable 3 | exists true/false | callable true/false | declared 'InteropMatrix\\Account' | TOTAL Error: Call to undefined method InheritsAbstract::TOTAL(); did you mean toTal()?
+toTal | call 4 | fcc 4 | fromCallable 4 | exists true/false | callable true/false | declared 'InteropMatrix\\Account' | TOTAL Error: Call to undefined method InheritsAbstract::TOTAL(); did you mean toTal()?
 == plain overrides one twin of a PHP# abstract class
-methods recordEntry, Total, count, total
+methods recordEntry, toTal, count, total
 count | call 1 | fcc 1 | fromCallable 1 | exists true/false | callable true/false | declared 'InteropMatrix\\Account' | Count Error: Call to undefined method OverridesAbstract::Count(); did you mean count()?
 recordEntry | call 12 | fcc 12 | fromCallable 12 | exists true/false | callable true/false | declared 'OverridesAbstract' | recordentry Error: Call to undefined method OverridesAbstract::recordentry(); did you mean recordEntry()?
-total | call 3 | fcc 3 | fromCallable 3 | exists true/false | callable true/false | declared 'InteropMatrix\\Account' | TOTAL Error: Call to undefined method OverridesAbstract::TOTAL(); did you mean Total()?
-Total | call 14 | fcc 14 | fromCallable 14 | exists true/false | callable true/false | declared 'OverridesAbstract' | TOTAL Error: Call to undefined method OverridesAbstract::TOTAL(); did you mean Total()?
+total | call 3 | fcc 3 | fromCallable 3 | exists true/false | callable true/false | declared 'InteropMatrix\\Account' | TOTAL Error: Call to undefined method OverridesAbstract::TOTAL(); did you mean toTal()?
+toTal | call 14 | fcc 14 | fromCallable 14 | exists true/false | callable true/false | declared 'OverridesAbstract' | TOTAL Error: Call to undefined method OverridesAbstract::TOTAL(); did you mean toTal()?
 == plain takes a PHP# interface's default bodies
-methods count, recordEntry, total, Total
+methods count, recordEntry, total, toTal
 count | call 1 | fcc 1 | fromCallable 1 | exists true/false | callable true/false | declared 'TakesDefaults' | Count Error: Call to undefined method TakesDefaults::Count(); did you mean count()?
 recordEntry | call 2 | fcc 2 | fromCallable 2 | exists true/false | callable true/false | declared 'TakesDefaults' | recordentry Error: Call to undefined method TakesDefaults::recordentry(); did you mean recordEntry()?
-total | call 3 | fcc 3 | fromCallable 3 | exists true/false | callable true/false | declared 'TakesDefaults' | TOTAL Error: Call to undefined method TakesDefaults::TOTAL(); did you mean Total()?
-Total | call 4 | fcc 4 | fromCallable 4 | exists true/false | callable true/false | declared 'TakesDefaults' | TOTAL Error: Call to undefined method TakesDefaults::TOTAL(); did you mean Total()?
+total | call 3 | fcc 3 | fromCallable 3 | exists true/false | callable true/false | declared 'TakesDefaults' | TOTAL Error: Call to undefined method TakesDefaults::TOTAL(); did you mean toTal()?
+toTal | call 4 | fcc 4 | fromCallable 4 | exists true/false | callable true/false | declared 'TakesDefaults' | TOTAL Error: Call to undefined method TakesDefaults::TOTAL(); did you mean toTal()?
 == plain overrides the camelCase default body
-methods recordEntry, count, total, Total
+methods recordEntry, count, total, toTal
 count | call 1 | fcc 1 | fromCallable 1 | exists true/false | callable true/false | declared 'OverridesEntry' | Count Error: Call to undefined method OverridesEntry::Count(); did you mean count()?
 recordEntry | call 12 | fcc 12 | fromCallable 12 | exists true/false | callable true/false | declared 'OverridesEntry' | recordentry Error: Call to undefined method OverridesEntry::recordentry(); did you mean recordEntry()?
-total | call 3 | fcc 3 | fromCallable 3 | exists true/false | callable true/false | declared 'OverridesEntry' | TOTAL Error: Call to undefined method OverridesEntry::TOTAL(); did you mean Total()?
-Total | call 4 | fcc 4 | fromCallable 4 | exists true/false | callable true/false | declared 'OverridesEntry' | TOTAL Error: Call to undefined method OverridesEntry::TOTAL(); did you mean Total()?
+total | call 3 | fcc 3 | fromCallable 3 | exists true/false | callable true/false | declared 'OverridesEntry' | TOTAL Error: Call to undefined method OverridesEntry::TOTAL(); did you mean toTal()?
+toTal | call 4 | fcc 4 | fromCallable 4 | exists true/false | callable true/false | declared 'OverridesEntry' | TOTAL Error: Call to undefined method OverridesEntry::TOTAL(); did you mean toTal()?
 == plain overrides one twin's default body
-methods Total, count, recordEntry, total
+methods toTal, count, recordEntry, total
 count | call 1 | fcc 1 | fromCallable 1 | exists true/false | callable true/false | declared 'OverridesTwin' | Count Error: Call to undefined method OverridesTwin::Count(); did you mean count()?
 recordEntry | call 2 | fcc 2 | fromCallable 2 | exists true/false | callable true/false | declared 'OverridesTwin' | recordentry Error: Call to undefined method OverridesTwin::recordentry(); did you mean recordEntry()?
-total | call 3 | fcc 3 | fromCallable 3 | exists true/false | callable true/false | declared 'OverridesTwin' | TOTAL Error: Call to undefined method OverridesTwin::TOTAL(); did you mean Total()?
-Total | call 14 | fcc 14 | fromCallable 14 | exists true/false | callable true/false | declared 'OverridesTwin' | TOTAL Error: Call to undefined method OverridesTwin::TOTAL(); did you mean Total()?
+total | call 3 | fcc 3 | fromCallable 3 | exists true/false | callable true/false | declared 'OverridesTwin' | TOTAL Error: Call to undefined method OverridesTwin::TOTAL(); did you mean toTal()?
+toTal | call 14 | fcc 14 | fromCallable 14 | exists true/false | callable true/false | declared 'OverridesTwin' | TOTAL Error: Call to undefined method OverridesTwin::TOTAL(); did you mean toTal()?
 == plain takes a plain parent's static camelCase method as a first-class callable
 10, 20
-methods count, recordEntry, total, Total, findOrFail
+methods count, recordEntry, total, toTal, findOrFail
 findOrFail | call 10 | fcc 10 | fromCallable 10 | exists true/false | callable true/false | declared 'FinderBase' | FINDORFAIL Error: Call to undefined method Finder::FINDORFAIL(); did you mean findOrFail()?
 == plain aliases default bodies with as
-methods count, entry, recordEntry, total, grandTotal, Total
+methods count, entry, recordEntry, total, grandTotal, toTal
 recordEntry | call 2 | fcc 2 | fromCallable 2 | exists true/false | callable true/false | declared 'Aliases' | recordentry Error: Call to undefined method Aliases::recordentry(); did you mean recordEntry()?
 entry | call 2 | fcc 2 | fromCallable 2 | exists true/false | callable true/false | declared 'Aliases' | ENTRY Error: Call to undefined method Aliases::ENTRY(); did you mean entry()?
-Total | call 4 | fcc 4 | fromCallable 4 | exists true/false | callable true/false | declared 'Aliases' | TOTAL Error: Call to undefined method Aliases::TOTAL(); did you mean Total()?
+toTal | call 4 | fcc 4 | fromCallable 4 | exists true/false | callable true/false | declared 'Aliases' | TOTAL Error: Call to undefined method Aliases::TOTAL(); did you mean toTal()?
 grandTotal | call 4 | fcc 4 | fromCallable 4 | exists true/false | callable true/false | declared 'Aliases' | GRANDTOTAL Error: Call to undefined method Aliases::GRANDTOTAL(); did you mean grandTotal()?
 == plain picks a plain trait insteadof Defaults
-methods recordEntry, count, sharpEntry, total, Total
+methods recordEntry, count, sharpEntry, total, toTal
 recordEntry | call 22 | fcc 22 | fromCallable 22 | exists true/false | callable true/false | declared 'Chooses' | recordentry Error: Call to undefined method Chooses::recordentry(); did you mean recordEntry()?
 sharpEntry | call 2 | fcc 2 | fromCallable 2 | exists true/false | callable true/false | declared 'Chooses' | SHARPENTRY Error: Call to undefined method Chooses::SHARPENTRY(); did you mean sharpEntry()?
 == plain picks Defaults insteadof a plain trait
-methods plainEntry, count, recordEntry, total, Total
+methods plainEntry, count, recordEntry, total, toTal
 recordEntry | call 2 | fcc 2 | fromCallable 2 | exists true/false | callable true/false | declared 'ChoosesSharp' | recordentry Error: Call to undefined method ChoosesSharp::recordentry(); did you mean recordEntry()?
 plainEntry | call 22 | fcc 22 | fromCallable 22 | exists true/false | callable true/false | declared 'ChoosesSharp' | PLAINENTRY Error: Call to undefined method ChoosesSharp::PLAINENTRY(); did you mean plainEntry()?
 == a PHP# enum case
-methods count, recordEntry, total, Total, cases
+methods count, recordEntry, total, toTal, cases
 count | call 1 | fcc 1 | fromCallable 1 | exists true/false | callable true/false | declared 'InteropMatrix\\Kind' | Count Error: Call to undefined method InteropMatrix\Kind::Count(); did you mean count()?
 recordEntry | call 2 | fcc 2 | fromCallable 2 | exists true/false | callable true/false | declared 'InteropMatrix\\Kind' | recordentry Error: Call to undefined method InteropMatrix\Kind::recordentry(); did you mean recordEntry()?
-total | call 3 | fcc 3 | fromCallable 3 | exists true/false | callable true/false | declared 'InteropMatrix\\Kind' | TOTAL Error: Call to undefined method InteropMatrix\Kind::TOTAL(); did you mean Total()?
-Total | call 4 | fcc 4 | fromCallable 4 | exists true/false | callable true/false | declared 'InteropMatrix\\Kind' | TOTAL Error: Call to undefined method InteropMatrix\Kind::TOTAL(); did you mean Total()?
+total | call 3 | fcc 3 | fromCallable 3 | exists true/false | callable true/false | declared 'InteropMatrix\\Kind' | TOTAL Error: Call to undefined method InteropMatrix\Kind::TOTAL(); did you mean toTal()?
+toTal | call 4 | fcc 4 | fromCallable 4 | exists true/false | callable true/false | declared 'InteropMatrix\\Kind' | TOTAL Error: Call to undefined method InteropMatrix\Kind::TOTAL(); did you mean toTal()?
 == PHP# extends a plain class
 methods parse, count, recordEntry, total
 count | call 31 | fcc 31 | fromCallable 31 | exists true/false | callable true/false | declared 'Lib\\Interop\\PlainLedger' | Count Error: Call to undefined method InteropMatrix\SharpLedger::Count(); did you mean count()?

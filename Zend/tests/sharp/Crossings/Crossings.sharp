@@ -57,16 +57,18 @@ public class Crossings
     {
         List<string> seen = [];
         for (const [sku, count] of plain.all()) {
-            seen.add(`${sku is string}:${sku}=${count}`);
+            seen.add(`${Crossings.opaque(sku) is string}:${sku}=${count}`);
         }
         for (const entry of plain.all()) {
-            seen.add(`${entry[0] is string}:${entry[0]}=${entry[1]}`);
+            seen.add(`${Crossings.opaque(entry[0]) is string}:${entry[0]}=${entry[1]}`);
         }
         for (const [string, int] typed of plain.all()) {
-            seen.add(`${typed[0] is string}:${typed[0]}`);
+            seen.add(`${Crossings.opaque(typed[0]) is string}:${typed[0]}`);
         }
         return seen;
     }
+
+    private static Any? opaque(Any? value) => value;
 
     public static string untypedLocal(Collection<string, int> plain, string key5)
     {
