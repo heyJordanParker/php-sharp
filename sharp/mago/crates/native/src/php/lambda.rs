@@ -17,6 +17,7 @@ use super::Value;
 use super::closures::variables;
 use super::reads_this;
 use super::reference::declare_shared;
+use super::script::CLOSURE_PARAMETERS;
 use crate::front::Unsupported;
 use crate::mir;
 use crate::mir::Type;
@@ -192,7 +193,7 @@ impl Front<'_> {
         let mut inner = Body { returns: Some((Type::Mixed, None)), ..Body::default() };
         let this = inner.temporary((Type::Object, Some(place)));
         let mut statements = Vec::new();
-        self.script_parameters(b"{closure}", &mut inner, parameters, &mut statements)?;
+        self.script_parameters(CLOSURE_PARAMETERS, &mut inner, parameters, &mut statements)?;
         let count = inner.locals.len();
         for (at, (name, kind)) in taken.iter().zip(&kinds).enumerate() {
             let local = if referenced.contains(name) {
