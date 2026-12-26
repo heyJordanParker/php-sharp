@@ -180,7 +180,73 @@ pub fn bin2hex(data: &[u8]) -> Vec<u8> {
 /// PHP's `implode` of strings.
 #[must_use]
 pub fn implode(separator: &[u8], pieces: &[&[u8]]) -> Vec<u8> {
-    pieces.join(separator)
+    let Some((first, rest)) = pieces.split_first() else {
+        return Vec::new();
+    };
+    let length = pieces.iter().map(|piece| piece.len()).sum::<usize>() + separator.len() * rest.len();
+    let mut text = vec![0; length];
+    let mut rest_of_text = text.as_mut_slice();
+    rest_of_text = put(rest_of_text, first);
+    for piece in rest {
+        rest_of_text = put(rest_of_text, separator);
+        rest_of_text = put(rest_of_text, piece);
+    }
+
+    text
+}
+
+/// Writes `piece` at the start of `text`, which holds it, and gives what follows. One of 16 bytes or fewer
+/// is copied in parts whose size is known here, since a call to `memcpy` costs more than the copy.
+#[inline]
+fn put<'text>(text: &'text mut [u8], piece: &[u8]) -> &'text mut [u8] {
+    let (to, after) = text.split_at_mut(piece.len());
+    match piece.len() {
+        0 => {}
+        length @ 1..=3 => {
+            for at in [0, length / 2, length - 1] {
+                to[at] = piece[at];
+            }
+        }
+        4..=7 => put_ends::<4>(to, piece),
+        8..=16 => put_ends::<8>(to, piece),
+        _ => to.copy_from_slice(piece),
+    }
+
+    after
+}
+
+/// Writes a `piece` of `PART` to twice `PART` bytes over `to` of the same length, as its first `PART` and its last.
+#[inline]
+fn put_ends<const PART: usize>(to: &mut [u8], piece: &[u8]) {
+    if let (Some(to), Some(first)) = (to.first_chunk_mut::<PART>(), piece.first_chunk::<PART>()) {
+        *to = *first;
+    }
+    if let (Some(to), Some(last)) = (to.last_chunk_mut::<PART>(), piece.last_chunk::<PART>()) {
+        *to = *last;
+    }
+}
+
+/// Appends `piece`. One of 16 bytes or fewer is copied in parts whose size is known here, since a call to `memcpy`
+/// costs more than the copy.
+#[inline]
+pub(crate) fn append(text: &mut Vec<u8>, piece: &[u8]) {
+    match piece.len() {
+        0..=3 => piece.iter().for_each(|&byte| text.push(byte)),
+        4..=7 => append_ends::<4>(text, piece),
+        8..=16 => append_ends::<8>(text, piece),
+        _ => text.extend_from_slice(piece),
+    }
+}
+
+/// Appends a `piece` of `PART` to twice `PART` bytes as its first `PART` and its last.
+#[inline]
+fn append_ends<const PART: usize>(text: &mut Vec<u8>, piece: &[u8]) {
+    if let (Some(first), Some(last)) = (piece.first_chunk::<PART>(), piece.last_chunk::<PART>()) {
+        let end = text.len() + piece.len();
+        text.extend_from_slice(first);
+        text.truncate(end - PART);
+        text.extend_from_slice(last);
+    }
 }
 
 /// PHP's `explode`: `text` cut at each `separator`. A positive `limit` is the most pieces there are, the last holding
@@ -347,14 +413,15 @@ fn replaced(
     if count == 0 {
         return None;
     }
-    let mut replaced = Vec::with_capacity(text.len() - count * length + count * replacement.len());
+    let mut replaced = vec![0; text.len() - count * length + count * replacement.len()];
+    let mut rest = replaced.as_mut_slice();
     let mut start = 0;
     for at in found {
-        replaced.extend_from_slice(&text[start..at]);
-        replaced.extend_from_slice(replacement);
+        rest = put(rest, &text[start..at]);
+        rest = put(rest, replacement);
         start = at + length;
     }
-    replaced.extend_from_slice(&text[start..]);
+    put(rest, &text[start..]);
 
     Some(replaced)
 }
