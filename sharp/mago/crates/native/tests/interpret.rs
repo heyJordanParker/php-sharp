@@ -670,6 +670,88 @@ echo Names::run(10), PHP_EOL;
 }
 
 #[test]
+fn an_eval_calls_before_every_property_is_set_read_them_as_php_does() -> Result<(), Box<dyn std::error::Error>> {
+    let text = br"
+
+class Version
+{
+    private int $length;
+    private string $value;
+    private array $parts;
+
+    public function __construct(private string $release)
+    {
+        $this->value = $this->generate();
+        $this->length = strlen($this->value);
+        $this->parts = $this->split();
+    }
+
+    private function generate(): string
+    {
+        return $this->release . '.1';
+    }
+
+    private function split(): array
+    {
+        return [$this->value, (string) $this->length];
+    }
+
+    public function shown(): string
+    {
+        return $this->value . ' ' . $this->length . ' ' . implode(',', $this->parts);
+    }
+}
+
+class Early
+{
+    private string $name;
+    private int $count;
+
+    public function __construct()
+    {
+        $this->name = $this->describe();
+        $this->count = 1;
+    }
+
+    private function describe(): string
+    {
+        try {
+            return 'n' . $this->count;
+        } catch (\Error $error) {
+            return $error->getMessage();
+        }
+    }
+
+    public function name(): string
+    {
+        return $this->name . ' ' . $this->count;
+    }
+}
+
+class Versions
+{
+    public static function run(int $turns): string
+    {
+        $out = '';
+        for ($i = 0; $i < $turns; $i++) {
+            $out = (new Version('2'))->shown();
+        }
+
+        return $out;
+    }
+}
+
+echo Versions::run(10), PHP_EOL;
+";
+    let mut output = Vec::new();
+    mago_native::eval::run(text, &mut output)?;
+
+    assert_eq!(String::from_utf8(output)?, "2.1 3 2.1,3\n");
+
+    Ok(())
+}
+
+#[test]
 fn an_eval_reads_by_a_computed_name_alone() -> Result<(), Box<dyn std::error::Error>> {
     let text = b"
 

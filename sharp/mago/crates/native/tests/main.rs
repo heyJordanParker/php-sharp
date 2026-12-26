@@ -3463,6 +3463,95 @@ class Names
 }
 
 #[test]
+fn a_package_s_calls_before_every_property_is_set_read_them_as_php_does() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br"<?php
+
+class Version
+{
+    private int $length;
+    private string $value;
+    private array $parts;
+
+    public function __construct(private string $release)
+    {
+        $this->value = $this->generate();
+        $this->length = strlen($this->value);
+        $this->parts = $this->split();
+    }
+
+    private function generate(): string
+    {
+        return $this->release . '.1';
+    }
+
+    private function split(): array
+    {
+        return [$this->value, (string) $this->length];
+    }
+
+    public function shown(): string
+    {
+        return $this->value . ' ' . $this->length . ' ' . implode(',', $this->parts);
+    }
+}
+
+class Early
+{
+    private string $name;
+    private int $count;
+
+    public function __construct()
+    {
+        $this->name = $this->describe();
+        $this->count = 1;
+    }
+
+    private function describe(): string
+    {
+        try {
+            return 'n' . $this->count;
+        } catch (\Error $error) {
+            return $error->getMessage();
+        }
+    }
+
+    public function name(): string
+    {
+        return $this->name . ' ' . $this->count;
+    }
+}
+
+class Versions
+{
+    public static function run(int $turns): string
+    {
+        $out = '';
+        for ($i = 0; $i < $turns; $i++) {
+            $out = (new Version('2'))->shown() . '; ' . (new Early())->name();
+        }
+
+        return $out;
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(1000)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) = mago_native::php::lower(&[("Versions.php", &source[..])], b"Versions", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    assert_eq!(
+        String::from_utf8(output.stdout)?,
+        "2.1 3 2.1,3; Typed property Early::$count must not be accessed before initialization 1\n"
+    );
+
+    Ok(())
+}
+
+#[test]
 fn a_package_s_reads_by_a_computed_name_alone() -> Result<(), Box<dyn std::error::Error>> {
     let source = b"<?php
 
