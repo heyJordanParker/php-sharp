@@ -58,6 +58,16 @@ impl Words {
         Self { word, tag }
     }
 
+    /// What the place of a property of any type holds until its first write: null, with a word no written null has.
+    pub(crate) fn unwritten() -> Self {
+        Self { word: 1, tag: Self::new(Mixed::Null).tag }
+    }
+
+    /// Whether these are not [`Words::unwritten`].
+    pub(crate) fn is_written(&self) -> bool {
+        self.word != 1 || self.tag != Self::unwritten().tag
+    }
+
     /// The words of the object `header` starts.
     pub(crate) fn object(header: *const c_void) -> Self {
         Self { word: header as u64, tag: crate::mixed::OBJECT }
@@ -1852,6 +1862,16 @@ fn failed(message: &str, arguments: &[Words]) -> Words {
     assert!(raise(b"error", message), "{message}");
 
     Words::default()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_unwritten() -> Words {
+    Words::unwritten()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_is_written(value: &Words) -> bool {
+    value.is_written()
 }
 
 /// Calls the function of the name.
