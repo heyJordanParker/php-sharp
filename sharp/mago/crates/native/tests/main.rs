@@ -4270,8 +4270,7 @@ final class Walks
     let text = Expression::Call(FunctionId(1), vec![int(1)]);
     let main =
         main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
-    let (classes, mut functions) =
-        mago_native::php::lower(&[("Walks.php", &source[..])], b"App\\Walks", b"run", 1)?;
+    let (classes, mut functions) = mago_native::php::lower(&[("Walks.php", &source[..])], b"App\\Walks", b"run", 1)?;
     functions.insert(0, main);
 
     let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;

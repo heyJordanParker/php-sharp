@@ -2820,7 +2820,7 @@ impl<'program> Front<'program> {
         let runs = |argument: &&Expression<'_>| !matches!(argument, Expression::Literal(_) | Expression::Variable(_));
         let object = match selector {
             // What is no object stops the call before an argument that runs code does.
-            ClassLikeMemberSelector::Identifier(name) if arguments.iter().any(runs) => {
+            ClassLikeMemberSelector::Identifier(name) if !self.script && arguments.iter().any(runs) => {
                 self.raises = true;
                 let checked = vec![mir::Expression::Text(name.value.to_vec()), object];
                 mir::Expression::Runtime("sharp_method_target", Type::Mixed, checked)
