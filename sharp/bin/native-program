@@ -77,6 +77,12 @@ export SHARP_SYSTEM_LIBRARIES
 "$root/sharp/llvm/build"
 export LLVM_SYS_231_PREFIX="$root/sharp/build/$platform-llvm/install"
 
+# A program that names a function ICU answers links it from the folder `intl` beside its runtime, on Linux.
+if [[ "$(uname -s)" == Linux ]]; then
+  "$root/sharp/bin/intl-libraries" "$(dirname "$SHARP_RUNTIME_ARCHIVE")"
+  "$root/sharp/bin/intl-libraries" "$(dirname "$web_runtime")"
+fi
+
 # The bin first: it installs the third-party crates' package, which replaces units other builds compiled here, so a crate
 # built before it could no longer load them. clippy-driver compiles each workspace crate as rustc does and lints it, so
 # both builds lint as they compile. The package's name holds the features the caller passes and the cargo configurations
@@ -2478,6 +2484,7 @@ cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
 import Sharp.Encoding.Json;
+import Sharp.Encoding.JsonValue;
 import Sharp.IO.Console;
 
 public class Commands
@@ -2510,6 +2517,14 @@ public class Commands
         } catch (ArgumentException failure) {
             this.console.writeLine(failure.getMessage());
         }
+        // Each hash is the crc32 of the text the engine writes for the value, as JsonTests reads it.
+        Map<string, Any?> fields = ["b": [1.0, -0.0, 2.5, null, true], "a": "é/<", "｡": 1, "😀": [[2.0], []]];
+        List<Any?> numbers = [0.0000001, 1.0e21, 1.5e25, 0.000001, 100.0, 1.0e19];
+        this.console.writeLine(`${new JsonValue(fields).hash()} ${new JsonValue(numbers).hash()}`);
+        Map<string, Any?> floats = ["b": [1.0], "a": 2.0];
+        Map<string, Any?> ints = ["a": 2, "b": [1]];
+        this.console.writeLine(`${new JsonValue(floats) == new JsonValue(ints)}`);
+        this.console.writeLine(`${new JsonValue([1, 2]) == new JsonValue([2, 1])}`);
     }
 }
 SHARP
@@ -2531,6 +2546,9 @@ diff - json.out <<'OUTPUT'
 }
 null
 Json.encode: indent is -1, and it must be 0 or more
+197767937 3568488580
+true
+false
 OUTPUT
 echo "The native program's JSON ran as expected."
 }

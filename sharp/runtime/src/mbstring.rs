@@ -15,6 +15,7 @@ use memchr::memchr_iter;
 use memchr::memmem;
 
 use crate::Warn;
+use crate::ini;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
 use crate::mixed::text_of;
@@ -55,7 +56,7 @@ const NO_CODE_POINTS: c_int = 8;
 
 /// libmbfl's `mbfl_encoding`.
 #[repr(C)]
-struct Encoding {
+pub(crate) struct Encoding {
     number: c_int,
     name: *const c_char,
     mime_name: *const c_char,
@@ -124,18 +125,26 @@ struct Settings {
     internal: Option<&'static Encoding>,
     mode: c_uint,
     substitute: u32,
+    output: Option<&'static [u8]>,
 }
 
 thread_local! {
     static SETTINGS: Cell<Settings> =
-        const { Cell::new(Settings { internal: None, mode: SUBSTITUTE_CHAR, substitute: '?' as u32 }) };
+        const {
+            Cell::new(Settings {
+                internal: None,
+                mode: SUBSTITUTE_CHAR,
+                substitute: '?' as u32,
+                output: None,
+            })
+        };
 }
 
 fn settings() -> Settings {
     SETTINGS.get()
 }
 
-fn utf8() -> &'static Encoding {
+pub(crate) fn utf8() -> &'static Encoding {
     // SAFETY: a constant of libmbfl.
     unsafe { &mbfl_encoding_utf8 }
 }
@@ -148,7 +157,7 @@ thread_local! {
 }
 
 /// libmbfl's encoding of a name, which C reads to its first NUL.
-fn lookup(name: &[u8]) -> Option<&'static Encoding> {
+pub(crate) fn lookup(name: &[u8]) -> Option<&'static Encoding> {
     if name == b"UTF-8" {
         return Some(utf8());
     }
@@ -191,20 +200,29 @@ impl Encoding {
         unsafe { sharp_mb_kind(self) }
     }
 
+    /// Whether it encodes characters, which `pass`, `BASE64` and the like do not.
+    pub(crate) fn converts(&self) -> bool {
+        self.number > 5
+    }
+
+    pub(crate) fn is(&self, other: &Encoding) -> bool {
+        self.number == other.number
+    }
+
     /// The bytes each character takes where every one takes as many, else 0.
-    fn width(&self) -> usize {
+    pub(crate) fn width(&self) -> usize {
         (self.flag & FIXED_WIDTH) as usize
     }
 
     /// The bytes a character takes by its first byte, for an encoding that says so.
-    fn lengths(&self) -> Option<&'static [u8; 256]> {
+    pub(crate) fn lengths(&self) -> Option<&'static [u8; 256]> {
         // SAFETY: a table of an encoding holds a length for each byte.
         unsafe { self.lengths.cast::<[u8; 256]>().as_ref() }
     }
 
     /// Reads the text in chunks of code points, as PHP's loops over `to_wchar` do. `each` gets a chunk and whether it
     /// was the last, and says whether to go on.
-    fn decode(&self, text: &[u8], mut each: impl FnMut(&mut [u32], bool) -> bool) {
+    pub(crate) fn decode(&self, text: &[u8], mut each: impl FnMut(&mut [u32], bool) -> bool) {
         let mut codes = [0; 128];
         let mut input = text.as_ptr();
         let mut left = text.len();
@@ -303,6 +321,23 @@ fn changed_case(mode: i64, text: &[u8], from: &Encoding, to: &Encoding, substitu
     };
 
     Made(changed)
+}
+
+/// The text in another encoding, where each of its characters is whole and the target holds it.
+pub(crate) fn whole(text: &[u8], from: &Encoding, to: &Encoding) -> Option<Vec<u8>> {
+    let (converted, errors) = convert(text, from, to, SUBSTITUTE_NONE, 0);
+
+    (errors == 0).then_some(converted)
+}
+
+/// The bytes of the code points, without those the encoding can't hold.
+pub(crate) fn encoded(codes: &mut [u32], to: &Encoding) -> Vec<u8> {
+    let size = codes.len().saturating_mul(to.width().max(1));
+    // SAFETY: the buffer is freed by `finish`.
+    let mut output = Output { buffer: unsafe { sharp_mb_buf_new(size, 0, SUBSTITUTE_NONE) } };
+    output.write(to, codes, true);
+
+    output.finish()
 }
 
 /// A name as PHP prints it, which C reads to its first NUL.
@@ -1459,7 +1494,111 @@ pub fn mb_chr(code: i64, encoding: Option<&[u8]>, warn: &mut Warn<'_>) -> Result
     Ok((errors == 0).then_some(converted))
 }
 
-/// PHP's `mb_scrub`: the text with each broken byte replaced.
+/// PHP's `mb_encode_numericentity`: each code point a range of `map` holds becomes `&#...;`. A range is its lowest and
+/// highest code point, what is added to one and the mask of the sum.
+///
+/// # Errors
+///
+/// Returns PHP's `ValueError` for an encoding PHP does not know.
+pub fn mb_encode_numericentity(
+    text: &[u8],
+    map: &[[u32; 4]],
+    encoding: Option<&[u8]>,
+    hex: bool,
+    warn: &mut Warn<'_>,
+) -> Result<Vec<u8>, ValueError> {
+    let encoding = encoding_of(encoding, "mb_encode_numericentity", 3, warn)?;
+    let mut output = Output::new(text.len());
+    let mut held = Vec::with_capacity(128);
+    encoding.decode(text, |codes, last| {
+        held.clear();
+        for &mut code in codes {
+            let range = map.iter().find(|&&[low, high, ..]| (low..=high).contains(&code));
+            let Some(&[_, _, offset, mask]) = range else {
+                held.push(code);
+                continue;
+            };
+            let number = code.wrapping_add(offset) & mask;
+            let entity = if hex { format!("&#x{number:X};") } else { format!("&#{number};") };
+            held.extend(entity.bytes().map(u32::from));
+        }
+        output.write(encoding, &mut held, last);
+        true
+    });
+
+    Ok(output.finish())
+}
+
+/// PHP's `mb_decode_numericentity`: each `&#...;` whose number less a range's offset is in the range becomes that code
+/// point.
+///
+/// # Errors
+///
+/// Returns PHP's `ValueError` for an encoding PHP does not know.
+pub fn mb_decode_numericentity(
+    text: &[u8],
+    map: &[[u32; 4]],
+    encoding: Option<&[u8]>,
+    warn: &mut Warn<'_>,
+) -> Result<Vec<u8>, ValueError> {
+    let encoding = encoding_of(encoding, "mb_decode_numericentity", 3, warn)?;
+    let mut codes = Vec::with_capacity(text.len());
+    encoding.decode(text, |chunk, _| {
+        codes.extend_from_slice(chunk);
+        true
+    });
+    let mut decoded = Vec::with_capacity(codes.len());
+    let mut rest = codes.as_slice();
+    while let Some(at) = rest.iter().position(|&code| code == u32::from(b'&')) {
+        decoded.extend_from_slice(&rest[..at]);
+        rest = &rest[at..];
+        let (code, taken) = entity(rest, map);
+        match code {
+            Some(code) => decoded.push(code),
+            None => decoded.extend_from_slice(&rest[..taken]),
+        }
+        rest = &rest[taken..];
+    }
+    decoded.extend_from_slice(rest);
+    let mut output = Output::new(text.len());
+    output.write(encoding, &mut decoded, true);
+
+    Ok(output.finish())
+}
+
+/// What the codes that start with `&` stand for, and how many of them that takes. None stays as it is written.
+fn entity(codes: &[u32], map: &[[u32; 4]]) -> (Option<u32>, usize) {
+    let is = |at: usize, wanted: u8| codes.get(at) == Some(&u32::from(wanted));
+    if !is(1, b'#') {
+        return (None, 1);
+    }
+    let (start, radix) = if is(2, b'x') { (3, 16) } else { (2, 10) };
+    let digit = |code: &u32| char::from_u32(*code).and_then(|code| code.to_digit(radix));
+    let digits = codes.get(start..).unwrap_or_default().iter().map_while(digit);
+    let count = digits.clone().count();
+    let end = start + count;
+    let most = if radix == 16 { 8 } else { 10 };
+    if count == 0 || count > most {
+        return (None, end);
+    }
+    let value = digits.clone().try_fold(0u32, |value, digit| {
+        // A decimal number past 32 bits is no entity.
+        (radix == 16 || value <= 0x1999_9999).then(|| value.wrapping_mul(radix).wrapping_add(digit))
+    });
+    let code = value.and_then(|value| {
+        map.iter().find_map(|&[low, high, offset, _]| {
+            let code = value.wrapping_sub(offset);
+
+            (low..=high).contains(&code).then_some(code)
+        })
+    });
+    let ended = usize::from(code.is_some() && is(end, b';'));
+
+    (code, end + ended)
+}
+
+/// PHP's `mb_scrub`: the text with each broken byte replaced, and the text itself where it is valid UTF-8, which a
+/// `string` keeps once checked.
 ///
 /// # Errors
 ///
@@ -1553,6 +1692,230 @@ pub fn mb_set_internal_encoding(name: &[u8]) -> Result<(), ValueError> {
     SETTINGS.set(Settings { internal: Some(encoding), ..settings() });
 
     Ok(())
+}
+
+/// libmbfl's languages: each one's name, its short name, and its other name.
+const LANGUAGES: [(&str, &str, &str); 12] = [
+    ("uni", "uni", "universal"),
+    ("Japanese", "ja", ""),
+    ("Korean", "ko", ""),
+    ("Simplified Chinese", "zh-cn", ""),
+    ("Traditional Chinese", "zh-tw", ""),
+    ("English", "en", ""),
+    ("German", "de", "Deutsch"),
+    ("Russian", "ru", ""),
+    ("Ukrainian", "ua", ""),
+    ("Armenian", "hy", ""),
+    ("Turkish", "tr", ""),
+    ("neutral", "neutral", ""),
+];
+
+/// The language of a name, a short name or another name, as libmbfl looks one up.
+fn language(name: &[u8]) -> Option<&'static str> {
+    let is = |held: &str| !held.is_empty() && name.eq_ignore_ascii_case(held.as_bytes());
+
+    LANGUAGES
+        .iter()
+        .find(|held| is(held.0))
+        .or_else(|| LANGUAGES.iter().find(|held| is(held.1)))
+        .or_else(|| LANGUAGES.iter().find(|held| is(held.2)))
+        .map(|held| held.0)
+}
+
+/// PHP's `mb_language` with no name, which `mbstring.language` holds.
+#[must_use]
+pub fn mb_language() -> &'static str {
+    ini::ini_get(b"mbstring.language").and_then(|name| language(&name)).unwrap_or("neutral")
+}
+
+/// PHP's `mb_language` with a name, which sets it.
+///
+/// # Errors
+///
+/// Returns PHP's `ValueError` for a language PHP does not know.
+pub fn mb_set_language(name: &[u8]) -> Result<(), ValueError> {
+    if language(name).is_none() {
+        return Err(ValueError(format!(
+            "mb_language(): Argument #1 ($language) must be a valid language, \"{}\" given",
+            printed(name)
+        )));
+    }
+    // The setting holds every language libmbfl knows, so none is refused here.
+    let _held = ini::ini_set(b"mbstring.language", name);
+
+    Ok(())
+}
+
+/// PHP's `mb_http_output` with no name.
+#[must_use]
+pub fn mb_http_output() -> &'static [u8] {
+    settings().output.unwrap_or_else(|| constant(utf8().name))
+}
+
+/// PHP's `mb_http_output` with a name, which sets it.
+///
+/// # Errors
+///
+/// Returns PHP's `ValueError` for an encoding PHP does not know.
+pub fn mb_set_http_output(name: &[u8]) -> Result<(), ValueError> {
+    let found = if name.eq_ignore_ascii_case(b"pass") {
+        b"pass"
+    } else {
+        let Some(encoding) = lookup(name) else {
+            return Err(unknown("mb_http_output", 1, "encoding", name));
+        };
+        constant(encoding.name)
+    };
+    SETTINGS.set(Settings { output: Some(found), ..settings() });
+
+    Ok(())
+}
+
+/// PHP's `mb_decode_mimeheader`: a header with the encoded words of RFC 2047, in the internal encoding.
+#[must_use]
+pub fn mb_decode_mimeheader(header: &[u8]) -> Vec<u8> {
+    let white = |byte: u8| matches!(byte, b'\n' | b'\r' | b'\t' | b' ');
+    let byte = |at: usize| header.get(at).copied().unwrap_or(0);
+    // The header as UTF-8, which one pass then writes in the internal encoding.
+    let mut decoded = Vec::with_capacity(header.len());
+    let (mut at, mut space_pending) = (0, false);
+    while at < header.len() {
+        if byte(at) == b'='
+            && byte(at + 1) == b'?'
+            && header.len() - at >= 6
+            && let Some(end) = encoded_word(&header[at..], &mut decoded)
+        {
+            at += end;
+            let spaced = white(byte(at)) && at < header.len();
+            while at < header.len() && white(byte(at)) {
+                at += 1;
+            }
+            // A space comes out only where no encoded word follows it.
+            space_pending = spaced;
+            continue;
+        }
+        if space_pending {
+            decoded.push(b' ');
+            space_pending = false;
+        }
+        if !matches!(byte(at), b'\n' | b'\r') {
+            let rest = &header[at + 1..];
+            let length = 1 + rest.iter().position(|held| matches!(held, b'=' | b'\n' | b'\r')).unwrap_or(rest.len());
+            let ascii = |&held: &u8| if held.is_ascii() { held } else { b'?' };
+            decoded.extend(header[at..at + length].iter().map(ascii));
+            at += length;
+        }
+        if matches!(byte(at), b'\n' | b'\r') && at < header.len() {
+            while at < header.len() && white(byte(at)) {
+                at += 1;
+            }
+            // PHP's run of white space at the end is no space.
+            if at < header.len() {
+                decoded.push(b' ');
+            }
+        }
+    }
+    let internal = settings().internal.unwrap_or_else(utf8);
+
+    convert(&decoded, utf8(), internal, SUBSTITUTE_CHAR, u32::from('?')).0
+}
+
+/// Decodes the encoded word `text` starts with onto `decoded`, and answers its length, or nothing where it is no
+/// encoded word.
+fn encoded_word(text: &[u8], decoded: &mut Vec<u8>) -> Option<usize> {
+    let named = text.get(2..)?;
+    let charset = &named[..named.iter().position(|&byte| byte == b'?')?];
+    let scheme = 2 + charset.len() + 1;
+    if text.get(scheme + 1) != Some(&b'?') {
+        return None;
+    }
+    let incode = lookup(charset)?;
+    let start = scheme + 2;
+    let body = text.get(start..)?;
+    let end = match memchr::memmem::find(body, b"?=") {
+        Some(found) => start + found,
+        // PHP takes a last `?` as the end of a word that has none.
+        None if body.last() == Some(&b'?') => text.len() - 1,
+        None => text.len(),
+    };
+    let held = &text[start..end];
+    let bytes = match text.get(scheme)? {
+        b'q' | b'Q' => quoted(held),
+        b'b' | b'B' => based(held),
+        _ => return None,
+    };
+    decoded.extend(convert(&bytes, incode, utf8(), SUBSTITUTE_CHAR, u32::from('?')).0);
+
+    Some((end + 2).min(text.len()))
+}
+
+/// The bytes of a `Q` word.
+fn quoted(held: &[u8]) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(held.len());
+    let mut at = 0;
+    while let Some(&byte) = held.get(at) {
+        at += 1;
+        if byte == b'_' {
+            bytes.push(b' ');
+            continue;
+        }
+        if byte == b'='
+            && let (Some(&first), Some(&second)) = (held.get(at), held.get(at + 1))
+        {
+            at += 2;
+            let digit = |byte: u8| char::from(byte).to_digit(16);
+            if let (Some(high), Some(low)) = (digit(first), digit(second)) {
+                bytes.push((high * 16 + low) as u8);
+                continue;
+            }
+            if first == b'\r' {
+                if second != b'\n' {
+                    at -= 1;
+                }
+                continue;
+            }
+            if first == b'\n' {
+                at -= 1;
+                continue;
+            }
+        }
+        bytes.push(byte);
+    }
+
+    bytes
+}
+
+/// The bytes of a `B` word, a `?` for each byte that is no base64.
+fn based(held: &[u8]) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(held.len());
+    let (mut bits, mut cache) = (0, 0u32);
+    for &byte in held {
+        let digit = match byte {
+            b'\r' | b'\n' | b' ' | b'\t' | b'=' => continue,
+            b'A'..=b'Z' => byte - b'A',
+            b'a'..=b'z' => byte - b'a' + 26,
+            b'0'..=b'9' => byte - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => {
+                bytes.push(b'?');
+                continue;
+            }
+        };
+        bits += 6;
+        cache = (cache << 6) | u32::from(digit);
+        if bits == 24 {
+            bytes.extend([(cache >> 16) as u8, (cache >> 8) as u8, cache as u8]);
+            (bits, cache) = (0, 0);
+        }
+    }
+    if bits == 18 {
+        bytes.extend([(cache >> 10) as u8, (cache >> 2) as u8]);
+    } else if bits == 12 {
+        bytes.push((cache >> 4) as u8);
+    }
+
+    bytes
 }
 
 /// PHP's `mb_substitute_character` with no argument: `none`, `long`, `entity` or the code point.

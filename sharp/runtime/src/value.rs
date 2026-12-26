@@ -1149,6 +1149,8 @@ struct Entries {
     mixed: bool,
     /// The key PHP's `$array[] =` takes next.
     next: i64,
+    /// The place in `listed` PHP's internal pointer stands at or before, or all of them once it passed the last.
+    cursor: usize,
 }
 
 pub const KEYED: Layout = Layout {
@@ -1224,6 +1226,8 @@ impl Entries {
     #[cold]
     fn make_room(&mut self) {
         if self.listed.len() > self.length + (self.length >> 5) {
+            let passed = self.listed.iter().take(self.cursor);
+            self.cursor = passed.filter(|entry| !entry.is_gone()).count();
             self.listed.change(|listed| listed.retain(|entry| !entry.is_gone()));
         } else {
             let room = (self.heads.len() * 2).max(LEAST);
@@ -1305,6 +1309,7 @@ impl Clone for Entries {
 
         Self {
             length: self.length,
+            cursor: self.cursor,
             listed: self.listed.clone(),
             heads: self.heads.clone(),
             counted: self.counted,
@@ -1703,6 +1708,7 @@ impl Keyed {
             counted,
             mixed: false,
             next: i64::MIN,
+            cursor: 0,
         }))
     }
 
@@ -1754,6 +1760,21 @@ impl Keyed {
             .iter()
             .enumerate()
             .find_map(|(offset, entry)| entry.pair().map(|(key, value)| (position + offset, key, value)))
+    }
+
+    pub(crate) fn cursor(&self) -> usize {
+        self.entries().cursor
+    }
+
+    pub(crate) fn set_cursor(&mut self, cursor: usize) {
+        self.own().cursor = cursor;
+    }
+
+    /// The place of the last entry before `position`.
+    pub(crate) fn entry_before(&self, position: usize) -> Option<usize> {
+        let listed = &self.entries().listed;
+
+        listed[..position.min(listed.len())].iter().rposition(|entry| !entry.is_gone())
     }
 
     /// The entries as they lie, those removed among them.
