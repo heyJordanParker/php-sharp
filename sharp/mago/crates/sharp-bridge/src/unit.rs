@@ -242,6 +242,17 @@ pub struct Read {
     pub fingerprint: u64,
 }
 
+/// A `new` or an attribute of a named class, with the parameters its arguments fill.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+pub struct Construction {
+    pub class: Word,
+    /// How many arguments stand before the first named one.
+    pub positional: u32,
+    pub named: Vec<Word>,
+    /// Whether an argument spreads a list, which fills as many parameters as the list holds.
+    pub spread: bool,
+}
+
 /// What a file's check, and the extensions that analyzed it, read from other declarations. Only these enter the key,
 /// so an edit that changes none of them leaves the compiled code's name unchanged.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
