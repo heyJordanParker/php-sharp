@@ -3,7 +3,7 @@ namespace Sharp.Tests.Data.References;
 import Sharp.Data.Migration;
 import Sharp.Data.MigrationBuilder;
 
-public class M2_Lengthen : Migration
+public class Lengthen : Migration
 {
     public override string id => "M2_Lengthen";
 

@@ -8,9 +8,9 @@ import Sharp.Data.SystemSqliteDatabase;
 import Sharp.Testing.Expect;
 import Sharp.Testing.FakeConsole;
 import Sharp.Testing.Test;
-import Sharp.Tests.Data.Rebuild.M1_CreateShelves;
-import Sharp.Tests.Data.Rebuild.M2_LinkBooks;
-import Sharp.Tests.Data.Rebuild.M3_UnlinkBooks;
+import Sharp.Tests.Data.Rebuild.CreateShelves;
+import Sharp.Tests.Data.Rebuild.LinkBooks;
+import Sharp.Tests.Data.Rebuild.UnlinkBooks;
 
 module : Sharp.Tests.Data
 {
@@ -26,16 +26,16 @@ public final class TableRebuildTests
     [Test]
     public async void sqliteRebuildsATableToAlterAColumnOrChangeAForeignKeyAndKeepsItsRows()
     {
-        await this.migrate([new M1_CreateShelves()]);
+        await this.migrate([new CreateShelves()]);
         await this.database.execute("INSERT INTO authors (name) VALUES ('Ada'), ('Grace')");
         await this.database.execute("INSERT INTO books (author_id, title) VALUES (1, 'Notes'), (2, 'Compilers')");
         const created = await this.shape();
 
-        await this.migrate([new M1_CreateShelves(), new M2_LinkBooks()]);
+        await this.migrate([new CreateShelves(), new LinkBooks()]);
         await this.database.execute("INSERT INTO books (author_id, title) VALUES (2, NULL)");
         const linked = await this.shape();
 
-        await this.migrate([new M1_CreateShelves(), new M2_LinkBooks(), new M3_UnlinkBooks()]);
+        await this.migrate([new CreateShelves(), new LinkBooks(), new UnlinkBooks()]);
         const unlinked = await this.shape();
 
         Expect.that(created == ["notnull 1", "indexes ix_books_title", "books 1:1:Notes 2:2:Compilers"]);

@@ -9,11 +9,11 @@ import Sharp.Data.SystemSqliteDatabase;
 import Sharp.Testing.Expect;
 import Sharp.Testing.FakeConsole;
 import Sharp.Testing.Test;
-import Sharp.Tests.Data.References.M1_CreateLibrary;
-import Sharp.Tests.Data.References.M2_Lengthen;
-import Sharp.Tests.Data.References.M3_Link;
-import Sharp.Tests.Data.References.M4_Unlink;
-import Sharp.Tests.Data.References.M5_Strand;
+import Sharp.Tests.Data.References.CreateLibrary;
+import Sharp.Tests.Data.References.Lengthen;
+import Sharp.Tests.Data.References.Link;
+import Sharp.Tests.Data.References.Unlink;
+import Sharp.Tests.Data.References.Strand;
 
 module : Sharp.Tests.Data
 {
@@ -109,11 +109,11 @@ public synchronized final class ReferencedRebuildTests
     {
         const List<Migration> all =
             [
-                new M1_CreateLibrary(onDelete),
-                new M2_Lengthen(),
-                new M3_Link(),
-                new M4_Unlink(),
-                new M5_Strand(),
+                new CreateLibrary(onDelete),
+                new Lengthen(),
+                new Link(),
+                new Unlink(),
+                new Strand(),
             ];
         const migrations = new Migrations(this.database, this.console, all.slice(0, count));
 

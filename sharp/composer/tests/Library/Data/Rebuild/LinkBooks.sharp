@@ -4,7 +4,7 @@ import Sharp.Data.Migration;
 import Sharp.Data.MigrationBuilder;
 import Sharp.Data.ReferentialAction;
 
-public class M2_LinkBooks : Migration
+public class LinkBooks : Migration
 {
     public override string id => "M2_LinkBooks";
 
