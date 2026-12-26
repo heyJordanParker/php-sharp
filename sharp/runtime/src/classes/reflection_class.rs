@@ -22,28 +22,30 @@ struct Mirror {
 }
 
 static TABLE: Table = Table::built_in::<Mirror>();
+static OBJECT_TABLE: Table = Table::built_in::<Mirror>();
 
-pub(crate) static CLASS: BuiltIn = BuiltIn {
-    name: NAME,
-    table: &TABLE,
-    make: construct,
-    methods: &[
-        (b"getName", get_name),
-        (b"getShortName", get_short_name),
-        (b"getNamespaceName", get_namespace_name),
-        (b"getParentClass", get_parent_class),
-        (b"hasMethod", has_method),
-        (b"getMethod", get_method),
-        (b"hasProperty", has_property),
-        (b"getProperty", get_property),
-        (b"getProperties", get_properties),
-        (b"isInstance", is_instance),
-        (b"isSubclassOf", is_subclass_of),
-        (b"newInstance", new_instance),
-        (b"newInstanceArgs", new_instance_args),
-    ],
-    statics: &[],
-};
+const METHODS: &[(&[u8], names::Call)] = &[
+    (b"getName", get_name),
+    (b"getShortName", get_short_name),
+    (b"getNamespaceName", get_namespace_name),
+    (b"getParentClass", get_parent_class),
+    (b"hasMethod", has_method),
+    (b"getMethod", get_method),
+    (b"hasProperty", has_property),
+    (b"getProperty", get_property),
+    (b"getProperties", get_properties),
+    (b"isInstance", is_instance),
+    (b"isSubclassOf", is_subclass_of),
+    (b"newInstance", new_instance),
+    (b"newInstanceArgs", new_instance_args),
+];
+
+pub(crate) static CLASS: BuiltIn =
+    BuiltIn { name: NAME, table: &TABLE, make: construct, methods: METHODS, statics: &[] };
+
+/// `ReflectionObject`, a `ReflectionClass` made of an object, which has every method of it.
+pub(crate) static OBJECT_CLASS: BuiltIn =
+    BuiltIn { name: b"ReflectionObject", table: &OBJECT_TABLE, make: construct_object, methods: METHODS, statics: &[] };
 
 pub(super) fn mirror(class: Vec<u8>) -> Mixed {
     Mixed::Object(Reference::built_in(&TABLE, Mirror { class }))
@@ -55,7 +57,9 @@ fn described(value: &Mixed) -> Option<Vec<u8>> {
         return None;
     };
 
-    object.held_by::<Mirror>(&TABLE).map(|mirror| mirror.class.clone())
+    let held = object.held_by::<Mirror>(&TABLE).or_else(|| object.held_by::<Mirror>(&OBJECT_TABLE));
+
+    held.map(|mirror| mirror.class.clone())
 }
 
 /// The words a call passes.
@@ -131,6 +135,23 @@ unsafe extern "C" fn construct(_: *const c_void, arguments: *const Words, count:
         Ok(class) => Words::new(mirror(class)),
         Err(class) => missing(&class),
     }
+}
+
+unsafe extern "C" fn construct_object(_: *const c_void, arguments: *const Words, count: usize) -> Words {
+    // SAFETY: a call by name passes its arguments so.
+    let values = taken(unsafe { passed(arguments, count) });
+    let value = values.first().unwrap_or(&Mixed::Null);
+    if let Mixed::Object(_) = value {
+        let class = names::class_of(value, b"");
+
+        return Words::new(Mixed::Object(Reference::built_in(&OBJECT_TABLE, Mirror { class })));
+    }
+    let given = names::type_name(value);
+    let message =
+        format!("ReflectionObject::__construct(): Argument #1 ($object) must be of type object, {given} given");
+    assert!(names::raise(b"typeerror", &message), "{message}");
+
+    Words::default()
 }
 
 unsafe extern "C" fn get_name(_: *const c_void, arguments: *const Words, count: usize) -> Words {
