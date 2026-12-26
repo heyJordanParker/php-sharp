@@ -6700,3 +6700,43 @@ echo $gap->d, $other->d;
 
     Ok(())
 }
+
+/// The line PHP 8.5 prints for the same code.
+#[test]
+fn a_text_extends_the_date_classes() -> Result<(), Box<dyn std::error::Error>> {
+    let text = b"
+class Day extends DateTime
+{
+    public function __construct($time = 'now', $zone = null) { parent::__construct($time, $zone); }
+    public function tomorrow() { return (clone $this)->modify('+1 day'); }
+    public function format(string $format): string { return 'day ' . parent::format($format); }
+}
+class Fixed extends DateTimeImmutable
+{
+    public function plain() { return $this->format('Y-m-d H:i'); }
+}
+$utc = new DateTimeZone('UTC');
+$day = new Day('2024-03-05 10:00', $utc);
+$next = $day->tomorrow();
+echo $day->format('d'), ',', $next->format('d'), ',', get_class($next), '|';
+echo $day instanceof DateTime ? 'y' : 'n', $day instanceof DateTimeInterface ? 'y' : 'n', '|';
+echo $day->modify('+2 days') === $day ? 'same ' : 'other ', $day->format('d'), '|';
+echo $day->diff($next)->format('%R%a'), ' ', $day > $next ? '>' : '<=', '|';
+$fixed = new Fixed('2024-03-05 10:00', $utc);
+$later = $fixed->add(new DateInterval('P1D'))->setTime(12, 30)->setDate(2025, 1, 2);
+echo $fixed->plain(), ',', $later->plain(), ',', get_class($later), '|';
+echo $later->getTimestamp(), ' ', $later->getTimezone()->getName(), ' ', $later->setTimestamp(0)->plain(), '|';
+echo DateTime::createFromInterface($later)->format('Y');
+";
+    let mut output = Vec::new();
+    mago_native::eval::run(text, &mut output)?;
+
+    let printed = [
+        "day 05,day 06,Day|yy|same day 07|-1 >|2024-03-05 10:00,2025-01-02 12:30,Fixed|",
+        "1735821000 UTC 1970-01-01 00:00|2025",
+    ];
+
+    assert_eq!(String::from_utf8(output)?, printed.concat());
+
+    Ok(())
+}

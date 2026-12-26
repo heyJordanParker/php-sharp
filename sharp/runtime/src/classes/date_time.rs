@@ -225,6 +225,22 @@ fn interval_object(interval: *mut c_void, civil: bool) -> Mixed {
     Mixed::Object(Reference::built_in(&INTERVAL_TABLE, Span { interval, civil }))
 }
 
+/// The object that holds a date's time: the date itself, or the one an object of a class that extends a date keeps.
+fn dated(object: &Reference) -> Option<Reference> {
+    if held(object).is_some() {
+        return Some(object.clone());
+    }
+    let Some(Mixed::Object(kept)) = names::field(object, b"sharpHeld") else {
+        return None;
+    };
+
+    held(&kept).is_some().then_some(kept)
+}
+
+fn held(object: &Reference) -> Option<&Moment> {
+    object.held_by::<Moment>(&TABLE).or_else(|| object.held_by::<Moment>(&IMMUTABLE_TABLE))
+}
+
 /// PHP's `clone` of a date, a zone or an interval, or none for any other object.
 pub(crate) fn cloned(object: &Reference) -> Option<Mixed> {
     for table in [&TABLE, &IMMUTABLE_TABLE, &ZONE_TABLE] {
@@ -245,8 +261,8 @@ pub(crate) fn cloned(object: &Reference) -> Option<Mixed> {
 /// How two dates compare, by their instants, or none where either is no date.
 pub(crate) fn compared(one: &Reference, two: &Reference) -> Option<Ordering> {
     let instant = |object: &Reference| {
-        let held = object.held_by::<Moment>(&TABLE).or_else(|| object.held_by::<Moment>(&IMMUTABLE_TABLE))?;
-        let time = read(held);
+        let object = dated(object)?;
+        let time = read(held(&object)?);
 
         Some((time.timestamp, time.microsecond))
     };
@@ -415,13 +431,11 @@ unsafe extern "C" fn immutable_from_format(_: *const c_void, arguments: *const W
 /// An object of the table with the time and zone of the date passed.
 fn copied(words: &[Words], table: &'static Table) -> Words {
     let values = taken(words);
-    let held = match values.first() {
-        Some(Mixed::Object(object)) => {
-            object.held_by::<Moment>(&TABLE).or_else(|| object.held_by::<Moment>(&IMMUTABLE_TABLE))
-        }
+    let object = match values.first() {
+        Some(Mixed::Object(object)) => dated(object),
         _ => None,
     };
-    let Some(held) = held else {
+    let Some(held) = object.as_ref().and_then(held) else {
         return thrown(b"typeerror", "A date is made from a DateTimeInterface");
     };
     // SAFETY: the time is timelib's.
@@ -653,8 +667,8 @@ unsafe extern "C" fn diff(_: *const c_void, arguments: *const Words, count: usiz
                 "DateTime::diff(): Argument #1 ($targetObject) must be of type DateTimeInterface",
             );
         };
-        let other = other.held_by::<Moment>(&TABLE).or_else(|| other.held_by::<Moment>(&IMMUTABLE_TABLE));
-        let Some(other) = other else {
+        let other = dated(other);
+        let Some(other) = other.as_ref().and_then(self::held) else {
             return thrown(
                 b"typeerror",
                 "DateTime::diff(): Argument #1 ($targetObject) must be of type DateTimeInterface",
