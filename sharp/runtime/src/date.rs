@@ -1,10 +1,17 @@
 //! ext/date's functions, over timelib and the timezone database PHP compiles in.
 
 use std::cell::RefCell;
+use std::ffi::CStr;
 use std::ffi::CString;
+use std::ffi::c_char;
+use std::ffi::c_int;
+use std::ffi::c_longlong;
 use std::ffi::c_void;
 use std::io::Write as _;
 
+use crate::mixed::Array;
+use crate::mixed::Mixed;
+use crate::value::Key;
 use crate::value::Text;
 
 include!(concat!(env!("OUT_DIR"), "/timezones.rs"));
@@ -137,6 +144,13 @@ mod timelib {
             zone: *mut c_void,
             out: *mut c_longlong,
         ) -> c_int;
+        pub(super) fn sharp_date_parse(
+            format: *const c_char,
+            text: *const u8,
+            length: usize,
+            into: *mut c_void,
+            field: unsafe extern "C" fn(*mut c_void, *const c_char, c_int, c_longlong, f64, *const c_char),
+        );
         pub(super) fn sharp_date_mktime(
             zone: *mut c_void,
             now: c_longlong,
@@ -226,6 +240,68 @@ pub fn strtotime(text: &[u8], now: i64) -> Result<Option<i64>, TooFar> {
         0 => Ok(None),
         1 => Ok(Some(found)),
         _ => Err(TooFar),
+    }
+}
+
+/// PHP's `date_parse`, or `date_parse_from_format` where there is a format: what the text says of a time.
+#[must_use]
+pub fn parse(format: Option<&[u8]>, text: &[u8]) -> Array {
+    // Both are read to their first NUL, as C reads a format.
+    let format = format
+        .map(|format| CString::new(format.split(|&byte| byte == 0).next().unwrap_or_default()).unwrap_or_default());
+    let format = format.as_ref().map_or(std::ptr::null(), |format| format.as_ptr());
+    // The array that is filled is last, after those it goes into and their keys.
+    let mut held: Vec<(Key, Array)> = vec![(Key::Word(0), Array::new())];
+    let into = (&raw mut held).cast();
+    // SAFETY: the format ends in a NUL, the text holds its length, and `into` is what `parsed` takes.
+    unsafe { timelib::sharp_date_parse(format, text.as_ptr(), text.len(), into, parsed) };
+
+    held.pop().map(|(_, array)| array).unwrap_or_default()
+}
+
+/// Puts one field `sharp_date_parse` tells into the array it fills.
+unsafe extern "C" fn parsed(
+    into: *mut c_void,
+    name: *const c_char,
+    kind: c_int,
+    number: c_longlong,
+    real: f64,
+    text: *const c_char,
+) {
+    // SAFETY: `parse` passes its arrays, which nothing else reads while the text is parsed.
+    let held = unsafe { &mut *into.cast::<Vec<(Key, Array)>>() };
+    let key = if name.is_null() {
+        Key::Word(number)
+    } else {
+        // SAFETY: a name ends in a NUL.
+        let name = unsafe { CStr::from_ptr(name) };
+
+        Key::Text(Text::new(name.to_bytes().to_vec()))
+    };
+    let value = match kind {
+        0 => Mixed::Bool(number != 0),
+        1 => Mixed::Int(number),
+        2 => Mixed::Float(real),
+        3 => {
+            // SAFETY: a text field ends in a NUL.
+            let text = unsafe { CStr::from_ptr(text) };
+
+            Mixed::String(Text::new(text.to_bytes().to_vec()))
+        }
+        4 => return held.push((key, Array::new())),
+        _ => {
+            let Some((key, filled)) = held.pop() else {
+                return;
+            };
+            if let Some((_, outer)) = held.last_mut() {
+                outer.insert(key, Mixed::Array(filled));
+            }
+
+            return;
+        }
+    };
+    if let Some((_, array)) = held.last_mut() {
+        array.insert(key, value);
     }
 }
 
