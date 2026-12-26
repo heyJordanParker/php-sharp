@@ -44,11 +44,35 @@ function test_cases(): array
 }
 
 // What a test that ran past its limit was doing: the places in the project's own code, the innermost first.
+// What this process has used: the clock, the processor time of its threads and of the programs it reaped, and the time
+// it stood in line for a processor, each in nanoseconds.
+function test_used(): array
+{
+    $work = 0;
+    foreach ([getrusage(), getrusage(1)] as $used) {
+        $work += ($used['ru_utime.tv_sec'] + $used['ru_stime.tv_sec']) * 1_000_000_000
+            + ($used['ru_utime.tv_usec'] + $used['ru_stime.tv_usec']) * 1_000;
+    }
+
+    return [hrtime(true), $work, Sharp\Internal\timeInLine()];
+}
+
+// A case's work, and what it takes on an idle computer: the clock without the time in line, where threads that work
+// side by side count once.
+function test_took(array $started): array
+{
+    [$clock, $work, $inLine] = test_used();
+    $work -= $started[1];
+    $time = max(0, $clock - $started[0] - ($inLine - $started[2]));
+
+    return ['work' => $work, 'time' => $time];
+}
+
 pcntl_async_signals(true);
 // Sent by `sharp test` alone, at a test's limit, so a test and its program keep SIGTERM for themselves.
-pcntl_signal(SIGUSR2, function () use (&$running) {
+pcntl_signal(SIGUSR2, function () use (&$running, &$started) {
     $stack = array_values(array_filter((new Exception())->getTrace(), fn ($step) => isset($step['file']) && $step['file'] !== __FILE__));
-    echo "\x1e", json_encode(['at' => $running, 'stuck' => array_map(fn ($step) => $step['file'] . ':' . $step['line'], $stack)]), "\n";
+    echo "\x1e", json_encode(['at' => $running, 'stuck' => array_map(fn ($step) => $step['file'] . ':' . $step['line'], $stack)] + test_took($started)), "\n";
     exit(1);
 });
 $mode = $_SERVER['argv'][1] ?? '';
@@ -72,6 +96,7 @@ if ($mode === 'run') {
             continue;
         }
         $running = $at;
+        $started = test_used();
         try {
             $object = new $class();
             $filled = method_exists($object, '__sharpStartTest');
@@ -93,7 +118,7 @@ if ($mode === 'run') {
                 : $thrown::class . ': ' . $thrown->getMessage();
             $failure = ($frame['file'] ?? $thrown->getFile()) . ':' . ($frame['line'] ?? $thrown->getLine()) . ': ' . $said;
         }
-        echo "\x1e", json_encode(['at' => $at, 'failure' => $failure]), "\n";
+        echo "\x1e", json_encode(['at' => $at, 'failure' => $failure] + test_took($started)), "\n";
     }
     exit(0);
 }
