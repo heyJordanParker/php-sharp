@@ -10505,6 +10505,8 @@ public class Stock
 }
 ```
 
+#### Values read before a transaction
+
 **A transaction's body makes no new value from an old one in an object from before the body,** since `transaction` can run the body again, and the change would count twice. `+=`, `++`, a value made from the field's own old value, `add`, `insert` or a `remove` of a list's element, and the same change in a method the body calls are each `async-shared-state`, on a field, on a static and on a local from outside the body. Return the value from the body, and add it after `transaction` returns. A value the body just read is the same on each run, so setting a field to it compiles, and so does any change to an object the body created or got from a call, such as a row it read from the database. An element that a member of a `List`, `Map` or `Set` gives back, as `this.items.last()` does, was in the collection before the body, so a count on it is refused.
 
 <!-- example database-transaction -->
@@ -10584,6 +10586,45 @@ public class Members
 **A property marked `[NotMapped]` is in no table.** It is in no statement and no migration. A row the context reads holds in it what the class's initial value and constructor give it, so it declares an initial value or is `late`. A lambda that reads it is a compile error: "`Funnel.totals` is in no table, because it is [NotMapped], so a query can't read it."
 
 **A property of a family's type is stored in the columns of its tag and fields.** A sealed interface marked `[Tag("status")]` whose cases are structs marked `[Key("active")]` has a column named after the property, which holds the case's key, and one column for each field of each case, named `<property>_<field>`, or as `[Column]` on the field says, which also names the column of a struct property's field. A field the row's case doesn't have is null.
+
+#### Filters and bulk writes
+
+<!-- example guide-filters -->
+```csharp
+import Sharp.Data.DbContext;
+import Sharp.Data.DbSet;
+import Sharp.Data.ModelBuilder;
+
+public class Product
+{
+    public late int id { get; private set; }
+    public late int tenantId { get; set; }
+    public late int stock { get; set; }
+}
+
+public enum ShopFilter
+{
+    case Tenant;
+}
+
+public class Shop : DbContext
+{
+    public int tenantId { get; set; } = 1;
+    public late DbSet<Product> products { get; set; }
+
+    protected override void onModelCreating(ModelBuilder model) =>
+        model.entity<Product>().hasQueryFilter(ShopFilter.Tenant, product => product.tenantId == this.tenantId);
+}
+
+public class Stock
+{
+    public Stock(private Shop shop) {}
+
+    public async int sellOne() => await this.shop.products
+        .filter(product => product.stock > 0)
+        .executeUpdate(row => row.set(product => product.stock, product => product.stock - 1));
+}
+```
 
 **`hasQueryFilter` puts a condition on every read of a class.** `DbContext.onModelCreating` declares it: `model.entity<Order>().hasQueryFilter(ShopFilter.Tenant, order => order.tenantId == this.tenant.id)`, whose name is a case of an enum, and any other type is a compile error. Every read, count and relation of a `DbSet<Order>`, `executeUpdate`, `executeDelete` and `fromSql` included, carries the filter, which reads the values it captures again for each query. `ignoreQueryFilters([ShopFilter.Tenant])` leaves it out. SQL given to `Database` carries no filter. `onModelCreating` runs once for each context class, so a condition in it is decided by the first context of the class, and each query reads a filter's values from its own context. An `onModelCreating` whose filter reads a local, or a property of another object than the context, runs again for each query.
 
