@@ -1721,6 +1721,50 @@ pub fn copied(value: &Mixed) -> Option<Mixed> {
     Some(Mixed::Object(copy))
 }
 
+/// PHP's `clone` of a value compiled code knows no class of, from code of the class `from`: a copy of the object, on
+/// which its `__clone` then runs.
+///
+/// # Panics
+///
+/// Panics where PHP throws and the program has no compiled `Error`.
+///
+/// # Safety
+///
+/// `value` points at one value.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_clone_object(value: *const Words, from: Text) -> Words {
+    let from = std::mem::ManuallyDrop::new(from);
+    // SAFETY: the caller's contract above.
+    let value = (*unsafe { &*value }.lent()).clone();
+    let class = class_of(&value, b"");
+    let copy = if matches!(value, Mixed::Object(_)) && has_method(&class, COPIES) {
+        Some(invoke_static(&class, COPIES, vec![value], &class))
+    } else if matches!(value, Mixed::Object(_)) {
+        copied(&value)
+    } else {
+        let message = format!("clone(): Argument #1 ($object) must be of type object, {} given", type_name(&value));
+        assert!(raise(b"Error", &message), "{message}");
+
+        return Words::default();
+    };
+    let Some(copy) = copy else {
+        let message = "Trying to clone an uncloneable object";
+        assert!(raise(b"Error", message), "{message}");
+
+        return Words::default();
+    };
+    if has_method(&class, b"__clone") {
+        let held = Words::new(copy.clone());
+        // SAFETY: a declared method gives one holder of its result.
+        drop(unsafe { call_method(b"__clone", &[held], &from).take() });
+    }
+
+    Words::new(copy)
+}
+
+/// The name under which a compiled class registers how its objects are copied.
+const COPIES: &[u8] = b"\x03copy";
+
 /// What PHP's messages call the type of the value.
 /// A value's type as PHP's messages name it.
 #[must_use]

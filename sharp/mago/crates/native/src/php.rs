@@ -189,6 +189,7 @@ pub fn lower(
         named: HashSet::default(),
         runs_text: false,
         computed: false,
+        clones_any: false,
         reflects: false,
         writes: |_| (0, 0),
         raises: false,
@@ -516,6 +517,8 @@ struct Front<'program> {
     runs_text: bool,
     /// Whether a call's method is named while the program runs, so it may be any method of an object.
     computed: bool,
+    /// Whether the program copies an object of no known class.
+    clones_any: bool,
     /// Whether the program describes classes by name, so every class it declares can be named and made.
     reflects: bool,
     /// Which arguments PHP's functions write, which a text asks the program it runs in.
@@ -1003,6 +1006,7 @@ impl<'program> Front<'program> {
             classes.extend(self.interfaces());
         }
         classes.extend(self.functions_taken()?);
+        functions.extend(self.copiers());
 
         Ok((classes, functions))
     }

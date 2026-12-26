@@ -469,6 +469,7 @@ fn emit<'context>(
         "sharp_property_isset",
         "sharp_new_of",
         "sharp_load_class",
+        "sharp_clone_object",
         "sharp_callable",
         "sharp_callable_method",
         "sharp_property_set",
@@ -3125,6 +3126,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                         | "sharp_debug_backtrace"
                         | "sharp_arguments_at"
                         | "sharp_debug_print_backtrace"
+                        | "sharp_load_class"
+                        | "sharp_clone_object"
                 ) || symbol.starts_with("sharp_offset_")
                 {
                     self.crossed()?;

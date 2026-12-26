@@ -8693,3 +8693,85 @@ class Made
 
     Ok(())
 }
+
+/// The line PHP 8.5 prints for the same code.
+#[test]
+fn a_compiled_clone_of_a_value_of_no_known_class_gives_php_s_answer() -> Result<(), Box<dyn std::error::Error>> {
+    let source: &[u8] = b"<?php
+
+class Box
+{
+    public function __construct(public string $name = 'a', public array $held = [1])
+    {
+    }
+
+    public function __clone()
+    {
+        $this->name .= '*';
+    }
+}
+
+class Plain
+{
+    public int $count = 1;
+}
+
+class Made
+{
+    private static function shown(Box $box): string
+    {
+        return $box->name . count($box->held);
+    }
+
+    private static function counted(Plain $plain): int
+    {
+        return $plain->count;
+    }
+
+    private static function grown(Box $box): Box
+    {
+        $box->held[] = 2;
+
+        return $box;
+    }
+
+    public static function copy(mixed $value): mixed
+    {
+        return clone $value;
+    }
+
+    public static function run(): string
+    {
+        $box = new Box();
+        $copy = self::copy($box);
+        $copy = self::grown($copy);
+        $plain = self::copy(new Plain());
+        try {
+            self::copy(5);
+        } catch (Error $error) {
+            return self::shown($box) . ' ' . self::shown($copy) . ' ' . self::counted($plain) . ' ' . $error->getMessage();
+        }
+
+        return 'cloned';
+    }
+}
+";
+    let main = Function {
+        name: b"App\\Commands::main".to_vec(),
+        parameters: 0,
+        locals: Vec::new(),
+        returns: Some(Type::Int),
+        asynchronous: false,
+        yields: None,
+        body: vec![
+            Statement::WriteLine(vec![Part::Value(Expression::Call(FunctionId(1), Vec::new()))]),
+            Statement::Return(Some(Expression::Int(0))),
+        ],
+    };
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"run", 1)?;
+    functions.insert(0, main);
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "a1 a*2 1 clone(): Argument #1 ($object) must be of type object, int given\n");
+
+    Ok(())
+}

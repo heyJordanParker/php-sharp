@@ -340,6 +340,7 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
         named: HashSet::default(),
         runs_text: false,
         computed: false,
+        clones_any: false,
         reflects: false,
         raises: false,
         unserializes: false,
