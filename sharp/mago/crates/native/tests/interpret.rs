@@ -5634,6 +5634,65 @@ class Refs
 /// PHP 8.5 prints this line.
 #[cfg(feature = "llvm")]
 #[test]
+fn a_nullable_property_the_constructor_leaves_unset_throws_until_it_is_written()
+-> Result<(), Box<dyn std::error::Error>> {
+    let source = br#"<?php
+
+class Late
+{
+    public ?string $name;
+    public mixed $any;
+
+    private function forget(): void
+    {
+        unset($this->name);
+    }
+
+    private function read(): string
+    {
+        try {
+            return json_encode($this->name);
+        } catch (Error $error) {
+            return $error->getMessage();
+        }
+    }
+
+    public static function said(): string
+    {
+        $late = new Late();
+        $said = $late->read() . "|" . json_encode([isset($late->name), isset($late->any), $late->name ?? "none"]);
+        $late->name = null;
+        $said .= "|" . $late->read();
+        $late->name = "n";
+        $said .= "|" . $late->read();
+        $late->forget();
+
+        return $said . "|" . $late->read();
+    }
+
+    public static function start(string $text): int
+    {
+        eval($text);
+
+        return 0;
+    }
+}
+"#;
+    let text = r#"echo Late::said(), "\n";"#;
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(text.as_bytes().to_vec())]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Late.php", source)], b"Late", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    let unset = "Typed property Late::$name must not be accessed before initialization";
+    assert_eq!(compiled(&program)?, format!("{unset}|[false,false,\"none\"]|null|\"n\"|{unset}\n0\n"));
+
+    Ok(())
+}
+
+/// PHP 8.5 prints this line.
+#[cfg(feature = "llvm")]
+#[test]
 fn an_array_that_another_array_holds_is_written_in_place() -> Result<(), Box<dyn std::error::Error>> {
     let source = br#"<?php
 
