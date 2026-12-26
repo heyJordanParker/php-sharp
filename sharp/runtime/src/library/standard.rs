@@ -4,12 +4,14 @@ use std::net::Ipv4Addr;
 
 use super::Function;
 use super::Given;
+use super::Refusal;
 use super::array_of;
 use super::at;
 use super::bytes;
 use super::int;
 use super::or_false;
 use super::written;
+use crate::compiled::key_value;
 use crate::console;
 use crate::date;
 use crate::file;
@@ -25,6 +27,8 @@ const ALL_ZONES: i64 = 0x7ff;
 const ALL_ZONES_WITH_BC: i64 = 0xfff;
 
 pub(super) const STANDARD: &[(&str, Function)] = &[
+    ("current(array|object $array)", |a| Ok(pointed(a, "current")?.map_or(Mixed::Bool(false), |(_, value)| value))),
+    ("key(array|object $array)", |a| Ok(pointed(a, "key")?.map_or(Mixed::Null, |(key, _)| key_value(&key)))),
     ("array_first(array $array)", |a| Ok(array_of(at(a, 0))?.first().map_or(Mixed::Null, |(_, value)| value))),
     ("array_last(array $array)", |a| Ok(array_of(at(a, 0))?.last().map_or(Mixed::Null, |(_, value)| value))),
     ("is_iterable(mixed $value)", |a| traversed(at(a, 0), "is_iterable")),
@@ -120,4 +124,13 @@ fn count_chars(a: &[Mixed]) -> Given {
     }
 
     Ok(Mixed::Array(counted))
+}
+
+/// The entry an array's internal pointer stands at.
+fn pointed(a: &[Mixed], function: &str) -> Result<Option<(Key, Mixed)>, Refusal> {
+    let Some(Mixed::Array(array)) = a.first() else {
+        return Err((b"Error".as_slice(), format!("{function}() of an object is not answered yet")));
+    };
+
+    Ok(array.current())
 }
