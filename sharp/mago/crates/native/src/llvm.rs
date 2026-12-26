@@ -2951,7 +2951,12 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 // These throw, and their result has no place for what they threw.
                 if matches!(
                     *symbol,
-                    "sharp_property_set" | "sharp_unpack" | "sharp_constant" | "sharp_define" | "sharp_debug_backtrace"
+                    "sharp_property_set"
+                        | "sharp_unpack"
+                        | "sharp_constant"
+                        | "sharp_define"
+                        | "sharp_debug_backtrace"
+                        | "sharp_arguments_at"
                 ) || symbol.starts_with("sharp_offset_")
                 {
                     self.crossed()?;

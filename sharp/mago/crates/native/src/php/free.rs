@@ -14,6 +14,7 @@ use super::Front;
 use super::Kind;
 use super::UNTOLD;
 use super::Unit;
+use super::after;
 use super::builtin;
 use super::full_name;
 use super::scope;
@@ -121,7 +122,10 @@ impl Front<'_> {
             return Ok(None);
         };
         let (kinds, returns) = self.function_signature(class, function)?;
-        let arguments = self.arguments(call.argument_list.arguments.as_slice())?;
+        let written = call.argument_list.arguments.as_slice();
+        let counts = self.counts(full);
+        let past = if counts { written.get(kinds.len()..).unwrap_or_default() } else { &[] };
+        let arguments = self.arguments(&written[..written.len() - past.len()])?;
         if arguments.len() > kinds.len() {
             return self.refuse(expression, "A call with more arguments than parameters");
         }
@@ -143,7 +147,19 @@ impl Front<'_> {
             passed.push(value?);
         }
 
-        Ok(Some((mir::Expression::Call(self.function_of(class, full), passed), returns)))
+        let told = if counts {
+            let kinds: Vec<_> = kinds.iter().map(|kind| kind.0).collect();
+            Some(self.telling(body, &mut passed, &kinds, given + past.len(), past)?)
+        } else {
+            None
+        };
+
+        Ok(Some((after(told, mir::Expression::Call(self.function_of(class, full), passed)), returns)))
+    }
+
+    /// Whether a function of the name, in lower case, asks for its arguments by `asks`.
+    pub(super) fn free_asks(&self, name: &[u8], asks: impl Fn(&Function<'_>) -> bool) -> bool {
+        self.free.iter().any(|free| free.full.eq_ignore_ascii_case(name) && asks(free.function))
     }
 
     /// The parameter types and the return type of the function, none for `void`.
@@ -184,14 +200,17 @@ impl Front<'_> {
         let mut body = Body { returns, ..Body::default() };
         let mut statements = Vec::new();
         let parameters = function.parameter_list.parameters.iter().zip(&kinds);
+        let mut taken = Vec::new();
         for (position, (parameter, kind)) in parameters.enumerate() {
             let local = self.store(&mut body, parameter, parameter.variable.name, *kind)?;
+            taken.push(local);
             if let Some(mask) = self.check_of(parameter.hint.as_ref()) {
                 let told = told_argument(full, parameter, position);
                 let checked = self.check(mask, mir::Expression::Local(local), &told);
                 statements.push(mir::Statement::Set(local, checked));
             }
         }
+        self.take_arguments(&mut body, Node::Function(function), taken, &mut statements);
         let hint = function.return_type_hint.as_ref().map(|hint| &hint.hint);
         body.checked = self.check_of(hint);
         if let Some(hint) = hint {

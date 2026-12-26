@@ -434,6 +434,59 @@ class Calls
 }
 
 #[test]
+fn a_package_s_function_reads_the_arguments_it_is_given() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+function told(string $first = 'a', int $second = 2): string
+{
+    $first = strtoupper($first);
+    return func_num_args() . ':' . implode(',', func_get_args()) . ';';
+}
+
+class Calls
+{
+    public static function run(int $turns): string
+    {
+        $calls = new Calls();
+        $out = told() . told('b') . told('c', 3, 'd', 4) . $calls->one(told('e', 5), 6) . $calls->one('f');
+        try {
+            $calls->at(1);
+        } catch (ValueError $thrown) {
+            $out .= $thrown->getMessage();
+        }
+        return $out;
+    }
+
+    public function one(string $value): string
+    {
+        return func_num_args() . '=' . func_get_arg(0) . ';';
+    }
+
+    public function at(int $position): string
+    {
+        return '' . func_get_arg($position);
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(1)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) = mago_native::php::lower(&[("Calls.php", &source[..])], b"Calls", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    assert_eq!(
+        String::from_utf8(output.stdout)?,
+        "0:;1:B;4:C,3,d,4;2=2:E,5;;1=f;func_get_arg(): Argument #1 ($position) must be less than the number of the \
+         arguments passed to the currently executed function\n"
+    );
+
+    Ok(())
+}
+
+#[test]
 fn a_package_s_calls_through_an_interface_give_php_s_answers() -> Result<(), Box<dyn std::error::Error>> {
     let source = b"<?php
 
