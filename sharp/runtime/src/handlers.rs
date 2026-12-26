@@ -13,6 +13,7 @@ use crate::names::Kept;
 
 pub const E_WARNING: i64 = 2;
 pub const E_NOTICE: i64 = 8;
+pub const E_DEPRECATED: i64 = 8192;
 pub const E_USER_ERROR: i64 = 256;
 pub const E_USER_WARNING: i64 = 512;
 pub const E_USER_NOTICE: i64 = 1024;
@@ -29,8 +30,30 @@ thread_local! {
     static LOADERS: RefCell<Vec<Kept>> = const { RefCell::new(Vec::new()) };
     /// The classes being loaded, none of which PHP loads again meanwhile.
     static LOADING: RefCell<Vec<Vec<u8>>> = const { RefCell::new(Vec::new()) };
+    /// What `error_get_last` tells of the last error no handler took.
+    static LAST: RefCell<Option<Reported>> = const { RefCell::new(None) };
     /// Whether an error handler runs, during which PHP has none.
     static HANDLING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// An error as PHP keeps it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reported {
+    pub level: i64,
+    pub message: Vec<u8>,
+    pub file: Vec<u8>,
+    pub line: i64,
+}
+
+/// PHP's `error_get_last`.
+#[must_use]
+pub fn error_get_last() -> Option<Reported> {
+    LAST.with_borrow(Clone::clone)
+}
+
+/// PHP's `error_clear_last`.
+pub fn error_clear_last() {
+    LAST.set(None);
 }
 
 /// PHP's `get_error_handler`.
@@ -96,12 +119,14 @@ pub fn report(level: i64, message: &str, file: &[u8], line: i64) {
             }
         }
     }
+    let reported = Reported { level, message: message.as_bytes().to_vec(), file: file.to_vec(), line };
+    LAST.set(Some(reported));
     if ini::error_reporting(None) & level == 0 {
         return;
     }
     let kind = match level {
         E_NOTICE | E_USER_NOTICE => "Notice",
-        E_USER_DEPRECATED => "Deprecated",
+        E_DEPRECATED | E_USER_DEPRECATED => "Deprecated",
         _ => "Warning",
     };
     console::write(|output| {

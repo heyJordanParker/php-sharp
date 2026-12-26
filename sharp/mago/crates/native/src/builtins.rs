@@ -107,6 +107,7 @@ fn text(name: &[u8], arguments: usize) -> Option<Builtin> {
         b"mb_str_pad" => ("sharp_mb_str_pad", &[TEXT, INT, TEXT, INT, TEXT], TEXT, false),
         b"mb_str_split" => ("sharp_mb_str_split", &[TEXT, INT, TEXT], TEXTS, false),
         b"mb_ord" => ("sharp_mb_ord", &[TEXT, TEXT], INT, true),
+        b"mb_chr" => ("sharp_mb_chr", &[INT, TEXT], TEXT, false),
         b"substr" if arguments == 2 => ("sharp_substr_from", &[TEXT, INT], TEXT, false),
         b"substr" => ("sharp_substr", &[TEXT, INT, INT], TEXT, false),
         b"str_repeat" => ("sharp_str_repeat", &[TEXT, INT], TEXT, false),
@@ -126,6 +127,8 @@ fn text(name: &[u8], arguments: usize) -> Option<Builtin> {
         // Its values follow the format, however many there are.
         b"sprintf" => ("sharp_sprintf_values", &[TEXT, Type::List(Element::Mixed)], TEXT, false),
         b"pack" => ("sharp_pack", &[TEXT, Type::List(Element::Mixed)], TEXT, false),
+        // Only the format `C*` compiles, which gives a `List` where PHP gives an array.
+        b"unpack" if arguments == 2 => ("sharp_byte_values", &[TEXT, TEXT], Type::List(Element::Word), false),
         b"inet_pton" => ("sharp_inet_pton", &[TEXT], TEXT, false),
         b"inet_ntop" => ("sharp_inet_ntop", &[TEXT], TEXT, false),
         b"chr" => ("sharp_chr", &[INT], TEXT, false),

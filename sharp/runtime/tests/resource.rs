@@ -41,3 +41,12 @@ fn a_resource_answers_as_phps_does_open_and_closed() {
     var_dump(&value);
     assert_eq!(ob_get_clean(), Some(b"resource(5) of type (Unknown)\n".to_vec()));
 }
+
+#[test]
+fn the_standard_streams_are_the_resources_1_to_3() {
+    let ids: Vec<Option<i64>> = (1..=4).map(|id| Resource::standard(id).map(|held| held.id())).collect();
+    assert_eq!(ids, [Some(1), Some(2), Some(3), None]);
+
+    assert!(Resource::standard(1).is_some_and(|held| held.close()));
+    assert!(Resource::standard(1).is_some_and(|held| !held.is_open()));
+}

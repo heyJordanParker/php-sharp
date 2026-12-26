@@ -386,6 +386,12 @@ mod text {
         quietly(|warn| mbstring::mb_ord(&text[..], Some(&encoding), warn)).ok().flatten().unwrap_or(-1)
     }
 
+    /// PHP's `mb_chr`, or null where it gives `false`.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_mb_chr(code: i64, encoding: Taken) -> Option<Text> {
+        quietly(|warn| mbstring::mb_chr(code, Some(&encoding), warn)).ok().flatten().map(Text::new)
+    }
+
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_substr_from(text: Taken, from: i64) -> Text {
         Text::new(string::substr(&text, from, None).to_vec())
@@ -433,7 +439,7 @@ mod text {
         let valid = match filter {
             273 => filter::url(&text),
             274 => filter::email(&text),
-            275 => filter::ip(&text),
+            275 => filter::ip(&text, 0),
             _ => false,
         };
 
@@ -454,6 +460,12 @@ mod text {
         let values: Vec<Mixed> = values.iter().map(Mixed::of_slot).collect();
 
         Text::new(quietly(|warn| pack::pack(&format, &scalars(&values), warn)).unwrap_or_default())
+    }
+
+    /// PHP's `unpack("C*", …)`: each byte of the data.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_byte_values(data: Taken) -> List<i64> {
+        List::new(data.iter().map(|&byte| i64::from(byte)).collect())
     }
 
     #[unsafe(no_mangle)]

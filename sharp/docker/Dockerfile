@@ -51,6 +51,14 @@ RUN apt-get update \
 # Rust, no Go and no Lean, which only the build jobs run.
 FROM base AS test
 
+# What a native program that calls a function ICU answers links: ICU built for musl, which Debian has no package of,
+# with its data and the C++ library it needs. Its ICU is the release the engine links.
+FROM public.ecr.aws/docker/library/alpine:3.23 AS intl
+RUN apk add --no-cache g++ icu-data-full icu-static \
+ && mkdir /intl \
+ && cp /usr/lib/libicui18n.a /usr/lib/libicuuc.a /usr/share/icu/*/icudt*.dat /intl/ \
+ && cp "$(g++ -print-file-name=libstdc++.a)" "$(g++ -print-libgcc-file-name)" /intl/
+
 # The image the build jobs run in.
 FROM base AS build
 
@@ -106,6 +114,7 @@ RUN apt-get update \
 ARG RUST_TOOLCHAIN=1.97.1
 ENV ELAN_HOME=/opt/elan RUSTUP_HOME=/opt/rustup PATH=/opt/actionlint:$PATH
 COPY --from=tools /opt/ /opt/
+COPY --from=intl /intl/ /opt/sharp-intl/
 RUN "$ELAN_HOME"/toolchains/*/bin/lake --version \
  && rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component clippy --component rustfmt \
  && rustup target add --toolchain "$RUST_TOOLCHAIN" aarch64-unknown-linux-musl \

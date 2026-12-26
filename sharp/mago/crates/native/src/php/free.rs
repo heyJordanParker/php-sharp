@@ -53,6 +53,7 @@ pub(super) fn find_functions<'program>(
         unit: unit.place,
         members: &[],
         implements: Vec::new(),
+        is_trait: false,
         class: None,
         parent: None,
         enumeration: None,
