@@ -49,6 +49,17 @@ thread_local! {
     static BUFFERS: RefCell<Vec<Vec<u8>>> = const { RefCell::new(Vec::new()) };
 }
 
+/// Takes the output buffers of the running request off the thread.
+#[must_use]
+pub fn take_buffers() -> Vec<Vec<u8>> {
+    BUFFERS.take()
+}
+
+/// Gives the thread the output buffers of the request that runs again.
+pub fn put_buffers(buffers: Vec<Vec<u8>>) {
+    BUFFERS.set(buffers);
+}
+
 /// Writes to the innermost output buffer, or to standard output when there is none.
 pub fn write(written: impl FnOnce(&mut dyn Write) -> std::io::Result<()>) {
     let written = BUFFERS.with_borrow_mut(|buffers| match buffers.last_mut() {

@@ -9,11 +9,12 @@ use std::cell::{Cell, RefCell};
 use std::ffi::{CStr, c_char, c_int};
 use std::os::unix::ffi::OsStrExt;
 use std::process::ExitCode;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use sharp_runtime::ending::{ENDED, set_ended, sharp_request_ended};
 use sharp_runtime::value::Reference;
-use sharp_runtime::{budget, throw};
+use sharp_runtime::{budget, compiled, console, database, throw, waits};
 use sharp_server::{App, Request, Serving, Settings};
 
 /// Answers a request, writing its response with [`sharp_response_write`], and the exception that left it to `thrown`.
@@ -27,6 +28,8 @@ thread_local! {
     static EXHAUSTED: Cell<bool> = const { Cell::new(false) };
     /// `request-timeout`'s seconds, which the log names.
     static SECONDS: Cell<i64> = const { Cell::new(0) };
+    /// When the request that runs passes `request-timeout`.
+    static DEADLINE: Cell<Option<Instant>> = const { Cell::new(None) };
 }
 
 /// Adds `length` bytes at `text` to the response.
@@ -51,6 +54,62 @@ pub extern "C" fn sharp_response_write_int(value: i64) {
 fn exhausted() {
     if ANSWERING.get() {
         EXHAUSTED.set(true);
+        ENDED.with(|ended| set_ended(ended, true));
+    }
+}
+
+/// What this thread keeps for the request it answers, taken off it while that request waits.
+struct Kept {
+    response: Vec<u8>,
+    answering: bool,
+    exhausted: bool,
+    ended: bool,
+    scopes: compiled::Scopes,
+    buffers: Vec<Vec<u8>>,
+}
+
+impl Kept {
+    fn take() -> Self {
+        let ended = ENDED.with(|ended| {
+            let was = ended.load(Ordering::Relaxed);
+            set_ended(ended, false);
+
+            was
+        });
+
+        Self {
+            response: RESPONSE.take(),
+            answering: ANSWERING.replace(false),
+            exhausted: EXHAUSTED.replace(false),
+            ended,
+            scopes: compiled::take_scopes(),
+            buffers: console::take_buffers(),
+        }
+    }
+
+    fn put_back(self) {
+        RESPONSE.set(self.response);
+        ANSWERING.set(self.answering);
+        EXHAUSTED.set(self.exhausted);
+        ENDED.with(|ended| set_ended(ended, self.ended));
+        compiled::put_scopes(self.scopes);
+        console::put_buffers(self.buffers);
+    }
+}
+
+/// Waits for a database call or `longest`, while this thread answers other requests. A request past `request-timeout`
+/// ends here.
+fn pause(longest: Option<Duration>) {
+    let left = DEADLINE.get().map(|deadline| deadline.saturating_duration_since(Instant::now()));
+    let longest = match (longest, left) {
+        (Some(longest), Some(left)) => Some(longest.min(left)),
+        (longest, left) => longest.or(left),
+    };
+    let (kept, deadline) = (Kept::take(), DEADLINE.get());
+    sharp_server::wait(database::waited(longest));
+    kept.put_back();
+    DEADLINE.set(deadline);
+    if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
         ENDED.with(|ended| set_ended(ended, true));
     }
 }
@@ -137,7 +196,12 @@ const PROBLEM: &[u8] = b"content-type: application/problem+json\n";
 impl App for Program {
     fn start_worker(&self, timeout_seconds: i64) -> bool {
         SECONDS.set(timeout_seconds);
+        waits::pause_with(pause);
         ran(self.start)
+    }
+
+    fn waits(&self) -> bool {
+        true
     }
 
     fn stop_worker(&self) {
@@ -160,7 +224,9 @@ impl App for Program {
     fn handle(&self, _request: &Request<'_>, end: &mut dyn FnMut(c_int, &[u8], &[u8])) {
         let mut thrown = None;
         RESPONSE.with_borrow_mut(Vec::clear);
-        sharp_runtime::compiled::end_scopes();
+        compiled::end_scopes();
+        let seconds = u64::try_from(SECONDS.get()).ok().filter(|seconds| *seconds > 0);
+        DEADLINE.set(seconds.map(|seconds| Instant::now() + Duration::from_secs(seconds)));
         sharp_runtime::statics::forget();
         ANSWERING.set(true);
         // SAFETY: `sharp_serve`'s caller gives a `handle` that writes its exception to `thrown`.

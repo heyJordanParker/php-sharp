@@ -632,6 +632,10 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             let wait = self.module.get_function("sharp_wait");
             let wait = wait.unwrap_or_else(|| self.module.add_function("sharp_wait", nothing, None));
             self.builder.build_call(wait, &[], "")?;
+            if !self.closing {
+                // A web request that waited past `request-timeout` ends where it waits.
+                self.end_if_timed_out()?;
+            }
 
             return Ok(());
         };
