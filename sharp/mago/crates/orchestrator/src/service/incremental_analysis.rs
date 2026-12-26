@@ -4111,11 +4111,17 @@ impl IncrementalAnalysisService {
 
         // A module serves the files of its namespace and of each namespace below it, and the analyzer reads every module
         // beside each module, spec section 32, so a module that changed, before or after, re-analyzes those files.
+        // The files whose modules say what they said and stand somewhere else.
+        let mut moved_modules: HashSet<FileId> = HashSet::default();
         let mut changed_module_namespaces: WordSet = new_file_scans
             .iter()
             .flat_map(|(file_id, metadata)| {
                 let before = self.file_states.get(file_id).map_or(&[][..], |state| &state.entry_keys.modules);
-                let changed = before != metadata.modules;
+                let changed = before.len() != metadata.modules.len()
+                    || before.iter().zip(&metadata.modules).any(|(before, after)| !before.says_what(after));
+                if !changed && before != metadata.modules {
+                    moved_modules.insert(*file_id);
+                }
 
                 before.iter().chain(&metadata.modules).filter(move |_| changed)
             })
@@ -4609,7 +4615,16 @@ impl IncrementalAnalysisService {
                                 .any(|namespace| scanned_lowercase_class_likes.contains(namespace))
                     })
             });
-            if reads_apart || reads_changed(name, file_id) || reported_on.contains(file_id) {
+            // A kept error that names a place in a module that moved names it where the module stood.
+            let names_a_moved_place = !moved_modules.is_empty()
+                && self.file_states.get(file_id).is_some_and(|state| {
+                    [&state.analysis_issues, &state.unreconciled_analysis_issues, &state.codebase_issues]
+                        .into_iter()
+                        .flat_map(|issues| issues.iter())
+                        .flat_map(|issue| &issue.annotations)
+                        .any(|annotation| moved_modules.contains(&annotation.span.file_id))
+                });
+            if reads_apart || reads_changed(name, file_id) || reported_on.contains(file_id) || names_a_moved_place {
                 invalid_files.insert(name);
             }
             if !reads_apart
