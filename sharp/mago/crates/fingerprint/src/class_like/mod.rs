@@ -1,4 +1,8 @@
+use std::hash::BuildHasher;
 use std::hash::Hash;
+use std::hash::Hasher;
+
+use foldhash::fast::FixedState;
 
 use mago_names::ResolvedNames;
 use mago_span::HasSpan;
@@ -665,39 +669,76 @@ impl Fingerprintable for Method<'_> {
     ) where
         H: std::hash::Hasher,
     {
-        if let Some(trivia) = options.trivia_context {
-            for t in PrecedingDocblocks::new(trivia, self.span().start.offset)
-                .important_only(options.important_comment_patterns)
-            {
-                t.value.hash(hasher);
-            }
-        }
-        "method".hash(hasher);
-        for attribute_list in &self.attribute_lists {
-            attribute_list.fingerprint_with_hasher(hasher, resolved_names, options);
-        }
-        crate::modifier::fingerprint_modifiers(self.modifiers.iter(), hasher, resolved_names, options);
-        if self.ampersand.is_some() {
-            "by_ref".hash(hasher);
-        }
-        self.name.fingerprint_with_hasher(hasher, resolved_names, options);
-        self.type_parameters.fingerprint_with_hasher(hasher, resolved_names, options);
+        fingerprint_method_head(self, hasher, resolved_names, options);
         self.parameter_list.fingerprint_with_hasher(hasher, resolved_names, options);
-        self.return_type_hint.fingerprint_with_hasher(hasher, resolved_names, options);
-        if self.readonly.is_some() {
-            "readonly".hash(hasher);
-        }
-        self.on.fingerprint_with_hasher(hasher, resolved_names, options);
-        self.uses.fingerprint_with_hasher(hasher, resolved_names, options);
-        if let Some(condition) = &self.condition {
-            "when".hash(hasher);
-            condition.expression.fingerprint_with_hasher(hasher, resolved_names, options);
-        }
+        fingerprint_method_tail(self, hasher, resolved_names, options);
+    }
+}
 
-        if !options.signature_only {
-            self.initializer.fingerprint_with_hasher(hasher, resolved_names, options);
-            self.body.fingerprint_with_hasher(hasher, resolved_names, options);
+/// The hash of `method` without its parameters, then each parameter's hash, in order, so a caller's key can take only
+/// the parameters its call fills.
+#[must_use]
+pub fn call_hashes(method: &Method<'_>, resolved_names: &ResolvedNames, options: &FingerprintOptions<'_>) -> Vec<u64> {
+    let mut hasher = FixedState::default().build_hasher();
+    fingerprint_method_head(method, &mut hasher, resolved_names, options);
+    fingerprint_method_tail(method, &mut hasher, resolved_names, options);
+
+    std::iter::once(hasher.finish())
+        .chain(method.parameter_list.parameters.iter().map(|parameter| parameter.fingerprint(resolved_names, options)))
+        .collect()
+}
+
+/// What of `method` stands before its parameters.
+fn fingerprint_method_head<H>(
+    method: &Method<'_>,
+    hasher: &mut H,
+    resolved_names: &ResolvedNames,
+    options: &FingerprintOptions<'_>,
+) where
+    H: std::hash::Hasher,
+{
+    if let Some(trivia) = options.trivia_context {
+        for t in PrecedingDocblocks::new(trivia, method.span().start.offset)
+            .important_only(options.important_comment_patterns)
+        {
+            t.value.hash(hasher);
         }
+    }
+    "method".hash(hasher);
+    for attribute_list in &method.attribute_lists {
+        attribute_list.fingerprint_with_hasher(hasher, resolved_names, options);
+    }
+    crate::modifier::fingerprint_modifiers(method.modifiers.iter(), hasher, resolved_names, options);
+    if method.ampersand.is_some() {
+        "by_ref".hash(hasher);
+    }
+    method.name.fingerprint_with_hasher(hasher, resolved_names, options);
+    method.type_parameters.fingerprint_with_hasher(hasher, resolved_names, options);
+}
+
+/// What of `method` stands after its parameters.
+fn fingerprint_method_tail<H>(
+    method: &Method<'_>,
+    hasher: &mut H,
+    resolved_names: &ResolvedNames,
+    options: &FingerprintOptions<'_>,
+) where
+    H: std::hash::Hasher,
+{
+    method.return_type_hint.fingerprint_with_hasher(hasher, resolved_names, options);
+    if method.readonly.is_some() {
+        "readonly".hash(hasher);
+    }
+    method.on.fingerprint_with_hasher(hasher, resolved_names, options);
+    method.uses.fingerprint_with_hasher(hasher, resolved_names, options);
+    if let Some(condition) = &method.condition {
+        "when".hash(hasher);
+        condition.expression.fingerprint_with_hasher(hasher, resolved_names, options);
+    }
+
+    if !options.signature_only {
+        method.initializer.fingerprint_with_hasher(hasher, resolved_names, options);
+        method.body.fingerprint_with_hasher(hasher, resolved_names, options);
     }
 }
 

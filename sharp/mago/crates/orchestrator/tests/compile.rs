@@ -2288,6 +2288,88 @@ fn an_edit_of_a_method_asks_only_the_methods_that_read_it() {
     assert_eq!(asked_by_edit[0], ["App\\Shop\\Till.make"]);
 }
 
+/// A file that creates a class takes from its constructor only the parameters its calls fill, so an edit of another
+/// parameter keeps its compiled file, and every edit gives the compiled files a first build gives.
+#[test]
+fn an_edit_of_a_constructor_compiles_again_only_the_files_its_change_reaches() {
+    let money = |parameters: &str| {
+        format!("namespace App;\n\npublic open class Money\n{{\n    public Money({parameters}) {{ }}\n}}\n")
+    };
+    let tag = |parameters: &str| {
+        format!(
+            "namespace App;\n\nimport Attribute;\n\n[Attribute]\npublic class Tag\n{{\n    public Tag({parameters}) {{ }}\n}}\n"
+        )
+    };
+    let creator = |name: &str, arguments: &str| {
+        format!(
+            "namespace App.Shop;\n\nimport App.Money;\n\npublic class {name}\n{{\n    public Money make() => new Money({arguments});\n}}\n"
+        )
+    };
+    let till = creator("Till", "1");
+    let named = creator("Named", "cents: 1");
+    let coin = "namespace App;\n\npublic class Coin : Money\n{\n    public Coin() : super(1) { }\n\n    public Money make() => new Money(2);\n}\n";
+    let tagged = "namespace App.Shop;\n\nimport App.Tag;\n\n[Tag(1)]\npublic class Tagged\n{\n}\n";
+    let database = |parameters: &str| {
+        let (money, tag) = (money(parameters), tag(parameters));
+        project(&[
+            ("app/Money.sharp", money.as_str()),
+            ("app/Tag.sharp", tag.as_str()),
+            ("app/Coin.sharp", coin),
+            ("app/Shop/Tagged.sharp", tagged),
+            ("app/Shop/Till.sharp", till.as_str()),
+            ("app/Shop/Named.sharp", named.as_str()),
+        ])
+    };
+
+    let unedited = "int cents, int scale = 1";
+    let edits = [
+        // A parameter with a default no call fills: added, and its type changed.
+        "int cents, int scale = 1, int extra = 0",
+        "int cents, float scale = 1.0",
+        // The parameter the calls fill: its type, and its name.
+        "float cents, int scale = 1",
+        "int amount, int scale = 1",
+        // A parameter that takes the caller's position.
+        "int cents, int scale = 1, Position at = Position.current()",
+    ];
+    let base = database(unedited);
+    let mut warm = analyzed_for_lowering(&base);
+    let (mut held, mut last, _) =
+        compile_keeping(&mut warm, CompiledFiles::default(), &BTreeMap::new(), database_stamp(&base), |_| false);
+    let mut kept_by_edit = Vec::new();
+    for edited in &edits {
+        for source in [*edited, unedited] {
+            let edit = database(source);
+            warm.update_database(edit.read_only());
+            warm.analyze_incremental(None).expect("the warm path runs");
+            let (compiled, record, _) = compile_keeping(&mut warm, last, &held, database_stamp(&edit), |_| true);
+            last = record;
+            let mut kept = Vec::new();
+            for (name, compilation) in compiled {
+                if matches!(compilation, Compilation::Kept) {
+                    kept.push(name);
+                } else {
+                    held.insert(name, compilation);
+                }
+            }
+            kept.sort_unstable();
+            kept_by_edit.push(kept);
+            for (name, compilation) in compile(&mut analyzed_for_lowering(&edit), database_stamp(&edit)) {
+                // A file an error refuses has no compiled file in either build.
+                if let Compilation::Accepted(first) = compilation {
+                    let code = match held.get(&name) {
+                        Some(Compilation::Accepted(made)) => Some(&made.code),
+                        _ => None,
+                    };
+                    assert_eq!(code, Some(&first.code), "{name} after {source:?}");
+                }
+            }
+        }
+    }
+    // The added parameter leaves each file that only creates the class or carries it as an attribute. `Coin` calls the constructor as its parent.
+    assert_eq!(kept_by_edit[0], ["app/Shop/Named.sharp", "app/Shop/Tagged.sharp", "app/Shop/Till.sharp"]);
+}
+
 /// Each edit of a constructor that changes what code reads, which never creates the class, finds what a first build does.
 #[test]
 fn an_edit_of_a_constructor_reaches_each_read_of_it() {
