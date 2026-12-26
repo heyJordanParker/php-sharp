@@ -1048,18 +1048,19 @@ impl Translator<'_, '_> {
                 let mut body = Body::new(self.checked, self.reach, full, place);
                 let class = body.class_type(r#enum.name.span, full);
                 let returns = if nullable { format!("(Option {class})") } else { class };
-                let parameter = format!("(value : {})", body.r#type(&backing.hint));
+                let parameter = format!("(value {})", body.r#type(&backing.hint));
                 let cases: Vec<String> = values
                     .iter()
                     .map(|(case, _)| body.held(r#enum.name.span, full, names::member(&lean, case)))
                     .collect();
                 let (mut lines, uses, unmodeled) = body.finish();
-                let mut chosen = if nullable { "pure none" } else { "throw Throwable.ValueError" }.to_owned();
-                for (case, (_, value)) in cases.into_iter().zip(&values).rev() {
+                for (case, (_, value)) in cases.into_iter().zip(&values) {
                     let found = if nullable { format!("(some {case})") } else { case };
-                    chosen = format!("if value == {value} then pure {found} else {chosen}");
+                    lines.push(smt::branch(&format!("(= value {value})")));
+                    lines.push(smt::ret(&found));
+                    lines.push(smt::END.to_owned());
                 }
-                lines.push(chosen);
+                lines.push(if nullable { smt::ret(&format!("(as none {returns})")) } else { smt::THROW.to_owned() });
                 self.define(
                     names::member(&lean, method),
                     r#enum.name.span,
@@ -1073,10 +1074,10 @@ impl Translator<'_, '_> {
         // An enum whose cases carry no data has `cases()`, the list of its cases in the order it declares them.
         if self.reach.reaches(full, b"cases") {
             let mut body = Body::new(self.checked, self.reach, full, format!("{short}.cases"));
-            let returns = format!("(List {})", body.class_type(r#enum.name.span, full));
+            let returns = format!("(Seq {})", body.class_type(r#enum.name.span, full));
             let cases: Vec<String> = cases.into_iter().map(|case| body.held(r#enum.name.span, full, case)).collect();
             let (mut lines, uses, unmodeled) = body.finish();
-            lines.push(format!("return [{}]", cases.join(", ")));
+            lines.push(smt::ret(&smt::list(&cases, &returns)));
             self.define(
                 names::member(&lean, b"cases"),
                 r#enum.name.span,
@@ -1090,7 +1091,7 @@ impl Translator<'_, '_> {
         self.members(full, &lean, &short, r#enum.members.as_slice());
         if r#enum.runs_as_classes() {
             self.value_equality(full, &lean, &short, r#enum.name.span, &r#enum.members, |_| {
-                vec!["(a == b)".to_owned()]
+                vec!["(= a b)".to_owned()]
             });
         }
         // Spec section 20.2: the class of a machine's case holds the members of its block, each a definition on the

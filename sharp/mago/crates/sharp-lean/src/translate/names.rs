@@ -40,9 +40,17 @@ pub(crate) fn short_name(name: &[u8]) -> String {
 
 /// A PHP# string as the bytes Lean's `string` holds.
 pub(crate) fn string(bytes: &[u8]) -> String {
-    let bytes: Vec<String> = bytes.iter().map(u8::to_string).collect();
+    let written: String = bytes
+        .iter()
+        .map(|&byte| match byte {
+            b'"' => "\"\"".to_owned(),
+            b'\\' => "\\u{5c}".to_owned(),
+            b' '..=b'~' => char::from(byte).to_string(),
+            byte => format!("\\u{{{byte:x}}}"),
+        })
+        .collect();
 
-    format!("([{}] : string)", bytes.join(", "))
+    format!("\"{written}\"")
 }
 
 #[cfg(test)]
