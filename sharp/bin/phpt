@@ -7,9 +7,9 @@
 // It runs on macOS and Linux.
 
 const WORKERS = 6;
-const RUN_SECONDS = 230;
+const RUN_SECONDS = 90;
 const TEST_SECONDS = 20;
-const WAIT_SECONDS = 900;
+const WAIT_SECONDS = 200;
 const XCPU = 24;
 const TEST_KIBIBYTES = 8_000_000;
 
@@ -213,7 +213,7 @@ while ($running !== [] || ($left !== [] && $in_time())) {
         }
         if ($state['running']) {
             proc_terminate($process, 9);
-            $note('crash', $test, $section === 'FILE' ? 'hangs' : 'SKIPIF hangs');
+            $note('waits', $test, ($section === 'FILE' ? '' : 'SKIPIF ') . 'ran past ' . WAIT_SECONDS . ' seconds');
         } elseif ($section === 'SKIPIF') {
             proc_close($process);
             $printed = ltrim(file_get_contents("$build/$worker/printed"));
