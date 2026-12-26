@@ -6220,3 +6220,34 @@ echo ' ', (new ReflectionProperty('Home', 'title'))->getAttributes('Route')[0]->
 
     Ok(())
 }
+
+/// The line PHP 8.5 prints for the same code.
+#[test]
+fn a_text_reads_and_changes_dates() -> Result<(), Box<dyn std::error::Error>> {
+    let text = b"
+$at = new DateTime('2024-03-05 06:07:08.123456', new DateTimeZone('Europe/Sofia'));
+echo $at->format('Y-m-d H:i:s.u P T e U'), '|';
+$at->modify('+1 month -2 days')->setTime(23, 59);
+echo $at->format(DATE), '|';
+$day = new DateTimeImmutable('2000-01-31T12:00:00+05:30');
+$next = $day->modify('+1 month')->setDate(2001, 2, 3);
+echo $day->format('c T e'), '|', $next->format('c'), '|';
+$utc = $next->setTimezone(new DateTimeZone('UTC'));
+echo $utc->format('c e'), ' ', $utc->getTimezone()->getName(), ' ', $utc->getOffset(), '|';
+echo (new DateTime('@0'))->format('c e'), '|';
+echo $day instanceof DateTimeInterface ? 'yes' : 'no';
+";
+    let text = String::from_utf8_lossy(text).replace("DATE", "'D, d M Y H:i:s'");
+    let mut output = Vec::new();
+    mago_native::eval::run(text.as_bytes(), &mut output)?;
+
+    let printed = [
+        "2024-03-05 06:07:08.123456 +02:00 EET Europe/Sofia 1709611628|Wed, 03 Apr 2024 23:59:00|",
+        "2000-01-31T12:00:00+05:30 GMT+0530 +05:30|2001-02-03T12:00:00+05:30|",
+        "2001-02-03T06:30:00+00:00 UTC UTC 0|1970-01-01T00:00:00+00:00 +00:00|yes",
+    ];
+
+    assert_eq!(String::from_utf8(output)?, printed.concat());
+
+    Ok(())
+}

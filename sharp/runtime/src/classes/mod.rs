@@ -3,6 +3,7 @@
 pub(crate) mod append_iterator;
 pub(crate) mod array_object;
 pub(crate) mod caching_iterator;
+pub(crate) mod date_time;
 pub(crate) mod directory;
 pub(crate) mod dual_iterator;
 pub(crate) mod fiber;
