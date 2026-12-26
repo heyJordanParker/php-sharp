@@ -12,7 +12,7 @@ written, because it is a choice
   the type of an answer nobody can read  rules.parse<PartnerOrder>(row)
   a day or a moment                      Date or Instant, for a JavaScript Date
 
-worked out, because there is one right answer, and shown by `sharp package list <name>`
+worked out, because there is one right answer, and shown by `sharp show <Name>`
   the names and types                    from the package's TypeScript types
   how it is packed                       from the package that draws it
 ```

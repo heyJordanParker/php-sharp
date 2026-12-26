@@ -27,11 +27,11 @@ The language owner, 12-24:
 
 > npm is added as the last parameter (before the package for some reason) is incoherent.
 
-- The registry is part of the package's name: `sharp package add npm:react-day-picker`. The order of all commands is a design of its own, `every-command-names-its-thing-first`.
+- The registry is part of the package's name: `sharp package add npm:react-day-picker`. The commands are `every-command-names-its-thing-first`.
 
 > wait why do we have TWO precedented systems. How does Astro make the calls?
 
-- One: Astro. It imports a function from the package and calls it, as here.
+- One: SvelteKit, which PHP#'s pages copy already. Astro calls a package from the server or from a separate `<script>`, so it is no Precedent here. `shaping.md` has both.
 
 > and is there a smart way we can apply our checks & correctness to a javascript thing?
 
@@ -43,7 +43,7 @@ The language owner, 12-24:
 
 > does this mean "bespoke react, svelte, and vue logic"? I definitely don't want us to be creating custom adapters & shit per framework.
 
-- PHP# names no framework. Astro's `@astrojs/react` draws React's components, as a dependency.
+- PHP# names no framework. The app lists the package that draws React's components.
 
 > what do we make implicit & what do we make explicit?
 >
@@ -144,24 +144,24 @@ stateDiagram-v2
 
 ### WebAssembly and JavaScript
 
-The app's own pages are WebAssembly. A package stays the JavaScript its author published, and the browser's own engine runs it beside `app.wasm`, in the same page. Compiling it to WebAssembly would put a second JavaScript engine into the page.
+The app's own pages are WebAssembly. A package stays the JavaScript its author published, and the browser's own engine runs it beside `app.wasm`, in the same page. 
 
 ### From `sharp.toml` to the page
 
-[how-it-is-built.md](how-it-is-built.md) has each part. On the machine that builds the app, Bun installs and Vite packs, with Astro's integrations as they are. `prototype/measured.md` has its cost.
+[how-it-is-built.md](how-it-is-built.md) has each part. On the machine that builds the app, Bun installs and Vite packs, as in a SvelteKit project. `prototype/measured.md` has its cost.
 
 The five questions:
 
-1. Astro, for the whole of it: import a package in a page, call its functions, use its components as tags.
-2. Yes.
+1. SvelteKit, whole, with the deviations under `### Precedent`.
+2. Yes. A page copies it already, and a package is what a page imports.
 3. A package holds its version, types and peers itself.
 4. Yes, once the browser runs PHP#.
 5. Yes: one line and one import.
 
 Decision, new:
 
-```diff title="docs/decisions/117-no-javascript-runs-on-the-server.md"
-+# 117. No JavaScript runs on the server
+```diff title="docs/decisions/118-no-javascript-runs-on-the-server.md"
++# 118. No JavaScript runs on the server
 +
 +A PHP# app is one native program. A package from npm runs in the visitor's browser, and server code that calls one doesn't build. The server takes packages in C, C++ and Rust, which run inside that program.
 +
@@ -283,9 +283,10 @@ Decision, new:
 
 ```diff
  - Packages in other languages: Swift's importer.
-+- Packages from npm in a page: Astro. A page imports one, calls its functions, and uses its components as tags, which `@astrojs/react` and its kind draw. A package draws only in the browser, as with Astro's `client:only`.
-+  - Deviation: nested tags of one framework share their data <- Stripe's card field works as in Stripe's docs.
-+  - Deviation: the build checks each use against the package's types <- a wrong attribute stops the build.
++- Packages from npm in a page: SvelteKit, as for the page itself. The page's code imports one, calls its functions, uses its components as tags, and hands an element to it with `@attach`.
++  - Deviation: a package never runs on the server <- a PHP# app holds no JavaScript there. SvelteKit runs a page's code on both.
++  - Deviation: components of every framework are tags <- a developer writes in React and Svelte. In Svelte that takes a package for each framework, and here one that the app lists.
++  - Deviation: what a package gives back is checked when it comes back <- a PHP# type holds while the program runs. TypeScript's are gone by then.
 ```
 
 ### API
@@ -295,39 +296,14 @@ Decision, new:
  - sharp.toml, the project's settings.
  - .sharp/, the compiled project the runtime reads.
 +- `name = { npm = "^9" }` in `[dependencies]`.
-+- `"@astrojs/react" = { npm = "^7" }` draws every component whose package has `react` as a peer. `sharp package add` writes it with the first such component. A tag that no listed integration draws is a compile error that names the package to add.
-+- `charts = { path = "frontend" }` takes a folder with a `package.json`, for components the developer writes in one framework. Each export is a tag or a function, as from npm. shadcn's command runs in that folder and its files work there. A save in it shows in the open page.
-+- `sharp package add npm:<name>`, and `npm:<name>@<version>`.
++- `"@astrojs/react" = { npm = "^7" }` draws every component that needs `react`. `sharp package add` writes it with the first one.
++- `charts = { path = "frontend" }` takes a folder of the developer's own components in one framework. shadcn's command runs in it.
++- `sharp package add npm:<name>`, and `npm:<name>@<constraint>`. `sharp show ReactDayPicker` lists what it holds, as for any namespace.
 +- Every other package command and setting takes an npm package as it takes any other, the hold on new releases and the check for vulnerabilities too.
 +- `import ReactDayPicker.DayPicker;` names an export. `react-day-picker` is `ReactDayPicker`, and `@stripe/react-stripe-js` is `Stripe.ReactStripeJs`. A default export is `default`.
 ```
 
-```diff title="docs/spec.md, what crosses between PHP# and a package"
-+- Text, `bool`, a list and an object with only data: `string`, `bool`, `List` and the app's own struct, checked field by field.
-+- `number`: `float`, or `int` where the code declares one. 12.5 for an `int` throws.
-+- `Date`: the code names `Date` for a day or `Instant` for a moment, and a use that names neither is a compile error. A day crosses as its midnight there, and comes back by its year, month and day. So a day stays that day in every time zone.
-+- `null` and `undefined`: `null`.
-+- A set of fixed texts, as `"single" | "multiple"`: each is checked at build.
-+- An object with methods: an object to call. A call that returns one doesn't wait: it goes with the next call that returns data.
-+- An element of the page, as a map or a chart draws in: the element that `@attach` gives a view, `(Element place) => MapboxGl.Map(["container": place])`.
-+- A function: a function value, in both directions. A promise: an `await`.
-+- An error it throws: a `PackageException` with the package's name and message.
-+- A type PHP# can't write, or no types at all: the call names the type it expects, as `rules.parse<Signup>(form)`.
-+- A component's attributes are its props, under the package's own names. TypeScript names them through the framework's JSX types, or its `ComponentProps` type where it has no JSX.
-+- Content between the tags is `children`: components of the same package or framework, PHP#'s own markup and components with their handlers, or both. Content for another prop that is drawn stands there too, marked `slot="footer"`, as in Astro.
-+- Tags of a framework that reads no JSX hold PHP#'s markup, and not each other. `app.md` has the compile error that says so.
-+- A function that draws, as a table's `cell` or a chart's `label`, is a lambda that gives a view: `cell=@((Row row) => new PriceCell(row: row))`. A component that takes such a function as its content takes the lambda between its tags.
-+- A React hook is React's own code, so a component that calls one is written in React, in the developer's own folder. So are Svelte components that share data, because Svelte reads no JSX.
-+- A tag is drawn in the browser only. The first HTML holds an empty place for it, or what stands in its `slot="fallback"`, as in Astro.
-+- A tag that throws in the browser is replaced by nothing. The error reaches the app's `Logger`, and the rest of the page stays.
-+- A stylesheet is an `@import` in `app/Web.css`. One that a package imports itself comes with it.
-+- **A package runs in the browser only.** Server code that calls one, or calls a method that does, is a compile error that names the call. What stands in a page's markup and needs one is left out of the first HTML, and stands there once the package has loaded.
-+- `sharp package add` and `sharp restore` pack a package for the browser, and run none of its code. One that needs a part of Node is refused there, by the name of that part.
-+- **A test reaches no real server through a package.** A page that a test opens fails it at the first server the test doesn't answer, and the message names the package and the server.
-+- A `<script>` that a developer pastes into the `<head>`, such as a chat widget's or an analytics tag, works as before.
-+- A script or a style in a view from a server that hands out npm's packages is a compile error, because its address is a package: unpkg.com, cdn.jsdelivr.net/npm, esm.sh, esm.run and cdn.skypack.dev. The error names the package and the command that adds it. Any other address loads as written, as Stripe's own script does.
-+- No code of a package runs on the developer's machine before the app or a test calls it. Its install scripts don't either, which is Bun's default.
-```
+`what-crosses.md`, beside this file, is the text for `docs/spec.md`.
 
 ### Depends on
 
@@ -341,9 +317,8 @@ Decisions:
 
 Designs:
 
-- `packages-in-other-languages/design.md`: the server's packages, and the declarations this writes for npm's types.
-- `every-command-names-its-thing-first/design.md`: `sharp package add`.
-- `a-page-runs-php-sharp-in-the-browser/design.md`: views in the browser, which this needs first. Its list of what a page may use gains npm packages.
+- `packages-in-other-languages/design.md`: the server's packages. The code that writes their declarations writes these too.
+- `a-page-runs-php-sharp-in-the-browser/design.md`: the pages, which this needs first.
 
 ## Overlaps
 
@@ -360,11 +335,11 @@ Designs:
 - `sharp run` of `app.md` takes a payment with Stripe's test card, also with the card that asks the buyer to confirm, and `sharp.toml` names no server.
 - A Solid component works in that app once `@astrojs/solid-js` is listed, and `grep -riE "react|svelte|solid-js|vue" sharp/mago/crates sharp/runtime` finds only tests.
 - A job that calls date-fns, and a job that calls a method that does, each stop the build. `sharp package add npm:pg` is refused, and names the part of Node.
-- The 15 packages the discussion counted are imported whole, and at least 501 of their 670 functions need no type named, by `sharp package list`.
+- The 15 packages the discussion counted are imported whole, and at least 501 of their 670 functions need no type named, by `sharp show`.
 - An app without an npm package builds to the same bytes as before.
 - `sharp publish` of `app.md` holds no Bun, no Node and no JavaScript outside the pages' files.
 
 ## Revisions
 
-- 18: no JavaScript on the server, one Precedent, and the registry inside the package's name.
-- 17: a package from a CDN is refused by its address.
+- 19: SvelteKit is the one Precedent. Revision 18 named Astro for calls that Astro doesn't make.
+- 18: no JavaScript on the server.

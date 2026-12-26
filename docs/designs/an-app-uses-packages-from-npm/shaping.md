@@ -1,35 +1,42 @@
-# Which servers a page with a package may reach
+# Whose way a page of a PHP# app uses a package
 
-After the language owner's words on revision 13: "shift left & cover the high level too; also I want a high quality state diagram", and "if our core plan is to use web assembly, what do those packages use?"
+Shaped again from the language owner's words of 12-26: "why do we have TWO precedented systems", "How does Astro make the calls?" and "didn't we explicitly talk about NOT having server side javascript?"
+
+## What Astro does
+
+Astro's docs answer his question, and they don't fit this design:
+
+- The code at the top of an Astro page runs on the server, so a package called there runs in JavaScript on the server.
+- In the browser, a page calls a package from a `<script>` alone, never from the page's own code.
+- A page can't pass a function to a component that runs in the browser. `onSelect=@this.pick` has no equal there.
+
+So revision 18 named Astro for a use that Astro doesn't have. The types and the calls came from Swift's importer, as in revision 17, and the text no longer said so.
 
 ## Requirements
 
 ```text
-R0  a page with a package from npm works on its first visit
-R1  each mistake shows at the earliest of add, build, test and run       "shift left"
-R2  the right way is the only way, and no step asks for a guess          "make the CORRECT way to do shit the ONLY way"
-R3  a package works as its author wrote it                               "I import the BEST package available", "broad support"
-R4  no code of a package runs on the developer's machine before the app or a test calls it
-R5  the whole is shown first, with its states                            "cover the high level too", "state diagram"
-R6  it says what a package runs as beside WebAssembly                    "what do those packages use?"
+R0  a page uses any package from npm, with every use checked             "broad support", "apply our checks & correctness"
+R1  one system for the import, the calls and the tags                    "why do we have TWO precedented systems"
+R2  no JavaScript on the server                                          "NOT having server side javascript"
+R3  the page's own code calls a package and hands it a method            "what do those packages use?", his example's `onSelect`
+R4  components of React, Svelte and Vue are tags                         "write in Svelte and React and use shadcn"
+R5  PHP# holds no code for one framework                                 "custom adapters & shit per framework"
+R6  one way, and each mistake shows at the earliest point                "the ONLY way", "shift left"
 ```
 
-Revisions 13 to 15 also held that a bad package can't send data to a server nobody listed. That was ours: nobody asked for it, and no app here has met it.
+Out: a list of the servers that a package may reach. Nobody asked for one, and it broke Stripe's card field.
 
 ## Shapes
 
 ```text
-                                                        R0  R1  R2  R3  R4
-A  a list, and the page shows what is missing            no  no  yes no  yes   revision 13
-B  a list on each package's line, asked for by the build  no  yes no  no  yes   revision 14
-C  a list, and a test that opens the page fails           no  no  yes no  yes   revision 15
-D  no list: a page loads what its packages load           yes yes yes yes yes   chosen
+                                                     R0   R1   R2   R3   R4   R5   R6
+A  Astro for the tags, Swift for the calls            yes  no   yes  yes  yes  yes  yes   revisions 17 and 18
+B  Astro whole                                        no   yes  no   no   yes  yes  no
+C  Kotlin's npm(...) and its written declarations     yes  yes  yes  yes  no   no   yes   React alone, by a wrapper library
+D  SvelteKit whole                                    yes  yes  yes  yes  yes  yes  yes   chosen
 ```
 
-- **A list breaks packages that load their vendor's script.** Stripe's names js.stripe.com alone. The script from there calls api.stripe.com and hooks.stripe.com. A test may not run that script, so a buyer is the first to meet the refusal.
-- **D has no missing server to find.** The build still finds a wrong name, value, type or place, and a test a wrong answer.
-- **R2 needs one error of its own in D:** a package loaded from a CDN by a script tag, with glue nobody checks. The list refused it before. Its address names the package, so the build refuses that address and says what to run. A library that its author serves alone, as code.jquery.com does, isn't known by its address and still loads.
-
-An app that wants such a limit sets the `Content-Security-Policy` header itself, as with any other page.
-
-R5 and R6 are met by `## Architecture` of the design in every shape.
+- **D is what the pages copy already.** `a-page-runs-php-sharp-in-the-browser` copies SvelteKit, and he called it "excellent as precedent here, I like it". A package is one more thing a page imports.
+- **How D makes a call:** the page's script has `import tippy from 'tippy.js'`, and calls `tippy(element, { content })`. A component is a tag, and a function is an attribute as any other value is. `{@attach}` hands an element to a package. TypeScript checks each use against the package's types. All of it stands in Svelte's docs.
+- **R2 in D:** SvelteKit runs a page's script on the server first, and its docs give three ways to keep a package in the browser. PHP# has one: a package always is.
+- **R4 and R5 in D:** Svelte draws a React component through a package made for that, `svelte-preprocess-react`. PHP# takes such a package from Astro's integrations, because one shape covers React, Svelte, Vue and Solid. It is a dependency the app lists, as Vite is a tool the build runs.
