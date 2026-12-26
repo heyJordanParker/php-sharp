@@ -210,7 +210,7 @@ impl Front<'_> {
                 statements.push(mir::Statement::Set(local, checked));
             }
         }
-        self.take_arguments(&mut body, Node::Function(function), taken, &mut statements);
+        self.take_arguments(&mut body, Node::Function(function), None, taken, &mut statements);
         let hint = function.return_type_hint.as_ref().map(|hint| &hint.hint);
         body.checked = self.check_of(hint);
         if let Some(hint) = hint {

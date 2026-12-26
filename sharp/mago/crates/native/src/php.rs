@@ -116,6 +116,7 @@ pub fn lower(
     let mut free = Vec::new();
     let mut read: Vec<(&str, &[u8])> = sources.iter().copied().chain([(BUILT_IN, THROWABLE)]).collect();
     let mut place = 0;
+    let mut traced = false;
     while let Some((file, source)) = read.get(place).copied() {
         let program = parse_file_content(&arena, FileId::new(file.as_bytes()), source);
         if program.has_errors() {
@@ -128,6 +129,7 @@ pub fn lower(
         find(program.statements.as_slice(), &unit, &mut classes);
         free::find_functions(program.statements.as_slice(), &unit, &mut classes, &mut free);
         names.push(resolved);
+        traced = traced || arguments::reads_traces(Node::Program(program));
         let ends = source.iter().enumerate().filter(|(_, byte)| **byte == b'\n');
         newlines.push(ends.map(|(at, _)| at).collect::<Vec<_>>());
         place += 1;
@@ -149,6 +151,7 @@ pub fn lower(
         called: Vec::new(),
         script: false,
         counting: HashMap::default(),
+        traced,
         later: Vec::new(),
         later_functions: Vec::new(),
         hook: None,
@@ -439,6 +442,8 @@ struct Front<'program> {
     script: bool,
     /// Whether a function of each name asks for its arguments, once a call of the name is written.
     counting: HashMap<Vec<u8>, bool>,
+    /// Whether the program reads the arguments of the calls it is in.
+    traced: bool,
     /// The classes of a text that are declared as their statements run.
     later: Vec<usize>,
     later_functions: Vec<&'program mago_syntax::cst::Function<'program>>,
@@ -479,6 +484,8 @@ struct Front<'program> {
 /// The locals of the function being written.
 #[derive(Default)]
 struct Body {
+    /// The parameters of a function that keeps them for a trace, and their names.
+    framed: Option<(Vec<mir::Local>, Vec<Vec<u8>>)>,
     /// What a function that asks for its arguments holds of them.
     arguments: Option<arguments::Given>,
     locals: Vec<Type>,
@@ -1867,7 +1874,8 @@ impl<'program> Front<'program> {
             // The type the method declares is the generator's, and its `return` gives what `getReturn` does.
             (body.returns, body.checked) = (returns, None);
         }
-        self.take_arguments(&mut body, Node::Method(method), taken, &mut statements);
+        let this = instance.then(|| body.this());
+        self.take_arguments(&mut body, Node::Method(method), this, taken, &mut statements);
         if constructor {
             self.promote(&mut body, method, &mut statements)?;
         }
@@ -2223,6 +2231,10 @@ impl<'program> Front<'program> {
             Statement::Goto(goto) if self.script => written.push(mir::Statement::Goto(goto.label.value.to_vec())),
             Statement::Label(label) if self.script => written.push(mir::Statement::Label(label.name.value.to_vec())),
             _ => return self.refuse(statement, "This statement"),
+        }
+
+        if matches!(statement, Statement::Expression(_)) {
+            self.rekeep(body, Node::Statement(statement), written);
         }
 
         Ok(())
@@ -3682,13 +3694,8 @@ impl<'program> Front<'program> {
             }
             _ => {}
         }
-        if name == b"debug_backtrace" && arguments.len() <= 2 && !self.script {
-            // With no options PHP's are `DEBUG_BACKTRACE_PROVIDE_OBJECT`, and no limit.
-            let mut passed = vec![mir::Expression::Int(1), mir::Expression::Int(0)];
-            for (at, argument) in arguments.iter().enumerate() {
-                passed[at] = self.value_of(body, argument, Type::Int)?;
-            }
-            return Ok((mir::Expression::Runtime("sharp_debug_backtrace", Type::Array, passed), Type::Array));
+        if let Some(traced) = self.trace_call(body, &name, &arguments)? {
+            return Ok(traced);
         }
         // The functions that take any count of values get them as one array.
         let spread = match name.as_slice() {
