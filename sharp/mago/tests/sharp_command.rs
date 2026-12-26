@@ -389,6 +389,52 @@ fn migrations_add_writes_an_empty_migration_named_by_its_time() {
     assert!(source.contains(&format!("public override string id => \"{name}\";")), "{source}");
 }
 
+/// `migrations add` and `database update` each write a class of their own into the compiled folder, build the project
+/// with it and run it, so the build keeps it, in a library as in an app.
+#[test]
+fn a_library_runs_the_programs_migrations_add_and_database_update_write() {
+    let install = crate::common::compiling::linked_install();
+    let libexec = install.sharp.parent().unwrap().with_file_name("libexec").join("sharp");
+    crate::common::script(&libexec.join("php-http"), "test -f \"$2\" && echo \"ran $2\"\n");
+    std::fs::write(libexec.join("composer.phar"), "").unwrap();
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    std::fs::create_dir_all(root.join("app/Data")).unwrap();
+    std::fs::write(root.join("sharp.toml"), "[workspace]\nname = \"acme/store\"\nnamespace = \"App\"\nlibrary = true\n")
+        .unwrap();
+    std::fs::write(
+        root.join("app/Data/Word.sharp"),
+        "namespace App.Data;\n\nimport Sharp.Data.Key;\nimport Sharp.Data.Table;\n\n[Table(\"words\")]\npublic class Word\n{\n    [Key]\n    public late int id { get; private set; }\n\n    public string text { get; set; } = \"\";\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("app/Data/AppData.sharp"),
+        "namespace App.Data;\n\nimport Sharp.Data.Database;\nimport Sharp.Data.DbContext;\nimport Sharp.Data.DbSet;\n\npublic class AppData : DbContext\n{\n    public AppData(Database database) : super(database) {}\n\n    public DbSet<Word> words => this.set<Word>();\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("app/Module.sharp"),
+        "namespace App;\n\nimport Sharp.Data.Database;\nimport Sharp.Data.Migrations;\nimport Sharp.Data.SystemSqliteDatabase;\n\nmodule\n{\n    singleton Database = new SystemSqliteDatabase(\"app.db\");\n    transient Migrations = Migrations;\n}\n",
+    )
+    .unwrap();
+    let ran = |arguments: &[&str], program: &str| {
+        let output = process::output(
+            Command::new(&install.sharp)
+                .args(["--no-version-check", "--colors", "never"])
+                .args(arguments)
+                .current_dir(root),
+        )
+        .unwrap();
+
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        let printed = String::from_utf8_lossy(&output.stdout).into_owned();
+        assert!(printed.contains(&format!("ran {program}")), "{printed}");
+    };
+
+    ran(&["migrations", "add", "First"], ".sharp/migrations-add/SharpMigrationsAdd.sharp");
+    ran(&["database", "update"], ".sharp/database-update/SharpDatabaseUpdate.sharp");
+}
+
 /// The project's sources are `composer.json`'s: each `autoload` and `autoload-dev` folder and file, less
 /// `autoload.exclude-from-classmap`, with no `mago.toml`.
 #[test]
