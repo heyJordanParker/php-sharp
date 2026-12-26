@@ -58,6 +58,25 @@ pub(super) fn hash(source: &[u8], node: &Class<'_>) -> u64 {
     text.iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3))
 }
 
+/// Whether the file does more than declare, as one that requires another at its top does.
+pub(super) fn runs_more(statements: &[Statement<'_>]) -> bool {
+    statements.iter().any(|statement| match statement {
+        Statement::Namespace(namespace) => runs_more(namespace.statements().as_slice()),
+        Statement::OpeningTag(_)
+        | Statement::ClosingTag(_)
+        | Statement::Declare(_)
+        | Statement::Use(_)
+        | Statement::Class(_)
+        | Statement::Interface(_)
+        | Statement::Trait(_)
+        | Statement::Enum(_)
+        | Statement::Constant(_)
+        | Statement::Function(_)
+        | Statement::Noop(_) => false,
+        _ => true,
+    })
+}
+
 /// Adds the classes declared inside an `if` to those found, and gives each one's place.
 pub(super) fn find_guarded<'program>(
     node: Node<'program, 'program>,
@@ -81,6 +100,7 @@ pub(super) fn expand<'program>(
     sources: &[(&str, &[u8])],
     classes: &mut Vec<Declared<'program>>,
     places: &[usize],
+    runs: &[bool],
 ) -> HashSet<Vec<u8>> {
     let marked = |full: &[u8], mark: String| -> &'program [u8] {
         let name = [full, &[MARK], mark.as_bytes()].concat();
@@ -112,9 +132,14 @@ pub(super) fn expand<'program>(
             .collect();
         late.insert(shown(child.full).to_ascii_lowercase());
         // A class that is guarded itself keeps its mark under each parent.
+        // The first use of a class whose own file does more than declare runs that file.
+        let file = sources.get(child.unit).filter(|_| runs.get(child.unit) == Some(&true));
         for (number, &declaration) in declarations.iter().enumerate() {
             let mut copy = child.clone();
             copy.full = marked(shown(child.full), format!("{own:x}.{number}"));
+            if let Some((file, _)) = file {
+                copy.full = marked(copy.full, (*file).to_owned());
+            }
             copy.parent = Some(declaration);
             if number == 0 {
                 classes[at] = copy;

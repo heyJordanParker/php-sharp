@@ -130,6 +130,8 @@ pub fn lower(
     let mut place = 0;
     let mut traced = false;
     let mut places = Vec::new();
+    // For each file, whether it does more than declare.
+    let mut runs = Vec::new();
     while let Some((file, source)) = read.get(place).copied() {
         let program = parse_file_content(&arena, FileId::new(file.as_bytes()), source);
         if program.has_errors() {
@@ -140,6 +142,7 @@ pub fn lower(
         let resolved = NameResolver::new(&arena).resolve(program);
         let unit = Unit { place, file, strict: if strict { STRICT } else { 0 }, names: &resolved };
         find(program.statements.as_slice(), &unit, &mut classes);
+        runs.push(guarded::runs_more(program.statements.as_slice()));
         guarded::find_guarded(Node::Program(program), false, &unit, &mut classes, &mut places);
         free::find_functions(program.statements.as_slice(), &unit, &mut classes, &mut free);
         names.push(resolved);
@@ -152,7 +155,7 @@ pub fn lower(
         }
     }
 
-    let late = guarded::expand(&arena, &read, &mut classes, &places);
+    let late = guarded::expand(&arena, &read, &mut classes, &places, &runs);
     extended::adopt(&mut classes);
     let mut front = Front {
         file: "",
@@ -194,7 +197,7 @@ pub fn lower(
         free,
         writing_hook: None,
         late,
-        compiled_at: HashMap::default(),
+        compiled_declarations: HashMap::default(),
     };
     // The first function may be asked for by its class's last part, when one class has it.
     let by_last = || front.classes.iter().position(|declared| declared.name.eq_ignore_ascii_case(class));
@@ -531,7 +534,7 @@ struct Front<'program> {
     /// The names, in lower case, that stand for a class only once a statement ran.
     late: HashSet<Vec<u8>>,
     /// The hash of each declaration of a text that the program compiled, by the place of its left brace.
-    compiled_at: HashMap<u32, u64>,
+    compiled_declarations: HashMap<u32, u64>,
 }
 
 /// The locals of the function being written.
