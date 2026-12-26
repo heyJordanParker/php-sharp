@@ -578,6 +578,102 @@ return Levels::run(10);');
 }
 
 #[test]
+fn an_eval_private_properties_of_one_name_hold_their_own_values() -> Result<(), Box<dyn std::error::Error>> {
+    let text = br#"
+
+class Base
+{
+    private string $name = 'base';
+    private int $count = 1;
+
+    public function __construct(private int $id = 0) {}
+
+    public function baseName(): string
+    {
+        return $this->name . $this->count . '#' . $this->id;
+    }
+
+    public function renameBase(string $name): void
+    {
+        $this->name = $name;
+    }
+}
+
+class Child extends Base
+{
+    private string $name = 'child';
+    private int $count = 2;
+
+    public function __construct(private int $id)
+    {
+        parent::__construct(7);
+    }
+
+    public function childName(): string
+    {
+        return $this->name . $this->count . '#' . $this->id;
+    }
+
+    public function renameChild(string $name): void
+    {
+        $this->name = $name;
+    }
+}
+
+class Grand extends Child
+{
+    private string $name = 'grand';
+
+    public function grandName(): string
+    {
+        return $this->name;
+    }
+}
+
+class Shown extends Base
+{
+    public string $name = 'shown';
+}
+
+class Names
+{
+    private static function read(mixed $held, string $field): string
+    {
+        return $held->$field;
+    }
+
+    public static function run(int $turns): string
+    {
+        $out = '';
+        for ($i = 0; $i < $turns; $i++) {
+            $grand = new Grand($i);
+            $grand->renameChild('second');
+            $grand->renameBase('first');
+            $shown = new Shown($i);
+            $shown->renameBase('hidden');
+            $out = $grand->baseName() . ' ' . $grand->childName() . ' ' . $grand->grandName() . ' '
+                . $shown->name . ' ' . $shown->baseName() . ' ' . self::read($shown, 'na' . 'me') . ' '
+                . json_encode($shown);
+        }
+
+        return $out;
+    }
+}
+
+echo Names::run(10), PHP_EOL;
+"#;
+    let mut output = Vec::new();
+    mago_native::eval::run(text, &mut output)?;
+
+    assert_eq!(
+        String::from_utf8(output)?,
+        "first1#7 second2#999 grand shown hidden1#999 shown {\"name\":\"shown\"}\n"
+    );
+
+    Ok(())
+}
+
+#[test]
 fn an_eval_makes_objects_of_the_classes_it_declares() -> Result<(), Box<dyn std::error::Error>> {
     let text = b"
 class Counter

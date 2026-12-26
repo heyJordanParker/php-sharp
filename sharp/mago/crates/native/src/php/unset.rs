@@ -144,7 +144,7 @@ impl<'program> Front<'program> {
             return Ok(None);
         }
         let id = self.use_class(self.class)?;
-        let found = self.used[id.0].properties.iter().position(|field| field.name == name);
+        let found = self.property_at(id, name);
         let Some(index) = found.filter(|index| self.may_be_unset(&self.used[id.0].properties[*index])) else {
             return Ok(None);
         };

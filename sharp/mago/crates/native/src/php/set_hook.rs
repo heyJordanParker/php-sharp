@@ -113,7 +113,7 @@ impl<'program> Front<'program> {
     pub(super) fn set_hook_function(&mut self, class: usize, name: &[u8]) -> Result<mir::Function, Unsupported> {
         let id = self.use_class(class)?;
         let written = name.strip_prefix(SET_HOOK).unwrap_or(name);
-        let found = self.used[id.0].properties.iter().position(|property| property.name == written);
+        let found = self.property_at(id, written);
         let found = found.map(|index| (index, std::rc::Rc::clone(&self.used[id.0].properties[index])));
         let Some((index, property)) = found else {
             return Err(self.unsupported("A property the class does not declare"));

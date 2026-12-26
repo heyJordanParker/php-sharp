@@ -3365,3 +3365,104 @@ class Levels
 
     Ok(())
 }
+
+#[test]
+fn a_package_s_private_properties_of_one_name_hold_their_own_values() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br#"<?php
+
+class Base
+{
+    private string $name = 'base';
+    private int $count = 1;
+
+    public function __construct(private int $id = 0) {}
+
+    public function baseName(): string
+    {
+        return $this->name . $this->count . '#' . $this->id;
+    }
+
+    public function renameBase(string $name): void
+    {
+        $this->name = $name;
+    }
+}
+
+class Child extends Base
+{
+    private string $name = 'child';
+    private int $count = 2;
+
+    public function __construct(private int $id)
+    {
+        parent::__construct(7);
+    }
+
+    public function childName(): string
+    {
+        return $this->name . $this->count . '#' . $this->id;
+    }
+
+    public function renameChild(string $name): void
+    {
+        $this->name = $name;
+    }
+}
+
+class Grand extends Child
+{
+    private string $name = 'grand';
+
+    public function grandName(): string
+    {
+        return $this->name;
+    }
+}
+
+class Shown extends Base
+{
+    public string $name = 'shown';
+}
+
+class Names
+{
+    private static function read(mixed $held, string $field): string
+    {
+        return $held->$field;
+    }
+
+    public static function run(int $turns): string
+    {
+        $out = '';
+        for ($i = 0; $i < $turns; $i++) {
+            $grand = new Grand($i);
+            $grand->renameChild('second');
+            $grand->renameBase('first');
+            $shown = new Shown($i);
+            $shown->renameBase('hidden');
+            $out = $grand->baseName() . ' ' . $grand->childName() . ' ' . $grand->grandName() . ' '
+                . $shown->name . ' ' . $shown->baseName() . ' ' . self::read($shown, 'na' . 'me') . ' '
+                . json_encode($shown);
+        }
+
+        return $out;
+    }
+}
+"#;
+    let text = Expression::Call(FunctionId(1), vec![int(1000)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) = mago_native::php::lower(&[("Names.php", &source[..])], b"Names", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
+
+    eprintln!("OUT {}", String::from_utf8_lossy(&output.stdout));
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    assert_eq!(
+        String::from_utf8(output.stdout)?,
+        "first1#7 second2#999 grand shown hidden1#999 shown {\"name\":\"shown\"}\n"
+    );
+
+    Ok(())
+}

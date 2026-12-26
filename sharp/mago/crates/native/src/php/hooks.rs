@@ -243,8 +243,7 @@ impl<'program> Front<'program> {
                 }
                 let (held, _) = named(property);
                 let id = self.use_class(class)?;
-                let found = self.used[id.0].properties.iter().position(|field| field.name == held);
-                let Some(index) = found else {
+                let Some(index) = self.property_at(id, held) else {
                     return self.refuse(hook, "A property the class does not declare");
                 };
                 let field = std::rc::Rc::clone(&self.used[id.0].properties[index]);
