@@ -12,6 +12,7 @@ use std::os::fd::AsRawFd;
 use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::FileTypeExt;
+use std::time::Duration;
 
 use crate::Warn;
 use crate::mixed::Array;
@@ -30,6 +31,8 @@ pub struct Stream {
     /// Where the unread bytes of `buffer` start.
     at: usize,
     ended: bool,
+    /// Whether the last read of a socket waited as long as it may.
+    timed_out: bool,
     /// The bytes one read asks for.
     chunk: usize,
     /// Whether it writes where `echo` does, so what `echo` holds goes first.
@@ -242,7 +245,60 @@ impl Stream {
 
         let opened = Opened { wrapper: None, kind: "STDIO", mode: b"r".to_vec(), uri: None };
 
-        Self { file, buffer: Vec::new(), at: 0, ended: false, chunk: CHUNK, echoed: false, entries, listed, opened }
+        Self {
+            file,
+            buffer: Vec::new(),
+            at: 0,
+            ended: false,
+            timed_out: false,
+            chunk: CHUNK,
+            echoed: false,
+            entries,
+            listed,
+            opened,
+        }
+    }
+
+    /// A stream of a connected or listening socket, of the type PHP names it by.
+    pub(crate) fn socket(socket: OwnedFd, kind: &'static str) -> Self {
+        let mut stream = Stream::of(File::from(socket));
+        stream.opened.kind = kind;
+        stream.opened.mode = b"r+".to_vec();
+
+        stream
+    }
+
+    pub(crate) fn file(&self) -> &File {
+        &self.file
+    }
+
+    pub(crate) fn kind(&self) -> &'static str {
+        self.opened.kind
+    }
+
+    /// PHP's `stream_set_timeout`: whether the stream is a socket, whose reads and writes now wait `wait` at most.
+    pub fn stream_set_timeout(&mut self, wait: Duration) -> bool {
+        if !self.file.metadata().is_ok_and(|held| held.file_type().is_socket()) {
+            return false;
+        }
+        let held = libc::timeval {
+            tv_sec: wait.as_secs().try_into().unwrap_or(libc::time_t::MAX),
+            tv_usec: wait.subsec_micros() as libc::suseconds_t,
+        };
+        let length = size_of::<libc::timeval>() as libc::socklen_t;
+
+        [libc::SO_RCVTIMEO, libc::SO_SNDTIMEO].into_iter().all(|option| {
+            let value = (&raw const held).cast();
+            // SAFETY: the value is a `timeval` of the length given.
+            unsafe { libc::setsockopt(self.file.as_raw_fd(), libc::SOL_SOCKET, option, value, length) == 0 }
+        })
+    }
+
+    /// Ends one or both directions of a socket.
+    #[must_use]
+    pub fn shutdown(&self, how: libc::c_int) -> bool {
+        // SAFETY: the descriptor is the file's own.
+        unsafe { libc::shutdown(self.file.as_raw_fd(), how) == 0 }
     }
 
     fn flags(&self) -> libc::c_int {
@@ -258,7 +314,7 @@ impl Stream {
         let text = |text: &[u8]| Mixed::text(text);
         // PHP's temporary stream says these of itself, and nothing else does.
         if self.opened.kind != "TEMP" {
-            tell("timed_out", Mixed::Bool(false));
+            tell("timed_out", Mixed::Bool(self.timed_out));
             tell("blocked", Mixed::Bool(self.flags() & libc::O_NONBLOCK == 0));
             tell("eof", Mixed::Bool(self.feof()));
         }
@@ -346,6 +402,8 @@ impl Stream {
             }
         };
         let count = *read.as_ref().unwrap_or(&0);
+        self.timed_out = self.opened.kind.ends_with("socket/ssl") || self.opened.kind == "unix_socket";
+        self.timed_out &= read.as_ref().is_err_and(|error| error.kind() == std::io::ErrorKind::WouldBlock);
         self.buffer.truncate(from + count);
         // A pipe with nothing yet to give has not ended.
         self.ended = match read {

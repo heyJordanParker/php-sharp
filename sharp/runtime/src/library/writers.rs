@@ -7,6 +7,7 @@ use super::at;
 use super::bytes;
 use super::call;
 use super::called;
+use super::float;
 use super::int;
 use super::streamed;
 use super::value_error;
@@ -14,12 +15,14 @@ use super::written;
 use crate::ValueError;
 use crate::array;
 use std::os::fd::RawFd;
+use std::time::Duration;
 
 use crate::child;
 use crate::child::Descriptor;
 use crate::child::Program;
 use crate::child::Setting;
 use crate::compiled::key_value;
+use crate::ini;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
 use crate::mt;
@@ -29,6 +32,7 @@ use crate::pcre;
 use crate::process;
 use crate::resource::Resource;
 use crate::scan;
+use crate::socket;
 use crate::sort;
 use crate::stream;
 use crate::string;
@@ -76,6 +80,17 @@ pub(super) const WRITERS: &[(&str, Writer)] = &[
         proc_open,
     ),
     ("system(path $command, &$result_code=)", system),
+    ("fsockopen(string $hostname, int $port=, &$error_code=, &$error_message=, ?float $timeout=)", fsockopen),
+    (
+        "stream_socket_client(string $address, &$error_code=, &$error_message=, ?float $timeout=, int $flags=, \
+         ?array $context=)",
+        stream_socket_client,
+    ),
+    (
+        "stream_socket_server(string $address, &$error_code=, &$error_message=, int $flags=, ?array $context=)",
+        stream_socket_server,
+    ),
+    ("stream_socket_accept($socket, ?float $timeout=, &$peer_name=)", stream_socket_accept),
     ("pcntl_sigprocmask(int $mode, array $signals, &$old_signals=)", pcntl_sigprocmask),
     ("sscanf(string $string, string $format, mixed &...$vars=)", sscanf),
     ("fscanf($stream, string $format, mixed &...$vars=)", fscanf),
@@ -540,6 +555,92 @@ fn pcntl_sigprocmask(arguments: &mut [Mixed]) -> Given {
         }
         Err(error) => {
             names::warn(&format!("pcntl_sigprocmask(): {error}"));
+
+            Ok(Mixed::Bool(false))
+        }
+    }
+}
+
+/// The seconds an argument gives, or the ones `default_socket_timeout` sets.
+fn waited(arguments: &[Mixed], place: usize) -> Duration {
+    let set = || {
+        let set = ini::ini_get(b"default_socket_timeout").unwrap_or_default();
+
+        std::str::from_utf8(&set).ok().and_then(|set| set.parse().ok()).unwrap_or(60.0)
+    };
+    let seconds = arguments.get(place).filter(|held| !matches!(held, Mixed::Null)).map_or_else(set, float);
+
+    Duration::try_from_secs_f64(seconds).unwrap_or(Duration::from_secs(u64::from(u32::MAX)))
+}
+
+/// The stream a socket opened as, or false with a warning and why in the arguments at `told`.
+fn opened(
+    arguments: &mut [Mixed],
+    told: usize,
+    socket: Result<stream::Stream, socket::Failed>,
+    function: &str,
+    address: &str,
+) -> Mixed {
+    let failed = socket.as_ref().err();
+    let code = failed.map_or(0, |failed| failed.code);
+    let message = failed.map_or_else(String::new, |failed| failed.message.clone());
+    if let Some(failed) = failed {
+        if failed.lookup {
+            names::warn(&format!("{function}(): {message}"));
+        }
+        names::warn(&format!("{function}(): Unable to connect to {address} ({message})"));
+    }
+    if let Some(slot) = arguments.get_mut(told) {
+        *slot = Mixed::Int(code);
+    }
+    if let Some(slot) = arguments.get_mut(told + 1) {
+        *slot = written(message.into_bytes());
+    }
+
+    socket.map_or(Mixed::Bool(false), |socket| Mixed::Resource(Resource::new(socket)))
+}
+
+fn fsockopen(arguments: &mut [Mixed]) -> Given {
+    let host = bytes(at(arguments, 0));
+    let port = arguments.get(1).map_or(-1, int);
+    let address = if port > 0 { [host.as_slice(), b":", port.to_string().as_bytes()].concat() } else { host.clone() };
+    let socket = socket::connect(&address, waited(arguments, 4), waited(arguments, usize::MAX));
+    let named = format!("{}:{port}", String::from_utf8_lossy(&host));
+
+    Ok(opened(arguments, 2, socket, "fsockopen", &named))
+}
+
+fn stream_socket_client(arguments: &mut [Mixed]) -> Given {
+    let address = bytes(at(arguments, 0));
+    let socket = socket::connect(&address, waited(arguments, 3), waited(arguments, usize::MAX));
+    let named = String::from_utf8_lossy(&address);
+
+    Ok(opened(arguments, 1, socket, "stream_socket_client", &named))
+}
+
+fn stream_socket_server(arguments: &mut [Mixed]) -> Given {
+    let address = bytes(at(arguments, 0));
+    let socket = socket::listen(&address);
+    let named = String::from_utf8_lossy(&address);
+
+    Ok(opened(arguments, 1, socket, "stream_socket_server", &named))
+}
+
+fn stream_socket_accept(arguments: &mut [Mixed]) -> Given {
+    let (limit, wait) = (waited(arguments, 1), waited(arguments, usize::MAX));
+    let taken = streamed(arguments, "stream_socket_accept", |listener| {
+        socket::accept(listener, limit, wait).map(|taken| (socket::name(&taken, true), taken))
+    })?;
+    match taken {
+        Ok((peer, taken)) => {
+            if let Some(slot) = arguments.get_mut(2) {
+                *slot = peer.map_or(Mixed::Null, written);
+            }
+
+            Ok(Mixed::Resource(Resource::new(taken)))
+        }
+        Err(failed) => {
+            names::warn(&format!("stream_socket_accept(): Accept failed: {}", failed.message));
 
             Ok(Mixed::Bool(false))
         }
