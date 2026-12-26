@@ -7,6 +7,7 @@ use std::io::Write as _;
 
 use crate::console;
 use crate::ini;
+use crate::mixed;
 use crate::mixed::Mixed;
 use crate::names;
 use crate::names::Kept;
@@ -24,6 +25,8 @@ thread_local! {
     static ERRORS: RefCell<Vec<(Mixed, i64)>> = const { RefCell::new(Vec::new()) };
     /// Each exception handler set, the one in use last.
     static EXCEPTIONS: RefCell<Vec<Mixed>> = const { RefCell::new(Vec::new()) };
+    /// Whether the functions `register_shutdown_function` was given are running.
+    static SHUTTING: Cell<bool> = const { Cell::new(false) };
     /// What `register_shutdown_function` was given that has yet to run, each with its arguments.
     static SHUTDOWN: RefCell<VecDeque<(Kept, Vec<Mixed>)>> = const { RefCell::new(VecDeque::new()) };
     /// What `spl_autoload_register` was given, in the order PHP asks them.
@@ -215,6 +218,27 @@ pub fn load_class(name: &[u8]) {
     LOADING.with_borrow_mut(Vec::pop);
 }
 
+/// PHP's `exit`: writes a text, or takes a number as the status, runs the shutdown functions and ends the program.
+/// Inside a shutdown function it ends the run of them.
+pub fn exit(status: &Mixed) -> ! {
+    let code = match status {
+        Mixed::String(_) | Mixed::Object(_) => {
+            let text = mixed::text_of(status, &mut |_| {});
+            console::write(|output| output.write_all(&text));
+            0
+        }
+        Mixed::Int(code) => *code,
+        Mixed::Bool(code) => i64::from(*code),
+        _ => 0,
+    };
+    if SHUTTING.get() {
+        SHUTDOWN.with_borrow_mut(VecDeque::clear);
+    }
+    sharp_shutdown();
+    #[expect(clippy::exit, reason = "PHP's `exit` ends the program")]
+    std::process::exit(i32::try_from(code).unwrap_or_default());
+}
+
 /// PHP's `register_shutdown_function`.
 pub fn register_shutdown(function: Mixed, arguments: Vec<Mixed>) {
     SHUTDOWN.with_borrow_mut(|functions| functions.push_back((Kept::new(function), arguments)));
@@ -224,6 +248,7 @@ pub fn register_shutdown(function: Mixed, arguments: Vec<Mixed>) {
 /// registers too, and then writes what the output buffers still hold.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_shutdown() {
+    SHUTTING.set(true);
     while let Some((function, arguments)) = SHUTDOWN.with_borrow_mut(VecDeque::pop_front) {
         drop(function.call(arguments));
         // One that throws ends the run of them, as an exception no code catches.

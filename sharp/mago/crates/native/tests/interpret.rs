@@ -7645,3 +7645,57 @@ class Node
 
     Ok(())
 }
+
+/// The lines PHP 8.5 prints for the same code.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_package_s_exit_prints_runs_the_shutdown_functions_and_ends() -> Result<(), Box<dyn std::error::Error>> {
+    let source: &[u8] = b"<?php
+
+class Leaving
+{
+    private static function last(): void
+    {
+        echo 'last,';
+        exit('inside,');
+    }
+
+    private static function never(): void
+    {
+        echo 'never';
+    }
+
+    public static function run(int $turns): string
+    {
+        register_shutdown_function(self::last(...));
+        register_shutdown_function(self::never(...));
+        ob_start();
+        echo 'buffered,';
+        try {
+            $turns > 0 && exit('leaving,');
+        } finally {
+            echo 'finally';
+        }
+
+        return 'returned';
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![Expression::Int(1)]);
+    let main = Function {
+        name: b"App\\Commands::main".to_vec(),
+        parameters: 0,
+        locals: Vec::new(),
+        returns: Some(Type::Int),
+        asynchronous: false,
+        yields: None,
+        body: vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(Expression::Int(0)))],
+    };
+    let (classes, mut functions) = mago_native::php::lower(&[("Leaving.php", source)], b"Leaving", b"run", 1)?;
+    functions.insert(0, main);
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "buffered,leaving,last,inside,");
+
+    Ok(())
+}
