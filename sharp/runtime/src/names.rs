@@ -72,6 +72,15 @@ impl Words {
         Self { word: 1, tag: Self::new(Mixed::Null).tag }
     }
 
+    /// The words a place of a property holds, as they lie there.
+    pub(crate) fn from_slot([word, tag]: [u64; 2]) -> Self {
+        Self { word, tag }
+    }
+
+    pub(crate) fn into_slot(self) -> [u64; 2] {
+        [self.word, self.tag]
+    }
+
     /// Whether these are not [`Words::unwritten`].
     pub(crate) fn is_written(&self) -> bool {
         self.word != 1 || self.tag != Self::unwritten().tag
@@ -133,6 +142,8 @@ pub struct Slot {
     pub name: Vec<u8>,
     pub visibility: Visibility,
     pub declared_by: Vec<u8>,
+    /// The type it writes, where it may hold nothing, and empty for any other.
+    pub written: Vec<u8>,
     pub kind: Kind,
 }
 
@@ -988,7 +999,7 @@ pub(crate) fn slots(object: &Reference) -> Option<Shape> {
                 visibility: slot.visibility,
                 declared_by: slot.declared_by.clone(),
                 value: object.field(at)?,
-                unwritten: None,
+                unwritten: (!object.field_is_written(at)?).then(|| slot.written.clone()),
             })
         });
 
@@ -1715,7 +1726,11 @@ pub fn copied(value: &Mixed) -> Option<Mixed> {
     drop(names);
     let copy = Reference::instance(object.class()?, object.declared()?, fields);
     for at in 0..fields {
-        copy.set_field(at, object.field(at)?)?;
+        if object.field_is_written(at)? {
+            copy.set_field(at, object.field(at)?)?;
+        } else {
+            copy.unwrite_field(at)?;
+        }
     }
 
     Some(Mixed::Object(copy))

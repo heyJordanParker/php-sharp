@@ -1795,6 +1795,23 @@ impl Reference {
         Some(Mixed::clone(&crate::mixed::borrowed(&slot)))
     }
 
+    /// Whether the field of an object `instance` made has been written.
+    #[must_use]
+    pub fn field_is_written(&self, at: usize) -> Option<bool> {
+        let held = self.fields()?.values.get(at)?.get();
+
+        Some(crate::names::Words::from_slot(held).is_written())
+    }
+
+    /// Leaves the field holding nothing, which reads as null and no listing of the object's properties gives.
+    #[must_use]
+    pub fn unwrite_field(&self, at: usize) -> Option<()> {
+        self.set_field(at, Mixed::Null)?;
+        self.fields()?.values.get(at)?.set(crate::names::Words::unwritten().into_slot());
+
+        Some(())
+    }
+
     /// Writes the field of an object `instance` made, which every holder of the object reads from now on.
     #[must_use]
     pub fn set_field(&self, at: usize, value: Mixed) -> Option<()> {

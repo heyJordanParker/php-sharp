@@ -511,6 +511,11 @@ impl Writer<'_> {
 
     /// Writes the value to the object's field, which holds it as a value of any type.
     fn set_field(&mut self, object: Register, class: ClassId, at: usize, value: &Expression) -> Result<(), String> {
+        if matches!(value, Expression::Runtime("sharp_unwritten", ..)) {
+            self.instructions.push(Instruction::Unwrite { object, at: advance(0, at)? });
+
+            return Ok(());
+        }
         let kind = self.field(class, at)?;
         let from = self.operand(value)?;
         let from = match kind {
@@ -1521,13 +1526,17 @@ impl Writer<'_> {
                 self.call_out(Instruction::Call { function, words, values, to: unused })?;
                 self.copy(into, object);
             }
-            Expression::IsWritten(object, class, at) => {
-                let held = self.take(File::Value)?;
+            Expression::IsWritten(object, _, at) => {
                 let object = self.operand(object)?;
-                self.get_field(object, *class, *at, held)?;
-                self.instructions.push(Instruction::IsNull { to, from: held });
-                self.instructions.push(Instruction::Unary { operator: Unary::Not, to, from: to });
+                self.instructions.push(Instruction::Written { to, object, at: advance(0, *at)? });
             }
+            Expression::Runtime("sharp_is_written", _, read) => match read.as_slice() {
+                [Expression::Field(object, _, at)] => {
+                    let object = self.operand(object)?;
+                    self.instructions.push(Instruction::Written { to, object, at: advance(0, *at)? });
+                }
+                _ => return Err("A check of what holds nothing that reads no property".to_owned()),
+            },
             Expression::Field(object, class, at) => {
                 let object = self.operand(object)?;
                 self.get_field(object, *class, *at, to)?;

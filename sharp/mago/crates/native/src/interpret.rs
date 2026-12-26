@@ -592,6 +592,16 @@ enum Instruction {
         to: Register,
         from: Register,
     },
+    /// Leaves the field holding nothing, as before its first write.
+    Unwrite {
+        object: Register,
+        at: Register,
+    },
+    Written {
+        to: Register,
+        object: Register,
+        at: Register,
+    },
     SetField {
         object: Register,
         at: Register,
@@ -1533,6 +1543,14 @@ fn turns(
                 Instruction::Field { to, object, at: field } => {
                     let found = object_of(&value!(object))?.field(usize::from(field)).ok_or(Fault::Form)?;
                     value!(to) = found;
+                }
+                Instruction::Unwrite { object, at: field } => {
+                    object_of(&value!(object))?.unwrite_field(usize::from(field)).ok_or(Fault::Form)?;
+                }
+                Instruction::Written { to, object, at: field } => {
+                    let written =
+                        object_of(&value!(object))?.field_is_written(usize::from(field)).ok_or(Fault::Form)?;
+                    word!(to) = i64::from(written);
                 }
                 Instruction::SetField { object, at: field, from } => {
                     let value = value!(from).clone();

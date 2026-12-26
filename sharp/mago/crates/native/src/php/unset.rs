@@ -47,11 +47,8 @@ impl<'program> Front<'program> {
     /// the property.
     pub(super) fn may_be_unset(&self, field: &Field<'_>) -> bool {
         // No property has an empty name: such a field is the compiler's own, which it sets itself.
-        // A property with no type starts as null, and a text's of any type reads null until it is set.
+        // A property with no type starts as null.
         if field.name.is_empty() || field.default.is_some() || field.written.is_empty() {
-            return false;
-        }
-        if field.kind.0 == Type::Mixed && self.script {
             return false;
         }
         let Some(class) = self.class_named(field.declared_by) else {
@@ -116,9 +113,10 @@ impl<'program> Front<'program> {
         !matches!(field.kind.0, Type::Text | Type::Object) && self.may_be_unset(field)
     }
 
-    /// Whether the property's place holds [`unwritten`] until its first write. A text's number or array holds null.
+    /// Whether the property's place holds [`unwritten`] until its first write. A compiled object's place of a text or
+    /// an object holds no pointer instead.
     pub(super) fn holds_unwritten(&self, field: &Field<'_>) -> bool {
-        self.storage(field) == Type::Mixed && self.may_be_unset(field) && (field.kind.0 == Type::Mixed || !self.script)
+        self.may_be_unset(field) && (self.script || self.storage(field) == Type::Mixed)
     }
 
     /// The type of the property's place in an object.
@@ -171,7 +169,7 @@ impl<'program> Front<'program> {
             let check = mir::Statement::If { condition: written, then: Vec::new(), otherwise: thrown };
 
             (check, read(local))
-        } else if self.boxed_unset(field) {
+        } else if self.boxed_unset(field) && !self.script {
             let empty = mir::Expression::IsNull(Box::new(read(local.clone())));
             let check = mir::Statement::If { condition: empty, then: thrown, otherwise: Vec::new() };
 
@@ -179,8 +177,12 @@ impl<'program> Front<'program> {
         } else {
             let written = mir::Expression::IsWritten(Box::new(local.clone()), class, index);
             let check = mir::Statement::If { condition: written, then: Vec::new(), otherwise: thrown };
+            let value = read(local);
+            // A text holds a number or an array of such a property as a value of any type.
+            let value =
+                if self.boxed_unset(field) { mir::Expression::Cast(field.kind.0, Box::new(value)) } else { value };
 
-            (check, read(local))
+            (check, value)
         };
         let before = vec![mir::Statement::Set(held, object), check];
 
