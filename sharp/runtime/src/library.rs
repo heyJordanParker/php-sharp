@@ -1434,8 +1434,15 @@ static ROWS: LazyLock<Vec<Row>> = LazyLock::new(|| {
     // Last, so every other row keeps its number whether or not the program links ICU.
     let linked = if crate::icu::linked().is_some() { intl::INTL } else { &[] };
     let linked = linked.iter().map(|(signature, function)| (*signature, Run::Reads(*function)));
+    let linked_writing = if crate::icu::linked().is_some() { intl::WRITERS } else { &[] };
+    let linked_writing = linked_writing.iter().map(|(signature, function)| (*signature, Run::Writes(*function)));
 
-    reading.chain(writing).chain(linked).map(|(signature, function)| Row::read(signature, function)).collect()
+    reading
+        .chain(writing)
+        .chain(linked)
+        .chain(linked_writing)
+        .map(|(signature, function)| Row::read(signature, function))
+        .collect()
 });
 
 /// The number [`sharp_library_row`] runs the function of the name by, `&` before the name of one that writes an
@@ -1469,7 +1476,7 @@ pub unsafe extern "C" fn sharp_library_row(number: u32, arguments: *const Words,
 /// Which arguments the function of the name writes, a bit for each place, and which of those it reads first.
 #[must_use]
 pub fn writes(name: &[u8]) -> (u32, u32) {
-    for (signature, _) in writers::WRITERS {
+    for (signature, _) in writers::WRITERS.iter().chain(intl::WRITERS) {
         let Some((found, listed)) = signature.split_once('(') else {
             continue;
         };

@@ -24,6 +24,73 @@ pub struct Icu {
     nfkc_casefold: Instance,
     normalize: unsafe extern "C" fn(*const c_void, *const u16, i32, *mut u16, i32, *mut Status) -> i32,
     is_normalized: unsafe extern "C" fn(*const c_void, *const u16, i32, *mut Status) -> i8,
+    pub(crate) open_breaks: unsafe extern "C" fn(i32, *const c_char, *const u16, i32, *mut Status) -> *mut c_void,
+    pub(crate) set_utext: unsafe extern "C" fn(*mut c_void, *mut c_void, *mut Status),
+    pub(crate) next_break: unsafe extern "C" fn(*mut c_void) -> i32,
+    pub(crate) close_breaks: unsafe extern "C" fn(*mut c_void),
+    pub(crate) open_utext: unsafe extern "C" fn(*mut c_void, *const u8, i64, *mut Status) -> *mut c_void,
+    pub(crate) close_utext: unsafe extern "C" fn(*mut c_void) -> *mut c_void,
+    pub(crate) open_search: OpenSearch,
+    pub(crate) search_collator: unsafe extern "C" fn(*const c_void) -> *mut c_void,
+    pub(crate) reset_search: unsafe extern "C" fn(*mut c_void),
+    pub(crate) set_offset: unsafe extern "C" fn(*mut c_void, i32, *mut Status),
+    pub(crate) search_next: unsafe extern "C" fn(*mut c_void, *mut Status) -> i32,
+    pub(crate) search_last: unsafe extern "C" fn(*mut c_void, *mut Status) -> i32,
+    pub(crate) close_search: unsafe extern "C" fn(*mut c_void),
+    pub(crate) open_collator: unsafe extern "C" fn(*const c_char, *mut Status) -> *mut c_void,
+    pub(crate) set_attribute: unsafe extern "C" fn(*mut c_void, i32, i32, *mut Status),
+    pub(crate) collate: unsafe extern "C" fn(*const c_void, *const u16, i32, *const u16, i32) -> i32,
+    pub(crate) close_collator: unsafe extern "C" fn(*mut c_void),
+    pub(crate) open_idna: unsafe extern "C" fn(u32, *mut Status) -> *mut c_void,
+    pub(crate) to_ascii: Named,
+    pub(crate) to_unicode: Named,
+    pub(crate) close_idna: unsafe extern "C" fn(*mut c_void),
+}
+
+/// `usearch_open`: the pattern, the text, the locale and the breaks a match stands between.
+pub(crate) type OpenSearch =
+    unsafe extern "C" fn(*const u16, i32, *const u16, i32, *const c_char, *mut c_void, *mut Status) -> *mut c_void;
+
+/// A name of IDNA to its other form, in UTF-8.
+pub(crate) type Named =
+    unsafe extern "C" fn(*const c_void, *const u8, i32, *mut u8, i32, *mut IdnaInfo, *mut Status) -> i32;
+
+/// `UIDNAInfo`, whose first field is its own size.
+#[repr(C)]
+pub(crate) struct IdnaInfo {
+    pub(crate) size: i16,
+    pub(crate) transitional_differs: i8,
+    pub(crate) reserved: i8,
+    pub(crate) errors: u32,
+    pub(crate) reserved_words: [i32; 2],
+}
+
+/// An object of ICU, closed once dropped.
+pub(crate) struct Opened {
+    pub(crate) pointer: *mut c_void,
+    close: unsafe extern "C" fn(*mut c_void),
+}
+
+impl Opened {
+    /// What a function of ICU opened with the status, which `close` closes.
+    pub(crate) fn new(
+        pointer: *mut c_void,
+        status: Status,
+        close: unsafe extern "C" fn(*mut c_void),
+    ) -> Result<Self, Status> {
+        if status > ZERO_ERROR {
+            return Err(status);
+        }
+
+        Ok(Self { pointer, close })
+    }
+}
+
+impl Drop for Opened {
+    fn drop(&mut self) {
+        // SAFETY: the object is one `close` takes, and nothing reads it after.
+        unsafe { (self.close)(self.pointer) };
+    }
 }
 
 type Instance = unsafe extern "C" fn(*mut Status) -> *const c_void;
