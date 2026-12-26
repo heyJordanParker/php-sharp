@@ -771,7 +771,7 @@ pub fn shape(object: &Reference) -> Option<Shape> {
     if let Some(properties) = std_class::properties(object) {
         return Some(dynamic_shape(&properties));
     }
-    if let Some(properties) = date_time::interval_properties(object) {
+    if let Some((class, properties)) = date_time::properties(object) {
         let properties = properties.into_iter().map(|(name, value)| Property {
             name: name.to_vec(),
             visibility: Visibility::Public,
@@ -779,7 +779,7 @@ pub fn shape(object: &Reference) -> Option<Shape> {
             value,
         });
 
-        return Some(Shape { class: date_time::INTERVAL_CLASS.name.to_vec(), properties: properties.collect() });
+        return Some(Shape { class: class.to_vec(), properties: properties.collect() });
     }
     let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
     if let Some((_, class)) = names.interpreted_class(object) {
