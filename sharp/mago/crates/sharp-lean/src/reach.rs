@@ -878,7 +878,9 @@ fn valid_classes(codebase: &CodebaseMetadata, reach: &Reach) -> HashSet<Word> {
             .copied()
             .filter(|class| {
                 checks_arguments(codebase, reach, *class)
-                    || field_types(codebase, *class).iter().any(|held| holds_int(codebase, held))
+                    || codebase.get_class_like(*class).is_some_and(|held| {
+                        !held.kind.is_interface() && !held.kind.is_trait() && !held.flags.is_enum_case_class()
+                    }) && field_types(codebase, *class).iter().any(|held| holds_int(codebase, held))
             })
             .collect();
     loop {
