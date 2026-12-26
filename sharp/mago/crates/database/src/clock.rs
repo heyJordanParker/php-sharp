@@ -180,6 +180,11 @@ pub struct ThreadClock(#[cfg(target_os = "macos")] libc::mach_port_t, #[cfg(not(
 
 #[cfg(unix)]
 impl ThreadClock {
+    /// The clock of the calling thread.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the system gives the thread no CPU clock.
     #[cfg(target_os = "macos")]
     #[must_use]
     pub fn of_this_thread() -> Self {
@@ -203,6 +208,10 @@ impl ThreadClock {
     }
 
     /// The CPU time the thread has used, in user and system mode.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the thread's CPU clock can't be read, as of a thread that ended.
     #[cfg(target_os = "macos")]
     #[must_use]
     pub fn time(self) -> Duration {
@@ -246,7 +255,7 @@ fn used(who: libc::c_int) -> Duration {
     [usage.ru_utime, usage.ru_stime]
         .into_iter()
         .map(|time| {
-            Duration::from_secs(time.tv_sec.unsigned_abs().into())
+            Duration::from_secs(time.tv_sec.unsigned_abs())
                 + Duration::from_micros(u64::from(u32::try_from(time.tv_usec).unwrap_or_default()))
         })
         .sum()
@@ -412,7 +421,7 @@ mod tests {
     fn work_apart_is_a_step_of_its_own_while_it_runs_and_after() {
         let spin = |for_at_least| {
             let started = super::thread_time();
-            let mut turns = 0_u64;
+            let mut turns = 0u64;
             while super::thread_time() - started < std::time::Duration::from_millis(for_at_least) {
                 turns = std::hint::black_box(turns + 1);
             }
@@ -425,14 +434,14 @@ mod tests {
             scope.spawn(move || {
                 super::apart(|| {
                     super::apart(|| spin(20));
-                    running.send(()).unwrap();
-                    was_read.recv().unwrap();
+                    let _ = running.send(());
+                    let _ = was_read.recv();
                 });
             });
-            ran.recv().unwrap();
+            let _ = ran.recv();
 
             assert!(super::apart_spent().used - before >= std::time::Duration::from_millis(19));
-            read.send(()).unwrap();
+            let _ = read.send(());
         });
 
         let ended = super::apart_spent().used - before;
@@ -445,7 +454,7 @@ mod tests {
     fn a_threads_time_counts_its_own_work_and_the_processs_counts_every_threads() {
         let spin = || {
             let started = super::thread_time();
-            let mut turns = 0_u64;
+            let mut turns = 0u64;
             while super::thread_time() - started < std::time::Duration::from_millis(20) {
                 turns = std::hint::black_box(turns + 1);
             }
