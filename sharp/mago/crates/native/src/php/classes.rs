@@ -563,10 +563,9 @@ impl Front<'_> {
         }
     }
 
-    /// Has the program find properties by their names, for a read it makes while it runs. Such a read knows no class
-    /// it is written in, so it is refused where an object of this one holds two private properties of one name.
+    /// Refuses a read of a property by its name, made while the program runs, where an object of the class being
+    /// written holds two private properties of one name, since such a read knows no class it is written in.
     fn read_by_name(&mut self, access: &Access<'_>) -> Result<(), Unsupported> {
-        self.computed = true;
         for declared in 0..self.classes.len() {
             if self.is_interface(declared) || !self.closure(declared).contains(&self.class) {
                 continue;

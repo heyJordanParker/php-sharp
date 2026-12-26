@@ -3461,3 +3461,37 @@ class Names
 
     Ok(())
 }
+
+#[test]
+fn a_package_s_reads_by_a_computed_name_alone() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Held
+{
+    public string $unit = 'm';
+}
+
+class Reads
+{
+    public static function run(int $turns): string
+    {
+        $field = 'unit';
+        $held = new Held();
+
+        return $held->$field . $held->{'un' . 'it'};
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(1000)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) = mago_native::php::lower(&[("Reads.php", &source[..])], b"Reads", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    assert_eq!(String::from_utf8(output.stdout)?, "mm\n");
+
+    Ok(())
+}
