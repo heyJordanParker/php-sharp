@@ -94,6 +94,24 @@ pub(super) fn is_runtime_class(name: &[u8]) -> bool {
     .any(|class| name.eq_ignore_ascii_case(class))
 }
 
+/// Whether a declared type names a built-in class or interface, which no file declares and whose values are of any
+/// type.
+pub(super) fn is_runtime_type(name: &[u8]) -> bool {
+    let bare = name.strip_prefix(b"\\").unwrap_or(name);
+    let interfaces = [
+        b"ArrayAccess".as_slice(),
+        b"Countable",
+        b"Iterator",
+        b"IteratorAggregate",
+        b"JsonSerializable",
+        b"RecursiveIterator",
+        b"Stringable",
+        b"Traversable",
+    ];
+
+    is_runtime_class(name) || interfaces.iter().any(|interface| bare.eq_ignore_ascii_case(interface))
+}
+
 /// Whether the argument is one value, written in its place.
 fn is_plain(argument: &Argument<'_>) -> bool {
     matches!(argument, Argument::Positional(one) if one.ellipsis.is_none())

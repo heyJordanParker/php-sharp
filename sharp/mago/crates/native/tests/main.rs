@@ -1831,7 +1831,7 @@ namespace App;
 
 class Walks
 {
-    private static function walked(mixed $walk): string
+    private static function walked(\Traversable $walk): string
     {
         $seen = '';
         foreach ($walk as $key => $value) {
@@ -2028,6 +2028,89 @@ class Filters
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     // PHP 8.5's own answer.
     assert_eq!(String::from_utf8(output.stdout)?, "1bbb 3dddd 4;bbb1dddd3;none filter walks\n");
+
+    Ok(())
+}
+
+#[test]
+fn a_package_s_parameters_take_php_s_interfaces() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br"<?php
+
+namespace App;
+
+use Countable;
+
+class Bag implements Countable, \IteratorAggregate
+{
+    public function __construct(private array $held)
+    {
+    }
+
+    public function count(): int
+    {
+        return \count($this->held);
+    }
+
+    public function getIterator(): \Traversable
+    {
+        return new \ArrayIterator($this->held);
+    }
+}
+
+class Takes
+{
+    private static function sized(Countable $bag): int
+    {
+        return $bag->count();
+    }
+
+    private static function walked(\Traversable $walk): string
+    {
+        $seen = '';
+        foreach ($walk as $value) {
+            $seen = $seen . $value;
+        }
+
+        return $seen;
+    }
+
+    private static function first(?\Iterator $walk): string
+    {
+        return $walk === null ? 'none' : $walk->current();
+    }
+
+    private static function at(\ArrayAccess $entries): string
+    {
+        return $entries['b'];
+    }
+
+    public static function run(int $turns): string
+    {
+        $bag = new Bag(['a', 'b', 'c']);
+        $seen = self::sized($bag) . self::walked($bag) . self::walked(new \ArrayIterator(['d', 'e']))
+            . self::first(new \ArrayIterator(['f'])) . self::first(null)
+            . self::at(new \ArrayObject(['b' => 'g']));
+        try {
+            self::sized(7);
+        } catch (\TypeError $number) {
+            $seen = $seen . ' refused';
+        }
+
+        return $seen;
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(100)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) = mago_native::php::lower(&[("Takes.php", &source[..])], b"App\\Takes", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0) })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    // PHP 8.5's own answer.
+    assert_eq!(String::from_utf8(output.stdout)?, "3abcdefnoneg refused\n");
 
     Ok(())
 }
