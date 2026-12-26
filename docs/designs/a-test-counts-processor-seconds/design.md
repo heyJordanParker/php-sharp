@@ -79,7 +79,7 @@ A test's time is its work plus its waits, without the time it stood in line for 
 +   Its tests waited 5.3 seconds, 5.1 of them in StockTests.readsTheWarehouse.
 ```
 
-A wait below 0.2 seconds is left out, and so is the last line then. A run that passes prints the same two lines.
+A test's wait below 0.2 seconds is left out of its block. The run's last line stands there once all waits together reach 0.2 seconds, and names a test only when that one waited 0.2 or more. A run of 214 tests with 0.08 each says "Its tests waited 17 seconds." A run that passes prints the same two lines.
 
 3. A test that never ends is ended, whether it loops, waits or asks a dead server again and again:
 
@@ -93,7 +93,7 @@ He asked for processor seconds. The words are new to him.
 ```diff title="sharp/mago/UX.md"
  ## Run the tests
 -Sees: "Test run with 3 tests passed after 0.041 seconds."
-+Sees: "Test run with 3 tests passed in 0.041 processor seconds.", and which test waited longest when they waited 0.2 seconds or more
++Sees: "Test run with 3 tests passed in 0.041 processor seconds.", and how long its tests waited in all, from 0.2 seconds up, with the one that waited longest
  ## Have an endless test stopped
 -Sees: "it ran past 60 seconds and was ended."
 +Sees: "it was ended after 60 seconds: 0.2 of work and 59.8 waiting."
@@ -115,25 +115,23 @@ sharp test:  prints work and waiting, and ends a test at 60 seconds of both
 ```
 
 - **Work is the system's own count.** It holds every thread and every program, also one that ended.
-- **A wait is seen, ten times a second.** `sharp test` asks the system which threads of the test and its programs can run. One that works and one that stands in line both can. When none can, the test waits. macOS gives it for each process, and Linux for each thread.
+- **A wait is seen by looking, about 40 times a second, from the start of the run to its end,** as a sampling profiler does. `sharp test` asks the system which threads of the test and its programs can run. One that works and one that stands in line both can. When none can, the test waits. macOS gives it for each process, and Linux for each thread.
 - **So a program that ended leaves nothing behind,** and several that work at once hide no wait.
 - **One limit covers each way a test never ends.** A loop works for 60 seconds, a dead socket waits for 60, and a test that asks a dead server ten times a second does both.
-- **What it costs:** the first look comes after a test ran for 0.1 seconds, so a run of small tests has none. A look takes 0.2 thousandths of a processor second on macOS, and 4 on Linux, one for all test processes together.
+- **So many short waits add up to the right sum.** Each look counts for the time since the last one, for every test process that waits then. A wait of 5 milliseconds is seen in some looks and missed in others, and the run's sum comes out right. The time between two looks varies, so it never keeps step with the tests.
+- **What it costs:** about 0.2 thousandths of a processor second for each look on Linux and 0.4 on macOS, with 8 test processes. A run of 0.48 seconds gets about 20 looks, so 4 to 8 thousandths.
 
-It was tried with [a small program](looks.md), on a Mac at a load of 197 on 12 processors, and on Linux with 128 busy programs on 32 processors:
+It was tried on a Mac at a load of 139 to 197 on 12 processors, and on Linux beside 128 busy programs on 32. [looks.md](looks.md) has the programs and every number:
 
-```text title="Seconds"
-                                       macOS                   Linux
-                                 clock  work  waiting    clock  work  waiting
-a calculation of one second       5.81  1.00     0.00     5.93  1.00     0.00
-a server that never answers       2.00  0.00     1.94     2.00  0.00     1.91
-the same, asked 20 times          2.07  0.02     2.04     2.03  0.02     1.92
-20 programs, one after another    7.52  1.02     0.00     1.70  1.01     0.00
-20 programs of another program   11.30  1.02     0.00     2.02  1.01     0.00
-4 threads, then a wait of 2      12.94  4.00     1.94     5.92  4.00     2.01
+```text title="Seconds of waiting, seen and real"
+                                          real    macOS   Linux
+one second of calculation                 0.00     0.00    0.00
+20 programs, started by another one       0.00     0.00    0.00
+a server that never answers               2.00     1.94    1.91
+4 threads that work, then a wait          2.00     1.94    2.01
+216 tests that wait 0.080 each           17.28    16.70   17.24
+800 tests that wait 0.005 each            4.00     4.63    4.05
 ```
-
-A wait is right within 0.1 seconds.
 
 The five questions:
 
@@ -299,6 +297,7 @@ None.
 - A test that asks a closed port again every 100 ms is ended, with both numbers.
 - A test that sleeps for 0.5 seconds and fails prints it as waiting, and the run's last line names it.
 - A test that starts 20 programs, one after another, reports their work and no waiting, beside four busy programs on every processor.
+- 216 tests that wait 0.08 seconds each on a real PostgreSQL's `pg_sleep` print 17.28 seconds of waiting within 10%, alone and beside four busy programs on every processor.
 - A test with four threads that work and then a wait of a second reports both.
 - One run of the same tests, alone and beside three programs on every processor, gives the same work within 10%, and no waiting for a test that only calculates.
 
@@ -309,6 +308,7 @@ None.
 
 ## Revisions
 
+- 4: the looks cover the whole run, so many short waits add up to the right sum.
 - 3: a wait is seen by what can run, so programs that ended and threads side by side count right. The waits have a Capability.
 - 2: a wait is printed beside the work, and one limit holds both. Rust's way is answered.
 - 1: the first.
