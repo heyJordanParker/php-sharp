@@ -15,6 +15,7 @@ use crate::names::Words;
 use crate::throw::sharp_raise;
 use crate::throw::sharp_thrown;
 use crate::throw::throwing;
+use crate::value::handles_here;
 
 /// How long the caller runs items itself before it starts threads, which a short list never pays for.
 const ALONE: Duration = Duration::from_millis(1);
@@ -26,9 +27,11 @@ thread_local! {
     static NUMBERS: Cell<*mut c_void> = const { Cell::new(std::ptr::null_mut()) };
 }
 
-unsafe extern "C" {
-    safe fn sharp_handles_here() -> *mut c_void;
-}
+/// The function a run calls, which its threads call at once.
+struct Run<'run>(&'run dyn Fn(usize));
+
+// SAFETY: `each`'s caller says the function can be called on several threads at once.
+unsafe impl Sync for Run<'_> {}
 
 /// Whether this thread shares objects with others now.
 pub(crate) fn running() -> bool {
@@ -54,18 +57,25 @@ pub unsafe extern "C" fn sharp_parallel(
 ) {
     let context = context.expose_provenance();
     let cores = std::thread::available_parallelism().map_or(1, usize::from);
-    each(count, cores, ALONE, &|index| {
+    let item = |index| {
         // SAFETY: the caller's contract above.
         unsafe { run(std::ptr::with_exposed_provenance(context), index) };
-    });
+    };
+    // SAFETY: the caller's contract above.
+    unsafe { each(count, cores, ALONE, &item) };
 }
 
 /// Calls `run` with each index below `count`, on up to `threads` threads, once the caller alone ran for `alone`.
 ///
+/// # Safety
+///
+/// `run` can be called on several threads at once, and no call changes what another reads. What the calls share is
+/// what compiled code holds, which counts its holders atomically while `running` says so.
+///
 /// # Panics
 ///
 /// When `run` panics.
-pub fn each(count: usize, threads: usize, alone: Duration, run: &(dyn Fn(usize) + Sync)) {
+pub unsafe fn each(count: usize, threads: usize, alone: Duration, run: &dyn Fn(usize)) {
     let started = Instant::now();
     let mut taken = 0;
     // A thread of a run starts none of its own.
@@ -80,17 +90,20 @@ pub fn each(count: usize, threads: usize, alone: Duration, run: &(dyn Fn(usize) 
         return;
     }
 
-    let numbers = sharp_handles_here().expose_provenance();
+    let run = Run(run);
+    let numbers = handles_here().expose_provenance();
     let next = AtomicUsize::new(taken);
     let first: Mutex<Option<(usize, usize)>> = Mutex::new(None);
     let work = || {
+        // The whole of it, which threads can share, rather than its function alone.
+        let run = &run;
         NUMBERS.set(std::ptr::with_exposed_provenance_mut(numbers));
         loop {
             let index = next.fetch_add(1, Ordering::Relaxed);
             if index >= count {
                 break;
             }
-            run(index);
+            (run.0)(index);
             if !throwing() {
                 continue;
             }

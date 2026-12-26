@@ -21,12 +21,14 @@ fn every_core_holds_and_lets_go_of_the_objects_a_list_shares() {
     let items = List::new(vec![shared.clone(); ITEMS]);
     let lengths: Vec<AtomicUsize> = (0..ITEMS).map(|_| AtomicUsize::new(0)).collect();
 
-    parallel::each(ITEMS, cores(), Duration::ZERO, &|index| {
+    let item = |index: usize| {
         let held = items.clone();
         let item = held[index].clone();
         let part = item.view(0..index % 7);
         lengths[index].store(part.len() + shared.clone().len(), Ordering::Relaxed);
-    });
+    };
+    // SAFETY: each call reads what they share, and writes only its own length.
+    unsafe { parallel::each(ITEMS, cores(), Duration::ZERO, &item) };
 
     assert!(lengths.iter().enumerate().all(|(index, length)| length.load(Ordering::Relaxed) == index % 7 + 6));
     assert_eq!((items.holders(), shared.holders()), (1, 1 + i64::try_from(ITEMS).unwrap_or(0)));
@@ -36,12 +38,14 @@ fn every_core_holds_and_lets_go_of_the_objects_a_list_shares() {
 fn the_first_item_that_throws_is_what_the_caller_catches() {
     let thrown: Vec<Text> = (0..ITEMS).map(|index| Text::new(index.to_string().into_bytes())).collect();
 
-    parallel::each(ITEMS, cores(), Duration::ZERO, &|index| {
+    let item = |index: usize| {
         if index % 1000 == 999 {
             // SAFETY: a `string` is one pointer to its counted object, whose holder goes with it.
             sharp_raise(unsafe { std::mem::transmute::<Text, *const c_void>(thrown[index].clone()) });
         }
-    });
+    };
+    // SAFETY: each call raises a holder of a `string` of its own.
+    unsafe { parallel::each(ITEMS, cores(), Duration::ZERO, &item) };
 
     let caught = sharp_thrown();
     assert!(!caught.is_null());

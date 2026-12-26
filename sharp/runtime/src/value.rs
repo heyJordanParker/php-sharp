@@ -1448,6 +1448,11 @@ unsafe extern "C" {
     safe fn sharp_handles_grow_list(list: *mut Handles);
 }
 
+/// This thread's own list of object numbers.
+pub(crate) fn handles_here() -> *mut c_void {
+    sharp_handles_here().cast()
+}
+
 /// Runs `with` on the list this thread takes object numbers from: its own, or the one the threads of a `parallel()`
 /// share, one thread at a time.
 fn with_handles<T>(with: impl FnOnce(*mut Handles) -> T) -> T {
