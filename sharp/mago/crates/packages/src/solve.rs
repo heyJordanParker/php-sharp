@@ -12,6 +12,7 @@ use std::sync::PoisonError;
 use chrono::DateTime;
 use chrono::TimeDelta;
 use chrono::Utc;
+use mago_database::project::on_platform;
 use mago_hash::HashMap;
 use resolvo::Candidates;
 use resolvo::Condition;
@@ -149,6 +150,8 @@ pub struct Listed {
     pub channel: Option<String>,
     /// The feature that lists it. `None` for `[dependencies]`.
     pub feature: Option<String>,
+    /// What its `[target.<platform>]` table names. `None` for a table every platform takes.
+    pub platform: Option<String>,
 }
 
 /// What a project asks the solver for.
@@ -174,6 +177,23 @@ pub struct Request {
     pub prerelease: Prerelease,
     pub strategy: Strategy,
     pub priority: Priority,
+    /// The platform being solved for, as `linux-64`, which picks what each package's own tables add.
+    pub target: Option<String>,
+}
+
+impl Request {
+    /// The request as `platform` makes it.
+    #[must_use]
+    pub fn on(&self, platform: &str) -> Self {
+        let requires = on_platform(
+            &self.requires,
+            platform,
+            |listed| listed.platform.as_deref(),
+            |listed| (listed.name.clone(), listed.feature.clone()),
+        );
+
+        Self { requires: requires.into_iter().cloned().collect(), target: Some(platform.to_owned()), ..self.clone() }
+    }
 }
 
 /// One package of the answer.
@@ -328,7 +348,9 @@ fn name_features(request: &Request, chosen: &mut [Chosen]) {
             for (index, package) in chosen.iter().enumerate() {
                 let stands = |kind| package.release.links(kind).any(|(linked, _)| linked == name);
                 if (package.name == name || stands("replace") || stands("provide")) && reached.insert(index) {
-                    pending.extend(package.release.links("require").map(|(needed, _)| needed));
+                    pending.extend(
+                        package.release.requires(request.target.as_deref()).into_iter().map(|(needed, _)| needed),
+                    );
                 }
             }
         }
@@ -541,7 +563,7 @@ fn load(request: &Request, ranges: &Ranges, channels: &[Channel]) -> Result<Load
                     match releases {
                         Ok(releases) => {
                             for (_, release) in releases.iter().filter(|(_, release)| new.contains(&release.version)) {
-                                for (needed, written) in release.links("require") {
+                                for (needed, written) in release.requires(request.target.as_deref()) {
                                     if is_platform(needed) {
                                         continue;
                                     }
@@ -727,7 +749,7 @@ impl<'request> Provider<'request> {
                 if request.held.iter().any(|(held, version)| *held == name && *version == release.version) {
                     left_out = None;
                 }
-                for (needed, written) in release.links("require") {
+                for (needed, written) in release.requires(request.target.as_deref()) {
                     if is_platform(needed) && !platform_has(&request.platform, needed, written) {
                         let mut reason = format!("and needs {needed} {written}.");
                         let engine = request.platform.iter().find(|(name, _)| name == needed && name == "php");
@@ -1105,7 +1127,8 @@ impl DependencyProvider for Provider<'_> {
         let candidate = self.candidate(solvable);
         let requirements = candidate
             .release
-            .links("require")
+            .requires(self.request.target.as_deref())
+            .into_iter()
             .filter(|(name, _)| !is_platform(name) && *name != candidate.name)
             .map(|(name, range)| {
                 let range =
