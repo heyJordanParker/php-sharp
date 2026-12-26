@@ -1276,7 +1276,7 @@ fn turns(
                         (By::Value, _) => {
                             let mut given = given.into_iter();
                             let callee = given.next().unwrap_or(Mixed::Null);
-                            match names::call_value(&callee, given.collect()) {
+                            match names::call_from(&callee, given.collect(), from, from) {
                                 Some(returned) => returned,
                                 None if names::raise(b"Error", "Value not callable") => Mixed::Null,
                                 None => return Err(Fault::Form),

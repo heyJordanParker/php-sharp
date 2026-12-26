@@ -1986,7 +1986,8 @@ pub fn call_value(callable: &Mixed, arguments: Vec<Mixed>) -> Option<Mixed> {
 }
 
 /// As `call_value`, from code of the class `from`, or of none, where `static` means `called`.
-fn call_from(callable: &Mixed, arguments: Vec<Mixed>, from: &[u8], called: &[u8]) -> Option<Mixed> {
+#[must_use]
+pub fn call_from(callable: &Mixed, arguments: Vec<Mixed>, from: &[u8], called: &[u8]) -> Option<Mixed> {
     let of_class =
         |class: &[u8], method: &[u8], arguments| invoke_static(&scope(class, from, called), method, arguments, from);
     Some(match callable {
