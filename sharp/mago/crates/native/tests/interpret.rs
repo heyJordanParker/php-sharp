@@ -5164,3 +5164,45 @@ fn a_text_runs_the_bitwise_operators_as_php_does() -> Result<(), Box<dyn std::er
 
     Ok(())
 }
+
+/// The line PHP 8.5 prints for the same code.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_package_s_bitwise_operators_give_php_s_answers() -> Result<(), Box<dyn std::error::Error>> {
+    let source: &[u8] = b"<?php
+
+class Bits
+{
+    public static function run(int $a): string
+    {
+        $b = '3';
+        $line = ($a | 1) . ',' . ($a & 3) . ',' . ($a ^ 5) . ',' . ($a << 2) . ',' . ($a >> 1) . ',' . ~$a;
+        $line .= ',' . ($b | 4) . ',' . ('AB' | '  ') . ',' . (1 << 70) . ',';
+        $a |= 9;
+        $a &= 13;
+        $a ^= 1;
+        $a <<= 3;
+        $a >>= 1;
+
+        return $line . $a;
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![Expression::Int(6)]);
+    let main = Function {
+        name: b"App\\Commands::main".to_vec(),
+        parameters: 0,
+        locals: Vec::new(),
+        returns: Some(Type::Int),
+        asynchronous: false,
+        yields: None,
+        body: vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(Expression::Int(0)))],
+    };
+    let (classes, mut functions) = mago_native::php::lower(&[("Bits.php", source)], b"Bits", b"run", 1)?;
+    functions.insert(0, main);
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "7,2,3,24,3,-7,7,ab,0,48\n");
+
+    Ok(())
+}
