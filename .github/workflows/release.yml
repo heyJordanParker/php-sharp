@@ -10,7 +10,7 @@ name: Release
 # symbols, so the release's symbols are its profile's wherever their code is the same (#1164). The notes are the
 # ## Changelog sections of the commits since production, so the list of releases on GitHub is the changelog.
 #
-# A push to master releases nothing. The orchestrator starts this workflow on master with the id of a land run, as
+# A push to master releases nothing. The orchestrator starts this workflow with sharp/bin/release <land run id>, as
 # GitLab Flow's deployment is started by a person, and PUBLISH waits in the environment `production` for its required
 # reviewer, as GitLab's protected environment does, while the release is still a draft. A release builds its binaries
 # once, and its images once in the land run, as Humble and Farley's Continuous Delivery asks, and RELEASE and PUBLISH
@@ -96,6 +96,12 @@ jobs:
           dropped=$(sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/compare/production...$commit" --jq .behind_by)
           if [[ $dropped != 0 ]]; then
             echo "::error::Run $LAND checked $commit, which is before production's commit."
+            exit 1
+          fi
+          held=$(sharp/bin/network git ls-remote origin "refs/heads/release/$LAND" | cut -f 1)
+          if [[ $held != "$commit" ]]; then
+            echo "::error::No branch release/$LAND holds $commit, so GitHub would refuse the release." \
+              "Start it with: sharp/bin/release $LAND"
             exit 1
           fi
           sharp/bin/network git fetch --quiet --no-tags --depth=1 origin "$commit"
@@ -733,11 +739,10 @@ jobs:
           echo "Every asset matches its SHA-256."
       # The release stays a draft that targets the release's commit until PUBLISH, so a failure anywhere leaves nothing
       # public. A draft of the version that targets another commit is a failed run's, whose assets are another
-      # tree's, so it is deleted and made again: only a token that may write sees a draft. GitHub refused this job's
-      # token a release on a commit whose workflows differ from master's, with HTTP 403 on runs 45025602373 and
-      # 45027728255, as master moved during each run. So a release of a commit whose workflows differ from
-      # master's fails this step. Each asset the draft lacks uploads
-      # alone, and one it holds at another size, or whose upload never finished, uploads again, so a later run
+      # tree's, so it is deleted and made again: only a token that may write sees a draft. GitHub lets this job's token
+      # write to a commit only while some branch's newest commit holds the same workflows, which release/<land run id>
+      # does until PUBLISH deletes it: without it, runs 45025602373 and 45027728255 got HTTP 403. Each asset the draft
+      # lacks uploads alone, and one it holds at another size, or whose upload never finished, uploads again, so a later run
       # finishes an upload GitHub broke off: gh release upload --clobber stopped at its first failed asset on 0.8.3's
       # run 45637122432, with "HTTP 422: ReleaseAsset.name already exists" after a GitHub 500, and left the draft
       # without the rest (#849).
@@ -1254,6 +1259,10 @@ jobs:
           sharp/bin/network gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/heads/production" -f "sha=$COMMIT" \
             -F force=false > /dev/null
           echo "production holds $COMMIT, release v$VERSION."
+      - name: Delete the release's branch
+        env:
+          LAND: ${{ inputs.land }}
+        run: sharp/bin/network gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/heads/release/$LAND"
       # The daily checks run on the release users install: ASAN in sharp.yml, the fuzz targets and the base images'
       # copies, each dispatched on master once its newest dispatch on master started over 24 hours ago. A day with
       # no release runs none of them. They had a
