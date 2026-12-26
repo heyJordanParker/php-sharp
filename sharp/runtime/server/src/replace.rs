@@ -191,6 +191,8 @@ fn start_worker(file: &Path, listener: &TcpListener, older: &[Worker]) -> std::i
     inherit(write.as_raw_fd())?;
     let mut command = started(file);
     command.env(LISTENER, listener.as_raw_fd().to_string()).env(READY, write.as_raw_fd().to_string());
+    // A worker serves: only the first process, which this one may have become, watches a successor.
+    command.env_remove(SUCCESSOR_ID);
     if older.is_empty() {
         command.env_remove(OLDER);
     } else {
