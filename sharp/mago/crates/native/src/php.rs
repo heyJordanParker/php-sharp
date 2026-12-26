@@ -2045,6 +2045,11 @@ impl<'program> Front<'program> {
         for index in 0..self.used[id.0].properties.len() {
             let property = Rc::clone(&self.used[id.0].properties[index]);
             let Some(default) = property.default else {
+                if property.kind.0 == Type::Mixed && self.may_be_unset(&property) {
+                    let object = Box::new(mir::Expression::Local(this));
+                    let nothing = Box::new(unset::unwritten());
+                    statements.push(mir::Statement::Evaluate(mir::Expression::SetField(object, id, index, nothing)));
+                }
                 if property.starts_null() || self.may_be_unset(&property) {
                     continue;
                 }

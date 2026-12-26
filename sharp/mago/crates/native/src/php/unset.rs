@@ -44,7 +44,11 @@ impl<'program> Front<'program> {
     /// the property.
     pub(super) fn may_be_unset(&self, field: &Field<'_>) -> bool {
         // No property has an empty name: such a field is the compiler's own, which it sets itself.
-        if field.name.is_empty() || field.default.is_some() || field.kind.0 == Type::Mixed {
+        // A property with no type starts as null, and a text's of any type reads null until it is set.
+        if field.name.is_empty() || field.default.is_some() || field.written.is_empty() {
+            return false;
+        }
+        if field.kind.0 == Type::Mixed && self.script {
             return false;
         }
         let Some(class) = self.class_named(field.declared_by) else {
@@ -134,7 +138,12 @@ impl<'program> Front<'program> {
         let thrown = vec![mir::Expression::Text(named(field))];
         let thrown = mir::Expression::Call(self.function_of(thrower, b"of"), thrown);
         let thrown = vec![mir::Statement::Evaluate(thrown)];
-        let (check, value) = if self.boxed_unset(field) {
+        let (check, value) = if field.kind.0 == Type::Mixed {
+            let written = mir::Expression::Runtime("sharp_is_written", Type::Bool, vec![read(local.clone())]);
+            let check = mir::Statement::If { condition: written, then: Vec::new(), otherwise: thrown };
+
+            (check, read(local))
+        } else if self.boxed_unset(field) {
             let empty = mir::Expression::IsNull(Box::new(read(local.clone())));
             let check = mir::Statement::If { condition: empty, then: thrown, otherwise: Vec::new() };
 
@@ -167,12 +176,19 @@ impl<'program> Front<'program> {
         let Some(index) = found.filter(|index| self.may_be_unset(&self.used[id.0].properties[*index])) else {
             return Ok(None);
         };
-        let kind = self.storage(&self.used[id.0].properties[index]);
+        let field = &self.used[id.0].properties[index];
+        let nothing =
+            if field.kind.0 == Type::Mixed { unwritten() } else { mir::Expression::Null(self.storage(field)) };
         let this = Box::new(mir::Expression::Local(body.this()));
-        let unset = mir::Expression::SetField(this, id, index, Box::new(mir::Expression::Null(kind)));
+        let unset = mir::Expression::SetField(this, id, index, Box::new(nothing));
 
         Ok(Some(mir::Statement::Evaluate(unset)))
     }
+}
+
+/// What a property of any type holds until its first write, which a read of it tells from a written null.
+pub(super) fn unwritten() -> mir::Expression {
+    mir::Expression::Runtime("sharp_unwritten", Type::Mixed, Vec::new())
 }
 
 /// The property as PHP's messages write it, `Class::$name`.
