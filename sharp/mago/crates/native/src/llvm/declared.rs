@@ -251,6 +251,30 @@ fn reader(held: &Class, at: usize, value: Expression) -> Function {
     }
 }
 
+/// What writes a property of a class, the value given as one of any type, for the property at the place.
+pub(super) fn writer(program: &Program, class: usize, at: usize) -> Option<Function> {
+    let held = program.classes.get(class)?;
+    // A property no field holds, as an enum case's, is never written.
+    let set = held.fields.get(at).map(|kind| {
+        let value = Box::new(Expression::Local(Local(1)));
+        let value = if *kind == Type::Mixed { value } else { Box::new(Expression::Cast(*kind, value)) };
+        let object = Box::new(Expression::Local(Local(0)));
+
+        Statement::Evaluate(Expression::SetField(object, ClassId(class), at, value))
+    });
+    let body = set.into_iter().chain([Statement::Return(Some(Expression::Null(Type::Mixed)))]).collect();
+
+    Some(Function {
+        yields: None,
+        name: [b"write.", held.name.as_slice(), at.to_string().as_bytes()].concat(),
+        parameters: 2,
+        locals: vec![Type::Object, Type::Mixed],
+        returns: Some(Type::Mixed),
+        asynchronous: false,
+        body,
+    })
+}
+
 /// The wrapper's function, before its body is written.
 pub(super) fn declared<'context>(
     context: &'context Context,

@@ -96,6 +96,12 @@ pub struct Property {
     pub written: Vec<u8>,
     /// The function that gives it for the object, where no field holds it, as an enum case's `name` and `value`.
     pub word: Option<FunctionId>,
+    /// The class its place holds an object of, and empty for one that holds no object.
+    pub takes: Vec<u8>,
+    /// How an object no constructor ran on holds it, as `sharp/runtime`'s state numbers it.
+    pub state: u8,
+    /// Who may write it, as `sharp/runtime`'s writers number them.
+    pub writers: u8,
 }
 
 /// A class as its objects are laid out: one slot for each field.
