@@ -52,7 +52,7 @@ public final class CountTests
         Expect.that(blocks.count() == 1);
         Expect.that(blocks[0].startsWith("failed CountTests.small("));
         Expect.that(blocks[0].contains("), and 5 more of its 6 cases ("));
-        Expect.that(RunnerTests.summary(result) == "✘ Test run with 6 tests failed: 6 failed, 0 passed.");
+        Expect.that(RunnerTests.summary(result) == "✘ 6 tests: 6 failed, 0 passed.");
         await project.remove();
     }
 
@@ -76,12 +76,12 @@ public final class CountTests
                 "tests/Count.sharp": RunnerTests.count(),
                 "tests/CountTests.sharp": test,
             ]);
-        const failed = "✘ Test run with 3 tests failed: 1 failed, 2 passed.";
+        const failed = "✘ 3 tests: 1 failed, 2 passed.";
 
         Expect.that(RunnerTests.summary(await project.sharp(["test"])) == failed);
         Expect.that(RunnerTests.summary(await project.sharp(["test"])) == failed);
         await project.write("tests/CountTests.sharp", test.replace("< 4", "< 5"));
-        Expect.that(RunnerTests.summary(await project.sharp(["test"])) == "✔ Test run with 3 tests passed.");
+        Expect.that(RunnerTests.summary(await project.sharp(["test"])) == "✔ 3 tests passed.");
         Expect.that(
             RunnerTests.summary(await project.sharp(["test"]))
             == "No test to run. Skipped 3 tests this edit can't reach.",
@@ -136,7 +136,7 @@ public final class EndsTests
         Expect.that(blocks.count() == 1);
         Expect.that(blocks[0].startsWith("failed EndsTests.ends ("));
         Expect.that(result.output.contains("  it ended its process, with exit code 3."));
-        Expect.that(RunnerTests.summary(result) == "✘ Test run with 3 tests failed: 1 failed, 2 passed.");
+        Expect.that(RunnerTests.summary(result) == "✘ 3 tests: 1 failed, 2 passed.");
         await project.remove();
     }
 
@@ -158,9 +158,9 @@ if (($_SERVER['argv'][1] ?? '') === 'run' && $_SERVER['argv'][2] === '1' && is_f
 
         Expect.that(result.exitCode == 1);
         Expect.that(result.output.contains("the second process ends here"));
-        Expect.that(RunnerTests.summary(result) == "✘ Test run with 2 tests failed: 1 failed, 1 passed.");
+        Expect.that(RunnerTests.summary(result) == "✘ 2 tests: 1 failed, 1 passed.");
         await project.child("die").remove();
-        Expect.that(RunnerTests.summary(await project.sharp(["test"])) == "✔ Test run with 2 tests passed.");
+        Expect.that(RunnerTests.summary(await project.sharp(["test"])) == "✔ 2 tests passed.");
         await project.remove();
     }
 
@@ -191,7 +191,7 @@ if (($_SERVER['argv'][1] ?? '') === 'run') {
             Expect.that(result.output.contains(`failed ${name} (`));
         }
         Expect.that(result.output.contains("it is lost"));
-        Expect.that(RunnerTests.summary(result) == "✘ Test run with 6 tests failed: 4 failed, 2 passed.");
+        Expect.that(RunnerTests.summary(result) == "✘ 6 tests: 4 failed, 2 passed.");
         await project.remove();
     }
 
@@ -268,10 +268,10 @@ final class PlainTests
 `,
             ]);
 
-        Expect.that(RunnerTests.summary(await project.sharp(["test"])) == "✔ Test run with 3 tests passed.");
+        Expect.that(RunnerTests.summary(await project.sharp(["test"])) == "✔ 3 tests passed.");
         Expect.that(
             RunnerTests.summary(await project.sharp(["test", "--filter", "Second"]))
-            == "✔ Test run with 2 tests passed.",
+            == "✔ 2 tests passed.",
         );
         await project.remove();
     }
@@ -327,10 +327,12 @@ public final class LoopTests
         Expect.that(result.output.contains("failed LoopTests.fails ("));
         Expect.that(result.output.contains("  tests/LoopTests.sharp:21: (Count.next(1) → 2) == 4"));
         Expect.that(result.output.contains("  Printed: counting"));
-        Expect.that(result.output.contains("failed LoopTests.loops (1 s)"));
+        Expect.that(result.output.contains("failed LoopTests.loops ("));
         Expect.that(result.output.contains("tests/LoopTests.sharp:"));
-        Expect.that(result.output.contains(": it ran past 1 second and was ended."));
-        Expect.that(RunnerTests.summary(result) == "✘ Test run with 3 tests failed: 2 failed, 1 passed.");
+        Expect.that(result.output.contains(": it was ended after 1 s ("));
+        Expect.that(result.output.contains(" of work"));
+        Expect.that(result.errorOutput.contains("sharp test, on 8 cores"));
+        Expect.that(RunnerTests.summary(result) == "✘ 3 tests: 2 failed, 1 passed.");
         await project.remove();
     }
 
@@ -358,9 +360,9 @@ public final class CountTests
 
         const result = await project.sharp(["--threads", "1", "test", "--maximum-failed-tests", "1"]);
 
-        Expect.that(RunnerTests.summary(result) == "✘ Test run with 2 tests failed: 1 failed, 0 passed, 1 didn't run.");
+        Expect.that(RunnerTests.summary(result) == "✘ 2 tests: 1 failed, 0 passed, 1 didn't run.");
         Expect.that(
-            RunnerTests.summary(await project.sharp(["test"])) == "✘ Test run with 2 tests failed: 1 failed, 1 passed.",
+            RunnerTests.summary(await project.sharp(["test"])) == "✘ 2 tests: 1 failed, 1 passed.",
         );
         await project.remove();
     }
@@ -456,16 +458,13 @@ public final class ${name}
 }
 `;
 
-    // The line a run of `sharp test` ends with, without its time.
+    // The line a run of `sharp test` ends its tests with.
     private static string summary(ProcessResult result)
     {
         const summaries =
             result.output.split("\n").filter(
-                line => line.startsWith("✔") || line.startsWith("✘ Test run") || line.startsWith("No test to run"),
+                line => line.startsWith("✔") || line.startsWith("✘ ") || line.startsWith("No test to run"),
             );
-        const last = Expect.require(summaries.last());
-        const parts = last.split(" after ");
-
-        return parts.count() == 1 ? last : parts[0] + Expect.require(parts[1].split(" seconds").last());
+        return Expect.require(summaries.last());
     }
 }
