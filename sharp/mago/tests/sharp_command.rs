@@ -438,6 +438,13 @@ fn a_library_runs_the_programs_migrations_add_and_database_update_write() {
     };
 
     ran(&["migrations", "add", "First"], ".sharp/migrations-add/SharpMigrationsAdd.sharp");
+    // The engine here is a script, so `migrations add` wrote no migration.
+    std::fs::create_dir_all(root.join("app/Migrations")).unwrap();
+    std::fs::write(
+        root.join("app/Migrations/M20261226000000_First.sharp"),
+        "namespace App.Migrations;\n\nimport Sharp.Data.Migration;\nimport Sharp.Data.MigrationBuilder;\n\npublic class M20261226000000_First : Migration\n{\n    public override string id => \"M20261226000000_First\";\n\n    public override void up(MigrationBuilder schema) => schema.sql(\"CREATE TABLE words (id INTEGER PRIMARY KEY)\");\n\n    public override void down(MigrationBuilder schema) => schema.dropTable(\"words\");\n}\n",
+    )
+    .unwrap();
     module("import Sharp.Data.Migrations;\n", "    transient Migrations = Migrations;\n");
     ran(&["database", "update"], ".sharp/database-update/SharpDatabaseUpdate.sharp");
 }
