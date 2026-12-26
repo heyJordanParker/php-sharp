@@ -264,7 +264,7 @@ fn get_definitely_evaluated_expression_inside_if<'ast, 'arena>(
         }
         Expression::UnaryPrefix(unary) => {
             if let UnaryPrefixOperator::Not(_) = unary.operator {
-                let inner_expression = get_definitely_evaluated_expression_inside_if(unary.operand);
+                let inner_expression = get_definitely_evaluated_expression_after_if(unary.operand);
 
                 if inner_expression != unary.operand {
                     return inner_expression;

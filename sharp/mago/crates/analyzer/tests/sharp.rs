@@ -29520,6 +29520,15 @@ fn facts_a_call_of_a_function_value_is_not_the_call_of_another() {
 }
 
 #[test]
+fn a_name_bound_with_is_under_a_not_keeps_its_type() {
+    let desk = desk!(
+        "    public void run(string|int value, string? name)\n    {\n        if (!(value is string word && word.isEmpty())) {}\n        if (!(name is string given && given.isEmpty())) {}\n        const found = !(value is string other && other.isEmpty()) ? 1 : 2;\n        if (!(value is string last && last.nothing())) {}\n    }\n"
+    );
+
+    assert_eq!(facts_errors(desk, &[]), ["Method `nothing` does not exist on `string`."]);
+}
+
+#[test]
 fn facts_a_call_between_forgets_a_property_that_can_change() {
     let account = (
         "src/App/Account.sharp",
