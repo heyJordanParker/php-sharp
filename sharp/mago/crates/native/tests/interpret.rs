@@ -482,6 +482,62 @@ class Forms
     Ok(())
 }
 
+/// A compiled program that links libcurl fetches from a server, with a callback the transfer calls.
+#[cfg(all(feature = "llvm", target_os = "linux"))]
+#[test]
+fn a_program_that_links_curl_fetches_from_a_server() -> Result<(), Box<dyn std::error::Error>> {
+    use std::io::Read;
+    use std::io::Write;
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
+    let port = listener.local_addr()?.port();
+    let server = std::thread::spawn(move || -> std::io::Result<()> {
+        let (mut stream, _) = listener.accept()?;
+        let mut request = Vec::new();
+        let mut part = [0; 1024];
+        while !request.ends_with(b"\r\n\r\n") {
+            let read = stream.read(&mut part)?;
+            if read == 0 {
+                break;
+            }
+            request.extend_from_slice(&part[..read]);
+        }
+        stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nhello")
+    });
+    let source = format!(
+        r"<?php
+
+class Fetch
+{{
+    public static function run(int $n): int
+    {{
+        $lines = 0;
+        $handle = curl_init('http://127.0.0.1:{port}/');
+        curl_setopt($handle, CURLOPT_RETURNTRANSFER, true);
+        curl_setopt($handle, CURLOPT_HEADERFUNCTION, function ($ch, $line) use (&$lines) {{
+            $lines++;
+
+            return strlen($line);
+        }});
+        $body = curl_exec($handle);
+        echo $body, ' ', curl_getinfo($handle, CURLINFO_HTTP_CODE), ' ', $lines, PHP_EOL;
+
+        return 0;
+    }}
+}}
+"
+    );
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Fetch.php", source.as_bytes())], b"Fetch", b"run", 1)?;
+    functions.insert(0, printing(call));
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+
+    assert_eq!(compiled(&program)?, "hello 200 4\n0\n");
+    server.join().map_err(|_| "the server stopped")??;
+
+    Ok(())
+}
+
 #[test]
 fn an_eval_declares_an_enum_and_a_trait_and_prints() -> Result<(), Box<dyn std::error::Error>> {
     let text = b"
