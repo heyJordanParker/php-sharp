@@ -7876,3 +7876,108 @@ class Cast
 
     Ok(())
 }
+
+/// A package echoes, exits and evals while each request is answered. PHP's usual web servers give the echoed text in
+/// the body, before what the request writes after it.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_compiled_web_program_puts_what_a_package_echoes_in_the_page() -> Result<(), Box<dyn std::error::Error>> {
+    use std::io::BufRead;
+    use std::io::Read;
+    use std::io::Write;
+
+    use std::path::PathBuf;
+    use std::process::Command;
+    use std::process::Stdio;
+
+    use mago_native::link::System;
+
+    let source: &[u8] = br#"<?php
+
+class Made
+{
+    public static function note(): void
+    {
+        echo "f ";
+    }
+
+    public static function run(string $folder): void
+    {
+        echo "a ";
+        $noted = self::note(...);
+        $noted();
+        $text = 'echo "b "; return str_repeat("c", 1);';
+        echo eval($text), " ";
+        ob_start();
+        echo "held ";
+        $held = ob_get_clean();
+        echo strlen($held), " ";
+        ob_start();
+        echo "left open ";
+        if (is_file("$folder/asked")) {
+            eval('echo "d "; exit("e ");');
+        }
+        file_put_contents("$folder/asked", 'x');
+    }
+}
+"#;
+    let folder = tempfile::tempdir()?;
+    let path = folder.path().to_str().ok_or("the folder is not text")?.as_bytes().to_vec();
+    let call = Expression::Call(FunctionId(0), vec![Expression::Text(path)]);
+    let page = Statement::Respond(vec![Part::Value(Expression::Text(b"page".to_vec()))]);
+    let main = Function {
+        name: b"App\\Web::main".to_vec(),
+        parameters: 0,
+        locals: Vec::new(),
+        returns: None,
+        asynchronous: false,
+        yields: None,
+        body: vec![Statement::Evaluate(call), page, Statement::Return(None)],
+    };
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"run", 0)?;
+    let entry = FunctionId(functions.len());
+    functions.push(main);
+    let program = Program { classes, functions, main: entry, worker: None, facts: Vec::new() };
+    let libraries = PathBuf::from(std::env::var("SHARP_SYSTEM_LIBRARIES")?);
+    let system = if cfg!(target_os = "macos") { System::MacOs { sdk: libraries } } else { System::Musl { libraries } };
+    let settings = br#"{"listen": "127.0.0.1:0", "max-request-body-size": 1024, "max-request-headers-total-size": 8192,
+        "max-request-header-count": 100, "max-request-line-size": 4096, "keep-alive-timeout": 5,
+        "request-headers-timeout": 5, "min-request-body-data-rate": 240, "min-response-data-rate": 240,
+        "request-timeout": null, "shutdown-timeout": 5, "heap-hard-limit": null, "known-proxies": [],
+        "known-networks": [], "forward-limit": 1, "certificate": null}"#;
+    let object = folder.path().join("program.o");
+    let executable = folder.path().join("program");
+    mago_native::llvm::write_web_object(&program, settings, &object)?;
+    let archive = PathBuf::from(std::env::var("SHARP_WEB_ARCHIVE")?);
+    // ICU stands beside the archive where sharp/bin/intl-libraries put it, as it does beside the interpreter's.
+    let intl = Some(archive.with_file_name("intl")).filter(|folder| folder.is_dir());
+    mago_native::link::link(&object, &archive, intl.as_deref(), &system, &executable)?;
+
+    let mut server = mago_database::process::spawn(Command::new(&executable).stdout(Stdio::piped()))?;
+    let mut said = std::io::BufReader::new(server.stdout.take().ok_or("the server has no output")?);
+    let mut listening = String::new();
+    said.read_line(&mut listening)?;
+    let address = listening.split_whitespace().last().ok_or("the server named no address")?;
+    let address = address.trim_start_matches("http://").trim_end_matches('/');
+    let mut answers = Vec::new();
+    for _ in 0..3 {
+        let mut connection = std::net::TcpStream::connect(address)?;
+        connection.write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")?;
+        let mut answer = String::new();
+        connection.read_to_string(&mut answer)?;
+        answers.push(answer);
+    }
+    server.kill()?;
+    server.wait()?;
+
+    let answered: Vec<(bool, &str)> = answers
+        .iter()
+        .map(|answer| (answer.starts_with("HTTP/1.1 200"), answer.split_once("\r\n\r\n").map_or("", |(_, body)| body)))
+        .collect();
+    // The response goes where `echo` does, so it stands inside the buffer the package left open.
+    let first = "a f b c 5 left open page";
+    let exited = "a f b c 5 left open d e ";
+    assert_eq!(answered, [(true, first), (true, exited), (true, exited)], "{answers:?}");
+
+    Ok(())
+}
