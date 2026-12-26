@@ -5462,7 +5462,7 @@ class Tally
 }
 "#;
     let text = r#"function pushed(array &$list, ?int &$count = 0) { $list[] = "b"; $count++; }
-function bumped(&$x) { $x++; echo $x; } $n = 1; call_user_func("bumped", $n); echo $n, " "; $held = ["a"]; pushed($held, $calls); pushed($held, $calls); pushed($held); echo implode("", $held), $calls, " ";
+$found = 0; $keep = function () use (&$found) {}; preg_match("/b+/", "abba", $found); echo $found[0], " "; function bumped(&$x) { $x++; echo $x; } $n = 1; call_user_func("bumped", $n); echo $n, " "; $held = ["a"]; pushed($held, $calls); pushed($held, $calls); pushed($held); echo implode("", $held), $calls, " ";
 $other = &$seen; $other = 9; $one = 1; $two = &$one; $two++; $total = 0;
 $sum = function (int $by) use (&$total) { $total += $by; };
 $sum(4); $self = &$self;
@@ -5472,7 +5472,7 @@ echo Tally::counted(), " ", $one, " ", $total, "\n";"#;
     functions.insert(0, printing(call));
 
     let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
-    assert_eq!(compiled(&program)?, "21 abbb2 6 2 2 4\n9\n");
+    assert_eq!(compiled(&program)?, "bb 21 abbb2 6 2 2 4\n9\n");
 
     Ok(())
 }
