@@ -8676,7 +8676,7 @@ public class Commands
 {
     public Commands(private Console console) {}
 
-    public void main()
+    public async void main()
     {
         const billing = new Billing();
         this.console.writeLine(`${billing.pause("a", 1)} ${Billing.create("b")} ${billing.twice(1)}`);
@@ -8698,6 +8698,10 @@ public class Commands
         this.console.writeLine(summed(["two", 4, 5]));
         this.console.writeLine(summed(["none"]));
         try { summed(["bad", 1, "x"]); } catch (Throwable failure) { this.console.writeLine(failure.getMessage()); }
+        this.console.writeLine(await billing.later("direct"));
+        const later = typeof(Billing).method("later") ?? throw new ArgumentOutOfRangeException("name", "later");
+        const awaited = later.createInvoker<Function<Async<string>(Object, List<Any?>)>>();
+        this.console.writeLine(await awaited(billing, ["awaited"]));
         try
         {
             pause.createInvoker<Function<string(List<Any?>)>>();
@@ -8729,6 +8733,8 @@ internal class Billing
     internal static string total(string label, int ...numbers) => `${label} ${numbers.count()}`;
 
     internal int twice(int n) => n * 2;
+
+    internal async string later(string word) => `${word} later`;
 }
 SHARP
 "$sharp" debug native "$project/invokers" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
@@ -8747,6 +8753,8 @@ direct 1
 two 2
 none 0
 App\Billing::total(): Argument #3 must be of type int, string given
+direct later
+awaited later
 `App.Billing.pause` takes a receiver of `App.Billing` first, and `Function<string(List<Any?>)>` passes `List<Any?>`.
 `App.Billing.pause` returns `string`, and `Function<int(Object, List<Any?>)>` returns `int`.
 OUTPUT
