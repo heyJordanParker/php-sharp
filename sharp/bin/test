@@ -1529,7 +1529,7 @@ check_library_tests() {
 
 # A check reads the nodes of one kind of a file in instructions that grow with the file, and not with its square.
 # valgrind's cachegrind counts a build of a file of 10,000 and of 40,000 nodes, whose check reads one kind of them,
-# less the same build whose check reads none.
+# less the same build whose check reads its comments, of which it has none.
 check_node_growth() {
   local scratch="$TMPDIR/node-growth" install entries read
   local -a counted=()
@@ -1540,7 +1540,7 @@ check_node_growth() {
   cp -R "$(dirname "$sharp_executable")/library-code" "$(dirname "$sharp_executable")/analysis-code" "$install/bin"
   # A list's entry is five nodes of a file.
   for entries in 2000 8000; do
-   for read in 'nodes()' 'nodes(NodeKind.LiteralInteger)'; do
+   for read in 'trivia()' 'nodes(NodeKind.LiteralInteger)'; do
     local project="$scratch/$entries-${#counted[@]}"
     mkdir -p "$project/app/Checks"
     printf '[workspace]\nname = "app/growth"\nnamespace = "App"\n\n[extension-hosts.checks]\nfile = "app/Checks/host.php"\n' \
