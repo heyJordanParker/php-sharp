@@ -25,6 +25,8 @@ The claim of `Money.addKeepsCurrency`, turned round. "No such value" means prove
 
 - **A case is one question:** each `if`, each `match` arm and each `return` of a law's body. The laws it calls are facts in it, and a call's `when` is a question of its own.
 - **Values:** a class, a struct and an enum are data types. A nullable value has a case for null. An `int` a method computes is a value or a throw, by the 64-bit limits, and a claim computes exactly, as today. A `List` is the solver's sequence. A `Map` is its keys in order and a table.
+- **A value of an interface** is a value of a type that nothing is known of, with one function for each property and each pure method the interface declares, as Dafny does for a trait. A law over it is proven for every class, also one written later. Where the code shows its class, each of those functions, inherited ones too, answers as that class's own method does.
+- **A call that a question can't write is refused, as today:** a `virtual` method, a method of an interface that isn't pure, and a law that reaches a file with errors.
 - **A method** is a definition the question carries. A lambda given to `filter`, `map`, `any`, `all` or a `Map`'s `==` makes one copy of it, and equal lambdas share the copy.
 - **A method that calls itself** is unfolded once for each call the case names, and until it ends when its arguments are literals. Dafny does both.
 - **A loop that counts or sums** is such a method over the list's rest.

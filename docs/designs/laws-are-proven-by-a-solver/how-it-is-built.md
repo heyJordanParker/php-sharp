@@ -11,7 +11,18 @@
 
 Each core has a thread with a solver of its own. All 817 laws together held 130 MB. A solver program for each core took the same time and up to 64 MB each. A save that proves one law spends 3 ms on it.
 
-These runs are without the time to write the questions. Today's translation for Lean takes 0.2 s of one core.
+**From PHP#'s code to the last answer,** the frozen project's 832 laws on Linux, 32 threads, three runs each, at a load of 8 to 26, in processor seconds:
+
+```text
+today, 0.24.214             157.5   135.5   110.8
+writing the questions         0.7     0.8     0.9
+ordering and unfolding        0.7     0.8     0.8
+solving                       5.4     5.5     5.8
+```
+
+The prototype orders and unfolds in Python. The build does it in Rust, inside the first step. The whole build peaked at 2.34 GB with it and at 2.22 GB today.
+
+The runs below are older. Their questions came from Lean's text, and they leave the writing out.
 
 ## The runs
 
@@ -31,3 +42,7 @@ PHP#'s build takes the project's own release 1.5.0 for Linux on x86-64 and arm64
 A prototype linked it into a C++ program with a thread for each core. Each thread makes a new `TermManager` for each law: one that is kept took longer and held 224 MB in place of 130.
 
 **Why cvc5,** where Dafny ships Z3: Z3 5.5 left 2 of the 817 laws open after 5 s each, both on a `Map`, and is twice as large.
+
+## A second check of each proof
+
+A second program, Ethos, read a proof of each of the 817 answers of an earlier run, and none was wrong. That says nothing of the laws agents write next. Kept in the build, it adds 29 processor seconds to a first build and 0.06 to a save of one law.
