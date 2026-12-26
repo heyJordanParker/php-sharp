@@ -1,7 +1,8 @@
 //! The index of a save's rows, in layers, as Git keeps its split commit-graph.
 //!
 //! A save writes one layer of the rows it changed, and a reader asks the newest layer first. A row is found by binary
-//! search, so a save reads the rows it asks for and no other.
+//! search, so a save reads the rows it asks for and no other. A row holds a file or a folder with its size, time and
+//! hash, or a declaration with its file and the files that use it.
 
 use std::collections::BTreeMap;
 
@@ -88,6 +89,21 @@ impl Layer {
         Some((key, value))
     }
 
+    /// Where the first row whose key is `key` or past it stands.
+    fn first_from(&self, key: &[u8]) -> usize {
+        let (mut low, mut high) = (0, self.len());
+        while low < high {
+            let middle = low + (high - low) / 2;
+            if self.row(middle).is_some_and(|(held, _)| held < key) {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+
+        low
+    }
+
     /// The value of `key`'s row, none inside where the layer removes the key, or none when it holds no row of it.
     fn find(&self, key: &[u8]) -> Option<Option<&[u8]>> {
         let (mut low, mut high) = (0, self.len());
@@ -109,6 +125,95 @@ impl Layer {
 #[allow(clippy::expect_used, clippy::little_endian_bytes)]
 fn number(length: usize) -> [u8; 4] {
     u32::try_from(length).expect("a layer of the index is below 4 GiB").to_le_bytes()
+}
+
+/// A file or a folder as the last build saw it: its row's value, under [`Stamp::key`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stamp {
+    pub size: u64,
+    pub modified_seconds: i64,
+    pub modified_nanoseconds: u32,
+    /// The hash of a file's text, or all zero for a folder.
+    pub hash: [u8; 16],
+}
+
+impl Stamp {
+    const PREFIX: &[u8] = b"f";
+
+    /// The key of the row of the file or folder at `path`.
+    #[must_use]
+    pub fn key(path: &[u8]) -> Vec<u8> {
+        [Self::PREFIX, path].concat()
+    }
+
+    #[must_use]
+    #[allow(clippy::little_endian_bytes)]
+    pub fn value(&self) -> Vec<u8> {
+        [
+            &self.size.to_le_bytes()[..],
+            &self.modified_seconds.to_le_bytes(),
+            &self.modified_nanoseconds.to_le_bytes(),
+            &self.hash,
+        ]
+        .concat()
+    }
+
+    #[allow(clippy::little_endian_bytes)]
+    fn read(value: &[u8]) -> Option<Self> {
+        let (size, value) = value.split_first_chunk()?;
+        let (seconds, value) = value.split_first_chunk()?;
+        let (nanoseconds, value) = value.split_first_chunk()?;
+
+        Some(Self {
+            size: u64::from_le_bytes(*size),
+            modified_seconds: i64::from_le_bytes(*seconds),
+            modified_nanoseconds: u32::from_le_bytes(*nanoseconds),
+            hash: value.try_into().ok()?,
+        })
+    }
+}
+
+/// Who uses a declaration: its row's value, under [`Uses::key`].
+#[derive(Debug, PartialEq, Eq)]
+pub struct Uses<'row> {
+    /// The path of the file that declares it.
+    pub file: &'row [u8],
+    /// The path of each file that uses it.
+    pub users: Vec<&'row [u8]>,
+}
+
+impl<'row> Uses<'row> {
+    /// The key of the row of the declaration `name`, which PHP reads in any case.
+    #[must_use]
+    pub fn key(name: &[u8]) -> Vec<u8> {
+        [&b"d"[..], &name.to_ascii_lowercase()].concat()
+    }
+
+    /// Each path as its length and its bytes, the declaring file first.
+    #[must_use]
+    pub fn value(&self) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        for path in std::iter::once(&self.file).chain(&self.users) {
+            bytes.extend(number(path.len()));
+            bytes.extend_from_slice(path);
+        }
+
+        bytes
+    }
+
+    #[allow(clippy::little_endian_bytes)]
+    fn read(mut value: &'row [u8]) -> Option<Self> {
+        let mut paths = Vec::new();
+        while !value.is_empty() {
+            let (length, rest) = value.split_first_chunk()?;
+            let (path, rest) = rest.split_at_checked(usize::try_from(u32::from_le_bytes(*length)).ok()?)?;
+            paths.push(path);
+            value = rest;
+        }
+        let mut paths = paths.into_iter();
+
+        Some(Self { file: paths.next()?, users: paths.collect() })
+    }
 }
 
 /// The layers of an index, oldest first.
@@ -135,6 +240,28 @@ impl Index {
     #[must_use]
     pub fn get(&self, key: &[u8]) -> Option<&[u8]> {
         self.layers.iter().rev().find_map(|layer| layer.find(key)).flatten()
+    }
+
+    /// Each file and folder the index holds, by its path: what a save compares the disk with, so it walks nothing.
+    #[must_use]
+    pub fn stamps(&self) -> BTreeMap<&[u8], Stamp> {
+        let mut rows: BTreeMap<&[u8], Option<&[u8]>> = BTreeMap::new();
+        for layer in &self.layers {
+            rows.extend(
+                (layer.first_from(Stamp::PREFIX)..layer.len())
+                    .map_while(|at| layer.row(at).filter(|(key, _)| key.starts_with(Stamp::PREFIX))),
+            );
+        }
+
+        rows.into_iter()
+            .filter_map(|(key, value)| Some((key.strip_prefix(Stamp::PREFIX)?, Stamp::read(value?)?)))
+            .collect()
+    }
+
+    /// Who uses the declaration `name`, or none when no row holds it.
+    #[must_use]
+    pub fn uses(&self, name: &[u8]) -> Option<Uses<'_>> {
+        Uses::read(self.get(&Uses::key(name))?)
     }
 
     /// Adds `layer` as the newest one, and joins every layer into one once the index holds more than [`MOST_LAYERS`].
