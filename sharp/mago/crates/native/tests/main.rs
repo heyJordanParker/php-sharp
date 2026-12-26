@@ -3102,3 +3102,29 @@ fn compiled_code_lays_out_each_object_as_the_runtime_does() -> Result<(), String
 
     Ok(())
 }
+
+#[test]
+fn written_for_a_comparison() -> Result<(), Box<dyn std::error::Error>> {
+    let Ok(folder) = std::env::var("SHARP_OBJECTS") else {
+        return Ok(());
+    };
+    for (name, reads) in [("plain", ""), ("traced", "public static function why(Exception $e): array { return $e->getTrace(); }")] {
+        let source = format!(
+            "<?php class Work {{ {reads} public static function run(int $n): int {{ return $n < 2 ? $n : self::run($n - 1) + self::run($n - 2); }} }}"
+        );
+        let text = Expression::Call(FunctionId(1), vec![int(30)]);
+        let main =
+            main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+        let (classes, mut functions) = mago_native::php::lower(&[("Work.php", source.as_bytes())], b"Work", b"run", 1)?;
+        functions.insert(0, main);
+        let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+        let runtime = PathBuf::from(std::env::var("SHARP_RUNTIME_ARCHIVE")?);
+        let libraries = PathBuf::from(std::env::var("SHARP_SYSTEM_LIBRARIES")?);
+        let object = PathBuf::from(&folder).join(format!("{name}.o"));
+        mago_native::llvm::write_object(&program, &object)?;
+        let system = System::Musl { libraries };
+        mago_native::link::link(&object, &runtime, None, &system, &PathBuf::from(&folder).join(name))?;
+    }
+
+    Ok(())
+}
