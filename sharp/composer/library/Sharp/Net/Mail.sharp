@@ -1,6 +1,0 @@
-namespace Sharp.Net;
-
-public effect abstract class Mail
-{
-    public abstract async void send(MailMessage message);
-}
