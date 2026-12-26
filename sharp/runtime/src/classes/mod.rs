@@ -12,6 +12,7 @@ mod iterator;
 pub(crate) mod linked_list;
 pub(crate) mod object_storage;
 pub(crate) mod recursive_iterator;
+pub(crate) mod reflection_attribute;
 pub(crate) mod reflection_class;
 pub(crate) mod reflection_function;
 pub(crate) mod reflection_method;
