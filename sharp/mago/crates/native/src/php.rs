@@ -2703,14 +2703,22 @@ impl<'program> Front<'program> {
     ) -> Result<(), Unsupported> {
         // A value of any type of compiled PHP is walked where it is, so the loop sees what an object gains. A text's
         // subject may be a generator or an object, which the interpreter walks itself.
-        let iterated = self.iterated(body, each.expression);
-        let loose = iterated || !self.script && self.loose(body, each.expression);
-        let kind = if self.script || loose { Type::Mixed } else { Type::Array };
+        let mut loose = !self.script && self.loose(body, each.expression);
         let array = if self.script {
             self.iterable(body, each.expression)?
+        } else if loose {
+            self.value_of(body, each.expression, Type::Mixed)?
         } else {
-            self.value_of(body, each.expression, kind)?
+            match self.value(body, each.expression)? {
+                // An iterator is walked by what it answers, wherever the loop's head gets it from.
+                (object, Type::Object) if self.iterated(body, &object) => {
+                    loose = true;
+                    boxed(Type::Object, object)
+                }
+                value => self.coerced(each.expression, value, Type::Array, UNTOLD)?,
+            }
         };
+        let kind = if self.script || loose { Type::Mixed } else { Type::Array };
         let array = if loose && self.asks_entries() { self.iterator_of(array) } else { array };
         let held = body.temporary((kind, None));
         written.push(mir::Statement::Set(held, array));
