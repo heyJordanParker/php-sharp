@@ -285,7 +285,10 @@ fn compiled(program: &Program) -> Result<String, Box<dyn std::error::Error>> {
     let executable = folder.path().join("program");
 
     mago_native::llvm::write_object(program, &object)?;
-    mago_native::link::link(&object, std::env::var("SHARP_EVAL_ARCHIVE")?.as_ref(), None, &system, &executable)?;
+    let archive = PathBuf::from(std::env::var("SHARP_EVAL_ARCHIVE")?);
+    // ICU stands beside the archive where sharp/bin/intl-libraries put it, which only a musl program links.
+    let intl = Some(archive.with_file_name("intl")).filter(|folder| folder.is_dir());
+    mago_native::link::link(&object, &archive, intl.as_deref(), &system, &executable)?;
 
     let output = mago_database::process::output(&mut Command::new(&executable))?;
     if !output.status.success() {
@@ -333,6 +336,31 @@ class Made
     let view = "<ul>\n<li>0</li>\n<li>1</li>\n</ul>\n";
     let program = Program { classes, functions, main: FunctionId(0) };
     assert_eq!(compiled(&program)?, format!("{view}42\n9\n"));
+
+    Ok(())
+}
+
+/// A program that links ICU answers its functions.
+#[cfg(all(feature = "llvm", target_os = "linux"))]
+#[test]
+fn a_program_that_links_icu_normalizes_text() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br#"<?php
+
+class Forms
+{
+    public static function run(int $n): int
+    {
+        eval('echo bin2hex(normalizer_normalize("e\u{301}")), " ", (int) normalizer_is_normalized("e\u{301}"), PHP_EOL;');
+        return 0;
+    }
+}
+"#;
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Forms.php", source)], b"Forms", b"run", 1)?;
+    functions.insert(0, printing(call));
+    let program = Program { classes, functions, main: FunctionId(0) };
+
+    assert_eq!(compiled(&program)?, "c3a9 0\n0\n");
 
     Ok(())
 }
