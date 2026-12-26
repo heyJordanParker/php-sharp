@@ -38,6 +38,7 @@ use crate::package::Refusal;
 use crate::package::place_of;
 use crate::package::write_by_rename;
 use crate::reach::Reach;
+use crate::solve;
 use crate::runner;
 use crate::runner::Answer;
 use crate::runner::Check;
@@ -312,20 +313,28 @@ impl Lean {
             };
         }
 
-        if let Some(folder) = std::env::var_os("SHARP_SMT") {
+        if let Some(library) = std::env::var_os("SHARP_Z3_LIBRARY") {
             let program = Program::new(&translations);
             let laws = Laws::new(&translations);
+            let mut asked = Vec::new();
             for translation in &translations {
+                let mut proven = Vec::new();
                 for law in translation.laws.iter().filter(|law| law.test.is_none()) {
                     let refusals = refused(law, &program, &laws, errored);
-                    if !refusals.is_empty() {
-                        let name = names::unescaped(&law.statement);
-                        let _ = fs::write(std::path::Path::new(&folder).join(format!("{name}.refused")), "");
-                        for issue in refusals {
-                            report(&mut issues, translation, issue);
-                        }
+                    if refusals.is_empty() {
+                        proven.push(law);
+                    }
+                    for issue in refusals {
+                        report(&mut issues, translation, issue);
                     }
                 }
+                if !proven.is_empty() {
+                    asked.push((translation.as_ref(), proven));
+                }
+            }
+            let record = package.directory.with_file_name(".z3-proofs");
+            for (translation, issue) in solve::check(&translations, &asked, Path::new(&library), &record, self.threads)? {
+                report(&mut issues, translation, issue);
             }
             return Ok(Checked { issues, outcomes_kept: true });
         }

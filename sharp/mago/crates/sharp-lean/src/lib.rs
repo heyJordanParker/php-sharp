@@ -16,6 +16,8 @@ mod package;
 mod reach;
 mod runner;
 mod smt;
+mod solve;
+mod z3;
 mod translate;
 
 pub use lean::Checked;

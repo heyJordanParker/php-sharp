@@ -3,6 +3,8 @@
 
 use std::collections::HashSet;
 
+use crate::translate::Declaration;
+use crate::translate::Law;
 use crate::translate::Translation;
 
 pub(crate) const ELSE: &str = "E";
@@ -275,37 +277,44 @@ fn hoisted(text: &str) -> String {
     definitions.join("\n")
 }
 
+/// A declaration as the solver reads it: its name, the names it uses, and its commands, each refused construct a
+/// comment above them.
+pub(crate) fn declaration(declaration: &Declaration) -> (String, Vec<String>, String) {
+    let hoisted_text = hoisted(&declaration.text);
+    let text: Vec<&str> = hoisted_text
+        .lines()
+        .take_while(|line| !["protected", "instance", "@[", "mutual"].iter().any(|lean| line.starts_with(lean)))
+        .collect();
+    let refused = declaration.unmodeled.iter().map(|construct| format!("; refused: {}\n", construct.what));
+
+    (
+        plain(&declaration.key),
+        declaration.uses.iter().map(|used| plain(&used.key)).collect(),
+        format!("{}{}", refused.collect::<String>(), quote(&text.join("\n"))),
+    )
+}
+
+/// A law's questions as the solver reads them: the names they use, and one scope for each case.
+pub(crate) fn questions(law: &Law) -> (Vec<String>, String) {
+    let used = law.proof.uses.iter().map(|used| &used.key).chain([&law.statement]).map(|key| plain(key)).collect();
+    let cases: String =
+        law.proof.closes.iter().map(|case| format!("(push 1)\n{case}\n(check-sat)\n(pop 1)\n")).collect();
+
+    (used, quote(&hoisted(&cases)))
+}
+
+pub(crate) fn plain(key: &str) -> String {
+    quote(key).replace('|', "")
+}
+
 pub(crate) fn write(translation: &Translation) {
     let Some(folder) = std::env::var_os("SHARP_SMT") else {
         return;
     };
     let folder = std::path::Path::new(&folder);
-    let keys = |uses: &mut dyn Iterator<Item = &String>| uses.map(|key| quote(key)).collect::<Vec<_>>().join("\t");
-    for declaration in &translation.declarations {
-        let hoisted_text = hoisted(&declaration.text);
-        let text: Vec<&str> = hoisted_text
-            .lines()
-            .take_while(|line| !["protected", "instance", "@[", "mutual"].iter().any(|lean| line.starts_with(lean)))
-            .collect();
-        let refused: Vec<String> =
-            declaration.unmodeled.iter().map(|construct| format!("; refused: {}", construct.what)).collect();
-        let body = format!(
-            "{}\n{}\n{}",
-            keys(&mut declaration.uses.iter().map(|used| &used.key)),
-            refused.join("\n"),
-            quote(&text.join("\n"))
-        );
-        let _ = std::fs::write(folder.join(format!("{}.decl", quote(&declaration.key).replace('|', ""))), body);
-    }
-    for law in &translation.laws {
-        let used = law.proof.uses.iter().map(|used| &used.key).chain([&law.statement]);
-        let refused: Vec<String> =
-            law.proof.unmodeled.iter().map(|construct| format!("; refused: {}", construct.what)).collect();
-        let cases: String =
-            law.proof.closes.iter().map(|case| format!("(push 1)\n{case}\n(check-sat)\n(pop 1)\n")).collect();
-        let body = format!("{}\n{}\n{}", keys(&mut used.into_iter()), refused.join("\n"), quote(&hoisted(&cases)));
-        let name = quote(&law.statement).replace('|', "");
-        let _ = std::fs::write(folder.join(format!("{name}.law")), body);
+    for held in &translation.declarations {
+        let (key, uses, text) = declaration(held);
+        let _ = std::fs::write(folder.join(format!("{key}.decl")), format!("{}\n{text}", uses.join("\t")));
     }
 }
 

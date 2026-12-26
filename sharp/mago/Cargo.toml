@@ -468,6 +468,10 @@ incremental = false
 # three shards from 836.8 to 763.5 (#1935). mago-word, the interner every decode calls, builds at 1 too: the build went from
 # 571.4 to 590.4 and the shards from 763.5 to 743.1, while mago-sharp-bridge at 1 raised the build by 115.5 and lowered
 # the shards by 53.5, so it stays at 0.
+# PROTOTYPE, never for master: the law solver is measured optimized.
+[profile.dev.package.mago-sharp-lean]
+opt-level = 3
+
 [profile.dev.package."*"]
 opt-level = 1
 debug-assertions = false

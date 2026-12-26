@@ -1,0 +1,815 @@
+//! Builds each command's terms through Z3's API, with one datatype for each instance of `Res`, `Option` and `Map`.
+
+#![allow(unsafe_code)]
+
+use std::collections::HashMap;
+use std::collections::HashSet;
+use std::ffi::CStr;
+use std::ffi::CString;
+use std::ffi::c_char;
+use std::ffi::c_int;
+use std::ffi::c_uint;
+
+use super::term::Term;
+use crate::z3::*;
+
+pub(crate) enum Answer {
+    Proven,
+    Broken(String),
+    Unknown(String),
+}
+
+#[derive(Clone, Copy)]
+struct Constructor {
+    function: Ptr,
+    tester: Ptr,
+}
+
+#[derive(Default)]
+struct Data {
+    constructors: HashMap<String, Constructor>,
+    /// Each constructor's accessors, in the order of its fields.
+    fields: HashMap<String, Vec<Ptr>>,
+    accessors: HashMap<String, Ptr>,
+}
+
+#[derive(Clone)]
+enum Global {
+    Constant(Ptr),
+    Function(Ptr),
+    /// A definition that does not recurse: its parameters and its body, put in the place of each call.
+    Macro(Vec<Ptr>, Ptr),
+}
+
+type Rows = Vec<(String, Vec<(String, Term)>)>;
+
+/// A datatype to declare: its name, the sort that stands for it until then, its constructors, and the sorts its
+/// generic parameters stand for.
+struct Pending {
+    name: String,
+    forward: Ptr,
+    rows: Rows,
+    parameters: HashMap<String, Term>,
+}
+
+extern "C" fn ignore(_: Ptr, _: c_int) {}
+
+pub(crate) struct Builder {
+    c: Ptr,
+    solver: Ptr,
+    sorts: HashMap<String, Ptr>,
+    generics: HashMap<String, (Vec<String>, Term)>,
+    instances: HashMap<(String, Vec<Ptr>), Ptr>,
+    data: HashMap<Ptr, Data>,
+    constructors: HashMap<String, Constructor>,
+    globals: HashMap<String, Global>,
+    bound: Vec<(String, Ptr)>,
+    /// The constants each open scope declares, whose values show how a law fails.
+    scopes: Vec<Vec<(String, Ptr)>>,
+    /// The sorts that stand for a datatype not yet declared.
+    open: HashSet<Ptr>,
+    pending: Vec<Pending>,
+}
+
+fn text(pointer: *const c_char) -> String {
+    if pointer.is_null() {
+        return String::new();
+    }
+    // SAFETY: Z3 returns a C string it owns until its next call.
+    unsafe { CStr::from_ptr(pointer) }.to_string_lossy().into_owned()
+}
+
+fn c_string(value: &str) -> CString {
+    CString::new(value.replace('\0', "")).unwrap_or_default()
+}
+
+fn count(items: &[Ptr]) -> c_uint {
+    items.len() as c_uint
+}
+
+impl Builder {
+    pub(crate) fn new(rlimit: u32, timeout: u32) -> Builder {
+        // SAFETY: each handle comes from the call that makes it, and lives as long as the context.
+        unsafe {
+            let config = Z3_mk_config();
+            Z3_set_param_value(config, c"model".as_ptr(), c"true".as_ptr());
+            let c = Z3_mk_context(config);
+            Z3_del_config(config);
+            Z3_set_error_handler(c, Some(ignore));
+            let solver = Z3_mk_solver(c);
+            Z3_solver_inc_ref(c, solver);
+            let params = Z3_mk_params(c);
+            Z3_params_inc_ref(c, params);
+            Z3_params_set_uint(c, params, Z3_mk_string_symbol(c, c"rlimit".as_ptr()), rlimit);
+            Z3_params_set_uint(c, params, Z3_mk_string_symbol(c, c"timeout".as_ptr()), timeout);
+            Z3_solver_set_params(c, solver, params);
+            Z3_params_dec_ref(c, params);
+            let sorts = [("Bool", Z3_mk_bool_sort(c)), ("Int", Z3_mk_int_sort(c)), ("String", Z3_mk_string_sort(c))]
+                .into_iter()
+                .map(|(name, sort)| (name.to_owned(), sort))
+                .collect();
+
+            Builder {
+                c,
+                solver,
+                sorts,
+                generics: HashMap::new(),
+                instances: HashMap::new(),
+                data: HashMap::new(),
+                constructors: HashMap::new(),
+                globals: HashMap::new(),
+                bound: Vec::new(),
+                scopes: vec![Vec::new()],
+                open: HashSet::new(),
+                pending: Vec::new(),
+            }
+        }
+    }
+
+    fn symbol(&self, name: &str) -> Ptr {
+        // SAFETY: Z3 copies the name.
+        unsafe { Z3_mk_string_symbol(self.c, c_string(name).as_ptr()) }
+    }
+
+    fn made(&self, term: Ptr, what: &str) -> Result<Ptr, String> {
+        if !term.is_null() {
+            return Ok(term);
+        }
+        // SAFETY: the context is live.
+        let why = unsafe { text(Z3_get_error_msg(self.c, Z3_get_error_code(self.c))) };
+
+        Err(format!("Z3 refused {what}: {why}"))
+    }
+
+    fn sort_of(&self, term: Ptr) -> Ptr {
+        // SAFETY: a term of this context.
+        unsafe { Z3_get_sort(self.c, term) }
+    }
+
+    /// The sort `term` names. `names` holds the sorts a generic datatype's parameters stand for.
+    fn sort(&mut self, term: &Term, names: &HashMap<String, Term>) -> Result<Ptr, String> {
+        match term {
+            Term::Atom(name) => {
+                if let Some(of) = names.get(&**name) {
+                    return self.sort(of, &HashMap::new());
+                }
+                self.sorts.get(&**name).copied().ok_or_else(|| format!("no sort {name}"))
+            }
+            Term::List(items) => {
+                let head = items.first().and_then(Term::name).ok_or("a sort with no head")?;
+                let arguments: Vec<Term> = items[1..].iter().map(|item| resolved(item, names)).collect();
+                if head == "Seq" {
+                    let element = self.sort(&arguments[0], &HashMap::new())?;
+                    // SAFETY: a sort of this context.
+                    let sort = unsafe { Z3_mk_seq_sort(self.c, element) };
+                    if self.open.contains(&element) {
+                        self.open.insert(sort);
+                    }
+                    return Ok(sort);
+                }
+                let sorts: Vec<Ptr> =
+                    arguments.iter().map(|item| self.sort(item, &HashMap::new())).collect::<Result<_, _>>()?;
+                self.instance(head, &arguments, sorts)
+            }
+        }
+    }
+
+    /// The datatype of the generic `head` at `arguments`, declared on its first use.
+    fn instance(&mut self, head: &str, arguments: &[Term], sorts: Vec<Ptr>) -> Result<Ptr, String> {
+        let key = (head.to_owned(), sorts);
+        if let Some(found) = self.instances.get(&key) {
+            return Ok(*found);
+        }
+        let (parameters, body) = self.generics.get(head).cloned().ok_or_else(|| format!("no datatype {head}"))?;
+        let parameters: HashMap<String, Term> = parameters.into_iter().zip(arguments.iter().cloned()).collect();
+        let written = arguments.iter().map(ToString::to_string).collect::<Vec<_>>().join(" ");
+        let name = format!("{head}<{written}>");
+        let over_open = key.1.iter().any(|sort| self.open.contains(sort));
+        // SAFETY: a forward reference Z3 resolves when the datatype of this name is declared.
+        let forward = unsafe { Z3_mk_datatype_sort(self.c, self.symbol(&name), 0, std::ptr::null()) };
+        self.instances.insert(key.clone(), forward);
+        let waiting = Pending { name, forward, rows: rows(&body)?, parameters };
+        if over_open {
+            // It is declared with the datatype it is over, in one group.
+            self.open.insert(forward);
+            self.walk(&waiting)?;
+            self.pending.push(waiting);
+            return Ok(forward);
+        }
+        let outer = std::mem::take(&mut self.pending);
+        let open = std::mem::take(&mut self.open);
+        let sort = self.declare(waiting);
+        self.pending = outer;
+        self.open = open;
+
+        sort
+    }
+
+    /// Declares each instance a datatype's fields name, before the datatype itself.
+    fn walk(&mut self, waiting: &Pending) -> Result<(), String> {
+        for (_, fields) in &waiting.rows {
+            for (_, of) in fields {
+                self.sort(of, &waiting.parameters)?;
+            }
+        }
+
+        Ok(())
+    }
+
+    /// Declares `first` and each datatype waiting with it, and returns the sort of `first`.
+    fn declare(&mut self, first: Pending) -> Result<Ptr, String> {
+        self.open.insert(first.forward);
+        self.walk(&first)?;
+        let mut group = vec![first];
+        group.append(&mut self.pending);
+
+        let mut names = Vec::new();
+        let mut lists = Vec::new();
+        let mut made = Vec::new();
+        for waiting in &group {
+            names.push(self.symbol(&waiting.name));
+            let mut constructors = Vec::new();
+            for (constructor, fields) in &waiting.rows {
+                let field_names: Vec<Ptr> = fields.iter().map(|(field, _)| self.symbol(field)).collect();
+                let sorts: Vec<Ptr> =
+                    fields.iter().map(|(_, of)| self.sort(of, &waiting.parameters)).collect::<Result<_, _>>()?;
+                let mut references = vec![0 as c_uint; fields.len()];
+                let tester = self.symbol(&format!("is-{constructor}"));
+                // SAFETY: the arrays each hold one entry for each field.
+                let handle = unsafe {
+                    Z3_mk_constructor(
+                        self.c,
+                        self.symbol(constructor),
+                        tester,
+                        count(&field_names),
+                        field_names.as_ptr(),
+                        sorts.as_ptr(),
+                        references.as_mut_ptr(),
+                    )
+                };
+                constructors.push(self.made(handle, "a constructor")?);
+            }
+            // SAFETY: the constructors of this context.
+            lists.push(unsafe { Z3_mk_constructor_list(self.c, count(&constructors), constructors.as_ptr()) });
+            made.push(constructors);
+        }
+        let mut sorts = vec![std::ptr::null_mut(); group.len()];
+        // SAFETY: one name, sort and list for each datatype of the group.
+        unsafe { Z3_mk_datatypes(self.c, count(&names), names.as_ptr(), sorts.as_mut_ptr(), lists.as_mut_ptr()) };
+        let first = self.made(sorts[0], "a datatype")?;
+
+        for ((waiting, constructors), sort) in group.iter().zip(&made).zip(&sorts) {
+            let mut data = Data::default();
+            for ((constructor, fields), handle) in waiting.rows.iter().zip(constructors) {
+                let (mut function, mut tester) = (std::ptr::null_mut(), std::ptr::null_mut());
+                let mut accessors = vec![std::ptr::null_mut(); fields.len()];
+                // SAFETY: room for one accessor of each field.
+                unsafe {
+                    Z3_query_constructor(
+                        self.c,
+                        *handle,
+                        fields.len() as c_uint,
+                        &raw mut function,
+                        &raw mut tester,
+                        accessors.as_mut_ptr(),
+                    );
+                    Z3_del_constructor(self.c, *handle);
+                }
+                let found = Constructor { function, tester };
+                data.constructors.insert(constructor.clone(), found);
+                self.constructors.insert(constructor.clone(), found);
+                for ((field, _), accessor) in fields.iter().zip(&accessors) {
+                    data.accessors.insert(field.clone(), *accessor);
+                }
+                data.fields.insert(constructor.clone(), accessors);
+            }
+            self.data.insert(*sort, data);
+        }
+        for list in lists {
+            // SAFETY: a list made above.
+            unsafe { Z3_del_constructor_list(self.c, list) };
+        }
+        // Later uses name the declared sorts, not the references that stood for them.
+        let declared: HashMap<Ptr, Ptr> =
+            group.iter().zip(&sorts).map(|(waiting, sort)| (waiting.forward, *sort)).collect();
+        let real = |sort: Ptr| declared.get(&sort).copied().unwrap_or(sort);
+        self.instances = std::mem::take(&mut self.instances)
+            .into_iter()
+            .map(|((head, arguments), sort)| ((head, arguments.into_iter().map(real).collect()), real(sort)))
+            .collect();
+
+        Ok(first)
+    }
+
+    fn datatype(&mut self, name: &str, body: &Term) -> Result<(), String> {
+        if let Some([head, parameters, constructors]) = body.items()
+            && head.name() == Some("par")
+        {
+            let parameters =
+                parameters.items().into_iter().flatten().filter_map(|item| item.name().map(str::to_owned)).collect();
+            self.generics.insert(name.to_owned(), (parameters, constructors.clone()));
+            return Ok(());
+        }
+        // SAFETY: a forward reference Z3 resolves when the datatype of this name is declared.
+        let forward = unsafe { Z3_mk_datatype_sort(self.c, self.symbol(name), 0, std::ptr::null()) };
+        self.sorts.insert(name.to_owned(), forward);
+        let waiting = Pending { name: name.to_owned(), forward, rows: rows(body)?, parameters: HashMap::new() };
+        let sort = self.declare(waiting)?;
+        self.sorts.insert(name.to_owned(), sort);
+        self.open.clear();
+
+        Ok(())
+    }
+
+    fn app(&mut self, function: Ptr, arguments: &[Ptr]) -> Result<Ptr, String> {
+        // SAFETY: a function and terms of this context.
+        let term = unsafe { Z3_mk_app(self.c, function, count(arguments), arguments.as_ptr()) };
+        self.made(term, "an application")
+    }
+
+    /// A parameter or bound name's own constant, apart from every other.
+    fn fresh(&mut self, name: &str, sort: Ptr) -> Ptr {
+        // SAFETY: Z3 copies the prefix.
+        unsafe { Z3_mk_fresh_const(self.c, c_string(name).as_ptr(), sort) }
+    }
+
+    /// Binds each `(name sort)` of `rows` to its own constant.
+    fn bind(&mut self, rows: &Term) -> Result<Vec<Ptr>, String> {
+        let mut constants = Vec::new();
+        for row in rows.items().into_iter().flatten() {
+            let Some([Term::Atom(name), of]) = row.items() else {
+                return Err("a binding with no sort".to_owned());
+            };
+            let sort = self.sort(of, &HashMap::new())?;
+            let constant = self.fresh(name, sort);
+            self.bound.push((name.to_string(), constant));
+            constants.push(constant);
+        }
+
+        Ok(constants)
+    }
+
+    fn term(&mut self, term: &Term) -> Result<Ptr, String> {
+        match term {
+            Term::Atom(name) => self.name(name),
+            Term::List(items) => self.form(term, items),
+        }
+    }
+
+    fn terms(&mut self, items: &[Term]) -> Result<Vec<Ptr>, String> {
+        items.iter().map(|item| self.term(item)).collect()
+    }
+
+    fn name(&mut self, name: &str) -> Result<Ptr, String> {
+        if let Some((_, value)) = self.bound.iter().rev().find(|(bound, _)| bound == name) {
+            return Ok(*value);
+        }
+        match self.globals.get(name) {
+            Some(Global::Constant(value)) => return Ok(*value),
+            Some(Global::Macro(parameters, body)) if parameters.is_empty() => return Ok(*body),
+            Some(Global::Function(function)) => {
+                let function = *function;
+                return self.app(function, &[]);
+            }
+            _ => {}
+        }
+        if let Some(constructor) = self.constructors.get(name) {
+            let function = constructor.function;
+            return self.app(function, &[]);
+        }
+        // SAFETY: the context is live, and Z3 copies each string.
+        let value = unsafe {
+            match name {
+                "true" => Z3_mk_true(self.c),
+                "false" => Z3_mk_false(self.c),
+                _ if name.starts_with('"') => {
+                    let written = name[1..name.len() - 1].replace("\"\"", "\"");
+                    Z3_mk_string(self.c, c_string(&written).as_ptr())
+                }
+                _ if name.bytes().all(|byte| byte.is_ascii_digit()) => {
+                    Z3_mk_numeral(self.c, c_string(name).as_ptr(), self.sorts["Int"])
+                }
+                _ => return Err(format!("no name {name}")),
+            }
+        };
+        self.made(value, "a value")
+    }
+
+    fn constructor(&self, sort: Ptr, name: &str) -> Option<Constructor> {
+        self.data.get(&sort)?.constructors.get(name).copied()
+    }
+
+    fn found(&self, sort: Ptr, name: &str) -> Result<Constructor, String> {
+        self.constructor(sort, name).ok_or_else(|| format!("no constructor {name}"))
+    }
+
+    fn form(&mut self, whole: &Term, items: &[Term]) -> Result<Ptr, String> {
+        let Some(head) = items.first() else {
+            return Err("an empty term".to_owned());
+        };
+        if let Some(head) = head.items() {
+            return match head {
+                [under, is, constructor] if under.name() == Some("_") && is.name() == Some("is") => {
+                    let value = self.term(&items[1])?;
+                    let sort = self.sort_of(value);
+                    let found = self.found(sort, constructor.name().unwrap_or_default())?;
+                    self.app(found.tester, &[value])
+                }
+                [under, name, of] if under.name() == Some("as") => {
+                    let sort = self.sort(of, &HashMap::new())?;
+                    let arguments = self.terms(&items[1..])?;
+                    let found = self.found(sort, name.name().unwrap_or_default())?;
+                    self.app(found.function, &arguments)
+                }
+                _ => Err(format!("no head {}", items[0])),
+            };
+        }
+        match head.name().unwrap_or_default() {
+            "as" => {
+                let sort = self.sort(&items[2], &HashMap::new())?;
+                let name = items[1].name().unwrap_or_default();
+                if name == "seq.empty" {
+                    // SAFETY: a sequence sort of this context.
+                    let value = unsafe { Z3_mk_seq_empty(self.c, sort) };
+                    return self.made(value, "an empty sequence");
+                }
+                match self.constructor(sort, name) {
+                    Some(found) => self.app(found.function, &[]),
+                    None => self.name(name),
+                }
+            }
+            "let" => {
+                let mark = self.bound.len();
+                let mut bound = Vec::new();
+                for row in items[1].items().into_iter().flatten() {
+                    let Some([Term::Atom(name), value]) = row.items() else {
+                        return Err("a let with no value".to_owned());
+                    };
+                    bound.push((name.to_string(), self.term(value)?));
+                }
+                self.bound.extend(bound);
+                let body = self.term(&items[2]);
+                self.bound.truncate(mark);
+                body
+            }
+            quantifier @ ("forall" | "exists") => self.quantified(quantifier == "forall", &items[1], &items[2]),
+            "!" => self.term(&items[1]),
+            "match" => self.matched(&items[1], &items[2]),
+            head => {
+                let arguments = self.terms(&items[1..])?;
+                self.operation(head, whole, &arguments)
+            }
+        }
+    }
+
+    fn quantified(&mut self, every: bool, rows: &Term, mut body: &Term) -> Result<Ptr, String> {
+        let mark = self.bound.len();
+        let constants = self.bind(rows)?;
+        let mut patterns = Vec::new();
+        if let Some([bang, inner, rest @ ..]) = body.items()
+            && bang.name() == Some("!")
+        {
+            body = inner;
+            for pair in rest.chunks(2) {
+                if let [key, value] = pair
+                    && key.name() == Some(":pattern")
+                {
+                    let terms = self.terms(value.items().unwrap_or_default())?;
+                    // SAFETY: terms of this context.
+                    let pattern = unsafe { Z3_mk_pattern(self.c, count(&terms), terms.as_ptr()) };
+                    patterns.push(self.made(pattern, "a pattern")?);
+                }
+            }
+        }
+        let body = self.term(body)?;
+        self.bound.truncate(mark);
+        let make = if every { Z3_mk_forall_const } else { Z3_mk_exists_const };
+        let (n, m) = (count(&constants), count(&patterns));
+        // SAFETY: constants, patterns and a body of this context.
+        let term = unsafe { make(self.c, 0, n, constants.as_ptr(), m, patterns.as_ptr(), body) };
+
+        self.made(term, "a quantifier")
+    }
+
+    /// The arm whose pattern the subject matches, as a chain of tests that ends in the last arm.
+    fn matched(&mut self, subject: &Term, arms: &Term) -> Result<Ptr, String> {
+        let subject = self.term(subject)?;
+        let sort = self.sort_of(subject);
+        let mut chosen = Vec::new();
+        for arm in arms.items().unwrap_or_default() {
+            let Some([pattern, body]) = arm.items() else {
+                return Err("an arm with no body".to_owned());
+            };
+            let mark = self.bound.len();
+            let test = match pattern {
+                Term::Atom(name) => match self.constructor(sort, name) {
+                    Some(found) => Some(self.app(found.tester, &[subject])?),
+                    None => {
+                        self.bound.push((name.to_string(), subject));
+                        None
+                    }
+                },
+                Term::List(parts) => {
+                    let name = parts.first().and_then(Term::name).unwrap_or_default();
+                    let found = self.found(sort, name)?;
+                    let accessors = self.data.get(&sort).and_then(|data| data.fields.get(name)).cloned();
+                    for (part, accessor) in parts[1..].iter().zip(accessors.unwrap_or_default()) {
+                        let value = self.app(accessor, &[subject])?;
+                        self.bound.push((part.name().unwrap_or_default().to_owned(), value));
+                    }
+                    Some(self.app(found.tester, &[subject])?)
+                }
+            };
+            let body = self.term(body);
+            self.bound.truncate(mark);
+            chosen.push((test, body?));
+        }
+        let Some((_, mut value)) = chosen.pop() else {
+            return Err("a match with no arm".to_owned());
+        };
+        for (test, then) in chosen.into_iter().rev() {
+            value = match test {
+                // SAFETY: a test and two values of one sort.
+                Some(test) => self.made(unsafe { Z3_mk_ite(self.c, test, then, value) }, "a match")?,
+                None => then,
+            };
+        }
+
+        Ok(value)
+    }
+
+    fn operation(&mut self, head: &str, whole: &Term, arguments: &[Ptr]) -> Result<Ptr, String> {
+        if let Some(found) = self.globals.get(head).cloned() {
+            return match found {
+                Global::Function(function) => self.app(function, arguments),
+                Global::Macro(parameters, body) => {
+                    let n = count(&parameters);
+                    // SAFETY: one argument of the parameter's sort for each parameter.
+                    let term = unsafe { Z3_substitute(self.c, body, n, parameters.as_ptr(), arguments.as_ptr()) };
+                    self.made(term, "a call")
+                }
+                Global::Constant(_) => Err(format!("{head} takes no argument")),
+            };
+        }
+        if let Some(first) = arguments.first().copied() {
+            // A constructor or an accessor of the datatype of its argument, or of a generic one over it.
+            let sort = self.sort_of(first);
+            match head {
+                "ok" | "some" => {
+                    let generic = if head == "ok" { "Res" } else { "Option" };
+                    let of = self.named(sort)?;
+                    let instance = self.instance(generic, &[of], vec![sort])?;
+                    let found = self.found(instance, head)?;
+                    return self.app(found.function, arguments);
+                }
+                "Map.mk" => {
+                    let values = self.sort_of(arguments[1]);
+                    let (keys, values) = (self.element(sort)?, self.element(values)?);
+                    let of = [self.named(keys)?, self.named(values)?];
+                    let instance = self.instance("Map", &of, vec![keys, values])?;
+                    let found = self.found(instance, head)?;
+                    return self.app(found.function, arguments);
+                }
+                _ => {}
+            }
+            if let Some(accessor) = self.data.get(&sort).and_then(|data| data.accessors.get(head)).copied() {
+                return self.app(accessor, arguments);
+            }
+        }
+        if let Some(constructor) = self.constructors.get(head) {
+            let function = constructor.function;
+            return self.app(function, arguments);
+        }
+        let c = self.c;
+        let n = count(arguments);
+        let array = arguments.as_ptr();
+        let at = |index: usize| arguments.get(index).copied().ok_or_else(|| format!("too few arguments in {whole}"));
+        // SAFETY: terms of this context, as many as each call takes.
+        let term = unsafe {
+            match head {
+                "and" => Z3_mk_and(c, n, array),
+                "or" => Z3_mk_or(c, n, array),
+                "not" => Z3_mk_not(c, at(0)?),
+                "=>" => Z3_mk_implies(c, at(0)?, at(1)?),
+                "=" if arguments.len() == 2 => Z3_mk_eq(c, at(0)?, at(1)?),
+                "distinct" => Z3_mk_distinct(c, n, array),
+                "ite" => Z3_mk_ite(c, at(0)?, at(1)?, at(2)?),
+                "+" => Z3_mk_add(c, n, array),
+                "-" if arguments.len() == 1 => Z3_mk_unary_minus(c, at(0)?),
+                "-" => Z3_mk_sub(c, n, array),
+                "*" => Z3_mk_mul(c, n, array),
+                "div" => Z3_mk_div(c, at(0)?, at(1)?),
+                "mod" => Z3_mk_mod(c, at(0)?, at(1)?),
+                "<" => Z3_mk_lt(c, at(0)?, at(1)?),
+                "<=" => Z3_mk_le(c, at(0)?, at(1)?),
+                ">" => Z3_mk_gt(c, at(0)?, at(1)?),
+                ">=" => Z3_mk_ge(c, at(0)?, at(1)?),
+                "str.from_int" => Z3_mk_int_to_str(c, at(0)?),
+                "str.to_int" => Z3_mk_str_to_int(c, at(0)?),
+                "str.++" | "seq.++" => Z3_mk_seq_concat(c, n, array),
+                "str.len" | "seq.len" => Z3_mk_seq_length(c, at(0)?),
+                "seq.nth" => Z3_mk_seq_nth(c, at(0)?, at(1)?),
+                "str.at" | "seq.at" => Z3_mk_seq_at(c, at(0)?, at(1)?),
+                "seq.unit" => Z3_mk_seq_unit(c, at(0)?),
+                "str.contains" | "seq.contains" => Z3_mk_seq_contains(c, at(0)?, at(1)?),
+                "str.indexof" | "seq.indexof" => Z3_mk_seq_index(c, at(0)?, at(1)?, at(2)?),
+                "str.prefixof" | "seq.prefixof" => Z3_mk_seq_prefix(c, at(0)?, at(1)?),
+                "str.suffixof" | "seq.suffixof" => Z3_mk_seq_suffix(c, at(0)?, at(1)?),
+                "str.substr" | "seq.extract" => Z3_mk_seq_extract(c, at(0)?, at(1)?, at(2)?),
+                "seq.update" => {
+                    // The sequence with the one element at the place in the place of the one there, where it has one.
+                    let (list, place, unit) = (at(0)?, at(1)?, at(2)?);
+                    let int = self.sorts["Int"];
+                    let one = Z3_mk_numeral(c, c"1".as_ptr(), int);
+                    let zero = Z3_mk_numeral(c, c"0".as_ptr(), int);
+                    let length = Z3_mk_seq_length(c, list);
+                    let after = [place, one];
+                    let after = Z3_mk_add(c, 2, after.as_ptr());
+                    let rest = [length, after];
+                    let rest = Z3_mk_sub(c, 2, rest.as_ptr());
+                    let parts =
+                        [Z3_mk_seq_extract(c, list, zero, place), unit, Z3_mk_seq_extract(c, list, after, rest)];
+                    let replaced = Z3_mk_seq_concat(c, 3, parts.as_ptr());
+                    let inside = [Z3_mk_le(c, zero, place), Z3_mk_lt(c, place, length)];
+                    Z3_mk_ite(c, Z3_mk_and(c, 2, inside.as_ptr()), replaced, list)
+                }
+                _ => return Err(format!("no operation {head}")),
+            }
+        };
+
+        self.made(term, head)
+    }
+
+    /// The element sort of the sequence sort `sort`.
+    fn element(&self, sort: Ptr) -> Result<Ptr, String> {
+        // SAFETY: a sort of this context.
+        let element = unsafe { Z3_get_seq_sort_basis(self.c, sort) };
+        self.made(element, "an element")
+    }
+
+    /// The text that names `sort`, for the datatypes made over it.
+    fn named(&mut self, sort: Ptr) -> Result<Term, String> {
+        if let Some((name, _)) = self.sorts.iter().find(|(_, found)| **found == sort) {
+            return Ok(Term::atom(name));
+        }
+        if let Some(((head, sorts), _)) = self.instances.iter().find(|(_, found)| **found == sort) {
+            let (head, sorts) = (head.clone(), sorts.clone());
+            let mut items = vec![Term::atom(&head)];
+            for sort in sorts {
+                items.push(self.named(sort)?);
+            }
+            return Ok(Term::list(items));
+        }
+        let element = self.element(sort)?;
+
+        Ok(Term::list(vec![Term::atom("Seq"), self.named(element)?]))
+    }
+
+    pub(crate) fn command(&mut self, command: &Term) -> Result<(), String> {
+        let items = command.items().ok_or("a command that is a name")?;
+        let name = items.get(1).and_then(Term::name).unwrap_or_default();
+        match command.head().unwrap_or_default() {
+            "set-logic" | "set-option" => {}
+            "push" => {
+                // SAFETY: the solver of this context.
+                unsafe { Z3_solver_push(self.c, self.solver) };
+                self.scopes.push(Vec::new());
+            }
+            "pop" => {
+                // SAFETY: a scope was pushed.
+                unsafe { Z3_solver_pop(self.c, self.solver, 1) };
+                for (name, _) in self.scopes.pop().unwrap_or_default() {
+                    self.globals.remove(&name);
+                }
+            }
+            "declare-sort" => {
+                // SAFETY: a new sort of this context.
+                let sort = unsafe { Z3_mk_uninterpreted_sort(self.c, self.symbol(name)) };
+                self.sorts.insert(name.to_owned(), sort);
+            }
+            "define-sort" => {
+                let sort = self.sort(&items[3], &HashMap::new())?;
+                self.sorts.insert(name.to_owned(), sort);
+            }
+            "declare-datatype" => self.datatype(name, &items[2])?,
+            "declare-const" => {
+                let sort = self.sort(&items[2], &HashMap::new())?;
+                // SAFETY: a sort of this context.
+                let constant = unsafe { Z3_mk_const(self.c, self.symbol(name), sort) };
+                self.globals.insert(name.to_owned(), Global::Constant(constant));
+                if let Some(scope) = self.scopes.last_mut() {
+                    scope.push((name.to_owned(), constant));
+                }
+            }
+            "declare-fun" => {
+                let domain: Vec<Ptr> = items[2]
+                    .items()
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|of| self.sort(of, &HashMap::new()))
+                    .collect::<Result<_, _>>()?;
+                let range = self.sort(&items[3], &HashMap::new())?;
+                let symbol = self.symbol(name);
+                // SAFETY: sorts of this context.
+                let function = unsafe { Z3_mk_func_decl(self.c, symbol, count(&domain), domain.as_ptr(), range) };
+                self.globals.insert(name.to_owned(), Global::Function(function));
+            }
+            "define-fun" => {
+                let mark = self.bound.len();
+                let parameters = self.bind(&items[2])?;
+                let body = self.term(&items[4]);
+                self.bound.truncate(mark);
+                self.globals.insert(name.to_owned(), Global::Macro(parameters, body?));
+            }
+            "define-fun-rec" => {
+                let mark = self.bound.len();
+                let mut parameters = self.bind(&items[2])?;
+                let domain: Vec<Ptr> = parameters.iter().map(|parameter| self.sort_of(*parameter)).collect();
+                let range = self.sort(&items[3], &HashMap::new())?;
+                let symbol = self.symbol(name);
+                // SAFETY: sorts of this context.
+                let function = unsafe { Z3_mk_rec_func_decl(self.c, symbol, count(&domain), domain.as_ptr(), range) };
+                self.globals.insert(name.to_owned(), Global::Function(function));
+                let body = self.term(&items[4]);
+                self.bound.truncate(mark);
+                let body = body?;
+                // SAFETY: the function's own parameters and a body of its range.
+                unsafe { Z3_add_rec_def(self.c, function, count(&parameters), parameters.as_mut_ptr(), body) };
+            }
+            "assert" => {
+                let claim = self.term(&items[1])?;
+                // SAFETY: a term of this context.
+                unsafe { Z3_solver_assert(self.c, self.solver, claim) };
+            }
+            other => return Err(format!("no command {other}")),
+        }
+
+        Ok(())
+    }
+
+    pub(crate) fn check(&mut self) -> Answer {
+        // SAFETY: the solver of this context, its model while this call reads it.
+        unsafe {
+            match Z3_solver_check(self.c, self.solver) {
+                UNSAT => Answer::Proven,
+                SAT => {
+                    let model = Z3_solver_get_model(self.c, self.solver);
+                    if model.is_null() {
+                        return Answer::Broken(String::new());
+                    }
+                    Z3_model_inc_ref(self.c, model);
+                    let mut values = Vec::new();
+                    for (name, constant) in self.scopes.last().into_iter().flatten() {
+                        let mut value = std::ptr::null_mut();
+                        if Z3_model_eval(self.c, model, *constant, true, &raw mut value) {
+                            let written = text(Z3_ast_to_string(self.c, value)).replace('\n', " ");
+                            values.push(format!("{name} = {written}"));
+                        }
+                    }
+                    Z3_model_dec_ref(self.c, model);
+                    Answer::Broken(values.join("\n"))
+                }
+                _ => Answer::Unknown(text(Z3_solver_get_reason_unknown(self.c, self.solver))),
+            }
+        }
+    }
+}
+
+impl Drop for Builder {
+    fn drop(&mut self) {
+        // SAFETY: the solver and then its context, neither used again.
+        unsafe {
+            Z3_solver_dec_ref(self.c, self.solver);
+            Z3_del_context(self.c);
+        }
+    }
+}
+
+/// `term` with each parameter's name in the place of the sort it stands for.
+fn resolved(term: &Term, names: &HashMap<String, Term>) -> Term {
+    match term {
+        Term::Atom(name) => names.get(&**name).cloned().unwrap_or_else(|| term.clone()),
+        Term::List(items) => Term::list(items.iter().map(|item| resolved(item, names)).collect()),
+    }
+}
+
+/// Each constructor of a datatype's body, with its fields.
+fn rows(body: &Term) -> Result<Rows, String> {
+    body.items()
+        .ok_or("a datatype with no constructors")?
+        .iter()
+        .map(|row| {
+            let items = row.items().ok_or("a constructor that is a name")?;
+            let name = items.first().and_then(Term::name).ok_or("a constructor with no name")?;
+            let fields = items[1..]
+                .iter()
+                .map(|field| match field.items() {
+                    Some([Term::Atom(field), of]) => Ok((field.to_string(), of.clone())),
+                    _ => Err("a field with no sort".to_owned()),
+                })
+                .collect::<Result<_, _>>()?;
+
+            Ok((name.to_owned(), fields))
+        })
+        .collect()
+}

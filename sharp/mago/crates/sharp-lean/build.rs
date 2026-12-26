@@ -21,6 +21,13 @@ use sha2::Digest;
 use sha2::Sha256;
 
 fn main() {
+    // PROTOTYPE, never for master: the Z3 release the law solver links.
+    let z3 = std::path::Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap_or_default())
+        .join("../../../build/proto/z3-550/z3-5.5.0-x64-glibc-2.43/bin");
+    println!("cargo:rustc-link-search=native={}", z3.display());
+    println!("cargo:rustc-link-lib=static=z3");
+    println!("cargo:rustc-link-lib=dylib=stdc++");
+
     let manifest = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").expect("cargo sets CARGO_MANIFEST_DIR"));
     let out = PathBuf::from(std::env::var_os("OUT_DIR").expect("cargo sets OUT_DIR"));
     let source = manifest.join("lean");
