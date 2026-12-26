@@ -356,7 +356,49 @@ pub struct CompiledFiles {
 struct StoredTranslation {
     key: [u8; 16],
     answers: [u8; 32],
+    #[serde(with = "whole_bytes")]
     bytes: Vec<u8>,
+}
+
+/// A `Vec<u8>` the record holds, written and read in one copy, where serde takes a `Vec` one byte at a time.
+mod whole_bytes {
+    pub(super) fn serialize<S>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_bytes(bytes)
+    }
+
+    pub(super) fn deserialize<'de, D>(deserializer: D) -> Result<Vec<u8>, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct Bytes;
+
+        impl serde::de::Visitor<'_> for Bytes {
+            type Value = Vec<u8>;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("the bytes of a record")
+            }
+
+            fn visit_bytes<E>(self, bytes: &[u8]) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(bytes.to_vec())
+            }
+
+            fn visit_byte_buf<E>(self, bytes: Vec<u8>) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(bytes)
+            }
+        }
+
+        deserializer.deserialize_byte_buf(Bytes)
+    }
 }
 
 impl StoredTranslation {
@@ -635,31 +677,7 @@ impl<'de> Deserialize<'de> for StoredFile {
     where
         D: serde::Deserializer<'de>,
     {
-        struct Bytes;
-
-        impl serde::de::Visitor<'_> for Bytes {
-            type Value = Vec<u8>;
-
-            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("the bytes of a compiled file")
-            }
-
-            fn visit_bytes<E>(self, bytes: &[u8]) -> Result<Self::Value, E>
-            where
-                E: serde::de::Error,
-            {
-                Ok(bytes.to_vec())
-            }
-
-            fn visit_byte_buf<E>(self, bytes: Vec<u8>) -> Result<Self::Value, E>
-            where
-                E: serde::de::Error,
-            {
-                Ok(bytes)
-            }
-        }
-
-        let bytes = deserializer.deserialize_byte_buf(Bytes)?;
+        let bytes = whole_bytes::deserialize(deserializer)?;
         let (file, _) =
             bincode::serde::decode_from_slice(&bytes, bincode::config::standard()).map_err(serde::de::Error::custom)?;
 
