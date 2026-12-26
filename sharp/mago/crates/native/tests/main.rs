@@ -4009,3 +4009,96 @@ final class Stamps
 
     Ok(())
 }
+
+/// The line PHP 8.5 prints for the same code.
+#[test]
+fn a_compiled_package_reads_the_default_locale() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br#"<?php
+namespace App;
+
+final class Places
+{
+    public static function run(int $turns): string
+    {
+        $seen = (class_exists(\Locale::class) ? \Locale::getDefault() : 'en') . ' ' . \Locale::getDefault();
+
+        return $seen;
+    }
+}
+"#;
+    let text = Expression::Call(FunctionId(1), vec![int(1)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) =
+        mago_native::php::lower(&[("Places.php", &source[..])], b"App\\Places", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    assert_eq!(String::from_utf8(output.stdout)?, "en_US_POSIX en_US_POSIX\n");
+
+    Ok(())
+}
+
+/// The line PHP 8.5 prints for the same code.
+#[test]
+fn a_compiled_package_calls_nothing_of_a_class_that_is_not_installed() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br#"<?php
+namespace App;
+
+final class Box
+{
+    private ?\Vendor\Gone\Cache $cache = null;
+
+    public function cache(): ?\Vendor\Gone\Cache { return $this->cache; }
+    public static function noted(string &$seen, string $note): string { $seen .= $note; return $note; }
+}
+final class Absent
+{
+    public static function run(int $turns): string
+    {
+        $box = new Box();
+        $seen = '';
+        try {
+            $box->cache()->getPath(Box::noted($seen, 'argument'));
+        } catch (\Error $error) {
+            $seen .= $error->getMessage() . '|';
+        }
+        try {
+            Box::noted($seen, 'before ');
+            $box->cache()->make()->getPath();
+        } catch (\Error $error) {
+            $seen .= $error->getMessage() . '|';
+        }
+        $seen .= ($box->cache()?->getPath() ?? 'null') . '|';
+        $seen .= ($box->cache()?->path ?? 'null') . '|';
+        $seen .= (@$box->cache()->path ?? 'null') . '|';
+        $held = $box->cache();
+        try {
+            $held->getPath();
+        } catch (\Error $error) {
+            $seen .= $error->getMessage();
+        }
+
+        return $seen;
+    }
+}
+"#;
+    let text = Expression::Call(FunctionId(1), vec![int(1)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) =
+        mago_native::php::lower(&[("Absent.php", &source[..])], b"App\\Absent", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    assert_eq!(
+        String::from_utf8(output.stdout)?,
+        "Call to a member function getPath() on null|before Call to a member function make() on null|null|null|null|Call to a member function getPath() on null\n"
+    );
+
+    Ok(())
+}

@@ -79,6 +79,7 @@ pub(super) fn is_runtime_class(name: &[u8]) -> bool {
         b"InfiniteIterator",
         b"IteratorIterator",
         b"LimitIterator",
+        b"Locale",
         b"NoRewindIterator",
         b"RecursiveArrayIterator",
         b"RecursiveCallbackFilterIterator",

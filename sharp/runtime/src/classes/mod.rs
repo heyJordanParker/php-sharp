@@ -11,6 +11,7 @@ pub(crate) mod fixed_array;
 pub(crate) mod heap;
 mod iterator;
 pub(crate) mod linked_list;
+pub(crate) mod locale;
 pub(crate) mod object_storage;
 pub(crate) mod recursive_iterator;
 pub(crate) mod reflection_attribute;
