@@ -2550,6 +2550,9 @@ public class Commands
         }
         this.console.writeLine(`${Json.parse<Map<string, int>>("{}").unwrap().count()}`);
         this.console.writeLine(`${Json.parse<Point>("{\"x\":1,\"y\":2}").unwrap().y}`);
+        this.console.writeLine(Json.encode(typeof(Point).encode(new Point(5, 6))));
+        this.console.writeLine(Json.encode(typeof(Map<string, int>).encode(none)));
+        this.console.writeLine(`${typeof(Point).parse(typeof(Point).encode(new Point(7, 8))).unwrap().y}`);
         this.read("{}");
         this.read("[1,");
         this.read("[1,2]");
@@ -2597,6 +2600,9 @@ a 1
 5 2
 0
 2
+{"x":5,"y":6}
+{}
+8
 expected List<int>, got object Sharp.Map
 Syntax error
 2

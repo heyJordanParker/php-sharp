@@ -124,6 +124,12 @@ fn json_cases() {
         let again = json::json_encode(&value, 0, json::DEPTH).unwrap_or_default();
         case("json_decode", size, Some(&again), || json::json_decode(black_box(text.as_bytes()), json::DEPTH));
         answered!("json_validate", size, |v| flag(v).to_vec(), json::json_validate(black_box(text.as_bytes()), 512));
+        answered!(
+            "storedValue",
+            size,
+            |v| json::json_encode(&v.unwrap(), 0, json::DEPTH).unwrap_or_default(),
+            json::json_stored(black_box(&value))
+        );
     }
 }
 
