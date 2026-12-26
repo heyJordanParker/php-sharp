@@ -1,6 +1,8 @@
 //! PHP's `empty` and `@`, and a `throw` that stands where a value does.
 
 use mago_syntax::cst::Access;
+use mago_syntax::cst::Argument;
+use mago_syntax::cst::ArgumentList;
 use mago_syntax::cst::Call;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::NullSafeMethodCall;
@@ -57,6 +59,27 @@ impl Front<'_> {
         self.raises = true;
 
         Ok((mir::Expression::Throw(Box::new(value), Type::Mixed), Type::Mixed))
+    }
+
+    /// PHP's `exit` and `die`, which end the program.
+    pub(super) fn exited(
+        &mut self,
+        body: &mut Body,
+        expression: &Expression<'_>,
+        list: Option<&ArgumentList<'_>>,
+    ) -> Result<Value, Unsupported> {
+        let status = match list.map(|list| list.arguments.as_slice()).unwrap_or_default() {
+            [] => mir::Expression::Boxed(Type::Int, Box::new(mir::Expression::Int(0))),
+            [Argument::Positional(argument)] if argument.ellipsis.is_none() => {
+                self.value_of(body, argument.value, Type::Mixed)?
+            }
+            [Argument::Named(argument)] if argument.name.value == b"status" => {
+                self.value_of(body, argument.value, Type::Mixed)?
+            }
+            _ => return self.refuse(expression, "This call of `exit`"),
+        };
+
+        Ok((mir::Expression::Runtime("sharp_exit", Type::Mixed, vec![status]), Type::Mixed))
     }
 
     /// PHP's `?->method()` on a value of any type: null where the value is null, and the arguments are then not worked

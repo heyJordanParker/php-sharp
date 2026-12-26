@@ -2517,7 +2517,7 @@ impl<'program> Front<'program> {
             Statement::Foreach(each) => self.each(body, each, written)?,
             Statement::Switch(switch) => self.switched(body, switch, written)?,
             // Only the interpreter runs a script, so only it calls `sharp_echo`.
-            Statement::Echo(echo) if self.script => self.echo(body, echo.values.iter(), written)?,
+            Statement::Echo(echo) => self.echo(body, echo.values.iter(), written)?,
             Statement::EchoTag(echo) if self.script => self.echo(body, echo.values.iter(), written)?,
             Statement::OpeningTag(_) | Statement::ClosingTag(_) if self.script => {}
             Statement::Inline(inline) if self.script => {
@@ -3067,12 +3067,14 @@ impl<'program> Front<'program> {
             Expression::Yield(yielded) if self.script => {
                 return Ok(mir::Statement::Evaluate(self.yielded(body, yielded)?.0));
             }
-            Expression::Construct(Construct::Print(print)) if self.script => {
+            Expression::Construct(Construct::Print(print)) => {
                 let text = self.text_of(body, print.value)?;
                 return Ok(echoed(text));
             }
             Expression::Construct(
-                Construct::Eval(_)
+                Construct::Exit(_)
+                | Construct::Die(_)
+                | Construct::Eval(_)
                 | Construct::Include(_)
                 | Construct::IncludeOnce(_)
                 | Construct::Require(_)
@@ -3483,6 +3485,8 @@ impl<'program> Front<'program> {
                 Ok((mir::Expression::ArrayGet(Box::new(array), key), Type::Mixed))
             }
             // The text runs in the interpreter, which a program that evals links.
+            Expression::Construct(Construct::Exit(exit)) => self.exited(body, expression, exit.arguments.as_ref()),
+            Expression::Construct(Construct::Die(die)) => self.exited(body, expression, die.arguments.as_ref()),
             Expression::Construct(Construct::Eval(eval)) => {
                 let text = self.text_of(body, eval.value)?;
                 self.runs_text = true;

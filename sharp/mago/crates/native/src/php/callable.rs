@@ -65,6 +65,14 @@ impl Front<'_> {
                     Expression::Static(_) if !script => self.classes[self.class].full.to_vec(),
                     _ => return self.refuse(expression, "A closure of a method of `self`, `static` or `parent`"),
                 };
+                let holder = match call.class {
+                    Expression::Self_(_) => Some(self.text),
+                    Expression::Static(_) => Some(self.class),
+                    named => self.class_of_name(named).ok(),
+                };
+                if let Some(holder) = holder.filter(|_| !script) {
+                    self.use_class(holder)?;
+                }
                 if script {
                     ("sharp_callable", vec![text(&[class.as_slice(), b"::", name.value].concat())])
                 } else {
@@ -76,6 +84,7 @@ impl Front<'_> {
             _ => return self.refuse(expression, "A call that leaves only some arguments"),
         };
         self.raises = true;
+        self.computed |= symbol == "sharp_callable_method";
 
         Ok((mir::Expression::Runtime(symbol, Type::Mixed, passed), Type::Mixed))
     }
