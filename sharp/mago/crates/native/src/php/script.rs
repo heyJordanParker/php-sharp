@@ -24,6 +24,8 @@ use mago_syntax::cst::Instantiation;
 use mago_syntax::cst::Literal;
 use mago_syntax::cst::Modifier;
 use mago_syntax::cst::Node;
+use mago_syntax::cst::Property;
+use mago_syntax::cst::PropertyItem;
 use mago_syntax::cst::Statement;
 use mago_syntax::cst::Try;
 use mago_syntax::cst::Variable;
@@ -87,6 +89,16 @@ pub type Made = (mir::ClassId, Option<mir::FunctionId>, Vec<u8>, Vec<Vec<u8>>);
 
 const GLOBALS: &[u8] = b"$GLOBALS";
 
+/// A method or a static property by its name, its visibility's number and the class that declares it.
+pub type Listing = (Vec<u8>, u8, Vec<u8>);
+
+/// The members of a class, an interface or a trait that reflection functions list.
+pub struct Listed {
+    pub class: Vec<u8>,
+    pub methods: Vec<Listing>,
+    pub statics: Vec<Listing>,
+}
+
 /// What a text or a file lowers to. The first function runs the top-level statements.
 pub struct Script {
     pub classes: Vec<mir::Class>,
@@ -99,6 +111,8 @@ pub struct Script {
     pub interfaces: Vec<(Vec<u8>, Vec<Vec<u8>>)>,
     /// The traits it declares.
     pub traits: Vec<Vec<u8>>,
+    /// The members of every class, interface and trait it declares.
+    pub listed: Vec<Listed>,
     /// The methods of those classes, their parents' among them.
     pub methods: Vec<Declaring>,
     /// The variables of the top-level statements, by name with no `$`, and the local of the first function each is.
@@ -326,6 +340,10 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
     }
     let held = front.classes.iter().take(top).filter(|held| held.unit == 0 && held.is_trait);
     let traits = held.map(|held| held.full.to_vec()).collect();
+    let mut listed = Vec::new();
+    for class in (0..top).filter(|at| front.classes[*at].unit == 0) {
+        listed.push(front.listed(class)?);
+    }
     let (classes, mut functions) = front.program(Vec::new())?;
     // Each closure's object is called by name, as `__invoke`.
     for lambda::Lambda { class, invoke, .. } in std::mem::take(&mut front.lambdas) {
@@ -354,6 +372,7 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
         made,
         interfaces,
         traits,
+        listed,
         methods,
         variables,
         caught,
@@ -363,6 +382,62 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
 }
 
 impl<'program> Front<'program> {
+    /// The methods and static properties of the class in PHP's order: its own, then each parent's, then what its
+    /// interfaces declare and it does not.
+    fn listed(&self, class: usize) -> Result<Listed, Unsupported> {
+        let mut chain = vec![class];
+        let mut at = class;
+        while let Some(parent) = self.parent_of(at)? {
+            chain.push(parent);
+            at = parent;
+        }
+        let interfaces = self.closure(class).into_iter().filter(|held| !chain.contains(held));
+        let interfaces: Vec<_> = interfaces.collect();
+        let (mut methods, mut statics) = (Vec::new(), Vec::new());
+        let (mut seen, mut held_statics) = (HashSet::default(), HashSet::default());
+        for &held in chain.iter().chain(&interfaces) {
+            let declared_by = self.classes[held].full.to_vec();
+            let mut members = self.members_of(held);
+            // A class's own members go before those of the traits it uses.
+            members.sort_by_key(|(text, _)| *text != held);
+            for (_, member) in members {
+                match member {
+                    ClassLikeMember::Method(method) => {
+                        let name = method.name.value;
+                        if seen.insert(name.to_ascii_lowercase()) {
+                            let visibility = visibility(method.modifiers.iter());
+                            methods.push((name.to_vec(), visibility, declared_by.clone()));
+                        }
+                    }
+                    ClassLikeMember::Property(Property::Plain(property))
+                        if property.modifiers.iter().any(Modifier::is_static) =>
+                    {
+                        let visibility = visibility(property.modifiers.iter());
+                        for item in property.items.iter() {
+                            let name = match item {
+                                PropertyItem::Abstract(item) => item.variable.name,
+                                PropertyItem::Concrete(item) => item.variable.name,
+                            };
+                            let name = name.strip_prefix(b"$").unwrap_or(name);
+                            if held_statics.insert(name.to_vec()) {
+                                statics.push((name.to_vec(), visibility, declared_by.clone()));
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            if self.classes[held].enumeration.is_some() {
+                let backed =
+                    self.cases_of(held).first().is_some_and(|case| matches!(case.item, EnumCaseItem::Backed(_)));
+                let own: &[&[u8]] = if backed { &[b"cases", b"from", b"tryFrom"] } else { &[b"cases"] };
+                methods.extend(own.iter().map(|name| (name.to_vec(), 0, declared_by.clone())));
+            }
+        }
+
+        Ok(Listed { class: self.classes[class].full.to_vec(), methods, statics })
+    }
+
     /// Whether the property starts as null: a text's, with no default, held as a value of any type. PHP throws where one
     /// with a type is read before it is set, and a text reads null there.
     pub(super) fn starts_null(&self, property: &Field<'_>) -> bool {
@@ -1123,4 +1198,15 @@ fn named_classes<'program>(
         | Hint::Static(_) => false,
         _ => true,
     }
+}
+
+/// PHP's visibility as a number: public, protected, private.
+fn visibility<'modifier>(mut modifiers: impl Iterator<Item = &'modifier Modifier<'modifier>>) -> u8 {
+    let found = modifiers.find_map(|modifier| match modifier {
+        Modifier::Private(_) => Some(2),
+        Modifier::Protected(_) => Some(1),
+        _ => None,
+    });
+
+    found.unwrap_or(0)
 }

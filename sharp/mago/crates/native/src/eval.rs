@@ -21,6 +21,7 @@ use sharp_runtime::mixed::Array;
 use sharp_runtime::mixed::Mixed;
 use sharp_runtime::names;
 use sharp_runtime::names::Kind;
+use sharp_runtime::names::Member;
 use sharp_runtime::names::Slot;
 use sharp_runtime::names::Visibility;
 use sharp_runtime::names::Words;
@@ -182,6 +183,7 @@ fn prepare(script: Script) -> Result<Rc<Prepared>, String> {
         made,
         interfaces,
         traits,
+        listed,
         methods,
         variables,
         caught,
@@ -212,6 +214,12 @@ fn prepare(script: Script) -> Result<Rc<Prepared>, String> {
     prepared.declared_as(identities);
     for name in &traits {
         names::declare_trait(name);
+    }
+    for held in listed {
+        let member =
+            |(name, visibility, declared_by)| Member { name, visibility: visibility_of(visibility), declared_by };
+        let methods = held.methods.into_iter().map(member).collect();
+        names::declare_members(&held.class, methods, held.statics.into_iter().map(member).collect());
     }
     let prepared = Rc::new(prepared);
     declare(&prepared, declared);
