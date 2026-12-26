@@ -577,6 +577,15 @@ fn emit<'context>(
             ];
             builder.build_call(declare_method, &arguments, "")?;
         }
+        // A class of a file that does more than declare is declared when its first use runs the file.
+        // Such a class's name holds two marks, so it splits into three parts.
+        if program.classes.iter().any(|class| class.name.split(|byte| *byte == 1).count() > 2) {
+            let load = module.add_function("sharp_load_files", nothing.fn_type(&[pointer.into()], false), None);
+            let require = module
+                .get_function("sharp_require")
+                .unwrap_or_else(|| module.add_function("sharp_require", nothing.fn_type(&[], false), None));
+            builder.build_call(load, &[require.as_global_value().as_pointer_value().into()], "")?;
+        }
         builder.build_return(None)?;
         names_declared = Some(constructor);
     }
