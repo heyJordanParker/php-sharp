@@ -191,6 +191,18 @@ Goes to: the shell.
 Sees: `sharp debug extension list` prints "No external extensions are configured.", and exits 0.
 Goes to: the shell.
 
+## Read the guide
+Sees: `sharp guide` prints each topic with one line on it, and exits 0. `sharp guide async` prints that topic, and the names of its parts.
+Goes to: the shell.
+
+## Ask for a topic that isn't there
+Sees: `sharp guide asinc` prints "No topic `asinc`. The nearest are: async.", and exits 1.
+Goes to: the shell.
+
+## Learn from a failed build
+Sees: after the errors, one line, as "To read how these work: sharp guide async, sharp guide access-modifiers". It names each topic once, the one with most errors first, and three at most.
+Goes to: the shell.
+
 ## Get shell completions
 Sees: `sharp completions zsh` prints the completion script, and exits 0.
 Goes to: the shell.
