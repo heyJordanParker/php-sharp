@@ -1,9 +1,0 @@
-mod best_practices;
-mod clarity;
-mod consistency;
-mod correctness;
-mod deprecation;
-mod maintainability;
-mod redundancy;
-mod safety;
-mod security;

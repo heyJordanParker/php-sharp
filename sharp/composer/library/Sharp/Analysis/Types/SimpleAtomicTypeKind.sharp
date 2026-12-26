@@ -1,9 +1,0 @@
-namespace Sharp.Analysis.Types;
-
-public enum SimpleAtomicTypeKind : string
-{
-    case Never = "never";
-    case Null = "null";
-    case Void = "void";
-    case Placeholder = "_";
-}
