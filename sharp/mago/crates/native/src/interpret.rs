@@ -17,9 +17,11 @@ use std::sync::atomic::AtomicUsize;
 use sharp_runtime::classes::std_class;
 use sharp_runtime::compiled;
 use sharp_runtime::ending;
+use sharp_runtime::library;
 use sharp_runtime::mixed::Array;
 use sharp_runtime::mixed::Mixed;
 use sharp_runtime::names;
+use sharp_runtime::names::Words;
 use sharp_runtime::shared::Shared;
 use sharp_runtime::throw;
 use sharp_runtime::value::Key;
@@ -685,6 +687,8 @@ const FRAME: usize = 1 << 16;
 /// How `CallNamed` finds what it calls.
 #[derive(Debug, Clone, Copy)]
 enum By {
+    /// The function of a row of the library.
+    Row,
     /// The property a value of any type holds under a name.
     Property,
     /// A write to it.
@@ -1279,6 +1283,17 @@ fn turns(
                         (By::Unpack, _) => {
                             given.iter().for_each(std_class::unpack);
                             Mixed::Null
+                        }
+                        (By::Row, [number, ..]) => {
+                            let number = str::from_utf8(number).ok().and_then(|number| number.parse().ok());
+                            let words: Vec<Words> = given.into_iter().map(Words::new).collect();
+                            // SAFETY: the words hold one holder of each argument, which the call takes.
+                            let answered = unsafe {
+                                library::sharp_library_row(number.ok_or(Fault::Form)?, words.as_ptr(), words.len())
+                            };
+
+                            // SAFETY: the call gives one holder of its result.
+                            unsafe { answered.take() }
                         }
                         (By::Value, _) => {
                             let mut given = given.into_iter();

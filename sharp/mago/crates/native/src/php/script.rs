@@ -225,6 +225,7 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
         used: Vec::new(),
         called: Vec::new(),
         script: true,
+        widened: HashSet::default(),
         scoped: false,
         functions: statements
             .iter()

@@ -2859,6 +2859,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 return Ok(call.try_as_basic_value().basic());
             }
             Expression::Runtime("sharp_call_value", _, arguments) => self.value_called(arguments)?,
+            Expression::Runtime("sharp_library_row", _, arguments) => self.row_called(arguments)?,
             Expression::Runtime("sharp_new_built_in", _, arguments) => self.made_by_name(arguments)?,
             Expression::Runtime(symbol, returns, arguments) => {
                 // A read of a property runs none of the program's code until it warns, so it reads a local where it is:
@@ -3080,16 +3081,35 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         Ok(result)
     }
 
-    /// A call the table of names answers, which takes the holder of each value.
-    fn called_by_name(
-        &mut self,
-        symbol: &str,
-        name: Option<BasicValueEnum<'context>>,
-        values: Vec<BasicValueEnum<'context>>,
-    ) -> Result<BasicValueEnum<'context>, Failure> {
-        let value = value_type(self.context, Type::Mixed);
+    /// Calls the function of the library's row the first value numbers, which takes the holder of each other one.
+    fn row_called(&mut self, arguments: &'body [Expression]) -> Result<BasicValueEnum<'context>, Failure> {
+        let Some((Expression::Int(number), arguments)) = arguments.split_first() else {
+            return Err(Failure::new("a call of the library names no row"));
+        };
+        let number = u64::try_from(*number).map_err(|_| Failure::new("a row's number is below zero"))?;
+        let mark = self.kept.len();
+        let values = self.values(arguments)?;
+        self.kept.truncate(mark);
+        let (held, count) = self.held(values)?;
+        let pointer = self.context.ptr_type(AddressSpace::default());
+        let row = self.context.i32_type();
+        let integer = self.context.i64_type();
+        let function = self.module.get_function("sharp_library_row").unwrap_or_else(|| {
+            let taken = [row.into(), pointer.into(), integer.into()];
+            let signature = value_type(self.context, Type::Mixed).fn_type(&taken, false);
+            self.module.add_function("sharp_library_row", signature, None)
+        });
+        let passed = [row.const_int(number, false).into(), held.into(), integer.const_int(count, false).into()];
+        let result = self.called(function, &passed)?;
+        self.crossed()?;
+
+        Ok(result)
+    }
+
+    /// Stores the values side by side, for a call that takes them as an array, and gives where and how many.
+    fn held(&mut self, values: Vec<BasicValueEnum<'context>>) -> Result<(PointerValue<'context>, u64), Failure> {
         let count = u32::try_from(values.len()).map_err(|_| Failure::new("a call has too many arguments"))?;
-        let run = value.array_type(count);
+        let run = value_type(self.context, Type::Mixed).array_type(count);
         let held = self.room(run.into())?;
         let integer = self.context.i64_type();
         for (place, argument) in (0..).zip(values) {
@@ -3098,12 +3118,26 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             let slot = unsafe { self.builder.build_in_bounds_gep(run, held, &index, "") }?;
             self.builder.build_store(slot, argument)?;
         }
+
+        Ok((held, u64::from(count)))
+    }
+
+    /// A call the table of names answers, which takes the holder of each value.
+    fn called_by_name(
+        &mut self,
+        symbol: &str,
+        name: Option<BasicValueEnum<'context>>,
+        values: Vec<BasicValueEnum<'context>>,
+    ) -> Result<BasicValueEnum<'context>, Failure> {
+        let value = value_type(self.context, Type::Mixed);
+        let (held, count) = self.held(values)?;
+        let integer = self.context.i64_type();
         let pointer = self.context.ptr_type(AddressSpace::default());
         // The class whose method this code is, which decides what it may call.
         let written = self.function.get_name().to_bytes();
         let from = written.windows(2).position(|pair| pair == b"::").map_or(&[][..], |at| &written[..at]);
         let from = self.literal(from);
-        let count = integer.const_int(u64::from(count), false);
+        let count = integer.const_int(count, false);
         let mut passed: Vec<BasicMetadataValueEnum<'context>> = Vec::with_capacity(4);
         passed.extend(name.map(BasicMetadataValueEnum::from));
         passed.extend([BasicMetadataValueEnum::from(held), count.into(), from.into()]);
