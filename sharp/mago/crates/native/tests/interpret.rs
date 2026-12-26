@@ -4802,6 +4802,77 @@ echo Tally::counted(), " ", $one, " ", $total, "\n";"#;
 /// PHP 8.5 prints this line.
 #[cfg(feature = "llvm")]
 #[test]
+fn a_variadic_parameter_takes_the_arguments_left_over() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br#"<?php
+
+function added(int ...$numbers): int
+{
+    $sum = 0;
+    foreach ($numbers as $number) {
+        $sum += $number;
+    }
+
+    return $sum;
+}
+
+class Path
+{
+    private array $parts = [];
+
+    public function __construct(string ...$parts)
+    {
+        $this->parts = $parts;
+    }
+
+    public function join(string $separator, ...$more): string
+    {
+        $said = "";
+        foreach ($this->parts as $part) {
+            $said .= $separator . $part;
+        }
+        foreach ($more as $part) {
+            $said .= $separator . $part;
+        }
+
+        return $said;
+    }
+
+    public static function counted(float ...$numbers): int
+    {
+        return count($numbers);
+    }
+
+    public static function said(int $n): string
+    {
+        $path = new Path("a", "b");
+        $rest = ["x", "y"];
+        $said = $path->join("/", "c") . " " . $path->join("-") . " " . $path->join("+", ...$rest);
+
+        return $said . " " . self::counted(1, 2.5, $n) . " " . self::counted() . " " . added(1, $n, 3);
+    }
+
+    public static function start(string $text): int
+    {
+        eval($text);
+
+        return 0;
+    }
+}
+"#;
+    let text = r#"echo Path::said(5), "\n";"#;
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(text.as_bytes().to_vec())]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Path.php", source)], b"Path", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "/a/b/c -a-b +a+b+x+y 3 0 9\n0\n");
+
+    Ok(())
+}
+
+/// PHP 8.5 prints this line.
+#[cfg(feature = "llvm")]
+#[test]
 fn a_property_with_no_type_is_null_until_it_is_set() -> Result<(), Box<dyn std::error::Error>> {
     let source = b"<?php
 

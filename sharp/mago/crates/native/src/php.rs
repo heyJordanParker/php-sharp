@@ -73,6 +73,7 @@ mod interpolation;
 mod lambda;
 mod library;
 mod magic;
+mod parameters;
 mod reference;
 mod scope;
 mod script;
@@ -1362,13 +1363,7 @@ impl<'program> Front<'program> {
             .parameter_list
             .parameters
             .iter()
-            .map(|parameter| {
-                if parameter.ampersand.is_some() || parameter.ellipsis.is_some() {
-                    return self.refuse(parameter, "A parameter by reference or variadic");
-                }
-
-                self.kind(parameter, parameter.hint.as_ref())
-            })
+            .map(|parameter| self.parameter_kind(parameter))
             .collect::<Result<Vec<_>, _>>();
         let returns = match method.return_type_hint.as_ref().map(|hint| &hint.hint) {
             Some(Hint::Void(_)) => Ok(None),
@@ -1774,7 +1769,7 @@ impl<'program> Front<'program> {
         for (position, (parameter, kind)) in method.parameter_list.parameters.iter().zip(&kinds).enumerate() {
             let local = self.store(&mut body, parameter, parameter.variable.name, *kind)?;
             self.widen(&mut body, parameter.variable.name, &mut statements);
-            if let Some(mask) = self.check_of(parameter.hint.as_ref()) {
+            if let Some(mask) = self.parameter_check(parameter) {
                 let of = self.method_written(class, method);
                 let told = told_argument(&of, parameter, position);
                 let mut checked = self.check(mask, mir::Expression::Local(local), &told);
@@ -3380,6 +3375,24 @@ impl<'program> Front<'program> {
         parameters: &[Kind],
         method: Option<(usize, &Method<'_>)>,
     ) -> Result<Vec<mir::Expression>, Unsupported> {
+        let last = method
+            .and_then(|(_, method)| method.parameter_list.parameters.iter().nth(parameters.len().checked_sub(1)?));
+        if let Some(last) = last.filter(|last| last.ellipsis.is_some())
+            && let Some((class, method)) = method
+        {
+            let fixed = parameters.len() - 1;
+            let (first, rest) = arguments.split_at(arguments.len().min(fixed));
+            let mut values = self.passed(body, node, first, &parameters[..fixed], Some((class, method)))?;
+            let of = self.method_written(class, method);
+            let text = self.declaring(class, method.name.value).map_or(class, |(text, _)| text);
+            // The parameter's type reads the names of the method's own class.
+            let outer = self.enter((class, text));
+            let rest = self.variadic(body, last, rest, |position| told_argument(&of, last, fixed + position));
+            self.enter(outer);
+            values.push(rest?);
+
+            return Ok(values);
+        }
         let arguments = self.arguments(arguments)?;
         if arguments.len() > parameters.len() {
             return self.refuse(node, "A call with more arguments than parameters");
