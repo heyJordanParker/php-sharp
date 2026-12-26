@@ -16,6 +16,7 @@ use super::Kind;
 use super::Unsupported;
 use super::inheritance;
 use super::shape_of;
+use super::tuple_type;
 use crate::mir;
 use crate::mir::Type;
 
@@ -144,6 +145,14 @@ impl<'program> Front<'program, '_> {
         held: mir::Local,
         hint: &Hint<'_>,
     ) -> Result<(mir::Expression, mir::Expression, Type), Unsupported> {
+        // A union takes a value that one of its types takes, and gives it as it is held.
+        if let Hint::Union(union) = hint {
+            let (left, ..) = self.type_test(body, held, union.left)?;
+            let (right, ..) = self.type_test(body, held, union.right)?;
+            let test = mir::Expression::Or(Box::new(left), Box::new(right));
+
+            return Ok((test, mir::Expression::Local(held), Type::Mixed));
+        }
         let scope: Vec<Vec<u8>> = body.arguments.iter().map(|(name, _)| name.clone()).collect();
         let found = self.written(hint, &scope)?.with(body.arguments);
         let value = Box::new(mir::Expression::Local(held));
@@ -167,10 +176,52 @@ impl<'program> Front<'program, '_> {
 
                 return Ok((test, mir::Expression::Local(read), kind));
             }
+            Some(Concrete::Tuple(elements)) => return self.tuple_test(body, held, hint, &elements),
             _ => return self.refuse(hint, "A type test of an `Any` for this type"),
         };
 
         Ok((test, mir::Expression::Unboxed(kind, value), kind))
+    }
+
+    /// Whether the value of any type `held` holds is a `List` of one value of each of the `elements`, and what reads it
+    /// as that tuple.
+    fn tuple_test(
+        &self,
+        body: &mut Body<'_>,
+        held: mir::Local,
+        hint: &Hint<'_>,
+        elements: &[Concrete],
+    ) -> Result<(mir::Expression, mir::Expression, Type), Unsupported> {
+        let kinds: Vec<Type> = elements.iter().map(Concrete::kind).collect();
+        if !kinds.iter().all(|kind| matches!(kind, Type::Int | Type::Float | Type::Bool | Type::Text)) {
+            return self.refuse(hint, "A type test of an `Any` for this type");
+        }
+        let any = Concrete::List(Box::new(Concrete::Value(Type::Mixed)));
+        let Some(shape) = any_shape(&any) else {
+            return self.refuse(hint, "A type test of an `Any` for this type");
+        };
+        let read = body.temporary(any.kind());
+        let problems = body.temporary(Type::Table { text: true, values: mir::Element::Counted });
+        let list = || Box::new(mir::Expression::Local(read));
+        let at = |index: i64| mir::Expression::Index(list(), Box::new(mir::Expression::Int(index)), Type::Mixed);
+        let count = mir::Expression::Binary(
+            mir::Binary::Equal,
+            Type::Int,
+            Box::new(mir::Expression::Count(list())),
+            Box::new(mir::Expression::Int(i64::try_from(kinds.len()).unwrap_or(i64::MAX))),
+        );
+        let fits = (0_i64..).zip(&kinds).fold(count, |fits, (index, kind)| {
+            let is = mir::Expression::IsKind(*kind, Box::new(at(index)));
+            mir::Expression::And(Box::new(fits), Box::new(is))
+        });
+        let value = Box::new(mir::Expression::Local(held));
+        let listed = mir::Expression::Parsed(shape, value, read, problems);
+        let test = mir::Expression::And(Box::new(listed), Box::new(fits));
+        let values = (0_i64..).zip(&kinds).map(|(index, kind)| mir::Expression::Unboxed(*kind, Box::new(at(index))));
+        let values = values.collect();
+        let tuple = self.tuple(body, &kinds, values);
+
+        Ok((test, tuple, tuple_type(kinds)))
     }
 
     /// The class and each class that extends it.
