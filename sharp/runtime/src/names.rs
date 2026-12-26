@@ -2134,9 +2134,18 @@ pub extern "C" fn sharp_throwable_or_null(value: Words) -> *const c_void {
 /// Panics where the first argument is no object of a declared class, or its class has no such method the caller reaches,
 /// nor `__call`.
 pub fn call_method(method: &[u8], arguments: &[Words], from: &[u8]) -> Words {
-    let Some((object, rest)) = arguments.split_first().filter(|(first, _)| first.tag == crate::mixed::OBJECT) else {
+    let Some((object, rest)) = arguments.split_first() else {
         return failed(&missing("method", method), arguments);
     };
+    if object.tag != crate::mixed::OBJECT {
+        let given = match &*crate::mixed::borrowed(&[object.word, object.tag]) {
+            Mixed::Bool(_) => "bool".to_owned(),
+            given => type_name(given),
+        };
+        let method = String::from_utf8_lossy(method);
+
+        return failed(&format!("Call to a member function {method}() on {given}"), arguments);
+    }
     let slot = [object.word, object.tag];
     let interpreted = match &*crate::mixed::borrowed(&slot) {
         Mixed::Object(object) => object.declared(),
