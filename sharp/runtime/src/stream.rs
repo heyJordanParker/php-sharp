@@ -294,6 +294,12 @@ impl Stream {
         })
     }
 
+    /// Whether the last read waited as long as it may and read nothing.
+    #[must_use]
+    pub fn timed_out(&self) -> bool {
+        self.timed_out
+    }
+
     /// Ends one or both directions of a socket.
     #[must_use]
     pub fn shutdown(&self, how: libc::c_int) -> bool {
