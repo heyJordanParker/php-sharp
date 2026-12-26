@@ -24,6 +24,7 @@ use crate::classes::fiber;
 use crate::classes::fixed_array;
 use crate::classes::heap;
 use crate::classes::linked_list;
+use crate::classes::locale;
 use crate::classes::object_storage;
 use crate::classes::recursive_iterator;
 use crate::classes::reflection_attribute;
@@ -341,6 +342,7 @@ static NAMES: LazyLock<RwLock<Names>> = LazyLock::new(|| {
     }
     names.declare_built_in(&date_time::ZONE_CLASS);
     names.declare_built_in(&date_time::INTERVAL_CLASS);
+    names.declare_built_in(&locale::CLASS);
     names.declare_built_in(&reflection_attribute::CLASS);
     names.declare_built_in(&reflection_class::CLASS);
     names.declare_built_in(&reflection_class::OBJECT_CLASS);
