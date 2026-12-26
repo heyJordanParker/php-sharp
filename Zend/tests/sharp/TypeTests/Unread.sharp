@@ -8,7 +8,10 @@ public static class Unread
 
     public static string named<T>() => typeof(T).name();
 
-    public static List<T> parsed<T>(string json) => Json.parse<List<T>>(json).unwrap();
+    public static List<T> parsed<T>(string json)
+    {
+        return Json.parse<List<T>>(json).unwrap();
+    }
 
     public static Iterable<T> repeated<T>(T value)
     {
