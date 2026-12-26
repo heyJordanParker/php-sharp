@@ -384,6 +384,8 @@ struct Field<'program> {
     name: &'program [u8],
     kind: Kind,
     default: Option<&'program Expression<'program>>,
+    /// The declaration whose file writes the default.
+    text: usize,
     public: bool,
     private: bool,
     /// The class that declares it, by its full name.
@@ -1603,6 +1605,7 @@ impl<'program> Front<'program> {
                     name,
                     kind,
                     default,
+                    text: self.text,
                     public,
                     private: !public,
                     declared_by,
@@ -1858,6 +1861,7 @@ impl<'program> Front<'program> {
                             name,
                             kind,
                             default,
+                            text: self.text,
                             public,
                             private,
                             declared_by,
@@ -1888,6 +1892,7 @@ impl<'program> Front<'program> {
                         name: name.strip_prefix(b"$").unwrap_or(name),
                         kind,
                         default,
+                        text: self.text,
                         public: public(property.modifiers.as_slice()),
                         private: private(property.modifiers.as_slice()),
                         declared_by,
@@ -1916,6 +1921,7 @@ impl<'program> Front<'program> {
                             name,
                             kind,
                             default: None,
+                            text: self.text,
                             public,
                             private,
                             declared_by,
@@ -2176,8 +2182,10 @@ impl<'program> Front<'program> {
                 }
                 continue;
             };
-            let value = self.value_as(&mut Body::default(), default, property.kind, UNTOLD)?;
-            let value = Box::new(self.checked(property.check, value, UNTOLD));
+            let outer = self.enter((self.class, property.text));
+            let value = self.value_as(&mut Body::default(), default, property.kind, UNTOLD);
+            self.enter(outer);
+            let value = Box::new(self.checked(property.check, value?, UNTOLD));
             let object = Box::new(mir::Expression::Local(this));
             statements.push(mir::Statement::Evaluate(mir::Expression::SetField(object, id, index, value)));
         }
