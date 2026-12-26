@@ -7981,3 +7981,70 @@ class Made
 
     Ok(())
 }
+
+/// The line PHP 8.5 prints for the same code.
+#[test]
+fn a_text_walks_the_dates_of_a_period() -> Result<(), Box<dyn std::error::Error>> {
+    let text = b"
+$utc = new DateTimeZone('UTC');
+$start = new DateTime('2024-01-30 10:00', $utc);
+$day = new DateInterval('P1D');
+$out = '';
+foreach (new DatePeriod($start, $day, 2) as $key => $date) {
+    $out .= $key . ':' . $date->format('m-d') . ',';
+}
+$out .= '|';
+$end = new DateTimeImmutable('2024-02-02 10:00', $utc);
+$first = new DateTimeImmutable('2024-01-30 10:00', $utc);
+$between = new DatePeriod($first, $day, $end, DatePeriod::EXCLUDE_START_DATE);
+foreach ($between as $date) {
+    $out .= get_class($date) . ' ' . $date->format('m-d') . ',';
+}
+$out .= '|';
+foreach (new DatePeriod($first, $day, $end, DatePeriod::INCLUDE_END_DATE) as $date) {
+    $out .= $date->format('d') . ',';
+}
+$counted = new DatePeriod($start, $day, 3);
+$out .= '|' . $counted->getRecurrences() . ' ' . $counted->recurrences . ' ';
+$out .= $counted->getEndDate() === null ? 'none ' : 'end ';
+$out .= $between->getRecurrences() === null ? 'none ' : 'count ';
+$out .= $between->getEndDate()->format('m-d') . ' ' . $counted->getDateInterval()->format('%d') . ' ';
+$out .= $counted->getStartDate()->format('m-d') . ' ' . ($counted instanceof Traversable ? 'y' : 'n');
+$iso = DatePeriod::createFromISO8601String('R2/2012-07-01T00:00:00Z/P7D');
+foreach ($iso as $date) {
+    $out .= ' ' . $date->format('m-d');
+}
+class Span extends DatePeriod
+{
+    public function days(): int { return iterator_count($this); }
+}
+$out .= '|' . (new Span($first, $day, $end))->days();
+try {
+    new DatePeriod($start, $day, 0);
+} catch (Exception $e) {
+    $out .= '|' . get_class($e) . ' ' . $e->getMessage();
+}
+try {
+    DatePeriod::createFromISO8601String('nonsense');
+} catch (Exception $e) {
+    $out .= '|' . get_class($e) . ' ' . $e->getMessage();
+}
+try {
+    DatePeriod::createFromISO8601String('2012-07-01T00:00:00Z/P7D');
+} catch (Exception $e) {
+    $out .= '|' . get_class($e) . ' ' . $e->getMessage();
+}
+try {
+    DatePeriod::createFromISO8601String('R2/P7D');
+} catch (Exception $e) {
+    $out .= '|' . get_class($e) . ' ' . $e->getMessage();
+}
+echo $out;
+";
+    let mut output = Vec::new();
+    mago_native::eval::run(text, &mut output)?;
+
+    assert_eq!(String::from_utf8(output)?, "0:01-30,1:01-31,2:02-01,|DateTimeImmutable 01-31,DateTimeImmutable 02-01,|30,31,01,02,|3 4 none none 02-02 1 01-30 y 07-01 07-08 07-15|3|DateMalformedPeriodStringException DatePeriod::__construct(): Recurrence count must be greater or equal to 1 and lower than 2147483640|DateMalformedPeriodStringException Unknown or bad format (nonsense)|DateMalformedPeriodStringException DatePeriod::createFromISO8601String(): ISO interval must contain an end date or a recurrence count, \"2012-07-01T00:00:00Z/P7D\" given|DateMalformedPeriodStringException DatePeriod::createFromISO8601String(): ISO interval must contain a start date, \"R2/P7D\" given");
+
+    Ok(())
+}

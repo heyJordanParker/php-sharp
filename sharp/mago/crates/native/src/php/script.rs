@@ -264,7 +264,7 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
         newlines.push(ends.map(|(at, _)| at).collect::<Vec<_>>());
         if place == 0 {
             statements = program.statements.as_slice();
-            read.extend(extended::sources(&classes).into_iter().map(|source| (BUILT_IN, source)));
+            read.extend(extended::sources(&classes, &[(name, source)]).into_iter().map(|source| (BUILT_IN, source)));
         }
         place += 1;
     }

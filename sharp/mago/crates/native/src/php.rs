@@ -142,7 +142,7 @@ pub fn lower(
         newlines.push(ends.map(|(at, _)| at).collect::<Vec<_>>());
         place += 1;
         if place == sources.len() + 1 {
-            read.extend(extended::sources(&classes).into_iter().map(|source| (BUILT_IN, source)));
+            read.extend(extended::sources(&classes, sources).into_iter().map(|source| (BUILT_IN, source)));
         }
     }
 
