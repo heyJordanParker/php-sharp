@@ -96,6 +96,17 @@ pub(super) const STANDARD: &[(&str, Function)] = &[
             Mixed::Array(array)
         })))
     }),
+    ("stream_socket_sendto($socket, string $data, int $flags=, string $address=)", |a| {
+        if a.get(3).map(bytes).is_some_and(|address| !address.is_empty()) {
+            let why = "stream_socket_sendto() to an address is not answered yet";
+
+            return Err((b"Error", why.to_owned()));
+        }
+        let (data, urgent) = (bytes(at(a, 1)), a.get(2).map_or(0, int) & 1 != 0);
+        let sent = streamed(a, "stream_socket_sendto", |open| open.send(&data, urgent))?;
+
+        Ok(or_false(sent.map(|sent| Mixed::Int(sent as i64))))
+    }),
     ("sys_getloadavg()", |_| {
         Ok(or_false(process::getloadavg().map(|loads| Mixed::Array(Array::list(loads.map(Mixed::Float))))))
     }),

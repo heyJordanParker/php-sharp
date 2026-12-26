@@ -124,11 +124,21 @@ struct Settings {
     internal: Option<&'static Encoding>,
     mode: c_uint,
     substitute: u32,
+    language: Option<&'static str>,
+    output: Option<&'static [u8]>,
 }
 
 thread_local! {
     static SETTINGS: Cell<Settings> =
-        const { Cell::new(Settings { internal: None, mode: SUBSTITUTE_CHAR, substitute: '?' as u32 }) };
+        const {
+            Cell::new(Settings {
+                internal: None,
+                mode: SUBSTITUTE_CHAR,
+                substitute: '?' as u32,
+                language: None,
+                output: None,
+            })
+        };
 }
 
 fn settings() -> Settings {
@@ -1683,6 +1693,223 @@ pub fn mb_set_internal_encoding(name: &[u8]) -> Result<(), ValueError> {
     SETTINGS.set(Settings { internal: Some(encoding), ..settings() });
 
     Ok(())
+}
+
+/// libmbfl's languages: each one's name, its short name, and its other name.
+const LANGUAGES: [(&str, &str, &str); 12] = [
+    ("uni", "uni", "universal"),
+    ("Japanese", "ja", ""),
+    ("Korean", "ko", ""),
+    ("Simplified Chinese", "zh-cn", ""),
+    ("Traditional Chinese", "zh-tw", ""),
+    ("English", "en", ""),
+    ("German", "de", "Deutsch"),
+    ("Russian", "ru", ""),
+    ("Ukrainian", "ua", ""),
+    ("Armenian", "hy", ""),
+    ("Turkish", "tr", ""),
+    ("neutral", "neutral", ""),
+];
+
+/// PHP's `mb_language` with no name.
+#[must_use]
+pub fn mb_language() -> &'static str {
+    settings().language.unwrap_or("neutral")
+}
+
+/// PHP's `mb_language` with a name, which sets it.
+///
+/// # Errors
+///
+/// Returns PHP's `ValueError` for a language PHP does not know.
+pub fn mb_set_language(name: &[u8]) -> Result<(), ValueError> {
+    let is = |held: &str| !held.is_empty() && name.eq_ignore_ascii_case(held.as_bytes());
+    let found = LANGUAGES
+        .iter()
+        .find(|held| is(held.0))
+        .or_else(|| LANGUAGES.iter().find(|held| is(held.1)))
+        .or_else(|| LANGUAGES.iter().find(|held| is(held.2)));
+    let Some(&(language, _, _)) = found else {
+        return Err(ValueError(format!(
+            "mb_language(): Argument #1 ($language) must be a valid language, \"{}\" given",
+            printed(name)
+        )));
+    };
+    SETTINGS.set(Settings { language: Some(language), ..settings() });
+
+    Ok(())
+}
+
+/// PHP's `mb_http_output` with no name.
+#[must_use]
+pub fn mb_http_output() -> &'static [u8] {
+    settings().output.unwrap_or_else(|| constant(utf8().name))
+}
+
+/// PHP's `mb_http_output` with a name, which sets it.
+///
+/// # Errors
+///
+/// Returns PHP's `ValueError` for an encoding PHP does not know.
+pub fn mb_set_http_output(name: &[u8]) -> Result<(), ValueError> {
+    let found = if name.eq_ignore_ascii_case(b"pass") {
+        b"pass"
+    } else {
+        let Some(encoding) = lookup(name) else {
+            return Err(unknown("mb_http_output", 1, "encoding", name));
+        };
+        constant(encoding.name)
+    };
+    SETTINGS.set(Settings { output: Some(found), ..settings() });
+
+    Ok(())
+}
+
+/// PHP's `mb_decode_mimeheader`: a header with the encoded words of RFC 2047, in the internal encoding.
+#[must_use]
+pub fn mb_decode_mimeheader(header: &[u8]) -> Vec<u8> {
+    let white = |byte: u8| matches!(byte, b'\n' | b'\r' | b'\t' | b' ');
+    let byte = |at: usize| header.get(at).copied().unwrap_or(0);
+    // The header as UTF-8, which one pass then writes in the internal encoding.
+    let mut decoded = Vec::with_capacity(header.len());
+    let (mut at, mut space_pending) = (0, false);
+    while at < header.len() {
+        if byte(at) == b'='
+            && byte(at + 1) == b'?'
+            && header.len() - at >= 6
+            && let Some(end) = encoded_word(&header[at..], &mut decoded)
+        {
+            at += end;
+            let spaced = white(byte(at)) && at < header.len();
+            while at < header.len() && white(byte(at)) {
+                at += 1;
+            }
+            // A space comes out only where no encoded word follows it.
+            space_pending = spaced;
+            continue;
+        }
+        if space_pending {
+            decoded.push(b' ');
+            space_pending = false;
+        }
+        if !matches!(byte(at), b'\n' | b'\r') {
+            let rest = &header[at + 1..];
+            let length = 1 + rest.iter().position(|held| matches!(held, b'=' | b'\n' | b'\r')).unwrap_or(rest.len());
+            let ascii = |&held: &u8| if held.is_ascii() { held } else { b'?' };
+            decoded.extend(header[at..at + length].iter().map(ascii));
+            at += length;
+        }
+        if matches!(byte(at), b'\n' | b'\r') && at < header.len() {
+            while at < header.len() && white(byte(at)) {
+                at += 1;
+            }
+            // PHP's run of white space at the end is no space.
+            if at < header.len() {
+                decoded.push(b' ');
+            }
+        }
+    }
+    let internal = settings().internal.unwrap_or_else(utf8);
+
+    convert(&decoded, utf8(), internal, SUBSTITUTE_CHAR, u32::from('?')).0
+}
+
+/// Decodes the encoded word `text` starts with onto `decoded`, and answers its length, or nothing where it is no
+/// encoded word.
+fn encoded_word(text: &[u8], decoded: &mut Vec<u8>) -> Option<usize> {
+    let named = text.get(2..)?;
+    let charset = &named[..named.iter().position(|&byte| byte == b'?')?];
+    let scheme = 2 + charset.len() + 1;
+    if text.get(scheme + 1) != Some(&b'?') {
+        return None;
+    }
+    let incode = lookup(charset)?;
+    let start = scheme + 2;
+    let body = text.get(start..)?;
+    let end = match memchr::memmem::find(body, b"?=") {
+        Some(found) => start + found,
+        // PHP takes a last `?` as the end of a word that has none.
+        None if body.last() == Some(&b'?') => text.len() - 1,
+        None => text.len(),
+    };
+    let held = &text[start..end];
+    let bytes = match text.get(scheme)? {
+        b'q' | b'Q' => quoted(held),
+        b'b' | b'B' => based(held),
+        _ => return None,
+    };
+    decoded.extend(convert(&bytes, incode, utf8(), SUBSTITUTE_CHAR, u32::from('?')).0);
+
+    Some((end + 2).min(text.len()))
+}
+
+/// The bytes of a `Q` word.
+fn quoted(held: &[u8]) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(held.len());
+    let mut at = 0;
+    while let Some(&byte) = held.get(at) {
+        at += 1;
+        if byte == b'_' {
+            bytes.push(b' ');
+            continue;
+        }
+        if byte == b'='
+            && let (Some(&first), Some(&second)) = (held.get(at), held.get(at + 1))
+        {
+            at += 2;
+            let digit = |byte: u8| char::from(byte).to_digit(16);
+            if let (Some(high), Some(low)) = (digit(first), digit(second)) {
+                bytes.push((high * 16 + low) as u8);
+                continue;
+            }
+            if first == b'\r' {
+                if second != b'\n' {
+                    at -= 1;
+                }
+                continue;
+            }
+            if first == b'\n' {
+                at -= 1;
+                continue;
+            }
+        }
+        bytes.push(byte);
+    }
+
+    bytes
+}
+
+/// The bytes of a `B` word, a `?` for each byte that is no base64.
+fn based(held: &[u8]) -> Vec<u8> {
+    let mut bytes = Vec::with_capacity(held.len());
+    let (mut bits, mut cache) = (0, 0u32);
+    for &byte in held {
+        let digit = match byte {
+            b'\r' | b'\n' | b' ' | b'\t' | b'=' => continue,
+            b'A'..=b'Z' => byte - b'A',
+            b'a'..=b'z' => byte - b'a' + 26,
+            b'0'..=b'9' => byte - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => {
+                bytes.push(b'?');
+                continue;
+            }
+        };
+        bits += 6;
+        cache = (cache << 6) | u32::from(digit);
+        if bits == 24 {
+            bytes.extend([(cache >> 16) as u8, (cache >> 8) as u8, cache as u8]);
+            (bits, cache) = (0, 0);
+        }
+    }
+    if bits == 18 {
+        bytes.extend([(cache >> 10) as u8, (cache >> 2) as u8]);
+    } else if bits == 12 {
+        bytes.push((cache >> 4) as u8);
+    }
+
+    bytes
 }
 
 /// PHP's `mb_substitute_character` with no argument: `none`, `long`, `entity` or the code point.
