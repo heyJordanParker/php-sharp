@@ -1,4 +1,8 @@
 use mago_word::Word;
+use std::hash::DefaultHasher;
+use std::hash::Hash;
+use std::hash::Hasher;
+
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -786,6 +790,12 @@ fn scan_binding<'arena>(
         service_id: empty_word(),
         target: binding.target.as_ref().map(|target| class(&target.class).0),
         value,
+        text: {
+            let span = binding.span();
+            let mut hasher = DefaultHasher::new();
+            context.file.contents()[span.start.offset as usize..span.end.offset as usize].hash(&mut hasher);
+            hasher.finish()
+        },
     }
 }
 
