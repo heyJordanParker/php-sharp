@@ -8,6 +8,7 @@ use std::sync::LazyLock;
 use crate::Warn;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
+use crate::number;
 use crate::number::intval;
 use crate::value::Key;
 use crate::value::Text;
@@ -17,7 +18,7 @@ const USER: u8 = 1;
 const COMPLETE_EXTENSIONS: [&[u8]; 1] = [b"ctype"];
 
 /// Each setting's name, value and access, in PHP's order: by name, whatever its case.
-const DEFAULTS: [(&str, Option<&str>, u8); 245] = [
+const DEFAULTS: [(&str, Option<&str>, u8); 246] = [
     ("allow_url_fopen", Some("1"), 4),
     ("allow_url_include", Some("0"), 4),
     ("arg_separator.input", Some("&"), 6),
@@ -31,6 +32,7 @@ const DEFAULTS: [(&str, Option<&str>, u8); 245] = [
     ("auto_detect_line_endings", Some("0"), 7),
     ("auto_globals_jit", Some("1"), 6),
     ("auto_prepend_file", None, 6),
+    ("bcmath.scale", Some("0"), 7),
     ("browscap", None, 4),
     ("cli.pager", Some(""), 7),
     ("cli.prompt", Some("\\b \\> "), 7),
@@ -295,11 +297,16 @@ pub fn ini_get(name: &[u8]) -> Option<Vec<u8>> {
     setting(name).map(|(name, default, _)| current(name, default).unwrap_or_default())
 }
 
+/// Whether the setting takes the value: bcmath takes a scale from 0 to 2147483647 alone.
+fn accepts(name: &str, value: &[u8]) -> bool {
+    name != "bcmath.scale" || i32::try_from(number::intval(value, 10)).is_ok_and(|scale| scale >= 0)
+}
+
 /// PHP's `ini_set`: what the setting was, or `None` where it returns false.
 #[must_use]
 pub fn ini_set(name: &[u8], value: &[u8]) -> Option<Vec<u8>> {
     let (name, default, access) = setting(name)?;
-    if access & USER == 0 {
+    if access & USER == 0 || !accepts(name, value) {
         return None;
     }
     let was = current(name, default).unwrap_or_default();
