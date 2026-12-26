@@ -3964,3 +3964,48 @@ final class Heads
 
     Ok(())
 }
+
+/// The line PHP 8.5 prints for the same code.
+#[test]
+fn a_compiled_package_writes_and_reads_dates() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br#"<?php
+namespace App;
+
+final class Stamp extends \DateTime
+{
+    public $extra = 'e';
+}
+final class Stamps
+{
+    public static function run(int $turns): string
+    {
+        $zone = new \DateTimeZone('Europe/Sofia');
+        $first = new \DateTime('2024-03-05 10:00', $zone);
+        $written = serialize($first);
+        $read = unserialize($written);
+        $seen = $written . ' ' . ($read == $first ? 'same' : 'differs') . ' ' . json_encode($zone) . ' ';
+        $day = new Stamp('2024-03-05 10:00', $zone);
+        $seen .= serialize($day) . ' ';
+        try {
+            unserialize('O:8:"DateTime":0:{}');
+        } catch (\Error $error) {
+            $seen .= $error->getMessage();
+        }
+
+        return $seen;
+    }
+}
+"#;
+    let text = Expression::Call(FunctionId(1), vec![int(1)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) = mago_native::php::lower(&[("Stamps.php", &source[..])], b"App\\Stamps", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    assert_eq!(String::from_utf8(output.stdout)?, include_str!("text/stamps.out"));
+
+    Ok(())
+}
