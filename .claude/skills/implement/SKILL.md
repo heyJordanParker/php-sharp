@@ -68,9 +68,9 @@ This section adds to /build's step 4. Commit each thread's work the moment its D
 6. Once that run passed, run `git push origin <land branch>:master` at once, since every other builder waits for it. You wait for nobody's approval. When master moved first, repeat from step 3.
 7. Then check every Done when line on the `sharp` that run built, and hand the thread over with /build's step 5. When a line fails, fix it from this thread before a release ships it.
 
-When `sharp/bin/land` names a run ahead of yours, block your thread with
+When `sharp/bin/land` names a run or a thread ahead of yours, block your thread with
 `cmod board tasks block <thread id> --by-check "<your worktree>/sharp/bin/land-free <thread id>" --every 1m`,
-and go on with your next thread. The block wakes you when you may land. Repeat from step 3 then.
+and go on with your next thread. That exact command holds your place in line: a higher priority goes first, then the longest wait. The block wakes you when you may land. Repeat from step 3 then.
 
 When your run passed and you will not push it, delete its branch with
 `git push origin --delete <land branch>`, so the next builder can start.
