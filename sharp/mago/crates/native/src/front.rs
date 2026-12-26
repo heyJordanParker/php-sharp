@@ -108,6 +108,10 @@ use crate::mir;
 use crate::mir::Type;
 use crate::web;
 
+/// The `Sharp.Data.DriverConnection` a native program compiles in place of the library's, whose calls reach
+/// sharp/runtime's driver.
+pub const DRIVER_CONNECTION: &[u8] = include_bytes!("library/DriverConnection.sharp");
+
 mod any;
 mod assignable;
 mod attributes;
@@ -116,6 +120,7 @@ mod conditions;
 mod constants;
 mod create;
 mod cycles;
+mod database;
 mod facts;
 mod generics;
 mod inheritance;
@@ -932,8 +937,8 @@ enum Value {
     Class(Vec<u8>),
     /// The classes of a `List` service, each in lowercase.
     List(Vec<Vec<u8>>),
-    /// The expression the codebase names, which takes these services.
-    Expression(Vec<u8>, Vec<Written>),
+    /// The expression the codebase names, which takes these services, and the class it makes when it is a `new`.
+    Expression(Vec<u8>, Vec<Written>, Option<Vec<u8>>),
 }
 
 /// The bindings of the modules the checked file declares, a test module's left out.
@@ -964,7 +969,18 @@ pub fn bindings(
                     parameters.push(front.written(hint, &[])?);
                 }
 
-                Ok(Value::Expression(name.as_bytes().to_vec(), parameters))
+                let made = match &written.value {
+                    BindingValue::Expression(value) => match value.unparenthesized() {
+                        Expression::Instantiation(made) => match made.class.unparenthesized() {
+                            Expression::Identifier(name) => Some(checked.names().get(name).to_ascii_lowercase()),
+                            _ => None,
+                        },
+                        _ => None,
+                    },
+                    _ => None,
+                };
+
+                Ok(Value::Expression(name.as_bytes().to_vec(), parameters, made))
             }
         };
         let service = front.written(&written.service, &[])?;
@@ -1107,7 +1123,7 @@ impl Container<'_> {
                     taken.extend(self.arguments(&Instance { class: class.clone(), arguments: Vec::new() })?);
                 }
             }
-            Value::Expression(_, parameters) => {
+            Value::Expression(_, parameters, _) => {
                 for parameter in parameters {
                     taken.push(self.service(None, parameter)?);
                 }
@@ -1186,6 +1202,7 @@ impl Container<'_> {
         let value = binding.value.as_ref().map_err(|construct| format!("{construct} is not compiled yet."))?;
         let class = match (value, parameter) {
             (Value::Class(class), _) => Some(class),
+            (Value::Expression(_, _, Some(made)), _) => Some(made),
             (Value::Expression(..), Written::Class(service, _)) => Some(service),
             (Value::Expression(..), _) => {
                 return Err(format!("A binding that gives a `{taken}` by an expression is not compiled yet."));
@@ -1346,7 +1363,7 @@ impl Container<'_> {
                 Ok(mir::Expression::List(mir::Element::Counted, elements))
             }
             Value::Class(class) => self.object(&Instance { class: class.clone(), arguments: Vec::new() }),
-            Value::Expression(name, parameters) => {
+            Value::Expression(name, parameters, _) => {
                 let mut arguments = Vec::with_capacity(parameters.len());
                 for parameter in parameters {
                     arguments.push(self.service(None, parameter)?);
@@ -11184,6 +11201,9 @@ fn exception_of(class: &[u8]) -> Option<mir::Exception> {
     }
     if class == b"argumentcounterror" {
         return Some(mir::Exception::ArgumentCount);
+    }
+    if class == b"pdoexception" {
+        return Some(mir::Exception::Database);
     }
     let name = class.strip_prefix(b"sharp\\")?;
 

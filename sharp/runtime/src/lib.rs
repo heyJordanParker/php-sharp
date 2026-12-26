@@ -24,6 +24,7 @@ pub mod constants;
 pub mod csv;
 pub mod ctype;
 pub mod cycles;
+pub mod database;
 pub mod date;
 pub mod defined;
 mod email;

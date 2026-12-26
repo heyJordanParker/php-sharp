@@ -1555,6 +1555,97 @@ OUTPUT
 echo "The native program's delegates and fields answered as the engine does."
 }
 
+postgres() {
+# `Database` on PostgreSQL, through sharp/runtime's driver, where a server is up: SHARP_TEST_POSTGRES names it, its
+# user and its password, as the library's tests read them.
+if [[ -z ${SHARP_TEST_POSTGRES:-} ]]; then
+  echo "No PostgreSQL server, so the native program's database calls did not run."
+  return 0
+fi
+local settings user password
+IFS='|' read -r settings user password <<< "$SHARP_TEST_POSTGRES"
+cd "$project"
+"$sharp" new console postgres-app
+cd postgres-app
+cat > app/Module.sharp <<SHARP
+namespace App;
+
+import Sharp.Data.Database;
+import Sharp.Data.SystemPostgresDatabase;
+
+module
+{
+    singleton Database = new SystemPostgresDatabase("$settings", "$user", "$password");
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Data.Database;
+import PDOException;
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Database database, private Console console) {}
+
+    public async void main()
+    {
+        await this.database.execute("DROP TABLE IF EXISTS t");
+        await this.database.execute("CREATE TABLE t (id int PRIMARY KEY, name text, at timestamp, on_day date)");
+        const added = await this.database.execute(
+            "INSERT INTO t SELECT g, 'n' || g, '2026-01-02 03:04:05.5', '2026-03-04' FROM generate_series(1, ?::int) g",
+            [3],
+        );
+        this.console.writeLine(`added ${added}`);
+        for (int turn = 0; turn < 2; turn += 1) {
+            const row = await this.database.queryFirst("SELECT name, at, on_day FROM t WHERE id = ?", [2]);
+            if (row != null) {
+                this.print(row, "name");
+                this.print(row, "at");
+                this.print(row, "on_day");
+            }
+        }
+        this.console.writeLine(`${(await this.database.queryFirst("SELECT 1 WHERE false")) == null}`);
+        this.console.writeLine(`${await this.database.scalar("SELECT count(*) FROM t") as int ?? -1}`);
+        try {
+            await this.database.query("SELECT nothing FROM t");
+        } catch (PDOException failure) {
+            this.console.writeLine(failure.getMessage());
+        }
+        this.console.writeLine(`${(await this.database.scalar("SELECT 12.5::float8") as float ?? 0.0) == 12.5}`);
+        try {
+            await this.database.query("INSERT INTO t (id) VALUES (1)");
+        } catch (PDOException failure) {
+            this.console.writeLine(failure.getMessage());
+        }
+    }
+
+    private void print(Map<string, Any?> row, string name)
+    {
+        const value = row.get(name);
+        this.console.writeLine(`${name} ${value as string ?? "-"}`);
+    }
+}
+SHARP
+"$sharp" debug native "$project/postgres" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+diff <("$project/postgres" 2>&1) - <<'OUTPUT'
+added 3
+name n2
+at 2026-01-02 03:04:05.5
+on_day 2026-03-04
+name n2
+at 2026-01-02 03:04:05.5
+on_day 2026-03-04
+true
+3
+SQLSTATE[42703]: column "nothing" does not exist
+true
+SQLSTATE[23505]: duplicate key value violates unique constraint "t_pkey"
+OUTPUT
+echo "The native program read and wrote PostgreSQL as the engine does."
+}
+
 cycles() {
 # Objects that only hold each other, a million times: through a field, a List, a Map, a lambda and an `Async` that
 # never runs. One ring stays held.
@@ -8650,7 +8741,7 @@ jobs="$("$root/sharp/bin/jobs")"
 mkfifo "$project/slots"
 exec 9<> "$project/slots"
 for ((slot = 0; slot < jobs; slot++)); do echo >&9; done
-sections=(interpreter spec modules defaults tested causes commands tasks atonce access given delegates cycles attributes web timeouts budgets inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers members json collections parse getters accessors objects hashed cases gstat named variants library indexer yield paused closing closed headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places)
+sections=(interpreter spec modules defaults tested causes commands tasks atonce access given delegates postgres cycles attributes web timeouts budgets inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers members json collections parse getters accessors objects hashed cases gstat named variants library indexer yield paused closing closed headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places)
 pids=()
 for section in "${sections[@]}"; do
   read -r -u 9

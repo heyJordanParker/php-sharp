@@ -791,6 +791,14 @@ pub struct Words {
     tag: u64,
 }
 
+impl Words {
+    pub(crate) fn of(value: Mixed) -> Self {
+        let [word, tag] = value.into_slot();
+
+        Self { word, tag }
+    }
+}
+
 thread_local! {
     /// The values the running call chain carries, spec section 34, the nearest last. A thread runs one chain at a time.
     static SCOPES: RefCell<Vec<(Vec<u8>, Mixed)>> = const { RefCell::new(Vec::new()) };

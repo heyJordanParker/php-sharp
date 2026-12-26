@@ -1,6 +1,7 @@
 //! `sharp debug native`, which compiles a project's classes under `app/` to a native executable. Only a build with the `native`
 //! feature holds it.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -500,7 +501,11 @@ fn compile_library(database: &mut Database<'_>, tests: bool) {
     }
     for mut file in named.files(database).into_iter().chain(module.filter(|_| binds)) {
         file.file_type = FileType::Host;
-        database.add(file);
+        let driver = file.name.to_ascii_lowercase().ends_with(b"/sharp/data/driverconnection.sharp");
+        let id = database.add(file);
+        if driver {
+            database.update(id, Cow::Borrowed(front::DRIVER_CONNECTION));
+        }
     }
 }
 
