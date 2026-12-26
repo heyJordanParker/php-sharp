@@ -252,6 +252,7 @@ impl App for Program {
         set_exiting(false);
         handlers::sharp_shutdown();
         sharp_runtime::throw::sharp_thrown();
+        statics::forget();
         set_exiting(false);
         let body = console::take_page();
         if exhausted {

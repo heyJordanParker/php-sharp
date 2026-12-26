@@ -1946,10 +1946,6 @@ impl Tables {
         for (layout, cyclic) in layouts.iter_mut().zip(cycles::reaching_themselves(&holds, made)) {
             layout.cyclic = cyclic;
         }
-        // Each request's thread would read and write the same statics.
-        if entry == web::ENTRY && !statics_layouts.is_empty() {
-            return Err("A static in a web app is not compiled yet.".to_owned());
-        }
         layouts.append(&mut statics_layouts);
         let worker = worker.map(|(class, building, ending)| {
             layouts.push(class);
