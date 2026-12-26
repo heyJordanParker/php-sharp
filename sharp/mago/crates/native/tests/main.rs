@@ -3291,3 +3291,77 @@ class Tally
 
     Ok(())
 }
+
+#[test]
+fn a_package_s_backed_enum_finds_its_case_by_value() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br#"<?php
+
+enum Level: int
+{
+    case Debug = 100;
+    case Info = 200;
+
+    public static function at(int $value): self
+    {
+        return self::from($value);
+    }
+}
+
+enum Color: string
+{
+    case Red = 'r';
+    case Blue = 'b';
+}
+
+class Levels
+{
+    private static function missing(mixed $value): string
+    {
+        try {
+            Level::from($value);
+
+            return 'found';
+        } catch (\ValueError $error) {
+            return $error->getMessage();
+        }
+    }
+
+    private static function colored(string $value): string
+    {
+        try {
+            return Color::from($value)->name;
+        } catch (\ValueError $error) {
+            return $error->getMessage();
+        }
+    }
+
+    public static function run(int $turns): string
+    {
+        $out = '';
+        for ($i = 0; $i < $turns; $i++) {
+            $none = Level::tryFrom($i + 5) === null ? 'none' : 'some';
+            $info = Level::tryFrom(200) === Level::Info ? 'info' : 'other';
+            $out = Level::from(100)->name . Level::at(200)->name . " $none $info " . self::missing('200') . ' '
+                . self::missing(7) . ' ' . self::colored('b') . ' ' . self::colored('x');
+        }
+
+        return $out;
+    }
+}
+"#;
+    let text = Expression::Call(FunctionId(1), vec![int(1000)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) = mago_native::php::lower(&[("Levels.php", &source[..])], b"Levels", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    assert_eq!(
+        String::from_utf8(output.stdout)?,
+        "DebugInfo none info found 7 is not a valid backing value for enum Level Blue \"x\" is not a valid backing value for enum Color\n"
+    );
+
+    Ok(())
+}
