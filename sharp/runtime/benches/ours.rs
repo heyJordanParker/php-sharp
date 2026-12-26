@@ -25,18 +25,24 @@ use sharp_runtime::filter;
 use sharp_runtime::format;
 use sharp_runtime::hash;
 use sharp_runtime::html;
+use sharp_runtime::iconv;
+use sharp_runtime::ini_file;
 use sharp_runtime::json;
+use sharp_runtime::library;
 use sharp_runtime::math;
 use sharp_runtime::mbstring as mb;
 use sharp_runtime::mixed::Array;
 use sharp_runtime::mixed::Mixed;
 use sharp_runtime::mixed::key_of;
+use sharp_runtime::names;
 use sharp_runtime::network;
 use sharp_runtime::normalizer;
 use sharp_runtime::number;
 use sharp_runtime::pack;
+use sharp_runtime::password;
 use sharp_runtime::pcre;
 use sharp_runtime::random;
+use sharp_runtime::scan;
 use sharp_runtime::sort;
 use sharp_runtime::stream;
 use sharp_runtime::string;
@@ -161,12 +167,12 @@ fn stream_cases() {
             std::iter::from_fn(|| file.fgets()).map(|line| line.len()).sum::<usize>()
         });
     }
-    let Some(errors) = stream::tmpfile() else {
-        return;
-    };
     case("proc_open", "short", None, || {
-        let command: [&[u8]; 1] = [b"true"];
-        child::proc_open(black_box(&command), &errors, false, &mut |_| {}).map(|opened| opened.child.proc_close())
+        let program = child::Program::Listed(vec![b"true".to_vec()]);
+        let descriptors =
+            vec![(0, child::Descriptor::Pipe { read: true }), (1, child::Descriptor::Pipe { read: false })];
+        child::proc_open(black_box(&program), descriptors, &child::Setting::default(), &mut |_| {})
+            .map(|opened| opened.process.proc_close())
     });
 }
 
@@ -289,6 +295,61 @@ fn main() {
         answered!("ucfirst", size, |v| v, string::ucfirst(black_box(data)));
         answered!("ucwords", size, |v| v, string::ucwords(black_box(data), None, &mut |_| {}));
         answered!("preg_quote", size, |v| v, pcre::preg_quote(black_box(data), None));
+        case("str_split", size, None, || Array::list(string::str_split(black_box(data), 3).unwrap().map(Mixed::text)));
+        answered!("addslashes", size, |v| v, string::addslashes(black_box(data)));
+        answered!("stripslashes", size, |v| v, string::stripslashes(black_box(data)));
+        answered!("quotemeta", size, |v| v, string::quotemeta(black_box(data)));
+        answered!("str_rot13", size, |v| v, string::str_rot13(black_box(data)));
+        answered!("nl2br", size, |v| v, string::nl2br(black_box(data), true));
+        answered!("substr_compare", size, |v| text(v.unwrap()), {
+            string::substr_compare(black_box(data), b"Hello", 0, Some(5), false)
+        });
+        case("hex2bin", size, None, || string::hex2bin(black_box(&string::bin2hex(data))));
+        answered!("stristr", size, |v| v.unwrap().to_vec(), string::stristr(black_box(data), b"WORLD", false));
+        answered!("soundex", size, |v| v.to_vec(), string::soundex(black_box(data)));
+        let settings = settings(data, size);
+        case("parse_ini_string", size, None, || {
+            ini_file::parse(black_box(&settings), true, ini_file::Mode::Normal, b"Unknown", &mut |_| {})
+        });
+        let file = std::env::temp_dir().join(format!("ours-{size}.ini"));
+        std::fs::write(&file, &settings).unwrap_or_default();
+        case("parse_ini_file", size, None, || {
+            let text = std::fs::read(black_box(&file)).unwrap_or_default();
+            ini_file::parse(&text, true, ini_file::Mode::Normal, b"Unknown", &mut |_| {})
+        });
+        case("pathinfo", size, None, || string::pathinfo(black_box(data), string::PATHINFO_ALL));
+        case("readfile", size, None, || std::fs::read(black_box(&file)));
+        let named = file.as_os_str().as_encoded_bytes();
+        case("glob", size, None, || sharp_runtime::file::glob(black_box(named), 0, &mut |_| {}));
+        answered!("metaphone", size, |v| v, string::metaphone(black_box(data), 0));
+        let held = sharp_runtime::value::Text::new(data.to_vec());
+        answered!("strtok", size, |v| v.unwrap_or_default(), {
+            string::strtok(Some(black_box(&held).clone()), b" ", &mut |_| {})
+        });
+        answered!(
+            "str_ireplace",
+            size,
+            |v| v,
+            string::str_ireplace_counting(&[b"PHP"], &[b"Rust"], black_box(data), &mut 0)
+        );
+        answered!("escapeshellcmd", size, |v| v, sharp_runtime::process::escapeshellcmd(black_box(data)));
+        case("filegroup", size, None, || sharp_runtime::file::filegroup(black_box(named), &mut |_| {}));
+        case("stat", size, None, || sharp_runtime::file::stat_entries(black_box(named), false, &mut |_| {}));
+        case("lstat", size, None, || sharp_runtime::file::stat_entries(black_box(named), true, &mut |_| {}));
+        case("linkinfo", size, None, || sharp_runtime::file::linkinfo(black_box(named), &mut |_| {}));
+        for (name, free) in [("disk_total_space", false), ("disk_free_space", true), ("diskfreespace", true)] {
+            case(name, size, None, || sharp_runtime::file::disk_space(black_box(b"/tmp"), free, &mut |_| {}));
+        }
+        let hash = password::bcrypt(b"secret", 4, &[7; 16]).unwrap_or_default();
+        answered!("crypt", size, |v| v, password::crypt(black_box(data), b"rl"));
+        case("password_hash", size, None, || password::bcrypt(black_box(data), 4, &[7; 16]).ok());
+        case("password_verify", size, None, || password::verify(b"secret", black_box(&hash)));
+        case("password_get_info", size, None, || password::bcrypt_cost(black_box(&hash)));
+        case("password_needs_rehash", size, None, || password::bcrypt_cost(black_box(&hash)) != Some(12));
+        answered!("strnatcmp", size, |v| text(v), string::natural_order(black_box(data), black_box(data), false));
+        answered!("strnatcasecmp", size, |v| text(v), string::natural_order(black_box(data), black_box(data), true));
+        answered!("quoted_printable_encode", size, |v| v, string::quoted_printable_encode(black_box(data)));
+        answered!("quoted_printable_decode", size, |v| v, string::quoted_printable_decode(black_box(data)));
     }
     for (size, path) in [("short", "/etc/hosts"), ("long", long_path.as_str())] {
         answered!("basename", size, |v| v.to_vec(), string::basename(black_box(path.as_bytes()), b""));
@@ -326,7 +387,7 @@ fn main() {
         answered!("filter_bool", size, |v| v.map_or(&b"null"[..], flag).to_vec(), filter::boolean(black_box(value)));
     }
     for (size, value) in [("short", "192.168.1.1"), ("long", "2001:0db8:85a3:0000:0000:8a2e:0370:7334")] {
-        answered!("filter_ip", size, |v| flag(v).to_vec(), filter::ip(black_box(value.as_bytes())));
+        answered!("filter_ip", size, |v| flag(v).to_vec(), filter::ip(black_box(value.as_bytes()), 0));
         answered!("inet_pton", size, |v| v.unwrap().unwrap(), network::inet_pton(black_box(value.as_bytes())));
     }
     for (size, value) in [("short", "example.com"), ("long", long_host.as_str())] {
@@ -361,6 +422,31 @@ fn main() {
     for (size, value) in [("short", 0.5), ("long", 0.123_456_789)] {
         case("sqrt", size, None, || math::sqrt(black_box(value)));
         case("sin", size, None, || math::sin(black_box(value)));
+        for (name, function) in [
+            ("acos", math::acos as fn(f64) -> f64),
+            ("asin", math::asin as fn(f64) -> f64),
+            ("atan", math::atan as fn(f64) -> f64),
+            ("atanh", math::atanh as fn(f64) -> f64),
+            ("cos", math::cos as fn(f64) -> f64),
+            ("cosh", math::cosh as fn(f64) -> f64),
+            ("exp", math::exp as fn(f64) -> f64),
+            ("log10", math::log10 as fn(f64) -> f64),
+            ("sinh", math::sinh as fn(f64) -> f64),
+            ("tan", math::tan as fn(f64) -> f64),
+            ("tanh", math::tanh as fn(f64) -> f64),
+            ("asinh", math::asinh as fn(f64) -> f64),
+            ("expm1", math::expm1 as fn(f64) -> f64),
+            ("log1p", math::log1p as fn(f64) -> f64),
+            ("deg2rad", math::deg2rad as fn(f64) -> f64),
+            ("rad2deg", math::rad2deg as fn(f64) -> f64),
+        ] {
+            case(name, size, None, || function(black_box(value)));
+        }
+        case("acosh", size, None, || math::acosh(black_box(value + 1.0)));
+        case("fmod", size, None, || math::fmod(black_box(100.5), black_box(value)));
+        case("fpow", size, None, || black_box(value).powf(black_box(3.5)));
+        case("hypot", size, None, || black_box(value).hypot(black_box(3.5)));
+        case("pi", size, None, || std::f64::consts::PI);
         case("log", size, None, || math::log(black_box(value), None).unwrap_or_default());
         answered!(
             "round",
@@ -373,6 +459,8 @@ fn main() {
     for (size, value) in [("short", 255), ("long", i64::MAX)] {
         answered!("intdiv", size, |v| text(v.unwrap_or_default()), math::intdiv(black_box(value), 7));
         answered!("dechex", size, |v| v, math::dechex(black_box(value)));
+        answered!("decbin", size, |v| v, math::decbin(black_box(value)));
+        answered!("decoct", size, |v| v, math::decoct(black_box(value)));
     }
     for (size, value) in [("short", "ff"), ("long", "7fffffffffffff")] {
         answered!("hexdec", size, |v| scalar(v), math::hexdec(black_box(value.as_bytes()), &mut |_| {}));
@@ -495,6 +583,8 @@ fn main() {
     sorts();
     web();
     multibyte();
+    converters();
+    named_cases();
     stored();
     classes();
 }
@@ -558,6 +648,13 @@ fn sorts() {
             sort::ksort(&mut copy, sort::SORT_REGULAR, &mut |_| {});
             copy
         });
+        compared_cases(size, &ints);
+        case("array_rand", size, None, || array::array_rand(black_box(&ints), 2));
+        let mut named = Array::new();
+        for n in 0..count {
+            named.insert(Key::Text(Text::new(format!("Key{n}").into_bytes())), Mixed::Int(n));
+        }
+        case("array_change_key_case", size, None, || array::array_change_key_case(black_box(&named), false));
         case("usort", size, None, || {
             let mut copy = ints.clone();
             sort::usort(&mut copy, &mut |args| match args {
@@ -567,6 +664,54 @@ fn sorts() {
             copy
         });
     }
+}
+
+/// The functions that compare two arrays by the caller's functions, each with one array against itself.
+fn compared_cases(size: &str, ints: &Array) {
+    let both = |given: &[Mixed]| match given {
+        [one, two] => Mixed::Int(one.compare(two) as i64),
+        _ => Mixed::Null,
+    };
+    let arrays = [ints.clone(), ints.clone()];
+    let by = |matched, values: bool, keys: bool, walk: Walk| {
+        let (mut of_values, mut of_keys, mut warn) = (both, both, |_: &str| {});
+        let compared = array::Compared {
+            values: values.then_some(&mut of_values as &mut array::Callback<'_>),
+            keys: keys.then_some(&mut of_keys as &mut array::Callback<'_>),
+            warn: &mut warn,
+        };
+        walk(matched, black_box(&arrays), compared)
+    };
+    for (name, matched, values, keys) in [
+        ("array_udiff", array::Matched::Value, true, false),
+        ("array_diff_ukey", array::Matched::Key, false, true),
+        ("array_diff_uassoc", array::Matched::Entry, false, true),
+        ("array_udiff_uassoc", array::Matched::Entry, true, true),
+    ] {
+        case(name, size, None, || by(matched, values, keys, array::array_udiff));
+    }
+    for (name, matched, values, keys) in [
+        ("array_uintersect", array::Matched::Value, true, false),
+        ("array_intersect_ukey", array::Matched::Key, false, true),
+        ("array_intersect_uassoc", array::Matched::Entry, false, true),
+        ("array_uintersect_uassoc", array::Matched::Entry, true, true),
+    ] {
+        case(name, size, None, || by(matched, values, keys, array::array_uintersect));
+    }
+    for (name, everywhere) in [("array_udiff_assoc", false), ("array_uintersect_assoc", true)] {
+        case(name, size, None, || {
+            array::array_udiff_assoc(black_box(&arrays[0]), &arrays[1..], &mut { both }, everywhere)
+        });
+    }
+}
+
+type Walk = fn(array::Matched, &[Array], array::Compared<'_, '_, '_>) -> Array;
+
+/// The INI text the two `parse_ini` rows read.
+fn settings(data: &[u8], size: &str) -> Vec<u8> {
+    let section = [b"[section]\nname = \"", data, b"\"\nflags[] = on\n"].concat();
+
+    section.repeat(if size == "short" { 1 } else { 20 })
 }
 
 /// Escaping, stripping and query text, of a short and a long input.
@@ -654,6 +799,63 @@ fn multibyte() {
     }
 }
 
+/// ext/iconv on 18 and on 4 800 characters, and what reads back one setting or the last error.
+fn converters() {
+    for (size, count) in [("short", 1), ("long", 200)] {
+        let text = "Héllo, PHP# wörld! 世界 ".repeat(count).into_bytes();
+        answered!("iconv", size, |v| v.unwrap(), iconv::iconv(b"UTF-8", b"UTF-16LE", black_box(&text)));
+        case("iconv_strlen", size, None, || iconv::iconv_strlen(black_box(&text), b"UTF-8"));
+        case("iconv_substr", size, None, || iconv::iconv_substr(black_box(&text), 7, Some(8), b"UTF-8"));
+    }
+    case("date", "short", None, || date::date(black_box(b"Y-m-d H:i:s"), black_box(1_798_113_600)));
+    case("date_default_timezone_get", "short", None, date::default_zone);
+    case("mb_internal_encoding", "short", None, mb::mb_internal_encoding);
+    case("preg_last_error", "short", None, pcre::preg_last_error);
+    case("preg_last_error_msg", "short", None, || pcre::preg_last_error_msg(pcre::preg_last_error()));
+}
+
+/// The most called functions that no other row times, each called by its row, as compiled code that names it does.
+fn named_cases() {
+    names::declare_interface(b"BenchShape", &[]);
+    names::declare_class(b"BenchBase", std::ptr::null(), None, std::ptr::null(), b"", &[]);
+    names::declare_class(b"BenchChild", std::ptr::null(), None, std::ptr::null(), b"BenchBase", &[]);
+    names::declare_interfaces(b"BenchChild", &[b"BenchShape".to_vec()]);
+    let rows: [(&str, Vec<Mixed>); 20] = [
+        ("filter_var", vec![Mixed::text(b"user@example.com"), Mixed::Int(274)]),
+        ("microtime", vec![Mixed::Bool(true)]),
+        ("is_a", vec![Mixed::text(b"BenchChild"), Mixed::text(b"BenchBase"), Mixed::Bool(true)]),
+        ("is_subclass_of", vec![Mixed::text(b"BenchChild"), Mixed::text(b"BenchBase")]),
+        ("interface_exists", vec![Mixed::text(b"BenchShape")]),
+        ("class_implements", vec![Mixed::text(b"BenchChild")]),
+        ("is_iterable", vec![Mixed::Array(Array::list([Mixed::Int(1)]))]),
+        ("ob_get_level", vec![]),
+        ("ctype_alpha", vec![Mixed::text(b"Sharp")]),
+        ("ctype_upper", vec![Mixed::text(b"SHARP")]),
+        ("ctype_xdigit", vec![Mixed::text(b"c0ffee")]),
+        ("ctype_space", vec![Mixed::text(b" \t\n")]),
+        ("lcfirst", vec![Mixed::text(b"Hello")]),
+        ("stripcslashes", vec![Mixed::text(b"a\\tb\\n")]),
+        ("ip2long", vec![Mixed::text(b"192.168.10.1")]),
+        ("inet_ntop", vec![Mixed::text(b"\xc0\xa8\x0a\x01")]),
+        ("count_chars", vec![Mixed::text(b"Hello, PHP# world!"), Mixed::Int(3)]),
+        ("strtotime", vec![Mixed::text(b"2027-01-01 00:00:00")]),
+        ("posix_geteuid", vec![]),
+        ("array_first", vec![Mixed::Array(Array::list([Mixed::Int(1)]))]),
+    ];
+    for (name, arguments) in rows {
+        let number = library::row(name.as_bytes()).expect("a function the library holds");
+        case(name, "short", None, || {
+            // On the stack, as compiled code passes them. A null past the arguments holds nothing.
+            let words: [names::Words; 3] =
+                std::array::from_fn(|at| names::Words::new(arguments.get(at).cloned().unwrap_or(Mixed::Null)));
+            // SAFETY: the function gives one holder of its result, which this takes once.
+            let returned = unsafe { library::sharp_library_row(black_box(number), words.as_ptr(), arguments.len()) };
+            // SAFETY: the entry gave these words, whose holder nothing took.
+            unsafe { returned.take() }
+        });
+    }
+}
+
 fn classes() {
     for (size, count) in [("short", 8), ("long", 1000)] {
         let digits = Mixed::text(&b"7".repeat(count));
@@ -667,6 +869,7 @@ fn stored() {
         let words = Mixed::Array(Array::list((0..count).map(|at| Mixed::text(format!("it's {at}").as_bytes()))));
         let text = b"abcdefgh".repeat(count as usize);
         case("array_sum", size, None, || array::array_sum(black_box(&numbers), &mut |_| {}));
+        case("array_product", size, None, || array::array_product(black_box(&numbers), &mut |_| {}));
         case("md5", size, None, || hash::md5(black_box(&text), false));
         case("serialize", size, None, || sharp_runtime::var::serialize(black_box(&words)));
         case("var_export", size, None, || sharp_runtime::var::var_export(black_box(&words), true));
@@ -710,6 +913,14 @@ fn stored() {
     case("strnatcasecmp", "short", None, || string::natural_order(black_box(b"img12"), black_box(b"IMG10"), true));
     case("levenshtein", "short", None, || string::levenshtein(black_box(b"kitten"), black_box(b"sitting"), 1, 1, 1));
     case("number_format", "short", None, || math::number_format(black_box(1_234_567.891), 2, b".", b","));
+    for (size, times) in [("short", 1), ("long", 20)] {
+        let (text, format) = ("123 abc ".repeat(times), "%d %s ".repeat(times));
+        case("sscanf", size, None, || {
+            let mut read = Vec::with_capacity(2 * times);
+            scan::scan(black_box(text.as_bytes()), black_box(format.as_bytes()), |_, value| read.push(value));
+            read
+        });
+    }
     let ten = Array::list((0..10).map(Mixed::Int));
     let five = [Array::list((0..5).map(Mixed::Int))];
     case("array_intersect", "short", None, || array::array_intersect(black_box(&ten), &five, &mut |_| {}));
