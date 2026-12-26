@@ -5043,6 +5043,65 @@ class Refs
 /// PHP 8.5 prints this line.
 #[cfg(feature = "llvm")]
 #[test]
+fn an_array_that_another_array_holds_is_written_in_place() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br#"<?php
+
+class Deep
+{
+    private array $seen = [];
+    private static array $made = [];
+
+    private function key(string $key): string
+    {
+        $this->seen["keys"][] = $key;
+
+        return $key;
+    }
+
+    public static function said(): string
+    {
+        $deep = new Deep();
+        $deep->seen["a"][] = "one";
+        $deep->seen["a"][] = "two";
+        $deep->seen[$deep->key("b")][$deep->key("c")]["d"] = count($deep->seen["a"]);
+        $deep->seen["a"][] = $deep->seen["a"][0];
+        $deep->seen["once"]["y"] ??= "first";
+        $deep->seen["once"]["y"] ??= "second";
+        self::$made["list"][] = 1;
+        $local = [[1]];
+        $copy = $local;
+        $local[0][] = 2;
+        $local[1][0] = $local;
+
+        return json_encode($deep->seen) . json_encode(self::$made) . json_encode($copy) . json_encode($local);
+    }
+
+    public static function start(string $text): int
+    {
+        eval($text);
+
+        return 0;
+    }
+}
+"#;
+    let text = r#"echo Deep::said(), "\n";"#;
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(text.as_bytes().to_vec())]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Deep.php", source)], b"Deep", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    let said = concat!(
+        r#"{"a":["one","two","one"],"keys":["b","c"],"b":{"c":{"d":2}},"once":{"y":"first"}}"#,
+        r#"{"list":[1]}[[1]][[1,2],[[[1,2]]]]"#,
+    );
+    assert_eq!(compiled(&program)?, format!("{said}\n0\n"));
+
+    Ok(())
+}
+
+/// PHP 8.5 prints this line.
+#[cfg(feature = "llvm")]
+#[test]
 fn a_call_names_its_arguments_and_spreads_an_array_into_a_variadic_parameter() -> Result<(), Box<dyn std::error::Error>>
 {
     let source = br#"<?php

@@ -3,6 +3,7 @@
 
 use mago_span::HasSpan;
 use mago_syntax::cst::Access;
+use mago_syntax::cst::ArrayAccess;
 use mago_syntax::cst::ArrayElement;
 use mago_syntax::cst::ClassLikeMemberSelector;
 use mago_syntax::cst::Expression;
@@ -99,7 +100,7 @@ impl Front<'_> {
     }
 
     /// Runs the expression into a local, which every read of it gives until its place is dropped.
-    fn hold(
+    pub(super) fn hold(
         &mut self,
         body: &mut Body,
         expression: &Expression<'_>,
@@ -147,7 +148,16 @@ impl Front<'_> {
         }
         let mut ran = Vec::new();
         let held = self.hold_indexes(body, target, &mut ran)?;
+        let nested = |access: &ArrayAccess<'_>| matches!(access.array, Expression::ArrayAccess(_));
         let missing = match target {
+            // An array on the way may not be there, which a quiet read takes.
+            Expression::ArrayAccess(access) if nested(access) && !self.script => {
+                let Some(found) = self.quiet_read(body, target)? else {
+                    return self.refuse(target, "A `??=` to this");
+                };
+
+                mir::Expression::IsNull(Box::new(found))
+            }
             Expression::ArrayAccess(access) => {
                 let array = Box::new(self.value_of(body, access.array, Type::Array)?);
                 let key = Box::new(self.value_of(body, access.index, Type::Mixed)?);

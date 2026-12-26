@@ -166,7 +166,7 @@ impl Front<'_> {
         }
         body.names.insert(name.to_vec(), local);
         body.set.insert(name.to_vec());
-        let write = self.effect(body, expression);
+        let write = self.written_effect(body, expression);
         body.names.remove(name);
         body.shared.insert(name.to_vec(), holder);
         written.push(write?);
