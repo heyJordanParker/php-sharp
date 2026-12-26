@@ -161,7 +161,7 @@ impl Prepared {
 
     /// A new object of the class, whose fields are null.
     pub(crate) fn instance(&self, class: usize, fields: usize) -> Mixed {
-        let declared = self.written.declared.get(class).copied().unwrap_or(u32::MAX);
+        let declared = self.written.declared.get(class).map_or(u32::MAX, Cell::get);
         let class = u32::try_from(class).unwrap_or(u32::MAX);
 
         Mixed::Object(Reference::instance(class, declared, fields))
@@ -170,8 +170,13 @@ impl Prepared {
     /// Says what the table of names knows each class by, which its objects then say.
     pub(crate) fn declared_as(&mut self, declared: Vec<u32>) {
         if let Some(written) = Rc::get_mut(&mut self.written) {
-            written.declared = declared;
+            written.declared = declared.into_iter().map(Cell::new).collect();
         }
+    }
+
+    /// Says what declares each class a text writes inside a block or a function.
+    pub(crate) fn declares(&self, later: Later) {
+        self.written.later.get_or_init(|| later);
     }
 
     /// Runs one of the program's functions with these arguments, and gives what it returns.
@@ -765,6 +770,8 @@ enum By {
     ToArray,
     /// A new `stdClass`.
     StdClass,
+    /// Declares the class of the number the text writes inside a block or a function.
+    Declare,
     /// The `...` before an argument no parameter takes.
     Unpack,
     /// What a `foreach` of a text runs over, which warns where the value is nothing it runs over.
@@ -815,10 +822,15 @@ struct Code {
     generator: bool,
 }
 
+pub(crate) type Later = Box<dyn Fn(usize) -> Option<(usize, u32)>>;
+
 struct Written {
     functions: Vec<Code>,
     /// What the table of names knows each class by, for each declared in it.
-    declared: Vec<u32>,
+    declared: Vec<Cell<u32>>,
+    /// Declares a class written inside a block or a function, and gives its number and what the table of names
+    /// knows it by.
+    later: OnceCell<Later>,
     /// Each class's function for each method slot.
     methods: Vec<Vec<Option<u32>>>,
     /// Each class's objects that live as long as the program: an enum's cases, and the one that holds its statics.
@@ -1442,14 +1454,14 @@ fn turns(
                     enter!(callee, first, first_value, to);
                 }
                 Instruction::New { to, class, fields } => {
-                    let declared = written.declared.get(class as usize).copied().unwrap_or(u32::MAX);
+                    let declared = written.declared.get(class as usize).map_or(u32::MAX, Cell::get);
                     value!(to) = Mixed::Object(Reference::instance(class, declared, usize::from(fields)));
                 }
                 Instruction::Case { to, class, case } => {
                     let held = written.cases.get(class as usize).and_then(|cases| cases.get(case as usize));
                     let held = held.ok_or(Fault::Form)?;
                     let object = held.object.get_or_init(|| {
-                        let declared = written.declared.get(class as usize).copied().unwrap_or(u32::MAX);
+                        let declared = written.declared.get(class as usize).map_or(u32::MAX, Cell::get);
                         let object = Reference::instance(class, declared, held.fields.len());
                         for (at, value) in held.fields.iter().enumerate() {
                             // The object has a field for each value.
@@ -1563,6 +1575,17 @@ fn turns(
                             }
                         }
                         (By::StdClass, _) => std_class::new(),
+                        (By::Declare, _) => {
+                            let [Mixed::Int(at)] = given.as_slice() else {
+                                return Err(Fault::Form);
+                            };
+                            let declare = written.later.get().ok_or(Fault::Form)?;
+                            let at = usize::try_from(*at).map_err(|_| Fault::Form)?;
+                            if let Some((class, identity)) = declare(at) {
+                                written.declared.get(class).ok_or(Fault::Form)?.set(identity);
+                            }
+                            Mixed::Null
+                        }
                         (By::Unpack, _) => {
                             given.iter().for_each(std_class::unpack);
                             Mixed::Null
