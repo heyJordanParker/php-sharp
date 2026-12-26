@@ -2716,8 +2716,8 @@ impl<'program> Front<'program> {
             self.value_of(body, each.expression, Type::Mixed)?
         } else {
             match self.value(body, each.expression)? {
-                // An iterator is walked by what it answers, wherever the loop's head gets it from.
-                (object, Type::Object) if self.iterated(body, &object) => {
+                // An object is walked by what it is, wherever the loop's head gets it from.
+                (object, Type::Object) if self.iterated(body, &object) || self.class_of(body, &object).is_some() => {
                     loose = true;
                     boxed(Type::Object, object)
                 }
