@@ -3143,7 +3143,10 @@ impl<'program> Front<'program> {
         if let Some(wanted) = class
             && self.class_of(body, &value).is_none_or(|found| !self.closure(found).contains(&wanted))
         {
-            return self.refuse(expression, "An object of another class than its place");
+            if self.class_of(body, &value).is_some_and(|found| !self.may_be(found, wanted)) {
+                return self.refuse(expression, "An object of another class than its place");
+            }
+            return self.instance(wanted, boxed(Type::Object, value), told);
         }
 
         Ok(value)
