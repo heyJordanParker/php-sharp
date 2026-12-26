@@ -156,6 +156,7 @@ mod text {
     use crate::json;
     use crate::mbstring;
     use crate::mixed::Mixed;
+    use crate::names::Words;
     use crate::network;
     use crate::pack;
     use crate::pcre;
@@ -167,7 +168,7 @@ mod text {
     type Taken = ManuallyDrop<Text>;
 
     thread_local! {
-        /// Why the last `sharp_json_encode` of the thread wrote nothing.
+        /// Why the last `sharp_json_encode` or `sharp_json_decode` of the thread gave nothing.
         static JSON_FAILURE: Cell<&'static str> = const { Cell::new("") };
     }
 
@@ -274,7 +275,23 @@ mod text {
         Some(converted)
     }
 
-    /// Why `sharp_json_encode` gave none.
+    /// `Internal.jsonDecode`: what `Json.parse` reads of `json`, or null on text that is no JSON, which
+    /// [`sharp_json_failed`] then says.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_json_decode(json: Taken) -> Words {
+        let read = json::json_read(&json);
+        JSON_FAILURE.set(read.as_ref().err().map_or("", |error| error.message()));
+
+        Words::new(read.unwrap_or(Mixed::Null))
+    }
+
+    /// Whether the thread's last `sharp_json_decode` read no JSON.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_json_failed() -> bool {
+        !JSON_FAILURE.get().is_empty()
+    }
+
+    /// Why `sharp_json_encode` gave none, or `sharp_json_decode` read no JSON.
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_json_error() -> Text {
         Text::new(JSON_FAILURE.get().as_bytes().to_vec())
