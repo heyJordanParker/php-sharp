@@ -18,7 +18,7 @@ The language owner, 12-26:
 
 > I do NOT want to hear any more excuses that "the mac is overloaded". Shit should be fast & not accumulate.
 
-- Time that a test spends queued for a busy processor counts nowhere. So a test over its limit is slow or waits, and nothing else explains it.
+- Time that a test spends queued for a busy processor counts nowhere. So a test over its limit is slow or waits. A database outside the test is the one part a busy machine still reaches: when its query stands in line, the test waits longer, and its work stays the same.
 
 ## Related requests
 
@@ -58,7 +58,7 @@ A test's time is its work plus its waits, without the time it stood in line for 
 
 ## User's perspective
 
-- **They can** compare a test's time between two runs, whatever the machine did, and see which test waits.
+- **They can** compare a test's work between two runs, whatever the machine did, and see which test waits.
 - **Stays:** the limit's option and its 60, what a failed test prints besides its time, and the exit codes.
 - **They give up** the clock time.
 
@@ -258,7 +258,7 @@ No decision is added.
 
 ```diff
   - How tests run and report: .NET's test platform, behind `dotnet test`, as it prints for an agent.
-+   - Deviation: its times and its limit are work plus waits, not the clock <- a busy machine changes no number.
++   - Deviation: its times and its limit are work plus waits, not the clock <- a busy machine doesn't change the work of a test.
 ```
 
 ### API
@@ -308,6 +308,7 @@ None.
 
 ## Revisions
 
+- 5: a database outside the test can still make it wait longer on a busy machine.
 - 4: the looks cover the whole run, so many short waits add up to the right sum.
 - 3: a wait is seen by what can run, so programs that ended and threads side by side count right. The waits have a Capability.
 - 2: a wait is printed beside the work, and one limit holds both. Rust's way is answered.
