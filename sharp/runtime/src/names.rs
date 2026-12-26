@@ -12,6 +12,7 @@ use std::sync::LazyLock;
 use std::sync::PoisonError;
 use std::sync::RwLock;
 
+use crate::DEPRECATION;
 use crate::classes::append_iterator;
 use crate::classes::array_object;
 use crate::classes::caching_iterator;
@@ -1346,7 +1347,10 @@ pub fn reaches(visibility: Visibility, declared_by: &[u8], from: &[u8]) -> bool 
 /// Raises PHP's warning at the text's call: the error handler takes it, or it is written to the output where
 /// `error_reporting` asks for warnings.
 pub fn warn(message: &str) {
-    raise_error(handlers::E_WARNING, message);
+    match message.strip_prefix(DEPRECATION) {
+        Some(message) => raise_error(handlers::E_DEPRECATED, message),
+        None => raise_error(handlers::E_WARNING, message),
+    }
 }
 
 /// Raises an error of `level` at the text's call.
