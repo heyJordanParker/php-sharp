@@ -211,6 +211,12 @@ fn test_of<'codebase>(
         reach.unbound.iter().map(|unbound| refusal(codebase, &test, at, unbound)).collect()
     });
     let hash = (!real).then(|| graph.fingerprint(&reach));
+    if std::env::var_os("SHARP_REACH_DUMP").is_some() {
+        for refusal in &refusals {
+            eprintln!("DUMP refuse {:?} {:?} {:?}", refusal.message, refusal.notes, refusal.help);
+        }
+        eprintln!("DUMP reach {}::{declared} {real} {:x}", class.original_name, graph.fingerprint(&reach));
+    }
 
     let name = format!("{}::{declared}", class.original_name);
 
