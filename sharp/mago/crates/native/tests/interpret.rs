@@ -6350,7 +6350,7 @@ class Quiet
 /// The line PHP 8.5 prints for the same text.
 #[cfg(feature = "llvm")]
 #[test]
-fn a_text_s_error_control_lowers_the_level_and_restores_it_after_a_throw() -> Result<(), Box<dyn std::error::Error>> {
+fn a_text_restores_the_level_after_at_and_refuses_not_of_an_array() -> Result<(), Box<dyn std::error::Error>> {
     let source = b"<?php
 
 class Made
@@ -6371,7 +6371,14 @@ try {
 } catch (RuntimeException $error) {
     echo $error->getMessage(), ',';
 }
-echo level(), PHP_EOL;
+echo level(), ',';
+$values = [1, 2];
+try {
+    echo ~$values;
+} catch (TypeError $error) {
+    echo $error->getMessage();
+}
+echo PHP_EOL;
 ";
     let folder = tempfile::tempdir()?;
     let view = folder.path().join("view.php");
@@ -6382,7 +6389,82 @@ echo level(), PHP_EOL;
     functions.insert(0, printing(call));
 
     let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
-    assert_eq!(compiled(&program)?, "4437,30719,failed,30719\n0\n");
+    assert_eq!(compiled(&program)?, "4437,30719,failed,30719,Cannot perform bitwise not on array\n0\n");
+
+    Ok(())
+}
+
+/// The line PHP 8.5 prints for the same code.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_package_s_clone_copies_the_class_the_object_has() -> Result<(), Box<dyn std::error::Error>> {
+    let source: &[u8] = b"<?php
+
+interface Named
+{
+    public function name(): string;
+}
+
+class Base implements Named
+{
+    public int $copies = 0;
+
+    public function name(): string
+    {
+        return 'base' . $this->copies;
+    }
+}
+
+class Sub extends Base
+{
+    public string $extra = 'x';
+
+    public function __clone()
+    {
+        $this->copies += 1;
+    }
+
+    public function name(): string
+    {
+        return 'sub' . $this->extra . $this->copies;
+    }
+}
+
+class Picker
+{
+    private static function copy(Base $one): Base
+    {
+        return clone $one;
+    }
+
+    private static function other(Named $one): Named
+    {
+        return clone $one;
+    }
+
+    public static function run(int $turns): string
+    {
+        $sub = new Sub();
+
+        return Picker::copy(new Base())->name() . Picker::copy($sub)->name() . Picker::other($sub)->name() . $sub->name();
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![Expression::Int(1)]);
+    let main = Function {
+        name: b"App\\Commands::main".to_vec(),
+        parameters: 0,
+        locals: Vec::new(),
+        returns: Some(Type::Int),
+        asynchronous: false,
+        yields: None,
+        body: vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(Expression::Int(0)))],
+    };
+    let (classes, mut functions) = mago_native::php::lower(&[("Picker.php", source)], b"Picker", b"run", 1)?;
+    functions.insert(0, main);
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "base0subx1subx1subx0\n");
 
     Ok(())
 }

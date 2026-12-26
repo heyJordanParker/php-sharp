@@ -1565,6 +1565,10 @@ impl<'program> Front<'program> {
         Ok(mir::ClassId(self.used.len() - 1))
     }
 
+    fn is_abstract(&self, declared: usize) -> bool {
+        self.classes[declared].class.is_some_and(|node| node.modifiers.iter().any(Modifier::is_abstract))
+    }
+
     fn is_interface(&self, declared: usize) -> bool {
         !self.classes[declared].is_class() && self.classes[declared].enumeration.is_none()
     }
@@ -3353,7 +3357,7 @@ impl<'program> Front<'program> {
                 UnaryPrefixOperator::StringCast(..) => self.cast(body, unary.operand, Type::Text),
                 UnaryPrefixOperator::ArrayCast(..) => self.array_cast(body, unary.operand),
                 UnaryPrefixOperator::ErrorControl(_) => self.silenced_value(body, unary.operand),
-                UnaryPrefixOperator::BitwiseNot(_) => {
+                UnaryPrefixOperator::BitwiseNot(_) if !self.script => {
                     let value = self.value(body, unary.operand)?;
                     self.bitwise_not(expression, value)
                 }
@@ -3749,7 +3753,7 @@ impl<'program> Front<'program> {
             return Ok(called);
         }
         let class = self.class_of_name(new.class)?;
-        if self.classes[class].class.is_some_and(|node| node.modifiers.iter().any(Modifier::is_abstract)) {
+        if self.is_abstract(class) {
             return self.refuse(expression, "An object of an abstract class");
         }
         let written = new.argument_list.as_ref().map_or(&[][..], |list| list.arguments.as_slice());
