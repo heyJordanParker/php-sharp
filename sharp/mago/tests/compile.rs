@@ -2164,6 +2164,7 @@ fn analyze_with_cache(root: &Path, cache: &Path) -> Output {
         Command::new(env!("CARGO_BIN_EXE_sharp"))
             .args(["--no-version-check", "--colors", "never", "build"])
             .env("XDG_CACHE_HOME", cache)
+            .env_remove("GITHUB_ACTIONS")
             .current_dir(root),
     )
     .unwrap()
