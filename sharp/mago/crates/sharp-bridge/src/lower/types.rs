@@ -1246,7 +1246,8 @@ impl<'analysis> Types<'analysis> {
     }
 
     /// The SQL of the lambda `arrow` that the method `method` takes as an `Expression<F>`, as the analysis typed it.
-    pub(crate) fn query_lambda<'arena>(
+    #[must_use]
+    pub fn query_lambda<'arena>(
         &self,
         arrow: &'arena ArrowFunction<'arena>,
         method: &str,
