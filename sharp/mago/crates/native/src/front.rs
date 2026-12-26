@@ -8529,10 +8529,11 @@ impl<'program, 'check> Front<'program, 'check> {
         }
 
         [lhs, rhs].into_iter().any(|side| {
-            matches!(
-                self.concrete(self.checked.types().expression_type(side), body.arguments),
-                Some(Concrete::Nullable(held)) if matches!(*held, Concrete::Object(_) | Concrete::Map(..))
-            )
+            match self.concrete(self.checked.types().expression_type(side), body.arguments) {
+                Some(Concrete::Set(_) | Concrete::Map(..)) => true,
+                Some(Concrete::Nullable(held)) => matches!(*held, Concrete::Object(_) | Concrete::Map(..)),
+                _ => false,
+            }
         })
     }
 
