@@ -1472,9 +1472,10 @@ impl SymbolReferences {
                 continue;
             }
             invalidate(item, &mut invalid_signatures, &mut partially_invalid_symbols);
-            // A constructor changes alone, unless its class changed too: it reaches the readers of its own signature
-            // and of each subclass's copy of it, and no code that only names the class.
-            if item.1 == word("__construct") && !codebase_diff.get_changed().contains(&(item.0, empty_word())) {
+            // A method or a constructor changes alone, unless its class changed too: it reaches the readers of its own
+            // signature and of each subclass's copy of it, and no code that only names the class.
+            let method = item.1 == word("__construct") || codebase.function_likes.contains_key(&item);
+            if method && !codebase_diff.get_changed().contains(&(item.0, empty_word())) {
                 let children = children.get_or_insert_with(|| self.children_by_parent());
                 walk.extend(children.get(&item.0).into_iter().flatten().map(|child| (*child, item.1)));
             } else if !item.1.is_empty() && stepped.insert(item.0) {
