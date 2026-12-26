@@ -11,6 +11,7 @@ use mago_word::WordMap;
 use mago_word::WordSet;
 
 use crate::assertion::Assertion;
+use crate::borrow::Handed;
 use crate::condition::Term;
 use crate::issue::ScanningIssueKind;
 use crate::metadata::CodebaseMetadata;
@@ -218,6 +219,10 @@ pub struct FunctionLikeMetadata {
     /// object.
     pub writes_this: bool,
 
+    /// For each parameter the PHP# constructor keeps in a field, spec section 2, its place and the constructors that all
+    /// have to keep it too: none where it keeps it itself.
+    pub kept_borrows: Vec<(u32, Vec<Handed>)>,
+
     pub closed_test: bool,
 
     pub flags: MetadataFlags,
@@ -300,6 +305,7 @@ impl FunctionLikeMetadata {
             is_async: false,
             kept_result: None,
             writes_this: false,
+            kept_borrows: Vec::new(),
             closed_test: false,
             issues: vec![],
             version_constraint: VersionConstraint::unconstrained(),

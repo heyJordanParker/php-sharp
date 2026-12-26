@@ -12,6 +12,7 @@ use mago_word::concat_word;
 use mago_word::u32_word;
 
 pub mod assertion;
+pub mod borrow;
 pub mod condition;
 pub mod consts;
 pub mod context;
