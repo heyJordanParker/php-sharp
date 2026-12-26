@@ -2630,6 +2630,73 @@ OUTPUT
 echo "The native program's JSON ran as expected."
 }
 
+# A `Map` keyed by `int|string`, where `1` and `"1"` are two keys.
+keys() {
+cd "$project"
+"$sharp" new console keys-app
+cd keys-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        Map<int|string, string> groups = [:];
+        const one = this.text("1");
+        const name = this.text("name");
+        const b = this.text("b");
+        groups[1] = "int";
+        groups[one] = "string";
+        groups[name] = "Mia";
+        groups[2] = "two";
+        this.console.writeLine(`${groups.count()}`);
+        this.console.writeLine(groups[1] ?? "none");
+        this.console.writeLine(groups[one] ?? "none");
+        this.console.writeLine(groups.has(name) ? "has" : "no");
+        this.console.writeLine(groups.has(3) ? "has" : "no");
+        for (const [key, value] of groups) {
+            this.console.writeLine(key is int number ? `int ${number} ${value}` : `string ${key} ${value}`);
+        }
+        this.console.writeLine(`${groups.keys().count()}`);
+        groups.remove(1);
+        this.console.writeLine(groups.has(1) ? "has" : "gone");
+        this.console.writeLine(groups[one] ?? "none");
+        Map<int|string, string> written = [1: "a", b: "c"];
+        this.console.writeLine((written[1] ?? "") + (written[b] ?? ""));
+        this.console.writeLine(`${groups.toList().count()}`);
+        this.console.writeLine(written.values().join(","));
+    }
+
+    private string text(string text) => text;
+}
+SHARP
+"$sharp" --colors never debug native keys --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+./keys > keys.out
+diff - keys.out <<'OUTPUT'
+4
+int
+string
+has
+no
+int 1 int
+string 1 string
+string name Mia
+int 2 two
+4
+gone
+string
+ac
+3
+a,c
+OUTPUT
+echo "The native program's keys of both kinds ran as expected."
+}
+
 # `Sharp.Text.Regex`, whose calls of PHP's `preg_` functions give `false` where they fail.
 regex() {
 cd "$project"
@@ -7466,7 +7533,7 @@ mkfifo "$project/slots"
 exec 9<> "$project/slots"
 for ((slot = 0; slot < jobs; slot++)); do echo >&9; done
 # The sections that link the web library come last, and start once it is built.
-sections=(interpreter spec modules defaults tested causes commands tasks cycles inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers members json collections parse getters accessors objects hashed secret regex cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving web timeouts budgets closed kept)
+sections=(interpreter spec modules defaults tested causes commands tasks cycles inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers members json collections parse getters accessors objects hashed secret keys regex cases gstat named variants library indexer yield paused closing headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving web timeouts budgets closed kept)
 pids=()
 for section in "${sections[@]}"; do
   if [[ $section == web && -n $web_build ]]; then
