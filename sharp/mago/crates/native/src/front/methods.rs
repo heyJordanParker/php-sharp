@@ -2,6 +2,7 @@
 //! spec section 25.
 
 use mago_codex::identifier::function_like::FunctionLikeIdentifier;
+use mago_hash::HashMap;
 use mago_syntax::cst::ClassLikeMember;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::Hint;
@@ -45,7 +46,7 @@ const FACTS: [&str; 4] = ["methodIsStatic", "methodIsVirtual", "methodIsAbstract
 pub(super) struct Method {
     pub(super) name: Vec<u8>,
     /// The name of its case of `Visibility`.
-    visibility: &'static [u8],
+    pub(super) visibility: &'static [u8],
     /// Whether it is static, virtual, abstract and an override, in [`FACTS`]' order.
     facts: [bool; 4],
     returns: Typed,
@@ -78,6 +79,21 @@ impl Method {
         let rooted = class.split(|byte| *byte == b'.').count() == 2;
 
         self.visibility == b"Public" || (self.visibility == b"Internal" && rooted)
+    }
+
+    /// Whether code of the class `caller` may call it, declared by the class `class`, both by their keys.
+    pub(super) fn reached_from(&self, templates: &HashMap<Vec<u8>, Declared>, class: &[u8], caller: &[u8]) -> bool {
+        let namespace = |key: &[u8]| {
+            let end = key.iter().rposition(|byte| *byte == b'\\').unwrap_or_default();
+
+            key[..=end].to_vec()
+        };
+        match self.visibility {
+            b"Private" => caller == class,
+            b"Protected" => inheritance::is_a(templates, caller, class),
+            b"Internal" => namespace(caller).starts_with(&namespace(class)),
+            _ => true,
+        }
     }
 }
 
