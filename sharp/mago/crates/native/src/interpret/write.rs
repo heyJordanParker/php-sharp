@@ -1109,6 +1109,13 @@ impl Writer<'_> {
                 self.instructions.push(Instruction::Call { function, words, values, to: unused });
                 self.copy(into, object);
             }
+            Expression::IsWritten(object, class, at) => {
+                let held = self.take(File::Value)?;
+                let object = self.operand(object)?;
+                self.get_field(object, *class, *at, held)?;
+                self.instructions.push(Instruction::IsNull { to, from: held });
+                self.instructions.push(Instruction::Unary { operator: Unary::Not, to, from: to });
+            }
             Expression::Field(object, class, at) => {
                 let object = self.operand(object)?;
                 self.get_field(object, *class, *at, to)?;

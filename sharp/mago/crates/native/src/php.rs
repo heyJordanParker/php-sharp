@@ -76,6 +76,7 @@ mod magic;
 mod scope;
 mod script;
 mod switch;
+mod unset;
 
 pub use included::REST;
 pub use magic::EVALUATED;
@@ -140,6 +141,7 @@ pub fn lower(
         used: Vec::new(),
         called: Vec::new(),
         script: false,
+        widened: HashSet::default(),
         scoped: false,
         functions: Vec::new(),
         namespaces: Vec::new(),
@@ -414,6 +416,8 @@ struct Front<'program> {
     /// the order their slots are taken.
     slots: Vec<(usize, Vec<u8>)>,
     /// Whether the function being written is a script's, whose variables hold values of any type.
+    /// The variables of the function being written that hold values of more than one type.
+    widened: HashSet<Vec<u8>>,
     script: bool,
     /// Whether the method being written runs text, so each of its variables holds a value of any type.
     scoped: bool,
@@ -690,7 +694,7 @@ impl<'program> Front<'program> {
                 let written = self.closures.remove(&functions.len());
                 let function = match written {
                     Some(function) => function,
-                    None => self.function(class, &name)?,
+                    None => self.retyped(class, &name)?,
                 };
                 functions.push(function);
             }
@@ -765,7 +769,7 @@ impl<'program> Front<'program> {
                     value: None,
                     name,
                     fields,
-                    late: Vec::new(),
+                    late: self.unset_places(&used.properties),
                     methods,
                     cases,
                     exception,
@@ -1768,6 +1772,7 @@ impl<'program> Front<'program> {
         let mut statements = Vec::new();
         for (position, (parameter, kind)) in method.parameter_list.parameters.iter().zip(&kinds).enumerate() {
             let local = self.store(&mut body, parameter, parameter.variable.name, *kind)?;
+            self.widen(&mut body, parameter.variable.name, &mut statements);
             if let Some(mask) = self.check_of(parameter.hint.as_ref()) {
                 let of = self.method_written(class, method);
                 let told = told_argument(&of, parameter, position);
@@ -1875,7 +1880,7 @@ impl<'program> Front<'program> {
         for index in 0..self.used[id.0].properties.len() {
             let property = Rc::clone(&self.used[id.0].properties[index]);
             let Some(default) = property.default else {
-                if property.starts_null() {
+                if property.starts_null() || self.may_be_unset(&property) {
                     continue;
                 }
                 // The constructor that runs checks the ones its own class declares.
@@ -1945,7 +1950,7 @@ impl<'program> Front<'program> {
                     let set = mir::Expression::SetField(object, id, index, value);
                     statements.push(mir::Statement::Evaluate(set));
                 }
-                None if property.default.is_none() && !property.starts_null() => {
+                None if property.default.is_none() && !property.starts_null() && !self.may_be_unset(&property) => {
                     body.unset.insert(index);
                 }
                 None => {}
@@ -1966,14 +1971,21 @@ impl<'program> Front<'program> {
         self.script && self.classes[self.class].name.is_empty()
     }
 
-    fn store(&self, body: &mut Body, node: &impl HasSpan, name: &[u8], kind: Kind) -> Result<mir::Local, Unsupported> {
+    fn store(
+        &mut self,
+        body: &mut Body,
+        node: &impl HasSpan,
+        name: &[u8],
+        kind: Kind,
+    ) -> Result<mir::Local, Unsupported> {
         body.set.insert(name.to_vec());
         if body.shared.contains_key(name) {
             return self.refuse(node, "A write of this form to a variable held by reference");
         }
         if let Some(local) = body.names.get(name) {
             if body.locals.get(local.0) != Some(&kind.0) || body.classes.get(local.0) != Some(&kind.1) {
-                return self.refuse(node, "A variable that changes its type");
+                self.widened.insert(name.to_vec());
+                return self.refuse(node, assign::CHANGES);
             }
 
             return Ok(*local);
@@ -2011,6 +2023,12 @@ impl<'program> Front<'program> {
                 for value in unset.values.iter() {
                     written.extend(self.loose_unset(body, value)?);
                 }
+            }
+            Statement::Unset(unset)
+                if let [value] = unset.values.as_slice()
+                    && let Some(unset) = self.field_unset(body, value)? =>
+            {
+                written.push(unset);
             }
             Statement::Unset(unset) if self.interpreted() => {
                 for value in unset.values.iter() {
@@ -2382,6 +2400,7 @@ impl<'program> Front<'program> {
         match expression {
             mir::Expression::Local(local) => body.classes.get(local.0).copied().flatten(),
             mir::Expression::Field(_, class, index) => self.used.get(class.0)?.properties.get(*index)?.kind.1,
+            mir::Expression::Around(_, value, _) => self.class_of(body, value),
             mir::Expression::Instance(_, _, name, _) => self.class_named(name),
             mir::Expression::New(class, ..) | mir::Expression::Case(class, _) => Some(self.used.get(class.0)?.declared),
             mir::Expression::Invoke(slot, ..) => {
@@ -2764,7 +2783,7 @@ impl<'program> Front<'program> {
                     return Ok(mir::Statement::Evaluate(set));
                 }
                 let held = body.names.get(variable.name).is_some_and(|local| body.locals[local.0] == Type::Mixed);
-                let any = held || self.dynamic();
+                let any = held || self.dynamic() || self.widened.contains(variable.name);
                 let (value, kind) = if any { (boxed(kind.0, value), (Type::Mixed, None)) } else { (value, kind) };
                 let local = self.store(body, target, variable.name, kind)?;
 
@@ -2791,7 +2810,7 @@ impl<'program> Front<'program> {
                         {
                             return self.refuse(expression, "This write to a property");
                         }
-                        let read = mir::Expression::Field(Box::new(object.clone()), class, index);
+                        let read = self.field_read(body, object.clone(), class, index, &property)?;
                         let operand = match value {
                             Some(value) => self.value(body, value)?,
                             None => one,
@@ -3150,7 +3169,7 @@ impl<'program> Front<'program> {
                     return self.refuse(expression, "A property read before it is set");
                 }
 
-                Ok((mir::Expression::Field(Box::new(object), class, index), property.kind.0))
+                Ok((self.field_read(body, object, class, index, &property)?, property.kind.0))
             }
             _ => self.refuse(expression, "This expression"),
         }

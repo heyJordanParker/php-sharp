@@ -2972,3 +2972,105 @@ fn compiled_code_lays_out_each_object_as_the_runtime_does() -> Result<(), String
 
     Ok(())
 }
+
+/// A typed property the constructor leaves unset holds nothing until a write, and a read of it then throws `Error`, as
+/// does a read after `unset`.
+#[test]
+fn a_package_s_unset_properties_throw_until_a_write() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br"<?php
+
+class Money
+{
+    public function __construct(public int $cents) {}
+}
+
+class Account
+{
+    private string $balance;
+    private Money $fee;
+
+    public function open(string $start): void
+    {
+        $this->balance = $start;
+        $this->fee = new Money(3);
+    }
+
+    public function read(): string
+    {
+        return $this->balance;
+    }
+
+    public function close(): void
+    {
+        unset($this->balance);
+    }
+
+    private function refused(): int
+    {
+        try {
+            $this->read();
+        } catch (\Error $error) {
+            return $error->getMessage() === 'Typed property Account::$balance must not be accessed before initialization' ? 1 : 0;
+        }
+
+        return 0;
+    }
+
+    public static function run(string $start): int
+    {
+        $account = new Account();
+        $answer = $account->refused();
+        $account->open($start);
+        $account->balance .= '!';
+        $answer = $answer * 10 + \strlen($account->read()) + $account->fee->cents;
+        $account->close();
+
+        return $answer * 10 + $account->refused();
+    }
+}
+";
+    let count = Expression::Call(FunctionId(1), vec![Expression::Text(b"four".to_vec())]);
+    let main = main_of(vec![Statement::WriteLine(vec![Part::Int(count)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) = mago_native::php::lower(&[("Account.php", &source[..])], b"Account", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
+
+    assert_eq!(String::from_utf8(output.stdout)?, "181\n");
+    assert!(output.status.success());
+
+    Ok(())
+}
+
+#[test]
+fn a_package_s_variables_that_change_their_type_give_php_s_answers() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br"<?php
+
+class Swap
+{
+    public static function run(int $n): int
+    {
+        $held = $n;
+        $sum = 0;
+        for ($i = 0; $i < 3; $i++) {
+            $sum += (int) $held;
+            $held = $held . '0';
+        }
+        $n = 'n=' . $n;
+
+        return $sum * 10 + \strlen($held) + \strlen($n);
+    }
+}
+";
+    let count = Expression::Call(FunctionId(1), vec![int(4)]);
+    let main = main_of(vec![Statement::WriteLine(vec![Part::Int(count)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) = mago_native::php::lower(&[("Swap.php", &source[..])], b"Swap", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
+
+    assert_eq!(String::from_utf8(output.stdout)?, "4447\n");
+    assert!(output.status.success());
+
+    Ok(())
+}
