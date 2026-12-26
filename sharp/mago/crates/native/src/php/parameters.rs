@@ -13,6 +13,7 @@ use super::Kind;
 use super::Unsupported;
 use super::assign;
 use super::boxed;
+use super::reference;
 use crate::mir;
 use crate::mir::Type;
 
@@ -124,7 +125,12 @@ impl Front<'_> {
         let holder = body.temporary((Type::Object, None));
         let left = mir::Expression::Runtime("sharp_shared_get", Type::Mixed, vec![mir::Expression::Local(holder)]);
         let mut back = Vec::new();
-        self.written_to(body, argument, left, &mut back)?;
+        match reference::part_of_shared(body, argument) {
+            Some(name) => self.with_shared(body, name, false, &mut back, |front, body, back| {
+                front.written_to(body, argument, left, back)
+            })?,
+            None => self.written_to(body, argument, left, &mut back)?,
+        }
         body.back.append(&mut back);
         let made = mir::Expression::Runtime("sharp_shared_new", Type::Object, vec![value]);
 
