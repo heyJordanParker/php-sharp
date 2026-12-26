@@ -12,7 +12,9 @@ use std::sync::LazyLock;
 use std::sync::PoisonError;
 use std::sync::RwLock;
 
+use crate::classes::append_iterator;
 use crate::classes::array_object;
+use crate::classes::caching_iterator;
 use crate::classes::directory;
 use crate::classes::dual_iterator;
 use crate::classes::fiber;
@@ -312,6 +314,9 @@ static NAMES: LazyLock<RwLock<Names>> = LazyLock::new(|| {
         &dual_iterator::INFINITE_CLASS,
         &dual_iterator::UNREWOUND_CLASS,
         &dual_iterator::EMPTY_CLASS,
+        &dual_iterator::BRANCHING_CLASS,
+        &append_iterator::CLASS,
+        &caching_iterator::CLASS,
     ];
     for class in over {
         names.declare_built_in(class);
@@ -332,6 +337,15 @@ static NAMES: LazyLock<RwLock<Names>> = LazyLock::new(|| {
     names.declare_built_in(&recursive_iterator::CLASS);
     let above = names.listed(&[b"Iterator".to_vec(), b"Traversable".to_vec()]);
     names.classes.entry(folded(recursive_iterator::CLASS.name)).or_default().above = above;
+    let branching = &dual_iterator::BRANCHING_CLASS;
+    for (name, call) in dual_iterator::BRANCHING_METHODS {
+        names.declare_built_in_method(branching.name, name, call, true);
+    }
+    let above = [b"Iterator".as_slice(), b"Traversable", b"RecursiveIterator"].map(<[u8]>::to_vec);
+    let above = names.listed(&above);
+    let held = names.classes.entry(folded(branching.name)).or_default();
+    held.above = above;
+    held.parent = folded(dual_iterator::FILTERED_CLASS.name);
     let files = [
         &directory::INFO_CLASS,
         &directory::DIRECTORY_CLASS,
