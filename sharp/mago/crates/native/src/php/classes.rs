@@ -55,6 +55,7 @@ pub(super) fn is_runtime_class(name: &[u8]) -> bool {
         b"ReflectionProperty",
         b"SensitiveParameterValue",
         b"SplDoublyLinkedList",
+        b"SplFixedArray",
         b"SplObjectStorage",
         b"SplQueue",
         b"SplStack",
