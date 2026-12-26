@@ -55,7 +55,7 @@ struct Pending {
 extern "C" fn ignore(_: Ptr, _: c_int) {}
 
 /// One thread's context of Z3, which each of its solvers shares.
-pub(crate) struct Context(Ptr);
+pub(crate) struct Context(Ptr, std::cell::Cell<u32>);
 
 impl Context {
     pub(crate) fn new() -> Context {
@@ -67,7 +67,7 @@ impl Context {
             Z3_del_config(config);
             Z3_set_error_handler(c, Some(ignore));
 
-            Context(c)
+            Context(c, std::cell::Cell::new(0))
         }
     }
 }
@@ -83,6 +83,8 @@ pub(crate) struct Builder {
     c: Ptr,
     /// The values of the last broken case's constants.
     values: Vec<(String, Ptr)>,
+    /// This solver's own mark on each name its context keeps, apart from each earlier solver's.
+    mark: u32,
     /// Which writing out in full this is, which names its recursive methods apart, and none outside one.
     full: u32,
     fulls: u32,
@@ -127,6 +129,7 @@ fn count(items: &[Ptr]) -> c_uint {
 
 impl Builder {
     pub(crate) fn new(context: &Context) -> Builder {
+        context.1.set(context.1.get() + 1);
         // SAFETY: each handle comes from the call that makes it, and lives as long as the context.
         unsafe {
             let c = context.0;
@@ -138,6 +141,7 @@ impl Builder {
                 .collect();
 
             Builder {
+                mark: context.1.get(),
                 values: Vec::new(),
                 full: 0,
                 fulls: 0,
@@ -164,6 +168,11 @@ impl Builder {
     fn symbol(&self, name: &str) -> Ptr {
         // SAFETY: Z3 copies the name.
         unsafe { Z3_mk_string_symbol(self.c, c_string(name).as_ptr()) }
+    }
+
+    /// The symbol of a datatype or recursive method, which the context keeps by its name past its solver.
+    fn kept(&self, name: &str) -> Ptr {
+        self.symbol(&format!("{name}~{}", self.mark))
     }
 
     fn made(&self, term: Ptr, what: &str) -> Result<Ptr, String> {
@@ -222,7 +231,7 @@ impl Builder {
         let name = format!("{head}<{written}>");
         let over_open = key.1.iter().any(|sort| self.open.contains(sort));
         // SAFETY: a forward reference Z3 resolves when the datatype of this name is declared.
-        let forward = unsafe { Z3_mk_datatype_sort(self.c, self.symbol(&name), 0, std::ptr::null()) };
+        let forward = unsafe { Z3_mk_datatype_sort(self.c, self.kept(&name), 0, std::ptr::null()) };
         self.instances.insert(key.clone(), forward);
         let waiting = Pending { name, forward, rows: rows(&body)?, parameters };
         if over_open {
@@ -263,7 +272,7 @@ impl Builder {
         let mut lists = Vec::new();
         let mut made = Vec::new();
         for waiting in &group {
-            names.push(self.symbol(&waiting.name));
+            names.push(self.kept(&waiting.name));
             let mut constructors = Vec::new();
             // One instance's names apart from another's, so the solver's own printout reads back.
             let own = if waiting.parameters.is_empty() { String::new() } else { format!("!{}", waiting.name) };
@@ -350,7 +359,7 @@ impl Builder {
             return Ok(());
         }
         // SAFETY: a forward reference Z3 resolves when the datatype of this name is declared.
-        let forward = unsafe { Z3_mk_datatype_sort(self.c, self.symbol(name), 0, std::ptr::null()) };
+        let forward = unsafe { Z3_mk_datatype_sort(self.c, self.kept(name), 0, std::ptr::null()) };
         self.sorts.insert(name.to_owned(), forward);
         let waiting = Pending { name: name.to_owned(), forward, rows: rows(body)?, parameters: HashMap::new() };
         let sort = self.declare(waiting)?;
@@ -829,8 +838,8 @@ impl Builder {
                 let domain: Vec<Ptr> = parameters.iter().map(|parameter| self.sort_of(*parameter)).collect();
                 let range = self.sort(&items[3], &HashMap::new())?;
                 let symbol = match self.full {
-                    0 => self.symbol(name),
-                    full => self.symbol(&format!("{name}!full{full}")),
+                    0 => self.kept(name),
+                    full => self.kept(&format!("{name}!full{full}")),
                 };
                 // SAFETY: sorts of this context.
                 let function = unsafe { Z3_mk_rec_func_decl(self.c, symbol, count(&domain), domain.as_ptr(), range) };
