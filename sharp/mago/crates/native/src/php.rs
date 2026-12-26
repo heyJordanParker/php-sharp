@@ -2951,6 +2951,36 @@ impl<'program> Front<'program> {
         }
     }
 
+    /// `first ?: otherwise`, which works `first` out once.
+    fn elvis(
+        &mut self,
+        body: &mut Body,
+        first: &Expression<'_>,
+        otherwise: &Expression<'_>,
+    ) -> Result<Value, Unsupported> {
+        let (value, left) = self.value(body, first)?;
+        if left == Type::Object {
+            return self.refuse(first, "An object as a condition");
+        }
+        let held = body.temporary((left, None));
+        let mut then = mir::Expression::Local(held);
+        let condition = match left {
+            Type::Bool => mir::Expression::Local(held),
+            _ => mir::Expression::Cast(Type::Bool, Box::new(boxed(left, mir::Expression::Local(held)))),
+        };
+        let (mut otherwise, right) = self.value(body, otherwise)?;
+        // Two sides of different types, or an object, give a value of any type.
+        let mut kind = left;
+        if left != right || right == Type::Object {
+            then = boxed(left, then);
+            otherwise = boxed(right, otherwise);
+            kind = Type::Mixed;
+        }
+        let chosen = mir::Expression::Conditional(Box::new(condition), Box::new(then), Box::new(otherwise));
+
+        Ok((mir::Expression::Around(vec![mir::Statement::Set(held, value)], Box::new(chosen), Vec::new()), kind))
+    }
+
     /// The expression as a value of the type and, for an object, of the class.
     fn value_as(
         &mut self,
@@ -3177,7 +3207,7 @@ impl<'program> Front<'program> {
             Expression::Binary(binary) => self.binary(body, binary),
             Expression::Conditional(ternary) => {
                 let Some(then) = ternary.then else {
-                    return self.refuse(expression, "A `?:` with no middle");
+                    return self.elvis(body, ternary.condition, ternary.r#else);
                 };
                 let condition = self.truth(body, ternary.condition)?;
                 let (mut then, left) = self.value(body, then)?;

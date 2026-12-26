@@ -332,6 +332,9 @@ class Words
             $out .= ' ' . $last . ' ' . count($stack) . ' ' . $found . ' ' . $matches[2];
             $out .= ' ' . (class_exists('Words') ? 'declared' : 'unknown');
             $out .= ' ' . get_class(new Pair());
+            // The left of a `?:` runs once.
+            $kept = $words;
+            $out .= ' ' . ('' ?: 'none') . ' ' . (count($words) ?: 9) . ' ' . (array_pop($kept) ?: 'x') . ' ' . count($kept);
         }
 
         return $out;
@@ -354,7 +357,7 @@ class Pair
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     assert_eq!(
         String::from_utf8(output.stdout)?,
-        "fox,slow,slow,the 31|FOX|4 11 2 --- 9 012 a-- Big Day 6 fox 3 1 42 declared Pair\n"
+        "fox,slow,slow,the 31|FOX|4 11 2 --- 9 012 a-- Big Day 6 fox 3 1 42 declared Pair none 4 fox 3\n"
     );
 
     Ok(())
