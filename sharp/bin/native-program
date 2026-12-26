@@ -6726,7 +6726,7 @@ namespace App;
 
 internal class Line
 {
-    public Line(public int number) {}
+    public Line(public int number { get; }) {}
 
     public static bool operator ==(Line a, Line b) => a.number == b.number;
 
