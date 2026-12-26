@@ -84,7 +84,13 @@ impl Translator<'_, '_> {
             invariants.push(claim);
         }
 
-        Some(HeldCase { constructor: names::member(&lean, case), fields, invariants, uses })
+        let constructor = names::member(&lean, case);
+        let checks = self.reach.is_valid(machine).then(|| names::member(&constructor, b"$valid"));
+        if let Some(checks) = &checks {
+            uses.push(use_in_machine(checks.clone(), format!("{short}.valid")));
+        }
+
+        Some(HeldCase { constructor, fields, checks, invariants, uses })
     }
 
     /// The invariants of the machine `r#enum`, spec section 20.2, each a law whose one parameter is one of its cases.
@@ -744,6 +750,8 @@ pub(super) struct HeldCase {
     constructor: String,
     /// The binder of each field of the case, named by the parameter and the field: `«refunded.payment»`.
     fields: Vec<String>,
+    /// What each field of the case keeps, as its machine declares it.
+    checks: Option<String>,
     /// The claim of each invariant of the case: `App.Store.OrderStatus.paidIsPositive.«$claim»`.
     pub(super) invariants: Vec<String>,
     /// The machine's type, whose constructor builds the value, and each claim.
@@ -756,6 +764,7 @@ impl HeldCase {
     pub(super) fn premises(&self, value: &str) -> Vec<String> {
         let built = smt::is(value, &format!("({})", self.constructor));
         std::iter::once(built)
+            .chain(self.checks.iter().map(|checks| format!("({checks} {value})")))
             .chain(self.invariants.iter().map(|claim| smt::holds(&format!("({claim} {value})"), false)))
             .collect()
     }

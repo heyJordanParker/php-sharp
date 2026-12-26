@@ -204,8 +204,8 @@ struct LawStatement {
     binders: Vec<String>,
     /// Each parameter's name.
     parameters: Vec<String>,
-    /// Whether it states that each value it takes keeps its class-like's precondition.
-    preconditions: bool,
+    /// What it states of each value it takes: its type's range and its class-like's precondition.
+    preconditions: Vec<String>,
 }
 
 /// One Lean declaration: a structure, an inductive, a definition or a law's statement.
@@ -1007,19 +1007,31 @@ impl Translator<'_, '_> {
                 let EnumCaseItem::Data(item) = &case.item else {
                     continue;
                 };
-                let case = names::member(&lean, case.item.name().value);
+                // Each case has its own, so a law over one case reads no other case's checks.
+                let name = names::member(&lean, case.item.name().value);
+                let held = names::member(&name, b"$valid");
+                let mut of_case = Body::new(self.checked, self.reach, full, format!("{short}.valid"));
                 let kept: Vec<String> = item
                     .parameter_list
                     .parameters
                     .iter()
                     .filter_map(|field| {
-                        let name = field.variable.name.strip_prefix(b"$").unwrap_or(field.variable.name);
+                        let field_name = field.variable.name.strip_prefix(b"$").unwrap_or(field.variable.name);
 
-                        body.valid(field.hint.as_ref(), &format!("({} value)", names::member(&case, name)))
+                        of_case.valid(field.hint.as_ref(), &format!("({} value)", names::member(&name, field_name)))
                     })
                     .collect();
+                let text = smt::define(&held, &format!("(value {domain})"), "Bool", &smt::all(&kept), false);
+                self.declare(of_case, held.clone(), r#enum.name.span, text, Role::Definition);
+                body.uses.push(Use {
+                    key: held.clone(),
+                    file: Some(self.translation.file),
+                    place: format!("{short}.valid"),
+                    smaller: None,
+                    names_only: false,
+                });
                 if !kept.is_empty() {
-                    parts.push(format!("(=> {} {})", smt::is("value", &format!("({case})")), smt::all(&kept)));
+                    parts.push(format!("(=> {} ({held} value))", smt::is("value", &format!("({name})"))));
                 }
             }
             let recursive = body.uses.iter().any(|used| used.key == key);
@@ -1663,7 +1675,7 @@ impl Translator<'_, '_> {
         let mut proof = Prover::new(self.checked, self.reach, full, place, law, key.clone()).assuming(facts).prove(
             &statement.binders,
             &statement.parameters,
-            statement.preconditions,
+            &statement.preconditions,
         );
         statement.uses.append(&mut proof.uses);
         statement.unmodeled.append(&mut proof.unmodeled);
@@ -1882,7 +1894,7 @@ impl Translator<'_, '_> {
         let mut statement = self.law_statement(full, &key, &place, law, Some(reading), &[]);
         let mut proof = Prover::new(self.checked, self.reach, full, place, law, key.clone())
             .reading(reading.0, reading.1)
-            .prove(&statement.binders, &statement.parameters, statement.preconditions);
+            .prove(&statement.binders, &statement.parameters, &statement.preconditions);
         statement.uses.append(&mut proof.uses);
         statement.unmodeled.append(&mut proof.unmodeled);
 
@@ -2000,11 +2012,13 @@ impl Translator<'_, '_> {
         let mut preconditions = Vec::new();
         for parameter in law.parameter_list.parameters.iter() {
             let value = parameter_name(parameter);
-            if let Some(held) = self.held_case(parameter) {
-                preconditions.extend(held.premises(&value));
-                uses.extend(held.uses);
+            match self.held_case(parameter) {
+                Some(held) => {
+                    preconditions.extend(held.premises(&value));
+                    uses.extend(held.uses);
+                }
+                None => preconditions.extend(body.valid(parameter.hint.as_ref(), &value)),
             }
-            preconditions.extend(body.valid(parameter.hint.as_ref(), &value));
         }
         premises.extend(preconditions.iter().cloned());
         body.computes_exactly();
@@ -2021,7 +2035,7 @@ impl Translator<'_, '_> {
         uses.extend(claim_uses);
         unmodeled.extend(claim_unmodeled);
 
-        LawStatement { text, uses, unmodeled, binders, parameters, preconditions: !preconditions.is_empty() }
+        LawStatement { text, uses, unmodeled, binders, parameters, preconditions }
     }
 
     /// Declares the law statement `statement` under `key`.

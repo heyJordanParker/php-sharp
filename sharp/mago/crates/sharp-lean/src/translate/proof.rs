@@ -279,7 +279,7 @@ impl<'prover, 'program, 'ast, 'arena> Prover<'prover, 'program, 'ast, 'arena> {
     /// The law's theorem: `theorem <statement>.proof (parameters) : <statement> parameters := by …`. With
     /// `preconditions`, the statement states after the condition that each value the law takes keeps its class-like's
     /// precondition, and the proof takes those as facts before its body's first call, which passes them on.
-    pub(crate) fn prove(mut self, binders: &[String], parameters: &[String], preconditions: bool) -> Proof {
+    pub(crate) fn prove(mut self, binders: &[String], parameters: &[String], preconditions: &[String]) -> Proof {
         let mut lines = vec![format!("unfold {}", self.statement)];
         if !self.assumed.is_empty() {
             let names: Vec<&str> = self.assumed.iter().map(|fact| fact.name.as_str()).collect();
@@ -288,6 +288,7 @@ impl<'prover, 'program, 'ast, 'arena> Prover<'prover, 'program, 'ast, 'arena> {
         let goal = std::iter::once(self.statement.clone()).chain(parameters.iter().cloned()).collect::<Vec<_>>();
         self.goal = format!("(not {})", smt::apply(&goal));
         self.constants = binders.iter().map(|binder| format!("(declare-const {}", &binder[1..])).collect();
+        self.constants.extend(preconditions.iter().map(|held| format!("(assert {held})")));
         let mut scope = Scope {
             known: Vec::new(),
             locals: Vec::new(),
@@ -299,7 +300,7 @@ impl<'prover, 'program, 'ast, 'arena> Prover<'prover, 'program, 'ast, 'arena> {
             lines.push("intro «when»".to_owned());
             scope.hypotheses.push(("«when»".to_owned(), self.source(condition.expression.span())));
         }
-        if preconditions {
+        if !preconditions.is_empty() {
             lines.push("intros".to_owned());
         }
         match &self.law.proof {

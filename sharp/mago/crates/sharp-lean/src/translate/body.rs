@@ -3996,7 +3996,7 @@ mod tests {
             let reach = Reach::default();
 
             Prover::new(checked, &reach, word(b"Sign"), "Sign.holds".to_owned(), law, "Sign.holds".to_owned())
-                .prove(&[], &[], false)
+                .prove(&[], &[], &[])
                 .shape
         });
 
@@ -4017,7 +4017,7 @@ mod tests {
             let prover =
                 Prover::new(checked, &reach, word(b"Sign"), "Sign.holds".to_owned(), law, "Sign.holds".to_owned());
 
-            prover.prove(&[], &[], false).unmodeled
+            prover.prove(&[], &[], &[]).unmodeled
         });
 
         assert_eq!(refused, [("an else-if clause".to_owned(), issues::ELSE_IF.to_owned())]);
