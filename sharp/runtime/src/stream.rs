@@ -51,6 +51,10 @@ struct Opened {
 /// PHP's `fopen` of a local file or of one of the `php://` streams of a command line, or `None` where it returns false.
 #[must_use]
 pub fn fopen(path: &[u8], mode: &[u8], warn: &mut Warn<'_>) -> Option<Stream> {
+    // PHP's `php://` wrapper takes any mode for a stream it holds in memory.
+    if matches!(path, b"php://memory" | b"php://temp") {
+        return held(path, mode);
+    }
     let said = |why: &str| format!("fopen({}): Failed to open stream: {why}", String::from_utf8_lossy(path));
     let mut options = OpenOptions::new();
     let both = mode.contains(&b'+');
@@ -68,7 +72,6 @@ pub fn fopen(path: &[u8], mode: &[u8], warn: &mut Warn<'_>) -> Option<Stream> {
     };
     let standard = |descriptor: std::io::Result<OwnedFd>| descriptor.map(File::from);
     let opened = match path {
-        b"php://memory" | b"php://temp" => return held(path, mode),
         b"php://stdin" => standard(std::io::stdin().as_fd().try_clone_to_owned()),
         b"php://stdout" => standard(std::io::stdout().as_fd().try_clone_to_owned()),
         b"php://stderr" => standard(std::io::stderr().as_fd().try_clone_to_owned()),
