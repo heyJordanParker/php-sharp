@@ -56,4 +56,4 @@ One row for each step took 433 to 464 ms and 48 MB.
 
 - A web app. The native compiler refuses the web template's tests today, at a `lazy` property of a struct in `HttpRequest`. `php-leaves-the-compiler/design.md` ends that, and this design builds after it.
 - One object file for each class. The compiler writes one for the whole program today, and `php-leaves-the-compiler/design.md` splits it.
-- The recorder on a task that waits and goes on in another thread.
+- The recorder on a task that waits and goes on in another thread. What a wait costs is measured in `a-test-counts-processor-seconds/counts.md`: the loop works 8 microseconds for each. A step that never waits costs what stands above.

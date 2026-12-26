@@ -92,7 +92,7 @@ slower OrdersTests.finds: Database.query waited 2.0 s, 3 ms on master (app/Order
 untested app/Orders.sharp:27: no test runs this changed line
 ✘ 11 tests: 1 failed, 10 passed. Skipped 9,990.
                         all cores   slowest core   waits    time
-sharp test, on 1 core       0.3s           0.3s    2.0s    2.3s
+sharp test, on 8 cores      0.3s           0.3s    2.0s    2.3s
   check                     0.3s           0.3s    0.0s    0.3s
   tests                     0.0s           0.0s    2.0s    2.0s
 ```
@@ -347,7 +347,7 @@ Other projects: none.
 
 ## Overlaps
 
-Both designs change what `sharp test` prints. The table is the other's, and `slower`, `untested` and `not compared` are this one's.
+`a-test-counts-processor-seconds/design.md` owns the table and its cores. This design owns the other lines, and how many threads run.
 
 ## Verification
 
@@ -366,8 +366,6 @@ Both designs change what `sharp test` prints. The table is the other's, and `slo
 
 ## Revisions
 
-1. The first.
-2. Datadog is the Precedent.
-3. Tests run the code the app ships.
-4. Test files compile faster.
-5. A step is an `Activity`, and prints in the one table.
+- 1 to 4: Datadog is the Precedent, and tests run the code the app ships.
+- 5: a step is an `Activity`, and prints in the one table.
+- 6: a single wait is right.
