@@ -76,3 +76,16 @@ fn a_zone_moves_the_time_and_names_itself() {
     assert_eq!(mktime([Some(2), Some(0), Some(0), Some(1), Some(1), Some(70)], false), Some(0));
     assert!(set_default_zone(b"UTC"));
 }
+
+#[test]
+fn a_changed_setting_changes_the_default_zone() {
+    use sharp_runtime::date::default_zone;
+    use sharp_runtime::ini::ini_restore;
+    use sharp_runtime::ini::ini_set;
+
+    assert_eq!(&*default_zone(), b"UTC");
+    assert!(ini_set(b"date.timezone", b"Europe/Sofia").is_some());
+    assert_eq!(&*default_zone(), b"Europe/Sofia");
+    ini_restore(b"date.timezone");
+    assert_eq!(&*default_zone(), b"UTC");
+}
