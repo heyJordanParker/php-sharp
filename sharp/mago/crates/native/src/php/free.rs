@@ -134,6 +134,13 @@ impl Front<'_> {
         let past = if counts { written.get(kinds.len()..).unwrap_or_default() } else { &[] };
         let written = &written[..written.len() - past.len()];
         let (first, rest) = written.split_at(if variadic.is_some() { written.len().min(fixed) } else { written.len() });
+        if super::parameters::spreads(first) {
+            let list = &function.parameter_list;
+            let passed = self.spread_passed(body, expression, list, &kinds, full, (class, class), written)?;
+            let call = mir::Expression::Call(self.function_of(class, full), passed);
+
+            return Ok(Some((call, returns)));
+        }
         let arguments = self.placed(expression, Some(&function.parameter_list), fixed, first)?;
         let given = arguments.iter().rposition(Option::is_some).map_or(0, |last| last + 1);
         let mut passed = Vec::with_capacity(kinds.len());
