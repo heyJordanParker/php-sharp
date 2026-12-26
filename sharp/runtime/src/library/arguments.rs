@@ -6,6 +6,7 @@ use std::mem::ManuallyDrop;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
 use crate::names;
+use crate::names::Words;
 use crate::value::Key;
 
 thread_local! {
@@ -61,17 +62,17 @@ pub extern "C" fn sharp_arguments_at(
     told: ManuallyDrop<Array>,
     parameters: ManuallyDrop<Array>,
     position: i64,
-) -> Mixed {
+) -> Words {
     let all = sharp_arguments_all(told, parameters);
     let why = if position < 0 {
         "must be greater than or equal to 0"
     } else if let Some(value) = all.get(&Key::Word(position)) {
-        return value;
+        return Words::new(value);
     } else {
         "must be less than the number of the arguments passed to the currently executed function"
     };
     let why = format!("func_get_arg(): Argument #1 ($position) {why}");
     assert!(names::raise(b"valueerror", &why), "{why}");
 
-    Mixed::Null
+    Words::default()
 }
