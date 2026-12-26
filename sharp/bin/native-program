@@ -3137,6 +3137,14 @@ parse() {
 cd "$project"
 "$sharp" new console parse-app
 cd parse-app
+cat > app/Renewal.sharp <<'SHARP'
+namespace App;
+
+internal struct Renewal
+{
+    internal Renewal(internal int customer { get; }, internal string? coupon { get; }) {}
+}
+SHARP
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
@@ -3174,6 +3182,10 @@ public class Commands
             total += List<int>.parse(names).ok()?.count() ?? 0;
         }
         this.console.writeLine(`${total}`);
+        Map<string, Any?> payload = ["customer": 3];
+        this.console.writeLine(`${Renewal.parse(payload).unwrap().customer}`);
+        Map<string, Any?> wrong = ["customer": "x"];
+        this.console.writeLine(Renewal.parse(wrong).ok() == null ? "none" : "some");
     }
 }
 SHARP
@@ -3187,6 +3199,8 @@ diff - parse.out <<'OUTPUT'
 none
 n 7
 300000
+3
+none
 OUTPUT
 echo "The native program's parsed collections ran as expected."
 }
@@ -7180,6 +7194,28 @@ listbytes() {
 cd "$project"
 "$sharp" new console listbytes-app
 cd listbytes-app
+cat > app/Line.sharp <<'SHARP'
+namespace App;
+
+internal class Line
+{
+    private static int issued = 0;
+
+    public static int next()
+    {
+        Line.issued += 1;
+        return Line.issued;
+    }
+
+    public static int take(int number = Line.next()) => number;
+
+    public Line(public int number { get; }) {}
+
+    public static bool operator ==(Line a, Line b) => a.number == b.number;
+
+    public int hash() => this.number;
+}
+SHARP
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
@@ -7198,6 +7234,35 @@ public class Commands
         const back = second.toList();
         this.console.writeLine(`${back.count()} ${back[0]} ${back[1]}`);
         this.console.writeLine(letters[1].toCharacter());
+        Set<int> pair = [1, 2];
+        Set<int> swapped = [2, 1];
+        this.console.writeLine(`${pair == swapped} ${pair != swapped} ${pair == [2, 1]}`);
+        Set<int>|int either = [2, 1];
+        this.console.writeLine(`${either == pair} ${either == 1} ${pair != either}`);
+        Map<Set<int>, string> names = [pair: "pair"];
+        Set<int> nine = [5, 4];
+        Set<int> turned = [4, 5];
+        Set<int> one = [1];
+        names[nine] = "nine";
+        this.console.writeLine(`${names[swapped] ?? "none"} ${names[turned] ?? "none"} ${names[one] ?? "none"}`);
+        List<Line> lines = [new Line(1), new Line(2), new Line(1)];
+        const removed = lines.remove(new Line(1));
+        this.console.writeLine(`${removed} ${lines.remove(new Line(3))} ${lines.count()} ${lines[0].number}`);
+        List<Map<string, int>> shelves = [["tea": 3, "pie": 7], ["jam": 1]];
+        const entries = shelves.flatMap(shelf => shelf);
+        this.console.writeLine(`${entries.count()} ${entries[1][0]} ${entries[2][1]}`);
+        List<List<int>> grid = [[1, 2], [3]];
+        const before = grid;
+        grid[0].add(5);
+        grid[1][0] = 9;
+        this.console.writeLine(`${grid[0].count()} ${grid[0][2]} ${grid[1][0]} ${before[0].count()} ${before[1][0]}`);
+        List<int> allowed = [1, 3];
+        const has = allowed.contains;
+        allowed.add(5);
+        const kept = [1, 2, 5].filter(allowed.contains);
+        this.console.writeLine(`${Line.take()} ${Line.take(10)} ${Line.take()}`);
+        this.console.writeLine(`${has(5)} ${has(3)} ${kept.count()} ${kept[1]}`);
+        this.console.writeLine(`${Int.fromBytes((-2).toBytes())} ${Int.fromBytes(258.toBytes(ByteOrder.Little), ByteOrder.Little)}`);
         const read = Int.parse("-007f", 16).unwrap();
         const unread = Int.parse("12abc").ok() ?? 0;
         this.console.writeLine(`${read} ${unread}`);
@@ -7212,6 +7277,15 @@ diff - listbytes.out <<'OUTPUT'
 hi
 2 104 105
 i
+true false true
+true false false
+pair nine none
+true false 2 2
+3 pie 1
+3 5 9 2 3
+1 10 2
+false true 2 5
+-2 258
 -127 0
 é true
 OUTPUT

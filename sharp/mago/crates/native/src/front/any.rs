@@ -59,6 +59,10 @@ impl<'program> Front<'program, '_> {
             Type::Mixed => {
                 let keyed =
                     array.colon.is_some() || array.elements.iter().any(|it| matches!(it, ArrayElement::KeyValue(_)));
+                // A literal that is a `Set` stays one.
+                if !keyed && self.table_of(body, expression)?.is_some() {
+                    return Ok(Some(self.boxed(body, expression)?));
+                }
                 let (inner, shape): (_, &[u8]) = match array.elements.iter().next() {
                     _ if !keyed => (Type::List(mir::Element::Mixed), b"La"),
                     Some(ArrayElement::KeyValue(first)) if self.type_of(body, first.key)? == Type::Int => {
