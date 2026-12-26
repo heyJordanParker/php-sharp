@@ -181,7 +181,7 @@ fn within<T>(slot: &mut Slot, write: impl FnOnce(&mut Array) -> T) -> T {
 /// # Safety
 ///
 /// `value` points at the words of a value.
-unsafe fn read(value: *const Words) -> Mixed {
+pub(crate) unsafe fn read(value: *const Words) -> Mixed {
     // SAFETY: the caller's contract above, and a slot is laid out as the words are.
     Mixed::of_slot(unsafe { &*value.cast::<Slot>() })
 }

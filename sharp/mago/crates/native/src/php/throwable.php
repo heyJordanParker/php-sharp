@@ -216,3 +216,5 @@ class DateMalformedStringException extends DateException {}
 class DateInvalidTimeZoneException extends DateException {}
 
 class DateMalformedIntervalStringException extends DateException {}
+
+class DateMalformedPeriodStringException extends DateException {}

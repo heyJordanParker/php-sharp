@@ -264,7 +264,7 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
         newlines.push(ends.map(|(at, _)| at).collect::<Vec<_>>());
         if place == 0 {
             statements = program.statements.as_slice();
-            read.extend(extended::sources(&classes).into_iter().map(|source| (BUILT_IN, source)));
+            read.extend(extended::sources(&classes, &[(name, source)]).into_iter().map(|source| (BUILT_IN, source)));
         }
         place += 1;
     }
@@ -569,7 +569,7 @@ impl<'program> Front<'program> {
     ) -> Result<(), Unsupported> {
         let declared = &self.classes[class];
         // A class written in place of a built-in one is the text's to declare where no program compiled it.
-        let written = extended::built_in_of(declared.full).is_some() && !self.foreign.contains(&class);
+        let written = extended::stands_for_built_in(declared.full) && !self.foreign.contains(&class);
         if (declared.unit != 0 && !written) || (!declared.is_class() && declared.enumeration.is_none()) {
             return Ok(());
         }
