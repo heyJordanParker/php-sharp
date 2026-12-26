@@ -19,6 +19,7 @@ use crate::classes::fixed_array;
 use crate::classes::heap;
 use crate::classes::linked_list;
 use crate::classes::object_storage;
+use crate::classes::recursive_iterator;
 use crate::classes::reflection_class;
 use crate::classes::reflection_function;
 use crate::classes::reflection_method;
@@ -317,6 +318,19 @@ static NAMES: LazyLock<RwLock<Names>> = LazyLock::new(|| {
         let above = names.listed(&above);
         names.classes.entry(folded(class.name)).or_default().above = above;
     }
+    let recursive = &array_object::RECURSIVE_CLASS;
+    names.declare_built_in(recursive);
+    for (name, call) in array_object::RECURSIVE_METHODS {
+        names.declare_built_in_method(recursive.name, name, call, true);
+    }
+    let above = [b"Iterator".as_slice(), b"Traversable", b"ArrayAccess", b"Countable", b"RecursiveIterator"];
+    let above = names.listed(&above.map(<[u8]>::to_vec));
+    let held = names.classes.entry(folded(recursive.name)).or_default();
+    held.above = above;
+    held.parent = folded(array_object::ITERATOR_CLASS.name);
+    names.declare_built_in(&recursive_iterator::CLASS);
+    let above = names.listed(&[b"Iterator".to_vec(), b"Traversable".to_vec()]);
+    names.classes.entry(folded(recursive_iterator::CLASS.name)).or_default().above = above;
     for (name, call) in heap::QUEUE_METHODS {
         names.declare_built_in_method(heap::QUEUE_CLASS.name, name, call, true);
     }
