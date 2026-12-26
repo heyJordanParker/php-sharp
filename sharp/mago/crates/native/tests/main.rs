@@ -537,6 +537,8 @@ fn a_package_s_calls_by_a_computed_name_and_of_a_child_s_method_give_php_s_answe
 interface Node
 {
     public function type(): string;
+
+    public function empty(): ?bool;
 }
 
 abstract class Leaf implements Node {}
@@ -551,6 +553,11 @@ final class Number extends Leaf
     public function type(): string
     {
         return 'Number';
+    }
+
+    public function empty(): bool
+    {
+        return $this->value === 0;
     }
 
     public function value(): int
@@ -604,12 +611,17 @@ class Printing
         return self::number($node);
     }
 
+    private static function emptiness(Node $node): string
+    {
+        return $node->empty() ? 'empty' : 'full';
+    }
+
     public static function run(int $turns): string
     {
         $out = '';
         for ($i = 0; $i < $turns; $i++) {
             $number = new Number($i);
-            $out = (new Loud())->print($number) . ' ' . self::read($number) . self::unit($number, $number) . self::narrowed($number);
+            $out = (new Loud())->print($number) . ' ' . self::read($number) . self::unit($number, $number) . self::narrowed($number) . self::emptiness($number);
         }
 
         return $out;
@@ -625,7 +637,7 @@ class Printing
     let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
-    assert_eq!(String::from_utf8(output.stdout)?, "number 999 number 999 loudly 999mm999\n");
+    assert_eq!(String::from_utf8(output.stdout)?, "number 999 number 999 loudly 999mm999full\n");
 
     Ok(())
 }
