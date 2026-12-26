@@ -1975,7 +1975,7 @@ impl<'body, 'program> Body<'body, 'program> {
             // A class no family holds is the one class its name gives, which Lean knows only as that class.
             let name = String::from_utf8_lossy(self.checked.names().get(identifier)).into_owned();
 
-            return format!("(Sharp.php (β := {CLASS_VALUE}) {:?} ())", format!("typeof {name}"));
+            return smt::opaque(&format!("typeof {name}"), &[], CLASS_VALUE);
         }
 
         self.unmodeled(expression.span(), "a type test".to_owned(), issues::TYPE_TEST)
@@ -2150,9 +2150,10 @@ impl<'body, 'program> Body<'body, 'program> {
                 && let [argument] = call.argument_list.arguments.as_slice()
             {
                 // A value no family's classes hold runs as a class Lean knows only as a function of the value.
+                let sort = self.sort_of(self.checked.types().expression_type(argument.value()));
                 let value = self.value(argument.value());
 
-                return format!("(Sharp.php (β := {CLASS_VALUE}) \"Class.of\" {value})");
+                return smt::opaque("Class.of", &[(sort, value)], CLASS_VALUE);
             }
             if let Some(lean) = self.checked.types().lean_function(expression) {
                 return self.folded(&String::from_utf8_lossy(lean.as_bytes()), &call.argument_list);
@@ -2939,19 +2940,25 @@ impl<'body, 'program> Body<'body, 'program> {
     fn opaque_function(&mut self, expression: &Expression, list: &ArgumentList) -> Option<String> {
         let name = self.checked.types().pure_plain_function(expression)?;
         let result = match self.kind(self.checked.types().expression_type(expression)) {
-            Kind::Int => "int",
+            Kind::Int => "Int",
             Kind::Bool => "Bool",
-            Kind::String => "string",
+            Kind::String => "String",
             _ => return None,
         };
+        let sorts: Vec<String> = list
+            .arguments
+            .iter()
+            .filter_map(|argument| match argument {
+                Argument::Positional(argument) => {
+                    Some(self.sort_of(self.checked.types().expression_type(argument.value)))
+                }
+                Argument::Named(_) => None,
+            })
+            .collect();
         let arguments = self.arguments(list, &[])?;
-        let applied = match arguments.as_slice() {
-            [] => "()".to_owned(),
-            [only] => only.clone(),
-            many => format!("({})", many.join(", ")),
-        };
+        let arguments: Vec<(String, String)> = sorts.into_iter().zip(arguments).collect();
 
-        Some(format!("(Sharp.php (β := {result}) {:?} {applied})", String::from_utf8_lossy(name.as_bytes())))
+        Some(smt::opaque(&String::from_utf8_lossy(name.as_bytes()), &arguments, result))
     }
 
     /// The default of each parameter at `positions` of the method `key` of `class`, spec section 7, which a call that

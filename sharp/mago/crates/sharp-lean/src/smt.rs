@@ -231,6 +231,19 @@ pub(crate) fn recursive(define: impl Fn(&str) -> String, call: impl Fn(&str) -> 
     format!("\u{1}{}\u{2}{}", define(&name), call(&name))
 }
 
+/// The function of the engine `name` names applied to `arguments`, each with its sort, giving a `result`: nothing is
+/// known of it but that equal arguments give equal results.
+pub(crate) fn opaque(name: &str, arguments: &[(String, String)], result: &str) -> String {
+    let sorts: Vec<&str> = arguments.iter().map(|(sort, _)| sort.as_str()).collect();
+
+    recursive(
+        |function| format!("(declare-fun {function} ({}) {result}) ; {name}", sorts.join(" ")),
+        |function| {
+            apply(&std::iter::once(function.to_owned()).chain(arguments.iter().map(|(_, term)| term.clone())).collect::<Vec<_>>())
+        },
+    )
+}
+
 /// `text` with each definition it marks on a line of its own before it, an inner one before the one that calls it.
 fn hoisted(text: &str) -> String {
     let (mut rest, mut definitions) = (text.to_owned(), Vec::new());
