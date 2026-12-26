@@ -2336,9 +2336,10 @@ try {
             "strlen(): Argument #1 ($string) must be of type string, array given;",
             "str_repeat(): Argument #2 ($times) must be of type int, string given;",
             "array_values(): Argument #1 ($array) must be of type array, int given;",
+            "\nDeprecated: strlen(): Passing null to parameter #1 ($string) of type string is deprecated in {0} on line 32\n",
             "0aaArray\n(\n    [0] => 1\n)\n3\n",
             "1,3;none;1,3;a--;/a/b;255;@host;no\n",
-            "\nWarning: array_flip(): Can only flip string and integer values, entry skipped in {} on line 39\n",
+            "\nWarning: array_flip(): Can only flip string and integer values, entry skipped in {0} on line 39\n",
             "00\nhello::4,5\nbroken\n0\n",
         ),
         view.canonicalize()?.display()
