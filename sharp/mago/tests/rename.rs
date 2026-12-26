@@ -381,7 +381,7 @@ fn a_move_rewrites_a_tests_import() {
 }
 
 #[test]
-fn a_librarys_rename_reaches_the_workspaces_other_project() {
+fn a_rename_in_a_library_reaches_the_other_project_of_its_workspace() {
     let project = tempfile::tempdir().unwrap();
     let root = project.path();
     write(root, "sharp.toml", "[workspace]\nname = \"acme/all\"\nmembers = [\"money\", \"shop\"]\n");
