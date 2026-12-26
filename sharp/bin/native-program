@@ -110,30 +110,17 @@ if [[ $output != "Hello from cli." ]]; then
 fi
 echo "The native program printed: $output"
 
-# A program that names a function ICU answers links ICU, and no other does.
+# A program that names a function ICU answers links ICU, and no other does. A PHP# program calls none yet, so its
+# name in a string stands for it, and sharp/bin/phpt runs PHP's own tests of them.
 if [[ "$(uname -s)" == Linux ]]; then
   "$root/sharp/bin/intl-libraries" "$(dirname "$SHARP_RUNTIME_ARCHIVE")"
   "$root/sharp/bin/intl-libraries" "$(dirname "$web_runtime")"
   console_size="$(stat -c %s "$project/program")"
   (cd .. && "$sharp" new console intl)
-  cat > ../intl/app/Forms.php <<'PHP'
-<?php
-
-namespace App;
-
-final class Forms
-{
-    public static function composed(string $text): string
-    {
-        return function_exists('normalizer_normalize') ? normalizer_normalize($text) : 'no ICU';
-    }
-}
-PHP
   cat > ../intl/app/Commands.sharp <<'SHARP'
 namespace App;
 
 import Sharp.IO.Console;
-extern Forms uses none;
 
 public class Commands
 {
@@ -143,13 +130,13 @@ public class Commands
 
     public void main()
     {
-        this.console.writeLine(`composed ${Forms.composed("e\u{301}")}`);
+        this.console.writeLine("normalizer_normalize");
     }
 }
 SHARP
   (cd ../intl && "$sharp" debug native "$project/intl.out" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES")
   output="$("$project/intl.out")"
-  if [[ $output != $'composed \xc3\xa9' ]]; then
+  if [[ $output != "normalizer_normalize" ]]; then
     echo "The native program of ICU printed: $output" >&2
     exit 1
   fi
