@@ -35,32 +35,32 @@ public class SkipTests
         const hello = folder.child("hello");
         await this.writeShop(hello);
 
-        Expect.that(await this.ran(hello) == "✔ Test run with 4 tests passed.");
+        Expect.that(await this.ran(hello) == "✔ 4 tests passed.");
         Expect.that(await this.ran(hello) == "No test to run. Skipped 4 tests this edit can't reach.");
 
         // The class the test module replaces, then the class it binds.
         await this.edit(hello, "app/Shop/Loud.sharp", `"HELLO"`, `"HOWDY"`);
         Expect.that(await this.ran(hello) == "No test to run. Skipped 4 tests this edit can't reach.");
         await this.edit(hello, "tests/Quiet.sharp", `"hello"`, `"howdy"`);
-        Expect.that(await this.ran(hello) == "✔ Test run with 1 test passed. Skipped 3 tests this edit can't reach.");
+        Expect.that(await this.ran(hello) == "✔ 1 test passed. Skipped 3 tests this edit can't reach.");
 
         // One method of two, which fails its test until it is fixed.
         await this.edit(hello, "app/Shop/Price.sharp", `writeLine("12")`, `writeLine("13")`);
-        const failed = "✘ Test run with 1 test failed: 1 failed, 0 passed. Skipped 3 tests this edit can't reach.";
+        const failed = "✘ 1 test: 1 failed, 0 passed. Skipped 3 tests this edit can't reach.";
         Expect.that(await this.ran(hello) == failed);
         Expect.that(await this.ran(hello) == failed);
         await this.edit(hello, "app/Shop/Price.sharp", `writeLine("13")`, `writeLine("1" + "2")`);
-        Expect.that(await this.ran(hello) == "✔ Test run with 1 test passed. Skipped 3 tests this edit can't reach.");
+        Expect.that(await this.ran(hello) == "✔ 1 test passed. Skipped 3 tests this edit can't reach.");
         Expect.that(await this.ran(hello) == "No test to run. Skipped 4 tests this edit can't reach.");
 
         // A handler behind TestServer, then the view of its page.
         await this.edit(hello, "app/Home/HomeRoutes.sharp", `title: "hello"`, `title: "howdy"`);
-        Expect.that(await this.ran(hello) == "✔ Test run with 1 test passed. Skipped 3 tests this edit can't reach.");
+        Expect.that(await this.ran(hello) == "✔ 1 test passed. Skipped 3 tests this edit can't reach.");
         await this.edit(hello, "app/Home/HomePage.sharphtml", "<h1>@this.title</h1>", "<h1>@this.title!</h1>");
-        Expect.that(await this.ran(hello) == "✔ Test run with 1 test passed. Skipped 3 tests this edit can't reach.");
+        Expect.that(await this.ran(hello) == "✔ 1 test passed. Skipped 3 tests this edit can't reach.");
 
         const all = await hello.sharp(["test", "--all"]);
-        Expect.that(all.output.contains("Test run with 4 tests passed"));
+        Expect.that(all.output.contains("4 tests passed"));
         Expect.that(!all.output.contains("Skipped"));
         await folder.remove();
     }
@@ -107,26 +107,23 @@ public class ShortTests
 }
 `);
 
-        Expect.that(await this.ran(hello) == "✔ Test run with 1,202 tests passed.");
+        Expect.that(await this.ran(hello) == "✔ 1,202 tests passed.");
         await this.edit(hello, "tests/ShortTests.sharp", `"a`, `"b`);
         Expect.that(
-            await this.ran(hello) == "✔ Test run with 1 test passed. Skipped 1,201 tests this edit can't reach.",
+            await this.ran(hello) == "✔ 1 test passed. Skipped 1,201 tests this edit can't reach.",
         );
         await folder.remove();
     }
 
-    // The last line that sums up a run of `sharp test`, without the time it took.
+    // The last line that sums up a run of `sharp test`.
     private async string ran(Project project)
     {
         const result = await project.sharp(["test"]);
         const summaries =
             result.output.split("\n").filter(
-                line => line.startsWith("✔") || line.startsWith("✘ Test run") || line.startsWith("No test to run"),
+                line => line.startsWith("✔") || line.startsWith("✘ ") || line.startsWith("No test to run"),
             );
-        const last = Expect.require(summaries.last());
-        const parts = last.split(" after ");
-
-        return parts.count() == 1 ? last : parts[0] + Expect.require(parts[1].split(" seconds").last());
+        return Expect.require(summaries.last());
     }
 
     private async void edit(Project project, string file, string from, string to)

@@ -127,15 +127,15 @@ Sees: `sharp task` prints each task with its arguments and description, without 
 Goes to: the shell.
 
 ## Run the tests
-Sees: the last line alone when every test passes, as "Test run with 3 tests passed after 0.041 seconds. Skipped 9,998 tests this edit can't reach.", and exit 0. When the edit reaches none it prints "No test to run. Skipped 10,001 tests this edit can't reach.", and exits 0. A failed test prints a block as it fails, with its class, file, line, both values and what it printed, exits 1, and runs again on the next `sharp test`. After 20 failed tests the run stops. The last line counts the failed, the passed and the tests that didn't run.
+Sees: the last line alone when every test passes, as "✔ 3 tests passed. Skipped 9,998 tests this edit can't reach.", then the table, and exit 0. When the edit reaches none it prints "No test to run. Skipped 10,001 tests this edit can't reach.", and exits 0. A failed test prints a block as it fails, with its class, file, line, both values and what it printed, exits 1, and runs again on the next `sharp test`. After 20 failed tests the run stops. The last line counts the failed, the passed and the tests that didn't run. The block's header says the test's work and waits, as "(20 ms of work, 5.1 s waiting)". The run ends with a table on standard error of `all cores`, `slowest core`, `waits` and `time`, on 8 cores, with a line for `check` and one for `tests`.
 Goes to: the shell.
 
 ## Have an endless test stopped
-Sees: after 60 seconds, or the seconds `--test-timeout` gives, the test's block with "app/Orders.sharp:23: it ran past 60 seconds and was ended." The other tests run on, and the exit code is 1.
+Sees: after 60 seconds on an idle computer, or the seconds `--test-timeout` gives, the test's block with "app/Orders.sharp:23: it was ended after 60 s (200 ms of work, 59.8 s waiting)." The other tests run on, and the exit code is 1.
 Goes to: the shell.
 
 ## Run every test
-Sees: `sharp test --all` prints "Test run with 10,001 tests passed after 0.482 seconds.", and exits 0.
+Sees: `sharp test --all` prints "✔ 10,001 tests passed.", and exits 0.
 Goes to: the shell.
 
 ## Run a test on a real database or server

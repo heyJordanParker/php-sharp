@@ -271,14 +271,14 @@ public class Web
             "module : App\n{\n    singleton Console = new FakeConsole();\n}\n\n",
         );
         const faked = await hello.sharp(["test"]);
-        Expect.that(faked.output.contains("Test run with 3 tests passed"));
+        Expect.that(faked.output.contains("3 tests passed"));
         await this.consoleTests(
             hello,
             "import Sharp.IO.Console;\nimport Sharp.IO.SystemConsole;\n",
             "module : App\n{\n    singleton Console = new SystemConsole();\n}\n\n",
         );
         const real = await hello.sharp(["test"]);
-        Expect.that(real.output.contains("Test run with 3 tests passed"));
+        Expect.that(real.output.contains("3 tests passed"));
         await folder.remove();
     }
 
@@ -418,7 +418,7 @@ public class MailTests
         const result = await project.sharp(["test"]);
 
         Expect.that(result.exitCode == 0);
-        Expect.that(result.output.contains("Test run with 1 test passed"));
+        Expect.that(result.output.contains("1 test passed"));
         await project.remove();
     }
 
@@ -449,7 +449,7 @@ public class EngineTests
         const result = await project.under([`PATH=${project.path("plain")}:${path}`], ["test"]);
 
         Expect.that(result.exitCode == 0);
-        Expect.that(result.output.contains("Test run with 1 test passed"));
+        Expect.that(result.output.contains("1 test passed"));
 
         // A copy of the install under test with no engine.
         const install = this.environment.require("SHARP_UNDER_TEST").replace("/bin/sharp", "");
