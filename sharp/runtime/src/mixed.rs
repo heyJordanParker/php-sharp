@@ -1375,11 +1375,8 @@ pub(crate) fn number_key(text: &[u8]) -> Option<i64> {
     })
 }
 
-/// The text PHP's `(string)` makes of a value.
-///
-/// # Panics
-///
-/// Panics for an object, which names its own text in its class.
+/// The text PHP's `(string)` makes of a value. An object whose class has no `__toString` throws PHP's `Error`, and
+/// gives nothing.
 pub fn text_of(value: &Mixed, warn: &mut Warn<'_>) -> Vec<u8> {
     if let Some(scalar) = value.scalar() {
         return scalar.to_text(warn);
@@ -1387,7 +1384,9 @@ pub fn text_of(value: &Mixed, warn: &mut Warn<'_>) -> Vec<u8> {
     if let Mixed::Resource(resource) = value {
         return resource.text();
     }
-    assert!(matches!(value, Mixed::Array(_) | Mixed::Map(_) | Mixed::Set(_)), "an object's text needs its class");
+    if matches!(value, Mixed::Object(_)) {
+        return crate::library::object_text(value);
+    }
     warn("Array to string conversion");
 
     b"Array".to_vec()

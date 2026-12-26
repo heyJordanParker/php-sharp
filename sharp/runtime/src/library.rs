@@ -2475,7 +2475,7 @@ impl format::Argument for Mixed {
 }
 
 /// What an object's `__toString` gives, or PHP's `Error` thrown and nothing.
-fn object_text(value: &Mixed) -> Vec<u8> {
+pub(crate) fn object_text(value: &Mixed) -> Vec<u8> {
     let class = names::class_of(value, b"");
     if names::has_method(&class, b"__toString") {
         return bytes(&names::invoke_method(b"__toString", vec![value.clone()], &class));
