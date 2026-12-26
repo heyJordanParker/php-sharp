@@ -152,22 +152,42 @@ cat > ../natives/app/Commands.sharp <<'SHARP'
 namespace App;
 
 import Sharp.Internal;
+import Sharp.IO.Console;
 extern Internal.processorCount uses none;
+extern Internal.directoryEntries uses none;
+extern Internal.silencedWarning uses none;
 extern Internal.text uses none;
 
 public class Commands
 {
+    public Commands(private Console console) {}
+
     public void main()
     {
+        const entries = Internal.directoryEntries("listed");
+        if (entries != null) {
+            for (const [name, folder] of entries) {
+                this.console.writeLine(`${name} ${folder ? "folder" : "other"}`);
+            }
+        }
+        this.console.writeLine(`${Internal.directoryEntries("listed/A") == null}`);
+        const matched = global.preg_match("/(/", "") == 1;
+        this.console.writeLine(`${matched} ${Internal.silencedWarning() ?? "none"}`);
         List<int> one = [0];
         int past = one[Internal.text(`ok${one[0]}`) == `ok${one[0]}` ? Internal.processorCount() : 0];
     }
 }
 SHARP
 (cd ../natives && "$sharp" debug native "$project/natives.out" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES")
+mkdir -p listed/c
+: > listed/b
+: > listed/A
+ln -s c listed/d
 processors="$(getconf _NPROCESSORS_ONLN)"
 output="$("$project/natives.out" 2>&1 || true)"
-if [[ $output != *"Undefined array key $processors"$'\n'* ]]; then
+listed=$'A other\nb other\nc folder\nd other\n1\n'
+listed+=$' preg_match(): Compilation failed: missing closing parenthesis at offset 1\n'
+if [[ $output != "$listed"*"Undefined array key $processors"$'\n'* ]]; then
   echo "The native program of a native printed: $output" >&2
   exit 1
 fi

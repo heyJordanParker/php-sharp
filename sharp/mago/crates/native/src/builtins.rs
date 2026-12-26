@@ -158,6 +158,15 @@ fn text(name: &[u8], arguments: usize) -> Option<Builtin> {
 /// The function of `Internal.name`.
 pub(crate) fn internal(name: &[u8]) -> Option<Builtin> {
     match name {
+        b"directoryEntries" => Some(Builtin {
+            symbol: "sharp_directory_entries",
+            parameters: &[Type::Text],
+            returns: Type::Table { text: true, values: Element::Byte },
+            missing: false,
+        }),
+        b"silencedWarning" => {
+            Some(Builtin { symbol: "sharp_silenced_warning", parameters: &[], returns: Type::Text, missing: false })
+        }
         b"processorCount" => {
             Some(Builtin { symbol: "sharp_processor_count", parameters: &[], returns: Type::Int, missing: false })
         }

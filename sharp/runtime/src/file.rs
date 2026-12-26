@@ -25,6 +25,7 @@ use crate::ValueError;
 use crate::Warn;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
+use crate::sort::locale;
 use crate::string::basename;
 use crate::value::Text;
 
@@ -53,6 +54,23 @@ pub fn is_file(path: &[u8]) -> bool {
 #[must_use]
 pub fn is_dir(path: &[u8]) -> bool {
     metadata(path).is_some_and(|found| found.is_dir())
+}
+
+/// The names in the folder, in the order PHP's `scandir` gives them, without `.` and `..`, each with whether it is a
+/// folder that is not a link, or `None` where the folder can't be read.
+#[must_use]
+pub fn directory_entries(path: &[u8]) -> Option<Vec<(Vec<u8>, bool)>> {
+    let mut entries: Vec<(Vec<u8>, bool)> = std::fs::read_dir(OsStr::from_bytes(path))
+        .ok()?
+        .map_while(Result::ok)
+        .map(|entry| {
+            let folder = entry.file_type().is_ok_and(|kind| kind.is_dir());
+            (entry.file_name().into_vec(), folder)
+        })
+        .collect();
+    entries.sort_by(|one, two| locale(&one.0, &two.0));
+
+    Some(entries)
 }
 
 fn metadata(path: &[u8]) -> Option<Metadata> {
