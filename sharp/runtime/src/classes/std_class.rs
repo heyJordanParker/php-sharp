@@ -5,6 +5,7 @@ use std::mem::ManuallyDrop;
 use std::sync::atomic::AtomicUsize;
 
 use crate::classes;
+use crate::classes::date_time;
 use crate::compiled::key_value;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
@@ -130,6 +131,9 @@ pub fn to_array(value: &Mixed) -> Array {
         Mixed::Null => Array::new(),
         Mixed::Array(array) => array.clone(),
         Mixed::Object(held) => {
+            if let Some(array) = date_time::array(held) {
+                return array;
+            }
             let held = held.properties().unwrap_or_else(|| panic!("an array of a declared class's object"));
             let mut array = Array::new();
             for (key, value) in held.iter() {

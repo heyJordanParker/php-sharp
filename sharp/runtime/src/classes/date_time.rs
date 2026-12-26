@@ -100,6 +100,8 @@ struct Span {
     interval: *mut c_void,
     /// Whether it moves a time on the calendar, as `diff`'s does, and not by the clock on the wall.
     civil: bool,
+    /// The text `createFromDateString` made it from, which PHP writes in place of its parts.
+    said: Option<Vec<u8>>,
 }
 
 impl Drop for Span {
@@ -132,6 +134,7 @@ pub(crate) static CLASS: BuiltIn = BuiltIn {
         (b"diff", diff),
         (b"add", add),
         (b"sub", sub),
+        (b"__serialize", serialized),
     ],
     statics: &[
         (b"createFromFormat", from_format),
@@ -158,7 +161,7 @@ pub(crate) static ZONE_CLASS: BuiltIn = BuiltIn {
     name: b"DateTimeZone",
     table: &ZONE_TABLE,
     make: construct_zone,
-    methods: &[(b"getName", get_name)],
+    methods: &[(b"getName", get_name), (b"__serialize", serialized)],
     statics: &[],
 };
 
@@ -166,7 +169,7 @@ pub(crate) static INTERVAL_CLASS: BuiltIn = BuiltIn {
     name: b"DateInterval",
     table: &INTERVAL_TABLE,
     make: construct_interval,
-    methods: &[(b"format", format_interval)],
+    methods: &[(b"format", format_interval), (b"__serialize", serialized)],
     statics: &[(b"createFromDateString", interval_said)],
 };
 
@@ -181,13 +184,151 @@ pub(crate) fn interval_property(object: &Reference, name: &[u8]) -> Option<Mixed
     Some(property(span, part))
 }
 
-/// The properties of an interval, or none for any other object.
-pub(crate) fn interval_properties(object: &Reference) -> Option<Vec<(&'static [u8], Mixed)>> {
-    let span = object.held_by::<Span>(&INTERVAL_TABLE)?;
+/// A date class's name, and the properties PHP writes an object of it by.
+pub(crate) type Written = (&'static [u8], Vec<(&'static [u8], Mixed)>);
+
+/// What `var_dump`, `serialize` and their like write of a date, a zone or an interval, or none for any other object.
+pub(crate) fn properties(object: &Reference) -> Option<Written> {
+    if let Some(span) = object.held_by::<Span>(&INTERVAL_TABLE) {
+        return Some((INTERVAL_CLASS.name, interval_properties(span)));
+    }
+    for (class, table) in [(&CLASS, &TABLE), (&IMMUTABLE_CLASS, &IMMUTABLE_TABLE), (&ZONE_CLASS, &ZONE_TABLE)] {
+        let Some(held) = object.held_by::<Moment>(table) else {
+            continue;
+        };
+        let time = read(held.time());
+        let zone = [
+            (b"timezone_type".as_slice(), Mixed::Int(time.kind.into())),
+            (b"timezone".as_slice(), Mixed::String(Text::new(time.name.clone().into_bytes()))),
+        ];
+        if class.name == ZONE_CLASS.name {
+            return Some((class.name, zone.into()));
+        }
+        let at = (time.timestamp, time.microsecond);
+        let offset = (time.offset, time.summer);
+        let date = date::date_in(b"x-m-d H:i:s.u", at, offset, time.abbreviation, time.name);
+        let mut properties = vec![(b"date".as_slice(), Mixed::String(Text::new(date)))];
+        properties.extend(zone);
+
+        return Some((class.name, properties));
+    }
+
+    None
+}
+
+/// Whether the class is one whose properties `properties` gives.
+pub(crate) fn properties_of(class: &[u8]) -> bool {
+    [&CLASS, &IMMUTABLE_CLASS, &ZONE_CLASS, &INTERVAL_CLASS].iter().any(|held| held.name == class)
+}
+
+fn interval_properties(span: &Span) -> Vec<(&'static [u8], Mixed)> {
+    if let Some(said) = &span.said {
+        let said = Mixed::String(Text::new(said.clone()));
+
+        return vec![(b"from_string", Mixed::Bool(true)), (b"date_string", said)];
+    }
     let mut properties: Vec<_> = PARTS.iter().enumerate().map(|(part, &name)| (name, property(span, part))).collect();
     properties.push((b"from_string", Mixed::Bool(false)));
 
-    Some(properties)
+    properties
+}
+
+/// The object of a date class that the properties `serialize` wrote say, or what PHP says where they say none.
+pub(crate) fn restored(class: &[u8], data: &Array) -> Option<Result<Mixed, &'static str>> {
+    let found = |name: &[u8]| {
+        data.iter().find_map(|(key, value)| match key {
+            Key::Text(key) if key.to_vec() == name => Some(value),
+            _ => None,
+        })
+    };
+    let text = |name: &[u8]| match found(name)? {
+        Mixed::String(held) => Some(held.to_vec()),
+        _ => None,
+    };
+    let zone = || {
+        let name = std::ffi::CString::new(text(b"timezone")?).ok()?;
+        if !matches!(found(b"timezone_type")?, Mixed::Int(1..=3)) {
+            return None;
+        }
+        // SAFETY: the name ends in a NUL.
+        let zone = unsafe { sharp_date_zone_new(name.as_ptr()) };
+
+        (!zone.is_null()).then(|| zone_object(zone))
+    };
+    let moment = |table: &'static Table| {
+        let zone = zone()?;
+        let mut written = text(b"date")?;
+        // A zone that has a name of its own is given beside the text, and any other is written in it.
+        let named = matches!(found(b"timezone_type")?, Mixed::Int(3));
+        if !named {
+            written.push(b' ');
+            written.extend(text(b"timezone")?);
+        }
+        let time = parsed(&written, None, named.then_some(&zone)).ok()?;
+
+        Some(Mixed::Object(Reference::built_in(table, time)))
+    };
+    let interval = || {
+        let from_string = matches!(found(b"from_string"), Some(Mixed::Bool(true)));
+        let said = if from_string { Some(text(b"date_string")?) } else { None };
+        let written = said.clone().unwrap_or_else(|| b"P0D".to_vec());
+        let read = if from_string { sharp_interval_said } else { sharp_interval_new };
+        let mut message = [0; 256];
+        // SAFETY: the text holds its length, and the message takes 256 bytes.
+        let interval = unsafe { read(written.as_ptr(), written.len(), &raw mut message) };
+        if interval.is_null() {
+            return None;
+        }
+        let civil = matches!(found(b"days"), Some(Mixed::Int(_)));
+        let object = Reference::built_in(&INTERVAL_TABLE, Span { interval, civil, said });
+        if !from_string {
+            for &part in &PARTS[..8] {
+                if let Some(value) = found(part) {
+                    set_interval_property(&object, part, value);
+                }
+            }
+            let days = found(b"days").map_or(-9_999_999, |value| match value {
+                Mixed::Int(days) => days,
+                _ => -9_999_999,
+            });
+            // SAFETY: the interval is timelib's, and `days` is one of its parts.
+            unsafe { sharp_interval_set(interval, 8, days) };
+        }
+
+        Some(Mixed::Object(object))
+    };
+    let (name, made) = if class.eq_ignore_ascii_case(CLASS.name) {
+        ("Invalid serialization data for DateTime object", moment(&TABLE))
+    } else if class.eq_ignore_ascii_case(IMMUTABLE_CLASS.name) {
+        ("Invalid serialization data for DateTimeImmutable object", moment(&IMMUTABLE_TABLE))
+    } else if class.eq_ignore_ascii_case(ZONE_CLASS.name) {
+        ("Invalid serialization data for DateTimeZone object", zone())
+    } else if class.eq_ignore_ascii_case(INTERVAL_CLASS.name) {
+        ("Invalid serialization data for DateInterval object", interval())
+    } else {
+        return None;
+    };
+
+    Some(made.ok_or(name))
+}
+
+unsafe extern "C" fn serialized(_: *const c_void, arguments: *const Words, count: usize) -> Words {
+    // SAFETY: a method's call passes its arguments so.
+    let values = taken(unsafe { passed(arguments, count) });
+    let Some(Mixed::Object(object)) = values.first() else {
+        panic!("a method of a date class runs on its object");
+    };
+    Words::new(Mixed::Array(array(object).unwrap_or_default()))
+}
+
+/// What `(array)` and `json_encode` give of a date, a zone or an interval, or none for any other object.
+pub(crate) fn array(object: &Reference) -> Option<Array> {
+    let mut held = Array::new();
+    for (name, value) in properties(object)?.1 {
+        held.insert(Key::Text(Text::new(name.to_vec())), value);
+    }
+
+    Some(held)
 }
 
 /// Writes the interval's property of the name, or gives the value back where it has no such property to write.
@@ -223,7 +364,7 @@ fn property(span: &Span, part: usize) -> Mixed {
 }
 
 fn interval_object(interval: *mut c_void, civil: bool) -> Mixed {
-    Mixed::Object(Reference::built_in(&INTERVAL_TABLE, Span { interval, civil }))
+    Mixed::Object(Reference::built_in(&INTERVAL_TABLE, Span { interval, civil, said: None }))
 }
 
 /// The object that holds a date's time: the date itself, or the one an object of a class that extends a date keeps.
@@ -262,7 +403,9 @@ pub(crate) fn cloned(object: &Reference) -> Option<Mixed> {
     // SAFETY: the interval is timelib's.
     let copy = unsafe { sharp_interval_clone(span.interval) };
 
-    Some(interval_object(copy, span.civil))
+    let copy = Span { interval: copy, civil: span.civil, said: span.said.clone() };
+
+    Some(Mixed::Object(Reference::built_in(&INTERVAL_TABLE, copy)))
 }
 
 /// How two dates compare, by their instants, or none where either is no date.
@@ -279,6 +422,8 @@ pub(crate) fn compared(one: &Reference, two: &Reference) -> Option<Ordering> {
 
 /// What timelib reads of a time.
 struct Read {
+    /// PHP's `timezone_type`: 1 is an offset, 2 an abbreviation, and 3 a name of the time zone database.
+    kind: c_int,
     timestamp: i64,
     microsecond: u32,
     offset: i64,
@@ -329,7 +474,7 @@ fn read(time: *mut c_void) -> Read {
     }
     let microsecond = u32::try_from(microsecond).unwrap_or(0);
 
-    Read { timestamp, microsecond, offset, summer: summer != 0, abbreviation, name }
+    Read { kind, timestamp, microsecond, offset, summer: summer != 0, abbreviation, name }
 }
 
 fn zone_object(zone: *mut c_void) -> Mixed {
@@ -762,14 +907,12 @@ unsafe extern "C" fn sub(_: *const c_void, arguments: *const Words, count: usize
     moved(unsafe { passed(arguments, count) }, true)
 }
 
-fn made_interval(
-    words: &[Words],
-    read: unsafe extern "C" fn(*const u8, usize, *mut [u8; 256]) -> *mut c_void,
-) -> Words {
-    let written = string(&taken(words), 0);
+unsafe extern "C" fn construct_interval(_: *const c_void, arguments: *const Words, count: usize) -> Words {
+    // SAFETY: a call by name passes its arguments so.
+    let written = string(&taken(unsafe { passed(arguments, count) }), 0);
     let mut message = [0; 256];
     // SAFETY: the text holds its length, and the message takes 256 bytes.
-    let interval = unsafe { read(written.as_ptr(), written.len(), &raw mut message) };
+    let interval = unsafe { sharp_interval_new(written.as_ptr(), written.len(), &raw mut message) };
     if interval.is_null() {
         return thrown(b"datemalformedintervalstringexception", &said(&message));
     }
@@ -777,18 +920,19 @@ fn made_interval(
     Words::new(interval_object(interval, false))
 }
 
-unsafe extern "C" fn construct_interval(_: *const c_void, arguments: *const Words, count: usize) -> Words {
-    // SAFETY: a call by name passes its arguments so.
-    let words = unsafe { passed(arguments, count) };
-
-    made_interval(words, sharp_interval_new)
-}
-
 unsafe extern "C" fn interval_said(_: *const c_void, arguments: *const Words, count: usize) -> Words {
     // SAFETY: a call by name passes its arguments so.
-    let words = unsafe { passed(arguments, count) };
+    let values = taken(unsafe { passed(arguments, count) });
+    let written = string(&values, 0);
+    let mut message = [0; 256];
+    // SAFETY: the text holds its length, and the message takes 256 bytes.
+    let interval = unsafe { sharp_interval_said(written.as_ptr(), written.len(), &raw mut message) };
+    if interval.is_null() {
+        return thrown(b"datemalformedintervalstringexception", &said(&message));
+    }
+    let span = Span { interval, civil: false, said: Some(written) };
 
-    made_interval(words, sharp_interval_said)
+    Words::new(Mixed::Object(Reference::built_in(&INTERVAL_TABLE, span)))
 }
 
 /// php_date.c's `date_interval_format`.
