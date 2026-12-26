@@ -9,4 +9,6 @@ public class Product : Entity
     [Field("units")]
     int? stock = null;
     public Map<string, Product> related { get; set; } = [:];
+
+    public int held() => this.tags.count() + (this.stock ?? 0);
 }

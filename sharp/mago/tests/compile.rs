@@ -6107,7 +6107,7 @@ fn an_edit_to_a_module_gives_each_program_of_its_namespace_the_new_declarations_
     write(
         root,
         "support/lib/Link.sharp",
-        "namespace App.Testing.Lib;\n\nimport App.Shared.Runtime;\n\npublic class Link\n{\n    public Link(private Runtime runtime) { }\n\n    public void main()\n    {\n    }\n}\n",
+        "namespace App.Testing.Lib;\n\nimport App.Shared.Runtime;\n\npublic class Link\n{\n    public Link(internal Runtime runtime { get; }) { }\n\n    public void main()\n    {\n    }\n}\n",
     );
     compile_succeeds(root);
     let link = compiled_bytes(root, "support/lib/Link.sharp");
@@ -6734,9 +6734,9 @@ fn compile_refuses_an_import_outside_the_list_of_its_namespace_at_the_import() {
     let listed = store_module("App.Shop.Loyalty, App.Shop.Records, Illuminate.Support");
     let misspelled = store_module("App.Shop.Loyalty, App.Shop.Records, Illuminate.Suport");
     // `App.Shop.Loyalty` imports `StoreService` back, and no list allows or refuses a cycle.
-    let points = "namespace App.Shop.Loyalty;\n\nimport App.Tenant.Store.StoreService;\n\npublic class Points\n{\n    public Points(private StoreService store) { }\n}\n";
+    let points = "namespace App.Shop.Loyalty;\n\nimport App.Tenant.Store.StoreService;\n\npublic class Points\n{\n    public Points(internal StoreService store { get; }) { }\n}\n";
     let ways_out = "Move the code, or declare an interface in one namespace that the other implements.";
-    let service = "namespace App.Tenant.Store;\n\nimport App.Shop.Loyalty.Member;\nimport Illuminate.Support.Facades.DB;\nimport App.Shared.Ledger.Entry;\n\npublic class StoreService\n{\n    public StoreService(private Member member, private DB db, private Entry entry) { }\n}\n";
+    let service = "namespace App.Tenant.Store;\n\nimport App.Shop.Loyalty.Member;\nimport Illuminate.Support.Facades.DB;\nimport App.Shared.Ledger.Entry;\n\npublic class StoreService\n{\n    public StoreService(internal Member member { get; }, internal DB db { get; }, internal Entry entry { get; }) { }\n}\n";
     let refused = "app/Tenant/Store/StoreService.sharp:5:8:error - unlisted-import: `App.Tenant.Store` imports only `App.Shop.Loyalty`, `App.Shop.Records` and `Illuminate.Support`.";
     for (modules, expected) in [
         (vec![("app/Tenant/Store/Module.sharp", listed.as_str())], vec![refused.to_owned()]),
@@ -8181,7 +8181,8 @@ fn format_moves_a_mago_toml_into_composer_json_and_prints_each_setting_it_drops(
     assert!(sharp("build").status.success(), "{}", printed(&sharp("build")));
 }
 
-const CART_WITH_A_WARNING: &str = "namespace App.Shop;\n\npublic class Cart\n{\n    public int count()\n    {\n        let unused = 1;\n        return 2;\n    }\n}\n";
+const SHOP_CART: &str =
+    "namespace App.Shop;\n\npublic class Cart\n{\n    public int count()\n    {\n        return 2;\n    }\n}\n";
 
 /// A project builds the same from its `mago.toml` as from the `composer.json` `sharp format` moves it into: the build
 /// prints the same and writes the same compiled files.
@@ -8199,7 +8200,7 @@ fn a_project_builds_the_same_from_its_mago_toml_as_from_the_composer_json_it_mov
         .unwrap()
     };
     let project = || {
-        let directory = lawful_project(&[("app/Order.sharp", ORDER), ("app/Shop/Cart.sharp", CART_WITH_A_WARNING)]);
+        let directory = lawful_project(&[("app/Order.sharp", ORDER), ("app/Shop/Cart.sharp", SHOP_CART)]);
         write(
             directory.path(),
             "mago.toml",
@@ -8694,7 +8695,7 @@ fn format_awaits_each_call_of_a_list_lambda_in_turn() {
 #[test]
 fn format_imports_the_class_the_loop_for_a_list_lambda_declares() {
     let catalog = "namespace App.Models;\n\npublic class Catalog\n{\n    public async Style find(int id) => new Style(id);\n\n    public int size(List<Style> styles) => styles.count();\n}\n";
-    let style = "namespace App.Models;\n\npublic class Style\n{\n    public Style(private int id) {}\n}\n";
+    let style = "namespace App.Models;\n\npublic class Style\n{\n    public Style(internal int id { get; }) {}\n}\n";
     let shop = "namespace App;\n\nimport App.Models.Catalog;\n\ninternal class Shop\n{\n    public Shop(private Catalog catalog) {}\n\n    internal int count(List<int> ids)\n    {\n        return this.catalog.size(ids.map(async (int id) => await this.catalog.find(id)));\n    }\n}\n";
     let directory = lawful_project(&[
         ("app/Models/Catalog.sharp", catalog),
@@ -9244,10 +9245,40 @@ fn format_writes_async_fixes_that_parse_in_every_construct() {
     }
 }
 
-/// `avoid-catching-error` warns on a catch of a PHP engine `Error`, and never on an exception PHP# code declares, as
-/// `ArgumentException`, though it extends `ValueError`, or a project exception that extends it.
+/// Spec section 27: PHP# has no warnings, so each check of its code fails the build, and a use of deprecated code
+/// shows the package's `@deprecated` text.
 #[test]
-fn a_catch_of_a_php_sharp_exception_type_is_not_an_error_catch() {
+fn every_check_of_php_sharp_code_is_an_error() {
+    let directory = lawful_project(&[
+        (
+            "app/Bill.sharp",
+            "namespace App;\n\ninternal class Bill\n{\n    internal const int DAYS = 14;\n\n    private string text = \"\";\n\n    internal string note() => this.text;\n}\n",
+        ),
+        (
+            "app/Total.php",
+            "<?php\n\nnamespace App;\n\nfinal class Total\n{\n    /** @deprecated Call `of` instead. */\n    public static function old(): int\n    {\n        return 1;\n    }\n\n    public static function days(int $days): void {}\n}\n",
+        ),
+        (
+            "app/Program.sharp",
+            "namespace App;\n\npublic class Program\n{\n    public void main()\n    {\n        Program.TextOf(new Bill());\n        Total.old();\n        int grace = Bill.DAYS > 7 ? 3 : 1;\n        Total.days(grace);\n    }\n\n    private static string TextOf(Bill bill) =>\n        bill?.note() ?? \"\";\n}\n",
+        ),
+    ]);
+
+    let output = compile(directory.path());
+
+    let text = printed(&output);
+    assert_eq!(output.status.code(), Some(1), "{text}");
+    for code in ["method-name-case", "redundant-nullsafe-operator", "redundant-null-coalesce", "deprecated-method"] {
+        assert!(text.contains(&format!("error[{code}]")), "{code}: {text}");
+    }
+    assert!(!text.contains("warning["), "{text}");
+    assert!(!text.contains("redundant-comparison") && !text.contains("redundant-condition"), "{text}");
+    assert!(text.contains("Call `of` instead."), "{text}");
+}
+
+/// PHP# keeps no `avoid-catching-error` check, so a catch of a PHP engine `Error` compiles as one of an exception does.
+#[test]
+fn a_catch_of_an_engine_error_compiles_with_no_issue() {
     let directory = lawful_project(&[
         ("app/BadAmount.sharp", "namespace App;\n\npublic class BadAmount : ArgumentException\n{\n}\n"),
         (
@@ -9259,8 +9290,8 @@ fn a_catch_of_a_php_sharp_exception_type_is_not_an_error_catch() {
     let output = compile(directory.path());
 
     let text = printed(&output);
-    assert_eq!(text.matches("warning[avoid-catching-error]").count(), 1, "{text}");
-    assert!(text.contains("app/Payments.sharp:22:18: warning[avoid-catching-error]"), "{text}");
+    assert!(output.status.success(), "{text}");
+    assert!(!text.contains("avoid-catching-error"), "{text}");
 }
 
 /// Spec section 7: a method's `when` is part of its signature, so a build after only the `when` changed checks its
