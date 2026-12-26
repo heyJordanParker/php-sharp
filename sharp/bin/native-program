@@ -6739,6 +6739,9 @@ public class Commands
         const back = second.toList();
         this.console.writeLine(`${back.count()} ${back[0]} ${back[1]}`);
         this.console.writeLine(letters[1].toCharacter());
+        Set<int> pair = [1, 2];
+        Set<int> swapped = [2, 1];
+        this.console.writeLine(`${pair == swapped} ${pair != swapped} ${pair == [2, 1]}`);
         const read = Int.parse("-007f", 16).unwrap();
         const unread = Int.parse("12abc").ok() ?? 0;
         this.console.writeLine(`${read} ${unread}`);
@@ -6753,6 +6756,7 @@ diff - listbytes.out <<'OUTPUT'
 hi
 2 104 105
 i
+true false true
 -127 0
 é true
 OUTPUT
