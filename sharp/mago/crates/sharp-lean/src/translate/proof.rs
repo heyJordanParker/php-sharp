@@ -631,13 +631,15 @@ impl<'prover, 'program, 'ast, 'arena> Prover<'prover, 'program, 'ast, 'arena> {
                 reason: issues::LAW_MATCH.into(),
             });
         }
-        self.proof.uses.push(Use {
-            key: key.clone(),
-            file: None,
-            place: String::new(),
-            smaller: None,
-            names_only: false,
-        });
+        if key != self.statement {
+            self.proof.uses.push(Use {
+                key: key.clone(),
+                file: None,
+                place: String::new(),
+                smaller: None,
+                names_only: false,
+            });
+        }
         let call_fact =
             smt::apply(&std::iter::once(key.clone()).chain(applied(!computed.is_empty())).collect::<Vec<_>>());
         let mut needed = vec![names::member(&key, b"$when")];
