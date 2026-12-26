@@ -811,9 +811,6 @@ fn bind_migrations(codebase: &mut CodebaseMetadata, symbol_references: &mut Symb
             continue;
         }
         module.bindings.retain(|binding| binding.span != module.span);
-        if classes.is_empty() {
-            continue;
-        }
         let mut service = get_list(get_named_object(migration, None));
         populate_union_type(&mut service, &codebase.symbols, None, symbol_references, true);
         module.bindings.push(BindingMetadata {
