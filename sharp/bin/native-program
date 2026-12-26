@@ -3190,6 +3190,19 @@ public class Commands
         this.console.writeLine(`${password.verify("hunter2/é")} ${password.verify("hunter3")}`);
         this.console.writeLine(`${code.verify(4821)} ${code.verify(4822)} ${password}`);
         this.console.writeLine(Json.encode(new User("ada@example.com", password)));
+        this.read(Json.encode(new User("ada@example.com", password)));
+        this.read(`{"email":"a","password":"hunter2/é"}`);
+        this.read(`{"email":"a","password":5}`);
+        this.read(`{"email":"a","password":{"hashed":5}}`);
+        this.read(`{"email":"a"}`);
+    }
+
+    private void read(string json)
+    {
+        match (Json.parse<User>(json)) {
+            Result.Ok(User user) => this.console.writeLine(`${user.password.verify("hunter2/é")}`),
+            Result.Err(ParseError error) => this.console.writeLine(error.message),
+        }
     }
 }
 SHARP
@@ -3210,6 +3223,11 @@ diff - hashed.out <<'OUTPUT'
 true false
 true false **********
 {"email":"ada@example.com","password":{"hashed":"$argon2id$v=19$m=65536,t=4,p=1$salt$hash"}}
+true
+true
+password.value: expected string, got int 5
+password.value: expected string, got Map
+password: missing
 OUTPUT
 echo "The native program's hashes ran as expected."
 }
