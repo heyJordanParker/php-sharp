@@ -4605,3 +4605,110 @@ print_r([Rank::Low, Side::Right, Status::Sent]);
 
     Ok(())
 }
+
+#[test]
+fn a_compiled_package_unserializes_its_objects() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br#"<?php
+namespace App;
+
+class User
+{
+    public function __construct(public string $name = 'ada') {}
+}
+
+class Job
+{
+    protected ?string $queue = null;
+    private array $seen = [];
+
+    public function __construct(private int $tries, private User $user) {}
+
+    public function ran(): string { $this->seen[] = $this->tries; $this->tries++; return "{$this->user->name} {$this->tries} " . count($this->seen); }
+}
+
+class Woken
+{
+    public int $n;
+    public string $late;
+    public function __construct() { $this->n = 1; $this->late = 'built'; }
+    public function __serialize(): array { return ['count' => 7]; }
+    public function __unserialize(array $data): void { $this->n = $data['count']; }
+}
+
+class Sealed
+{
+    public readonly int $at;
+    public private(set) int $mine = 1;
+    public function __construct() { $this->at = 2; }
+}
+
+class Wakes
+{
+    public int $id = 0;
+    private $handle;
+    public function __wakeup(): void { $this->handle = 'open'; }
+    public function handle(): ?string { return $this->handle; }
+}
+
+class Child extends Job
+{
+    public bool $done = false;
+}
+final class Stores
+{
+    public static function run(int $turns): string
+    {
+        $stored = serialize(new Job(3, new User('grace')));
+        $job = unserialize($stored);
+        $seen = get_class($job) . ' ' . (serialize($job) === $stored ? 'same' : 'changed') . ' ' . $job->ran();
+        $child = unserialize(serialize(new Child(5, new User())));
+        $seen .= ' ' . get_class($child) . ' ' . $child->ran();
+        try {
+            unserialize(str_replace(':4:{', ':3:{', preg_replace('/s:\d+:"\0App\\\\Job\0tries";i:3;/', '', $stored)))->ran();
+        } catch (\Error $error) {
+            $seen .= ' ' . $error->getMessage();
+        }
+        $woken = unserialize(serialize(new Woken()));
+        $seen .= ' ' . $woken->n;
+        try {
+            $seen .= $woken->late;
+        } catch (\Error $error) {
+            $seen .= ' ' . $error->getMessage();
+        }
+        $seen .= ' ' . unserialize(serialize(new Wakes()))->handle();
+        $any = unserialize(serialize(new Wakes()));
+        $any->id = 9;
+        $seen .= ' ' . $any->id;
+$sealed = unserialize(serialize(new Sealed()));
+try {
+    $sealed->at = 5;
+} catch (\Error $error) {
+    $seen .= ' ' . $error->getMessage();
+}
+try {
+    $sealed->mine = 5;
+} catch (\Error $error) {
+    $seen .= ' ' . $error->getMessage();
+}
+$seen .= ' ' . $sealed->at . $sealed->mine;
+
+        return $seen;
+    }
+}
+"#;
+    let text = Expression::Call(FunctionId(1), vec![int(1)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) = mago_native::php::lower(&[("Stores.php", &source[..])], b"App\\Stores", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    assert_eq!(
+        String::from_utf8(output.stdout)?,
+        "App\\Job same grace 4 1 App\\Child ada 6 1 Typed property App\\Job::$tries must not be accessed before initialization 7 Typed property App\\Woken::$late must not be accessed before initialization open 9 Cannot modify readonly property App\\Sealed::$at Cannot modify private(set) property App\\Sealed::$mine from scope App\\Stores 21\n"
+    );
+
+    Ok(())
+}

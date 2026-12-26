@@ -178,6 +178,7 @@ pub fn lower(
         reflects: false,
         writes: |_| (0, 0),
         raises: false,
+        unserializes: false,
         foreign: HashSet::default(),
         caught: Vec::new(),
         lambdas: Vec::new(),
@@ -392,6 +393,8 @@ struct Field<'program> {
     text: usize,
     public: bool,
     private: bool,
+    /// Who may write it where that is fewer than may read it, as `sharp/runtime`'s writers number them.
+    writers: u8,
     /// The class that declares it, by its full name.
     declared_by: &'program [u8],
     /// The check a write runs, for a property held as a value of any type.
@@ -494,6 +497,8 @@ struct Front<'program> {
     writes: Writes,
     /// Whether the runtime throws one of PHP's exceptions, which it finds by its class's name.
     raises: bool,
+    /// Whether the program calls `unserialize`, which makes and fills an object of any class it declares.
+    unserializes: bool,
     /// The classes of PHP's own that a text takes from the program that runs it.
     foreign: HashSet<usize>,
     /// The property whose hook is being written.
@@ -885,7 +890,20 @@ impl<'program> Front<'program> {
                     let written = if self.may_be_unset(property) { property.written.clone() } else { Vec::new() };
                     let (name, declared_by) = (property.name.to_vec(), property.declared_by.to_vec());
 
-                    mir::Property { name, visibility, declared_by, written, word: None }
+                    let takes = match (self.storage(property), property.kind.1) {
+                        (Type::Object, Some(class)) => self.classes[class].full.to_vec(),
+                        _ => Vec::new(),
+                    };
+                    // A typed property with no default holds nothing until something writes it.
+                    let state = match (property.written.is_empty() || property.default.is_some(), &written) {
+                        (true, _) => 0,
+                        (false, held) if !held.is_empty() => 1,
+                        (false, _) => 2,
+                    };
+
+                    let writers = property.writers;
+
+                    mir::Property { name, visibility, declared_by, written, takes, state, writers, word: None }
                 });
                 let mut properties: Vec<_> = properties.collect();
                 if !self.script {
@@ -1053,7 +1071,11 @@ impl<'program> Front<'program> {
     fn reach_by_name(&mut self) -> Result<(), Unsupported> {
         self.reach_functions_by_name();
         self.reach_case_words();
-        if self.script || (self.named.is_empty() && !self.computed && !self.runs_text && !self.raises) {
+        // A read by name throws PHP's `Error` for a property nothing has written.
+        let mut held = self.used.iter().flat_map(|used| &used.properties);
+        self.raises |= !self.script && held.any(|property| self.may_be_unset(property));
+        let asked = self.computed || self.runs_text || self.raises || self.unserializes;
+        if self.script || (self.named.is_empty() && !asked) {
             return Ok(());
         }
         // A text or the runtime makes PHP's exceptions from the program's own classes, so a `catch` of the program takes them.
@@ -1074,8 +1096,12 @@ impl<'program> Front<'program> {
                 self.function_of(declared, NEW);
             }
         }
-        // A class of the program's own may be made with no constructor run, where each property may stand so.
-        if self.named.contains(b"newinstancewithoutconstructor".as_slice()) {
+        // A class of the program's own may be made with no constructor run, and `unserialize` calls what restores it.
+        if self.unserializes {
+            let restorers: [&[u8]; 4] = [b"__unserialize", b"__wakeup", b"__serialize", b"__sleep"];
+            self.named.extend(restorers.map(<[u8]>::to_vec));
+        }
+        if self.unserializes || self.named.contains(b"newinstancewithoutconstructor".as_slice()) {
             for declared in 0..self.classes.len() {
                 let Some(node) = self.classes[declared].class.filter(|_| self.classes[declared].file != BUILT_IN)
                 else {
@@ -1084,14 +1110,9 @@ impl<'program> Front<'program> {
                 if node.modifiers.iter().any(Modifier::is_abstract) {
                     continue;
                 }
-                let id = self.use_class(declared)?;
-                let safe = self.used[id.0].properties.iter().all(|property| {
-                    property.default.is_some() || property.starts_null() || self.may_be_unset(property)
-                });
-                if safe {
-                    self.made.insert(declared);
-                    self.function_of(declared, BARE);
-                }
+                self.use_class(declared)?;
+                self.made.insert(declared);
+                self.function_of(declared, BARE);
             }
         }
         // Text may name any method of a class the program only calls statically, so that class holds them too.
@@ -1665,6 +1686,7 @@ impl<'program> Front<'program> {
                     text: self.text,
                     public,
                     private: !public,
+                    writers: 0,
                     declared_by,
                     check: None,
                     written: typed.map(type_written).unwrap_or_default(),
@@ -1799,10 +1821,28 @@ impl<'program> Front<'program> {
             let (declared_by, written) = (self.classes[declared].full.to_vec(), Vec::new());
             let word = Some(mir::FunctionId(self.first + at));
 
-            Some(mir::Property { name: name.to_vec(), visibility: 0, declared_by, written, word })
+            let (name, takes) = (name.to_vec(), Vec::new());
+
+            Some(mir::Property { name, visibility: 0, declared_by, written, takes, state: 0, writers: 3, word })
         };
 
         self.case_words(declared).into_iter().filter_map(property).collect()
+    }
+
+    /// Who the modifiers let write a property of the class: nobody after its first write for a `readonly` one, and
+    /// its class or those below for one with a narrower `set`.
+    fn writers(&self, declared: usize, modifiers: &[Modifier<'_>]) -> u8 {
+        let readonly = |modifier: &Modifier<'_>| matches!(modifier, Modifier::Readonly(_));
+        let class = self.classes[declared].class;
+        if modifiers.iter().any(readonly) || class.is_some_and(|node| node.modifiers.iter().any(readonly)) {
+            return 3;
+        }
+
+        modifiers.iter().fold(0, |writers, modifier| match modifier {
+            Modifier::PrivateSet(_) => 2,
+            Modifier::ProtectedSet(_) => 1,
+            _ => writers,
+        })
     }
 
     /// The `value` or the `name` of an enum's case, or none when the access reads neither.
@@ -1967,6 +2007,7 @@ impl<'program> Front<'program> {
                             text: self.text,
                             public,
                             private,
+                            writers: self.writers(declared, property.modifiers.as_slice()),
                             declared_by,
                             check,
                             written,
@@ -1998,6 +2039,7 @@ impl<'program> Front<'program> {
                         text: self.text,
                         public: public(property.modifiers.as_slice()),
                         private: private(property.modifiers.as_slice()),
+                        writers: self.writers(declared, property.modifiers.as_slice()),
                         declared_by,
                         check,
                         written: property.hint.as_ref().map_or_else(Vec::new, |hint| self.property_type_written(hint)),
@@ -2028,6 +2070,7 @@ impl<'program> Front<'program> {
                             text: self.text,
                             public,
                             private,
+                            writers: self.writers(declared, parameter.modifiers.as_slice()),
                             declared_by,
                             check,
                             written,
@@ -2273,7 +2316,8 @@ impl<'program> Front<'program> {
     fn new_object(&mut self, class: usize, name: &[u8], site: Option<&[u8]>) -> Result<mir::Function, Unsupported> {
         let id = self.use_class(class)?;
         let constructor = self.method_of(class, CONSTRUCTOR);
-        let kinds = match constructor {
+        // Only a `new` runs the constructor, so what makes a bare object takes none of its arguments.
+        let kinds = match constructor.filter(|_| site.is_some()) {
             Some((held, method)) => self.signature(held, method)?.0,
             None => Vec::new(),
         };
@@ -2292,7 +2336,7 @@ impl<'program> Front<'program> {
                     let nothing = Box::new(unset::unwritten());
                     statements.push(mir::Statement::Evaluate(mir::Expression::SetField(object, id, index, nothing)));
                 }
-                if property.starts_null() || self.may_be_unset(&property) {
+                if site.is_none() || property.starts_null() || self.may_be_unset(&property) {
                     continue;
                 }
                 // The constructor that runs checks the ones its own class declares.
