@@ -389,6 +389,10 @@ impl Mixed {
 
                 true
             }
+            (Mixed::Object(_), Mixed::String(_)) => {
+                crate::library::stringable(self).is_some_and(|text| text.equals(other))
+            }
+            (Mixed::String(_), Mixed::Object(_)) => other.equals(self),
             _ => false,
         }
     }
