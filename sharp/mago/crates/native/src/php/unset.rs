@@ -127,7 +127,7 @@ impl<'program> Front<'program> {
         field: &Field<'program>,
     ) -> Result<mir::Expression, Unsupported> {
         let read = |object| mir::Expression::Field(Box::new(object), class, index);
-        if matches!(object, mir::Expression::Statics(_)) || !self.may_be_unset(field) {
+        if !self.may_be_unset(field) {
             return Ok(read(object));
         }
         let Some(thrower) = self.class_named(THROWER) else {
@@ -136,7 +136,8 @@ impl<'program> Front<'program> {
         let held = body.temporary((Type::Object, Some(self.used[class.0].declared)));
         let local = mir::Expression::Local(held);
         let thrown = vec![mir::Expression::Text(named(field))];
-        let thrown = mir::Expression::Call(self.function_of(thrower, b"of"), thrown);
+        let of: &[u8] = if self.used[class.0].statics.is_some() { b"ofStatic" } else { b"of" };
+        let thrown = mir::Expression::Call(self.function_of(thrower, of), thrown);
         let thrown = vec![mir::Statement::Evaluate(thrown)];
         let (check, value) = if field.kind.0 == Type::Mixed {
             let written = mir::Expression::Runtime("sharp_is_written", Type::Bool, vec![read(local.clone())]);
@@ -157,6 +158,30 @@ impl<'program> Front<'program> {
         let before = vec![mir::Statement::Set(held, object), check];
 
         Ok(mir::Expression::Around(before, Box::new(value), Vec::new()))
+    }
+
+    /// The value of a property as `isset` and `??` ask for it, which is null before the first write.
+    pub(super) fn field_quiet(&mut self, body: &mut Body, access: &Access<'_>) -> Result<mir::Expression, Unsupported> {
+        let (object, class, index, field) = self.property(body, access)?;
+        let read = |object| mir::Expression::Field(Box::new(object), class, index);
+        if !self.may_be_unset(&field) {
+            return Ok(boxed(field.kind.0, read(object)));
+        }
+        if field.kind.0 == Type::Mixed || self.boxed_unset(&field) {
+            return Ok(read(object));
+        }
+        let held = body.temporary((Type::Object, Some(self.used[class.0].declared)));
+        let found = body.temporary((Type::Mixed, None));
+        let local = mir::Expression::Local(held);
+        let written = mir::Expression::IsWritten(Box::new(local.clone()), class, index);
+        let taken = vec![mir::Statement::Set(found, boxed(field.kind.0, read(local)))];
+        let before = vec![
+            mir::Statement::Set(held, object),
+            mir::Statement::Set(found, mir::Expression::Null(Type::Mixed)),
+            mir::Statement::If { condition: written, then: taken, otherwise: Vec::new() },
+        ];
+
+        Ok(mir::Expression::Around(before, Box::new(mir::Expression::Local(found)), Vec::new()))
     }
 
     /// `unset($this->name)` of such a property, which holds nothing after it.

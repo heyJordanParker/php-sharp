@@ -212,6 +212,9 @@ impl Front<'_> {
         expression: &Expression<'_>,
     ) -> Result<Option<mir::Expression>, Unsupported> {
         let (held, property) = match expression {
+            Expression::Access(access @ Access::StaticProperty(_)) => {
+                return Ok(Some(self.field_quiet(body, access)?));
+            }
             Expression::ArrayAccess(access) => (access.array, None),
             Expression::Access(Access::Property(access)) => match &access.property {
                 ClassLikeMemberSelector::Identifier(name) => (access.object, Some(name.value)),
