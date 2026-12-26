@@ -1,4 +1,4 @@
-# How long 1,024 tests that click take
+# How long 1,024 tests that click take in Chrome
 
 One test opens the cart of `design.md` with 100 cards, fills the search, reads the result, clicks Pay and reads the message. Each has an app and a visitor of its own. Linux x86-64, 16 cores with 32 threads, Chrome 159, other work running beside every run.
 
@@ -55,14 +55,6 @@ the app answers "Sorry"          0 of 64 pass: "the message: Sorry"
 a sheet lies over the page       0 of 64 pass: "input#q is covered by div"
 ```
 
-## Other engines
+## Other engines and one of our own
 
-The same page, one page of one engine, 100 tests:
-
-```text
-Chrome 159           9.2 ms a test, 100 of 100 pass
-Moli 1.1.36          24 to 38 ms a test
-Blood Browser 0.1.1  about 28 ms a test, 0 of 100 pass: "the search has no result", and a limit of 63 frames
-```
-
-Both are lighter to start than Chrome. Neither is faster at a page that searches, clicks and lays out.
+`a-program-opens-web-pages/measured.md` has them. Our own took 0.13 to 0.14 s for the 1,024 tests and 0.26 s for 10,240, where Chrome with new frames took 13.1 s.

@@ -14,19 +14,19 @@ The language owner, 12-26, on revision 4, whose 1,024 tests took 5.3 and 7.5 s:
 >
 > No cute dodging of the requirements. I want raw speed.
 
-- **Time:** 0.5 to 0.7 s, and up to 0.95 s with Chrome's start.
-- **The report:** `## Architecture` has three of its strategies. The fourth, another engine, is slower here.
-- **A browser:** Chrome lays the page out and takes each press itself.
+- **0.5 seconds:** 0.13 to 0.14 s for 1,024 tests, and Playwright took 36.1 and 38.1 s.
+- **Every strategy:** [strategies.md](strategies.md) has each one of the report, with its test and its outcome.
+- **With a browser:** PHP#'s own engine lays the page out, and finds what a press meets. Chrome does it for a page with a package of npm.
 
 On 12-23:
 
 > and another for "Absurdly fast tests" which covers our test suites; we want to be able to run 10,000 tests in <5 seconds and full integration suite tests in <30 seconds)
 
-- 10,240 tests that click took 13.1 s, so 10,000 within 5 s is not reached.
+- 10,240 tests that click take 0.26 s.
 
 ## Related requests
 
-- **12-24:** "there's ONE correct way to do shit & agents don't have to use nuance to pick." So `TestBrowser` alone tests a page, and it decides how a page is kept.
+- **12-24:** "there's ONE correct way to do shit & agents don't have to use nuance to pick." So the build picks the browser.
 
 ## Problem
 
@@ -34,11 +34,10 @@ An agent changes the cart and wants to know that a visitor can still pay. PHP# h
 
 ### Cause
 
-Each test opened a new visitor in Chrome, with a load over the network, and each press waited for Chrome's next frame.
+Each test opened a new visitor in Chrome, with a load over the network, and each press waited for Chrome's next frame. Without both, Chrome's own layout and input still took 11 ms of processor time.
 
-**Root cause:** the design took a visitor of the browser as the unit of a test, as Playwright's end-to-end tests do. A test needs only an app, a clock and an empty page to be alone.
-**Also causes:** each call of `Sharp.Browser` sends several messages to Chrome.
-**Proof:** the same visit in the same Chrome, with pages that stay, in `### Its cost`.
+**Root cause:** the design took Playwright's browser as given. A page of a PHP# app runs no JavaScript, so it needs neither Chrome nor a process beside the test.
+**Proof:** the same test takes 0.2 to 1.2 ms of processor time in an engine inside the test.
 **Decided by:** the PHP# orchestrator.
 
 ## Why
@@ -55,14 +54,14 @@ An agent learns with every save whether a visitor can still pay.
 
 ## Solution
 
-`TestBrowser<Web>` runs the app's pages in Chrome, in the same `sharp test` as every other test. A few pages stay open for the whole run, and each test gets one of them empty. Each call is one message to the page, and no wait takes real time.
+`TestBrowser<Web>` opens the app's page in PHP#'s own browser engine, inside the test's process. Each test has its own app, page, visitor and clock. No wait takes real time. A page with a package of npm opens in Chrome, with the same calls.
 
 ## User's perspective
 
 - **They can** test the app as a visitor uses it, in PHP#, after each edit.
 - **They no longer** need Playwright, a started server or a guessed wait.
 - **Stays:** every other test.
-- **They give up** about 280 MB of disk, for Chrome.
+- **They give up** nothing on the disk. An app with npm packages adds `sharp/chrome`, about 520 MB.
 
 ## UX
 
@@ -106,33 +105,39 @@ UX.md: the two messages go under `Run the tests` of `sharp/mago/UX.md`. Their te
 
 ```diff
   sharp test
-+   Chrome, started as the command starts, while the project builds
-+     pages that stay for the whole run, three for every four processors, up to four in one Chrome
     a test process, one for each processor
       a test, its services from the test module
 -       TestServer ─▶ the app ─▶ HTML
 +       TestBrowser
-+         takes a page nobody uses, and gives it back empty
-+         the app, in the test's process, answers what that page asks
++         the app, in the test's process
++         a page of the browser engine, in the test's process
 +         the test's FakeClock and FakeRandom ─▶ the app and the page
-+         one message for each call ─▶ the driver in the page, which answers once the page is at rest
++       or, for a page with a package of npm
++         a page of a Chrome that stays for the whole run
 ```
 
-- **A test is alone because everything it can write is its own:** a new app, an emptied document, and its own clock, random numbers, cookies and storage.
-- **A page that runs PHP# alone keeps its Chrome page.** Its state is its WebAssembly module, new for each test. A package of npm leaves state in the page itself, so such a page gets a new frame for each test. The build knows which pages those are.
-- **Chrome itself takes each press and key,** and finds what lies at the element's place. So a covered button fails the test, and focus and hover are Chrome's own.
-- **Chrome draws no frame,** and still lays the page out for each press. It draws one for a failed test's picture, and when an observer waits for one.
-- **Each call ends when the page has nothing left to do,** as `a-program-opens-pages-in-chrome/design.md` defines it. So `fill` ends when the search results stand there, and the clock moved by those 300 ms alone.
-- **The page's requests go to the test that holds it.** The test process answers each with that test's app, and adds the visitor's cookies, which Chrome never stores.
+- **The page's own PHP# code runs in the test,** compiled for the machine. A click calls its handler, and the handler's request goes straight to the test's app.
+- **Every page of a run stays laid out.** The next test of the same page gets it back as the first one found it, with an app, a visitor and a clock of its own. So a test pays for what it changes.
+- **A press is the engine's:** it finds what lies at the element's place, then moves the focus and sends each event. So a covered button fails the test.
+- **The build picks the browser.** It knows which pages load a package of npm, and which tests call `evaluate`.
+- **In Chrome a page gets a new frame for each test,** since a package leaves state in it.
+- **Each call ends when the page has nothing left to do,** as `a-program-opens-web-pages/design.md` defines it. So `fill` ends when the search results stand there, and the clock moved by those 300 ms alone.
 
 ### Its cost
 
-1,024 whole tests take 0.51 to 0.71 s on Linux with 16 cores, and 0.67 to 0.95 s with the start of a cold Chrome. Pages with a package of npm take 0.67 to 1.46 s. Beside heavy other work they took 3.2 and 3.8 s, and Playwright 36.1 s. A script stood in for the PHP# app, so its own time is not in the numbers. [measured.md](measured.md) has every run.
+```text
+                                 1,024 tests          10,240 tests   beside
+PHP#'s engine                    0.13 to 0.14 s       0.26 s         load 62 to 75
+Chrome, a page with npm          0.67 to 1.46 s       13.1 s         load 17 to 49
+Playwright, 32 workers           36.1 and 38.1 s                     load 30 to 61
+```
+
+Linux, 16 cores. So the engine is about 270 times as fast as Playwright, and a page with npm 25 to 57 times. That one is less than the 60 he asked for. The page's code and the app were stand-ins, so their time is missing. So is the Mac. [measured.md](measured.md) has every run.
 
 The five questions:
 
-1. Yes, Playwright, whose component tests keep a page, with `reuseContext`.
-2. Yes. `Sharp.Browser` stays Playwright's library.
+1. Yes, Playwright.
+2. Yes. `Sharp.Browser` owns the engine and the calls.
 3. The app, the visitor, the time and the document of one test, which end with it.
 4. Yes, once the page and the app read one clock.
 5. Yes, `open`.
@@ -147,14 +152,14 @@ Two Decisions, new:
 +Rejected: asking the page again until a limit, as Playwright does. A slow machine turns a good test red.
 ```
 
-```diff title="docs/decisions/119-a-browser-test-keeps-the-page.md"
-+# 119. A browser test keeps the page
+```diff title="docs/decisions/119-a-test-of-a-page-runs-in-its-own-process.md"
++# 119. A test of a page runs in its own process
 +
-+Agents run browser tests after each edit, so these have to be fast. Chrome's pages stay open for a whole run, and each test gets one emptied, with its own app, visitor and clock.
++Agents run browser tests after each edit, so these have to be fast. The page, its code and the app live in the test's process, on PHP#'s browser engine.
 +
-+Rejected: a new visitor of the browser for each test. It is seven to ten times slower.
++Rejected: Chrome for every test, whose own layout and input take eleven milliseconds. It stays for a page with a package of npm.
 +
-+Rejected: events made by a script in place of Chrome's own input. A script presses a button that no visitor can reach.
++Rejected: events made by a script in place of a press at a place on the page. A script presses a button that no visitor can reach.
 ```
 
 ## Sharp.Browser.Testing, `packages/browser-testing`
@@ -177,7 +182,7 @@ Playwright for .NET, whose test classes come in packages of their own beside the
 Deviations:
 
 - The app runs inside the test. Playwright starts it as a program that all tests share.
-- Every test keeps the page. Playwright does it for component tests.
+- No program runs beside the test, but for a page with a package of npm.
 - A check reads the page once, because the call before it ended at rest.
 - A picture stands in place of a second try, a recording and a trace.
 
@@ -194,13 +199,13 @@ By default the clock is a `FakeClock` at 1 January 2000, 00:00 UTC, as .NET's `F
 
 ### Depends on
 
-- Sharp.Browser, for `Page` and its `ContextOptions.reuse`. Sharp.Testing, for `FakeClock`, `FakeRandom` and `ExpectationFailed`. Sharp.Net, for the app's `Routes`.
+- Sharp.Browser, for `Page` and the engine. Sharp.Testing, for `FakeClock`, `FakeRandom` and `ExpectationFailed`. Sharp.Net, for the app's `Routes`.
 
 ## Related work
 
 Decisions: none that stand today.
 
-Designs, both first: `a-program-opens-pages-in-chrome/design.md` brings `Page`, its driver and `reuse`. `a-page-runs-php-sharp-in-the-browser/design.md` brings the pages worth clicking.
+Designs, both first: `a-program-opens-web-pages/design.md` brings `Page` and the engine. `a-page-runs-php-sharp-in-the-browser/design.md` brings the pages worth clicking.
 
 ## Overlaps
 
@@ -208,7 +213,7 @@ Designs, both first: `a-program-opens-pages-in-chrome/design.md` brings `Page`, 
 
 ## Verification
 
-- **Alone:** 2,000 tests in a random order on 24 pages. Each finds no cookie, stored value, field, scroll position, focus or order of another, and then writes all of them. The same with a package of npm.
+- **Alone:** 2,000 tests in a random order. Each finds no cookie, stored value, field, scroll position, focus or order of another, and then writes all of them. The same with a package of npm.
 - **A press is real:** a button under a sheet fails and names the sheet. One outside the screen, and one that shows on hover, are pressed.
 - **At rest:** `isVisible` right after `fill`, with an answer that takes 200 real ms, is true 1,000 times in a row.
 - **Drawn when needed:** a list that loads more rows as its end comes into view does so.
@@ -217,10 +222,11 @@ Designs, both first: `a-program-opens-pages-in-chrome/design.md` brings `Page`, 
 ## Done when
 
 - `sharp test` runs the test of `## UX` on Linux and on macOS, and prints each message above for its cause.
-- 1,000 such tests of a real PHP# app end within 0.5 s after the build on the Linux host, in the best of five runs, and take at most a sixtieth of Playwright's time in the same minute.
+- 1,000 such tests of a real PHP# app end within 0.5 s after the build on the Linux host, beside other work. 10,000 end within 5 s.
+- Beside Playwright's 32 workers on the same app, in the same minute, they take at most a sixtieth of the time.
+- With a package of npm on the page, 1,000 end within 1.5 s.
 - They pass 10 times in a row at a load of three times the processors.
 
 ## Revisions
 
-- 5: shaped again from what a test needs to be alone.
-- 2 to 4: a package of its own.
+- 6: PHP#'s own engine, in the test's process. Refused in 5: Chrome for every test.
