@@ -440,6 +440,7 @@ fn emit<'context>(
         "sharp_method_target",
         "sharp_property",
         "sharp_property_isset",
+        "sharp_new_of",
         "sharp_callable",
         "sharp_callable_method",
         "sharp_property_set",
@@ -2872,7 +2873,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 let call = self.builder.build_call(function, &passed, "")?;
                 return Ok(call.try_as_basic_value().basic());
             }
-            Expression::Runtime("sharp_call_value", _, arguments) => self.value_called(arguments)?,
+            Expression::Runtime(symbol @ ("sharp_call_value" | "sharp_new_of"), _, arguments) => {
+                self.value_called(symbol, arguments)?
+            }
             Expression::Runtime("sharp_library_row", _, arguments) => self.row_called(arguments)?,
             Expression::Runtime("sharp_new_built_in", _, arguments) => self.made_by_name(arguments)?,
             Expression::Runtime(symbol, returns, arguments) => {
@@ -3093,12 +3096,16 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         Ok(result)
     }
 
-    /// Calls what the first of the values is, a closure or a callable's name or pair, with the others.
-    fn value_called(&mut self, arguments: &'body [Expression]) -> Result<BasicValueEnum<'context>, Failure> {
+    /// Calls the runtime's function that takes the first of the values as what to call or make, with the others.
+    fn value_called(
+        &mut self,
+        symbol: &str,
+        arguments: &'body [Expression],
+    ) -> Result<BasicValueEnum<'context>, Failure> {
         let mark = self.kept.len();
         let values = self.values(arguments)?;
         self.kept.truncate(mark);
-        let result = self.called_by_name("sharp_call_value", None, values)?;
+        let result = self.called_by_name(symbol, None, values)?;
         self.crossed()?;
 
         Ok(result)

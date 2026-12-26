@@ -636,6 +636,30 @@ impl<'program> Front<'program> {
 
             return Ok(Some((self.sited(new, made), mir::Type::Mixed)));
         }
+        // `new $class`, or of any other value, finds the class while the program runs.
+        if !matches!(
+            new.class,
+            Expression::Identifier(_)
+                | Expression::Self_(_)
+                | Expression::Static(_)
+                | Expression::Parent(_)
+                | Expression::AnonymousClass(_)
+        ) {
+            (self.runs_text, self.raises, self.reflects) = (true, true, true);
+            let written = new.argument_list.as_ref().map_or(&[][..], |list| list.arguments.as_slice());
+            let arguments: Vec<_> =
+                std::iter::once(new.class).chain(written.iter().map(|argument| argument.value())).collect();
+            let (made, _) = self.named_call(body, "sharp_new_of", &[], &arguments)?;
+            // Compiled code gives an exception its place as `throw new` does.
+            let made = if self.script {
+                self.sited(new, made)
+            } else {
+                let site = mir::Site { file: self.file.to_owned(), line: self.line_of(new) };
+                mir::Expression::At(site, Box::new(made))
+            };
+
+            return Ok(Some((made, mir::Type::Mixed)));
+        }
         let Expression::Identifier(class) = new.class else {
             return Ok(None);
         };
