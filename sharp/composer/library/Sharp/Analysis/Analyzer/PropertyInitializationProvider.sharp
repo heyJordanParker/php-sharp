@@ -1,6 +1,0 @@
-namespace Sharp.Analysis.Analyzer;
-
-public interface PropertyInitializationProvider : TargetedProvider<PropertyTarget>
-{
-    bool isPropertyInitialized(PropertyInitializationProviderContext context);
-}

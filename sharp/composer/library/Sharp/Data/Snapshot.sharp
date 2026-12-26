@@ -1,8 +1,0 @@
-namespace Sharp.Data;
-
-import Attribute;
-import Sharp.DynamicallyAccessed;
-
-[DynamicallyAccessed]
-[Attribute(Attribute.TARGET_CLASS)]
-public final class Snapshot {}

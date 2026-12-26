@@ -1,9 +1,0 @@
-namespace Sharp.Data;
-
-internal final class QueryFilter
-{
-    internal QueryFilter(
-        internal Object name { get; },
-        internal Function<QueryText()> text { get; },
-    ) {}
-}

@@ -1,6 +1,0 @@
-namespace Sharp.Interop;
-
-public static class PhpLiteral
-{
-    public static string of(Any? value) => global.var_export(value, true);
-}

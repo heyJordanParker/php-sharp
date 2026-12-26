@@ -1,6 +1,0 @@
-namespace Sharp.Net;
-
-public effect abstract class Dns
-{
-    public abstract async List<IpAddress> addresses(string host);
-}
