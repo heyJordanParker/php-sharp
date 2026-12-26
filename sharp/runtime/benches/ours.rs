@@ -816,9 +816,9 @@ fn converters() {
 /// The most called functions that no other row times, each called by its row, as compiled code that names it does.
 fn named_cases() {
     names::declare_interface(b"BenchShape", &[]);
-    names::declare_class(b"BenchBase", std::ptr::null(), None, std::ptr::null(), b"");
-    names::declare_class(b"BenchChild", std::ptr::null(), None, std::ptr::null(), b"BenchBase");
-    names::declare_interfaces(b"BenchChild", &[b"BenchShape"]);
+    names::declare_class(b"BenchBase", std::ptr::null(), None, std::ptr::null(), b"", &[]);
+    names::declare_class(b"BenchChild", std::ptr::null(), None, std::ptr::null(), b"BenchBase", &[]);
+    names::declare_interfaces(b"BenchChild", &[b"BenchShape".to_vec()]);
     let rows: [(&str, Vec<Mixed>); 20] = [
         ("filter_var", vec![Mixed::text(b"user@example.com"), Mixed::Int(274)]),
         ("microtime", vec![Mixed::Bool(true)]),
