@@ -1810,6 +1810,7 @@ impl Tables {
                 value: None,
                 name: b"singletons".to_vec(),
                 fields: kept.fields,
+                late: Vec::new(),
                 methods: vec![None; slots.len()],
                 cases: vec![Vec::new()],
                 exception: None,
