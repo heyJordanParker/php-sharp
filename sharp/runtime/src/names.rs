@@ -1279,6 +1279,9 @@ pub fn copied(value: &Mixed) -> Option<Mixed> {
     let Mixed::Object(object) = value else {
         return None;
     };
+    if let Some(copy) = date_time::cloned(object) {
+        return Some(copy);
+    }
     if let Some(properties) = object.properties() {
         let copy = Reference::dynamic();
         copy.edit_properties(|held| *held = properties);
