@@ -725,8 +725,7 @@ impl<'program> Front<'program> {
             return Ok(None);
         };
         let parameters = &function.parameter_list.parameters;
-        let mut arguments = arguments.to_vec();
-        self.drop_unread(body, &mut arguments, parameters.len());
+        let arguments = self.drop_unread(body, arguments, parameters.len(), |one| Some(*one));
         if arguments.len() > parameters.len() {
             return self.refuse(expression, "A call with more arguments than parameters");
         }
@@ -748,14 +747,21 @@ impl<'program> Front<'program> {
     }
 
     /// Drops the arguments past a text's `taken` parameters, where each one only reads a value.
-    pub(super) fn drop_unread(&self, body: &Body, arguments: &mut Vec<&Expression<'_>>, taken: usize) {
-        let unread = |argument: &&Expression<'_>| match argument {
-            Expression::Literal(_) => true,
-            Expression::Variable(Variable::Direct(variable)) => body.set.contains(variable.name),
+    pub(super) fn drop_unread<'list, T>(
+        &self,
+        body: &Body,
+        arguments: &'list [T],
+        taken: usize,
+        value: impl Fn(&T) -> Option<&Expression<'_>>,
+    ) -> &'list [T] {
+        let unread = |argument: &T| match value(argument) {
+            Some(Expression::Literal(_)) => true,
+            Some(Expression::Variable(Variable::Direct(variable))) => body.set.contains(variable.name),
             _ => false,
         };
-        if self.script && arguments.get(taken..).is_some_and(|extra| extra.iter().all(unread)) {
-            arguments.truncate(taken);
+        match arguments.split_at_checked(taken) {
+            Some((kept, extra)) if self.script && extra.iter().all(unread) => kept,
+            _ => arguments,
         }
     }
 
