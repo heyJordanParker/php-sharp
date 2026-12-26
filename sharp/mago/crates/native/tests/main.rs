@@ -1738,6 +1738,92 @@ class Slots
 }
 
 #[test]
+fn a_package_s_heaps_and_priority_queues_give_php_s_answers() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br"<?php
+
+namespace App;
+
+class Heaps
+{
+    private static function drained(\SplMinHeap $heap): string
+    {
+        $seen = '';
+        foreach ($heap as $left => $value) {
+            $seen = $seen . $left . ':' . $value . ' ';
+        }
+
+        return $seen . $heap->count();
+    }
+
+    public static function run(int $turns): string
+    {
+        $least = new \SplMinHeap();
+        $most = new \SplMaxHeap();
+        foreach ([5, 3, 9, 1, 7, 2, 8, 6, 4, 0] as $value) {
+            $least->insert($value);
+            $most->insert($value);
+        }
+        $seen = $least->top() . ' ' . $most->top() . ' ' . $least->extract() . $least->extract() . $most->extract()
+            . ' ' . $least->count() . ($least->isEmpty() ? ' empty' : ' full') . ';' . self::drained($least) . ';';
+        $queue = new \SplPriorityQueue();
+        foreach (['a', 'b', 'c', 'd', 'e', 'f', 'g'] as $at => $name) {
+            $queue->insert($name, $at % 3);
+        }
+        $seen = $seen . \count($queue) . $queue->top() . $queue->getExtractFlags() . ' ';
+        while ($queue->valid()) {
+            $seen = $seen . $queue->extract();
+        }
+        $queue->insert('low', 1);
+        $queue->insert('high', 2);
+        $queue->setExtractFlags(\SplPriorityQueue::EXTR_BOTH);
+        $both = $queue->top();
+        $seen = $seen . ' ' . $both['data'] . $both['priority'];
+        $queue->setExtractFlags(\SplPriorityQueue::EXTR_PRIORITY);
+        $seen = $seen . ' ' . $queue->extract() . $queue->key() . ';';
+        try {
+            $queue->setExtractFlags(0);
+        } catch (\RuntimeException $none) {
+            $seen = $seen . $none->getMessage() . ';';
+        }
+        try {
+            (new \SplMinHeap())->top();
+        } catch (\RuntimeException $peeked) {
+            $seen = $seen . $peeked->getMessage() . ';';
+        }
+        try {
+            (new \SplPriorityQueue())->extract();
+        } catch (\RuntimeException $drawn) {
+            $seen = $seen . $drawn->getMessage() . ';';
+        }
+
+        return $seen . \serialize($most) . \serialize($queue)
+            . ($most instanceof \SplHeap && $most instanceof \Countable ? ' heap' : ' other');
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(100)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) = mago_native::php::lower(&[("Heaps.php", &source[..])], b"App\\Heaps", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0) })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    // PHP 8.5's own answer.
+    assert_eq!(
+        String::from_utf8(output.stdout)?,
+        "0 9 019 8 full;7:2 6:3 5:4 4:5 3:6 2:7 1:8 0:9 0;7c1 cfebdag high2 20;Must specify at least one extr\
+         act flag;Can't peek at an empty heap;Can't extract from an empty heap;O:10:\"SplMaxHeap\":2:{i:0;a:0\
+         :{}i:1;a:2:{s:5:\"flags\";i:0;s:13:\"heap_elements\";a:9:{i:0;i:8;i:1;i:7;i:2;i:5;i:3;i:6;i:4;i:3;i:\
+         5;i:2;i:6;i:0;i:7;i:1;i:8;i:4;}}}O:16:\"SplPriorityQueue\":2:{i:0;a:0:{}i:1;a:2:{s:5:\"flags\";i:2;s\
+         :13:\"heap_elements\";a:1:{i:0;a:2:{s:4:\"data\";s:3:\"low\";s:8:\"priority\";i:1;}}}} heap\n"
+    );
+
+    Ok(())
+}
+
+#[test]
 fn a_package_s_exceptions_give_php_s_answers() -> Result<(), Box<dyn std::error::Error>> {
     let source = br"<?php
 
