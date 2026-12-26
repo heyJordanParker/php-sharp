@@ -189,7 +189,7 @@ fn solve(
     parts.unfold += spent() - before;
 
     let before = spent();
-    let mut builder = build::Builder::new(setting("SHARP_Z3_RLIMIT", 20_000_000), setting("SHARP_Z3_TIMEOUT", 10_000));
+    let mut builder = build::Builder::new(setting("SHARP_Z3_RLIMIT", 2_000_000));
     parts.context += spent() - before;
 
     let mut answers = Vec::new();
@@ -198,7 +198,15 @@ fn solve(
         let before = spent();
         if command.head() == Some("check-sat") {
             let wall = Instant::now();
-            let answer = builder.check();
+            let mut answer = builder.check();
+            if matches!(answer, build::Answer::Unknown(_)) {
+                for length in [1, 2, 3] {
+                    if let build::Answer::Broken(values) = builder.check_within(length)? {
+                        answer = build::Answer::Broken(values);
+                        break;
+                    }
+                }
+            }
             let took = wall.elapsed().as_secs_f64();
             slowest = slowest.max(took);
             answers.push((answer, took));

@@ -69,6 +69,8 @@ pub(crate) struct Builder {
     /// The sorts that stand for a datatype not yet declared.
     open: HashSet<Ptr>,
     pending: Vec<Pending>,
+    /// The sorts of the lists.
+    lists: HashSet<Ptr>,
 }
 
 fn text(pointer: *const c_char) -> String {
@@ -88,7 +90,7 @@ fn count(items: &[Ptr]) -> c_uint {
 }
 
 impl Builder {
-    pub(crate) fn new(rlimit: u32, timeout: u32) -> Builder {
+    pub(crate) fn new(rlimit: u32) -> Builder {
         // SAFETY: each handle comes from the call that makes it, and lives as long as the context.
         unsafe {
             let config = Z3_mk_config();
@@ -101,7 +103,6 @@ impl Builder {
             let params = Z3_mk_params(c);
             Z3_params_inc_ref(c, params);
             Z3_params_set_uint(c, params, Z3_mk_string_symbol(c, c"rlimit".as_ptr()), rlimit);
-            Z3_params_set_uint(c, params, Z3_mk_string_symbol(c, c"timeout".as_ptr()), timeout);
             Z3_solver_set_params(c, solver, params);
             Z3_params_dec_ref(c, params);
             let sorts = [("Bool", Z3_mk_bool_sort(c)), ("Int", Z3_mk_int_sort(c)), ("String", Z3_mk_string_sort(c))]
@@ -122,6 +123,7 @@ impl Builder {
                 scopes: vec![Vec::new()],
                 open: HashSet::new(),
                 pending: Vec::new(),
+                lists: HashSet::new(),
             }
         }
     }
@@ -165,6 +167,7 @@ impl Builder {
                     if self.open.contains(&element) {
                         self.open.insert(sort);
                     }
+                    self.lists.insert(sort);
                     return Ok(sort);
                 }
                 let sorts: Vec<Ptr> =
@@ -745,6 +748,43 @@ impl Builder {
         }
 
         Ok(())
+    }
+
+    /// Holds each list of `term` to `length` elements at most: itself, or a field of the one case its datatype has.
+    fn shorten(&mut self, term: Ptr, length: u32, depth: usize) -> Result<(), String> {
+        let sort = self.sort_of(term);
+        if self.lists.contains(&sort) {
+            let most = c_string(&length.to_string());
+            // SAFETY: a list of this context, held to a number.
+            unsafe {
+                let most = Z3_mk_numeral(self.c, most.as_ptr(), self.sorts["Int"]);
+                let claim = Z3_mk_le(self.c, Z3_mk_seq_length(self.c, term), most);
+                Z3_solver_assert(self.c, self.solver, claim);
+            }
+            return Ok(());
+        }
+        let Some(data) = self.data.get(&sort).filter(|data| data.constructors.len() == 1 && depth > 0) else {
+            return Ok(());
+        };
+        for accessor in data.fields.values().flatten().copied().collect::<Vec<_>>() {
+            let field = self.app(accessor, &[term])?;
+            self.shorten(field, length, depth - 1)?;
+        }
+
+        Ok(())
+    }
+
+    /// Asks the case again with each list it takes held to `length` elements. Only a value it finds counts.
+    pub(crate) fn check_within(&mut self, length: u32) -> Result<Answer, String> {
+        // SAFETY: the solver of this context.
+        unsafe { Z3_solver_push(self.c, self.solver) };
+        let constants: Vec<Ptr> = self.scopes.last().into_iter().flatten().map(|(_, constant)| *constant).collect();
+        let shortened = constants.into_iter().try_for_each(|constant| self.shorten(constant, length, 2));
+        let answer = shortened.map(|()| self.check());
+        // SAFETY: the scope pushed above.
+        unsafe { Z3_solver_pop(self.c, self.solver, 1) };
+
+        answer
     }
 
     pub(crate) fn check(&mut self) -> Answer {
