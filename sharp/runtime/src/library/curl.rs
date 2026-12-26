@@ -737,6 +737,8 @@ pub(super) const CURL: &[(&str, Function)] = &[
     // PHP frees a handle once nothing holds it, so this does nothing.
     ("curl_close(mixed $handle)", |a| {
         held(a, "curl_close")?;
+        let why = "Function curl_close() is deprecated since 8.5, as it has no effect since PHP 8.0";
+        names::raise_error(handlers::E_DEPRECATED, why);
 
         Ok(Mixed::Null)
     }),
