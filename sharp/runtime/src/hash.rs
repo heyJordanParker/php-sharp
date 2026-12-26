@@ -1,5 +1,6 @@
 //! ext/hash: its algorithms, HMAC, PBKDF2 and HKDF. The algorithms are ext/hash's own C, which build.rs compiles, but
 //! for MD5 and SHA-2, which crates answer with the CPU's own instructions for them.
+//!
 //! It also holds `password_hash` and `password_verify` with Argon2id, which compiled code calls.
 
 use std::ffi::CStr;
