@@ -1214,6 +1214,61 @@ OUTPUT
 echo "The native program's requests ran at once as expected."
 }
 
+statics() {
+# A web program's statics are each request's own, also while one request waits and another runs on its thread.
+cd "$project"
+"$sharp" new web statics-app
+cd statics-app
+rm -r app/Home tests
+cat > app/Web.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Net.HttpContext;
+import Sharp.Time.Clock;
+import Sharp.Time.Duration;
+
+public class Web
+{
+    private static int visits = 0;
+    private static List<string> seen = [];
+
+    public Web(private Clock clock) {}
+
+    public async void main(HttpContext context)
+    {
+        Web.visits += 1;
+        Web.seen.add("before");
+        await this.clock.sleep(Duration.ofMilliseconds(100));
+        Web.visits += 1;
+        Web.seen.add("after");
+        context.response.write(`visits ${Web.visits}, seen ${Web.seen.count()}`);
+    }
+}
+SHARP
+"$sharp" debug native "$project/counted" --runtime "$web_runtime" --system "$SHARP_SYSTEM_LIBRARIES"
+mkfifo counted-address
+"$project/counted" --listen 127.0.0.1:0 > counted-address &
+local server=$! address request
+read -r -t 30 _ _ _ address < counted-address
+local curls=()
+for ((request = 0; request < 64; request++)); do
+  "$root/sharp/bin/network" curl --silent --show-error --max-time 20 "$address" > "counted-$request" &
+  curls+=("$!")
+done
+for request in "${curls[@]}"; do
+  wait "$request"
+done
+kill "$server"
+wait "$server"
+for ((request = 0; request < 64; request++)); do
+  if [[ $(<"counted-$request") != "visits 2, seen 2" ]]; then
+    echo "The native web program shared its statics: $(<"counted-$request")" >&2
+    exit 1
+  fi
+done
+echo "The native web program kept each request's statics its own."
+}
+
 access() {
 # Invokers of methods that only some classes may call.
 cd "$project"
@@ -8893,7 +8948,7 @@ jobs="$("$root/sharp/bin/jobs")"
 mkfifo "$project/slots"
 exec 9<> "$project/slots"
 for ((slot = 0; slot < jobs; slot++)); do echo >&9; done
-sections=(interpreter spec modules defaults tested causes commands tasks atonce access given delegates postgres cycles attributes web timeouts budgets inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers members json collections parse getters accessors objects hashed cases gstat named variants library indexer yield paused closing closed headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places)
+sections=(interpreter spec modules defaults tested causes commands tasks atonce statics access given delegates postgres cycles attributes web timeouts budgets inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers members json collections parse getters accessors objects hashed cases gstat named variants library indexer yield paused closing closed headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places)
 pids=()
 for section in "${sections[@]}"; do
   read -r -u 9
