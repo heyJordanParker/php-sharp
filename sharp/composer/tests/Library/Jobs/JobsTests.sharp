@@ -86,6 +86,34 @@ public synchronized final class JobsTests
         );
     }
 
+    [Test]
+    public async void aListenerThatThrowsIsRetriedAfterAGrowingDelayAndKeptFailedAfterTenAttempts()
+    {
+        const console = new FakeConsole();
+        const jobs = await this.installed(console);
+        await jobs.enqueue(new Shipped(7));
+
+        List<int> short = [];
+        for (int attempt = 1; attempt < 10; attempt++) {
+            await this.work(jobs, Duration.ofMilliseconds(500));
+            const delay =
+                await this.database.scalar("SELECT run_at FROM sharp_jobs") as int - this.clock.now().epochSeconds;
+            if (delay < attempt * attempt * attempt * attempt + 14) {
+                short.add(attempt);
+            }
+            await this.database.execute("UPDATE sharp_jobs SET run_at = 0");
+        }
+        await this.work(jobs, Duration.ofMilliseconds(500));
+
+        Expect.that(short == []);
+        Expect.that(await this.states() == ["failed"]);
+        Expect.that(await this.database.scalar("SELECT attempts FROM sharp_jobs") == 10);
+        Expect.that(
+            await this.database.scalar("SELECT error FROM sharp_jobs") == "Sharp.IOException: no courier for 7",
+        );
+        Expect.that(console.writtenErrors.count() == 10);
+    }
+
     // Runs the worker until the fake clock's time has moved by `length`, which ends it at its next sleep.
     private async void work(Jobs jobs, Duration length)
     {
