@@ -2316,6 +2316,10 @@ async fn follow_builds<Taken: Future<Output = ()>>(
 /// Starts a generation on `build`, once trusted, and makes it current once each of its threads has run its start,
 /// whether the start succeeded or failed, so no request waits for its app's build. The generation it replaces retires.
 async fn switch(build: PathBuf, workers: Workers) {
+    // Workers started on a full cache would cache nothing, so a new process takes the build in their place.
+    if move_from_full_cache().await {
+        return;
+    }
     app().take_build(&build);
     let next = match Generation::start(workers) {
         Ok(next) => next,
@@ -2334,18 +2338,18 @@ async fn switch(build: PathBuf, workers: Workers) {
     if let Some(replaced) = replaced {
         tokio::spawn(retire(replaced));
     }
-    // A new process starts with an empty cache. The switch came first, so the build is known to start.
-    if app().cache_is_full()
-        && !current_failed()
-        && let Some(listening) = LISTENING.get()
-    {
-        replace::move_to_successor(listening, SUPERVISED.load(Ordering::SeqCst)).await;
-    }
+    // Starting these workers may have filled the cache.
+    move_from_full_cache().await;
 }
 
-/// Whether a worker of the current generation failed to start.
-fn current_failed() -> bool {
-    lock(&GENERATIONS).last().is_some_and(|generation| generation.failed())
+/// Moves the server to a new process, which starts with an empty cache, when this one's is full. Returns whether it did.
+async fn move_from_full_cache() -> bool {
+    match LISTENING.get() {
+        Some(listening) if app().cache_is_full() => {
+            replace::move_to_successor(listening, SUPERVISED.load(Ordering::SeqCst)).await
+        }
+        _ => false,
+    }
 }
 
 /// Closes every generation to new connections, so the server ends once those it serves are answered.
@@ -2509,7 +2513,8 @@ fn run_on(served: &'static dyn App, settings: Settings, serving: Serving, inheri
     };
     lock(&GENERATIONS).push(Arc::clone(&first));
     control.block_on(first.started());
-    if first.failed() {
+    // A process that takes over from another serves its build's errors, as that one's switch would.
+    if first.failed() && !(builds.is_some() && inherited.ready.is_some()) {
         eprintln!("php-http: the app failed to start, so php-http does not listen");
         drop(first);
         drop(control);
