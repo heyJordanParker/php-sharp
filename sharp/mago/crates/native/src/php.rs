@@ -2218,6 +2218,8 @@ impl<'program> Front<'program> {
             let set = [
                 (b"file".as_slice(), mir::Expression::Text(file.to_vec())),
                 (b"line".as_slice(), mir::Expression::Int(line)),
+                // PHP's own classes declare it, and keep the calls `new` is made in.
+                (b"trace".as_slice(), mir::Expression::Runtime("sharp_trace", Type::Array, Vec::new())),
             ];
             for (property, value) in set {
                 let Some(index) = self.used[id.0].properties.iter().position(|held| held.name == property) else {
@@ -4117,10 +4119,7 @@ impl<'program> Front<'program> {
             return Ok((mir::Expression::Given("sharp_assert", Type::Bool, vec![holds]), Type::Bool));
         }
         match (name.as_slice(), arguments.as_slice()) {
-            // What PHP's own exceptions keep of the calls they are made in, which no other code names.
-            (b"__sharptrace", []) => {
-                return Ok((mir::Expression::Runtime("sharp_trace", Type::Array, Vec::new()), Type::Array));
-            }
+            // The text of the calls an exception keeps, which no code but PHP's own classes names.
             (b"__sharptracetext", [trace]) => {
                 let trace = self.value_of(body, trace, Type::Array)?;
                 return Ok((mir::Expression::Runtime("sharp_trace_text", Type::Text, vec![trace]), Type::Text));
