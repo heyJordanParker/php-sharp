@@ -173,6 +173,7 @@ pub(crate) fn json_text(value: &Mixed) -> Vec<u8> {
         depth: DEPTH,
         level: 0,
         nonfinite_null: true,
+        seal: None,
     };
     encoder.canonical(value);
 
