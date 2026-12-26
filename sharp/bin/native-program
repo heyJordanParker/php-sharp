@@ -4879,6 +4879,9 @@ public class Commands
         const five = new Money(5);
         this.console.writeLine(`${this.find(true) == five} ${this.find(false) == five}`);
         this.console.writeLine(`${five != this.find(false)} ${this.find(false) == this.find(false)}`);
+        Set<int> x = [1, 2];
+        Set<int> y = [2, 1];
+        this.console.writeLine(`${x == y} ${x != y} ${x == [2, 1]} ${x == []}`);
     }
 }
 SHARP
@@ -4888,6 +4891,7 @@ diff - equality.out <<'OUTPUT'
 true false true true false
 true false
 true true
+true false true false
 OUTPUT
 echo "The native program's List and nullable struct equality ran as expected."
 }
