@@ -40,8 +40,9 @@ use super::Unit;
 use super::find;
 use super::full_name;
 use super::included::declare_assigned;
-use super::included::declare_shared;
 use super::lambda;
+use super::reference::declare_shared;
+use super::reference::declare_shared_at_top;
 use crate::front::Unsupported;
 use crate::mir;
 
@@ -75,6 +76,8 @@ pub struct Script {
     pub methods: Vec<Declaring>,
     /// The variables of the top-level statements, by name with no `$`, and the local of the first function each is.
     pub variables: Vec<(Vec<u8>, mir::Local)>,
+    /// Those of them held by reference, by the local that holds the shared value the text leaves.
+    pub shared: Vec<(Vec<u8>, mir::Local)>,
     /// The classes each `catch` names, which its types count.
     pub caught: Vec<Vec<u8>>,
 }
@@ -248,9 +251,13 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
     let mut body = Body { returns: Some((mir::Type::Mixed, None)), ..Body::default() };
     let mut written = Vec::new();
     declare_assigned(&mut body, statements);
+    let shared = declare_shared_at_top(&mut body, statements, &mut written);
     front.top_level(&mut body, statements, &mut written)?;
     let variables = body.names.iter();
-    let variables = variables.map(|(name, local)| (name.strip_prefix(b"$").unwrap_or(name).to_vec(), *local)).collect();
+    let variables = variables.map(|(name, local)| (name.strip_prefix(b"$").unwrap_or(name).to_vec(), *local));
+    let mut variables: Vec<_> = variables.collect();
+    variables.extend(shared.iter().map(|held| (held.name.clone(), held.initial)));
+    let shared = shared.into_iter().map(|held| (held.name, held.holder)).collect();
     // The statements are written first, since a function they call takes its place after theirs. Each of their
     // variables starts as the code that runs them holds it, or null.
     let parameters = body.locals.len();
@@ -285,7 +292,7 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
 
     let interfaces = front.interfaces().filter(|held| !held.name.is_empty());
     let interfaces = interfaces.map(|held| (held.name, held.above)).collect();
-    Ok(Script { classes, functions, declared, made, interfaces, traits, listed, methods, variables, caught })
+    Ok(Script { classes, functions, declared, made, interfaces, traits, listed, methods, variables, shared, caught })
 }
 
 impl Front<'_> {

@@ -61,6 +61,8 @@ pub struct Prepared {
     main: usize,
     /// The variables of a text's top-level statements, and the register of the values file each is.
     variables: Vec<(Vec<u8>, Register)>,
+    /// Which of the variables the text holds by reference, and the register of each one's shared value.
+    shared: Vec<(usize, Register)>,
 }
 
 impl Prepared {
@@ -70,7 +72,12 @@ impl Prepared {
     ///
     /// Returns the first construct that is not interpreted yet.
     pub fn new(program: &Program) -> Result<Self, String> {
-        Ok(Self { written: Rc::new(write::program(program)?), main: program.main.0, variables: Vec::new() })
+        Ok(Self {
+            written: Rc::new(write::program(program)?),
+            main: program.main.0,
+            variables: Vec::new(),
+            shared: Vec::new(),
+        })
     }
 
     /// Says which classes the `catch`es of a text name.
@@ -82,15 +89,23 @@ impl Prepared {
     }
 
     /// Says which local of the first function each variable of a text is.
-    pub(crate) fn binds(&mut self, program: &Program, variables: Vec<(Vec<u8>, Local)>) -> Result<(), String> {
+    pub(crate) fn binds(
+        &mut self,
+        program: &Program,
+        variables: Vec<(Vec<u8>, Local)>,
+        shared: Vec<(Vec<u8>, Local)>,
+    ) -> Result<(), String> {
         let main = program.functions.get(self.main).ok_or("A program with no first function")?;
         let registers = write::registers(main)?;
-        let bound = variables.into_iter().map(|(name, local)| {
-            let register = registers.get(local.0).copied().ok_or("A variable of no local")?;
-
-            Ok((name, register))
-        });
+        let register = |local: Local| registers.get(local.0).copied().ok_or("A variable of no local");
+        let bound = variables.into_iter().map(|(name, local)| Ok((name, register(local)?)));
         self.variables = bound.collect::<Result<_, String>>()?;
+        let shared = shared.into_iter().map(|(name, holder)| {
+            let at = self.variables.iter().position(|(held, _)| *held == name).ok_or("A shared variable of no name")?;
+
+            Ok((at, register(holder)?))
+        });
+        self.shared = shared.collect::<Result<_, String>>()?;
 
         Ok(())
     }
@@ -127,8 +142,15 @@ impl Prepared {
                 (*register, value.unwrap_or_else(unset))
             })
             .collect();
+        held.extend(self.shared.iter().map(|&(_, register)| (register, Mixed::Null)));
         let returned = execute(&self.written, self.main, Vec::new(), &mut held, (class, &this), output);
         let returned = returned.map_err(Fault::message);
+        for (&(at, _), (_, holder)) in self.shared.iter().zip(held.split_off(self.variables.len())) {
+            // SAFETY: the front makes a shared value in this register. It holds null when the text ended before it.
+            if let (Some(shared), Some((_, value))) = (unsafe { Shared::of_value(&holder) }, held.get_mut(at)) {
+                *value = shared.get();
+            }
+        }
         for ((name, _), (_, value)) in self.variables.iter().zip(held) {
             if name == b"this" {
                 continue;

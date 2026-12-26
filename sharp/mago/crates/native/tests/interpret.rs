@@ -360,7 +360,7 @@ class Forms
     let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
     let (classes, mut functions) = mago_native::php::lower(&[("Forms.php", source)], b"Forms", b"run", 1)?;
     functions.insert(0, printing(call));
-    let program = Program { classes, functions, main: FunctionId(0) };
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
 
     assert_eq!(compiled(&program)?, "c3a9 0\n0\n");
 
@@ -4751,6 +4751,50 @@ function filled(): string { $slot = &$made["a"]; $slot = 3; return json_encode($
 
     let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
     assert_eq!(compiled(&program)?, "[{\"0\":11,\"1\":7,\"7\":\"seven\"},7,[11,2]] {\"a\":3}\n0\n");
+
+    Ok(())
+}
+
+/// PHP 8.5 prints these lines.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_closure_and_a_text_s_statements_hold_a_variable_by_reference() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br#"<?php
+
+class Tally
+{
+    public static function counted(): string
+    {
+        $count = 0;
+        $add = function (int $by) use (&$count) { $count = $count + $by; };
+        $add(2);
+        $add(3);
+        $count++;
+        $later = 1;
+        $read = function () use (&$later) { return $later; };
+        $later = 2;
+        return $count . " " . $read();
+    }
+
+    public static function start(string $text): int
+    {
+        $seen = 1;
+        eval($text);
+
+        return $seen;
+    }
+}
+"#;
+    let text = r#"$other = &$seen; $other = 9; $one = 1; $two = &$one; $two++; $total = 0;
+$sum = function (int $by) use (&$total) { $total += $by; };
+$sum(4); $self = &$self;
+echo Tally::counted(), " ", $one, " ", $total, "\n";"#;
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(text.as_bytes().to_vec())]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Tally.php", source)], b"Tally", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "6 2 2 4\n9\n");
 
     Ok(())
 }

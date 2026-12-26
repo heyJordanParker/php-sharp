@@ -72,6 +72,7 @@ mod included;
 mod interpolation;
 mod lambda;
 mod magic;
+mod reference;
 mod scope;
 mod script;
 mod switch;
@@ -1804,7 +1805,7 @@ impl<'program> Front<'program> {
             included::declare_assigned(&mut body, block.statements.as_slice());
         }
         if !self.scoped {
-            included::declare_shared(&mut body, block.statements.as_slice(), &mut statements);
+            reference::declare_shared(&mut body, block.statements.as_slice(), &mut statements);
         }
         for statement in block.statements.iter() {
             let before = statements.len();
