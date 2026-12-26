@@ -1267,6 +1267,93 @@ fi
 echo "The native program's invokers reached what each class may."
 }
 
+given() {
+# Invokers of generic methods given their type arguments by class values.
+cd "$project"
+"$sharp" new console given-app
+cd given-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        const make = typeof(Forms).method("make") ?? throw new ArgumentOutOfRangeException("name", "make");
+        this.console.writeLine(`${make.typeParameters()[0].bound() == typeof(Element)}`);
+        const made = make.makeGenericMethod([typeof(InputElement)])
+            .createInvoker<Function<Element(Object, List<Any?>)>>();
+        this.console.writeLine(made(new Forms(), ["email"]).key);
+        const tag = make.makeGenericMethod([typeof(SelectElement)])
+            .createInvoker<Function<Element(Object, List<Any?>)>>();
+        this.console.writeLine(tag(new Forms(), ["country"]).key);
+        try { make.makeGenericMethod([typeof(Forms)]); }
+        catch (ArgumentException error) { this.console.writeLine(error.getMessage()); }
+        try { make.makeGenericMethod([]); }
+        catch (ArgumentException error) { this.console.writeLine(error.getMessage()); }
+        try { make.createInvoker<Function<Element(Object, List<Any?>)>>(); }
+        catch (ArgumentException error) { this.console.writeLine(error.getMessage()); }
+        const name = typeof(Forms).method("kind") ?? throw new ArgumentOutOfRangeException("name", "kind");
+        for (const type of [typeof(int), typeof(List<string>), typeof(InputElement)]) {
+            const kind = name.makeGenericMethod([type]).createInvoker<Function<string(Object, List<Any?>)>>();
+            this.console.writeLine(kind(new Forms(), []));
+        }
+    }
+}
+SHARP
+cat > app/Forms.sharp <<'SHARP'
+namespace App;
+
+internal class Forms
+{
+    internal TItem make<TItem : Element>(string key) => new TItem(key);
+
+    internal string kind<T>() => typeof(T).name();
+}
+SHARP
+cat > app/Element.sharp <<'SHARP'
+namespace App;
+
+internal class Element
+{
+    internal required Element(internal string key { get; }) {}
+}
+SHARP
+cat > app/InputElement.sharp <<'SHARP'
+namespace App;
+
+internal class InputElement : Element
+{
+    internal required InputElement(string key) : super(key) {}
+}
+SHARP
+cat > app/SelectElement.sharp <<'SHARP'
+namespace App;
+
+internal class SelectElement : Element
+{
+    internal required SelectElement(string key) : super(key) {}
+}
+SHARP
+"$sharp" debug native "$project/given" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+diff <("$project/given") - <<'OUTPUT'
+true
+email
+country
+`App.Forms.make<App.Forms>` gives `App.Forms.make` type arguments outside the bounds of its type parameters
+`App.Forms.make` takes 1 type argument, and makeGenericMethod gave it 0
+`App.Forms.make` is generic, and was given no type arguments: call makeGenericMethod first.
+int
+List<string>
+App.InputElement
+OUTPUT
+echo "The native program's generic methods ran with the type arguments it gave."
+}
+
 cycles() {
 # Objects that only hold each other, a million times: through a field, a List, a Map, a lambda and an `Async` that
 # never runs. One ring stays held.
@@ -6969,7 +7056,7 @@ jobs="$("$root/sharp/bin/jobs")"
 mkfifo "$project/slots"
 exec 9<> "$project/slots"
 for ((slot = 0; slot < jobs; slot++)); do echo >&9; done
-sections=(tested causes commands tasks atonce access cycles attributes web timeouts budgets inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers members json collections parse getters accessors objects hashed cases gstat named variants library indexer yield paused closing closed headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving)
+sections=(tested causes commands tasks atonce access given cycles attributes web timeouts budgets inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers members json collections parse getters accessors objects hashed cases gstat named variants library indexer yield paused closing closed headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving)
 pids=()
 for section in "${sections[@]}"; do
   read -r -u 9

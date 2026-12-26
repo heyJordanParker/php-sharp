@@ -117,6 +117,7 @@ mod constants;
 mod create;
 mod cycles;
 mod facts;
+mod generics;
 mod inheritance;
 mod invokers;
 mod keys;
@@ -558,6 +559,10 @@ pub struct Specialization(Use);
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 enum Use {
+    /// A type a `typeof` names, which the program may give a generic method as its type argument.
+    Named(Concrete),
+    /// The program calls `makeGenericMethod`.
+    MakesGeneric,
     Class(Instance),
     Method(Instance, Vec<u8>, Vec<Concrete>),
 }
@@ -679,6 +684,8 @@ struct Union {
 struct DeclaredMethod {
     name: Vec<u8>,
     type_parameters: Vec<Vec<u8>>,
+    /// Each type parameter's bound, as [`Declared::bounds`] holds a class's.
+    bounds: Vec<Option<Written>>,
     parameters: Vec<Written>,
     returns: Option<Written>,
     is_static: bool,
@@ -719,6 +726,10 @@ pub struct Tables {
     interfaces: HashMap<Vec<u8>, Declared>,
     /// The interface methods, by interface with its type arguments and name, each with its slot in every class's table.
     slots: HashMap<(Instance, Vec<u8>), Slot>,
+    /// Each type the program names in a `typeof` or declares a member of its own as.
+    named: BTreeSet<Concrete>,
+    /// Whether the program calls `makeGenericMethod`.
+    makes_generic: bool,
     /// The function that is each struct's `==`, for a struct whose fields all have one.
     equalities: HashMap<Instance, mir::FunctionId>,
     equality_functions: Vec<(mir::FunctionId, mir::Function)>,
@@ -1379,7 +1390,7 @@ impl Tables {
             .collect();
         instances.extend(used.iter().filter_map(|specialization| match &specialization.0 {
             Use::Class(instance) if !interfaces.contains_key(&instance.class) => Some(instance.clone()),
-            Use::Class(_) | Use::Method(..) => None,
+            Use::Named(_) | Use::MakesGeneric | Use::Class(_) | Use::Method(..) => None,
         }));
         // Each interface with a type for each of its type parameters that a class implements, or that the code calls,
         // has a slot for each of its methods.
@@ -1927,7 +1938,23 @@ impl Tables {
 
         let records = records.map(|class| class.replace('.', "\\").to_ascii_lowercase().into_bytes());
 
+        let makes_generic = used.iter().any(|specialization| matches!(specialization.0, Use::MakesGeneric));
+        let mut named: BTreeSet<Concrete> = used
+            .iter()
+            .filter_map(|specialization| match &specialization.0 {
+                Use::Named(found) => Some(found.clone()),
+                _ => None,
+            })
+            .collect();
+        for template in templates.values().filter(|template| !template.key.starts_with(b"sharp\\")) {
+            let fields = template.fields.iter().chain(&template.statics).map(|(_, written)| written);
+            let methods = template.methods.iter().flat_map(|method| method.parameters.iter().chain(&method.returns));
+            named.extend(fields.chain(methods).filter_map(|written| written.with(&[])));
+        }
+
         let mut tables = Self {
+            named,
+            makes_generic,
             templates,
             classes,
             layouts,
@@ -3713,6 +3740,7 @@ impl<'program, 'check> Front<'program, 'check> {
                     methods.push(DeclaredMethod {
                         name,
                         type_parameters: Vec::new(),
+                        bounds: Vec::new(),
                         parameters: Vec::new(),
                         returns: Some(self.written(hint, &type_parameters)?),
                         is_static: false,
@@ -3841,6 +3869,7 @@ impl<'program, 'check> Front<'program, 'check> {
             is_abstract,
             name: variable_name(variable),
             type_parameters: Vec::new(),
+            bounds: Vec::new(),
             parameters: Vec::new(),
             returns: Some(self.written(hint, scope)?),
             is_static: modifiers.iter().any(|modifier| matches!(modifier, Modifier::Static(_))),
@@ -3881,6 +3910,7 @@ impl<'program, 'check> Front<'program, 'check> {
             is_abstract,
             name: method.name.value.to_vec(),
             type_parameters,
+            bounds: self.bounds_of(method.type_parameters, &scope),
             parameters,
             returns,
             is_static: is_static(method),
@@ -3982,6 +4012,7 @@ impl<'program, 'check> Front<'program, 'check> {
         let accessor = |name: &[u8], parameters, returns| DeclaredMethod {
             name: name.to_vec(),
             type_parameters: Vec::new(),
+            bounds: Vec::new(),
             parameters,
             returns,
             is_static: false,
@@ -4064,6 +4095,7 @@ impl<'program, 'check> Front<'program, 'check> {
             is_virtual: false,
             is_abstract: false,
             type_parameters: Vec::new(),
+            bounds: Vec::new(),
             name: name.to_vec(),
             parameters,
             returns: Some(self.written(&operator.return_type_hint.hint, scope)?),
@@ -4568,6 +4600,7 @@ impl<'program, 'check> Front<'program, 'check> {
         let type_parameters = names_of(class.type_parameters);
         let mut constructor = DeclaredMethod {
             type_parameters: Vec::new(),
+            bounds: Vec::new(),
             name: CONSTRUCTOR.to_vec(),
             parameters: Vec::new(),
             returns: None,
@@ -5019,6 +5052,7 @@ impl<'program, 'check> Front<'program, 'check> {
                     methods.push(DeclaredMethod {
                         name: CONSTRUCTOR.to_vec(),
                         type_parameters: Vec::new(),
+                        bounds: Vec::new(),
                         parameters,
                         returns: None,
                         is_static: false,
@@ -9048,6 +9082,19 @@ impl<'program, 'check> Front<'program, 'check> {
                 return self.property_type(body, read_on.value, property.value);
             }
             if self.names_internal(object)
+                && name.value == b"methodTypeParameters"
+                && let [Argument::Positional(declaring), Argument::Positional(method)] = arguments.arguments.as_slice()
+            {
+                return self.method_type_parameters(body, [declaring.value, method.value]);
+            }
+            if self.names_internal(object)
+                && name.value == b"makeGenericMethod"
+                && let [Argument::Positional(declaring), Argument::Positional(method), Argument::Positional(given)] =
+                    arguments.arguments.as_slice()
+            {
+                return self.generic_method(body, [declaring.value, method.value, given.value]);
+            }
+            if self.names_internal(object)
                 && name.value == b"createInvoker"
                 && let [Argument::Positional(read_on), _, Argument::Positional(method), _, Argument::Positional(types)] =
                     arguments.arguments.as_slice()
@@ -11147,6 +11194,7 @@ fn declared_accessor(name: Vec<u8>, kind: Written) -> DeclaredMethod {
     DeclaredMethod {
         name,
         type_parameters: Vec::new(),
+        bounds: Vec::new(),
         parameters: vec![kind],
         returns: None,
         is_static: false,
