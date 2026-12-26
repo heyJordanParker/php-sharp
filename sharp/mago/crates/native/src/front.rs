@@ -1359,6 +1359,7 @@ impl Tables {
     pub fn new(
         declared: Vec<Declared>,
         used: &BTreeSet<Specialization>,
+        program: Option<&str>,
         records: Option<&str>,
         bindings: &[Bound],
         tests: bool,
@@ -1445,7 +1446,7 @@ impl Tables {
             })
             .map(Vec::as_slice)
             .collect();
-        let entry = web::entry(templates.values().map(|template| template.file.as_slice()));
+        let entry = program.unwrap_or_else(|| web::entry(templates.values().map(|template| template.file.as_slice())));
         // Each body an interface gives is one function, which every class that leaves it in place runs.
         for instance in &implemented {
             let Some(interface) = interfaces.get(&instance.class) else {
@@ -1762,7 +1763,7 @@ impl Tables {
             layout.json = json;
             layout.writes = writes;
         }
-        let mut kept = (entry != PROGRAM).then(|| Kept {
+        let mut kept = (entry == web::ENTRY).then(|| Kept {
             class: mir::ClassId(layouts.len() + statics_layouts.len()),
             fields: Vec::new(),
             of: HashMap::default(),
@@ -1891,7 +1892,7 @@ impl Tables {
             layout.cyclic = cyclic;
         }
         // Each request's thread would read and write the same statics.
-        if entry != PROGRAM && !statics_layouts.is_empty() {
+        if entry == web::ENTRY && !statics_layouts.is_empty() {
             return Err("A static in a web app is not compiled yet.".to_owned());
         }
         layouts.append(&mut statics_layouts);
@@ -1922,7 +1923,7 @@ impl Tables {
         let Some(start) = start else {
             return Err(format!("{entry} declares no `main` method that gives an `int` or nothing."));
         };
-        let start = if entry == PROGRAM { start } else { mir::Function { name: web::START.to_vec(), ..start } };
+        let start = if entry == web::ENTRY { mir::Function { name: web::START.to_vec(), ..start } } else { start };
 
         let records = records.map(|class| class.replace('.', "\\").to_ascii_lowercase().into_bytes());
 
