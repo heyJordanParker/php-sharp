@@ -145,6 +145,7 @@ impl<'context> Traces<'context> {
             let mut rows: Vec<StructValue<'context>> = Vec::new();
             let mut last = None;
             for (offset, levels) in code.rows(*start, *length)? {
+                eprintln!("ROW {name} {offset} {levels:?}");
                 // The outermost first, as each inner site names the one around it.
                 let mut outer = 0;
                 for (function, line) in levels.into_iter().rev() {
