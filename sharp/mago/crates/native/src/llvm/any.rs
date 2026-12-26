@@ -177,7 +177,8 @@ pub(super) fn described<'context>(
     layout: &Layout<'context>,
     json: Option<&mir::Json<mir::JsonRead>>,
     writes: Option<mir::FunctionId>,
-    functions: &[FunctionValue<'context>],
+    functions: &dyn Fn(mir::FunctionId) -> FunctionValue<'context>,
+    copy: PointerValue<'context>,
 ) -> Result<PointerValue<'context>, Failure> {
     let pointer = context.ptr_type(AddressSpace::default());
     let integer = context.i64_type();
@@ -190,7 +191,7 @@ pub(super) fn described<'context>(
 
         [global.as_pointer_value().into(), integer.const_int(bytes.len() as u64, false).into()]
     };
-    let call = |function: mir::FunctionId| read_into(context, module, functions[function.0]);
+    let call = |function: mir::FunctionId| read_into(context, module, functions(function));
     let field = |key: &[u8], held: &mir::JsonRead, omits_null: bool| -> Result<_, Failure> {
         let (offset, shape, read) = match held {
             mir::JsonRead::Slot(slot, shape) => {
@@ -257,6 +258,7 @@ pub(super) fn described<'context>(
             count.into(),
             list.as_pointer_value().into(),
             writes.into(),
+            copy.into(),
         ],
         false,
     );

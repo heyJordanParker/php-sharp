@@ -334,10 +334,18 @@ fn emit<'context>(
     let literal = literal_table(context, module)?;
     let facts = facts::write(context, module, literal, &program.facts);
     let mut described = Vec::with_capacity(program.classes.len());
+    // Where each description names the one `Json.encode` reads while a `parallel()` runs, and its class.
+    let mut copied = Vec::new();
     for (index, (class, layout)) in program.classes.iter().zip(&mut classes).enumerate() {
         let json = match (&class.json, class.writes) {
             (None, None) => pointer.const_null(),
-            (json, writes) => any::described(context, module, layout, json.as_ref(), writes, &functions)?,
+            (json, writes) => {
+                let copy = module.add_global(pointer, None, "json.copy").as_pointer_value();
+                let plain = |id: FunctionId| functions[id.0];
+                let held = any::described(context, module, layout, json.as_ref(), writes, &plain, copy)?;
+                copied.push((index, copy, held));
+                held
+            }
         };
         let value = class
             .value
@@ -562,6 +570,19 @@ fn emit<'context>(
     // Each copy that code asks for is written, and each method a copy calls on an object brings its copy in every class
     // that has one there.
     let width = program.classes.iter().map(|class| class.methods.len()).max().unwrap_or_default();
+    // What `Json.encode` calls on a thread of a run is a copy too.
+    let shares = copies.written.iter().any(|copy| copy.get().is_some());
+    for (index, copy, held) in copied {
+        let read = if shares {
+            let (class, layout) = (&program.classes[index], &classes[index]);
+            let copied = |id: FunctionId| copies.function(id);
+            any::described(context, module, layout, class.json.as_ref(), class.writes, &copied, copy)?
+        } else {
+            held
+        };
+        // Nothing reads the placeholder after this.
+        copy.replace_all_uses_with(read);
+    }
     loop {
         while let Some(id) = copies.next() {
             let function = &program.functions[id];
@@ -578,7 +599,6 @@ fn emit<'context>(
             break;
         }
     }
-    let shares = copies.written.iter().any(|copy| copy.get().is_some());
     if !shares {
         // No thread of a run frees an exception, so no program without a `parallel()` holds the function that would.
         let [plain, atomically] = exception.drops;
