@@ -236,7 +236,7 @@ impl Fingerprintable for Struct<'_> {
         self.type_parameters.fingerprint_with_hasher(hasher, resolved_names, options);
         self.inheritance.fingerprint_with_hasher(hasher, resolved_names, options);
         for member in &self.members {
-            member.fingerprint_with_hasher(hasher, resolved_names, options);
+            fingerprint_member(member, hasher, resolved_names, options);
         }
     }
 }
@@ -965,6 +965,38 @@ fn is_constructor(method: &Method<'_>) -> bool {
         || method.function.is_none() && method.return_type_hint.is_none() && !method.is_static()
 }
 
+/// What a class-like's own fingerprint holds of `member`. Its signature says of a method only that it has it, with its
+/// modifiers: the method's own signature says the rest, so a change to that reaches the code that reads the method and
+/// no other code that names the class-like.
+fn fingerprint_member<H>(
+    member: &ClassLikeMember<'_>,
+    hasher: &mut H,
+    resolved_names: &ResolvedNames,
+    options: &FingerprintOptions<'_>,
+) where
+    H: std::hash::Hasher,
+{
+    match member {
+        ClassLikeMember::Method(method) if options.signature_only => {
+            "method".hash(hasher);
+            crate::modifier::fingerprint_modifiers(method.modifiers.iter(), hasher, resolved_names, options);
+            method.name.fingerprint_with_hasher(hasher, resolved_names, options);
+        }
+        ClassLikeMember::Operator(operator) if options.signature_only => {
+            "operator".hash(hasher);
+            crate::modifier::fingerprint_modifiers(operator.modifiers.iter(), hasher, resolved_names, options);
+            operator.symbol.fingerprint_with_hasher(hasher, resolved_names, options);
+            operator.parameter_list.parameters.len().hash(hasher);
+        }
+        ClassLikeMember::NamedConstructor(named_constructor) if options.signature_only => {
+            "named_constructor".hash(hasher);
+            crate::modifier::fingerprint_modifiers(named_constructor.modifiers.iter(), hasher, resolved_names, options);
+            named_constructor.name.fingerprint_with_hasher(hasher, resolved_names, options);
+        }
+        _ => member.fingerprint_with_hasher(hasher, resolved_names, options),
+    }
+}
+
 impl Fingerprintable for Class<'_> {
     #[inline]
     fn fingerprint_with_hasher<H>(
@@ -1006,7 +1038,7 @@ impl Fingerprintable for Class<'_> {
                         }
                     }
                 }
-                _ => member.fingerprint_with_hasher(hasher, resolved_names, options),
+                _ => fingerprint_member(member, hasher, resolved_names, options),
             }
         }
     }
@@ -1040,7 +1072,7 @@ impl Fingerprintable for Interface<'_> {
         self.extends.fingerprint_with_hasher(hasher, resolved_names, options);
         self.inheritance.fingerprint_with_hasher(hasher, resolved_names, options);
         for member in &self.members {
-            member.fingerprint_with_hasher(hasher, resolved_names, options);
+            fingerprint_member(member, hasher, resolved_names, options);
         }
     }
 }
@@ -1068,7 +1100,7 @@ impl Fingerprintable for Trait<'_> {
         }
         self.name.fingerprint_with_hasher(hasher, resolved_names, options);
         for member in &self.members {
-            member.fingerprint_with_hasher(hasher, resolved_names, options);
+            fingerprint_member(member, hasher, resolved_names, options);
         }
     }
 }
@@ -1099,7 +1131,7 @@ impl Fingerprintable for Enum<'_> {
         self.inheritance.fingerprint_with_hasher(hasher, resolved_names, options);
         self.implements.fingerprint_with_hasher(hasher, resolved_names, options);
         for member in &self.members {
-            member.fingerprint_with_hasher(hasher, resolved_names, options);
+            fingerprint_member(member, hasher, resolved_names, options);
         }
     }
 }
