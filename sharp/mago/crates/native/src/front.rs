@@ -627,6 +627,8 @@ pub struct Declared {
     static_constructor: bool,
     /// The `late` fields it declares, which hold no value until their first write.
     unset: Vec<Vec<u8>>,
+    /// The properties it declares `abstract`, each held as a field a subclass's own takes the place of.
+    abstract_fields: Vec<Vec<u8>>,
     methods: Vec<DeclaredMethod>,
     /// The methods and properties of an interface that have a body.
     defaults: Vec<Vec<u8>>,
@@ -3824,6 +3826,7 @@ impl<'program, 'check> Front<'program, 'check> {
             statics: Vec::new(),
             static_constructor: false,
             unset: Vec::new(),
+            abstract_fields: Vec::new(),
             methods,
             defaults,
             late: Vec::new(),
@@ -4653,6 +4656,7 @@ impl<'program, 'check> Front<'program, 'check> {
             test: None,
         };
         let mut constructs = false;
+        let mut abstract_fields = Vec::new();
         // Each parameter of an event is a property of it.
         for parameter in class.event.into_iter().flat_map(|parameters| &parameters.parameters) {
             let written = self.parameter(parameter, &type_parameters)?;
@@ -4739,6 +4743,9 @@ impl<'program, 'check> Front<'program, 'check> {
                             return self.refuse(member, "A `late` member of a nullable type");
                         }
                         unset.push(field.0.clone());
+                    }
+                    if property.modifiers().iter().any(|modifier| matches!(modifier, Modifier::Abstract(_))) {
+                        abstract_fields.push(field.0.clone());
                     }
                     // Each set of type arguments has a class of its own, and so statics of its own.
                     if is_static_property(property) {
@@ -4878,6 +4885,7 @@ impl<'program, 'check> Front<'program, 'check> {
             statics,
             static_constructor,
             unset,
+            abstract_fields,
             methods,
             defaults: Vec::new(),
             late: late_methods(class.members),
@@ -5126,6 +5134,7 @@ impl<'program, 'check> Front<'program, 'check> {
                 statics: Vec::new(),
                 static_constructor: false,
                 unset: Vec::new(),
+                abstract_fields: Vec::new(),
                 methods,
                 defaults: Vec::new(),
                 late: Vec::new(),
@@ -5476,8 +5485,7 @@ impl<'program, 'check> Front<'program, 'check> {
 
                 Written::Class(self.checked.names().get(&generic.name).to_ascii_lowercase(), arguments)
             }
-            // `EnumCase` holds its case as the `Object` it is.
-            Hint::Object(_) if self.checked.file().is_standard_library => Written::Value(Type::Object),
+            Hint::Object(_) => Written::Value(Type::Object),
             _ => return self.refuse(hint, "A type other than `int`, `float`, `bool`, `string` and a class"),
         })
     }
@@ -9149,11 +9157,13 @@ impl<'program, 'check> Front<'program, 'check> {
                 return self.generic_method(body, [declaring.value, method.value, given.value]);
             }
             if self.names_internal(object)
-                && name.value == b"createInvoker"
+                && matches!(name.value, b"createDelegate" | b"createInvoker")
                 && let [Argument::Positional(read_on), _, Argument::Positional(method), _, Argument::Positional(types)] =
                     arguments.arguments.as_slice()
             {
-                return self.invoker(body, expression, read_on.value, method.value, types.value);
+                let spreads = name.value == b"createInvoker";
+
+                return self.invoker(body, expression, read_on.value, method.value, types.value, spreads);
             }
             if self.names_internal(object)
                 && matches!(name.value, b"methodType" | b"methodVisibility" | b"parameters")
@@ -9206,6 +9216,18 @@ impl<'program, 'check> Front<'program, 'check> {
                 ] = arguments.arguments.as_slice()
             {
                 return self.value_written(body, [receiver.value, class.value, member.value, value.value]);
+            }
+            if self.names_internal(object) && matches!(name.value, b"readField" | b"writeField") {
+                let read: Vec<_> = arguments
+                    .arguments
+                    .iter()
+                    .filter_map(|argument| match argument {
+                        Argument::Positional(value) => Some(value.value),
+                        Argument::Named(_) => None,
+                    })
+                    .collect();
+
+                return self.field_used(body, &read);
             }
             if self.names_internal(object)
                 && name.value == b"isAssignable"
@@ -9872,11 +9894,27 @@ impl<'program, 'check> Front<'program, 'check> {
             return self.class_of_value(body, expression, value.value);
         }
         if target.as_deref() == Some(b"sharp\\method")
-            && name.value == b"createInvoker"
+            && matches!(name.value, b"createDelegate" | b"createInvoker")
             && !self.checked.file().is_standard_library
             && let Some(object) = object
         {
-            return self.invoker_of_app(body, expression, object);
+            return self.invoker_of_app(body, expression, object, name.value == b"createInvoker");
+        }
+        if target.as_deref() == Some(b"sharp\\field")
+            && matches!(name.value, b"get" | b"set")
+            && !self.checked.file().is_standard_library
+            && let Some(object) = object
+        {
+            let read: Vec<_> = arguments
+                .arguments
+                .iter()
+                .filter_map(|argument| match argument {
+                    Argument::Positional(value) => Some(value.value),
+                    Argument::Named(_) => None,
+                })
+                .collect();
+
+            return self.field_of_app(body, expression, object, &read);
         }
         let slot = target.as_ref().and_then(|class| self.called_slot(body, class, object, name.value));
         if let Some(slot) = slot {
