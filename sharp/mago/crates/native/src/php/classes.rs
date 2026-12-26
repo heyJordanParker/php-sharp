@@ -11,6 +11,7 @@ use mago_syntax::cst::Expression;
 use mago_syntax::cst::FunctionLikeParameter;
 use mago_syntax::cst::Instantiation;
 use mago_syntax::cst::Modifier;
+use mago_syntax::cst::NullSafePropertyAccess;
 use mago_syntax::cst::PropertyAccess;
 use mago_syntax::cst::StaticMethodCall;
 use mago_syntax::cst::Variable;
@@ -26,6 +27,7 @@ use super::full_name;
 use super::told_argument;
 use crate::front::Unsupported;
 use crate::mir;
+use crate::mir::MixedOperator;
 use crate::mir::Type;
 
 /// Whether a declared type or a `new` names PHP's `stdClass`.
@@ -613,6 +615,64 @@ impl Front<'_> {
         let line = super::boxed(Type::Int, mir::Expression::Int(i64::from(self.line_of(access))));
 
         mir::Expression::Runtime("sharp_property", Type::Mixed, vec![object, name, file, line])
+    }
+
+    /// What `$object->name` reads where the object is a value of any type that only its own working out shows to be
+    /// one, as a method of a class that is not installed gives.
+    pub(super) fn any_read(&mut self, body: &mut Body, access: &Access<'_>) -> Result<Option<Value>, Unsupported> {
+        let Access::Property(property) = access else {
+            return Ok(None);
+        };
+        let ClassLikeMemberSelector::Identifier(name) = &property.property else {
+            return Ok(None);
+        };
+        if super::is_this(property.object) {
+            return Ok(None);
+        }
+        let (object, Type::Mixed) = self.value(body, property.object)? else {
+            return Ok(None);
+        };
+        let name = mir::Expression::Text(name.value.to_vec());
+
+        Ok(Some((self.property_read(object, name, access), Type::Mixed)))
+    }
+
+    /// PHP's `?->name`: null where the object is null. An object of a known class is never null.
+    pub(super) fn safe_read(
+        &mut self,
+        body: &mut Body,
+        access: &NullSafePropertyAccess<'_>,
+    ) -> Result<Value, Unsupported> {
+        let plain = Access::Property(PropertyAccess {
+            object: access.object,
+            arrow: access.question_mark_arrow,
+            property: access.property.clone(),
+        });
+        let (object, kind) = self.value(body, access.object)?;
+        let ClassLikeMemberSelector::Identifier(name) = &access.property else {
+            return Err(self.unsupported("A computed name after `?->`"));
+        };
+        if kind != Type::Mixed {
+            return self.value(body, &Expression::Access(plain));
+        }
+        let held = body.temporary((Type::Mixed, None));
+        let null = mir::Expression::Null(Type::Mixed);
+        let is_null = self.mixed(
+            access.object,
+            MixedOperator::Identical,
+            (mir::Expression::Local(held), Type::Mixed),
+            (null, Type::Mixed),
+        )?;
+        let name = mir::Expression::Text(name.value.to_vec());
+        let read = self.property_read(mir::Expression::Local(held), name, &plain);
+        let chosen = mir::Expression::Conditional(
+            Box::new(mir::Expression::Cast(Type::Bool, Box::new(is_null.0))),
+            Box::new(mir::Expression::Null(Type::Mixed)),
+            Box::new(read),
+        );
+        let before = vec![mir::Statement::Set(held, object)];
+
+        Ok((mir::Expression::Around(before, Box::new(chosen), Vec::new()), Type::Mixed))
     }
 
     /// What `$object->name` reads from a value of any type.
