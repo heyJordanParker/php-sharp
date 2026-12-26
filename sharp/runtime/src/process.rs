@@ -212,7 +212,7 @@ pub fn php_uname(mode: u8) -> Vec<u8> {
     // SAFETY: a zeroed `utsname` is valid, and `uname` only writes text into it.
     let names = unsafe { names.assume_init() };
     let text = |field: &[libc::c_char]| -> Vec<u8> {
-        field.iter().take_while(|&&byte| byte != 0).map(|&byte| byte.cast_unsigned()).collect()
+        field.iter().take_while(|&&byte| byte != 0).map(|&byte| u8::from_ne_bytes(byte.to_ne_bytes())).collect()
     };
     match mode {
         b's' => text(&names.sysname),
