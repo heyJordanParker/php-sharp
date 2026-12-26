@@ -28,6 +28,10 @@ impl Front<'_> {
         expression: &Expression<'_>,
         value: &Expression<'_>,
     ) -> Result<Value, Unsupported> {
+        // A package's compiled code calls the function by its row, and a script by its name.
+        if !self.script {
+            return self.library_call(body, expression, b"get_class", &[value]);
+        }
         let line = self.line_of(expression).to_string();
         let site = [b"get_class".as_slice(), self.file.as_bytes(), line.as_bytes()];
 

@@ -3274,9 +3274,7 @@ impl<'program> Front<'program> {
             Expression::Identifier(name) => Ok((mir::Expression::Text(name.value().to_vec()), Type::Text)),
             Expression::Closure(_) | Expression::ArrowFunction(_) => self.lambda_value(body, expression),
             Expression::ConstantAccess(constant) => Ok(self.bare_constant(constant)),
-            Expression::Access(Access::ClassConstant(access))
-                if self.script && computed::asks_class_of_value(access) =>
-            {
+            Expression::Access(Access::ClassConstant(access)) if computed::asks_class_of_value(access) => {
                 self.class_of_value(body, expression, access.class)
             }
             Expression::Access(Access::ClassConstant(access)) => match self.scope_class(access) {
