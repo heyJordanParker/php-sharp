@@ -19,6 +19,7 @@ test = false
 
 [dependencies]
 libc = { workspace = true }
+mago-database = { workspace = true }
 mago-extension-api = { workspace = true }
 sharp = { workspace = true }
 workspace-hack = { version = "0.1", path = "../workspace-hack" }

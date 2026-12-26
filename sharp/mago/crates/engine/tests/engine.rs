@@ -6,6 +6,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use mago_database::clock::thread_time;
 use mago_engine::Answer;
 use mago_engine::Engine;
 use mago_engine::EngineError;
@@ -182,7 +183,7 @@ fn a_fatal_error_fails_the_call_with_what_php_printed_and_resets_the_interpreter
 fn a_call_past_its_deadline_stops_and_resets_the_interpreter() {
     let engine = engine();
     let deadline = Duration::from_millis(200);
-    let cpu = Engine::cpu_time();
+    let cpu = thread_time();
 
     let stopped = engine.call("Mago\\Tests\\Engine\\spin", &[], deadline, BACKSTOP, &mut no_questions);
 
@@ -191,7 +192,7 @@ fn a_call_past_its_deadline_stops_and_resets_the_interpreter() {
     };
     assert_eq!((duration, clock), (deadline, Clock::Cpu));
     assert_eq!(frames.first(), Some(&Frame { class: String::new(), function: "Mago\\Tests\\Engine\\spin".to_owned() }));
-    assert!(Engine::cpu_time() - cpu >= deadline, "the call stopped after {:?} of CPU time", Engine::cpu_time() - cpu);
+    assert!(thread_time() - cpu >= deadline, "the call stopped after {:?} of CPU time", thread_time() - cpu);
     assert_eq!(call(&engine, "count_call"), Ok(Value::Int(1)), "the interpreter starts again");
 }
 
@@ -217,7 +218,7 @@ fn a_call_past_its_deadline_stops_while_another_threads_calls_end_in_time() {
             ended
         });
         called.recv().unwrap();
-        let cpu = Engine::cpu_time();
+        let cpu = thread_time();
 
         let spun = engine.call("Mago\\Tests\\Engine\\spin", &[], deadline, BACKSTOP, &mut no_questions);
         stopped.store(true, Ordering::SeqCst);
@@ -227,9 +228,9 @@ fn a_call_past_its_deadline_stops_while_another_threads_calls_end_in_time() {
             "{spun:?}"
         );
         assert!(
-            Engine::cpu_time() - cpu >= deadline,
+            thread_time() - cpu >= deadline,
             "the call stopped after {:?} of CPU time",
-            Engine::cpu_time() - cpu
+            thread_time() - cpu
         );
         assert!(other.join().unwrap() > 1, "the other thread's calls kept ending in time");
     });
@@ -480,7 +481,7 @@ fn a_call_whose_thread_sleeps_past_its_deadline_runs_on() {
 fn a_call_stops_once_its_thread_has_used_its_deadline_of_cpu_time() {
     let engine = engine();
     let deadline = Duration::from_millis(200);
-    let cpu = Engine::cpu_time();
+    let cpu = thread_time();
 
     let stopped = engine.call(
         "Mago\\Tests\\Engine\\nap_then_spin",
@@ -494,7 +495,7 @@ fn a_call_stops_once_its_thread_has_used_its_deadline_of_cpu_time() {
         matches!(stopped, Err(EngineError::Deadline { duration, clock: Clock::Cpu, .. }) if duration == deadline),
         "{stopped:?}"
     );
-    assert!(Engine::cpu_time() - cpu >= deadline, "the call stopped after {:?} of CPU time", Engine::cpu_time() - cpu);
+    assert!(thread_time() - cpu >= deadline, "the call stopped after {:?} of CPU time", thread_time() - cpu);
 }
 
 #[test]
@@ -513,8 +514,8 @@ fn a_call_that_sleeps_past_its_backstop_stops_on_wall_time() {
 
 /// Spends `cpu` of the calling thread's CPU time, as a call's deadline counts it.
 fn spend(cpu: Duration) {
-    let until = Engine::cpu_time() + cpu;
-    while Engine::cpu_time() < until {
+    let until = thread_time() + cpu;
+    while thread_time() < until {
         std::hint::spin_loop();
     }
 }

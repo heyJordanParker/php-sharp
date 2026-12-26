@@ -7,6 +7,7 @@ use std::sync::PoisonError;
 use std::sync::Weak;
 use std::time::Instant;
 
+use mago_database::clock::apart_and_waited;
 use mago_analyzer::external::ExternalAnalyzer;
 use mago_analyzer::external::ExternalAnalyzerError;
 use mago_analyzer::external::ExternalAnalyzerHandle;
@@ -196,8 +197,10 @@ pub(crate) fn start_external_analyzer(
     );
 
     let initializer = Box::new(move || {
-        initialize_external_analyzer(&extension_hosts, php_version, &enabled_plugins, disable_defaults, &environment)?
-            .ok_or_else(|| ExternalAnalyzerError::protocol("external analyzer has no enabled hosts"))
+        apart_and_waited(|| {
+            initialize_external_analyzer(&extension_hosts, php_version, &enabled_plugins, disable_defaults, &environment)
+        })?
+        .ok_or_else(|| ExternalAnalyzerError::protocol("external analyzer has no enabled hosts"))
     });
 
     Some(Arc::new(ExternalAnalyzerHandle::pending(initializer)))

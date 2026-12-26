@@ -104,6 +104,7 @@ use mago_orchestrator::service::incremental_analysis::compile::Folder;
 use mago_orchestrator::service::incremental_analysis::compile::Listener;
 use mago_orchestrator::service::incremental_analysis::compile::McpServer;
 use mago_orchestrator::service::incremental_analysis::compile::RecordedModule;
+use mago_orchestrator::service::phase::HostsStart;
 use mago_orchestrator::service::phase::Phase;
 use mago_prelude::Prelude;
 use mago_reporting::Annotation;
@@ -2168,6 +2169,7 @@ fn stamps_of(configuration: &Configuration, root: &Path) -> unit::Stamps {
 /// runs over the files it wrote, as [`hosted`] runs it: their rules only report, and each error they report in a PHP#
 /// file fails the run.
 fn compile(configuration: &Configuration, color_choice: ColorChoice) -> Result<CommandOutcome, Error> {
+    let _hosts_start = HostsStart::open();
     // The run's one map of real paths, which every classification of a vendor file in the run reads.
     let folders = CanonicalFolders::default();
     if !configuration.extension_hosts.values().any(|host| host.enabled) {

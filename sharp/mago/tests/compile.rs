@@ -968,6 +968,48 @@ fn a_body_edit_in_a_project_with_a_host_analyzes_the_edited_file_alone_and_compi
     assert_eq!((reported, compiled), compiled_from_scratch(root));
 }
 
+/// What the debug log of a build from scratch of the project with the host `host` says its `hosts start` step took, and
+/// its other steps together, in seconds of processor time.
+fn steps_of_a_build_with_the_host(host: &str) -> (f64, f64) {
+    let directory = project_with_a_host_counting_word_methods("namespace App;\n\npublic class Word\n{\n}\n");
+    let root = directory.path();
+    write(root, "tools/host.php", host);
+    let output = process::output(command(root, "never").env("MAGO_LOG", "debug")).unwrap();
+    let mut start = 0.0;
+    let mut others = 0.0;
+    for line in String::from_utf8_lossy(&output.stderr).lines() {
+        let Some((phase, took)) = line.split_once("Phase ").and_then(|(_, rest)| rest.split_once(" took ")) else {
+            continue;
+        };
+        let took: f64 = took.split(' ').next().unwrap().parse().unwrap();
+        // `translation` is the part of `laws` that translates, and each `hosts ...` step is a part of `hosts`.
+        match phase {
+            "hosts start" => start += took,
+            "translation" | "hosts load" | "hosts analysis" | "hosts write" => {}
+            _ => others += took,
+        }
+    }
+
+    (start, others)
+}
+
+/// The extension hosts' start is a step of its own, so a host that works one more second of processor time when it
+/// starts raises that step alone, though it starts while the compile runs.
+#[test]
+fn a_hosts_slow_start_raises_the_hosts_start_step_alone() {
+    common::require_php_sdk(Path::new(env!("CARGO_MANIFEST_DIR")));
+    let slow = HOST_COUNTING_WORD_METHODS.replace(
+        "declare(strict_types=1);\n",
+        "declare(strict_types=1);\n\n$from = \\Mago\\Engine\\cpu_time();\nwhile (\\Mago\\Engine\\cpu_time() - $from < 1_000_000_000) {\n}\n",
+    );
+
+    let (start, others) = steps_of_a_build_with_the_host(HOST_COUNTING_WORD_METHODS);
+    let (slow_start, slow_others) = steps_of_a_build_with_the_host(&slow);
+
+    assert!(slow_start - start >= 0.9, "hosts start: {start} s, then {slow_start} s");
+    assert!(slow_others - others < 0.9, "the other steps: {others} s, then {slow_others} s");
+}
+
 /// The engine's code of a file is the code of its tree alone: a compile whose extension host's interpreter runs in the
 /// process, and interns strings there, writes `app/Word.sharp`'s compiled file as a compile with no host does, its code
 /// as long and every other byte the same, as the suite compares compiled files, since the code holds addresses of the

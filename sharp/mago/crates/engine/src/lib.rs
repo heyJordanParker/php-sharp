@@ -33,6 +33,7 @@ use sharp as _;
 
 mod value;
 
+use mago_database::clock::ThreadClock;
 use mago_extension_api::Clock;
 use mago_extension_api::Thrown;
 use mago_extension_api::Value;
@@ -374,12 +375,6 @@ impl Engine {
         Deadlines::get().restart();
     }
 
-    /// The CPU time the calling thread has used, in user and system mode, as a call's deadline counts it.
-    #[must_use]
-    pub fn cpu_time() -> Duration {
-        ThreadClock::of_this_thread().time()
-    }
-
     /// Calls the PHP function `function`, such as `name` or `Class::method`, with `arguments` in the calling thread's
     /// interpreter, and returns what it returns. While it runs, `answer` answers each `\Mago\Engine\ask()` it makes. A
     /// thread that runs no interpreter starts one before the call, outside both its limits. A call whose thread uses
@@ -679,63 +674,6 @@ unsafe extern "C" fn mago_engine_variable_at(
     unsafe { *value = CStr::as_ptr(held) };
 
     true
-}
-
-/// The CPU clock of one thread, which any thread reads while that thread runs, as PHP's `max_execution_time` counts
-/// CPU time rather than wall time.
-#[derive(Clone, Copy)]
-struct ThreadClock(#[cfg(target_os = "macos")] libc::mach_port_t, #[cfg(not(target_os = "macos"))] libc::clockid_t);
-
-impl ThreadClock {
-    #[cfg(target_os = "macos")]
-    fn of_this_thread() -> Self {
-        // SAFETY: `pthread_self` reads the calling thread's own handle and has no precondition.
-        let thread = unsafe { libc::pthread_self() };
-        // SAFETY: `thread` names the calling thread, which runs, and its port takes no port right.
-        Self(unsafe { libc::pthread_mach_thread_np(thread) })
-    }
-
-    #[cfg(not(target_os = "macos"))]
-    fn of_this_thread() -> Self {
-        let mut clock: libc::clockid_t = 0;
-        // SAFETY: `pthread_self` reads the calling thread's own handle and has no precondition.
-        let thread = unsafe { libc::pthread_self() };
-        // SAFETY: `thread` names the calling thread, which runs, and `clock` is writable.
-        let result = unsafe { libc::pthread_getcpuclockid(thread, &raw mut clock) };
-        assert_eq!(result, 0, "the thread's CPU clock could not be read: error {result}");
-
-        Self(clock)
-    }
-
-    /// The CPU time the thread has used, in user and system mode.
-    #[cfg(target_os = "macos")]
-    fn time(self) -> Duration {
-        // SAFETY: `thread_basic_info` is plain integers, which zero fills.
-        let mut info: libc::thread_basic_info = unsafe { std::mem::zeroed() };
-        let mut count = libc::THREAD_BASIC_INFO_COUNT;
-        // SAFETY: the thread runs while its clock is read, and `info` holds the `count` integers the call writes.
-        let result = unsafe {
-            libc::thread_info(self.0, libc::THREAD_BASIC_INFO as u32, (&raw mut info).cast(), &raw mut count)
-        };
-        assert_eq!(result, libc::KERN_SUCCESS, "the thread's CPU time could not be read: error {result}");
-
-        let (user, system) = (info.user_time, info.system_time);
-        Duration::new(
-            (user.seconds + system.seconds) as u64,
-            ((user.microseconds + system.microseconds) * 1_000) as u32,
-        )
-    }
-
-    /// The CPU time the thread has used, in user and system mode.
-    #[cfg(not(target_os = "macos"))]
-    fn time(self) -> Duration {
-        let mut time = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-        // SAFETY: the thread runs while its clock is read, and `time` is writable.
-        let result = unsafe { libc::clock_gettime(self.0, &raw mut time) };
-        assert_eq!(result, 0, "the thread's CPU time could not be read: error {result}");
-
-        Duration::new(time.tv_sec as u64, time.tv_nsec as u32)
-    }
 }
 
 /// The CPU clock of a thread and the deadline of the call it runs, if it runs one. Only the thread and the deadlines

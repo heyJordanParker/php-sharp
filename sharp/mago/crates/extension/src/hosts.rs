@@ -19,6 +19,7 @@ use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use mago_database::clock::apart;
 use mago_engine::Answer;
 use mago_engine::Engine;
 use mago_engine::EngineError;
@@ -199,6 +200,10 @@ impl Hosts {
     /// Starts the calling thread's interpreter in the configuration's directory, loads every host's file in it, and
     /// gives it every bootstrap.
     fn start(&self) -> Result<(), WorkerError> {
+        apart(|| self.start_interpreter())
+    }
+
+    fn start_interpreter(&self) -> Result<(), WorkerError> {
         self.engine
             .call("chdir", &[path_value(&self.directory)], CHDIR, backstop(CHDIR), &mut refuse)
             .map_err(|error| WorkerError::Start(Box::new(error)))?;
