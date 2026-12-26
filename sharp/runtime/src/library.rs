@@ -25,6 +25,7 @@ use crate::Scalar;
 use crate::array;
 use crate::base64;
 use crate::child;
+use crate::classes::std_class;
 use crate::clock;
 use crate::compiled;
 use crate::console;
@@ -54,6 +55,7 @@ use crate::mixed::text_of;
 use crate::mt;
 use crate::names;
 use crate::names::Parameters;
+use crate::names::Visibility;
 use crate::names::Words;
 use crate::number;
 use crate::pack;
@@ -853,6 +855,25 @@ const FUNCTIONS: &[(&str, Function)] = &[
 
         Ok(Mixed::Array(held))
     }),
+    ("get_mangled_object_vars(object $object)", |a| {
+        let mut held = Array::default();
+        if let Mixed::Object(object) = at(a, 0)
+            && let Some(shape) = names::shape(object)
+        {
+            for property in shape.properties {
+                let name = match property.visibility {
+                    Visibility::Public => property.name,
+                    Visibility::Protected => [b"\0*\0".as_slice(), &property.name].concat(),
+                    Visibility::Private => [b"\0", property.declared_by.as_slice(), b"\0", &property.name].concat(),
+                };
+                held.insert(key(&written(name)), property.value);
+            }
+        }
+
+        Ok(Mixed::Array(held))
+    }),
+    ("get_class_methods(object|string $object_or_class)", get_class_methods),
+    ("property_exists(object|string $object_or_class, string $property)", property_exists),
     ("get_called_class()", |_| {
         let called = names::caller(|_, called| called.to_vec());
         if called.is_empty() {
@@ -1421,6 +1442,7 @@ const READ_CALLER: &[&str] = &[
     "constant",
     "defined",
     "get_called_class",
+    "get_class_methods",
     "get_object_vars",
     "get_parent_class",
     "is_callable",
@@ -1980,6 +2002,68 @@ fn preg_grep(arguments: &[Mixed]) -> Given {
     }
 
     Ok(Mixed::Array(kept))
+}
+
+fn get_class_methods(a: &[Mixed]) -> Given {
+    let class = match at(a, 0) {
+        object @ Mixed::Object(_) => Some(names::class_of(object, b"")),
+        Mixed::String(name) => {
+            handlers::load_class(name);
+
+            Some(name.to_vec())
+        }
+        _ => None,
+    };
+    let methods = match class {
+        Some(class) => names::caller(|from, _| names::class_methods(&class, from))
+            .ok_or_else(|| (b"Error" as &[u8], unlisted("get_class_methods", &class)))?,
+        None => None,
+    };
+    let Some(methods) = methods else {
+        let why = format!(
+            "get_class_methods(): Argument #1 ($object_or_class) must be of type object|string, {} given",
+            names::type_name(at(a, 0))
+        );
+
+        return Err((b"TypeError", why));
+    };
+
+    unthrown(Mixed::Array(Array::list(methods.into_iter().map(written))))
+}
+
+fn property_exists(a: &[Mixed]) -> Given {
+    let name = bytes(at(a, 1));
+    let class = match at(a, 0) {
+        Mixed::Object(object) => {
+            if std_class::properties(object).is_some() {
+                return Ok(Mixed::Bool(names::property_value(object, &name).is_some()));
+            }
+
+            names::class_of(at(a, 0), b"")
+        }
+        Mixed::String(class) => {
+            handlers::load_class(class);
+
+            class.to_vec()
+        }
+        other => {
+            let why = format!(
+                "property_exists(): Argument #1 ($object_or_class) must be of type object|string, {} given",
+                names::type_name(other)
+            );
+
+            return Err((b"TypeError", why));
+        }
+    };
+    let found = names::declares_property(&class, &name)
+        .ok_or_else(|| (b"Error" as &[u8], unlisted("property_exists", &class)))?;
+
+    unthrown(Mixed::Bool(found))
+}
+
+/// The error for a class whose members were not declared, so no answer is made up.
+fn unlisted(function: &str, class: &[u8]) -> String {
+    format!("{function}() of the compiled class {} is not answered yet", String::from_utf8_lossy(class))
 }
 
 fn get_parent_class(arguments: &[Mixed]) -> Given {
