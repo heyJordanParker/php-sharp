@@ -1,4 +1,5 @@
 use sharp_runtime::ValueError;
+use sharp_runtime::bcmath;
 use sharp_runtime::bcmath::bccomp;
 
 #[test]
@@ -26,4 +27,20 @@ fn bccomp_refuses_what_is_no_number() {
         bccomp(b"1", b"1", -1),
         Err(ValueError("bccomp(): Argument #3 ($scale) must be between 0 and 2147483647"))
     );
+}
+
+#[test]
+fn the_arithmetic_cuts_its_answers_to_the_scale() {
+    let of =
+        |answer: Result<Vec<u8>, bcmath::Refused>| String::from_utf8_lossy(&answer.unwrap_or_default()).into_owned();
+
+    assert_eq!(of(bcmath::bcadd(b"-1.5", b"0.25", 3)), "-1.250");
+    assert_eq!(of(bcmath::bcsub(b"1", b"1.004", 2)), "0.00");
+    assert_eq!(of(bcmath::bcmul(b"123456789012345", b"-987654321.5", 1)), "-121932631186556256098917.5");
+    assert_eq!(of(bcmath::bcpow(b"1.5", b"-2", 4)), "0.4444");
+    assert_eq!(of(bcmath::bcpowmod(b"-7", b"5", b"13", 0)), "-11");
+    assert_eq!(of(bcmath::bcsqrt(b"2", 20)), "1.41421356237309504880");
+    assert_eq!(of(bcmath::bcfloor_or_ceil(b"-0.5", true)), "0");
+    assert_eq!(of(bcmath::bcround(b"-1234.555", 2)), "-1234.56");
+    assert_eq!(of(bcmath::bcround(b"5555", -2)), "5600");
 }
