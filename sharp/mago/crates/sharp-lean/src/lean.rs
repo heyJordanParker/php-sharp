@@ -580,9 +580,9 @@ fn scripted(law: &Law, program: &Program<'_>) -> Option<String> {
 /// `plain` as rewrites, in two passes: first with [`MERGING_REWRITES`] and the program's own definitions alone, which
 /// rewrites the goal with the facts that the standard library's calls give, then `omega` or `decide` on each goal it
 /// splits into, or a rewrite with [`FULL_REWRITES`] and every definition once each value a fact names is in its place,
-/// as a case's value is where a fact names the constructor that built it. No pass rewrites the whole goal with every
-/// definition, which pays for each branch the goal has not yet split off, as a time a method picks has. With
-/// `recursive` definitions, the steps first unfold each of them once, as a recursion on a value the case does not know
+/// as a case's value is where a fact names the constructor that built it, then `omega` or `decide` on what that rewrite
+/// leaves. No pass rewrites the whole goal with every definition, which pays for each branch the goal has not yet split
+/// off, as a time a method picks has. With `recursive` definitions, the steps first unfold each of them once, as a recursion on a value the case does not know
 /// needs, and else rewrite with them too, until each recursion ends, as one on values the law writes out needs.
 fn steps(statements: &[&str], plain: &[&str], recursive: &[&str]) -> String {
     let closed = |definitions: &[&[&str]]| {
@@ -593,7 +593,8 @@ fn steps(statements: &[&str], plain: &[&str], recursive: &[&str]) -> String {
         let reached: Vec<&str> = definitions.concat();
         let own: Vec<&str> = own(&reached).collect();
         let close = format!(
-            "all_goals (intros; and_intros; all_goals (intros; subst_vars; first | rfl | omega | decide | ({}; done)))",
+            "all_goals (intros; and_intros; all_goals (intros; subst_vars; first | rfl | omega | decide | ({}; \
+             all_goals (first | omega | decide | (and_intros <;> intros <;> omega)); done)))",
             pass(FULL_REWRITES, &reached)
         );
 
