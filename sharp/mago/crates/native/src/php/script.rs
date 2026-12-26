@@ -8,6 +8,7 @@ use mago_names::ResolvedNames;
 use mago_names::resolver::NameResolver;
 use mago_span::HasSpan;
 use mago_syntax::cst::Access;
+use mago_syntax::cst::Argument;
 use mago_syntax::cst::Call;
 use mago_syntax::cst::Class;
 use mago_syntax::cst::ClassConstantAccess;
@@ -103,6 +104,15 @@ const GLOBALS: &[u8] = b"$GLOBALS";
 
 /// The name [`Front::script_parameters`] takes a closure's parameters under.
 pub(super) const CLOSURE_PARAMETERS: &[u8] = b"{closure}";
+
+/// Whether the expression only reads a value.
+fn unread(body: &Body, expression: &Expression<'_>) -> bool {
+    match expression {
+        Expression::Literal(_) => true,
+        Expression::Variable(Variable::Direct(variable)) => body.set.contains(variable.name),
+        _ => false,
+    }
+}
 
 /// What a text or a file lowers to. The first function runs the top-level statements.
 pub struct Script {
@@ -729,7 +739,8 @@ impl<'program> Front<'program> {
             return Ok(None);
         };
         let parameters = &function.parameter_list.parameters;
-        let arguments = self.drop_unread(body, arguments, parameters.len(), |one| Some(*one));
+        let mut arguments = arguments.to_vec();
+        self.drop_unread(body, &mut arguments, parameters.len());
         if arguments.len() > parameters.len() {
             return self.refuse(expression, "A call with more arguments than parameters");
         }
@@ -756,20 +767,22 @@ impl<'program> Front<'program> {
     }
 
     /// Drops the arguments past a text's `taken` parameters, where each one only reads a value.
-    pub(super) fn drop_unread<'list, T>(
+    pub(super) fn drop_unread(&self, body: &Body, arguments: &mut Vec<&Expression<'_>>, taken: usize) {
+        if self.script && arguments.get(taken..).is_some_and(|extra| extra.iter().all(|one| unread(body, one))) {
+            arguments.truncate(taken);
+        }
+    }
+
+    /// The arguments of a call without those [`Front::drop_unread`] drops.
+    pub(super) fn without_unread<'argument>(
         &self,
         body: &Body,
-        arguments: &'list [T],
+        arguments: &'argument [Argument<'argument>],
         taken: usize,
-        value: impl Fn(&T) -> Option<&Expression<'_>>,
-    ) -> &'list [T] {
-        let unread = |argument: &T| match value(argument) {
-            Some(Expression::Literal(_)) => true,
-            Some(Expression::Variable(Variable::Direct(variable))) => body.set.contains(variable.name),
-            _ => false,
-        };
+    ) -> &'argument [Argument<'argument>] {
+        let only_read = |argument: &Argument<'_>| matches!(argument, Argument::Positional(one) if one.ellipsis.is_none() && unread(body, one.value));
         match arguments.split_at_checked(taken) {
-            Some((kept, extra)) if self.script && extra.iter().all(unread) => kept,
+            Some((kept, extra)) if self.script && extra.iter().all(only_read) => kept,
             _ => arguments,
         }
     }
