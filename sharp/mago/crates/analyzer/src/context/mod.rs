@@ -351,7 +351,7 @@ impl<'ctx, 'arena> Context<'ctx, 'arena> {
         );
         let issues = explain_unnarrowed_reads(issues, &self.unnarrowed_reads, &self.unnarrowed_branches);
         analysis_result.issues.extend(if self.dialect.is_sharp() {
-            crate::constant_tests::drop_tests_of_constants(issues, program, &self.constant_reads)
+            crate::decided_tests::drop_allowed_decided_tests(issues, program, &self.constant_reads)
         } else {
             issues
         });
