@@ -5309,6 +5309,18 @@ class Deep
         $deep->seen["n"]["s"] .= $deep->key("c");
         unset($deep->seen["b"]["c"]["d"], $deep->seen["gone"]["x"]["y"], $deep->seen["n"]["s"]);
         $kept = $deep->seen["kept"]["k"] ??= "made";
+        $text = "abc";
+        $text[0] = "X";
+        $text[-1] = "Zq";
+        $text[5] = 7;
+        $text[-20] = "!";
+        $shared = ["a" => ["n" => 1], "b" => 2, "c" => 3];
+        $other = function () use (&$shared) {
+            unset($shared["b"], $shared["a"]["gone"]);
+            $shared["a"]["n"]++;
+            ++$shared["c"];
+        };
+        $other();
         $nothing = null;
         $word = "word";
         $asked = [
@@ -5327,7 +5339,7 @@ class Deep
         $local[0][] = 2;
         $local[1][0] = $local;
 
-        return json_encode($asked) . $kept . json_encode($counts) . json_encode($deep->seen) . json_encode(self::$made) . json_encode($copy) . json_encode($local);
+        return $text . json_encode($shared) . json_encode($asked) . $kept . json_encode($counts) . json_encode($deep->seen) . json_encode(self::$made) . json_encode($copy) . json_encode($local);
     }
 
     public static function start(string $text): int
@@ -5345,7 +5357,7 @@ class Deep
 
     let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
     let said = concat!(
-        r#"[true,false,false,false,true,false,true,false,false,false]made{"a":11,"b":1}"#,
+        r#"XbZ  7{"a":{"n":2},"c":4}[true,false,false,false,true,false,true,false,false,false]made{"a":11,"b":1}"#,
         r#"{"a":["one","two","one"],"keys":["b","c","c"],"b":{"c":[]},"once":{"y":"first"},"#,
         r#""n":{"x":5},"kept":{"k":"made"}}"#,
         r#"{"list":[1]}[[1]][[1,2],[[[1,2]]]]"#,
