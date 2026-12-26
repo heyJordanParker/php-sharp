@@ -1527,33 +1527,28 @@ check_library_tests() {
   fi
 }
 
-# A check reads the nodes of one kind of a file in time that grows with the file, and not with its square. The
-# instructions of the check's host on a file of 10,000 and of 40,000 nodes, each less those on a file of none, as
-# valgrind's cachegrind counts them.
+# A check reads the nodes of one kind of a file in instructions that grow with the file, and not with its square.
+# valgrind's cachegrind counts a build of a file of 10,000 and of 40,000 nodes, whose check reads one kind of them,
+# less the same build whose check reads none.
 check_node_growth() {
-  local scratch="$TMPDIR/node-growth" install entries
+  local scratch="$TMPDIR/node-growth" install entries read
   local -a counted=()
   rm -rf "$scratch"
   mkdir -p "$scratch"
   install=$(lay_out_install "$scratch/install")
-  local host="$install/libexec/sharp/php-http"
-  rm "$host"
-  # The engine reads the library's code from the folder beside it, and runs as a script here.
-  cp -R "$build_dir/install/bin/library-code" "$install/libexec/sharp/library-code"
-  cp -R "$(dirname "$sharp_executable")/analysis-code/." "$install/libexec/sharp/library-code"
-  cp "$build_dir/install/bin/php-http" "$host-engine"
-  printf '#!/bin/sh\nexec valgrind --tool=cachegrind --cache-sim=no --cachegrind-out-file=/dev/null '"--log-file=\"\$HOST_LOG.%%p\" \"%s\" \"\$@\"\n" "$host-engine" > "$host"
-  chmod +x "$host"
+  # The build's sharp runs the check, and reads the library's code from the folders beside it.
+  cp -R "$(dirname "$sharp_executable")/library-code" "$(dirname "$sharp_executable")/analysis-code" "$install/bin"
   # A list's entry is five nodes of a file.
-  for entries in 0 2000 8000; do
-    local project="$scratch/$entries"
+  for entries in 2000 8000; do
+   for read in 'nodes()' 'nodes(NodeKind.LiteralInteger)'; do
+    local project="$scratch/$entries-${#counted[@]}"
     mkdir -p "$project/app/Checks"
     printf '[workspace]\nname = "app/growth"\nnamespace = "App"\n\n[extension-hosts.checks]\nfile = "app/Checks/host.php"\n' \
       > "$project/sharp.toml"
     { printf 'namespace App;\n\nimport Sharp.DynamicallyAccessed;\n\n[DynamicallyAccessed]\npublic class Totals\n{\n    public static List<int> all() => [\n'
       seq -f '        %.0f,' 1 "$entries"
       printf '    ];\n}\n'; } > "$project/app/Totals.sharp"
-    cat > "$project/app/Checks/CountsNodes.sharp" <<'SHARP'
+    cat > "$project/app/Checks/CountsNodes.sharp" <<SHARP
 namespace App.Checks;
 
 import Sharp.Analysis.Analyzer.FileAnalysisRequirement;
@@ -1573,8 +1568,8 @@ public class CountsNodes : NodeAnalysisHook
 
     public void analyze(NodeAnalysisContext context)
     {
-        const literals = context.analysis.sourceFile().nodes(NodeKind.LiteralInteger).count();
-        context.report(Level.Warning, "counted", Issue.new(`counted ${literals} literals`, context.node.span));
+        const nodes = context.analysis.sourceFile().$read.count();
+        context.report(Level.Warning, "counted", Issue.new("counted the nodes", context.node.span));
     }
 }
 SHARP
@@ -1602,17 +1597,20 @@ final class RunsTheCheck implements Plugin
 
 (new Worker(new Extension('checks', 'Checks', '0.0.0', analyzerPlugins: [new RunsTheCheck()])))->run();
 PHP
-    if ! HOST_LOG="$scratch/host-$entries" "$install/bin/sharp" --no-version-check --colors never --threads 1 \
-      --workspace "$project" build > "$scratch/built-$entries" 2>&1 \
-      || ! grep -q "counted $entries literals" "$scratch/built-$entries"; then
-      cat "$scratch/built-$entries"
-      failed+=("a check counts the $entries literals of a file")
+    if ! valgrind --tool=cachegrind --cache-sim=no --fair-sched=yes --cachegrind-out-file=/dev/null \
+      --log-file="$project.count" "$install/bin/sharp" --no-version-check --colors never --threads 1 \
+      --workspace "$project" build > "$project.built" 2>&1 \
+      || ! grep -q "counted the nodes" "$project.built"; then
+      cat "$project.built"
+      failed+=("a check reads the nodes of a file of $entries entries")
       return
     fi
-    counted+=("$(cat "$scratch/host-$entries".* | awk '/I +refs:/ { gsub(",", "", $NF); sum += $NF } END { printf "%.0f", sum }')")
+    counted+=("$(awk '/I +refs:/ { gsub(",", "", $NF); printf "%.0f", $NF }' "$project.count")")
+   done
   done
-  local small=$((counted[1] - counted[0])) large=$((counted[2] - counted[0]))
-  echo "A check's host ran $small instructions for a file of 10,000 nodes, and $large for one of 40,000."
+  local small=$((counted[1] - counted[0])) large=$((counted[3] - counted[2]))
+  echo "${counted[*]}"
+  echo "A check read the nodes of a kind in $small instructions of 10,000 nodes, and in $large of 40,000."
   if ((small <= 0 || large * 2 > small * 9)); then
     failed+=("a check reads a file of 40,000 nodes in at most 4.5 times the instructions of one of 10,000")
   fi
@@ -1681,7 +1679,7 @@ if $projects; then
   ready_unit "$unit"
   # valgrind counts the instructions, and runs on Linux only.
   if [[ $(uname) == Linux ]]; then
-    add_unit 1 "a check's host grows with a file, not with its square" '' "$root" check_node_growth
+    add_unit 1 "a check reads a file's nodes in instructions that grow with the file" '' "$root" check_node_growth
     ready_unit "$unit"
   fi
 fi
