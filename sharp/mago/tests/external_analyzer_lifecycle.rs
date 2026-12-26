@@ -762,7 +762,7 @@ fn a_hook_that_throws_is_named_with_its_file() {
 
     assert_eq!(
         error.to_string(),
-        "Analysis error: Plugin Error: External plugin error: external analyzer worker failed: extension host `acme` failed the request: Analyzer lifecycle hook `ThrowingFile` in `acme/throwing` failed on src/Route.php: thrown on purpose"
+        "Analysis error: Plugin Error: External plugin error: external analyzer worker failed: extension host `acme` failed the request: The worker of `acme/throwing` can't read mago's request: Analyzer lifecycle hook `ThrowingFile` in `throwing-file` failed on src/Route.php: thrown on purpose"
     );
 }
 
