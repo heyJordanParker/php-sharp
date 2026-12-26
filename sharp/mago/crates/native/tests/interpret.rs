@@ -392,6 +392,7 @@ fn compiled(program: &Program) -> Result<String, Box<dyn std::error::Error>> {
     use std::path::PathBuf;
     use std::process::Command;
 
+    use mago_native::link::Library;
     use mago_native::link::System;
 
     let libraries = PathBuf::from(std::env::var("SHARP_SYSTEM_LIBRARIES")?);
@@ -402,9 +403,9 @@ fn compiled(program: &Program) -> Result<String, Box<dyn std::error::Error>> {
 
     mago_native::llvm::write_object(program, &object)?;
     let archive = PathBuf::from(std::env::var("SHARP_EVAL_ARCHIVE")?);
-    // ICU stands beside the archive where sharp/bin/intl-libraries put it, which only a musl program links.
-    let intl = Some(archive.with_file_name("intl")).filter(|folder| folder.is_dir());
-    mago_native::link::link(&object, &archive, intl.as_deref(), &system, &executable)?;
+    // A library stands beside the archive where its script in sharp/bin put it, which only a musl program links.
+    let libraries: Vec<Library> = Library::ALL.into_iter().filter(|one| one.folder(&archive).is_dir()).collect();
+    mago_native::link::link(&object, &archive, &libraries, &system, &executable)?;
 
     let output = mago_database::process::output(&mut Command::new(&executable))?;
     if !output.status.success() {
@@ -2114,6 +2115,7 @@ fn a_compiled_web_program_calls_a_method_by_name() -> Result<(), Box<dyn std::er
     use std::process::Command;
     use std::process::Stdio;
 
+    use mago_native::link::Library;
     use mago_native::link::System;
 
     let source = b"<?php
@@ -2159,7 +2161,7 @@ class Made
     let object = folder.path().join("program.o");
     let executable = folder.path().join("program");
     mago_native::llvm::write_web_object(&program, settings, &object)?;
-    mago_native::link::link(&object, std::env::var("SHARP_WEB_ARCHIVE")?.as_ref(), None, &system, &executable)?;
+    mago_native::link::link(&object, std::env::var("SHARP_WEB_ARCHIVE")?.as_ref(), &[], &system, &executable)?;
 
     let mut server = mago_database::process::spawn(Command::new(&executable).stdout(Stdio::piped()))?;
     let mut said = std::io::BufReader::new(server.stdout.take().ok_or("the server has no output")?);
@@ -7825,6 +7827,7 @@ fn a_compiled_web_program_ends_only_the_request_that_calls_exit() -> Result<(), 
     use std::process::Command;
     use std::process::Stdio;
 
+    use mago_native::link::Library;
     use mago_native::link::System;
 
     let source = b"<?php
@@ -7883,7 +7886,7 @@ class Made
     let object = folder.path().join("program.o");
     let executable = folder.path().join("program");
     mago_native::llvm::write_web_object(&program, settings, &object)?;
-    mago_native::link::link(&object, std::env::var("SHARP_WEB_ARCHIVE")?.as_ref(), None, &system, &executable)?;
+    mago_native::link::link(&object, std::env::var("SHARP_WEB_ARCHIVE")?.as_ref(), &[], &system, &executable)?;
 
     let mut server = mago_database::process::spawn(Command::new(&executable).stdout(Stdio::piped()))?;
     let mut said = std::io::BufReader::new(server.stdout.take().ok_or("the server has no output")?);
@@ -7966,6 +7969,7 @@ fn a_compiled_web_program_puts_what_a_package_echoes_in_the_page() -> Result<(),
     use std::process::Command;
     use std::process::Stdio;
 
+    use mago_native::link::Library;
     use mago_native::link::System;
 
     let source: &[u8] = br#"<?php
@@ -8025,9 +8029,9 @@ class Made
     let executable = folder.path().join("program");
     mago_native::llvm::write_web_object(&program, settings, &object)?;
     let archive = PathBuf::from(std::env::var("SHARP_WEB_ARCHIVE")?);
-    // ICU stands beside the archive where sharp/bin/intl-libraries put it, as it does beside the interpreter's.
-    let intl = Some(archive.with_file_name("intl")).filter(|folder| folder.is_dir());
-    mago_native::link::link(&object, &archive, intl.as_deref(), &system, &executable)?;
+    // A library stands beside the archive where its script in sharp/bin put it, which only a musl program links.
+    let libraries: Vec<Library> = Library::ALL.into_iter().filter(|one| one.folder(&archive).is_dir()).collect();
+    mago_native::link::link(&object, &archive, &libraries, &system, &executable)?;
 
     let mut server = mago_database::process::spawn(Command::new(&executable).stdout(Stdio::piped()))?;
     let mut said = std::io::BufReader::new(server.stdout.take().ok_or("the server has no output")?);
