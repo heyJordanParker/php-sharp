@@ -1639,7 +1639,7 @@ fn turns(
                             let [Mixed::Int(hash)] = given.as_slice() else {
                                 return Err(Fault::Form);
                             };
-                            names::bind_variant(u64::from_ne_bytes(hash.to_ne_bytes()));
+                            names::bind_variant(hash.cast_unsigned());
                             Mixed::Null
                         }
                         (By::Declare, _) => {
