@@ -360,7 +360,7 @@ class Forms
     let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
     let (classes, mut functions) = mago_native::php::lower(&[("Forms.php", source)], b"Forms", b"run", 1)?;
     functions.insert(0, printing(call));
-    let program = Program { classes, functions, main: FunctionId(0) };
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
 
     assert_eq!(compiled(&program)?, "c3a9 0\n0\n");
 
@@ -4848,6 +4848,81 @@ foreach ([twice(), nested(), fields(), itself(), Kept::referenced(), [new Kept()
     a:2:{i:0;O:4:\"Kept\":0:{}i:1;O:4:\"Kept\":0:{}}\n\
     0\n"
     );
+
+    Ok(())
+}
+
+#[cfg(feature = "llvm")]
+#[test]
+fn a_text_s_unset_properties_throw_until_a_write() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Made
+{
+    public static function run(string $code): int
+    {
+        eval($code);
+        return 0;
+    }
+}
+";
+    let text = br"class Money
+{
+    public function __construct(public int $cents) {}
+}
+
+class Account
+{
+    private string $balance;
+    private Money $fee;
+
+    public function open(string $start): void
+    {
+        $this->balance = $start;
+        $this->fee = new Money(3);
+    }
+
+    public function read(): string
+    {
+        return $this->balance;
+    }
+
+    public function close(): void
+    {
+        unset($this->balance);
+    }
+
+    private function refused(): int
+    {
+        try {
+            $this->read();
+        } catch (\Error $error) {
+            return $error->getMessage() === 'Typed property Account::$balance must not be accessed before initialization' ? 1 : 0;
+        }
+
+        return 0;
+    }
+
+    public static function run(string $start): int
+    {
+        $account = new Account();
+        $answer = $account->refused();
+        $account->open($start);
+        $account->balance .= '!';
+        $answer = (int) ($answer * 10 + \strlen($account->read()) + $account->fee->cents);
+        $account->close();
+
+        return $answer * 10 + $account->refused();
+    }
+}
+echo Account::run('four');
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(text.to_vec())]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"run", 1)?;
+    functions.insert(0, printing(call));
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+
+    assert_eq!(compiled(&program)?, "1810\n");
 
     Ok(())
 }

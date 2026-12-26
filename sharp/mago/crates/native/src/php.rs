@@ -75,6 +75,7 @@ mod magic;
 mod scope;
 mod script;
 mod switch;
+mod unset;
 
 pub use included::REST;
 pub use magic::EVALUATED;
@@ -764,7 +765,7 @@ impl<'program> Front<'program> {
                     value: None,
                     name,
                     fields,
-                    late: Vec::new(),
+                    late: self.unset_places(&used.properties),
                     methods,
                     cases,
                     exception,
@@ -1874,7 +1875,7 @@ impl<'program> Front<'program> {
         for index in 0..self.used[id.0].properties.len() {
             let property = Rc::clone(&self.used[id.0].properties[index]);
             let Some(default) = property.default else {
-                if property.starts_null() {
+                if property.starts_null() || self.may_be_unset(&property) {
                     continue;
                 }
                 // The constructor that runs checks the ones its own class declares.
@@ -1944,7 +1945,7 @@ impl<'program> Front<'program> {
                     let set = mir::Expression::SetField(object, id, index, value);
                     statements.push(mir::Statement::Evaluate(set));
                 }
-                None if property.default.is_none() && !property.starts_null() => {
+                None if property.default.is_none() && !property.starts_null() && !self.may_be_unset(&property) => {
                     body.unset.insert(index);
                 }
                 None => {}
@@ -2010,6 +2011,11 @@ impl<'program> Front<'program> {
                 for value in unset.values.iter() {
                     written.extend(self.loose_unset(body, value)?);
                 }
+            }
+            Statement::Unset(unset) if let [value] = unset.values.as_slice()
+                && let Some(unset) = self.field_unset(body, value)? =>
+            {
+                written.push(unset);
             }
             Statement::Unset(unset) if self.interpreted() => {
                 for value in unset.values.iter() {
@@ -2381,6 +2387,7 @@ impl<'program> Front<'program> {
         match expression {
             mir::Expression::Local(local) => body.classes.get(local.0).copied().flatten(),
             mir::Expression::Field(_, class, index) => self.used.get(class.0)?.properties.get(*index)?.kind.1,
+            mir::Expression::Around(_, value, _) => self.class_of(body, value),
             mir::Expression::Instance(_, _, name, _) => self.class_named(name),
             mir::Expression::New(class, ..) | mir::Expression::Case(class, _) => Some(self.used.get(class.0)?.declared),
             mir::Expression::Invoke(slot, ..) => {
@@ -2790,7 +2797,7 @@ impl<'program> Front<'program> {
                         {
                             return self.refuse(expression, "This write to a property");
                         }
-                        let read = mir::Expression::Field(Box::new(object.clone()), class, index);
+                        let read = self.field_read(body, object.clone(), class, index, &property)?;
                         let operand = match value {
                             Some(value) => self.value(body, value)?,
                             None => one,
@@ -3149,7 +3156,7 @@ impl<'program> Front<'program> {
                     return self.refuse(expression, "A property read before it is set");
                 }
 
-                Ok((mir::Expression::Field(Box::new(object), class, index), property.kind.0))
+                Ok((self.field_read(body, object, class, index, &property)?, property.kind.0))
             }
             _ => self.refuse(expression, "This expression"),
         }
