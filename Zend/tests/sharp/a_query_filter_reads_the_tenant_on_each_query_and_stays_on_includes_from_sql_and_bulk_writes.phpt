@@ -1,5 +1,5 @@
 --TEST--
-A query filter the context declares reads the tenant again on each query and stays on the set, an include, a lambda that reads the relation, count, any, fromSql, executeUpdate and executeDelete, until ignoreQueryFilters names it, on each database
+A query filter the context declares reads the tenant again on each query, of each context, and stays on the set, an include, a lambda that reads the relation, count, any, fromSql, executeUpdate and executeDelete, until ignoreQueryFilters names it, on each database
 --EXTENSIONS--
 pdo_sqlite
 --CONFLICTS--
@@ -9,7 +9,27 @@ database
 require __DIR__ . '/Container.inc';
 require __DIR__ . '/shop_project.inc';
 
-$root = container_project('query-filter', shop_files(<<<'SHARP'
+$files = [
+    'app/Data/OwnData.sharp' => <<<'SHARP'
+        namespace App.Data;
+
+        import Sharp.Data.Database;
+        import Sharp.Data.ModelBuilder;
+
+        public class OwnData : ShopData
+        {
+            public OwnData(Database database, Tenant tenant) : super(database, tenant) {}
+
+            protected override void onModelCreating(ModelBuilder model)
+            {
+                const own = this.tenant.id;
+                model.entity<Order>().hasQueryFilter(ShopFilter.Tenant, order => order.tenantId == own);
+            }
+        }
+        SHARP,
+];
+
+$root = container_project('query-filter', $files + shop_files(<<<'SHARP'
     namespace App.Data;
 
     public class Queries
@@ -74,6 +94,17 @@ foreach (query_connections() as $driver => $connect) {
             . ', fromSql ' . implode(',', BlockOn::run($queries->written()))
             . ', lines of two [' . implode(',', BlockOn::run($queries->linesOfNoted('two'))) . ']';
     }
+    foreach ([2, 1] as $id) {
+        $other = new App\Data\Tenant();
+        $other->id = $id;
+        foreach ([App\Data\ShopData::class, App\Data\OwnData::class] as $class) {
+            $context = new $class($database, $other);
+            $seen = implode(',', BlockOn::run((new App\Data\Queries($context))->notes()));
+            $held = WeakReference::create($context);
+            unset($context);
+            $lines[] = 'another ' . substr(strrchr($class, '\\'), 1) . " of tenant $id: $seen, freed " . var_export($held->get() === null, true);
+        }
+    }
     $lines[] = 'ignored: ' . implode(',', BlockOn::run($queries->everyTenant()));
     $renamed = BlockOn::run($queries->rename('mine'));
     // A context that already tracks a row keeps the values it read, so a new one reads what the bulk write left.
@@ -95,6 +126,10 @@ remove_project($root);
 --EXPECT--
 tenant 1: one,three, count 2, any two false, fromSql three,one, lines of two []
 tenant 2: two, count 1, any two true, fromSql two, lines of two [line of two]
+another ShopData of tenant 2: two, freed true
+another OwnData of tenant 2: two, freed true
+another ShopData of tenant 1: one,three, freed true
+another OwnData of tenant 1: one,three, freed true
 ignored: one,two,three
 renamed 1: one,mine,three
 deleted 1: one,three
