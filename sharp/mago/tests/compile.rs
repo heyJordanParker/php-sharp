@@ -60,8 +60,8 @@ use crate::common::compiling::replace_generation_file;
 use crate::common::compiling::sharp_folder_files;
 use crate::common::compiling::sharp_settings;
 use crate::common::compiling::source_lean_files;
-use crate::common::compiling::write;
 use crate::common::compiling::without_build_table;
+use crate::common::compiling::write;
 
 /// Each generation names the standard library that ships with sharp: the native fingerprint its `native.php` gives
 /// and the release, which the engine compares and names.
@@ -6010,7 +6010,7 @@ fn a_compile_after_one_refused_in_a_library_file_prints_the_same_refusal() {
             .env("MAGO_REPORTING_FORMAT", "rich")
             .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
             .current_dir(root);
-        process::output(&mut command).unwrap()
+        without_build_table(process::output(&mut command).unwrap())
     };
     let refused = rich();
     assert_eq!(refused.status.code(), Some(1), "{}", printed(&refused));
