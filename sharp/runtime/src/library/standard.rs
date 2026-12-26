@@ -3,6 +3,8 @@
 use std::net::IpAddr;
 use std::net::Ipv4Addr;
 use std::net::ToSocketAddrs;
+use std::time::SystemTime;
+use std::time::UNIX_EPOCH;
 
 use super::Function;
 use super::Given;
@@ -109,6 +111,24 @@ pub(super) const STANDARD: &[(&str, Function)] = &[
 
         Ok(Mixed::Int(i64::from(before == b"1")))
     }),
+    ("gettimeofday(bool $as_float=)", |a| Ok(gettimeofday(a.first().is_some_and(Mixed::to_bool)))),
+    // Only a socket takes a timeout, and no function here opens one.
+    ("stream_set_timeout($stream, int $seconds, int $microseconds=)", |a| {
+        streamed(a, "stream_set_timeout", |_| ())?;
+
+        Ok(Mixed::Bool(false))
+    }),
+    ("stream_set_chunk_size($stream, int $size)", |a| {
+        let size = usize::try_from(int(at(a, 1))).ok().filter(|&size| size > 0);
+        let Some(size) = size else {
+            let why = "stream_set_chunk_size(): Argument #2 ($size) must be greater than 0";
+
+            return Err((b"ValueError", why.to_owned()));
+        };
+        let before = streamed(a, "stream_set_chunk_size", |open| open.stream_set_chunk_size(size))?;
+
+        Ok(Mixed::Int(before as i64))
+    }),
     // A program run from a command line has no connection to lose, and reads no php.ini.
     ("connection_aborted()", |_| Ok(Mixed::Int(0))),
     ("connection_status()", |_| Ok(Mixed::Int(0))),
@@ -190,6 +210,29 @@ fn pointed(a: &[Mixed], function: &str) -> Result<Option<(Key, Mixed)>, Refusal>
     };
 
     Ok(array.current())
+}
+
+/// PHP's `gettimeofday`: the seconds since 1970 as a float, or with the default zone's offset from UTC.
+fn gettimeofday(as_float: bool) -> Mixed {
+    let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    if as_float {
+        return Mixed::Float(since.as_secs_f64());
+    }
+    let seconds = since.as_secs() as i64;
+    let zoned =
+        |format: &[u8]| String::from_utf8_lossy(&date::date(format, seconds)).parse::<i64>().unwrap_or_default();
+    let fields = [
+        ("sec", seconds),
+        ("usec", i64::from(since.subsec_micros())),
+        ("minuteswest", -zoned(b"Z") / 60),
+        ("dsttime", zoned(b"I")),
+    ];
+    let mut array = Array::new();
+    for (name, value) in fields {
+        array.insert(Key::Text(Text::new(name.as_bytes().to_vec())), Mixed::Int(value));
+    }
+
+    Mixed::Array(array)
 }
 
 /// PHP's `gethostbynamel`: the IPv4 addresses of the host, in the order the system gives them.
