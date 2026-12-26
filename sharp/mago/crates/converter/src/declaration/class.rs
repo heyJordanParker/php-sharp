@@ -128,7 +128,7 @@ impl<'input> Converter<'input, '_> {
     /// install it.
     fn header(&mut self, start: u32, metadata: &ClassLikeMetadata, name: &LocalIdentifier<'_>) {
         let codebase = self.input.codebase;
-        let is_internal = self.in_project()
+        let is_internal = self.in_application()
             && types_only_their_namespace_uses(codebase, self.input.references, self.input.test_files)
                 .contains(&codebase.class_key(metadata.name));
         let is_internal = is_internal && !self.extends_test_case(metadata);

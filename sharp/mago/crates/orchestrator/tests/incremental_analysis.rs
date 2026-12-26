@@ -1716,7 +1716,7 @@ fn test_watch_a_use_in_another_file_decides_the_too_wide_warning() {
     for (name, contents) in [("src/Shop/Cart.sharp", cart.to_owned()), ("src/Web/Page.sharp", page("0"))] {
         let mut file =
             File::new(Cow::Owned(name.as_bytes().to_vec()), FileType::Host, None, Cow::Owned(contents.into_bytes()));
-        file.is_project = true;
+        file.is_application = true;
         db.add(file);
     }
     let too_wide = |service: &IncrementalAnalysisService| {
@@ -2332,7 +2332,7 @@ fn test_watch_an_edit_of_a_method_of_a_plain_class_with_exact_names_drops_the_us
     ] {
         let mut file =
             File::new(Cow::Owned(name.as_bytes().to_vec()), FileType::Host, None, Cow::Owned(contents.into_bytes()));
-        file.is_project = true;
+        file.is_application = true;
         db.add(file);
     }
     let too_wide = |service: &IncrementalAnalysisService| {
