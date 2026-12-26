@@ -75,6 +75,8 @@ pub(crate) struct Builder {
     within: Option<u32>,
     /// What holds each list a quantifier counts over to that many elements.
     limits: Vec<Ptr>,
+    /// Each definition that does not recurse as written, its parameters' names and its body.
+    written: HashMap<String, (Vec<String>, Term)>,
 }
 
 fn text(pointer: *const c_char) -> String {
@@ -130,6 +132,7 @@ impl Builder {
                 lists: HashSet::new(),
                 within: None,
                 limits: Vec::new(),
+                written: HashMap::new(),
             }
         }
     }
@@ -376,6 +379,9 @@ impl Builder {
         if let Some((_, value)) = self.bound.iter().rev().find(|(bound, _)| bound == name) {
             return Ok(*value);
         }
+        if let Some(built) = self.called(name, &[]) {
+            return built;
+        }
         match self.globals.get(name) {
             Some(Global::Constant(value)) => return Ok(*value),
             Some(Global::Macro(parameters, body)) if parameters.is_empty() => return Ok(*body),
@@ -592,7 +598,22 @@ impl Builder {
         Ok(value)
     }
 
+    /// The definition `name` called with `arguments`, built again from its body, so each `forall` in it counts over
+    /// the lists of this call.
+    fn called(&mut self, name: &str, arguments: &[Ptr]) -> Option<Result<Ptr, String>> {
+        self.within?;
+        let (names, body) = self.written.get(name)?.clone();
+        let outer = std::mem::replace(&mut self.bound, names.into_iter().zip(arguments.iter().copied()).collect());
+        let built = self.term(&body);
+        self.bound = outer;
+
+        Some(built)
+    }
+
     fn operation(&mut self, head: &str, whole: &Term, arguments: &[Ptr]) -> Result<Ptr, String> {
+        if let Some(built) = self.called(head, arguments) {
+            return built;
+        }
         if let Some(found) = self.globals.get(head).cloned() {
             return match found {
                 Global::Function(function) => self.app(function, arguments),
@@ -774,6 +795,9 @@ impl Builder {
                 let body = self.term(&items[4]);
                 self.bound.truncate(mark);
                 self.globals.insert(name.to_owned(), Global::Macro(parameters, body?));
+                let names = items[2].items().unwrap_or_default().iter();
+                let names = names.filter_map(|row| row.items()?.first()?.name().map(str::to_owned)).collect();
+                self.written.insert(name.to_owned(), (names, items[4].clone()));
             }
             "define-fun-rec" => {
                 let mark = self.bound.len();
