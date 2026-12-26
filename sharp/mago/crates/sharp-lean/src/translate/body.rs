@@ -3385,6 +3385,10 @@ fn element_type(collection: &TUnion) -> TUnion {
         }
     }
 
+    if types.is_empty() {
+        types.push(TAtomic::Never);
+    }
+
     TUnion::from_vec(types)
 }
 

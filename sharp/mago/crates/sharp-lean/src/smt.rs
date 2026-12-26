@@ -169,6 +169,21 @@ pub(crate) fn write(translation: &Translation) {
     }
 }
 
+pub(crate) fn processor_nanoseconds() -> u64 {
+    let read = std::fs::read_to_string("/proc/thread-self/schedstat").unwrap_or_default();
+    read.split(' ').next().and_then(|first| first.parse().ok()).unwrap_or_default()
+}
+
+pub(crate) fn record_processor_time(started: u64) {
+    let Some(folder) = std::env::var_os("SHARP_SMT") else {
+        return;
+    };
+    let spent = processor_nanoseconds().saturating_sub(started);
+    let path = std::path::Path::new(&folder).join("cpu");
+    let file = std::fs::OpenOptions::new().create(true).append(true).open(path);
+    let _ = file.and_then(|mut file| std::io::Write::write_all(&mut file, format!("{spent}\n").as_bytes()));
+}
+
 pub(crate) fn prelude() -> &'static str {
     PRELUDE
 }
