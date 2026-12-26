@@ -153,6 +153,7 @@ pub struct ClassLikeMetadata {
     pub issues: Vec<Issue>,
     pub attribute_flags: Option<AttributeFlags>,
     pub flags: MetadataFlags,
+    pub deprecation: Option<Word>,
     pub type_aliases: WordMap<TypeMetadata>,
     /// Imported type aliases in the form of (`from_fqcn`, `type_name`, span)
     pub imported_type_aliases: WordMap<(Word, Word, Span)>,
@@ -269,6 +270,7 @@ impl ClassLikeMetadata {
             trait_constant_ids: WordMap::default(),
             enum_cases: WordMap::default(),
             flags,
+            deprecation: None,
             kind: SymbolKind::Class,
             direct_parent_interfaces: WordSet::default(),
             all_parent_classes: WordSet::default(),

@@ -32,6 +32,8 @@ use mago_reporting::Issue;
 use mago_reporting::IssueCollection;
 use mago_semantics::SemanticsChecker;
 use mago_semantics::drop_follow_on_issues;
+use mago_semantics::refuse_sharp_issues;
+use mago_syntax::dialect::Dialect;
 use mago_syntax::parser::parse_file_with_settings;
 use mago_syntax::settings::ParserSettings;
 use mago_word::WordSet;
@@ -267,6 +269,7 @@ impl AnalysisService {
             issues.extend(reported);
         }
 
-        Ok(issues)
+        let is_sharp = Dialect::of(&file).is_sharp();
+        Ok(refuse_sharp_issues(issues, |id| is_sharp && id == file.id))
     }
 }
