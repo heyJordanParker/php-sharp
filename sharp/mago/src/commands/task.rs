@@ -8,7 +8,6 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::pin::pin;
 use std::process::ExitCode;
-use std::time::Duration;
 
 use clap::Parser;
 use deno_task_shell::KillSignal;
@@ -51,10 +50,6 @@ const CLEAN_ENVIRONMENT: [&str; 14] = [
     "XPC_SERVICE_NAME",
     "XPC_FLAGS",
 ];
-
-/// The pause before the first look at a running task, in milliseconds. Each pause is one of the 21 from here, so the
-/// looks come about 40 times a second and never keep step with what the task does.
-const SHORTEST_PAUSE: u64 = 15;
 
 const SYSTEM_PATH: &str = "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
 
@@ -343,8 +338,7 @@ impl Project<'_> {
             let mut looks = 0;
             let code = loop {
                 looks += 1;
-                let pause = Duration::from_millis(SHORTEST_PAUSE + looks * 8 % 21);
-                if let Ok(code) = tokio::time::timeout(pause, &mut shell).await {
+                if let Ok(code) = tokio::time::timeout(activity::pause(looks), &mut shell).await {
                     break code;
                 }
                 count.look(clock.now(), started.look());

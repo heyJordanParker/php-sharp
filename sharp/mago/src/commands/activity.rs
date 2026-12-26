@@ -5,10 +5,71 @@
 //! for, and `slowest_core` plus `waits` is the step's time.
 
 use std::num::NonZeroU32;
+use std::sync::mpsc;
+use std::sync::mpsc::RecvTimeoutError;
 use std::time::Duration;
 use std::time::Instant;
 
+use mago_database::clock::Clock;
+use mago_database::clock::SystemClock;
+
+use crate::commands::activity::processes::Started;
+
 pub(crate) mod processes;
+
+/// The cores `sharp build` and `sharp test` are meant for, what the smallest Mac has.
+pub(crate) const CORES: NonZeroU32 = NonZeroU32::MIN.saturating_add(7);
+
+/// The pause before a look at a running step, in milliseconds. Each pause is one of the 21 from this one, so the looks
+/// come about 40 times a second and never keep step with what the step does.
+const SHORTEST_PAUSE: u64 = 15;
+
+/// The pause before the look of number `looks`.
+pub(crate) fn pause(looks: u64) -> Duration {
+    Duration::from_millis(SHORTEST_PAUSE + looks * 8 % 21)
+}
+
+/// Runs a step that `sharp` does itself on the calling thread and the threads it starts, and counts it. What only the
+/// calling thread does adds to the slowest core whole, and the rest is dealt over `cores`, so the count is the same on
+/// every computer.
+pub(crate) fn of<T>(cores: NonZeroU32, run: impl FnOnce() -> T) -> (T, Counted) {
+    let clock = SystemClock;
+    let mut started = Started::new();
+    let alone = processes::thread_work();
+    let (ran, waits, alone, started) = std::thread::scope(|scope| {
+        let (done, ended) = mpsc::channel::<()>();
+        let watcher = scope.spawn(move || {
+            let mut waits = Duration::ZERO;
+            let mut at = clock.now();
+            let mut looks = 0;
+            while clock.recv_timeout(&ended, pause(looks)) == Err(RecvTimeoutError::Timeout) {
+                looks += 1;
+                let now = clock.now();
+                if started.look_with_itself().running == 0 {
+                    waits += now.saturating_duration_since(at);
+                }
+                at = now;
+            }
+
+            (waits, started)
+        });
+        let ran = run();
+        let alone = processes::thread_work().saturating_sub(alone);
+        drop(done);
+        let (waits, started) = watcher.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic));
+
+        (ran, waits, alone, started)
+    });
+
+    (ran, dealt(cores, started.worked(), alone, waits))
+}
+
+/// The count of `all_cores` of work, `alone` of it what only one thread did.
+fn dealt(cores: NonZeroU32, all_cores: Duration, alone: Duration, waits: Duration) -> Counted {
+    let slowest_core = alone + all_cores.saturating_sub(alone) / cores.get();
+
+    Counted { all_cores: all_cores.max(alone), slowest_core, waits }
+}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Counted {
@@ -155,6 +216,12 @@ pub(crate) fn of_limit(limit: Duration) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_one_thread_does_stays_whole_and_the_rest_is_dealt_over_the_cores() {
+        assert_eq!(dealt(cores(8), ms(5_000), ms(1_000), ms(20)), counted(5_000, 1_500, 20));
+        assert_eq!(dealt(cores(8), ms(900), ms(1_000), Duration::ZERO), counted(1_000, 1_000, 0));
+    }
 
     const fn ms(milliseconds: u64) -> Duration {
         Duration::from_millis(milliseconds)

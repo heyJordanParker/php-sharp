@@ -684,3 +684,14 @@ mod stops {
         }
     }
 }
+
+#[test]
+fn build_ends_with_how_long_it_takes_on_an_idle_computer() {
+    let directory = workspace(LAID);
+
+    let output = run(directory.path(), "build", &[]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+
+    let (_, table) = stderr.split_once("all cores   slowest core   waits    time\n").expect(&stderr);
+    assert!(table.starts_with("sharp build, on 8 cores"), "{stderr}");
+}
