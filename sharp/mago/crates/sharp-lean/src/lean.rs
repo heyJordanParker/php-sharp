@@ -366,7 +366,7 @@ impl Lean {
                     asked.push((translation.as_ref(), proven));
                 }
             }
-            let record = package.directory.with_file_name(".z3-proofs");
+            let record = package.directory.with_file_name(PROOFS);
             for (translation, issue) in solve::check(&translations, &asked, Path::new(&library), &record, self.threads)? {
                 report(&mut issues, translation, issue);
             }
