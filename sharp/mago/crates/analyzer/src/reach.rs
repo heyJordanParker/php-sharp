@@ -150,7 +150,10 @@ pub fn walk_tests(codebase: &CodebaseMetadata, parts: SymbolReferenceParts<'_>) 
     if classes.is_empty() {
         return Walked::default();
     }
+    let started = std::time::Instant::now();
     let graph = ReferenceGraph::new(codebase, parts);
+    eprintln!("TIME graph {:?}", started.elapsed());
+    let started = std::time::Instant::now();
     // Each class is walked on its own, and every build walks them all, so the walks share the threads. A class's
     // tests stand in one file, so they share its services.
     let each: Vec<(Option<TestHash>, Vec<Issue>)> = classes
@@ -179,6 +182,7 @@ pub fn walk_tests(codebase: &CodebaseMetadata, parts: SymbolReferenceParts<'_>) 
                 .collect::<Vec<_>>()
         })
         .collect();
+    eprintln!("TIME walks {:?}", started.elapsed());
     let mut walked = Walked::default();
     for (test, refusals) in each {
         walked.tests.extend(test);
