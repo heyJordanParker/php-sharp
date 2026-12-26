@@ -505,7 +505,7 @@ pub struct Array(Reference);
 /// reads which it is from the first byte, 0 for a list, and what it holds 8 bytes in.
 #[derive(Clone)]
 #[repr(C, u8)]
-enum Store {
+pub(crate) enum Store {
     List(Elements<Mixed>),
     Table(Keyed),
 }
