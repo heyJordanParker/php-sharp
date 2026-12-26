@@ -8738,6 +8738,80 @@ OUTPUT
 echo "The native program's places of lists of null ran as expected."
 }
 
+parallel_runs() {
+cd "$project"
+"$sharp" new console parallel-app
+cd parallel-app
+cat > app/Node.sharp <<'SHARP'
+namespace App;
+
+internal class Node
+{
+    internal Node(internal int value { get; }) {}
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        List<int> widths = [];
+        for (int i = 0; i < 20000; i++) {
+            widths.add(i);
+        }
+        Node shared = new Node(3);
+        const made = widths.parallel().map(width => new Node(this.work(width) + shared.value));
+        const kept = widths.parallel().filter(width => this.work(width) % 7 == 0);
+        const names = made.parallel().map(node => `n${node.value}`);
+        int sum = 0;
+        for (const node of made) {
+            sum += node.value;
+        }
+        this.console.writeLine(`${made.count()} ${sum} ${kept.count()} ${names[0]} ${names[19999]}`);
+        try {
+            widths.parallel().map(width => this.checked(width));
+        } catch (InvalidOperationException error) {
+            this.console.writeLine(error.getMessage());
+        }
+        List<int> none = [];
+        this.console.writeLine(`${none.parallel().map(width => width).count()}`);
+    }
+
+    private int work(int width)
+    {
+        int sum = 0;
+        for (int i = 0; i < 2000; i++) {
+            sum += i % 3;
+        }
+
+        return sum + width;
+    }
+
+    private int checked(int width)
+    {
+        if (width > 500) {
+            throw new InvalidOperationException(`too wide: ${width}`);
+        }
+
+        return this.work(width);
+    }
+}
+SHARP
+"$sharp" debug native "$project/parallel" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/parallel" > parallel.out
+diff - parallel.out <<'OUTPUT'
+20000 240030000 2857 n2002 n22001
+too wide: 501
+0
+OUTPUT
+}
+
 spec() {
 cd "$root"
 "$(dirname "${MAGO_ENGINE:-$build-engine/install}")/sapi/cli/php" sharp/bin/spec --native "$SHARP_RUNTIME_ARCHIVE" "$SHARP_SYSTEM_LIBRARIES" "$sharp"
@@ -8749,7 +8823,7 @@ jobs="$("$root/sharp/bin/jobs")"
 mkfifo "$project/slots"
 exec 9<> "$project/slots"
 for ((slot = 0; slot < jobs; slot++)); do echo >&9; done
-sections=(interpreter spec modules defaults tested causes commands tasks atonce access given delegates cycles attributes web timeouts budgets inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers members json collections parse getters accessors objects hashed cases gstat named variants library indexer yield paused closing closed headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places)
+sections=(interpreter spec modules defaults tested causes commands tasks atonce access given delegates cycles attributes web timeouts budgets inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers members json collections parse getters accessors objects hashed cases gstat named variants library indexer yield paused closing closed headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places parallel_runs)
 pids=()
 for section in "${sections[@]}"; do
   read -r -u 9
