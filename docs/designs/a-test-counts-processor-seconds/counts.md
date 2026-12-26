@@ -40,7 +40,7 @@ work 0.5, sleep 1         2.13  0.50   1.00
 - **PostgreSQL:** `pg_read_file('/proc/self/schedstat', 0, 100)` gives its work and its time in line, in 0.2 to 0.6 ms. A query of 680 ms on the clock had worked 677 ms and stood in line for 3. `pg_sleep(1)` counted 0.5 ms of work. The login needs the role `pg_read_server_files`.
 - **MySQL:** `performance_schema` gives each query's `CPU_TIME`, and each wait of the connection. A query of 3.29 s had worked 3.26 and waited 0.00. `sleep(1)` had worked 0 and waited 1.00.
 
-  MySQL answers all connections from one process, so it is asked this way when it is installed on a Mac too. It keeps these numbers only once they are switched on, in `setup_consumers` and `setup_instruments`. `sharp test` switches them on in the server it tests on, and nothing else does. The login needs `SELECT` and `UPDATE` on `performance_schema`, which `root` of the official image has.
+  MySQL answers all connections from one process, so it is asked this way when it is installed on a Mac too. It keeps these numbers only once they are switched on, in `setup_consumers` and `setup_instruments`. `sharp test`, `sharp run` and `sharp task` switch them on in the server the program uses. A program started without `sharp`, as in production, changes nothing there. Where they are off, the line says `by the clock` and names the statements that switch them on. The login needs `SELECT` and `UPDATE` on `performance_schema`, which `root` of the official image has.
 
 What neither names is time in line. Where a right is missing, the clock counts. The line says `by the clock`, and names the `GRANT` that ends it.
 

@@ -71,7 +71,7 @@ A step is an `Activity`, as in .NET. PHP# counts its work and its waits, and pri
 
 ## User's perspective
 
-- **They can** see how long a test, a build, a task and a step of their program takes when nothing else runs, with a PostgreSQL or MySQL of their own in it, installed or in a container.
+- **They can** see how long a test, a build, a task and a step of their program takes when nothing else runs, with a PostgreSQL or MySQL of their own in it, installed or in a container, when `sharp` starts it.
 - **They can't** see that for a server that doesn't tell its own work, such as another company's API, or a database whose login may not ask. [counts.md](counts.md) lists the rights. Its line ends with `by the clock`, and there a test can still pass its limit because that server was busy.
 - **Stays:** the test limit and its option, exit codes, and `Clock` for real time.
 - **They give up** the clock time in `sharp test`.
