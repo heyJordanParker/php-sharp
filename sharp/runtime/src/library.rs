@@ -872,8 +872,8 @@ const FUNCTIONS: &[(&str, Function)] = &[
 
         Ok(Mixed::Array(held))
     }),
-    ("get_class_methods(object|string $object_or_class)", get_class_methods),
-    ("property_exists(object|string $object_or_class, string $property)", property_exists),
+    ("get_class_methods(mixed $object_or_class)", get_class_methods),
+    ("property_exists(mixed $object_or_class, string $property)", property_exists),
     ("get_called_class()", |_| {
         let called = names::caller(|_, called| called.to_vec());
         if called.is_empty() {
@@ -2020,9 +2020,12 @@ fn get_class_methods(a: &[Mixed]) -> Given {
         None => None,
     };
     let Some(methods) = methods else {
+        let given = match at(a, 0) {
+            Mixed::String(name) => format!("\"{}\"", String::from_utf8_lossy(name)),
+            other => names::type_name(other),
+        };
         let why = format!(
-            "get_class_methods(): Argument #1 ($object_or_class) must be of type object|string, {} given",
-            names::type_name(at(a, 0))
+            "get_class_methods(): Argument #1 ($object_or_class) must be an object or a valid class name, {given} given"
         );
 
         return Err((b"TypeError", why));
