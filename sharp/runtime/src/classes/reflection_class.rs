@@ -253,7 +253,6 @@ unsafe extern "C" fn is_subclass_of(_: *const c_void, arguments: *const Words, c
     })
 }
 
-/// Makes an object of the class with the arguments, which it takes, where PHP's code may call its constructor.
 /// PHP's `Error` for a class that has no objects.
 fn abstract_class(class: &[u8]) -> Words {
     let message = format!("Cannot instantiate abstract class {}", String::from_utf8_lossy(class));
@@ -262,6 +261,7 @@ fn abstract_class(class: &[u8]) -> Words {
     Words::default()
 }
 
+/// Makes an object of the class with the arguments, which it takes, where PHP's code may call its constructor.
 fn instance(class: &[u8], arguments: &[Words]) -> Words {
     if names::has_no_maker(class) {
         drop(taken(arguments));
