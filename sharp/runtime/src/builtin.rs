@@ -154,12 +154,15 @@ mod text {
     use crate::format;
     use crate::hash;
     use crate::json;
+    use crate::json::JsonError;
     use crate::mbstring;
     use crate::mixed::Mixed;
     use crate::names::Words;
     use crate::network;
     use crate::pack;
     use crate::pcre;
+    use crate::secret;
+    use crate::secret::Refusal;
     use crate::string;
     use crate::value::List;
     use crate::value::Slot;
