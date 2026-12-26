@@ -167,6 +167,10 @@ impl Front<'_> {
             Expression::Variable(Variable::Direct(variable)) if !body.set.contains(variable.name) => {
                 mir::Expression::Bool(true)
             }
+            // A property nothing was written to takes the value, where a read of it throws.
+            Expression::Access(access) if !self.script && !self.loose_property(body, target) => {
+                mir::Expression::IsNull(Box::new(self.field_quiet(body, access)?))
+            }
             _ => mir::Expression::IsNull(Box::new(self.value_of(body, target, Type::Mixed)?)),
         };
         let then = match self.loose_write(body, target, None, Some(value))? {

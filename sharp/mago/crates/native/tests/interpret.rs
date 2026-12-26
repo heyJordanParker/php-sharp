@@ -5843,6 +5843,81 @@ class Held
 /// PHP 8.5 prints this line.
 #[cfg(feature = "llvm")]
 #[test]
+fn a_typed_static_property_with_no_first_value_throws_until_it_is_written() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br#"<?php
+
+class Held
+{
+    private static Held $one;
+    private static int $count;
+    private static array $list;
+    private static ?string $name;
+    private Held $next;
+
+    private function after(): string
+    {
+        $this->next ??= new Held();
+
+        return get_debug_type($this->next);
+    }
+
+    private static function read(int $which): string
+    {
+        try {
+            if ($which === 0) {
+                return get_debug_type(self::$one);
+            }
+            if ($which === 1) {
+                return json_encode(self::$count);
+            }
+            if ($which === 2) {
+                return json_encode(self::$list);
+            }
+
+            return json_encode(self::$name);
+        } catch (Error $error) {
+            return $error->getMessage();
+        }
+    }
+
+    public static function said(): string
+    {
+        $said = json_encode([isset(self::$one), isset(self::$count), isset(self::$list), isset(self::$name)]);
+        $said .= self::read(0) . "|" . self::read(1) . "|" . self::read(2) . "|" . self::read(3);
+        $said .= json_encode([self::$count ?? 7, self::$name ?? "none"]);
+        self::$one ??= new Held();
+        self::$count = 1;
+        self::$list["a"] = 2;
+        self::$name = null;
+
+        return $said . "|" . self::read(0) . self::read(1) . self::read(2) . self::read(3) . (new Held())->after();
+    }
+
+    public static function start(string $text): int
+    {
+        eval($text);
+
+        return 0;
+    }
+}
+"#;
+    let text = r#"echo Held::said(), "\n";"#;
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(text.as_bytes().to_vec())]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Held.php", source)], b"Held", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    let unset = |name: &str| format!("Typed static property Held::${name} must not be accessed before initialization");
+    let thrown = [unset("one"), unset("count"), unset("list"), unset("name")].join("|");
+    let expected = format!("[false,false,false,false]{thrown}[7,\"none\"]|Held1{{\"a\":2}}nullHeld\n0\n");
+    assert_eq!(compiled(&program)?, expected);
+
+    Ok(())
+}
+
+/// PHP 8.5 prints this line.
+#[cfg(feature = "llvm")]
+#[test]
 fn an_array_that_another_array_holds_is_written_in_place() -> Result<(), Box<dyn std::error::Error>> {
     let source = br#"<?php
 
