@@ -66,7 +66,44 @@ class Exception implements Throwable
     }
 }
 
-class ErrorException extends Exception {}
+class ErrorException extends Exception
+{
+    protected $severity = E_ERROR;
+
+    public function __construct(
+        string $message = '',
+        int $code = 0,
+        int $severity = E_ERROR,
+        ?string $filename = null,
+        ?int $line = null,
+        ?Throwable $previous = null,
+    ) {
+        parent::__construct($message, $code, $previous);
+        $this->severity = $severity;
+        if ($filename !== null) {
+            $this->file = $filename;
+            $this->line = 0;
+        }
+        if ($line !== null) {
+            $this->line = $line;
+        }
+    }
+
+    public function __sharpSite(string $file, int $line): void
+    {
+        if ($this->file === '') {
+            $this->file = $file;
+            if ($this->line === 0) {
+                $this->line = $line;
+            }
+        }
+    }
+
+    final public function getSeverity(): int
+    {
+        return $this->severity;
+    }
+}
 class RuntimeException extends Exception {}
 class LogicException extends Exception {}
 class JsonException extends Exception {}
