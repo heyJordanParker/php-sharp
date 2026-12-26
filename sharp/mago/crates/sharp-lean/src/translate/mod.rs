@@ -1021,7 +1021,8 @@ impl Translator<'_, '_> {
                         of_case.valid(field.hint.as_ref(), &format!("({} value)", names::member(&name, field_name)))
                     })
                     .collect();
-                let text = smt::define(&held, &format!("(value {domain})"), "Bool", &smt::all(&kept), false);
+                let of = of_case.class_type(r#enum.name.span, full);
+                let text = smt::define(&held, &format!("(value {of})"), "Bool", &smt::all(&kept), false);
                 self.declare(of_case, held.clone(), r#enum.name.span, text, Role::Definition);
                 body.uses.push(Use {
                     key: held.clone(),
