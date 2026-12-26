@@ -86,5 +86,7 @@ pub(super) const INFOS: &[(&[u8], i64)] = &[
     (b"capath", 0x0010_003e),
     (b"cainfo", 0x0010_003d),
     (b"used_proxy", 0x0020_0042),
+    (b"httpauth_used", 0x0020_0045),
+    (b"proxyauth_used", 0x0020_0046),
     (b"conn_id", 0x0060_0040),
 ];
