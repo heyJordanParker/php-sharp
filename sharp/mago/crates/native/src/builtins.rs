@@ -176,6 +176,12 @@ pub(crate) fn internal(name: &[u8]) -> Option<Builtin> {
         b"jsonText" => {
             Some(Builtin { symbol: "sharp_json_text", parameters: &[Type::Mixed], returns: Type::Text, missing: false })
         }
+        b"jsonDecode" => Some(Builtin {
+            symbol: "sharp_json_decode",
+            parameters: &[Type::Text],
+            returns: Type::Mixed,
+            missing: false,
+        }),
         b"compare" => Some(Builtin {
             symbol: "sharp_compare",
             parameters: &[Type::Mixed, Type::Mixed],
