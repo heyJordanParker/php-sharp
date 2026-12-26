@@ -15,8 +15,8 @@ use crate::mt;
 use crate::names;
 use crate::number::is_numeric;
 use crate::number::numeric_prefix;
-use crate::string;
 use crate::sort;
+use crate::string;
 use crate::value::Key;
 use crate::value::Text;
 
