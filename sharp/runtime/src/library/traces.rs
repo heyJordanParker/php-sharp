@@ -44,40 +44,78 @@ struct Kept {
     name: &'static [u8],
     /// The object a method is called on, or null.
     object: Mixed,
-    arguments: Array,
+    /// Where its arguments start in [`Stack::arguments`], which hold them up to the next function's.
+    start: usize,
+}
+
+/// What each running function keeps, the innermost last. The arguments stand in one list, so a call allocates nothing.
+struct Stack {
+    functions: Vec<Kept>,
+    arguments: Vec<Mixed>,
 }
 
 thread_local! {
-    static KEPT: RefCell<Vec<Kept>> = const { RefCell::new(Vec::new()) };
+    static KEPT: RefCell<Stack> = const { RefCell::new(Stack { functions: Vec::new(), arguments: Vec::new() }) };
 }
 
-/// Keeps what the function that starts was called with, until it calls [`sharp_frame_leave`].
+/// Keeps what the function that starts was called on, until it calls [`sharp_frame_leave`].
 ///
 /// # Safety
 ///
 /// `name` points at `length` bytes of a constant, and `object` holds a value with its holder.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn sharp_frame_enter(name: *const u8, length: usize, object: Words, arguments: Array) {
+pub unsafe extern "C" fn sharp_frame_enter(name: *const u8, length: usize, object: Words) {
     // SAFETY: the caller's contract above.
     let name = unsafe { std::slice::from_raw_parts(name, length) };
     // SAFETY: as above.
     let object = unsafe { object.take() };
-    KEPT.with_borrow_mut(|kept| kept.push(Kept { name, object, arguments }));
+    KEPT.with_borrow_mut(|kept| {
+        let start = kept.arguments.len();
+        kept.functions.push(Kept { name, object, start });
+    });
 }
 
-/// Keeps the arguments again, as the running function wrote to a parameter.
+/// Keeps one more argument of the running function.
+///
+/// # Safety
+///
+/// `argument` holds a value with its holder.
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_frame_arguments(arguments: Array) {
-    let old =
-        KEPT.with_borrow_mut(|kept| kept.last_mut().map(|held| std::mem::replace(&mut held.arguments, arguments)));
-    // Dropped outside the borrow, since an object's destructor runs compiled code.
-    drop(old);
+pub unsafe extern "C" fn sharp_frame_value(argument: Words) {
+    // SAFETY: the caller's contract above.
+    let argument = unsafe { argument.take() };
+    KEPT.with_borrow_mut(|kept| kept.arguments.push(argument));
+}
+
+/// Keeps each of the arguments of the running function.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_frame_values(arguments: Array) {
+    KEPT.with_borrow_mut(|kept| kept.arguments.extend(arguments.iter().map(|(_, value)| value)));
+}
+
+/// Drops the running function's arguments, to keep them again as it wrote to a parameter.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_frame_again() {
+    let start = KEPT.with_borrow(|kept| kept.functions.last().map(|held| held.start));
+    if let Some(start) = start {
+        drop_arguments(start);
+    }
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_frame_leave() {
-    let left = KEPT.with_borrow_mut(Vec::pop);
-    drop(left);
+    if let Some(left) = KEPT.with_borrow_mut(|kept| kept.functions.pop()) {
+        drop_arguments(left.start);
+    }
+}
+
+fn drop_arguments(start: usize) {
+    // Each is dropped outside the borrow, since an object's destructor runs compiled code.
+    while let Some(argument) =
+        KEPT.with_borrow_mut(|kept| if kept.arguments.len() > start { kept.arguments.pop() } else { None })
+    {
+        drop(argument);
+    }
 }
 
 /// PHP's `debug_backtrace`, as compiled code calls it. A refusal is thrown, and the result is empty.
@@ -150,25 +188,24 @@ struct Frame {
 fn frames(limit: i64) -> Option<Vec<Frame>> {
     let levels = trace::levels()?;
     let mut frames = KEPT.with_borrow(|kept| {
-        let mut kept = kept.iter().rev().peekable();
+        let mut functions = kept.functions.iter().rev().peekable();
+        let mut end = kept.arguments.len();
         let called = levels.iter().zip(levels.iter().skip(1));
         called
             .map(|(&Level { name, instance, .. }, &Level { file, line, .. })| {
-                let held = kept.next_if(|held| held.name == name);
+                let held = functions.next_if(|held| held.name == name).map(|held| {
+                    let arguments = kept.arguments.get(held.start..end).unwrap_or_default();
+                    end = held.start;
+
+                    (held.object.clone(), Array::list(arguments.iter().cloned()))
+                });
                 let (class, function) = match name.windows(2).position(|pair| pair == b"::") {
                     Some(0) => (None, &name[2..]),
                     Some(at) => (Some(&name[..at]), &name[at + 2..]),
                     None => (None, name),
                 };
 
-                Frame {
-                    function,
-                    class,
-                    file,
-                    line,
-                    instance,
-                    kept: held.map(|held| (held.object.clone(), held.arguments.clone())),
-                }
+                Frame { function, class, file, line, instance, kept: held }
             })
             .collect::<Vec<_>>()
     });
