@@ -8,7 +8,9 @@ use std::hash::Hash;
 use std::hash::Hasher;
 
 use mago_codex::identifier::method::MethodIdentifier;
+use mago_codex::metadata::ClassLikeRow;
 use mago_codex::metadata::CodebaseMetadata;
+use mago_codex::metadata::TEST_ATTRIBUTE;
 use mago_codex::metadata::class_like::ClassLikeMetadata;
 use mago_codex::metadata::function_like::FunctionLikeMetadata;
 use mago_codex::reference::ReferenceOrigin;
@@ -74,9 +76,6 @@ pub struct Unbound {
 /// The class whose type argument names the program a test serves, which the container then builds.
 const TEST_SERVER: &str = "Sharp\\Testing\\TestServer";
 
-/// The attribute that marks a method as a test.
-const TEST_ATTRIBUTE: &[u8] = b"Sharp\\Testing\\Test";
-
 /// What the walk of each test of a codebase found.
 #[derive(Debug, Default)]
 pub struct Walked {
@@ -102,9 +101,9 @@ pub struct TestHash {
 #[must_use]
 pub fn walk_tests(codebase: &CodebaseMetadata, parts: SymbolReferenceParts<'_>) -> Walked {
     let classes: Vec<&ClassLikeMetadata> = codebase
-        .class_likes
-        .keys()
-        .filter_map(|class| codebase.get_class_like(*class))
+        .class_likes_declaring_or_below(ClassLikeRow::declares_test)
+        .into_iter()
+        .filter_map(|class| codebase.get_class_like(class))
         .filter(|class| !class.flags.is_abstract() && codebase.is_test_class(class.name))
         .collect();
     if classes.is_empty() {
