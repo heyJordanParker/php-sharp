@@ -275,6 +275,7 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
         used: Vec::new(),
         called: Vec::new(),
         script: true,
+        counting: HashMap::default(),
         hook: None,
         static_starts: Vec::new(),
         scoped: false,
