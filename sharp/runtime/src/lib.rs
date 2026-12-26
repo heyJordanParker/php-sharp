@@ -64,6 +64,7 @@ pub mod resource;
 pub mod scan;
 pub mod shared;
 pub mod signal;
+pub mod socket;
 pub mod sort;
 pub mod statics;
 pub mod stream;

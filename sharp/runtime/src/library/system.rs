@@ -16,6 +16,7 @@ use crate::mixed::Array;
 use crate::mixed::Mixed;
 use crate::names;
 use crate::resource::Resource;
+use crate::socket;
 use crate::syslog;
 use crate::value::Key;
 use crate::value::Text;
@@ -82,6 +83,27 @@ pub(super) const SYSTEM: &[(&str, Function)] = &[
         let blocking = at(a, 1).to_bool();
 
         Ok(Mixed::Bool(streamed(a, "stream_set_blocking", |open| open.stream_set_blocking(blocking))?))
+    }),
+    ("stream_socket_shutdown($stream, int $mode)", |a| {
+        let how = match int(at(a, 1)) {
+            0 => libc::SHUT_RD,
+            1 => libc::SHUT_WR,
+            2 => libc::SHUT_RDWR,
+            _ => {
+                let why = "stream_socket_shutdown(): Argument #2 ($mode) must be one of STREAM_SHUT_RD, \
+                           STREAM_SHUT_WR, or STREAM_SHUT_RDWR";
+
+                return Err((b"ValueError", why.to_owned()));
+            }
+        };
+
+        Ok(Mixed::Bool(streamed(a, "stream_socket_shutdown", |open| open.shutdown(how))?))
+    }),
+    ("stream_socket_get_name($socket, bool $remote)", |a| {
+        let remote = at(a, 1).to_bool();
+        let name = streamed(a, "stream_socket_get_name", |open| socket::name(open, remote))?;
+
+        Ok(name.map_or(Mixed::Bool(false), written))
     }),
     ("stream_get_meta_data($stream)", |a| {
         Ok(Mixed::Array(streamed(a, "stream_get_meta_data", |open| open.stream_get_meta_data())?))

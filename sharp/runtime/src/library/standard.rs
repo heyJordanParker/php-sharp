@@ -3,6 +3,7 @@
 use std::net::IpAddr;
 use std::net::Ipv4Addr;
 use std::net::ToSocketAddrs;
+use std::time::Duration;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 
@@ -112,11 +113,12 @@ pub(super) const STANDARD: &[(&str, Function)] = &[
         Ok(Mixed::Int(i64::from(before == b"1")))
     }),
     ("gettimeofday(bool $as_float=)", |a| Ok(gettimeofday(a.first().is_some_and(Mixed::to_bool)))),
-    // Only a socket takes a timeout, and no function here opens one.
     ("stream_set_timeout($stream, int $seconds, int $microseconds=)", |a| {
-        streamed(a, "stream_set_timeout", |_| ())?;
+        let seconds = u64::try_from(int(at(a, 1))).unwrap_or_default();
+        let micros = u64::try_from(a.get(2).map_or(0, int)).unwrap_or_default();
+        let wait = Duration::from_secs(seconds).saturating_add(Duration::from_micros(micros));
 
-        Ok(Mixed::Bool(false))
+        Ok(Mixed::Bool(streamed(a, "stream_set_timeout", |open| open.stream_set_timeout(wait))?))
     }),
     ("stream_set_chunk_size($stream, int $size)", |a| {
         let size = usize::try_from(int(at(a, 1))).ok().filter(|&size| size > 0);
