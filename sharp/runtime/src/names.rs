@@ -13,6 +13,7 @@ use std::sync::PoisonError;
 use std::sync::RwLock;
 
 use crate::class_constants::CLASS_CONSTANTS;
+use crate::class_constants::CLASS_TEXT_CONSTANTS;
 use crate::classes::append_iterator;
 use crate::classes::array_object;
 use crate::classes::caching_iterator;
@@ -312,6 +313,13 @@ pub(crate) struct BuiltIn {
 /// Gives the value of a built-in class's constant, which is what it was declared with.
 unsafe extern "C" fn constant_value(context: *const c_void, _: *const Words, _: usize) -> Words {
     Words::new(Mixed::Int(i64::try_from(context.addr()).unwrap_or_default()))
+}
+
+unsafe extern "C" fn constant_text(context: *const c_void, _: *const Words, _: usize) -> Words {
+    // SAFETY: the constant was declared with its text, which lives as long as the program.
+    let value = unsafe { *context.cast::<&str>() };
+
+    Words::new(Mixed::String(Text::new(value.as_bytes().to_vec())))
 }
 
 static NAMES: LazyLock<RwLock<Names>> = LazyLock::new(|| {
@@ -988,6 +996,18 @@ impl Names {
 
     /// Declares each built-in class's constants, once the classes are declared.
     fn declare_built_in_constants(&mut self) {
+        for (classes, constants) in CLASS_TEXT_CONSTANTS {
+            for class in *classes {
+                let held = self.classes.entry(folded(class)).or_default();
+                for (name, value) in *constants {
+                    let context = std::ptr::from_ref(value).cast();
+                    let callable = Callable { call: constant_text, context };
+                    let (visibility, declared_by) = (Visibility::Public, classes[0].to_vec());
+                    let constant = Constant { visibility, declared_by, case: false, callable };
+                    held.constants.insert(name.to_vec(), constant);
+                }
+            }
+        }
         for &(classes, constants) in CLASS_CONSTANTS {
             for class in classes {
                 let Some(held) = self.classes.get_mut(&folded(class)) else {

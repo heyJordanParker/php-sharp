@@ -6282,3 +6282,39 @@ echo $from->add(DateInterval::createFromDateString('next weekday'))->format('D d
 
     Ok(())
 }
+
+/// The line PHP 8.5 prints for the same code.
+#[test]
+fn a_text_makes_dates_by_a_format_and_reads_their_constants() -> Result<(), Box<dyn std::error::Error>> {
+    let text = b"
+function show(DateTimeInterface $at) { return $at->format(DateTimeInterface::ATOM); }
+$utc = new DateTimeZone('UTC');
+$at = DateTime::createFromFormat('d/m/Y H:i', '05/03/2024 13:45', $utc);
+echo show($at), ' ', $at->format(DateTime::RSS), '|';
+echo DateTimeImmutable::createFromFormat('!Y-m', '2024-03', $utc)->format(DateTimeImmutable::COOKIE), '|';
+var_dump(DateTime::getLastErrors());
+echo DateTime::createFromFormat('Y-m-d', 'nope') === false ? 'no' : 'yes', ' ';
+$errors = DateTime::getLastErrors();
+echo $errors['warning_count'], ' ', $errors['error_count'], ' ', $errors['errors'][0], '|';
+DateTime::createFromFormat('Y-m-d', '2024-02-31');
+$errors = DateTimeImmutable::getLastErrors();
+foreach ($errors['warnings'] as $place => $warning) { echo $place, ':', $warning, '|'; }
+$copy = DateTimeImmutable::createFromMutable($at);
+$at->modify('+1 day');
+echo show($copy), ' ', show(DateTime::createFromImmutable($copy)), ' ', show(DateTimeImmutable::createFromInterface($at)), '|';
+echo DateTimeZone::UTC, ' ', DateTimeZone::ALL, '|', DateTime::W3C;
+";
+    let mut output = Vec::new();
+    mago_native::eval::run(text, &mut output)?;
+
+    let printed = [
+        "2024-03-05T13:45:00+00:00 Tue, 05 Mar 2024 13:45:00 +0000|Friday, 01-Mar-2024 00:00:00 UTC|bool(false)\n",
+        "no 0 3 A four digit year could not be found|10:The parsed date was invalid|",
+        "2024-03-05T13:45:00+00:00 2024-03-05T13:45:00+00:00 2024-03-06T13:45:00+00:00|",
+        "1024 2047|Y-m-d\\TH:i:sP",
+    ];
+
+    assert_eq!(String::from_utf8(output)?, printed.concat());
+
+    Ok(())
+}

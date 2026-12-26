@@ -1680,7 +1680,7 @@ impl<'program> Front<'program> {
                 return Ok((mir::Expression::Text(written.to_vec()), Type::Text));
             }
             if let Some(value) = classes::runtime_constant(full, name.value) {
-                return Ok((mir::Expression::Int(value), Type::Int));
+                return Ok(value);
             }
         }
         let class = match access.class {
@@ -1717,7 +1717,7 @@ impl<'program> Front<'program> {
                 classes::runtime_constant(named, name.value)
             });
             if let Some(value) = built_in {
-                return Ok((mir::Expression::Int(value), Type::Int));
+                return Ok(value);
             }
 
             return self.refuse(expression, "A constant the class does not declare");
