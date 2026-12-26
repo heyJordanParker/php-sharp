@@ -4823,3 +4823,65 @@ foreach ([twice(), nested(), fields(), itself(), Kept::referenced(), [new Kept()
 
     Ok(())
 }
+
+/// The line PHP 8.5 prints for the same code.
+#[test]
+fn a_text_extends_php_s_classes_and_uses_their_entries() -> Result<(), Box<dyn std::error::Error>> {
+    let text = b"
+class Bag extends ArrayObject
+{
+    public function sum(): int
+    {
+        $sum = 0;
+        foreach ($this as $value) {
+            $sum += (int) $value;
+        }
+        return $sum;
+    }
+}
+class Loud extends ArrayIterator
+{
+    public int $moves = 0;
+
+    public function next(): void
+    {
+        $this->moves = $this->moves + 1;
+        ArrayIterator::next();
+    }
+}
+class Fixed extends SplFixedArray
+{
+}
+class Longest extends SplMaxHeap
+{
+    protected function compare($one, $other): int
+    {
+        return strlen($one) - strlen($other);
+    }
+}
+$bag = new Bag([1, 2]);
+$bag[] = 3;
+$bag['last'] = 4;
+echo $bag->count(), ' ', $bag['last'], ' ', $bag->sum(), ' ';
+echo isset($bag['last']) ? 'set ' : 'unset ', isset($bag['none']) ? 'set ' : 'unset ';
+$loud = new Loud(['a' => 'b', 'c' => 'd']);
+foreach ($loud as $key => $value) {
+    echo $key, '=', $value, ' ';
+}
+echo $loud->moves, ' ';
+$fixed = new Fixed(2);
+$fixed[0] = 'x';
+echo $fixed[0], ' ', $fixed->getSize(), ' ', $bag instanceof ArrayObject ? 'yes ' : 'no ';
+$heap = new Longest();
+$heap->insert('aa');
+$heap->insert('a');
+$heap->insert('aaaa');
+echo $heap->extract(), ' ', $heap->top(), ' ', $heap->count();
+";
+    let mut output = Vec::new();
+    mago_native::eval::run(text, &mut output)?;
+
+    assert_eq!(String::from_utf8(output)?, "4 4 10 set unset a=b c=d 2 x 2 yes aaaa aa 2");
+
+    Ok(())
+}
