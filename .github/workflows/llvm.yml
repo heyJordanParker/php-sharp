@@ -38,6 +38,7 @@ jobs:
       packages: read
     env:
       BASE_IMAGE: ghcr.io/heyjordanparker/debian:trixie
+      ALPINE_IMAGE: ghcr.io/heyjordanparker/alpine:3.23
     steps:
       - name: git checkout
         id: checkout

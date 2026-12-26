@@ -207,6 +207,7 @@ jobs:
       packages: read
     env:
       BASE_IMAGE: ghcr.io/heyjordanparker/debian:trixie
+      ALPINE_IMAGE: ghcr.io/heyjordanparker/alpine:3.23
     steps:
       # As CHANGES' checkout explains. The engine builds from PHP's sources and the archives of the libraries
       # sharp/bin/build-mago builds on Linux, its install runs PEAR's, and ext/sharp reads sharp/mago/Cargo.toml's
@@ -415,6 +416,7 @@ jobs:
       packages: read
     env:
       BASE_IMAGE: ghcr.io/heyjordanparker/debian:trixie
+      ALPINE_IMAGE: ghcr.io/heyjordanparker/alpine:3.23
     steps:
       - *linux-checkout
       - *linux-checkout-again
@@ -910,6 +912,7 @@ jobs:
       packages: read
     env:
       BASE_IMAGE: ghcr.io/heyjordanparker/debian:trixie
+      ALPINE_IMAGE: ghcr.io/heyjordanparker/alpine:3.23
       # The test target of sharp/docker's image, with no Rust, Go or Lean, which no test runs.
       SHARP_IMAGE: test
     steps:
@@ -1030,6 +1033,7 @@ jobs:
         shard: [1, 2]
     env:
       BASE_IMAGE: ghcr.io/heyjordanparker/debian:trixie
+      ALPINE_IMAGE: ghcr.io/heyjordanparker/alpine:3.23
       # The test target of sharp/docker's image, with no Rust, Go or Lean, which no test runs.
       SHARP_IMAGE: test
     # The servers the database providers' test reaches, as Zend/tests/sharp/database_migrations.phpt reads
@@ -1150,6 +1154,7 @@ jobs:
         shard: [1, 2, 3]
     env:
       BASE_IMAGE: ghcr.io/heyjordanparker/debian:trixie
+      ALPINE_IMAGE: ghcr.io/heyjordanparker/alpine:3.23
       # The test target of sharp/docker's image, with no Rust, Go or Lean, which no test runs.
       SHARP_IMAGE: test
     steps:
@@ -1224,6 +1229,7 @@ jobs:
       packages: read
     env:
       BASE_IMAGE: ghcr.io/heyjordanparker/debian:trixie
+      ALPINE_IMAGE: ghcr.io/heyjordanparker/alpine:3.23
     steps:
       - name: git checkout
         id: checkout
@@ -1278,6 +1284,7 @@ jobs:
         shard: [1, 2]
     env:
       BASE_IMAGE: ghcr.io/heyjordanparker/debian:trixie
+      ALPINE_IMAGE: ghcr.io/heyjordanparker/alpine:3.23
       # The test target of sharp/docker's image, with no Rust, Go or Lean, which no test runs.
       SHARP_IMAGE: test
     steps:
@@ -1323,6 +1330,7 @@ jobs:
       packages: read
     env:
       BASE_IMAGE: ghcr.io/heyjordanparker/debian:trixie
+      ALPINE_IMAGE: ghcr.io/heyjordanparker/alpine:3.23
       SHARP_IMAGE: test
     steps:
       # As SPEED's checkout, with the plaintext test's project and the script that counts it.
@@ -1462,6 +1470,7 @@ jobs:
       packages: read
     env:
       BASE_IMAGE: ghcr.io/heyjordanparker/debian:trixie
+      ALPINE_IMAGE: ghcr.io/heyjordanparker/alpine:3.23
     steps:
       - *linux-checkout
       - *linux-checkout-again
@@ -1502,6 +1511,7 @@ jobs:
       packages: read
     env:
       BASE_IMAGE: ghcr.io/heyjordanparker/debian:trixie
+      ALPINE_IMAGE: ghcr.io/heyjordanparker/alpine:3.23
     steps:
       - *linux-checkout
       - *linux-checkout-again
@@ -1750,6 +1760,7 @@ jobs:
       packages: read
     env:
       BASE_IMAGE: ghcr.io/heyjordanparker/debian:trixie
+      ALPINE_IMAGE: ghcr.io/heyjordanparker/alpine:3.23
       ASAN_RUSTFLAGS: -Clinker=/src/sharp/build/asan-cc -Clink-arg=-Wl,-rpath,/src/sharp/build/linux-x86_64/install/lib --cfg tokio_unstable
       ASAN_CFLAGS: -fsanitize=address -DZEND_TRACK_ARENA_ALLOC -O0
     steps:
@@ -1898,6 +1909,7 @@ jobs:
       packages: read
     env:
       BASE_IMAGE: ghcr.io/heyjordanparker/debian:trixie
+      ALPINE_IMAGE: ghcr.io/heyjordanparker/alpine:3.23
     steps:
       # As CHANGES' checkout explains. The gate reads the workflows and actions with actionlint, greps
       # sharp/docker's files for a syntax frontend, runs its scripts' fixtures in sharp/bin and benchmark/speed.php's
