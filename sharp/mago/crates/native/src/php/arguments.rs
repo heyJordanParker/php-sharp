@@ -3,7 +3,9 @@
 
 use mago_syntax::cst::Argument;
 use mago_syntax::cst::ClassLikeMember;
+use mago_syntax::cst::ClassLikeMemberSelector;
 use mago_syntax::cst::Expression;
+use mago_syntax::cst::FunctionLikeParameter;
 use mago_syntax::cst::Node;
 
 use super::Body;
@@ -22,19 +24,72 @@ pub(super) struct Given {
     parameters: Vec<mir::Local>,
 }
 
+/// The name a call of one of PHP's functions writes, in lower case.
+fn called(expression: &Expression<'_>) -> Option<Vec<u8>> {
+    let Expression::Identifier(name) = expression else {
+        return None;
+    };
+    let name = name.value();
+
+    Some(name.strip_prefix(b"\\").unwrap_or(name).to_ascii_lowercase())
+}
+
+/// Whether the node reads the arguments of the calls a program is in: by the trace of an exception, or by a backtrace
+/// that is not told to leave them out.
+pub(super) fn reads_traces(node: Node<'_, '_>) -> bool {
+    let reads = match node {
+        Node::MethodCall(call) => matches!(&call.method, ClassLikeMemberSelector::Identifier(method)
+            if [&b"gettrace"[..], b"gettraceasstring"].contains(&method.value.to_ascii_lowercase().as_slice())),
+        Node::FunctionCall(call) => {
+            let options = call.argument_list.arguments.as_slice().first().map(Argument::value);
+            let ignored = options.is_some_and(|options| match options {
+                Expression::ConstantAccess(access) => access.name.value().ends_with(b"DEBUG_BACKTRACE_IGNORE_ARGS"),
+                Expression::Literal(mago_syntax::cst::Literal::Integer(held)) => held.value == Some(2),
+                _ => false,
+            });
+            called(call.function).is_some_and(|name| name == b"debug_backtrace" || name == b"debug_print_backtrace")
+                && !ignored
+        }
+        _ => false,
+    };
+    let mut found = reads;
+    node.visit_children(&mut |child| found = found || reads_traces(child));
+
+    found
+}
+
+fn has_default<'ast>(mut parameters: impl Iterator<Item = &'ast FunctionLikeParameter<'ast>>) -> bool {
+    parameters.any(|parameter| parameter.default_value.is_some())
+}
+
+/// Whether the node writes to a variable of one of the names.
+fn writes(node: Node<'_, '_>, names: &[Vec<u8>]) -> bool {
+    if let Node::Assignment(assignment) = node {
+        let mut target = assignment.lhs;
+        while let Expression::ArrayAccess(access) = target {
+            target = access.array;
+        }
+        if let Expression::Variable(mago_syntax::cst::Variable::Direct(variable)) = target
+            && names.iter().any(|name| name == variable.name)
+        {
+            return true;
+        }
+    }
+    let mut found = false;
+    node.visit_children(&mut |child| found = found || writes(child, names));
+
+    found
+}
+
 /// Whether the node's own code, no closure's or class's in it, asks for its arguments.
 fn asks(node: Node<'_, '_>) -> bool {
     if matches!(node, Node::Closure(_) | Node::ArrowFunction(_) | Node::AnonymousClass(_)) {
         return false;
     }
     if let Node::FunctionCall(call) = node
-        && let Expression::Identifier(name) = call.function
+        && called(call.function).is_some_and(|name| ASKING.contains(&name.as_slice()))
     {
-        let name = name.value();
-        let name = name.strip_prefix(b"\\").unwrap_or(name);
-        if ASKING.iter().any(|asking| name.eq_ignore_ascii_case(asking)) {
-            return true;
-        }
+        return true;
     }
     let mut found = false;
     node.visit_children(&mut |child| found = found || asks(child));
@@ -52,32 +107,102 @@ impl Front<'_> {
         if let Some(counts) = self.counting.get(&name) {
             return *counts;
         }
+        // A trace lists only what a call gives, so where one is read, a function with a default is told too.
+        let traced = self.traced;
         let method = self.classes.iter().flat_map(|class| class.members).any(|member| {
             matches!(member, ClassLikeMember::Method(method)
-                if method.name.value.eq_ignore_ascii_case(&name) && asks(Node::Method(method)))
+                if method.name.value.eq_ignore_ascii_case(&name)
+                    && (asks(Node::Method(method))
+                        || traced && has_default(method.parameter_list.parameters.iter())))
         });
-        let counts = method || self.free_asks(&name, |function| asks(Node::Function(function)));
+        let counts = method
+            || self.free_asks(&name, |function| {
+                asks(Node::Function(function)) || traced && has_default(function.parameter_list.parameters.iter())
+            });
         self.counting.insert(name, counts);
 
         counts
     }
 
-    /// Takes what the call gave into the body of a function that asks for it.
+    /// Takes what the call gave into the body of a function that asks for it, and keeps it where a trace is read.
     pub(super) fn take_arguments(
         &self,
         body: &mut Body,
         node: Node<'_, '_>,
+        this: Option<mir::Local>,
         parameters: Vec<mir::Local>,
         statements: &mut Vec<mir::Statement>,
     ) {
-        if self.script || !asks(node) {
+        if self.script {
             return;
         }
-        let told = body.temporary((Type::Array, None));
-        let count = vec![mir::Expression::Int(parameters.len() as i64)];
-        let taken = mir::Expression::Runtime("sharp_arguments_take", Type::Array, count);
-        statements.push(mir::Statement::Set(told, taken));
-        body.arguments = Some(Given { told, parameters });
+        let defaults = |node: Node<'_, '_>| match node {
+            Node::Method(method) => has_default(method.parameter_list.parameters.iter()),
+            Node::Function(function) => has_default(function.parameter_list.parameters.iter()),
+            _ => false,
+        };
+        if asks(node) || self.traced && defaults(node) {
+            let told = body.temporary((Type::Array, None));
+            let count = vec![mir::Expression::Int(parameters.len() as i64)];
+            let taken = mir::Expression::Runtime("sharp_arguments_take", Type::Array, count);
+            statements.push(mir::Statement::Set(told, taken));
+            body.arguments = Some(Given { told, parameters: parameters.clone() });
+        }
+        if self.traced {
+            let object = this
+                .map_or(mir::Expression::Null(Type::Mixed), |this| boxed(Type::Object, mir::Expression::Local(this)));
+            let names = body.names.iter().filter(|(_, local)| parameters.contains(local));
+            let names = names.map(|(name, _)| name.clone()).collect();
+            statements.push(mir::Statement::Frame(object, Self::kept(body, &parameters)));
+            body.framed = Some((parameters, names));
+        }
+    }
+
+    /// The arguments of the running function as a trace lists them: those its call gave.
+    fn kept(body: &Body, parameters: &[mir::Local]) -> mir::Expression {
+        let held =
+            parameters.iter().map(|local| mir::Item::Next(boxed(body.locals[local.0], mir::Expression::Local(*local))));
+        let held = mir::Expression::ArrayOf(held.collect());
+        match &body.arguments {
+            Some(given) => {
+                let told = mir::Expression::Local(given.told);
+                mir::Expression::Runtime("sharp_arguments_all", Type::Array, vec![told, held])
+            }
+            None => held,
+        }
+    }
+
+    /// Keeps the arguments again where the statement wrote to a parameter.
+    pub(super) fn rekeep(&self, body: &Body, node: Node<'_, '_>, statements: &mut Vec<mir::Statement>) {
+        if let Some((parameters, names)) = &body.framed
+            && writes(node, names)
+        {
+            statements.push(mir::Statement::Reframe(Self::kept(body, parameters)));
+        }
+    }
+
+    /// A call of `debug_backtrace` or `debug_print_backtrace` in compiled code, or `None` for another.
+    pub(super) fn trace_call(
+        &mut self,
+        body: &mut Body,
+        name: &[u8],
+        arguments: &[&Expression<'_>],
+    ) -> Result<Option<Value>, Unsupported> {
+        // With no options, `debug_backtrace` gives the objects, and `debug_print_backtrace` none.
+        let (symbol, returns, options) = match name {
+            b"debug_backtrace" => ("sharp_debug_backtrace", Type::Array, 1),
+            b"debug_print_backtrace" => ("sharp_debug_print_backtrace", Type::Bool, 0),
+            _ => return Ok(None),
+        };
+        if self.script || arguments.len() > 2 {
+            return Ok(None);
+        }
+        let mut passed = vec![mir::Expression::Int(options), mir::Expression::Int(0)];
+        for (at, argument) in arguments.iter().enumerate() {
+            passed[at] = self.value_of(body, argument, Type::Int)?;
+        }
+
+        Ok(Some((mir::Expression::Runtime(symbol, returns, passed), returns)))
     }
 
     /// A call of one of the three functions, or `None` for another.
