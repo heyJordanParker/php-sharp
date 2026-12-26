@@ -191,7 +191,7 @@ fn solve(
     let before = spent();
     let mut builder = build::Builder::new();
     // Few steps first; then the short lists, where a false law over lists shows; then as many steps as a proof takes.
-    let first = setting("SHARP_Z3_FIRST", 300_000);
+    let first = setting("SHARP_Z3_FIRST", 500_000);
     let most = setting("SHARP_Z3_RLIMIT", 20_000_000);
     parts.context += spent() - before;
 
