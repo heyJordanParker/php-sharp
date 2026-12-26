@@ -660,9 +660,13 @@ fn analyze_class_instantiation<'ctx, 'arena>(
                 .with_annotation(
                     Annotation::primary(class_expression_span).with_message("Instantiation of deprecated class"),
                 )
-                .with_help(
-                    "Consult the documentation for this class to find its replacement or an alternative approach.",
-                ),
+                .with_help(metadata.deprecation.map_or_else(
+                    || {
+                        "Consult the documentation for this class to find its replacement or an alternative approach."
+                            .to_string()
+                    },
+                    |text| format!("`@deprecated {text}`"),
+                )),
         );
     }
 
