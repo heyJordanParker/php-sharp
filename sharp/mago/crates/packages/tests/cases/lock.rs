@@ -41,6 +41,7 @@ fn request(requires: &[(&str, &str, Option<&str>)]) -> Request {
             range: range.to_owned(),
             channel: channel.map(str::to_owned),
             feature: None,
+            platform: None,
         })
         .collect();
 
@@ -61,9 +62,9 @@ fn a_lock_reads_back_what_it_writes() {
 
 #[test]
 fn a_lock_of_another_form_is_refused() {
-    let error = Lock::parse(&LOCK.replace("version: 1\n", "version: 2\n")).unwrap_err();
+    let error = Lock::parse(&LOCK.replace("version: 1\n", "version: 3\n")).unwrap_err();
 
-    assert_eq!(error, "sharp.lock is version 2, and this sharp reads version 1. Update sharp.");
+    assert_eq!(error, "sharp.lock is version 3, and this sharp reads version 2. Update sharp.");
 }
 
 #[test]

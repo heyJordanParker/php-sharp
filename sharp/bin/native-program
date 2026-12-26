@@ -2012,6 +2012,17 @@ public class Commands
         this.console.writeLine(`${absent?.count ?? 3} ${present?.count ?? 3}`);
         [Function<int(int)> twice, string name] entry = [(int n) => n * 2, name];
         this.console.writeLine(`${entry.twice(number)} ${entry.name}`);
+        const prices = [new Price(200, "USD"), new Price(900, "EUR")];
+        for (const price of prices.sortedBy(p => p)) {
+            this.console.writeLine(`by class ${price.cents}`);
+        }
+        for (const price of prices.sortedBy(p => [p, 1])) {
+            this.console.writeLine(`in tuple ${price.cents}`);
+        }
+        for (const price of prices.sortedByDescending(p => p)) {
+            this.console.writeLine(`descending ${price.cents}`);
+        }
+        this.console.writeLine(`${prices.minBy(p => p).cents} ${prices.maxBy(p => [p, 1]).cents}`);
     }
 
     private [string name, int count] pair(string name, int count) => [name, count];
@@ -2025,6 +2036,29 @@ public class Commands
     }
 
     private [[string name, int count], bool] nested() => [["in", 9], true];
+}
+SHARP
+cat > app/Price.sharp <<'SHARP'
+namespace App;
+
+internal class Price
+{
+    internal int cents { get; }
+    private string currency { get; }
+
+    public Price(int cents, string currency)
+    {
+        this.cents = cents;
+        this.currency = currency;
+    }
+
+    public static int operator <=>(Price a, Price b)
+    {
+        if (a.currency != b.currency) {
+            return a.currency <=> b.currency;
+        }
+        return a.cents <=> b.cents;
+    }
 }
 SHARP
 "$sharp" debug native "$project/tuples" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
@@ -2061,6 +2095,13 @@ true false false true
 20
 3 4
 48 unpacked
+by class 900
+by class 200
+in tuple 900
+in tuple 200
+descending 200
+descending 900
+900 200
 OUTPUT
 echo "The native program's tuples ran as expected."
 }
@@ -6670,6 +6711,7 @@ cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
 import Sharp.IO.Console;
+import Sharp.Encoding.Hex;
 
 public class Commands
 {
@@ -6683,6 +6725,11 @@ public class Commands
         const back = second.toList();
         this.console.writeLine(`${back.count()} ${back[0]} ${back[1]}`);
         this.console.writeLine(letters[1].toCharacter());
+        const read = Int.parse("-007f", 16).unwrap();
+        const unread = Int.parse("12abc").ok() ?? 0;
+        this.console.writeLine(`${read} ${unread}`);
+        const accented = Hex.decode("65cc81").unwrap().toText();
+        this.console.writeLine(`${accented.normalized()} ${Hex.decode("0g").ok() == null}`);
     }
 }
 SHARP
@@ -6692,6 +6739,8 @@ diff - listbytes.out <<'OUTPUT'
 hi
 2 104 105
 i
+-127 0
+é true
 OUTPUT
 echo "The native program's list bytes ran as expected."
 }

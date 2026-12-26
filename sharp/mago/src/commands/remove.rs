@@ -31,6 +31,10 @@ pub struct RemovePackageCommand {
     /// The feature that lists it.
     #[arg(long)]
     pub feature: Option<String>,
+
+    /// The platform whose table lists it.
+    #[arg(long)]
+    pub platform: Option<String>,
 }
 
 impl RemoveCommand {
@@ -38,7 +42,7 @@ impl RemoveCommand {
         let RemoveSubcommand::Package(package) = &self.command;
 
         packages::run(workspace, &["remove", &package.name], || {
-            packages::remove(workspace, &package.name, package.feature.as_deref())
+            packages::remove(workspace, &package.name, package.feature.as_deref(), package.platform.as_deref())
         })
     }
 }

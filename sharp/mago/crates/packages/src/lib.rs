@@ -4,7 +4,6 @@
 pub mod install;
 pub mod lock;
 pub mod login;
-pub mod npm;
 pub mod restore;
 pub mod solve;
 pub mod source;

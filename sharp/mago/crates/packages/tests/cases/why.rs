@@ -21,10 +21,16 @@ packages:
 fn lines(listed: &[(&str, &str)], name: &str) -> Option<Vec<String>> {
     let listed: Vec<Listed> = listed
         .iter()
-        .map(|&(name, range)| Listed { name: name.to_owned(), range: range.to_owned(), channel: None, feature: None })
+        .map(|&(name, range)| Listed {
+            name: name.to_owned(),
+            range: range.to_owned(),
+            channel: None,
+            feature: None,
+            platform: None,
+        })
         .collect();
 
-    why("acme/shop", &listed, &Lock::parse(LOCK).unwrap(), name)
+    why("acme/shop", &listed, &Lock::parse(LOCK).unwrap(), "linux-64", name)
 }
 
 #[test]

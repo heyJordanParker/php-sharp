@@ -66,6 +66,7 @@ pub mod shared;
 pub mod signal;
 pub mod socket;
 pub mod sort;
+pub mod statics;
 pub mod stream;
 pub mod string;
 pub mod syslog;

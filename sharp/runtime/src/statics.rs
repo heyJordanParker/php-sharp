@@ -1,0 +1,164 @@
+//! What a request's PHP texts keep between calls.
+//!
+//! Each `static` declaration has one shared value. Each global has one value, which the frame that runs borrows from
+//! the table and gives back before any other code runs.
+
+use std::cell::Cell;
+use std::cell::RefCell;
+use std::collections::HashMap;
+
+use crate::mixed::Array;
+use crate::mixed::Mixed;
+use crate::mixed::key_of;
+use crate::shared::Shared;
+use crate::value::Key;
+use crate::value::Text;
+
+thread_local! {
+    static HELD: RefCell<HashMap<Vec<u8>, Shared>> = RefCell::default();
+    /// The place of each global's name, which lasts as long as the code that was written with it.
+    static PLACES: RefCell<HashMap<Vec<u8>, usize>> = RefCell::default();
+    static GLOBALS: RefCell<Vec<Global>> = RefCell::default();
+    static IN_FUNCTION: Cell<bool> = const { Cell::new(true) };
+}
+
+/// Where the table has a global's value.
+#[derive(Default)]
+enum Global {
+    /// No frame and no text has given it one.
+    #[default]
+    None,
+    /// The frame that runs has it.
+    Lent,
+    Held(Mixed),
+}
+
+/// The place of `$GLOBALS`, the array of every global, which a frame borrows and gives back as one value.
+pub const ALL: usize = usize::MAX;
+
+/// The place of the global of the name, which the code that names it is written with.
+#[must_use]
+pub fn place(name: &[u8]) -> usize {
+    if name == b"GLOBALS" {
+        return ALL;
+    }
+    PLACES.with_borrow_mut(|places| {
+        let next = places.len();
+        *places.entry(name.to_vec()).or_insert(next)
+    })
+}
+
+/// Takes the global's value out of the table, or nothing where a frame has it or none gave it one.
+#[must_use]
+pub fn borrow(place: usize) -> Option<Mixed> {
+    if place == ALL {
+        return borrow_all().map(Mixed::Array);
+    }
+    GLOBALS.with_borrow_mut(|globals| {
+        if globals.len() <= place {
+            globals.resize_with(place + 1, Global::default);
+        }
+        match std::mem::replace(&mut globals[place], Global::Lent) {
+            Global::Held(value) => Some(value),
+            Global::None | Global::Lent => None,
+        }
+    })
+}
+
+/// Puts back a global a frame borrowed. It does nothing for one already in the table.
+pub fn give_back(place: usize, value: impl FnOnce() -> Mixed) {
+    if place == ALL {
+        if let Mixed::Array(array) = value() {
+            give_back_all(&array);
+        }
+        return;
+    }
+    GLOBALS.with_borrow_mut(|globals| {
+        if let Some(global @ Global::Lent) = globals.get_mut(place) {
+            *global = Global::Held(value());
+        }
+    });
+}
+
+/// Every global as `$GLOBALS` has it, taken out of the table so that a write to the array copies nothing. It gives
+/// nothing to a frame that has them already.
+fn borrow_all() -> Option<Array> {
+    if GLOBALS.with_borrow(|globals| globals.iter().any(|global| matches!(global, Global::Lent))) {
+        return None;
+    }
+    let names = PLACES.with_borrow(|places| {
+        let mut names: Vec<_> = places.iter().map(|(name, &place)| (place, name.clone())).collect();
+        names.sort_unstable();
+        names
+    });
+    let mut all = Array::new();
+    for (place, name) in names {
+        if let Some(value) = borrow(place) {
+            all.insert(key_of(&Text::new(name)), value);
+        }
+    }
+
+    Some(all)
+}
+
+/// Makes the globals those of the array, since one it has no entry for was unset.
+fn give_back_all(all: &Array) {
+    GLOBALS.with_borrow_mut(|globals| {
+        for global in globals.iter_mut().filter(|global| matches!(global, Global::Lent | Global::Held(_))) {
+            *global = Global::None;
+        }
+    });
+    for (key, value) in all.iter() {
+        let name = match key {
+            Key::Word(word) => word.to_string().into_bytes(),
+            Key::Text(text) => text.to_vec(),
+        };
+        // A key may be `GLOBALS` itself, which names no global.
+        let place = place(&name);
+        if place != ALL {
+            GLOBALS.with_borrow_mut(|globals| {
+                if globals.len() <= place {
+                    globals.resize_with(place + 1, Global::default);
+                }
+                globals[place] = Global::Held(value);
+            });
+        }
+    }
+}
+
+/// Says whether a text now runs with a function's variables, whose top level holds no globals, and gives what was
+/// said before. Compiled code runs a text so, unless it says the text is the script.
+#[must_use]
+pub fn in_function(value: bool) -> bool {
+    IN_FUNCTION.replace(value)
+}
+
+/// Whether the text that runs has a function's variables.
+#[must_use]
+pub fn runs_in_function() -> bool {
+    IN_FUNCTION.get()
+}
+
+/// What a program calls before it runs a PHP script, whose top-level variables are then its globals. It gives whether
+/// it was said already.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_script_scope() -> bool {
+    !IN_FUNCTION.replace(false)
+}
+
+/// The value of the declaration the key names, once a call has given it one.
+#[must_use]
+pub fn found(key: &[u8]) -> Option<Shared> {
+    HELD.with_borrow(|held| held.get(key).cloned())
+}
+
+pub fn keep(key: Vec<u8>, value: Shared) {
+    HELD.with_borrow_mut(|held| held.insert(key, value));
+}
+
+/// Lets go of every value, as PHP does when a request ends.
+pub fn forget() {
+    // Each table is empty before its values go, whose destructors may declare one again.
+    drop(HELD.take());
+    drop(GLOBALS.take());
+}

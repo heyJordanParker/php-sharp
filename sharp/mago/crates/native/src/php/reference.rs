@@ -112,6 +112,9 @@ fn referenced<'arena>(node: Node<'_, 'arena>, names: &mut Vec<&'arena [u8]>) {
             _ => {}
         }
     }
+    if let Node::Static(declared) = node {
+        names.extend(declared.items.iter().map(|item| item.variable().name));
+    }
     node.visit_children(&mut |child| referenced(child, names));
 }
 

@@ -2514,6 +2514,7 @@ fn create_static_method(
         uses: vec![],
         condition: None,
         inline: None,
+        defaults: Vec::new(),
         type_resolution_context: None,
         thrown_types,
         issues: Vec::default(),
