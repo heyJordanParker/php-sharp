@@ -41,4 +41,4 @@ This becomes the section `## Left out` of `Precedent.md`. It was made by going t
 
 - `EnsureCreated`, classes written from a database, a migration as a program or as an SQL script.
 - A provider of the app's own, and an in-memory one. A test opens SQLite in memory.
-- Two contexts that share a pool, or one model compiled ahead. PHP# compiles each query with the app.
+- Two contexts that share a pool.

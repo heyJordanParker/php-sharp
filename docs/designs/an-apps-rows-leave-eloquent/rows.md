@@ -38,6 +38,8 @@ public class StripeIntegration : Integration
 
 **A family is one table.** Each class's own columns may hold null there, because another class's row has none. A row whose tag names no class throws a `FormatException` with the table and the name.
 
+`sharp migrations add` writes the family's one table, with the tag's column and every class's columns.
+
 [Inheritance](https://learn.microsoft.com/en-us/ef/core/modeling/inheritance), table per hierarchy, its default.
 
 ## 2. A value type in one column
@@ -61,6 +63,8 @@ Now, `Id<Domain>` is stored in a column `domainId_value`. A struct with a backin
 ```
 
 Now, a settable `net` is written by each insert, and PostgreSQL refuses to write a generated column.
+
+A value the app gives `net` is never written, and `sharp migrations add` writes the column with its SQL, stored.
 
 [Computed columns](https://learn.microsoft.com/en-us/ef/core/modeling/generated-properties#computed-columns).
 
@@ -86,11 +90,23 @@ Now, every transaction is serializable. Of 200 visits that raise one counter, 50
 
 - `Serializable`, the default: as if one transaction ran after another. One that conflicts runs again, up to five times.
 - `ReadCommitted`: each statement sees what is committed when it starts.
-- `Snapshot`: each statement sees what was committed when the transaction began. A page that reads an order and then its lines gets both from one moment. PostgreSQL and MySQL call it `REPEATABLE READ`.
 
 **A `transaction` inside another runs in the open one.** One that names another isolation than the open one throws an `InvalidOperationException`, because its body would lose what it asked for. .NET's `TransactionScope` does the same.
 
 On SQLite each level runs as serializable, because one writer at a time is all it has.
+
+**A whole read from one moment** is a call of its own:
+
+```diff lang="csharp"
+- return await action.run(input);
++ return await this.database.readTransaction(() => action.run(input));
+```
+
+Now, a page that reads an order and then its lines can get the lines of a later moment. Inside, each statement sees what was committed when it began. PostgreSQL and MySQL call it `REPEATABLE READ, READ ONLY`.
+
+**Its body may call anything,** where the body of `transaction` is held to the database, events and the clock. `transaction` runs its body again after a conflict, and a mail sent there would go out twice. A read never conflicts, so its body runs once. That lets an app pick what to run by a name, as `action` here. A write inside it, or a `transaction`, throws an `InvalidOperationException`.
+
+Inside an open `transaction` that is serializable it runs in that one, which sees one moment already. Inside one at `ReadCommitted` it throws.
 
 [Transactions](https://learn.microsoft.com/en-us/ef/core/saving/transactions), `BeginTransaction(IsolationLevel)`.
 
@@ -163,6 +179,16 @@ Now, each request handler has to make that call itself before its first query. P
 
 [Interceptors](https://learn.microsoft.com/en-us/ef/core/logging-events-diagnostics/interceptors), `DbConnectionInterceptor`.
 
+## What throws
+
+```text
+a transaction that names another isolation than the open one     InvalidOperationException
+a transaction or a write in a readTransaction                    InvalidOperationException
+reload of a row that is gone                                     InvalidOperationException
+saveChanges by savingChanges or transactionCommitting            InvalidOperationException, as today
+a row whose tag names no class of the family                     FormatException
+```
+
 ## What is left out
 
 `Precedent.md` names each part of Entity Framework Core 10 that `Sharp.Data` has not, with what a developer writes in its place: [left-out.md](left-out.md).
@@ -175,7 +201,7 @@ Each on SQLite, MySQL and PostgreSQL where the database has it, as a `[Test]` of
 - **Columns:** an `Id<T>` as key, relation and filter. A computed value after an insert and an update. A `[NotMapped]` list builds and is in no statement.
 - **The connection:** `connectionOpened` runs once in each scope, before its first statement, and its value is gone in the next scope.
 - **Isolation:** two calls read one row, then lock it at `ReadCommitted`, reload it and raise its counter. Both count. The same two number one invoice, and it keeps the first number. A `transaction` that asks for `Serializable` inside it throws.
-- **A snapshot:** a row that another call deletes between two reads is in both.
+- **A read from one moment:** a row that another call deletes between two reads is in both. Its body calls an interface whose class is picked by name and has any effect. A write in it throws.
 - **Rules:** a rule that saves in `savedChanges` starts the second rule, and a refused transaction leaves nothing of either.
 - **A marked row:** the rules run, and a column another call changed keeps its new value.
 - **A reload:** the same object holds what a trigger wrote, and is unchanged. A row that is gone throws.

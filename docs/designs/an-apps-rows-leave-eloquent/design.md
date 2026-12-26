@@ -13,15 +13,19 @@ The language owner, 12-26, on revision 4:
 
 > does this track from first principles
 
-Each form answers a fact of the row that `Sharp.Data` can't say today: which class it is, what one column holds, who computes it, what one transaction sees, and when a rule runs. One that only spared a developer a line of SQL is gone.
+Each form answers a fact of the row that `Sharp.Data` can't say today: its class, what a column holds, who computes it, what a transaction sees, and when a rule runs.
 
 > WHY are we restoring stuff that the framework's creators ended up not using?
 
-Nothing older than Entity Framework Core 10 is left. The query that refreshed held objects is gone, and `reload` is that version's own call.
+Nothing older than Entity Framework Core 10 is left.
 
 > would this or ANY of hte existing ORM shit bottleneck that?
 
-The mapper's cost is a design of its own. `Its cost` holds what these forms add.
+Yes. `Sharp.Data` works out while the app runs how a class maps to its table, for every query and every row. A page of 100 rows takes 1,370 µs of processor time, and the same page in Rust 52.
+
+> if so, propose a clean way for shit.
+
+The build writes that code once, and each of the nine forms is a part of it.
 
 > give me CLEAR examples of now vs later […] I own the specimen here & need to know PRECISELY how that changes. And how our API changes.
 
@@ -42,8 +46,8 @@ A developer moves an app from Eloquent, and its classes don't fit. One case: 200
 1. The developer reads `Sharp.Data` against 87 entities, and nine things they store or do have no form.
 2. The design that brought `DbContext` its queries and rules took its list from a count of one app's calls. It left `SavedChanges` out by name.
 
+**Why it is slow:** `EntityModel.of` reads a class by reflection while the app runs, because Entity Framework Core did so when it was copied.
 **Root cause:** `Sharp.Data` copies Entity Framework Core one asked-for part at a time. Nobody compared the two whole, so each app that moves finds the next gap.
-**Also causes:** revision 4's refusal. It took the moving project's list as the requirement, so it held a part that Entity Framework Core had dropped, and sums that the project can do without.
 **Proof:** each of the nine is a part of Entity Framework Core 10.
 **Decided by:** the PHP# orchestrator.
 
@@ -73,9 +77,7 @@ One class is one table, each settable property is a column, each transaction is 
 | "track from first principles": each part answers a fact of a row | no | yes | yes |
 | "make the CORRECT way to do shit the ONLY way" | no | no | yes |
 | every call of today stays | yes | yes | yes |
-
-- **All of it** brings `ToList` on untracked rows, lazy loading and three ways to store a family, so one thing has several forms.
-- **By hand,** a family of 40 platforms is a `match` in each query, and the build checks none of it.
+| "ABSURDLY fast": nothing about a class is worked out while the app runs | no | yes | yes |
 
 ## User's perspective
 
@@ -94,13 +96,13 @@ UX.md: none.
 ```diff
   sharp/mago
     entity_type.rs     refuses a wrong entity class
-+     the classes of a family, and their keys and columns
++     reads each entity class once: its table, columns, keys and relations
++     the classes of a family, a value type, a computed column, [NotMapped]
++   mapping.rs         writes each class's mapping as code
     query_lambda.rs    writes a lambda's SQL
 +     is <class of the family>, a struct with a backing type
   Sharp.Data
-    EntityModel        what a class stores
-+     the classes of its family, each with its own columns
-+     which columns the database computes
+-   EntityModel        reads a class by reflection, and holds what it stores
     DbContext          tracks entities and saves them
 +     entry, reload, and the rows that are marked
 +     savedChanges after the rows are written, in the same transaction
@@ -110,21 +112,21 @@ UX.md: none.
 +     its interceptors, called when it takes a connection
 ```
 
+### The build writes the mapping
+
+The build already reads each entity class to check it. It now also writes its SQL, and one function that makes an object from a row. A page of 100 rows goes from 1,370 to 417 µs by that alone. [mapping.md](mapping.md) holds what goes, what comes, and what is left beside Rust.
+
 ### The language
 
 No keyword, no syntax and no type rule changes. Two things that the compiler reports today compile, and five entities that no table can hold are refused. [language.md](language.md) holds each, with its text.
 
-### Its cost
-
-A request that uses none of the forms runs the same statements as before. `connectionOpened` adds what it runs, which is one statement for each request with row-level security. MySQL reads a computed column back with one more statement, and the others in the same one.
-
 ### The five questions
 
-1. **One Precedent?** Entity Framework Core, with the isolation of .NET beneath it. The deviations are listed below.
+1. **One Precedent?** Entity Framework Core, with the isolation of .NET beneath it, and its compiled models for the mapping. The deviations are listed below.
 2. **Does it still hold?** Yes, and it now says what is left out.
 3. **From first principles:** a row's class and a computed value are stored once, in the row. What a transaction sees is one word on the transaction. What a save changed is known once, by the save.
-4. **Does today's Architecture support it?** Yes. `EntityModel` already gives one property several columns by its case.
-5. **One call for each action?** Yes. `transaction` is the one call for each isolation, a snapshot included.
+4. **Does today's Architecture support it?** No. A class is read while the app runs, and each form would add to that work. The build already reads each class to check it, so it writes the mapping there.
+5. **One call for each action?** Yes. `transaction` writes, and `readTransaction` reads.
 
 No Decision is added.
 
@@ -185,6 +187,9 @@ Entity Framework Core 10. The lines of `Precedent.md` that change, where the oth
 +
 + ## Left out                              the text of left-out.md
 
++ - `readTransaction` is `BeginTransaction(IsolationLevel.Snapshot)`, and it only reads.
++ - The build writes each class's mapping, always. There it is a compiled model, which `dotnet ef dbcontext optimize` writes.
++
 + A transaction inside another copies .NET's `TransactionScope`.
 ```
 
@@ -194,7 +199,8 @@ Entity Framework Core 10. The lines of `Precedent.md` that change, where the oth
   Database: query, queryFirst, scalar, execute, page
 - Database: async T transaction<T>(Function<Async<T>() uses Database, Events, Clock> body)
 + Database: async T transaction<T>(Function<Async<T>() uses Database, Events, Clock> body, IsolationLevel? isolation = null)
-+ enum IsolationLevel: ReadCommitted, Snapshot, Serializable
++ Database: async T readTransaction<T>(Function<Async<T>()> body)
++ enum IsolationLevel: ReadCommitted, Serializable
   PostgresDatabase: listen, wait
 - SystemPostgresDatabase, SystemMySqlDatabase (string connection, string? user = null, string? password = null)
 + SystemPostgresDatabase, SystemMySqlDatabase (…, List<DbConnectionInterceptor> interceptors = [])
@@ -239,18 +245,7 @@ Migration, MigrationBuilder, TableBuilder, Migrations, MigrateOptions, Migration
 Cache, SystemCache, RedisCache, RedisConnection, Locks, SystemLocks, RedisLocks, LockTakenError
 ```
 
-What throws:
-
-```text
-a transaction that names another isolation than the open one     InvalidOperationException
-reload of a row that is gone                                     InvalidOperationException
-saveChanges by savingChanges or transactionCommitting            InvalidOperationException, as today
-a row whose tag names no class of the family                     FormatException
-```
-
-- A value the app gives a computed column is never written.
-- `sharp migrations add` writes a family's one table, with the tag's column and every class's columns, and a computed column with its SQL, stored.
-- On SQLite, each isolation runs as serializable, because one writer at a time is all it has.
+[rows.md](rows.md) lists what throws.
 
 ### Depends on
 
@@ -389,7 +384,7 @@ Nothing new.
 
 Decisions: `docs/decisions/094-reflection-calls-and-sets-members.md` names a member by a value, and stays.
 
-Designs: `an-app-keeps-its-records-in-dbcontext/design.md` brought the queries and rules, and `transactionCommitting` still judges the final state. `a-row-is-added-or-changed/design.md` brought `executeUpsert`. `php-leaves-the-compiler/design.md` moves the library into the native build, where each form works as well.
+Designs: `an-app-keeps-its-records-in-dbcontext/design.md` brought the queries and rules, and they stay. `php-leaves-the-compiler/design.md` moves the library into the native build, where each form works as well.
 
 The pool of connections is built first. It is a bug fix that makes each connection the process's, and `connectionOpened` stands on it.
 
@@ -401,7 +396,7 @@ None.
 
 ## Verification
 
-Each form has its `[Test]`s in the library, on SQLite, MySQL and PostgreSQL where the database has it. [rows.md](rows.md) lists them under `How each is tested`.
+[rows.md](rows.md) lists the tests under `How each is tested`.
 
 ## Done when
 
@@ -412,8 +407,5 @@ Each form has its `[Test]`s in the library, on SQLite, MySQL and PostgreSQL wher
 
 ## Revisions
 
-5. Nine forms, each now and after. The refreshing query, `readTransaction` and the sums are gone. `reload` is back, and `Snapshot` is an isolation.
-4. A query keeps the app's value for a column that another call changed too.
-3. A query brings a row's newest values. Sums. The list of what is left out.
-2. A saved row is read again.
-1. First version.
+6. The build writes each class's mapping, and the nine forms are part of it. `readTransaction` is back, because its body may call anything.
+5. Nine forms, each now and after. What Entity Framework's authors dropped is gone.
