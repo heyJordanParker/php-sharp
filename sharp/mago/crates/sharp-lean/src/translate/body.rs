@@ -441,7 +441,7 @@ impl<'body, 'program> Body<'body, 'program> {
         };
         let holds = self.value(condition.expression);
         self.lines.push(format!("if (!{holds}) then"));
-        self.lines.push("  throw Throwable.Thrown".to_owned());
+        self.lines.push(smt::THROW.to_owned());
         self.path = self.path.branch(condition.expression, true);
     }
 
@@ -487,7 +487,8 @@ impl<'body, 'program> Body<'body, 'program> {
             self.lines.push(format!("{}if !(← {}) then", "  ".repeat(depth), parts.join(" ")));
             depth += 1;
         }
-        self.lines.push(format!("{}throw Throwable.Thrown", "  ".repeat(depth)));
+        let _ = depth;
+        self.lines.push(smt::THROW.to_owned());
     }
 
     /// `statements` in order. The statements after an `if` whose block returns run where its condition does not hold.
@@ -785,7 +786,7 @@ impl<'body, 'program> Body<'body, 'program> {
             // A throw ends the code there with `Throwable.Thrown`, which proves nothing about a law, as an engine error
             // does. Its value, which no code reads, is a stand-in.
             Expression::Throw(_) => {
-                self.lines.push("throw Throwable.Thrown".to_owned());
+                self.lines.push(smt::THROW.to_owned());
                 "default".to_owned()
             }
             Expression::CompositeString(template) => self.template(expression, template),
@@ -957,7 +958,19 @@ impl<'body, 'program> Body<'body, 'program> {
             return None;
         }
 
-        let compared = self.operator(owner, comparison, "<=>", (lhs, rhs));
+        let held = match self.reading {
+            Some((interface, implementer)) if self.reach.same_class(interface, class) => implementer,
+            _ => class,
+        };
+        let of = names::full_name(self.reached_name(held).as_bytes());
+        let to = names::full_name(self.reached_name(owner).as_bytes());
+        let (lhs, rhs) = if of != to && self.reach.interfaces(held).iter().any(|named| self.reach.same_class(*named, owner)) {
+            let view = format!("{of}.«as {}»", to.replace(['«', '»'], ""));
+            (format!("({view} {lhs})"), format!("({view} {rhs})"))
+        } else {
+            (lhs.to_owned(), rhs.to_owned())
+        };
+        let compared = self.operator(owner, comparison, "<=>", (&lhs, &rhs));
 
         Some(match test {
             Some(test) => format!("({test} {compared} 0)"),
