@@ -2385,6 +2385,55 @@ class Joins
 }
 
 #[test]
+fn a_package_s_names_of_php_s_classes_and_interfaces() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br"<?php
+
+namespace App;
+
+use Generator;
+
+class Watcher implements \SplObserver
+{
+    public function update(\SplSubject $subject): void
+    {
+    }
+}
+
+class Named
+{
+    private static function letters(?Generator $none): string
+    {
+        return $none === null ? 'ab' : 'c';
+    }
+
+    private static function watched(\SplObserver $watcher): string
+    {
+        return \SplObserver::class;
+    }
+
+    public static function run(int $turns): string
+    {
+        return self::letters(null) . ' ' . \ArrayIterator::class . ' ' . Missing::class . ' ' . \Closure::class . ' '
+            . self::watched(new Watcher());
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(100)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) = mago_native::php::lower(&[("Named.php", &source[..])], b"App\\Named", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0), facts: Vec::new() })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    // PHP 8.5's own answer.
+    assert_eq!(String::from_utf8(output.stdout)?, "ab ArrayIterator App\\Missing Closure SplObserver\n");
+
+    Ok(())
+}
+
+#[test]
 fn a_package_s_exceptions_give_php_s_answers() -> Result<(), Box<dyn std::error::Error>> {
     let source = br"<?php
 
