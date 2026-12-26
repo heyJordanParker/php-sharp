@@ -75,7 +75,7 @@ const FUNCTIONS: &[(&str, Function)] = &[
     ("json_encode(mixed $value, int $flags=, int $depth=)", json_encode),
     ("json_decode(string $json, ?bool $associative=, int $depth=, int $flags=)", json_decode),
     ("json_validate(string $json, int $depth=, int $flags=)", json_validate),
-    ("json_last_error()", |_| Ok(Mixed::Int(JSON_FAILED.get().map_or(0, |error| error as i64)))),
+    ("json_last_error()", |_| Ok(Mixed::Int(JSON_FAILED.get().map_or(0, JsonError::code)))),
     ("json_last_error_msg()", |_| {
         Ok(written(JSON_FAILED.get().map_or("No error", JsonError::message).as_bytes().to_vec()))
     }),
@@ -1844,7 +1844,7 @@ fn json_given(given: Result<Mixed, JsonError>, flags: i64, failed: Mixed) -> Giv
         }
         Err(error) if throws && names::makes(b"JsonException") => {
             let message = Mixed::text(error.message().as_bytes());
-            let made = names::invoke_new(b"JsonException", vec![message, Mixed::Int(error as i64)]);
+            let made = names::invoke_new(b"JsonException", vec![message, Mixed::Int(error.code())]);
             // Where it is thrown already, the refusal says nothing more.
             let unthrown = if names::throw(made) { "" } else { error.message() };
 

@@ -35,20 +35,33 @@ pub const DEPTH: usize = 512;
 
 /// PHP's `json_last_error` codes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
 pub enum JsonError {
-    Depth = 1,
-    ControlCharacter = 3,
-    Syntax = 4,
-    Utf8 = 5,
-    InfOrNan = 7,
-    UnsupportedType = 8,
-    Utf16 = 10,
+    Depth,
+    ControlCharacter,
+    Syntax,
+    Utf8,
+    InfOrNan,
+    UnsupportedType,
+    Utf16,
     /// A `Secret` that was not encrypted.
     Secret(Refusal),
 }
 
 impl JsonError {
+    /// PHP's `json_last_error` code.
+    #[must_use]
+    pub fn code(self) -> i64 {
+        match self {
+            JsonError::Depth => 1,
+            JsonError::ControlCharacter => 3,
+            JsonError::Syntax => 4,
+            JsonError::Utf8 => 5,
+            JsonError::InfOrNan => 7,
+            JsonError::UnsupportedType | JsonError::Secret(_) => 8,
+            JsonError::Utf16 => 10,
+        }
+    }
+
     /// PHP's `json_last_error_msg`.
     #[must_use]
     pub fn message(self) -> &'static str {
@@ -71,7 +84,8 @@ impl JsonError {
 /// Returns the error where PHP returns false, and for an object of a class compiled code describes none of.
 pub fn json_encode(value: &Mixed, flags: u32, depth: usize) -> Result<Vec<u8>, JsonError> {
     let indent = if flags & PRETTY_PRINT == 0 { 0 } else { 4 };
-    let mut encoder = Encoder { out: Vec::with_capacity(128), flags, indent, depth, level: 0, nonfinite_null: false };
+    let out = Vec::with_capacity(128);
+    let mut encoder = Encoder { out, flags, indent, depth, level: 0, nonfinite_null: false, seal: None };
     encoder.value(value)?;
 
     Ok(encoder.out)
