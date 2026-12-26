@@ -1,8 +1,0 @@
-namespace Sharp.Analysis.Analyzer;
-
-public interface CodebaseScanHook
-{
-    List<string> targets { get; }
-
-    void scan(CodebaseScanContext context);
-}
