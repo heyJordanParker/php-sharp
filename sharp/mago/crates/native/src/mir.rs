@@ -677,4 +677,6 @@ pub enum MixedOperator {
     ShiftRight,
     /// `~` of the first value. The second is not read.
     BitwiseNot,
+    Compare,
+    Power,
 }

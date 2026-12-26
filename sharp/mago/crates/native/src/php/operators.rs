@@ -3,6 +3,7 @@
 use mago_span::HasSpan;
 use mago_syntax::cst::Access;
 use mago_syntax::cst::AssignmentOperator;
+use mago_syntax::cst::Binary;
 use mago_syntax::cst::BinaryOperator;
 use mago_syntax::cst::ClassLikeMemberSelector;
 use mago_syntax::cst::Expression;
@@ -54,6 +55,7 @@ impl Front<'_> {
             mir::Binary::BitwiseXor => MixedOperator::BitwiseXor,
             mir::Binary::ShiftLeft => MixedOperator::ShiftLeft,
             mir::Binary::ShiftRight => MixedOperator::ShiftRight,
+            mir::Binary::Power => return self.mixed(node, MixedOperator::Power, lhs, rhs),
             _ => return self.refuse(node, "This operator"),
         };
         let shift = matches!(operator, mir::Binary::ShiftLeft | mir::Binary::ShiftRight);
@@ -91,6 +93,24 @@ impl Front<'_> {
         let passed = vec![held, mir::Expression::Bool(property.is_some()), key, from];
 
         Ok(Some(mir::Expression::Runtime("sharp_look_step", Type::Mixed, passed)))
+    }
+
+    /// `<=>`, `**` and `xor`.
+    pub(super) fn other_operator(&mut self, body: &mut Body, binary: &Binary<'_>) -> Result<Value, Unsupported> {
+        if matches!(binary.operator, BinaryOperator::LowXor(_)) {
+            let lhs = Box::new(self.truth(body, binary.lhs)?);
+            let rhs = Box::new(self.truth(body, binary.rhs)?);
+
+            return Ok((mir::Expression::Binary(mir::Binary::NotEqual, Type::Bool, lhs, rhs), Type::Bool));
+        }
+        let operator = match binary.operator {
+            BinaryOperator::Spaceship(_) => MixedOperator::Compare,
+            _ => MixedOperator::Power,
+        };
+        let lhs = self.value(body, binary.lhs)?;
+        let rhs = self.value(body, binary.rhs)?;
+
+        self.mixed(binary, operator, lhs, rhs)
     }
 
     pub(super) fn bitwise_not(&self, node: &impl HasSpan, value: Value) -> Result<Value, Unsupported> {

@@ -289,6 +289,24 @@ fn float(number: &Number) -> f64 {
 }
 
 /// PHP's `+`, `-`, `*`, `/` and `%`, in the order compiled code numbers them.
+/// PHP's `**`, which gives an `int` where both are and the result fits one.
+fn power(one: &Mixed, two: &Mixed) -> Mixed {
+    if refuses(one) || refuses(two) {
+        let why = format!("Unsupported operand types: {} ** {}", names::type_name(one), names::type_name(two));
+        assert!(names::raise(b"TypeError", &why), "{why}");
+
+        return Mixed::Null;
+    }
+    let (one, two) = (number(one), number(two));
+    if let (Number::Int(one), Number::Int(two)) = (&one, &two)
+        && let Some(value) = u32::try_from(*two).ok().and_then(|two| one.checked_pow(two))
+    {
+        return Mixed::Int(value);
+    }
+
+    Mixed::Float(float(&one).powf(float(&two)))
+}
+
 /// PHP's `&`, `|`, `^`, `<<`, `>>` and `~`, which the first three and `~` run byte by byte on `string`s.
 fn bitwise(operator: u64, one: &Mixed, two: &Mixed) -> Mixed {
     let joined = |one: u8, two: u8| match operator {
@@ -465,6 +483,8 @@ pub fn operator(operator: u64, one: &Mixed, two: &Mixed) -> Mixed {
     match operator {
         0..=4 => arithmetic(operator, one, two),
         13..=18 => bitwise(operator, one, two),
+        19 => Mixed::Int(order(one, two).map_or(1, |order| order as i64)),
+        20 => power(one, two),
         5 => Mixed::Bool(one.equals(two)),
         6 => Mixed::Bool(!one.equals(two)),
         7 => Mixed::Bool(one.identical(two)),

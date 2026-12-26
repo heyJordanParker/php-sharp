@@ -2775,6 +2775,7 @@ impl<'program> Front<'program> {
                     AssignmentOperator::Multiplication(_) => Some(Some(mir::Binary::Multiply)),
                     AssignmentOperator::Modulo(_) => Some(Some(mir::Binary::Remainder)),
                     AssignmentOperator::Concat(_) => Some(None),
+                    AssignmentOperator::Exponentiation(_) => Some(Some(mir::Binary::Power)),
                     _ => match operators::bitwise_assignment(&assignment.operator) {
                         Some(operator) => Some(Some(operator)),
                         None => return self.refuse(expression, "This assignment"),
@@ -3855,15 +3856,18 @@ impl<'program> Front<'program> {
             return self.instance_of(body, binary);
         }
         let operator = match binary.operator {
-            BinaryOperator::And(_) | BinaryOperator::Or(_) => {
+            BinaryOperator::And(_) | BinaryOperator::Or(_) | BinaryOperator::LowAnd(_) | BinaryOperator::LowOr(_) => {
                 let lhs = Box::new(self.truth(body, binary.lhs)?);
                 let rhs = Box::new(self.truth(body, binary.rhs)?);
-                let joined = if matches!(binary.operator, BinaryOperator::And(_)) {
+                let joined = if matches!(binary.operator, BinaryOperator::And(_) | BinaryOperator::LowAnd(_)) {
                     mir::Expression::And(lhs, rhs)
                 } else {
                     mir::Expression::Or(lhs, rhs)
                 };
                 return Ok((joined, Type::Bool));
+            }
+            BinaryOperator::Spaceship(_) | BinaryOperator::Exponentiation(_) | BinaryOperator::LowXor(_) => {
+                return self.other_operator(body, binary);
             }
             BinaryOperator::StringConcat(_) => {
                 let lhs = self.text_of(body, binary.lhs)?;

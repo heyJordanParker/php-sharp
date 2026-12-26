@@ -5254,3 +5254,41 @@ class Box
 
     Ok(())
 }
+
+/// The line PHP 8.5 prints for the same code.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_package_s_compare_power_and_word_operators_give_php_s_answers() -> Result<(), Box<dyn std::error::Error>> {
+    let source: &[u8] = b"<?php
+
+class Sum
+{
+    public static function run(int $a): string
+    {
+        $word = 'b';
+        $line = ($a <=> 2) . ',' . ($word <=> 'c') . ',' . $a ** 2 . ',' . 2 ** -1 . ',' . 2 ** 64 . ',';
+        $line .= (int) ($a > 1 and $a < 3) . (int) ($a > 9 or $a > 1) . (int) ($a > 1 xor $a > 2) . ',';
+        $a **= 3;
+
+        return $line . $a;
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![Expression::Int(6)]);
+    let main = Function {
+        name: b"App\\Commands::main".to_vec(),
+        parameters: 0,
+        locals: Vec::new(),
+        returns: Some(Type::Int),
+        asynchronous: false,
+        yields: None,
+        body: vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(Expression::Int(0)))],
+    };
+    let (classes, mut functions) = mago_native::php::lower(&[("Sum.php", source)], b"Sum", b"run", 1)?;
+    functions.insert(0, main);
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "1,-1,36,0.5,1.844674407371E+19,010,216\n");
+
+    Ok(())
+}
