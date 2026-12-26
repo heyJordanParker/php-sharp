@@ -3335,8 +3335,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Type::Text => self.runtime.arrays.text,
             Type::Bool => self.runtime.arrays.bool,
             Type::Float => self.runtime.arrays.float,
-            // A checked value is an array already, so its holder becomes the array's.
-            Type::Array => {
+            // A checked value is an array or an object already, so its holder becomes that one's.
+            Type::Array | Type::Object => {
                 let pointer = self.context.ptr_type(AddressSpace::default());
                 return Ok(self.builder.build_int_to_ptr(word, pointer, "")?.into());
             }
