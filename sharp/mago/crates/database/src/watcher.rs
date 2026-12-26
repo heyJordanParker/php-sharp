@@ -564,8 +564,10 @@ impl NotifyWatcher for Watching {
     }
 }
 
-/// The name of the filesystem that holds `path` when its client caches a file's status and contents, so a change
-/// there reaches the operating system watcher late or not at all, as [`filesystem::of`] names it.
+/// The name of `path`'s filesystem, as [`filesystem::of`] names it, when the filesystem is shared.
+///
+/// Its client caches a file's status and contents, so a change there reaches the operating system watcher late or not
+/// at all.
 #[must_use]
 pub fn shared_filesystem(path: &Path) -> Option<&'static str> {
     match filesystem::of(path) {
