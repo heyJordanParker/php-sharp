@@ -6650,6 +6650,7 @@ cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
 import Sharp.IO.Console;
+import Sharp.Encoding.Hex;
 
 public class Commands
 {
@@ -6666,6 +6667,8 @@ public class Commands
         const read = Int.parse("-007f", 16).unwrap();
         const unread = Int.parse("12abc").ok() ?? 0;
         this.console.writeLine(`${read} ${unread}`);
+        const accented = Hex.decode("65cc81").unwrap().toText();
+        this.console.writeLine(`${accented.normalized()} ${Hex.decode("0g").ok() == null}`);
     }
 }
 SHARP
@@ -6676,6 +6679,7 @@ hi
 2 104 105
 i
 -127 0
+é true
 OUTPUT
 echo "The native program's list bytes ran as expected."
 }
