@@ -122,7 +122,8 @@ fn write(slot: &mut Slot, value: Mixed) {
 }
 
 /// The value a slot holds, read in place: the slot stays its holder, so the value is never dropped.
-pub(crate) fn borrowed(slot: &Slot) -> ManuallyDrop<Mixed> {
+#[must_use]
+pub fn borrowed(slot: &Slot) -> ManuallyDrop<Mixed> {
     let [value, tag] = through(*slot);
     ManuallyDrop::new(match tag {
         // SAFETY: the tag says what `into_slot` wrote, and the value dropped never.

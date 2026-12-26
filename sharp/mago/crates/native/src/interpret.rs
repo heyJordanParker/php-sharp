@@ -1644,7 +1644,7 @@ fn turns(
                             // SAFETY: the call gives one holder of its result.
                             unsafe { answered.take() }
                         }
-                        (By::Callable, _) => called!(callable::made(given)),
+                        (By::Callable, _) => called!(callable::made(given, b"")),
                         (By::Value, _) => {
                             let mut given = given.into_iter();
                             let callee = given.next().unwrap_or(Mixed::Null);

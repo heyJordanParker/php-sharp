@@ -436,6 +436,7 @@ fn emit<'context>(
         "sharp_offset_count",
         "sharp_call_value",
         "sharp_callable",
+        "sharp_callable_method",
         "sharp_property_set",
         "sharp_unpack",
     ];
