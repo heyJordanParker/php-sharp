@@ -1,5 +1,5 @@
 //! The `postgres` driver: PostgreSQL through tokio-postgres on the I/O thread, so a statement never blocks a request
-//! thread. A connection opens once per `SystemPostgresDatabase` and stays open. Parameters cross in text, as PDO's
+//! thread. A `SystemPostgresDatabase` borrows a connection from the process's pool until it is disposed. Parameters cross in text, as PDO's
 //! pgsql driver sends them, so the server reads each as its column's type. Rows come back in PHP's `serialize` format,
 //! each cell as PDO's pgsql driver gives it.
 
@@ -16,6 +16,7 @@ use tokio_postgres::AsyncMessage;
 use tokio_postgres::Client;
 use tokio_postgres::NoTls;
 use tokio_postgres::Row;
+use tokio_postgres::SimpleQueryMessage;
 use tokio_postgres::types::Format;
 use tokio_postgres::types::FromSql;
 use tokio_postgres::types::IsNull;
@@ -23,8 +24,9 @@ use tokio_postgres::types::ToSql;
 use tokio_postgres::types::Type;
 use tokio_postgres::types::to_sql_checked;
 
-use crate::driver::Connections;
 use crate::driver::Failure;
+use crate::driver::Pool;
+use crate::driver::Pooled;
 use crate::driver::field;
 use crate::driver::line;
 use crate::driver::serialized_float;
@@ -36,10 +38,37 @@ struct Connection {
     notifications: AsyncMutex<mpsc::UnboundedReceiver<(String, String, i32)>>,
 }
 
-static CONNECTIONS: Connections<Connection> = Connections::new();
+static CONNECTIONS: Pool<Connection> = Pool::new();
 
-fn connection(id: u64) -> Result<std::sync::Arc<Connection>, String> {
-    CONNECTIONS.get(id)
+const RESET: &str = "SELECT now() = statement_timestamp(); CLOSE ALL; SET SESSION AUTHORIZATION DEFAULT; RESET ALL; \
+    UNLISTEN *; SELECT pg_advisory_unlock_all(); DISCARD PLANS; DISCARD SEQUENCES; DISCARD TEMP";
+
+impl Pooled for Connection {
+    async fn reusable(&self) -> bool {
+        !self.client.is_closed()
+    }
+
+    /// Everything `DISCARD ALL` does but `DEALLOCATE ALL`, as Npgsql sends it on a connection that keeps prepared
+    /// statements: tokio-postgres keeps the ones it looks a type up with. Outside a transaction, this message's first
+    /// statement starts one, so their times are equal. A connection that comes back inside one is closed.
+    async fn reset(&self) -> bool {
+        let Ok(answers) = self.client.simple_query(RESET).await else {
+            return false;
+        };
+        let outside = answers.iter().find_map(|answer| match answer {
+            SimpleQueryMessage::Row(row) => row.get(0),
+            _ => None,
+        });
+        if outside != Some("t") {
+            return false;
+        }
+        let Ok(mut notifications) = self.notifications.try_lock() else {
+            return false;
+        };
+        while notifications.try_recv().is_ok() {}
+
+        true
+    }
 }
 
 /// Runs the call `payload` holds.
@@ -52,7 +81,7 @@ pub async fn run(payload: &[u8]) -> Result<Vec<u8>, String> {
     let answer = match operation {
         b"open" => open(rest).await,
         b"close" => {
-            close(id);
+            CONNECTIONS.close(id).await;
             Ok(Vec::new())
         }
         b"batch" => batch(id, rest).await,
@@ -90,7 +119,13 @@ impl From<tokio_postgres::Error> for Failure {
 }
 
 /// `open`: PDO's settings, as "host=db;dbname=shop", the user and the password, each a field.
-async fn open(mut rest: &[u8]) -> Result<Vec<u8>, Failure> {
+async fn open(rest: &[u8]) -> Result<Vec<u8>, Failure> {
+    let id = CONNECTIONS.open(rest, connect(rest)).await?;
+
+    Ok(id.to_string().into_bytes())
+}
+
+async fn connect(mut rest: &[u8]) -> Result<Connection, Failure> {
     let dsn = String::from_utf8_lossy(field(&mut rest)?).into_owned();
     let user = String::from_utf8_lossy(field(&mut rest)?).into_owned();
     let password = String::from_utf8_lossy(field(&mut rest)?).into_owned();
@@ -120,25 +155,20 @@ async fn open(mut rest: &[u8]) -> Result<Vec<u8>, Failure> {
             }
         }
     });
-    let id = CONNECTIONS.open(Connection {
+
+    Ok(Connection {
         client,
         notifications: AsyncMutex::new(receiver),
-    });
-
-    Ok(id.to_string().into_bytes())
+    })
 }
 
 fn quoted(value: &str) -> String {
     format!("'{}'", value.replace('\\', "\\\\").replace('\'', "\\'"))
 }
 
-fn close(id: u64) {
-    CONNECTIONS.close(id);
-}
-
 /// `batch`: statements with no parameters, run as one, as `LISTEN` and `BEGIN`.
 async fn batch(id: u64, rest: &[u8]) -> Result<Vec<u8>, Failure> {
-    let connection = connection(id)?;
+    let connection = CONNECTIONS.get(id)?;
     connection
         .client
         .batch_execute(&String::from_utf8_lossy(rest))
@@ -201,7 +231,7 @@ fn parameters(mut rest: &[u8]) -> Result<Vec<Parameter>, String> {
 async fn statement(operation: &[u8], id: u64, mut rest: &[u8]) -> Result<Vec<u8>, Failure> {
     let sql = numbered(&String::from_utf8_lossy(field(&mut rest)?));
     let parameters = parameters(rest)?;
-    let connection = connection(id)?;
+    let connection = CONNECTIONS.get(id)?;
     let prepared = connection.client.prepare(&sql).await?;
     let arguments: Vec<&(dyn ToSql + Sync)> =
         parameters.iter().map(|parameter| parameter as _).collect();
@@ -486,7 +516,7 @@ fn timestamp(micros: i64, zoned: bool) -> String {
 /// `wait`: the longest wait in milliseconds, empty for none. Gives the channel, the payload and the sender's process
 /// as a list, or null when none came in time.
 async fn wait(id: u64, rest: &[u8]) -> Result<Vec<u8>, Failure> {
-    let connection = connection(id)?;
+    let connection = CONNECTIONS.get(id)?;
     let mut notifications = connection.notifications.lock().await;
     let limit: Option<u64> = String::from_utf8_lossy(rest).trim().parse().ok();
     let next = match limit {
