@@ -59,6 +59,14 @@ const RUNTIME = ['value', 'throws', 'message'];
 // The errors mago reports at a construct's first line for the whole construct, by code, or by message when the code is
 // the generic `semantics`. Only these move to the `compile error` line inside the construct. A new one joins in a PR of its own.
 const MOVES = ['match-not-exhaustive', 'rejected-nullable-parameter', 'A `match` needs a `default` arm.'];
+// The codes a refusal of a type the code got wrong carries, or the parser's. No rule of the language has its own text for
+// one, so `sharp guide` has no topic a failed build could name for it. Every other code a refused line claims has one.
+const GENERAL_CODES = [
+    'incompatible-parameter-type', 'invalid-argument', 'invalid-local-assignment-value', 'invalid-property-access',
+    'invalid-property-assignment-value', 'invalid-return-statement', 'invalid-static-property-access',
+    'mixed-return-statement', 'non-existent-method', 'non-existent-property', 'parse', 'possibly-invalid-argument',
+    'possibly-undefined-array-index', 'semantics', 'syntax', 'too-few-arguments',
+];
 const SECTION = '§\d+(?:\.\d+)*|README|decision-\d{3}';
 // A type's line: attributes, then any modifier words, then the type's keyword and its name. `new class` is an object.
 const TYPE_DECLARATION = '~^(?:\[.*\]\s*)*(?:[a-z]+\s+)*(?<!\bnew\s)(?:class|struct|enum|machine|interface|event|trait|module)\s+\w|^extern\b|^module\b~';
@@ -1242,6 +1250,9 @@ function check_compile(array $example, array $reads, array $files, array $varian
             && !($kind === 'error' && preg_match('~.*`(?:[^`]*[\\\\.])?(\w+)`~s', $error['message'], $m) && preg_match('~\b' . $m[1] . '\b~', $read[$i]['bare']));
         if (($kind === 'error' && !$unreadable && !$missing) || ($kind === 'parse' && ($parse || isset($unparsed["$b:$i"])))) {
             $claimed["$b:$i"] = true;
+            if (!in_array($error['code'], GENERAL_CODES, true) && !isset(guide_codes()[$error['code']])) {
+                $problems[] = "$where is refused with `$error[code]`, which names no topic of `sharp guide`.";
+            }
         } elseif ($kind === 'error' || $kind === 'parse') {
             $problems[] = "$where expects a " . ($kind === 'parse' ? 'parse error' : 'compile error') . ", and the checker reports: $error[message]";
             $claimed["$b:$i"] ??= false;
@@ -1389,7 +1400,24 @@ function check(string $root, int $shard = 1, int $shards = 1): int
 }
 
 /**
- * The topics `sharp guide` can't print as a page: a name two headings give, and a page past 6,000 characters.
+ * The topic a failed build names for each error code, from the command's own table.
+ *
+ * @return array<string, string>
+ */
+function guide_codes(): array
+{
+    static $codes = null;
+    if ($codes === null) {
+        preg_match_all('~^    \("([a-z-]+)", "([a-z0-9-]+)"\),~m', file_get_contents(dirname(__DIR__) . '/mago/src/commands/guide.rs'), $rows);
+        $codes = array_combine($rows[1], $rows[2]);
+    }
+
+    return $codes;
+}
+
+/**
+ * The topics `sharp guide` can't print as a page: a name two headings give, and a page past 6,000 characters. And each
+ * topic a failed build names that opens with no example, or with one that is refused.
  *
  * @return list<string>
  */
@@ -1406,12 +1434,17 @@ function guide_problems(string $sharp): array
             $problems[] = "$count headings give the guide the topic $name.";
         }
     }
+    $named = array_flip(guide_codes());
     foreach (array_unique($names) as $name) {
         $page = [];
         exec(escapeshellarg($sharp) . ' guide ' . escapeshellarg($name), $page);
         $length = preg_match_all('/./su', implode("\n", $page));
         if ($length > 6000) {
             $problems[] = "`sharp guide $name` is $length characters, and a page holds 6,000. Split it with a heading.";
+        }
+        $example = preg_match('~^```\w+\n(.*?)\n```$~ms', implode("\n", $page), $first) === 1 ? $first[1] : null;
+        if (isset($named[$name]) && ($example === null || preg_match('~(?:compile|parse) error~', $example) === 1)) {
+            $problems[] = "A failed build names `sharp guide $name`, whose first example must build.";
         }
     }
 
