@@ -3919,3 +3919,48 @@ final class Days
 
     Ok(())
 }
+
+/// The line PHP 8.5 prints for the same code.
+#[test]
+fn a_compiled_package_walks_an_object_made_in_the_head_of_a_loop() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br"<?php
+namespace App;
+
+final class Bag implements \IteratorAggregate
+{
+    public function getIterator(): \Iterator { return new \ArrayIterator(['a' => 1, 'b' => 2]); }
+    public static function full(): self { return new self(); }
+}
+final class Heads
+{
+    public static function run(int $turns): string
+    {
+        $utc = new \DateTimeZone('UTC');
+        $seen = '';
+        foreach (new \DatePeriod(new \DateTime('2024-01-30', $utc), new \DateInterval('P1D'), 2) as $date) {
+            $seen .= $date->format('m-d') . ',';
+        }
+        foreach (new Bag() as $key => $value) {
+            $seen .= $key . $value;
+        }
+        foreach (Bag::full() as $key => $value) {
+            $seen .= $key . $value;
+        }
+
+        return $seen;
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(1)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) = mago_native::php::lower(&[("Heads.php", &source[..])], b"App\\Heads", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    assert_eq!(String::from_utf8(output.stdout)?, "01-30,01-31,02-01,a1b2a1b2\n");
+
+    Ok(())
+}
