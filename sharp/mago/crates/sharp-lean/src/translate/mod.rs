@@ -1242,7 +1242,8 @@ impl Translator<'_, '_> {
             }
 
             let interface = body.class_type(span, parent);
-            coercions.push(format!(";as {lean} {interface}"));
+            let view = format!("{lean}.«as {}»", interface.replace(['«', '»'], ""));
+            coercions.push(format!("(declare-fun {view} ({lean}) {interface})"));
             coerced.push(parent);
         }
 
