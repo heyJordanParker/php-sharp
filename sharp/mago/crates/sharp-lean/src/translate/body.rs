@@ -2415,7 +2415,8 @@ impl<'body, 'program> Body<'body, 'program> {
             }
             DeclarationKind::Method { overridable: false } => {}
             DeclarationKind::Method { overridable: true }
-                if self.checked.types().class_declaration(word(class)).kind == DeclarationKind::Interface =>
+                if self.checked.types().class_declaration(word(class)).kind == DeclarationKind::Interface
+                    && !self.reach.interface_laws(class).is_empty() =>
             {
                 self.implemented(class, target.name.as_bytes());
             }
