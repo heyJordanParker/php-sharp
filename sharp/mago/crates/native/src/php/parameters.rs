@@ -8,10 +8,10 @@ use mago_syntax::cst::FunctionLikeParameterList;
 use mago_syntax::cst::Variable;
 
 use super::Body;
-use super::assign;
 use super::Front;
 use super::Kind;
 use super::Unsupported;
+use super::assign;
 use super::boxed;
 use crate::mir;
 use crate::mir::Type;
