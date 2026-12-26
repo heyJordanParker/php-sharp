@@ -57,4 +57,4 @@ a sheet lies over the page       0 of 64 pass: "input#q is covered by div"
 
 ## Other engines and one of our own
 
-`a-program-opens-web-pages/measured.md` has them. Our own took 0.13 to 0.14 s for the 1,024 tests and 0.26 s for 10,240, where Chrome with new frames took 13.1 s.
+`a-program-opens-web-pages/measured.md` has them. With a new page for each test, our own took 0.20 to 0.27 s for 1,024 tests and 1.7 s for 10,240. A React page took 1.5 to 3.1 s for 1,024, and 10 to 14 ms of processor time each. Chrome with new frames took 13.1 s for 10,240.
