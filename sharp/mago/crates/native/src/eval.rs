@@ -158,6 +158,7 @@ fn slots(class: &mir::Class) -> Vec<Slot> {
         name: property.name.clone(),
         visibility: visibility_of(property.visibility),
         declared_by: property.declared_by.clone(),
+        written: property.written.clone(),
         kind: match kind {
             Type::Mixed => Kind::Any,
             Type::Bool => Kind::Bool,
