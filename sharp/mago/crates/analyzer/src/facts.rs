@@ -127,7 +127,7 @@ pub(crate) fn check_calls<'arena>(
     initializer: Option<&ConstructorInitializer<'arena>>,
     body: FunctionLikeBody<'_, 'arena>,
 ) {
-    if !context.codebase.has_conditions || !context.dialect.is_sharp() {
+    if !context.codebase.has_conditions() || !context.dialect.is_sharp() {
         return;
     }
 
