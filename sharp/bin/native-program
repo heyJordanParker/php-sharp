@@ -6684,8 +6684,11 @@ public class Commands
         Set<int>|int either = [2, 1];
         this.console.writeLine(`${either == pair} ${either == 1} ${pair != either}`);
         Map<Set<int>, string> names = [pair: "pair", [3]: "three"];
-        names[[5, 4]] = "nine";
-        this.console.writeLine(`${names[swapped] ?? "none"} ${names[[4, 5]] ?? "none"} ${names[[1]] ?? "none"}`);
+        Set<int> nine = [5, 4];
+        Set<int> turned = [4, 5];
+        Set<int> one = [1];
+        names[nine] = "nine";
+        this.console.writeLine(`${names[swapped] ?? "none"} ${names[turned] ?? "none"} ${names[one] ?? "none"}`);
         const read = Int.parse("-007f", 16).unwrap();
         const unread = Int.parse("12abc").ok() ?? 0;
         this.console.writeLine(`${read} ${unread}`);
@@ -6702,6 +6705,7 @@ hi
 i
 true false true
 true false false
+pair nine none
 -127 0
 é true
 OUTPUT
