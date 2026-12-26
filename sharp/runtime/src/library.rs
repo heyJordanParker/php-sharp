@@ -273,7 +273,7 @@ const FUNCTIONS: &[(&str, Function)] = &[
         let strict = a.get(2).is_some_and(Mixed::to_bool);
         Ok(array::array_search(at(a, 0), &array_of(at(a, 1))?, strict).unwrap_or(Mixed::Bool(false)))
     }),
-    ("range(string|int|float $start, string|int|float $end, int|float $step=)", range),
+    ("range($start, $end, int|float $step=)", range),
     ("max(mixed $value, mixed ...$values)", |a| extreme(a, std::cmp::Ordering::Greater)),
     ("min(mixed $value, mixed ...$values)", |a| extreme(a, std::cmp::Ordering::Less)),
     ("abs(int|float $num)", |a| {
