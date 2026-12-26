@@ -8240,3 +8240,69 @@ class Made
 
     Ok(())
 }
+
+#[test]
+fn a_class_s_own_file_runs_the_first_time_the_class_is_used() -> Result<(), Box<dyn std::error::Error>> {
+    let folder = tempfile::tempdir()?;
+    let parent = "<?php
+
+if (!class_exists(Base::class, false)) {
+    abstract class Base
+    {
+        public function format($word): string
+        {
+            return $this->mark($word);
+        }
+
+        abstract protected function mark($word);
+    }
+}
+";
+    let child = "<?php
+
+require PHP_VERSION_ID < 80000 ? __DIR__ . '/none.php' : __DIR__ . '/base.php';
+
+final class Loud extends Base
+{
+    protected function mark($word)
+    {
+        return $word . '!';
+    }
+}
+";
+    let made = b"<?php
+
+class Made
+{
+    public static function run(): string
+    {
+        return (new Loud())->format('a') . (new Loud())->format('b');
+    }
+}
+";
+    std::fs::write(folder.path().join("base.php"), parent)?;
+    std::fs::write(folder.path().join("Loud.php"), child)?;
+    let file = |name: &str| -> Result<String, Box<dyn std::error::Error>> {
+        Ok(folder.path().join(name).to_str().ok_or("the folder is not text")?.to_owned())
+    };
+    let (base, loud) = (file("base.php")?, file("Loud.php")?);
+    let main = Function {
+        name: b"App\\Commands::main".to_vec(),
+        parameters: 0,
+        locals: Vec::new(),
+        returns: Some(Type::Int),
+        asynchronous: false,
+        yields: None,
+        body: vec![
+            Statement::WriteLine(vec![Part::Value(Expression::Call(FunctionId(1), Vec::new()))]),
+            Statement::Return(Some(Expression::Int(0))),
+        ],
+    };
+    let sources: [(&str, &[u8]); 3] = [("Made.php", made), (&base, parent.as_bytes()), (&loud, child.as_bytes())];
+    let (classes, mut functions) = mago_native::php::lower(&sources, b"Made", b"run", 1)?;
+    functions.insert(0, main);
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "a!b!\n");
+
+    Ok(())
+}
