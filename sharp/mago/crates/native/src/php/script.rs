@@ -1159,6 +1159,23 @@ impl<'program> Front<'program> {
 
             return Ok(Some((called, Some((mir::Type::Mixed, None)))));
         }
+        // `$class::method()`, or of any other value, finds the class while the program runs.
+        if !self.script
+            && !matches!(
+                call.class,
+                Expression::Identifier(_) | Expression::Self_(_) | Expression::Static(_) | Expression::Parent(_)
+            )
+            && let ClassLikeMemberSelector::Identifier(method) = &call.method
+        {
+            (self.runs_text, self.raises, self.reflects) = (true, true, true);
+            let class = self.value_of(body, call.class, mir::Type::Mixed)?;
+            let name = super::boxed(mir::Type::Text, mir::Expression::Text(method.value.to_vec()));
+            let pair = [class, name].map(mir::Item::Next);
+            let pair = super::boxed(mir::Type::Array, mir::Expression::ArrayOf(pair.into()));
+            let called = self.spread_call(body, pair, call.argument_list.arguments.as_slice())?;
+
+            return Ok(Some((called, Some((mir::Type::Mixed, None)))));
+        }
         let (Expression::Identifier(class), ClassLikeMemberSelector::Identifier(method)) = (call.class, &call.method)
         else {
             return Ok(None);

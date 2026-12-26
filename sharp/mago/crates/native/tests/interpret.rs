@@ -8529,3 +8529,56 @@ class Voice
         Err("Trait method Soft::say has not been applied as Voice::say, because of collision with Loud::say")
     );
 }
+
+/// The line PHP 8.5 prints for the same code.
+#[test]
+fn a_compiled_call_of_a_static_method_of_a_computed_class_gives_php_s_answer() -> Result<(), Box<dyn std::error::Error>>
+{
+    let source: &[u8] = b"<?php
+
+class Tag
+{
+    public static function of(string $word, string $end = '!'): string
+    {
+        return $word . $end . ' ' . static::class;
+    }
+}
+
+class Child extends Tag
+{
+}
+
+class Provider extends Vendor\\Missing
+{
+}
+
+class Made
+{
+    public static function run(): string
+    {
+        $class = 'Tag';
+        $object = new Child();
+
+        return $class::of('a') . ', ' . $object::of('b', '?');
+    }
+}
+";
+    let main = Function {
+        name: b"App\\Commands::main".to_vec(),
+        parameters: 0,
+        locals: Vec::new(),
+        returns: Some(Type::Int),
+        asynchronous: false,
+        yields: None,
+        body: vec![
+            Statement::WriteLine(vec![Part::Value(Expression::Call(FunctionId(1), Vec::new()))]),
+            Statement::Return(Some(Expression::Int(0))),
+        ],
+    };
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"run", 1)?;
+    functions.insert(0, main);
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "a! Tag, b? Child\n");
+
+    Ok(())
+}

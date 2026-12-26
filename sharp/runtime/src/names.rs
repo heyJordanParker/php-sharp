@@ -2301,6 +2301,17 @@ pub fn call_method(method: &[u8], arguments: &[Words], from: &[u8]) -> Words {
     let Some(class) = class else {
         return failed(&missing("method", method), arguments);
     };
+    // PHP calls a static method through an object of its class, and gives it no object.
+    if let Some(held) = names.classes.get(class)
+        && held.methods.get(&folded(method)).is_some_and(|found| !found.instance)
+    {
+        let name = held.name.clone();
+        drop(names);
+        // SAFETY: the caller gives one holder of each, and the object's is done with here.
+        drop(unsafe { object.take() });
+
+        return call_static(&name, method, rest, from);
+    }
     let found = names.method(class, method, from, b"__call");
     drop(names);
 
