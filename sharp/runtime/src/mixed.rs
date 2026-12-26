@@ -485,7 +485,7 @@ pub struct Array(Reference);
 /// reads which it is from the first byte, 0 for a list, and what it holds 8 bytes in.
 #[derive(Clone)]
 #[repr(C, u8)]
-enum Store {
+pub(crate) enum Store {
     List(Elements<Mixed>),
     Table(Keyed),
 }
@@ -650,7 +650,7 @@ impl Array {
         Self(Reference::new(Store::Table(table)))
     }
 
-    fn store(&self) -> &Store {
+    pub(crate) fn store(&self) -> &Store {
         // SAFETY: an `Array` refers to an object whose body is `Store`.
         unsafe { self.0.body() }
     }

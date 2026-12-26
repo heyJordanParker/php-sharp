@@ -8,6 +8,8 @@ use crate::any::boxed;
 use crate::classes::std_class;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
+use crate::mixed::Store;
+use crate::mixed::borrowed;
 use crate::mixed::key_of;
 use crate::number;
 use crate::value::Key;
@@ -243,15 +245,17 @@ impl Encoder {
             Mixed::String(text) => self.string(text)?,
             Mixed::Array(array) => {
                 let listed = self.flags & FORCE_OBJECT == 0;
-                // A list's values are read where they are, with no holder of their own.
-                if let Some(values) = array.listed() {
-                    let entries = values.iter().zip(0..).map(|(value, at)| (Key::Word(at), value));
-                    self.entries(listed, values.len(), entries)?;
-                } else {
-                    let list = listed
-                        && array.entries().enumerate().all(|(position, (key, _))| *key == Key::Word(position as i64));
-                    let entries = array.entries().map(|(key, value)| (InPlace(key), InPlace(value)));
-                    self.entries(list, array.len(), entries)?;
+                // The values are read where they are, with no holder of their own.
+                match array.store() {
+                    Store::List(values) => {
+                        let entries = values.iter().zip(0..).map(|(value, at)| (Key::Word(at), value));
+                        self.entries(listed, values.len(), entries)?;
+                    }
+                    Store::Table(table) => {
+                        let list = listed && table.iter().zip(0..).all(|((key, _), at)| *key.held() == Key::Word(at));
+                        let entries = table.iter().map(|(key, slot)| (InPlace(key.held()), InPlace(borrowed(slot))));
+                        self.entries(list, array.len(), entries)?;
+                    }
                 }
             }
             // A `Map` is an object, and a `Set` an array, whatever they hold.
