@@ -28,7 +28,7 @@ use crate::mir::Type;
 pub(super) const MAKES: &[u8] = b"new object";
 
 /// The classes PHP itself declares to be thrown.
-const THROWN_BY_PHP: [&[u8]; 28] = [
+const THROWN_BY_PHP: [&[u8]; 29] = [
     b"Exception",
     b"ErrorException",
     b"RuntimeException",
@@ -57,6 +57,7 @@ const THROWN_BY_PHP: [&[u8]; 28] = [
     b"DateException",
     b"DateMalformedStringException",
     b"DateInvalidTimeZoneException",
+    b"DateMalformedIntervalStringException",
 ];
 
 /// The tag of an object, as sharp/runtime writes it.
