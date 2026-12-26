@@ -170,9 +170,21 @@ impl<'program> Front<'program, '_> {
     }
 
     /// The class and each class that extends it.
-    fn classes_of(&self, body: &Body<'_>, hint: &Hint<'_>, class: &[u8]) -> Result<Vec<mir::ClassId>, Unsupported> {
+    pub(super) fn classes_of(
+        &self,
+        body: &Body<'_>,
+        hint: &Hint<'_>,
+        class: &[u8],
+    ) -> Result<Vec<mir::ClassId>, Unsupported> {
         let templates = &body.tables.templates;
-        if !templates.get(class).is_some_and(|template| template.kind == Kind::Class) {
+        // A library class the program never compiles has no object, so no value is one.
+        if class.starts_with(b"sharp\\")
+            && !templates.contains_key(class)
+            && !body.tables.interfaces.contains_key(class)
+        {
+            return Ok(Vec::new());
+        }
+        if !templates.get(class).is_some_and(|template| matches!(template.kind, Kind::Class | Kind::Struct)) {
             return self.refuse(hint, "A type test of an `Any` for this type");
         }
         let mut keys: Vec<&Vec<u8>> = templates.keys().filter(|key| inheritance::is_a(templates, key, class)).collect();

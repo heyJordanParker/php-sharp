@@ -473,6 +473,7 @@ fn fallback(default: &Fallback) -> Value {
         Fallback::Text(value) => Value::Text(value.clone()),
         Fallback::EmptyList => Value::List(Vec::new()),
         Fallback::Case(class, case) => Value::Member(class.clone(), case.clone()),
+        Fallback::Made(..) => Value::Unread,
     }
 }
 
