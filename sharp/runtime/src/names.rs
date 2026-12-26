@@ -20,6 +20,7 @@ use crate::classes::reflection_class;
 use crate::classes::reflection_function;
 use crate::classes::reflection_method;
 use crate::classes::reflection_property;
+use crate::classes::sensitive_parameter_value;
 use crate::classes::std_class;
 use crate::classes::weak_map;
 use crate::classes::weak_reference;
@@ -258,6 +259,10 @@ pub(crate) struct BuiltIn {
 static NAMES: LazyLock<RwLock<Names>> = LazyLock::new(|| {
     let mut names = Names::default();
     names.declare_built_in(&reflection_class::CLASS);
+    names.declare_built_in(&reflection_class::OBJECT_CLASS);
+    names.classes.entry(folded(reflection_class::OBJECT_CLASS.name)).or_default().parent =
+        folded(reflection_class::CLASS.name);
+    names.declare_built_in(&sensitive_parameter_value::CLASS);
     names.declare_built_in(&reflection_function::CLASS);
     names.declare_built_in(&reflection_property::CLASS);
     let walked: [(&BuiltIn, &[u8]); 2] =
