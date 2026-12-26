@@ -1,6 +1,9 @@
 //! `switch`, written as one turn of a loop: the place of the first case that matches is found first, then each case
 //! from that place on runs, until a `break` leaves the loop.
 
+use mago_span::HasSpan;
+use mago_syntax::cst::Expression;
+use mago_syntax::cst::Literal;
 use mago_syntax::cst::Switch;
 use mago_syntax::cst::SwitchCase;
 
@@ -11,6 +14,22 @@ use crate::mir;
 use crate::mir::Type;
 
 impl Front<'_> {
+    /// How many loops past the innermost a `break` or a `continue` leaves.
+    pub(super) fn loops_out(&self, node: &impl HasSpan, level: Option<&Expression<'_>>) -> Result<usize, Unsupported> {
+        let written = match level {
+            None => Some(1),
+            Some(Expression::Literal(Literal::Integer(number))) => {
+                number.value.and_then(|number| usize::try_from(number).ok())
+            }
+            Some(_) => None,
+        };
+
+        match written.and_then(|levels| levels.checked_sub(1)) {
+            Some(out) => Ok(out),
+            None => self.refuse(node, "This count of loops to leave"),
+        }
+    }
+
     pub(super) fn switched(
         &mut self,
         body: &mut Body,

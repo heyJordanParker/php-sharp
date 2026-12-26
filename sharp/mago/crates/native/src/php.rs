@@ -2176,8 +2176,10 @@ impl<'program> Front<'program> {
                 }
                 written.push(echoed(mir::Expression::Text(text.to_vec())));
             }
-            Statement::Break(r#break) if r#break.level.is_none() => written.push(mir::Statement::Break(0)),
-            Statement::Continue(r#continue) if r#continue.level.is_none() => written.push(mir::Statement::Continue(0)),
+            Statement::Break(out) => written.push(mir::Statement::Break(self.loops_out(statement, out.level)?)),
+            Statement::Continue(on) => written.push(mir::Statement::Continue(self.loops_out(statement, on.level)?)),
+            Statement::Goto(goto) if self.script => written.push(mir::Statement::Goto(goto.label.value.to_vec())),
+            Statement::Label(label) if self.script => written.push(mir::Statement::Label(label.name.value.to_vec())),
             _ => return self.refuse(statement, "This statement"),
         }
 
