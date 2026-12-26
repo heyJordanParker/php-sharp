@@ -170,7 +170,7 @@ pub(crate) const STANDARD_REACHED_CLASSES: [&str; 19] = [
 
 /// The functions of PHP's root namespace the standard library's files call as `global.name(…)`, which no `extern
 /// namespace` line gives a namespace, spec section 23. In lowercase, sorted.
-pub(crate) const STANDARD_REACHED_FUNCTIONS: [&str; 185] = [
+pub(crate) const STANDARD_REACHED_FUNCTIONS: [&str; 184] = [
     "abs",
     "acos",
     "addcslashes",
@@ -270,7 +270,6 @@ pub(crate) const STANDARD_REACHED_FUNCTIONS: [&str; 185] = [
     "max",
     "mb_chr",
     "mb_convert_case",
-    "mb_convert_encoding",
     "mb_encode_mimeheader",
     "mb_lcfirst",
     "mb_ltrim",
@@ -360,7 +359,7 @@ pub(crate) const STANDARD_REACHED_FUNCTIONS: [&str; 185] = [
 
 /// The constants of PHP's root namespace the standard library's files read as `global.NAME`, which no `extern
 /// namespace` line gives a namespace, spec section 23. Sorted.
-pub(crate) const STANDARD_REACHED_CONSTANTS: [&str; 31] = [
+pub(crate) const STANDARD_REACHED_CONSTANTS: [&str; 30] = [
     "FILTER_FLAG_HOSTNAME",
     "FILTER_NULL_ON_FAILURE",
     "FILTER_VALIDATE_BOOLEAN",
@@ -373,7 +372,6 @@ pub(crate) const STANDARD_REACHED_CONSTANTS: [&str; 31] = [
     "JSON_HEX_QUOT",
     "JSON_HEX_TAG",
     "JSON_PRESERVE_ZERO_FRACTION",
-    "JSON_UNESCAPED_LINE_TERMINATORS",
     "JSON_UNESCAPED_SLASHES",
     "JSON_UNESCAPED_UNICODE",
     "MB_CASE_FOLD_SIMPLE",
