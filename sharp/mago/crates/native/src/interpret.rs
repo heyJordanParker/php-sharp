@@ -1605,30 +1605,31 @@ fn turns(
                             let base = given.next().unwrap_or(Mixed::Null);
                             names::look(base, &given.collect::<Vec<_>>(), from)
                         }
-                        (By::Property | By::Set | By::Isset | By::Remove | By::ToArray | By::ToObject | By::Iterable, _) => {
-                            match (by, given.as_slice()) {
-                                (By::Property, [held, Mixed::String(name), Mixed::String(file), Mixed::Int(line)]) => {
-                                    std_class::property(held, name, &AtomicUsize::new(0), file, || *line)
-                                }
-                                (By::Set, [held, Mixed::String(name), value]) => {
-                                    std_class::set_property(held, name, value.clone());
-                                    Mixed::Null
-                                }
-                                (By::Isset, [held, Mixed::String(name)]) => {
-                                    Mixed::Bool(std_class::isset(held, name, &AtomicUsize::new(0)))
-                                }
-                                (By::Remove, [held, Mixed::String(name)]) => {
-                                    std_class::unset(held, name);
-                                    Mixed::Null
-                                }
-                                (By::ToArray, [value]) => Mixed::Array(std_class::to_array(value)),
-                                (By::ToObject, [value]) => std_class::to_object(value),
-                                (By::Iterable, [value, Mixed::String(file), Mixed::Int(line)]) => {
-                                    std_class::iterable(value, file, *line)
-                                }
-                                _ => return Err(Fault::Form),
+                        (
+                            By::Property | By::Set | By::Isset | By::Remove | By::ToArray | By::ToObject | By::Iterable,
+                            _,
+                        ) => match (by, given.as_slice()) {
+                            (By::Property, [held, Mixed::String(name), Mixed::String(file), Mixed::Int(line)]) => {
+                                std_class::property(held, name, &AtomicUsize::new(0), file, || *line)
                             }
-                        }
+                            (By::Set, [held, Mixed::String(name), value]) => {
+                                std_class::set_property(held, name, value.clone());
+                                Mixed::Null
+                            }
+                            (By::Isset, [held, Mixed::String(name)]) => {
+                                Mixed::Bool(std_class::isset(held, name, &AtomicUsize::new(0)))
+                            }
+                            (By::Remove, [held, Mixed::String(name)]) => {
+                                std_class::unset(held, name);
+                                Mixed::Null
+                            }
+                            (By::ToArray, [value]) => Mixed::Array(std_class::to_array(value)),
+                            (By::ToObject, [value]) => std_class::to_object(value),
+                            (By::Iterable, [value, Mixed::String(file), Mixed::Int(line)]) => {
+                                std_class::iterable(value, file, *line)
+                            }
+                            _ => return Err(Fault::Form),
+                        },
                         (By::StdClass, _) => std_class::new(),
                         (By::Declare, _) => {
                             let [Mixed::Int(at)] = given.as_slice() else {
