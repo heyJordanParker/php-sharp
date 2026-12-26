@@ -233,3 +233,229 @@ int sharp_date_mktime(timelib_tzinfo *zone, long long now_at, const long long *f
 
 	return !too_far;
 }
+
+/* php_date.c's DateTime and DateTimeZone, whose objects each hold a timelib_time. A zone's holds its zone alone. */
+
+static void parse_message(char message[256], const char *text, size_t length,
+	const timelib_error_container *errors)
+{
+	const timelib_error_message *first = &errors->error_messages[0];
+
+	snprintf(message, 256, "Failed to parse time string (%.*s) at position %d (%c): %s", (int) length, text,
+		first->position,
+		first->character ? first->character : ' ', first->message);
+}
+
+/* timezone_initialize: the zone the name says, or NULL where it says none. */
+timelib_time *sharp_date_zone_new(const char *name)
+{
+	const char *tz = name;
+	int dst, not_found;
+	timelib_time *zone = timelib_time_ctor();
+
+	zone->z = timelib_parse_zone(&tz, &dst, zone, &not_found, timelib_builtin_db(), zone_read);
+	zone->dst = dst;
+	if (zone->z >= 100 * 60 * 60 || zone->z <= -100 * 60 * 60 || not_found || *tz != '\0') {
+		timelib_time_dtor(zone);
+		return NULL;
+	}
+
+	return zone;
+}
+
+/* php_date_initialize: the time the text says in the zone given, or else its own, or else the default one. NULL with
+ * the message where the text is no time. */
+timelib_time *sharp_date_new(const char *text, size_t length, long long sec, long long usec, const timelib_time *given,
+	timelib_tzinfo *fallback, char message[256])
+{
+	timelib_error_container *errors = NULL;
+	timelib_tzinfo *tzi = NULL;
+	int is_now;
+
+	if (length == 0) {
+		text = "now";
+		length = 3;
+	}
+	timelib_time *time = timelib_strtotime(text, length, &errors, timelib_builtin_db(), zone_read);
+	if (errors && errors->error_count) {
+		parse_message(message, text, length, errors);
+		timelib_error_container_dtor(errors);
+		timelib_time_dtor(time);
+		return NULL;
+	}
+	timelib_error_container_dtor(errors);
+
+	timelib_time *now = timelib_time_ctor();
+	now->zone_type = TIMELIB_ZONETYPE_ID;
+	if (given) {
+		now->zone_type = given->zone_type;
+		tzi = given->tz_info;
+		now->z = given->z;
+		now->dst = given->dst;
+		now->tz_abbr = given->tz_abbr ? timelib_strdup(given->tz_abbr) : NULL;
+	} else {
+		tzi = time->tz_info ? time->tz_info : fallback;
+	}
+	if (now->zone_type == TIMELIB_ZONETYPE_ID) {
+		now->tz_info = tzi;
+	}
+	timelib_unixtime2local(now, sec);
+	now->us = usec;
+
+	is_now = length == 3 && memcmp(text, "now", 3) == 0;
+	if (is_now) {
+		timelib_time_dtor(time);
+		return now;
+	}
+	timelib_fill_holes(time, now, TIMELIB_NO_CLONE);
+	timelib_update_ts(time, tzi);
+	timelib_update_from_sse(time);
+	time->have_relative = 0;
+	timelib_time_dtor(now);
+
+	return time;
+}
+
+/* php_date_modify: 0 with the message where the text is no time. */
+int sharp_date_modify(timelib_time *time, const char *text, size_t length, char message[256])
+{
+	timelib_error_container *errors = NULL;
+	timelib_time *said = timelib_strtotime(text, length, &errors, timelib_builtin_db(), zone_read);
+
+	if (errors && errors->error_count) {
+		parse_message(message, text, length, errors);
+		timelib_error_container_dtor(errors);
+		timelib_time_dtor(said);
+		return 0;
+	}
+	timelib_error_container_dtor(errors);
+
+	memcpy(&time->relative, &said->relative, sizeof(timelib_rel_time));
+	time->have_relative = said->have_relative;
+	time->sse_uptodate = 0;
+	if (said->y != TIMELIB_UNSET) {
+		time->y = said->y;
+	}
+	if (said->m != TIMELIB_UNSET) {
+		time->m = said->m;
+	}
+	if (said->d != TIMELIB_UNSET) {
+		time->d = said->d;
+	}
+	if (said->h != TIMELIB_UNSET) {
+		time->h = said->h;
+		time->i = said->i != TIMELIB_UNSET ? said->i : 0;
+		time->s = said->i != TIMELIB_UNSET && said->s != TIMELIB_UNSET ? said->s : 0;
+	}
+	if (said->us != TIMELIB_UNSET) {
+		time->us = said->us;
+	}
+	/* `@<timestamp>` sets the zone to UTC. */
+	if (said->y == 1970 && said->m == 1 && said->d == 1 && said->h == 0 && said->i == 0 && said->s == 0 &&
+		said->us == 0 && said->have_zone && said->zone_type == TIMELIB_ZONETYPE_OFFSET && said->z == 0 &&
+		said->dst == 0) {
+		timelib_set_timezone_from_offset(time, 0);
+	}
+	timelib_time_dtor(said);
+
+	timelib_update_ts(time, NULL);
+	timelib_update_from_sse(time);
+	time->have_relative = 0;
+	memset(&time->relative, 0, sizeof(time->relative));
+
+	return 1;
+}
+
+void sharp_date_set_date(timelib_time *time, long long year, long long month, long long day)
+{
+	time->y = year;
+	time->m = month;
+	time->d = day;
+	timelib_update_ts(time, NULL);
+}
+
+void sharp_date_set_time(timelib_time *time, long long hour, long long minute, long long second, long long usec)
+{
+	time->h = hour;
+	time->i = minute;
+	time->s = second;
+	time->us = usec;
+	timelib_update_ts(time, NULL);
+	timelib_update_from_sse(time);
+}
+
+void sharp_date_set_timestamp(timelib_time *time, long long timestamp)
+{
+	timelib_unixtime2local(time, timestamp);
+	timelib_update_ts(time, NULL);
+	time->us = 0;
+}
+
+void sharp_date_set_zone(timelib_time *time, const timelib_time *zone)
+{
+	if (zone->zone_type == TIMELIB_ZONETYPE_OFFSET) {
+		timelib_set_timezone_from_offset(time, zone->z);
+	} else if (zone->zone_type == TIMELIB_ZONETYPE_ABBR) {
+		timelib_abbr_info info = {zone->z, zone->tz_abbr, zone->dst};
+
+		timelib_set_timezone_from_abbr(time, info);
+	} else {
+		timelib_set_timezone(time, zone->tz_info);
+	}
+	timelib_unixtime2local(time, time->sse);
+}
+
+/* The zone a time is in, alone. */
+timelib_time *sharp_date_zone_of(const timelib_time *time)
+{
+	timelib_time *zone = timelib_time_ctor();
+
+	zone->zone_type = time->zone_type;
+	zone->tz_info = time->tz_info;
+	zone->z = time->z;
+	zone->dst = time->dst;
+	zone->tz_abbr = time->tz_abbr ? timelib_strdup(time->tz_abbr) : NULL;
+
+	return zone;
+}
+
+timelib_time *sharp_date_clone(const timelib_time *time)
+{
+	return timelib_time_clone((timelib_time *) time);
+}
+
+void sharp_date_free(timelib_time *time)
+{
+	timelib_time_dtor(time);
+}
+
+/* The time's instant, and its zone's offset, summer time, kind, abbreviation and name there. */
+void sharp_date_read(const timelib_time *time, long long *sse, long long *usec, long long *offset, int *dst, int *kind,
+	const char **abbreviation, const char **name, char buffer[16])
+{
+	*sse = time->sse;
+	*usec = time->us;
+	*kind = time->zone_type;
+	*offset = 0;
+	*dst = 0;
+	*abbreviation = "";
+	*name = "";
+	if (time->zone_type == TIMELIB_ZONETYPE_ID && time->tz_info) {
+		timelib_time_offset *found = timelib_get_time_zone_info(time->sse, time->tz_info);
+
+		*offset = found->offset;
+		*dst = found->is_dst;
+		strncpy(buffer, found->abbr, 15);
+		buffer[15] = 0;
+		*abbreviation = buffer;
+		*name = time->tz_info->name;
+		timelib_time_offset_dtor(found);
+	} else if (time->zone_type == TIMELIB_ZONETYPE_OFFSET) {
+		*offset = time->z;
+	} else if (time->zone_type == TIMELIB_ZONETYPE_ABBR) {
+		*offset = time->z + time->dst * 3600;
+		*dst = time->dst;
+		*abbreviation = time->tz_abbr;
+		*name = time->tz_abbr;
+	}
+}

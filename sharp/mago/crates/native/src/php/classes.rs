@@ -57,6 +57,9 @@ pub(super) fn is_runtime_class(name: &[u8]) -> bool {
 
     [
         b"AppendIterator".as_slice(),
+        b"DateTime",
+        b"DateTimeImmutable",
+        b"DateTimeZone",
         b"ArrayIterator",
         b"ArrayObject",
         b"CachingIterator",
