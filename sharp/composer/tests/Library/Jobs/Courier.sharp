@@ -27,6 +27,11 @@ public class Courier
         throw new IOException(`no courier for ${e.orderId}`);
     }
 
+    public void refuseShipment(Shipped e) on Shipped
+    {
+        throw new IOException(`no courier for ${e.orderId}`);
+    }
+
     private static void ran()
     {
         const run = Courier.whenRun;
