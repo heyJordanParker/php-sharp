@@ -3148,6 +3148,7 @@ impl<'program> Front<'program> {
     ) -> Result<Value, Unsupported> {
         if self.script && operators::loose(operator) {
             return self.loose_operator(node, operator, lhs, rhs);
+        }
         if !matches!(
             operator,
             mir::Binary::Add | mir::Binary::Subtract | mir::Binary::Multiply | mir::Binary::Remainder
