@@ -759,9 +759,19 @@ impl Front<'_> {
                 self.combined(target, operator, current, operand)?
             }
         };
-        let passed = vec![object, name, super::boxed(written.1, written.0)];
+        let mut passed = vec![object, name, super::boxed(written.1, written.0)];
         self.raises = true;
+        // Compiled code says which class it stands in, which decides the properties that are written.
+        let symbol = if self.script {
+            "sharp_property_set"
+        } else {
+            let class = &self.classes[self.class];
+            let scope = if class.name.is_empty() { &[] } else { class.full };
+            passed.push(mir::Expression::Text(scope.to_vec()));
 
-        Ok(Some(mir::Statement::Evaluate(mir::Expression::Runtime("sharp_property_set", Type::Mixed, passed))))
+            "sharp_property_write"
+        };
+
+        Ok(Some(mir::Statement::Evaluate(mir::Expression::Runtime(symbol, Type::Mixed, passed))))
     }
 }
