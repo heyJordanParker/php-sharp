@@ -39,6 +39,7 @@ use crate::statement::module::Bound;
 use crate::statement::module::Dependency;
 use crate::statement::module::TestServices;
 use crate::statement::module::fake_of;
+use crate::statement::module::real_binding;
 use crate::statement::module::real_effect;
 
 /// The method that makes a class a program, which the container builds.
@@ -65,6 +66,8 @@ const LIBRARY: &[u8] = b"sharp\\";
 pub struct Unbound {
     /// The real implementation, by its key.
     pub effect: Word,
+    /// The line a test module writes to run on it.
+    pub binding: String,
     /// What it is reached through, as the error says it, or `None` when the test class takes it itself.
     pub through: Option<String>,
     /// The namespace of the module that binds it.
@@ -184,9 +187,12 @@ fn test_of<'codebase>(
 fn refusal(codebase: &CodebaseMetadata, test: &str, at: Span, unbound: &Unbound) -> Issue {
     let class = codebase.get_class_like(unbound.effect);
     let effect = short_name(class.map_or(unbound.effect, |class| class.original_name));
+    let binding = &unbound.binding;
     let help = match class.and_then(|class| fake_of(codebase, class)) {
-        Some(fake) => format!("Bind `{fake}` in the test module, or `{effect}` to test against the real one."),
-        None => format!("Bind `{effect}` in the test module to test against the real one."),
+        Some(fake) => {
+            format!("Bind `{fake}` in the test module, or write `{binding}` there to test against the real one.")
+        }
+        None => format!("Write `{binding}` in the test module to test against the real one."),
     };
     let through = unbound.through.as_ref().map(|through| format!(", through {through}")).unwrap_or_default();
     let module = namespace_as_written(codebase, unbound.module);
@@ -439,17 +445,18 @@ impl Walk<'_, '_> {
     }
 
     /// Records the real effect the container builds when `class` is one the test's own module doesn't bind.
-    fn takes(&mut self, class: Word, bound: Bound, entry: Option<&str>) {
+    fn takes(&mut self, class: Word, bound: Bound<'_>, entry: Option<&str>) {
         let codebase = self.graph.codebase;
         if bound.by_test || codebase.get_class_like(class).and_then(|class| real_effect(codebase, class)).is_none() {
             return;
         }
-        if self.reach.unbound.iter().any(|unbound| unbound.effect == class) {
+        let binding = real_binding(codebase, bound.binding, class);
+        if self.reach.unbound.iter().any(|unbound| unbound.effect == class && unbound.binding == binding) {
             return;
         }
         let through =
             entry.map(str::to_owned).or_else(|| bound.holder.map(|holder| format!("`{}`", short_name(holder))));
-        self.reach.unbound.push(Unbound { effect: class, through, module: bound.module });
+        self.reach.unbound.push(Unbound { effect: class, binding, through, module: bound.module });
     }
 
     /// Records that `method` is called on `class`, and reaches what runs for it on each created class that is one.
