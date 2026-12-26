@@ -258,6 +258,91 @@ return $last * 2;
     Ok(())
 }
 
+#[test]
+fn an_eval_calls_by_a_computed_name_and_a_child_s_method() -> Result<(), Box<dyn std::error::Error>> {
+    let text = b"
+
+interface Node
+{
+    public function type(): string;
+}
+
+abstract class Leaf implements Node {}
+
+
+final class Number extends Leaf
+{
+    public string $unit = 'm';
+
+    public function __construct(private int $value) {}
+
+    public function type(): string
+    {
+        return 'Number';
+    }
+
+    public function value(): int
+    {
+        return $this->value;
+    }
+}
+
+abstract class Printer
+{
+    public function print(Node $node): string
+    {
+        $method = 'print' . $node->type();
+
+        return $this->{'print' . $node->type()}($node) . ' ' . $this->{$method}($node) . ' ' . $this->suffix();
+    }
+
+    protected function printNumber(Number $node): string
+    {
+        return 'number ' . $node->value();
+    }
+}
+
+final class Loud extends Printer
+{
+    protected function suffix(): string
+    {
+        return 'loudly';
+    }
+}
+
+class Printing
+{
+    private static function read(Node $node): int
+    {
+        return $node->value();
+    }
+
+    private static function unit(Node $node, Leaf $leaf): string
+    {
+        return $node->unit . $leaf->unit;
+    }
+
+    public static function run(int $turns): string
+    {
+        $out = '';
+        for ($i = 0; $i < $turns; $i++) {
+            $number = new Number($i);
+            $out = (new Loud())->print($number) . ' ' . self::read($number) . self::unit($number, $number);
+        }
+
+        return $out;
+    }
+}
+echo Printing::run(10), PHP_EOL;
+";
+    let mut output = Vec::new();
+    mago_native::eval::run(text, &mut output)?;
+
+    assert_eq!(String::from_utf8(output)?, "number 9 number 9 loudly 9mm\n");
+
+    Ok(())
+}
+
 /// A `main` that writes the number the call gives.
 #[cfg(feature = "llvm")]
 fn printing(call: Expression) -> Function {

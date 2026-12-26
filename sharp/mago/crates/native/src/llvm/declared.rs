@@ -95,11 +95,7 @@ pub(super) fn wrappers(program: &Program) -> Vec<Wrapper> {
         let gives = function.returns.iter().all(|kind| casts(*kind) || *kind == Type::Object);
         // PHP's own exceptions take another as `?Throwable`, which the trampoline checks.
         let thrown = function.name[at + 2..] == *MAKES && THROWN_BY_PHP.contains(&&function.name[..at]);
-        let accepted = taken
-            .iter()
-            .enumerate()
-            .all(|(index, kind)| casts(*kind) || (*kind == Type::Object && (index == 0 || thrown)));
-        if function.asynchronous || !gives || !accepted {
+        if function.asynchronous || !gives {
             return None;
         }
         let (class, method) = (&function.name[..at], &function.name[at + 2..]);
@@ -113,6 +109,13 @@ pub(super) fn wrappers(program: &Program) -> Vec<Wrapper> {
         let parameters = signature.map_or(&[][..], Vec::as_slice);
         // The object a method is called on comes before its parameters.
         let first = taken.len().saturating_sub(parameters.len());
+        let checked = |index: usize| parameters.get(index.checked_sub(first)?)?.object.as_ref();
+        let accepted = taken.iter().enumerate().all(|(index, kind)| {
+            casts(*kind) || (*kind == Type::Object && (index == 0 || thrown || checked(index).is_some()))
+        });
+        if !accepted {
+            return None;
+        }
         let required = parameters.iter().rposition(|held| held.default.is_none()).map_or(0, |last| last + 1);
         let least = if signature.is_some() { first + required } else { taken.len() };
         let id = if method == MAKES {
@@ -127,7 +130,10 @@ pub(super) fn wrappers(program: &Program) -> Vec<Wrapper> {
                     return parameters.get(index - first)?.default.clone();
                 }
                 let held = Expression::Local(Local(index));
-                Some(if matches!(kind, Type::Mixed | Type::Object) {
+                Some(if let Some(check) = checked(index) {
+                    let (classes, name, told) = (check.classes.clone(), check.name.clone(), check.told.clone());
+                    Expression::Instance(Box::new(held), classes, name, told)
+                } else if matches!(kind, Type::Mixed | Type::Object) {
                     held
                 } else {
                     Expression::Cast(*kind, Box::new(held))
@@ -146,11 +152,14 @@ pub(super) fn wrappers(program: &Program) -> Vec<Wrapper> {
             };
             let ending = if count == taken.len() { String::new() } else { format!("#{count}") };
 
+            let locals =
+                (0..count).map(|index| if checked(index).is_some() { Type::Mixed } else { given(taken[index]) });
+
             Function {
                 yields: None,
                 name: [b"named.", function.name.as_slice(), ending.as_bytes()].concat(),
                 parameters: count,
-                locals: taken[..count].iter().map(|kind| given(*kind)).collect(),
+                locals: locals.collect(),
                 returns: Some(Type::Mixed),
                 asynchronous: false,
                 body,

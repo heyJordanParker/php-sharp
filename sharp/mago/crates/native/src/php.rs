@@ -155,6 +155,7 @@ pub fn lower(
         closures: HashMap::default(),
         named: HashSet::default(),
         runs_text: false,
+        computed: false,
         reflects: false,
         writes: |_| (0, 0),
         raises: false,
@@ -440,6 +441,8 @@ struct Front<'program> {
     named: HashSet<Vec<u8>>,
     /// Whether the program runs text, which calls any method by name.
     runs_text: bool,
+    /// Whether a call's method is named while the program runs, so it may be any method of an object.
+    computed: bool,
     /// Whether the program describes classes by name, so every class it declares can be named and made.
     reflects: bool,
     /// Which arguments PHP's functions write, which a text asks the program it runs in.
@@ -841,7 +844,7 @@ impl<'program> Front<'program> {
     /// What each method of each used class takes of a call by name, in a program that calls by name.
     fn signatures(&mut self) -> Result<Signatures, Unsupported> {
         let mut signatures = HashMap::default();
-        if self.script || (self.named.is_empty() && !self.runs_text && !self.raises) {
+        if self.script || (self.named.is_empty() && !self.computed && !self.runs_text && !self.raises) {
             return Ok(signatures);
         }
         for place in 0..self.used.len() {
@@ -882,7 +885,8 @@ impl<'program> Front<'program> {
         let (kinds, _) = self.signature(class, method)?;
         let text = self.declaring(class, method.name.value).map_or(class, |(text, _)| text);
         let outer = self.enter((class, text));
-        let taken = self.taken_of(method.parameter_list.parameters.iter().zip(kinds));
+        let written = self.method_written(class, method);
+        let taken = self.taken_of(&written, method.parameter_list.parameters.iter().zip(kinds));
         self.enter(outer);
 
         taken
@@ -891,10 +895,16 @@ impl<'program> Front<'program> {
     /// What a call by name gives each parameter, read where the parameters are written.
     fn taken_of<'parameter>(
         &mut self,
+        of: &[u8],
         parameters: impl Iterator<Item = (&'parameter FunctionLikeParameter<'parameter>, Kind)>,
     ) -> Result<Vec<mir::Taken>, Unsupported> {
         parameters
-            .map(|(parameter, kind)| {
+            .enumerate()
+            .map(|(position, (parameter, kind))| {
+                let object = match kind {
+                    (Type::Object, Some(wanted)) => self.class_check(of, parameter, position, wanted)?,
+                    _ => None,
+                };
                 let hint = parameter.hint.as_ref();
                 // A call by name passes values, so no value passes a parameter by reference.
                 if parameter.ampersand.is_some() {
@@ -912,6 +922,7 @@ impl<'program> Front<'program> {
                     written: hint.map_or_else(Vec::new, type_written),
                     mask: hint.and_then(mask),
                     default,
+                    object,
                 })
             })
             .collect()
@@ -920,7 +931,7 @@ impl<'program> Front<'program> {
     /// Has every method a call by name can reach written, of each class that is used.
     fn reach_by_name(&mut self) -> Result<(), Unsupported> {
         self.reach_functions_by_name();
-        if self.script || (self.named.is_empty() && !self.runs_text && !self.raises) {
+        if self.script || (self.named.is_empty() && !self.computed && !self.runs_text && !self.raises) {
             return Ok(());
         }
         // A text or the runtime makes PHP's exceptions from the program's own classes, so a `catch` of the program takes them.
@@ -981,7 +992,8 @@ impl<'program> Front<'program> {
                 let private = method.modifiers.iter().any(|m| matches!(m, Modifier::Private(_)));
                 let abstracted = method.is_abstract() || matches!(method.body, MethodBody::Abstract(_));
                 // Text runs in the scope of the method that runs it, so it may call that class's private methods.
-                let called = self.runs_text || (!private && self.named.contains(&name.to_ascii_lowercase()));
+                let called =
+                    self.runs_text || self.computed || (!private && self.named.contains(&name.to_ascii_lowercase()));
                 if !abstracted && called {
                     let function = self.function_of(held, name);
                     let inherited = &mut self.used[place].inherited;
@@ -1219,14 +1231,7 @@ impl<'program> Front<'program> {
 
     /// The value of any type as an object of the class, which PHP checks while the program runs.
     fn instance(&mut self, wanted: usize, value: mir::Expression, told: &[u8]) -> Result<mir::Expression, Unsupported> {
-        let mut ids = Vec::new();
-        for declared in 0..self.classes.len() {
-            let made = !self.is_interface(declared) && self.classes[declared].enumeration.is_none();
-            if made && self.closure(declared).contains(&wanted) {
-                ids.push(self.use_class(declared)?);
-            }
-        }
-
+        let ids = self.made_of(wanted)?;
         self.raises = true;
         let name = self.classes[wanted].full.to_vec();
 
@@ -2448,17 +2453,11 @@ impl<'program> Front<'program> {
         selector: &ClassLikeMemberSelector<'_>,
         list: &ArgumentList<'_>,
     ) -> Result<(mir::Expression, Option<Kind>), Unsupported> {
-        let ClassLikeMemberSelector::Identifier(name) = selector else {
-            return self.refuse(selector, "A call of a computed method");
-        };
         let mut passed = vec![object];
         for argument in self.arguments(list.arguments.as_slice())? {
             passed.push(self.value_of(body, argument, Type::Mixed)?);
         }
-        self.named.insert(name.value.to_ascii_lowercase());
-        let name = Box::new(mir::Expression::Text(name.value.to_vec()));
-
-        Ok((mir::Expression::Named(name, passed), Some((Type::Mixed, None))))
+        Ok((self.called_on(body, selector, passed)?, Some((Type::Mixed, None))))
     }
 
     /// The class of the object an expression gives.
@@ -3272,6 +3271,9 @@ impl<'program> Front<'program> {
                 if let Some(read) = self.case_read(body, access)? {
                     return Ok(read);
                 }
+                if let Some(read) = self.child_property_read(body, access)? {
+                    return Ok(read);
+                }
                 let (object, class, index, property) = self.property(body, access)?;
                 if body.unset.contains(&index) {
                     return self.refuse(expression, "A property read before it is set");
@@ -3325,7 +3327,10 @@ impl<'program> Front<'program> {
             _ => return self.refuse(expression, "This call"),
         };
         let ClassLikeMemberSelector::Identifier(name) = selector else {
-            return self.refuse(expression, "A call of a computed method");
+            return match receiver {
+                Some(object) => self.named(body, boxed(Type::Object, object), selector, list),
+                None => self.refuse(expression, "A call of a computed method"),
+            };
         };
         if receiver.is_none() && name.value.eq_ignore_ascii_case(b"cases") && !self.cases_of(class).is_empty() {
             let id = self.use_class(class)?;
@@ -3353,7 +3358,12 @@ impl<'program> Front<'program> {
             None => self.method_of(class, name.value),
         };
         let Some((mut held, mut method)) = found else {
-            return self.refuse(expression, "A call of a method the class does not declare");
+            return match receiver {
+                Some(object) if self.declared_below(body, &object, class, name.value) => {
+                    self.named(body, boxed(Type::Object, object), selector, list)
+                }
+                _ => self.refuse(expression, "A call of a method the class does not declare"),
+            };
         };
         let is_private = |method: &Method<'_>| method.modifiers.iter().any(|m| matches!(m, Modifier::Private(_)));
         // A private method of the class being written is the one its own methods call.

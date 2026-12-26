@@ -251,7 +251,8 @@ impl Front<'_> {
             };
             let (kinds, _) = self.function_signature(class, function)?;
             let outer = self.enter((class, class));
-            let taken = self.taken_of(function.parameter_list.parameters.iter().zip(kinds));
+            let written = self.classes[class].full.to_vec();
+            let taken = self.taken_of(&written, function.parameter_list.parameters.iter().zip(kinds));
             self.enter(outer);
             signatures.push((mir::FunctionId(self.first + held), taken?));
         }

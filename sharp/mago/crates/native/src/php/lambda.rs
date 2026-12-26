@@ -161,7 +161,7 @@ impl Front<'_> {
                 None => None,
             };
             let taken = parameter.variable.name.to_vec();
-            defaults.push(mir::Taken { name: taken, written: Vec::new(), mask: None, default });
+            defaults.push(mir::Taken { name: taken, written: Vec::new(), mask: None, default, object: None });
         }
         self.lambdas.push(Lambda { class, invoke, name: name.clone(), taken: defaults });
         if !self.script {
