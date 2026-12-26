@@ -70,6 +70,7 @@ use crate::scanner::assertion_inference::infer_assertions_from_expression_body;
 use crate::scanner::attribute::scan_attribute_lists;
 use crate::scanner::docblock::apply_common_metadata_flag;
 use crate::scanner::docblock::assertion_subject_word;
+use crate::scanner::docblock::deprecation_text;
 use crate::scanner::docblock::find_most_trusted_tag;
 use crate::scanner::docblock::for_each_tag_by_ascending_trust;
 use crate::scanner::docblock::parse_docblock;
@@ -715,6 +716,10 @@ fn scan_function_like_docblock(
         };
 
         if apply_common_metadata_flag(&mut metadata.flags, &tag.value) {
+            if let Some(text) = deprecation_text(context.file, &tag.value) {
+                metadata.deprecation = Some(text);
+            }
+
             continue;
         }
 

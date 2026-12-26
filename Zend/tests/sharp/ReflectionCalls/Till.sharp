@@ -17,7 +17,7 @@ public class Till
 
     public static string kind() => "till";
 
-    internal int near() => 9;
+    internal int near() => this.secret() + 2;
 
     protected int guarded() => 8;
 

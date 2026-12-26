@@ -22,15 +22,15 @@ public class ShapedLists
                 [int a, int b] => a + b,
                 default => 0,
             }}`,
-            `an int-keyed shape matches [int a, ...List<int> rest]: ${match (Pivot.pair()) {
+            `an int-keyed shape matches [int a, ...List<int> rest]: ${match (ShapedLists.opaque(Pivot.pair())) {
                 [int a, ...List<int> rest] => a + rest.count(),
                 default => -1,
             }}`,
-            `a tuple matches [int a, ...List<int> rest]: ${match (tuple) {
+            `a tuple matches [int a, ...List<int> rest]: ${match (ShapedLists.opaque(tuple)) {
                 [int a, ...List<int> rest] => a + rest.count(),
                 default => -1,
             }}`,
-            `an arm after one every tuple matches never runs: ${match (tuple) {
+            `an arm after one every tuple matches never runs: ${match (ShapedLists.opaque(tuple)) {
                 [int a, ...List<int> rest] => a,
                 [int a, int b] => -b,
                 default => -1,
@@ -45,4 +45,6 @@ public class ShapedLists
  ))}`,
         ];
     }
+
+    private static Any? opaque(Any? value) => value;
 }

@@ -82,6 +82,7 @@ use crate::scanner::attribute::get_attribute_flags;
 use crate::scanner::attribute::scan_attribute_lists;
 use crate::scanner::class_like_constant::scan_class_like_constants;
 use crate::scanner::docblock::apply_common_metadata_flag;
+use crate::scanner::docblock::deprecation_text;
 use crate::scanner::docblock::parse_docblock;
 use crate::scanner::docblock::parse_docblock_trivia;
 use crate::scanner::enum_case::scan_enum_case;
@@ -990,6 +991,10 @@ fn scan_class_like<'arena>(
 
         for tag in document.tags() {
             if apply_common_metadata_flag(&mut class_like_metadata.flags, &tag.value) {
+                if let Some(text) = deprecation_text(context.file, &tag.value) {
+                    class_like_metadata.deprecation = Some(text);
+                }
+
                 continue;
             }
 
@@ -2528,6 +2533,7 @@ fn create_static_method(
         writes_this: false,
         closed_test: false,
         flags: MetadataFlags::POPULATED,
+        deprecation: None,
         version_constraint: crate::metadata::version_constraint::VersionConstraint::unconstrained(),
     }
 }
