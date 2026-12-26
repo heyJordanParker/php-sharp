@@ -535,10 +535,14 @@ release_takes_its_land_runs_commit() {
   git -C "$seed" -c user.name=check -c user.email=check@example.com commit -q --allow-empty -m side
   side="$(git -C "$seed" rev-parse HEAD)"
   git -C "$seed" push -q "$origin" HEAD:refs/heads/land/side
-  for run in "1 success $released" "2 success $held" "3 success $older" "4 success $side" "5 failure $released"; do
+  for run in "1 success $released" "2 success $held" "3 success $older" "4 success $side" "5 failure $released" \
+    "6 success $released"; do
     read -r run case commit <<< "$run"
     printf '{"path":".github/workflows/sharp.yml","conclusion":"%s","head_branch":"land/th_check","head_sha":"%s"}\n' \
       "$case" "$commit" > "$folder/runs/$run"
+    if [[ $run != 6 ]]; then
+      git -C "$seed" push -q "$origin" "$commit:refs/heads/release/$run"
+    fi
   done
   # shellcheck disable=SC2016 # The program is the stand-in gh's own, whose variables the shell must not expand.
   printf '%s\n' '#!/usr/bin/env bash' 'set -eu' \
@@ -559,7 +563,7 @@ release_takes_its_land_runs_commit() {
     echo "release.yml has no step that checks out the commit its land run checked." >&2
     return 1
   fi
-  for case in "1 $released" "2 $held" "3 refused" "4 refused" "5 refused"; do
+  for case in "1 $released" "2 $held" "3 refused" "4 refused" "5 refused" "6 refused"; do
     read -r run commit <<< "$case"
     git clone -q --depth 1 --branch master "file://$origin" "$folder/checkout-$run"
     mkdir -p "$folder/checkout-$run/sharp/bin"
@@ -579,6 +583,86 @@ release_takes_its_land_runs_commit() {
       return 1
     fi
   done
+  if ! grep -qF 'sharp/bin/release 6' "$folder/step-6.log"; then
+    echo "release.yml refused land run 6, which has no release branch, without naming the command to run:" >&2
+    tail -n 12 "$folder/step-6.log" >&2
+    return 1
+  fi
+}
+# sharp/bin/release on a fixture origin, with a gh that records the workflow it starts: a passed land run on master
+# gets its release branch and one start, also the second time, and a failed run or one off master gets neither.
+release_starts_on_a_branch_at_its_commit() {
+  local folder="$TMPDIR/release-start" origin seed released side case run commit conclusion
+  mkdir -p "$folder/bin" "$folder/runs"
+  origin="$folder/origin.git"
+  seed="$folder/seed"
+  git init -q --bare "$origin"
+  git init -q "$seed"
+  git -C "$seed" -c user.name=check -c user.email=check@example.com commit -q --allow-empty -m released
+  released="$(git -C "$seed" rev-parse HEAD)"
+  git -C "$seed" -c user.name=check -c user.email=check@example.com commit -q --allow-empty -m side
+  side="$(git -C "$seed" rev-parse HEAD)"
+  git -C "$seed" push -q "$origin" "$released:refs/heads/master" "$side:refs/heads/land/side"
+  for case in "1 success $released" "2 failure $released" "3 success $side"; do
+    read -r run conclusion commit <<< "$case"
+    printf '{"path":".github/workflows/sharp.yml","conclusion":"%s","head_branch":"land/th_check","head_sha":"%s"}\n' \
+      "$conclusion" "$commit" > "$folder/runs/$run"
+  done
+  # shellcheck disable=SC2016 # The program is the stand-in gh's own, whose variables the shell must not expand.
+  printf '%s\n' '#!/usr/bin/env bash' 'set -eu' \
+    'if [[ $1 == api ]]; then jq -r "$4" < "$RUNS/${2##*/}"; else echo "$*" >> "$STARTS"; fi' > "$folder/bin/gh"
+  chmod +x "$folder/bin/gh"
+  git clone -q "$origin" "$folder/checkout"
+  mkdir -p "$folder/checkout/sharp/bin"
+  cp "$root/sharp/bin/network" "$root/sharp/bin/release" "$folder/checkout/sharp/bin/"
+  : > "$folder/starts"
+  for run in 1 1 2 3; do
+    if PATH="$folder/bin:$PATH" RUNS="$folder/runs" STARTS="$folder/starts" __SHARP_TEST_FIXED_RETRY_SLEEP_MS=0 \
+      "$folder/checkout/sharp/bin/release" "$run" > "$folder/release-$run.log" 2>&1; then
+      case=started
+    else
+      case=refused
+    fi
+    if [[ $run == 1 && $case == refused || $run != 1 && $case == started ]]; then
+      echo "sharp/bin/release $run was $case, and printed:" >&2
+      tail -n 12 "$folder/release-$run.log" >&2
+      return 1
+    fi
+  done
+  if [[ $(git -C "$origin" for-each-ref --format='%(refname) %(objectname)' refs/heads/release) \
+    != "refs/heads/release/1 $released" ]]; then
+    echo "sharp/bin/release left these release branches, not release/1 alone at $released:" >&2
+    git -C "$origin" for-each-ref refs/heads/release >&2
+    return 1
+  fi
+  if [[ $(< "$folder/starts") != $'workflow run release.yml --ref master -f land=1\nworkflow run release.yml --ref master -f land=1' ]]; then
+    echo "sharp/bin/release should have started land run 1 twice, and nothing else, and started:" >&2
+    cat "$folder/starts" >&2
+    return 1
+  fi
+}
+# PUBLISH deletes the release's branch once the release is public and production holds its commit.
+publish_deletes_the_release_branch() {
+  local folder="$TMPDIR/release-branch"
+  mkdir -p "$folder/bin" "$folder/checkout/sharp/bin"
+  cp "$root/sharp/bin/network" "$folder/checkout/sharp/bin/"
+  # shellcheck disable=SC2016 # The program is the stand-in gh's own, whose variables the shell must not expand.
+  printf '%s\n' '#!/usr/bin/env bash' 'echo "$*" >> "$CALLS"' > "$folder/bin/gh"
+  chmod +x "$folder/bin/gh"
+  awk '
+    /^      - name: Delete the release.s branch$/ { found = 1; next }
+    found && /^        run: / { sub(/^        run: /, ""); print; exit }
+  ' "$root/.github/workflows/release.yml" > "$folder/step.sh"
+  if [[ ! -s $folder/step.sh ]]; then
+    echo "release.yml has no step that deletes the release's branch." >&2
+    return 1
+  fi
+  (cd "$folder/checkout" && PATH="$folder/bin:$PATH" CALLS="$folder/calls" LAND=7 GITHUB_REPOSITORY=example/repository \
+    bash -eo pipefail "$folder/step.sh")
+  if [[ $(< "$folder/calls") != 'api -X DELETE repos/example/repository/git/refs/heads/release/7' ]]; then
+    echo "release.yml's step that deletes the release's branch called gh with: $(< "$folder/calls")" >&2
+    return 1
+  fi
 }
 # PUBLISH moves production to the released commit from its checkout of that commit alone, at depth 1, which holds no
 # copy of the commit production held: v0.24.14's git push was refused with "(fetch first)" (#3087). The step runs in such
@@ -2059,6 +2143,8 @@ gate_workflows() {
   step sparse_checkouts_suit_their_mode
   step release_takes_its_land_run_as_input
   step release_takes_its_land_runs_commit
+  step release_starts_on_a_branch_at_its_commit
+  step publish_deletes_the_release_branch
   step release_failure_deletes_only_its_own_draft
   step publish_moves_production_without_its_history
   step workflow_steps_run_scripts_from_the_root
