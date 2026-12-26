@@ -157,7 +157,7 @@ pub(super) const PROGRAM: &[(&str, Function)] = &[
 
         Ok(Mixed::Null)
     }),
-    ("posix_isatty(int $file_descriptor)", |a| Ok(Mixed::Bool(process::posix_isatty(int(at(a, 0)))))),
+    ("posix_isatty(?int $file_descriptor)", |a| Ok(Mixed::Bool(process::posix_isatty(int(at(a, 0)))))),
     ("inet_pton(string $ip)", |a| {
         let address = network::inet_pton(&bytes(at(a, 0))).map_err(value_error)?;
 
