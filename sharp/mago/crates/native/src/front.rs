@@ -8077,7 +8077,7 @@ impl<'program, 'check> Front<'program, 'check> {
 
             return Ok(if negated { mir::Expression::Unary(mir::Unary::Not, Box::new(test)) } else { test });
         }
-        let Pattern::Type(TypePattern { hint, fields: None, properties: None, variable }) = pattern else {
+        let Pattern::Type(TypePattern { hint, fields: None, properties: None, variable }) = inner else {
             return self.refuse(expression, "An `is` of other than an `Any`");
         };
         // A test of a `T?` for `T` is a test that it holds a value.
@@ -8120,6 +8120,11 @@ impl<'program, 'check> Front<'program, 'check> {
             } else if let Some(scope) = body.scopes.last_mut() {
                 scope.insert(name, held);
             }
+        }
+
+        // `is not T name` holds the value too, for the code that runs where the test is false.
+        if negated {
+            found = mir::Expression::Unary(mir::Unary::Not, Box::new(found));
         }
 
         Ok(mir::Expression::Then(Box::new(assigned), Box::new(found)))
