@@ -435,6 +435,8 @@ fn emit<'context>(
         "sharp_offset_unset",
         "sharp_offset_count",
         "sharp_call_value",
+        "sharp_call_spread",
+        "sharp_spread",
         "sharp_property",
         "sharp_property_isset",
         "sharp_callable",
@@ -2922,7 +2924,13 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 // These throw, and their result has no place for what they threw: `exit` throws a request's end.
                 if matches!(
                     *symbol,
-                    "sharp_property_set" | "sharp_unpack" | "sharp_constant" | "sharp_define" | "sharp_exit"
+                    "sharp_property_set"
+                        | "sharp_unpack"
+                        | "sharp_constant"
+                        | "sharp_define"
+                        | "sharp_exit"
+                        | "sharp_spread"
+                        | "sharp_call_spread"
                 ) || symbol.starts_with("sharp_offset_")
                 {
                     self.crossed()?;

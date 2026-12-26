@@ -160,6 +160,18 @@ impl Front<'_> {
         told: &[u8],
     ) -> Result<mir::Expression, Unsupported> {
         let source = self.value_of(body, source, Type::Mixed)?;
+
+        self.spread_checked(body, parameter, source, told)
+    }
+
+    /// The array, each of its values checked against the parameter's type.
+    fn spread_checked(
+        &mut self,
+        body: &mut Body,
+        parameter: &FunctionLikeParameter<'_>,
+        source: mir::Expression,
+        told: &[u8],
+    ) -> Result<mir::Expression, Unsupported> {
         let Some(mask) = self.check_of(parameter.hint.as_ref()) else {
             return Ok(source);
         };
@@ -180,6 +192,114 @@ impl Front<'_> {
         let left = boxed(Type::Array, mir::Expression::Local(checked));
 
         Ok(mir::Expression::Around(walk, Box::new(left), Vec::new()))
+    }
+
+    /// The array of every argument of a call that spreads one, with its string keys as PHP's unpacking keeps them.
+    pub(super) fn spread_arguments(
+        &mut self,
+        body: &mut Body,
+        arguments: &[Argument<'_>],
+    ) -> Result<mir::Expression, Unsupported> {
+        let mut items = Vec::with_capacity(arguments.len());
+        for argument in arguments {
+            items.push(match argument {
+                Argument::Positional(one) => {
+                    let value = self.value_of(body, one.value, Type::Mixed)?;
+                    if one.ellipsis.is_none() { mir::Item::Next(value) } else { mir::Item::Spread(value) }
+                }
+                Argument::Named(_) => return self.refuse(argument, "A named argument beside a spread one"),
+            });
+        }
+
+        Ok(mir::Expression::ArrayOf(items))
+    }
+
+    /// A call by name of a value, whose spread arguments the runtime puts in the order of what it calls.
+    pub(super) fn spread_call(
+        &mut self,
+        body: &mut Body,
+        callee: mir::Expression,
+        arguments: &[Argument<'_>],
+    ) -> Result<mir::Expression, Unsupported> {
+        let spread = boxed(Type::Array, self.spread_arguments(body, arguments)?);
+        let from = self.classes.get(self.class).map_or(b"".as_slice(), |class| class.full).to_vec();
+        (self.runs_text, self.raises) = (true, true);
+        let passed = vec![callee, spread, mir::Expression::Text(from)];
+
+        Ok(mir::Expression::Runtime("sharp_call_spread", Type::Mixed, passed))
+    }
+
+    /// What a call that spreads an array into parameters gives each of them: the runtime puts the arguments in the
+    /// parameters' order, and each parameter it gives none takes its default.
+    pub(super) fn spread_passed(
+        &mut self,
+        body: &mut Body,
+        node: &Expression<'_>,
+        list: &FunctionLikeParameterList<'_>,
+        kinds: &[Kind],
+        written: &[u8],
+        names: (usize, usize),
+        arguments: &[Argument<'_>],
+    ) -> Result<Vec<mir::Expression>, Unsupported> {
+        let mut signature = written.to_vec();
+        for parameter in list.parameters.iter() {
+            if parameter.ampersand.is_some() {
+                return self.refuse(node, "A spread argument into a parameter by reference");
+            }
+            signature.push(b'\n');
+            if parameter.ellipsis.is_some() {
+                signature.extend_from_slice(b"...");
+            }
+            signature.extend_from_slice(parameter.variable.name);
+            let optional = parameter.default_value.is_some() || parameter.ellipsis.is_some();
+            signature.extend_from_slice(if optional { b"\t1" } else { b"\t0" });
+        }
+        let spread = boxed(Type::Array, self.spread_arguments(body, arguments)?);
+        let given = body.temporary((Type::Mixed, None));
+        self.raises = true;
+        let ordered = vec![mir::Expression::Text(signature), spread];
+        let ordered = mir::Expression::Runtime("sharp_spread", Type::Mixed, ordered);
+        let mut setup = vec![mir::Statement::Set(given, ordered)];
+        let mut values = Vec::with_capacity(kinds.len());
+        for (position, (parameter, &(kind, class))) in list.parameters.iter().zip(kinds).enumerate() {
+            let at = i64::try_from(position).map_err(|_| self.unsupported("This many parameters"))?;
+            let read = |symbol, returns| {
+                let taken = vec![mir::Expression::Local(given), mir::Expression::Int(at)];
+                mir::Expression::Runtime(symbol, returns, taken)
+            };
+            let told = super::told_argument(written, parameter, position);
+            let outer = self.enter(names);
+            let value = if parameter.ellipsis.is_some() {
+                let rest = read("sharp_spread_get", Type::Mixed);
+                let rest = mir::Expression::Cast(Type::Array, Box::new(rest));
+                self.spread_checked(body, parameter, rest, &told)
+            } else {
+                let one = read("sharp_spread_get", Type::Mixed);
+                let one = match (self.check_of(parameter.hint.as_ref()), kind, class) {
+                    (_, Type::Object, Some(wanted)) => self.instance(wanted, one, &told),
+                    (Some(mask), Type::Mixed, _) => Ok(self.check(mask, one, &told)),
+                    _ => self.coerced(node, (one, Type::Mixed), kind, &told),
+                };
+                match (&parameter.default_value, one) {
+                    (Some(default), Ok(one)) => {
+                        let otherwise = self.value_as(body, default.value, (kind, class), super::UNTOLD);
+                        let there = Box::new(read("sharp_spread_has", Type::Bool));
+                        otherwise
+                            .map(|otherwise| mir::Expression::Conditional(there, Box::new(one), Box::new(otherwise)))
+                    }
+                    (_, one) => one,
+                }
+            };
+            self.enter(outer);
+            values.push(value?);
+        }
+        let Some(first) = values.first_mut() else {
+            return self.refuse(node, "A spread argument into a call that takes none");
+        };
+        let value = std::mem::replace(first, mir::Expression::Int(0));
+        *first = mir::Expression::Around(std::mem::take(&mut setup), Box::new(value), Vec::new());
+
+        Ok(values)
     }
 
     /// The expression a call gives each of the parameters, in their order, or none where it leaves one to its default.
@@ -254,6 +374,11 @@ impl Front<'_> {
 
         Ok(mir::Expression::ArrayOf(items))
     }
+}
+
+/// Whether one of the arguments spreads an array.
+pub(super) fn spreads(arguments: &[Argument<'_>]) -> bool {
+    arguments.iter().any(|argument| matches!(argument, Argument::Positional(one) if one.ellipsis.is_some()))
 }
 
 /// Whether naming the place runs no code, whenever it is named.

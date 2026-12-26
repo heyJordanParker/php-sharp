@@ -4029,8 +4029,7 @@ final class Places
     let text = Expression::Call(FunctionId(1), vec![int(1)]);
     let main =
         main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
-    let (classes, mut functions) =
-        mago_native::php::lower(&[("Places.php", &source[..])], b"App\\Places", b"run", 1)?;
+    let (classes, mut functions) = mago_native::php::lower(&[("Places.php", &source[..])], b"App\\Places", b"run", 1)?;
     functions.insert(0, main);
 
     let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
@@ -4088,8 +4087,7 @@ final class Absent
     let text = Expression::Call(FunctionId(1), vec![int(1)]);
     let main =
         main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
-    let (classes, mut functions) =
-        mago_native::php::lower(&[("Absent.php", &source[..])], b"App\\Absent", b"run", 1)?;
+    let (classes, mut functions) = mago_native::php::lower(&[("Absent.php", &source[..])], b"App\\Absent", b"run", 1)?;
     functions.insert(0, main);
 
     let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
@@ -4146,14 +4144,73 @@ final class Tally
     let text = Expression::Call(FunctionId(1), vec![int(1)]);
     let main =
         main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
-    let (classes, mut functions) =
-        mago_native::php::lower(&[("Tally.php", &source[..])], b"App\\Tally", b"run", 1)?;
+    let (classes, mut functions) = mago_native::php::lower(&[("Tally.php", &source[..])], b"App\\Tally", b"run", 1)?;
     functions.insert(0, main);
 
     let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     assert_eq!(String::from_utf8(output.stdout)?, "1234 12 77 xxx.xxx.. 4 121 121\n");
+
+    Ok(())
+}
+
+/// The line PHP 8.5 prints for the same code.
+#[test]
+fn a_compiled_package_spreads_arguments_as_php_does() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br#"<?php
+namespace App;
+
+function joined(string $a, int $b = 7, string ...$rest): string { return "$a$b" . implode(',', $rest); }
+class Format
+{
+    public function __construct(public string $a = '', public string $b = 'b') {}
+    public function pair(string $a, string $b = '-'): string { return $a . $b; }
+    public static function of(int $x, float $y = 1.5): string { return "$x/$y"; }
+    public function sum(int $first, int ...$more): int { return $first + array_sum($more); }
+}
+class Wide extends Format {}
+final class Spreads
+{
+    public static function run(int $turns): string
+    {
+        $format = new Format();
+        $seen = $format->pair(...['x', 'y']) . $format->pair(...['x']) . $format->pair(...['b' => 'B', 'a' => 'A']);
+        $seen .= ' ' . Format::of(...[3]) . ' ' . Format::of(...['y' => 2, 'x' => 1]);
+        $seen .= ' ' . $format->sum(...[1, 2, 3]) . $format->sum(1, ...[4, 5]);
+        $seen .= ' ' . joined(...['a']) . joined(...['a', 2, 'c', 'd']) . ' ' . (new Format(...['p']))->b;
+        $call = fn(string $a, string $b = '!') => $a . $b;
+        $method = 'pair';
+        $seen .= ' ' . $call(...['q']) . $call(...['b' => '2', 'a' => '1']) . $format->$method(...['m', 'n']);
+        $seen .= ' ' . (new Wide())->{$method}(...['w']) . sprintf(...['%s-%s', 'u', 'v']);
+        $named = [Format::class, 'of'];
+        $seen .= ' ' . $named(...[2, 3]);
+        foreach ([fn() => $format->pair(...[]), fn() => $format->pair(...['c' => 1]), fn() => Format::of(...['no'])] as $fails) {
+            try {
+                $fails();
+            } catch (\Error $error) {
+                $seen .= ' ' . get_class($error) . ': ' . preg_replace('/, called in .*/', '', preg_replace('/ passed in .* and /', ' passed and ', $error->getMessage())) . ';';
+            }
+        }
+
+        return $seen;
+    }
+}
+"#;
+    let text = Expression::Call(FunctionId(1), vec![int(1)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) =
+        mago_native::php::lower(&[("Spreads.php", &source[..])], b"App\\Spreads", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stdout));
+    assert_eq!(
+        String::from_utf8(output.stdout)?,
+        "xyx-AB 3/1.5 1/2 610 a7a2c,d b q!12mn w-u-v 2/3 ArgumentCountError: Too few arguments to function App\\Format::pair(), 0 passed and at least 1 expected; Error: Unknown named parameter $c; TypeError: App\\Format::of(): Argument #1 ($x) must be of type int, string given;\n"
+    );
 
     Ok(())
 }

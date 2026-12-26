@@ -2794,6 +2794,28 @@ impl<'program> Front<'program> {
         selector: &ClassLikeMemberSelector<'_>,
         list: &ArgumentList<'_>,
     ) -> Result<(mir::Expression, Option<Kind>), Unsupported> {
+        if parameters::spreads(list.arguments.as_slice()) {
+            let name = match selector {
+                ClassLikeMemberSelector::Identifier(name) => {
+                    self.named.insert(name.value.to_ascii_lowercase());
+                    mir::Expression::Text(name.value.to_vec())
+                }
+                ClassLikeMemberSelector::Variable(held) => {
+                    self.computed = true;
+                    self.value_of(body, &Expression::Variable(held.clone()), Type::Text)?
+                }
+                ClassLikeMemberSelector::Expression(braced) => {
+                    self.computed = true;
+                    self.value_of(body, braced.expression, Type::Text)?
+                }
+                _ => return self.refuse(selector, "A call of a computed method"),
+            };
+            let pair = [object, boxed(Type::Text, name)].map(mir::Item::Next);
+            let pair = boxed(Type::Array, mir::Expression::ArrayOf(pair.into()));
+            let called = self.spread_call(body, pair, list.arguments.as_slice())?;
+
+            return Ok((called, Some((Type::Mixed, None))));
+        }
         let mut passed = vec![object];
         for argument in self.arguments(list.arguments.as_slice())? {
             passed.push(self.value_of(body, argument, Type::Mixed)?);
@@ -3933,6 +3955,20 @@ impl<'program> Front<'program> {
     ) -> Result<Vec<mir::Expression>, Unsupported> {
         let last = method
             .and_then(|(_, method)| method.parameter_list.parameters.iter().nth(parameters.len().checked_sub(1)?));
+        if let Some((class, method)) = method
+            && parameters::spreads(
+                &arguments[..arguments.len().min(
+                    method.parameter_list.parameters.len()
+                        - usize::from(last.is_some_and(|last| last.ellipsis.is_some())),
+                )],
+            )
+        {
+            let of = self.method_written(class, method);
+            let text = self.declaring(class, method.name.value).map_or(class, |(text, _)| text);
+            let taken = &method.parameter_list;
+
+            return self.spread_passed(body, node, taken, parameters, &of, (class, text), arguments);
+        }
         if let Some(last) = last.filter(|last| last.ellipsis.is_some())
             && let Some((class, method)) = method
         {
@@ -4061,6 +4097,17 @@ impl<'program> Front<'program> {
         expression: &Expression<'_>,
         call: &FunctionCall<'_>,
     ) -> Result<Value, Unsupported> {
+        let written = call.argument_list.arguments.as_slice();
+        if parameters::spreads(written) {
+            let callee = match call.function {
+                Expression::Identifier(name) => {
+                    let name = name.value().strip_prefix(b"\\").unwrap_or(name.value()).to_vec();
+                    boxed(Type::Text, mir::Expression::Text(name))
+                }
+                computed => self.value_of(body, computed, Type::Mixed)?,
+            };
+            return Ok((self.spread_call(body, callee, written)?, Type::Mixed));
+        }
         let Expression::Identifier(name) = call.function else {
             let arguments = self.arguments(call.argument_list.arguments.as_slice())?;
             return self.value_call(body, call.function, &arguments);

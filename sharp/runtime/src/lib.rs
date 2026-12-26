@@ -71,6 +71,7 @@ pub mod shared;
 pub mod signal;
 pub mod socket;
 pub mod sort;
+pub mod spread;
 pub mod statics;
 pub mod stream;
 pub mod string;

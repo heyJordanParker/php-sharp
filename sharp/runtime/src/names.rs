@@ -77,6 +77,11 @@ impl Words {
         Self { word: header as u64, tag: crate::mixed::OBJECT }
     }
 
+    /// The value these words hold, whose holder stays theirs.
+    pub(crate) fn lent(&self) -> std::mem::ManuallyDrop<Mixed> {
+        crate::mixed::borrowed(&[self.word, self.tag])
+    }
+
     /// The value, with the holder these words had.
     ///
     /// # Safety
@@ -2415,6 +2420,89 @@ pub unsafe extern "C" fn sharp_call_value(arguments: *const Words, count: usize,
 
         Mixed::Null
     }))
+}
+
+/// A call of a value whose arguments spread an array: in order, and by name for a string key.
+///
+/// # Safety
+///
+/// `callee` and `arguments` each point at one value.
+///
+/// # Panics
+///
+/// Panics where PHP throws and the program has no compiled `Error`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_call_spread(callee: *const Words, arguments: *const Words, from: Text) -> Words {
+    let from = std::mem::ManuallyDrop::new(from);
+    // SAFETY: the caller's contract above.
+    let [callee, arguments] = [callee, arguments].map(|held| unsafe { &*held });
+    let callee = (*callee.lent()).clone();
+    let Mixed::Array(arguments) = (*arguments.lent()).clone() else {
+        return Words::new(Mixed::Null);
+    };
+    crate::library::declare();
+    let passed = if arguments.iter().all(|(key, _)| matches!(key, Key::Word(_))) {
+        arguments.iter().map(|(_, value)| value).collect()
+    } else {
+        match by_name(&callee, &arguments) {
+            Some(passed) => passed,
+            None => return Words::new(Mixed::Null),
+        }
+    };
+
+    Words::new(call_from(&callee, passed, &from, &from).unwrap_or_else(|| {
+        assert!(raise(b"error", "Value not callable"), "Value not callable");
+
+        Mixed::Null
+    }))
+}
+
+/// The arguments in the order of what the value calls, or none where PHP throws for them, which this then has.
+fn by_name(callee: &Mixed, arguments: &Array) -> Option<Vec<Mixed>> {
+    let text = |value: &Mixed| text_of(value, &mut |_| {}).to_vec();
+    let (mut class, method) = match callee {
+        Mixed::Object(_) => (class_of(callee, b""), b"__invoke".to_vec()),
+        Mixed::String(name) => match name.windows(2).position(|pair| pair == b"::") {
+            Some(at) => (name[..at].to_vec(), name[at + 2..].to_vec()),
+            None => (Vec::new(), name.to_vec()),
+        },
+        Mixed::Array(pair) => {
+            let holder = pair.get(&Key::Word(0))?;
+            let class = match &holder {
+                Mixed::Object(_) => class_of(&holder, b""),
+                class => text(class),
+            };
+            (class, text(&pair.get(&Key::Word(1))?))
+        }
+        _ => (Vec::new(), Vec::new()),
+    };
+    let signature = loop {
+        let key = [folded(&class), folded(&method)].join(b"::".as_slice());
+        let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
+        if let Some(signature) = names.signatures.get(&key) {
+            break Some(signature.clone());
+        }
+        let parent = names.classes.get(&folded(&class)).map(|held| held.parent.clone());
+        match parent.filter(|parent| !parent.is_empty()) {
+            Some(parent) => class = parent,
+            None => break None,
+        }
+    };
+    let signature = signature.unwrap_or_else(|| method.clone());
+    let ordered = crate::spread::ordered(&signature, arguments)?;
+    let mut passed = Vec::with_capacity(ordered.len());
+    for at in 0..ordered.len() {
+        // A call by name has no place for a default before an argument it gives.
+        let Some(value) = i64::try_from(at).ok().and_then(|at| ordered.get(&Key::Word(at))) else {
+            let why = format!("{}(): Argument #{} not passed", String::from_utf8_lossy(&method), at + 1);
+            assert!(raise(b"argumentcounterror", &why), "{why}");
+
+            return None;
+        };
+        passed.push(value);
+    }
+
+    Some(passed)
 }
 
 /// # Safety
