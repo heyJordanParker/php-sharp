@@ -1,5 +1,6 @@
 //! ext/standard/array.c, and `implode` of string.c.
 
+use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::ops::Range;
 
@@ -10,8 +11,11 @@ use crate::mixed::Array;
 use crate::mixed::Mixed;
 use crate::mixed::key_of;
 use crate::mixed::text_of;
+use crate::mt;
+use crate::names;
 use crate::number::is_numeric;
 use crate::number::numeric_prefix;
+use crate::sort;
 use crate::string;
 use crate::value::Key;
 use crate::value::Text;
@@ -469,51 +473,91 @@ pub fn array_key_first(array: &Array) -> Mixed {
 }
 
 /// PHP's `array_sum`, a `float` once a `float` is added or an int overflows.
-///
-/// # Panics
-///
-/// Panics for an object, whose number its class gives.
 #[must_use]
 pub fn array_sum(array: &Array, warn: &mut Warn<'_>) -> Mixed {
+    reduced(&SUM, 0, array, warn)
+}
+
+/// PHP's `array_product`, a `float` once a `float` is multiplied in or an int overflows.
+#[must_use]
+pub fn array_product(array: &Array, warn: &mut Warn<'_>) -> Mixed {
+    reduced(&PRODUCT, 1, array, warn)
+}
+
+/// `array` folded with the operator from `start`. A list's ints are folded as ints until one does not fit.
+#[inline(always)]
+fn reduced(operator: &Operator, start: i64, array: &Array, warn: &mut Warn<'_>) -> Mixed {
     if let Some(values) = array.listed() {
-        let mut whole = 0i64;
+        let mut whole = start;
         let ints = values.iter().take_while(|value| match value {
-            Mixed::Int(value) => whole.checked_add(*value).map(|sum| whole = sum).is_some(),
+            Mixed::Int(value) => (operator.ints)(whole, *value).map(|next| whole = next).is_some(),
             _ => false,
         });
         let counted = ints.count();
 
-        return values[counted..].iter().fold(Mixed::Int(whole), |sum, value| summed(sum, value, warn));
+        return values[counted..].iter().fold(Mixed::Int(whole), |so_far, value| folded(operator, so_far, value, warn));
     }
 
-    array.iter().fold(Mixed::Int(0), |sum, (_, value)| summed(sum, &value, warn))
+    array.iter().fold(Mixed::Int(start), |so_far, (_, value)| folded(operator, so_far, &value, warn))
 }
 
-fn summed(sum: Mixed, value: &Mixed, warn: &mut Warn<'_>) -> Mixed {
-    let added = match value {
+/// The operator `array_sum` or `array_product` folds an array with, and what PHP's warnings call both.
+struct Operator {
+    function: &'static str,
+    name: &'static str,
+    ints: fn(i64, i64) -> Option<i64>,
+    floats: fn(f64, f64) -> f64,
+}
+
+#[allow(clippy::float_arithmetic, reason = "PHP's `+` of two numbers")]
+const SUM: Operator =
+    Operator { function: "array_sum", name: "Addition", ints: i64::checked_add, floats: |one, two| one + two };
+
+#[allow(clippy::float_arithmetic, reason = "PHP's `*` of two numbers")]
+const PRODUCT: Operator = Operator {
+    function: "array_product",
+    name: "Multiplication",
+    ints: i64::checked_mul,
+    floats: |one, two| one * two,
+};
+
+/// `so_far` with `value` folded in, or `so_far` with PHP's warning for a value the operator does not take.
+fn folded(operator: &Operator, so_far: Mixed, value: &Mixed, warn: &mut Warn<'_>) -> Mixed {
+    let mut refused =
+        |kind: &str| warn(&format!("{}(): {} is not supported on type {kind}", operator.function, operator.name));
+    let number = match value {
         Mixed::Null => Mixed::Int(0),
         Mixed::Bool(value) => Mixed::Int(i64::from(*value)),
         Mixed::Int(value) => Mixed::Int(*value),
         Mixed::Float(value) => Mixed::Float(*value),
-        Mixed::String(text) => summed_text(text, warn),
-        Mixed::Array(_) | Mixed::Map(_) | Mixed::Set(_) => {
-            warn("array_sum(): Addition is not supported on type array");
-            return sum;
+        Mixed::String(text) => {
+            if numeric_prefix(text).is_none() {
+                refused("string");
+                Mixed::Int(0)
+            } else {
+                read_number(text, warn)
+            }
         }
-        Mixed::Object(_) => panic!("an object's number needs its class"),
+        Mixed::Array(_) | Mixed::Map(_) | Mixed::Set(_) => {
+            refused("array");
+            return so_far;
+        }
+        Mixed::Object(_) => {
+            refused(&String::from_utf8_lossy(&names::class_of(value, b"")));
+            return so_far;
+        }
         Mixed::Resource(resource) => {
-            warn("array_sum(): Addition is not supported on type resource");
+            refused("resource");
             Mixed::Int(resource.id())
         }
     };
 
-    add(&sum, &added)
+    applied(operator, &so_far, &number)
 }
 
-/// The number `+` reads in a `string`, with PHP's warnings for one that is none.
-fn summed_text(text: &[u8], warn: &mut Warn<'_>) -> Mixed {
+/// The number arithmetic reads in a `string` that starts with one, with PHP's warning where more follows it.
+fn read_number(text: &[u8], warn: &mut Warn<'_>) -> Mixed {
     let Some((number, float)) = numeric_prefix(text) else {
-        warn("array_sum(): Addition is not supported on type string");
         return Mixed::Int(0);
     };
     if !is_numeric(text) {
@@ -525,19 +569,18 @@ fn summed_text(text: &[u8], warn: &mut Warn<'_>) -> Mixed {
     }
 }
 
-#[allow(clippy::float_arithmetic, reason = "PHP's `+` of two numbers")]
-fn add(one: &Mixed, two: &Mixed) -> Mixed {
+fn applied(operator: &Operator, one: &Mixed, two: &Mixed) -> Mixed {
     let float = |value: &Mixed| match value {
         Mixed::Int(value) => *value as f64,
         Mixed::Float(value) => *value,
         _ => 0.0,
     };
-    match (one, two) {
-        (Mixed::Int(one), Mixed::Int(two)) => {
-            one.checked_add(*two).map_or_else(|| Mixed::Float(*one as f64 + *two as f64), Mixed::Int)
-        }
-        _ => Mixed::Float(float(one) + float(two)),
-    }
+    let ints = match (one, two) {
+        (Mixed::Int(one), Mixed::Int(two)) => (operator.ints)(*one, *two),
+        _ => None,
+    };
+
+    ints.map_or_else(|| Mixed::Float((operator.floats)(float(one), float(two))), Mixed::Int)
 }
 
 /// PHP's `array_count_values`: how many times each int and string is in `array`, with a warning for any other value.
@@ -1078,4 +1121,290 @@ pub fn range(start: &Mixed, end: &Mixed, step: Option<&Mixed>, warn: &mut Warn<'
     let elements = (0..=size).map(|at| Mixed::Int(from.wrapping_add(step.wrapping_mul(at.cast_signed()))));
 
     Ok(Array::of_plain(elements.collect()))
+}
+
+/// What the sort-and-walk of PHP's `array_udiff` and `array_uintersect` families finds an entry by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Matched {
+    /// Its value, under any key.
+    Value,
+    /// Its key, with any value.
+    Key,
+    /// Its key and its value.
+    Entry,
+}
+
+/// The comparisons a call takes from the caller. PHP compares a value and a key it has no function for by their text.
+pub struct Compared<'call, 'values, 'keys> {
+    pub values: Option<&'call mut Callback<'values>>,
+    pub keys: Option<&'call mut Callback<'keys>>,
+    pub warn: &'call mut dyn FnMut(&str),
+}
+
+impl Compared<'_, '_, '_> {
+    fn values(&mut self, one: &Mixed, two: &Mixed) -> Ordering {
+        match &mut self.values {
+            Some(callback) => sort::answered(*callback, one, two),
+            None => text_of(one, &mut *self.warn).cmp(&text_of(two, &mut *self.warn)),
+        }
+    }
+
+    fn keys(&mut self, one: &Key, two: &Key) -> Ordering {
+        match &mut self.keys {
+            Some(callback) => sort::answered(*callback, &key_value(one), &key_value(two)),
+            None => text_of(&key_value(one), &mut *self.warn).cmp(&text_of(&key_value(two), &mut *self.warn)),
+        }
+    }
+
+    /// The entries of each array, in the order the walk reads them.
+    fn sorted(&mut self, matched: Matched, arrays: &[Array]) -> Vec<Vec<(Key, Mixed)>> {
+        arrays
+            .iter()
+            .map(|array| {
+                let mut entries: Vec<(Key, Mixed)> = array.iter().collect();
+                sort::zend_sort(&mut entries, &mut |one: &(Key, Mixed), two: &(Key, Mixed)| {
+                    let order = match matched {
+                        Matched::Value => self.values(&one.1, &two.1),
+                        Matched::Key | Matched::Entry => self.keys(&one.0, &two.0),
+                    };
+                    order == Ordering::Greater
+                });
+
+                entries
+            })
+            .collect()
+    }
+}
+
+/// PHP's `array_udiff`: the entries of the first array that are in no other.
+///
+/// `array_diff_ukey`, `array_diff_uassoc` and `array_udiff_uassoc` too. It walks the sorted arrays as PHP does, so
+/// the callbacks are asked what PHP asks them.
+///
+/// # Panics
+///
+/// Panics for no array.
+#[must_use]
+pub fn array_udiff(matched: Matched, arrays: &[Array], mut compared: Compared<'_, '_, '_>) -> Array {
+    let lists = compared.sorted(matched, arrays);
+    let mut kept = arrays[0].clone();
+    let (first, others) = (&lists[0], &lists[1..]);
+    let mut places = vec![0; others.len()];
+    let mut at = 0;
+    while let Some(entry) = first.get(at) {
+        let mut order = Ordering::Greater;
+        for (list, place) in others.iter().zip(&mut places) {
+            if matched == Matched::Value {
+                while let Some(other) = list.get(*place) {
+                    order = compared.values(&entry.1, &other.1);
+                    if order != Ordering::Greater {
+                        break;
+                    }
+                    *place += 1;
+                }
+                if order == Ordering::Equal {
+                    *place += usize::from(*place < list.len());
+                    break;
+                }
+                continue;
+            }
+            let mut found = *place;
+            while let Some(other) = list.get(found) {
+                order = compared.keys(&entry.0, &other.0);
+                if order == Ordering::Equal {
+                    break;
+                }
+                found += 1;
+            }
+            if order != Ordering::Equal {
+                continue;
+            }
+            if matched == Matched::Key {
+                break;
+            }
+            if let Some(other) = list.get(found) {
+                if compared.values(&entry.1, &other.1) == Ordering::Equal {
+                    break;
+                }
+                order = Ordering::Less;
+            }
+        }
+        // Those the same as this one go or stay with it. Keys are all different, so only values repeat.
+        loop {
+            let gone = &first[at];
+            if order == Ordering::Equal {
+                kept.remove(&gone.0);
+            }
+            at += 1;
+            let Some(next) = first.get(at) else {
+                return kept;
+            };
+            if matched != Matched::Value || compared.values(&first[at - 1].1, &next.1) != Ordering::Equal {
+                break;
+            }
+        }
+    }
+
+    kept
+}
+
+/// PHP's `array_uintersect`: the entries of the first array that are in every other.
+///
+/// `array_intersect_ukey`, `array_intersect_uassoc` and `array_uintersect_uassoc` too, by PHP's walk.
+///
+/// # Panics
+///
+/// Panics for no array.
+#[must_use]
+pub fn array_uintersect(matched: Matched, arrays: &[Array], mut compared: Compared<'_, '_, '_>) -> Array {
+    let lists = compared.sorted(matched, arrays);
+    let mut kept = arrays[0].clone();
+    let (first, others) = (&lists[0], &lists[1..]);
+    let mut places = vec![0; others.len()];
+    let mut at = 0;
+    while let Some(entry) = first.get(at) {
+        let mut order = Ordering::Equal;
+        let mut differs = 0;
+        for (number, (list, place)) in others.iter().zip(&mut places).enumerate() {
+            while let Some(other) = list.get(*place) {
+                order = match matched {
+                    Matched::Value => compared.values(&entry.1, &other.1),
+                    Matched::Key | Matched::Entry => compared.keys(&entry.0, &other.0),
+                };
+                if order != Ordering::Greater {
+                    break;
+                }
+                *place += 1;
+            }
+            if matched == Matched::Entry
+                && order == Ordering::Equal
+                && let Some(other) = list.get(*place)
+                && compared.values(&entry.1, &other.1) != Ordering::Equal
+            {
+                order = Ordering::Greater;
+            }
+            if *place == list.len() {
+                for (key, _) in &first[at..] {
+                    kept.remove(key);
+                }
+                return kept;
+            }
+            if order != Ordering::Equal {
+                differs = number;
+                break;
+            }
+            *place += 1;
+        }
+        loop {
+            if order != Ordering::Equal {
+                kept.remove(&first[at].0);
+            }
+            at += 1;
+            let Some(next) = first.get(at) else {
+                return kept;
+            };
+            if matched != Matched::Value {
+                break;
+            }
+            let ended = if order == Ordering::Equal {
+                compared.values(&first[at - 1].1, &next.1) != Ordering::Equal
+            } else {
+                compared.values(&next.1, &others[differs][places[differs]].1) != Ordering::Less
+            };
+            if ended {
+                break;
+            }
+        }
+    }
+
+    kept
+}
+
+/// PHP's `array_udiff_assoc`, and `array_uintersect_assoc` when `everywhere`.
+///
+/// The entries of the first array whose key holds a value the callback calls the same in none of the others, or in
+/// every one of them.
+#[must_use]
+pub fn array_udiff_assoc(array: &Array, others: &[Array], callback: &mut Callback<'_>, everywhere: bool) -> Array {
+    only(array, |key, value| {
+        let mut same =
+            |other: &Array| other.get(key).is_some_and(|held| sort::long(&callback(&[value.clone(), held])) == 0);
+        if everywhere { others.iter().all(same) } else { !others.iter().any(&mut same) }
+    })
+}
+
+/// PHP's `array_change_key_case`: a key lowered or raised to one already there gives that entry its value.
+#[must_use]
+pub fn array_change_key_case(array: &Array, upper: bool) -> Array {
+    let mut changed = Array::new();
+    for (key, value) in array.iter() {
+        let key = match &key {
+            Key::Word(_) => key,
+            Key::Text(text) => {
+                let cased = if upper { text.to_ascii_uppercase() } else { text.to_ascii_lowercase() };
+                Key::Text(Text::new(cased))
+            }
+        };
+        changed.insert(key, value);
+    }
+
+    changed
+}
+
+/// PHP's `array_rand`: one key of `array`, or a list of `wanted` of them in the order they are in.
+///
+/// # Errors
+///
+/// Returns PHP's `ValueError` for an empty array, and for a `wanted` below 1 or past its entries.
+pub fn array_rand(array: &Array, wanted: i64) -> Result<Mixed, ValueError> {
+    let count = array.len();
+    if count == 0 {
+        return Err(ValueError("array_rand(): Argument #1 ($array) must not be empty"));
+    }
+    let listed = array.is_packed();
+    if wanted == 1 {
+        let at = mt::below_count(count);
+        let key =
+            if listed { Some(Mixed::Int(at as i64)) } else { array.iter().nth(at).map(|(key, _)| key_value(&key)) };
+        return Ok(key.unwrap_or(Mixed::Null));
+    }
+    let Some(wanted) = usize::try_from(wanted).ok().filter(|&wanted| wanted > 0 && wanted <= count) else {
+        return Err(ValueError(
+            "array_rand(): Argument #2 ($num) must be between 1 and the number of elements in argument #1 ($array)",
+        ));
+    };
+    let left_out = wanted > count / 2;
+    let mut drawn = vec![0u64; count.div_ceil(64)];
+    let mut missing = if left_out { count - wanted } else { wanted };
+    while missing > 0 {
+        let at = mt::below_count(count);
+        if let Some(word) = drawn.get_mut(at / 64)
+            && *word & (1 << (at % 64)) == 0
+        {
+            *word |= 1 << (at % 64);
+            missing -= 1;
+        }
+    }
+    let flipped = if left_out { u64::MAX } else { 0 };
+    let mut kept = drawn
+        .iter()
+        .enumerate()
+        .flat_map(|(word, &bits)| {
+            std::iter::successors(Some(bits ^ flipped), |&bits| Some(bits & bits.wrapping_sub(1)))
+                .take_while(|&bits| bits != 0)
+                .map(move |bits| word * 64 + bits.trailing_zeros() as usize)
+        })
+        .take_while(|&at| at < count);
+    if listed {
+        return Ok(Mixed::Array(Array::list(kept.map(|at| Mixed::Int(at as i64)))));
+    }
+    let mut next = kept.next();
+    let keys = array.iter().enumerate().filter_map(|(at, (key, _))| {
+        (next == Some(at)).then(|| {
+            next = kept.next();
+            key_value(&key)
+        })
+    });
+
+    Ok(Mixed::Array(Array::list(keys)))
 }
