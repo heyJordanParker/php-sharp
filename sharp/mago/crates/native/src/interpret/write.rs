@@ -391,6 +391,8 @@ impl Writer<'_> {
                 | "sharp_iterable"
                 | "sharp_unset_path"
                 | "sharp_sited"
+                | "sharp_silence"
+                | "sharp_unsilence"
                 | "sharp_call_value"
                 | "sharp_yield"
                 | "sharp_yield_from"
@@ -1338,7 +1340,9 @@ impl Writer<'_> {
                 | "sharp_unset_path"
                 | "sharp_sited"
                 | "sharp_call_value"
-                | "sharp_callable"),
+                | "sharp_callable"
+                | "sharp_silence"
+                | "sharp_unsilence"),
                 _,
                 passed,
             ) => {
@@ -1364,6 +1368,8 @@ impl Writer<'_> {
                     "sharp_iterable" => By::Iterable,
                     "sharp_unset_path" => By::Unset,
                     "sharp_sited" => By::Sited,
+                    "sharp_silence" => By::Silence,
+                    "sharp_unsilence" => By::Unsilence,
                     "sharp_call_value" => By::Value,
                     "sharp_callable" => By::Callable,
                     _ => By::Function,
@@ -1382,6 +1388,8 @@ impl Writer<'_> {
                     | By::Unset
                     | By::Sited
                     | By::Value
+                    | By::Silence
+                    | By::Unsilence
                     | By::Callable
                     | By::Clone
                     | By::Computed
