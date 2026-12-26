@@ -3572,10 +3572,13 @@ impl<'program> Front<'program> {
                 UnaryPrefixOperator::BoolCast(..) | UnaryPrefixOperator::BooleanCast(..) => {
                     Ok((self.truth(body, unary.operand)?, Type::Bool))
                 }
+                UnaryPrefixOperator::PreIncrement(_) | UnaryPrefixOperator::PreDecrement(_) => {
+                    self.stepped(body, expression, unary.operand, true)
+                }
                 _ if self.script => self.loose_unary(body, expression, unary),
                 _ => self.refuse(expression, "This operator"),
             },
-            Expression::UnaryPostfix(unary) if self.script => self.stepped(body, expression, unary.operand, false),
+            Expression::UnaryPostfix(unary) => self.stepped(body, expression, unary.operand, false),
             Expression::Binary(binary) => self.binary(body, binary),
             Expression::Construct(Construct::Empty(empty)) => self.empty(body, empty.value),
             Expression::Throw(throw) => self.thrown(body, throw.exception),

@@ -7473,3 +7473,44 @@ class Picker
 
     Ok(())
 }
+
+/// The line PHP 8.5 prints for the same code.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_package_s_increment_gives_the_value_php_gives_inside_an_expression() -> Result<(), Box<dyn std::error::Error>> {
+    let source: &[u8] = b"<?php
+
+class Counter
+{
+    private int $count = 5;
+    private static int $all = 0;
+
+    public static function run(int $turns): string
+    {
+        $counter = new Counter();
+        $i = 0;
+        $words = ['a', 'b'];
+        $said = $words[$i++] . $words[$i] . $i-- . $i . ++$i . --$i . '|';
+
+        return $said . $counter->count++ . $counter->count . ++$counter->count . '|' . Counter::$all++ . Counter::$all;
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![Expression::Int(1)]);
+    let main = Function {
+        name: b"App\\Commands::main".to_vec(),
+        parameters: 0,
+        locals: Vec::new(),
+        returns: Some(Type::Int),
+        asynchronous: false,
+        yields: None,
+        body: vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(Expression::Int(0)))],
+    };
+    let (classes, mut functions) = mago_native::php::lower(&[("Counter.php", source)], b"Counter", b"run", 1)?;
+    functions.insert(0, main);
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "ab1010|567|01\n");
+
+    Ok(())
+}

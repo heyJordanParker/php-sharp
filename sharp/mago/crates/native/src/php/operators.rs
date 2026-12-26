@@ -122,9 +122,6 @@ impl Front<'_> {
 
                 self.arithmetic(expression, mir::Binary::Multiply, value, one)
             }
-            UnaryPrefixOperator::PreIncrement(_) | UnaryPrefixOperator::PreDecrement(_) => {
-                self.stepped(body, expression, unary.operand, true)
-            }
             _ => self.refuse(expression, "This operator"),
         }
     }
