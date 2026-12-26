@@ -459,3 +459,109 @@ void sharp_date_read(const timelib_time *time, long long *sse, long long *usec, 
 		*name = time->tz_abbr;
 	}
 }
+
+/* date_interval_initialize: the interval an ISO 8601 text says, or NULL with the message. */
+timelib_rel_time *sharp_interval_new(const char *text, size_t length, char message[256])
+{
+	timelib_time *begin = NULL, *end = NULL;
+	timelib_rel_time *period = NULL;
+	timelib_error_container *errors = NULL;
+	int recurrences = 0;
+
+	timelib_strtointerval(text, length, &begin, &end, &period, &recurrences, &errors);
+	if (errors->error_count > 0) {
+		snprintf(message, 256, "Unknown or bad format (%.*s)", (int) length, text);
+		if (period) {
+			timelib_rel_time_dtor(period);
+			period = NULL;
+		}
+	} else if (!period) {
+		if (begin && end) {
+			timelib_update_ts(begin, NULL);
+			timelib_update_ts(end, NULL);
+			period = timelib_diff(begin, end);
+		} else {
+			snprintf(message, 256, "Failed to parse interval (%.*s)", (int) length, text);
+		}
+	}
+	timelib_error_container_dtor(errors);
+	timelib_free(begin);
+	timelib_free(end);
+
+	return period;
+}
+
+/* date_interval_instantiate_from_time: the interval a relative text says, or NULL with the message. */
+timelib_rel_time *sharp_interval_said(const char *text, size_t length, char message[256])
+{
+	timelib_error_container *errors = NULL;
+	timelib_time *time = timelib_strtotime(text, length, &errors, timelib_builtin_db(), zone_read);
+	timelib_rel_time *said = NULL;
+
+	if (errors->error_count > 0) {
+		const timelib_error_message *first = &errors->error_messages[0];
+
+		snprintf(message, 256, "Unknown or bad format (%.*s) at position %d (%c): %s", (int) length, text,
+			first->position, first->character ? first->character : ' ', first->message);
+	} else if (time->have_date || time->have_time || time->have_zone) {
+		snprintf(message, 256, "String '%.*s' contains non-relative elements", (int) length, text);
+	} else {
+		said = timelib_rel_time_clone(&time->relative);
+	}
+	timelib_error_container_dtor(errors);
+	timelib_time_dtor(time);
+
+	return said;
+}
+
+timelib_rel_time *sharp_date_diff(timelib_time *from, timelib_time *to)
+{
+	return timelib_diff(from, to);
+}
+
+/* php_date_add and php_date_sub: 0 where a subtraction can't take the interval. */
+int sharp_date_move(timelib_time **time, timelib_rel_time *interval, int civil, int back)
+{
+	timelib_time *moved;
+
+	if (back && (interval->have_weekday_relative || interval->have_special_relative)) {
+		return 0;
+	}
+	if (back) {
+		moved = civil ? timelib_sub(*time, interval) : timelib_sub_wall(*time, interval);
+	} else {
+		moved = civil ? timelib_add(*time, interval) : timelib_add_wall(*time, interval);
+	}
+	timelib_time_dtor(*time);
+	*time = moved;
+
+	return 1;
+}
+
+static timelib_sll *interval_part(timelib_rel_time *interval, int part)
+{
+	timelib_sll *parts[] = {&interval->y, &interval->m, &interval->d, &interval->h, &interval->i, &interval->s,
+		&interval->us, NULL, &interval->days};
+
+	return parts[part];
+}
+
+/* The part by its place in y, m, d, h, i, s, us, invert, days. */
+long long sharp_interval_part(timelib_rel_time *interval, int part)
+{
+	return part == 7 ? interval->invert : *interval_part(interval, part);
+}
+
+void sharp_interval_set(timelib_rel_time *interval, int part, long long value)
+{
+	if (part == 7) {
+		interval->invert = value != 0;
+	} else {
+		*interval_part(interval, part) = value;
+	}
+}
+
+void sharp_interval_free(timelib_rel_time *interval)
+{
+	timelib_rel_time_dtor(interval);
+}
