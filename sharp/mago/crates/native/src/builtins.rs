@@ -26,6 +26,14 @@ impl Builtin {
 pub(crate) const INT_ABS: Builtin =
     Builtin { symbol: "sharp_abs_int", parameters: &[Type::Int], returns: Type::Int, missing: false };
 
+/// PHP's `pack` of the values a `List<int>` holds.
+pub(crate) const PACK_INTS: Builtin = Builtin {
+    symbol: "sharp_pack_ints",
+    parameters: &[Type::Text, Type::List(Element::Word)],
+    returns: Type::Text,
+    missing: false,
+};
+
 /// The function `name`, for a call with `arguments` arguments.
 pub(crate) fn function(name: &[u8], arguments: usize) -> Option<Builtin> {
     if let Some(builtin) = text(name, arguments) {
@@ -109,6 +117,18 @@ fn text(name: &[u8], arguments: usize) -> Option<Builtin> {
         b"preg_match" if arguments == 2 => ("sharp_preg_match", &[TEXT, TEXT], INT, true),
         b"preg_split" if arguments == 2 => ("sharp_preg_split", &[TEXT, TEXT], TEXTS, false),
         b"json_encode" if arguments == 2 => ("sharp_json_encode_flags", &[Type::Mixed, INT], TEXT, false),
+        b"trim" if arguments == 1 => ("sharp_trim_text", &[TEXT], TEXT, false),
+        b"rtrim" if arguments == 2 => ("sharp_rtrim", &[TEXT, TEXT], TEXT, false),
+        b"addcslashes" => ("sharp_addcslashes", &[TEXT, TEXT], TEXT, false),
+        b"strtr" if arguments == 3 => ("sharp_strtr", &[TEXT, TEXT, TEXT], TEXT, false),
+        b"base64_decode" if arguments == 2 => ("sharp_base64_decode", &[TEXT, Type::Bool], TEXT, false),
+        b"filter_var" if arguments == 2 => ("sharp_filter_var", &[TEXT, INT], TEXT, false),
+        // Its values follow the format, however many there are.
+        b"sprintf" => ("sharp_sprintf_values", &[TEXT, Type::List(Element::Mixed)], TEXT, false),
+        b"pack" => ("sharp_pack", &[TEXT, Type::List(Element::Mixed)], TEXT, false),
+        b"inet_pton" => ("sharp_inet_pton", &[TEXT], TEXT, false),
+        b"inet_ntop" => ("sharp_inet_ntop", &[TEXT], TEXT, false),
+        b"chr" => ("sharp_chr", &[INT], TEXT, false),
         b"mb_convert_encoding" if arguments == 3 => ("sharp_mb_convert_encoding", &[TEXT, TEXT, TEXT], TEXT, false),
         b"getenv" if arguments == 0 => {
             ("sharp_environment", &[], Type::Table { text: true, values: Element::Counted }, false)
@@ -187,6 +207,9 @@ pub(crate) fn constant(name: &[u8]) -> Option<Expression> {
         b"MB_CASE_TITLE" => Expression::Int(2),
         b"MB_CASE_FOLD_SIMPLE" => Expression::Int(7),
         b"STR_PAD_LEFT" => Expression::Int(0),
+        b"FILTER_VALIDATE_URL" => Expression::Int(273),
+        b"FILTER_VALIDATE_EMAIL" => Expression::Int(274),
+        b"FILTER_VALIDATE_IP" => Expression::Int(275),
         b"STR_PAD_RIGHT" => Expression::Int(1),
         b"JSON_HEX_TAG" => Expression::Int(1),
         b"JSON_HEX_AMP" => Expression::Int(2),

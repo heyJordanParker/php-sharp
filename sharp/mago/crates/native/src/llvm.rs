@@ -364,6 +364,7 @@ fn emit<'context>(
         global.set_constant(true);
         global.set_linkage(Linkage::Private);
         layout.table = global.as_pointer_value();
+        layout.late.clone_from(&class.late);
         // A case's object lives as long as the program, so its count starts where no release can end it.
         for values in &class.cases {
             let count = context.i64_type().const_int(1 << 62, false);
@@ -402,6 +403,7 @@ fn emit<'context>(
         kinds: Vec::new(),
         scopes: Vec::new(),
         kept: Vec::new(),
+        mark: 0,
         site: None,
         exception: &exception,
         literal,
@@ -929,6 +931,8 @@ struct Layout<'context> {
     /// How many slots come before the first field.
     header: u32,
     fields: Vec<Type>,
+    /// The place of each `late` field, with what a read of it throws before its first write.
+    late: Vec<(usize, String)>,
     drop: FunctionValue<'context>,
     /// The function that visits what an object holds, or null for a class that takes part in no cycle.
     visit: PointerValue<'context>,
@@ -1106,6 +1110,7 @@ impl<'context, 'module> Counting<'context, 'module> {
             object,
             header: before,
             fields: fields.to_vec(),
+            late: Vec::new(),
             drop,
             visit,
             numbered,
@@ -1222,6 +1227,8 @@ struct Writer<'context, 'program, 'body> {
     scopes: Vec<Scope<'context, 'body>>,
     /// The objects the expression being written holds, which a throw releases.
     kept: Vec<BasicValueEnum<'context>>,
+    /// How many of `kept` were kept before the statement being written began.
+    mark: usize,
     /// Where the source writes the expression being written.
     site: Option<&'body Site>,
     exception: &'program ExceptionLayout<'context>,
@@ -1365,7 +1372,10 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     /// Writes each statement, and says whether the run goes on past the last one.
     fn statements(&mut self, statements: &'body [Statement]) -> Result<bool, Failure> {
         for statement in statements {
-            if !self.statement(statement)? {
+            let outer = std::mem::replace(&mut self.mark, self.kept.len());
+            let goes_on = self.statement(statement)?;
+            self.mark = outer;
+            if !goes_on {
                 return Ok(false);
             }
             if self.closes && !self.closing {
@@ -1458,20 +1468,21 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 let (test, turn) = (self.block("test"), self.block("turn"));
                 let (next, after) = (self.block("next"), self.block("after"));
                 self.builder.build_unconditional_branch(if *test_first { test } else { turn })?;
+                // A `??` in the condition may `continue` or `break` this loop.
+                self.scopes.push(Scope::Loop { next, after });
                 self.builder.position_at_end(test);
                 let condition = self.condition(condition)?;
                 self.builder.build_conditional_branch(condition, turn, after)?;
                 self.builder.position_at_end(turn);
                 self.end_if_timed_out()?;
-                self.scopes.push(Scope::Loop { next, after });
                 if self.statements(body)? {
                     self.builder.build_unconditional_branch(next)?;
                 }
-                self.scopes.pop();
                 self.builder.position_at_end(next);
                 if self.statements(step)? {
                     self.builder.build_unconditional_branch(test)?;
                 }
+                self.scopes.pop();
                 self.builder.position_at_end(after);
             }
             Statement::Break(out) | Statement::Continue(out) => {
@@ -2654,25 +2665,6 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 self.store(slot, cause)?;
                 exception
             }
-            Expression::ExceptionIs(exception, tags) => {
-                let exception = self.value(exception)?;
-                let integer = self.context.i64_type();
-                let slot = self.builder.build_struct_gep(
-                    self.exception.object,
-                    exception.into_pointer_value(),
-                    ExceptionLayout::KIND,
-                    "",
-                )?;
-                let kind = self.builder.build_load(integer, slot, "")?.into_int_value();
-                let mut found = self.context.bool_type().const_zero();
-                for tag in tags {
-                    let tag = integer.const_int(*tag, false);
-                    let same = self.builder.build_int_compare(IntPredicate::EQ, kind, tag, "")?;
-                    found = self.builder.build_or(found, same, "")?;
-                }
-                self.release(exception)?;
-                found.into()
-            }
             Expression::ExceptionPrevious(exception) => {
                 let exception = self.value(exception)?;
                 let slot = self.previous_slot(exception.into_pointer_value())?;
@@ -2721,9 +2713,17 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Expression::Field(object, class, index) => {
                 let (object, slot, kind) = self.field(object, *class, *index)?;
                 let value = self.builder.build_load(kind, slot, "")?;
+                self.written(object, value, *class, *index)?;
                 self.retain(value)?;
                 self.release(object)?;
                 value
+            }
+            Expression::IsWritten(object, class, index) => {
+                let (object, slot, kind) = self.field(object, *class, *index)?;
+                let value = self.builder.build_load(kind, slot, "")?;
+                let written = self.builder.build_is_not_null(value.into_pointer_value(), "")?;
+                self.release(object)?;
+                written.into()
             }
             Expression::ClassOf(object) => {
                 let pointer = self.context.ptr_type(AddressSpace::default());
@@ -2831,6 +2831,18 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 // After the text's variables are read back, what it threw goes on from here.
                 self.crossed()?;
                 value
+            }
+            Expression::Leave(statement, kind) => {
+                // What the statement so far kept is released here, as a throw releases it.
+                let kept = self.kept.split_off(self.mark);
+                for &value in &kept {
+                    self.release(value)?;
+                }
+                self.statement(statement)?;
+                self.kept.extend(kept);
+                let after = self.block("after_leave");
+                self.builder.position_at_end(after);
+                value_type(self.context, *kind).const_zero()
             }
             Expression::Given(symbol, returns, arguments) => {
                 let mark = self.kept.len();
@@ -3646,6 +3658,30 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let slot = self.slot(object.into_pointer_value(), class, index)?;
 
         Ok((object, slot, kind))
+    }
+
+    /// Throws when `value`, read from the field `index` of `object`, is that of a `late` field no code has written.
+    fn written(
+        &self,
+        object: BasicValueEnum<'context>,
+        value: BasicValueEnum<'context>,
+        class: ClassId,
+        index: usize,
+    ) -> Result<(), Failure> {
+        let classes = self.classes;
+        let Some((_, message)) = classes[class.0].late.iter().find(|(slot, _)| *slot == index) else {
+            return Ok(());
+        };
+        let unset = self.builder.build_is_null(value.into_pointer_value(), "")?;
+        let (throws, goes_on) = (self.block("unset"), self.block("written"));
+        self.builder.build_conditional_branch(unset, throws, goes_on)?;
+        self.builder.position_at_end(throws);
+        self.release(object)?;
+        let exception = self.thrown(Exception::InvalidOperation, self.literal(message.as_bytes()))?;
+        self.raise(exception)?;
+        self.builder.position_at_end(goes_on);
+
+        Ok(())
     }
 
     fn load(&self, local: usize) -> Result<BasicValueEnum<'context>, Failure> {

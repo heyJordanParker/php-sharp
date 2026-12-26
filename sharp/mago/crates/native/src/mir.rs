@@ -23,6 +23,9 @@ pub struct Facts {
     pub flags: u64,
     pub base: Option<Vec<u8>>,
     pub backing: Option<Vec<u8>>,
+    /// The family the class is a variant of, and the name it goes by in it.
+    pub family: Option<Vec<u8>>,
+    pub tag: Option<Vec<u8>>,
     pub interfaces: Vec<Vec<u8>>,
 }
 
@@ -89,6 +92,8 @@ pub struct Class {
     /// compiler adds.
     pub value: Option<Vec<u8>>,
     pub fields: Vec<Type>,
+    /// The place of each `late` field, with what a read of it throws before its first write.
+    pub late: Vec<(usize, String)>,
     /// The function each interface method's slot runs on its objects, or none where it implements no such method.
     pub methods: Vec<Option<FunctionId>>,
     /// The values of the fields of each case of an enum, whose cases are one object each. No class has a case.
@@ -378,6 +383,10 @@ pub enum Exception {
     Io,
     /// PHP's `Exception`, which a program's own exception class extends to be none of the others.
     Base,
+    /// PHP's `Error`.
+    Error,
+    /// PHP's `TypeError`.
+    Type,
 }
 
 impl Exception {
@@ -393,7 +402,7 @@ impl Exception {
         Self::ALL.len() as u64 + class.0 as u64
     }
 
-    pub const ALL: [Exception; 8] = [
+    pub const ALL: [Exception; 10] = [
         Exception::Argument,
         Exception::ArgumentOutOfRange,
         Exception::InvalidOperation,
@@ -402,6 +411,8 @@ impl Exception {
         Exception::Overflow,
         Exception::Io,
         Exception::Base,
+        Exception::Error,
+        Exception::Type,
     ];
 
     #[must_use]
@@ -415,6 +426,8 @@ impl Exception {
             Exception::Overflow => "OverflowException",
             Exception::Io => "IOException",
             Exception::Base => "Exception",
+            Exception::Error => "Error",
+            Exception::Type => "TypeError",
         }
     }
 }
@@ -466,6 +479,8 @@ pub enum Expression {
     Initialize(Box<Expression>, ClassId, Vec<(usize, Expression)>),
     /// The field of an object of the class, by its index.
     Field(Box<Expression>, ClassId, usize),
+    /// Whether the `late` field of the object holds a value.
+    IsWritten(Box<Expression>, ClassId, usize),
     /// The table of [`Program::facts`].
     Facts,
     /// The class value of the object, which its table holds.
@@ -498,6 +513,8 @@ pub enum Expression {
     Given(&'static str, Type, Vec<Expression>),
     /// Throws the exception where a value of the type is written.
     Throw(Box<Expression>, Type),
+    /// Runs the `return`, `break` or `continue` where a value of the type is written.
+    Leave(Box<Statement>, Type),
     /// Runs the `Async` to its end and gives its value of the type, or none. Throws what it threw, and
     /// `InvalidOperationException` for one that has run.
     Await(Box<Expression>, Option<Type>),
@@ -513,8 +530,6 @@ pub enum Expression {
     Caused(Box<Expression>, Box<Expression>),
     /// The exception that caused it, or null.
     ExceptionPrevious(Box<Expression>),
-    /// Whether the exception, which is not null, is of a type one of the tags names.
-    ExceptionIs(Box<Expression>, Vec<u64>),
     /// The name of the exception's class, as PHP# writes it, a `string`.
     ExceptionClass(Box<Expression>),
     /// The one object that holds the statics of a class, whose fields are zero or null until they are set.

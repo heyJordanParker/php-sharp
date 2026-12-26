@@ -16,7 +16,10 @@ use mago_database::file::File;
 use mago_database::file::FileType;
 use mago_names::ResolvedNames;
 use mago_names::binding::Binding;
+use mago_names::resolver::ChangingMembers;
+use mago_names::resolver::ExternNamespaces;
 use mago_names::resolver::NameResolver;
+use mago_names::resolver::NamespaceClasses;
 use mago_native::front;
 use mago_native::link::System;
 use mago_reporting::IssueCollection;
@@ -24,6 +27,7 @@ use mago_server::Server;
 use mago_sharp_bridge::CheckedProgram;
 use mago_syntax::cst::BindingValue;
 use mago_syntax::cst::ClassLikeMember;
+use mago_syntax::cst::ClassLikeMemberSelector;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::Hint;
 use mago_syntax::cst::ModifierSequenceExt;
@@ -157,11 +161,16 @@ struct Named {
 }
 
 impl Named {
-    fn read(&mut self, file: &File, members: bool) {
+    fn read(&mut self, file: &File, members: bool, app: &NamespaceClasses) {
         let arena = LocalArena::new();
         let program = parse_file(&arena, file);
-        let names = NameResolver::new(&arena).resolve(program);
-        self.expressions(Node::Program(program), &names, members);
+        let names = NameResolver::new(&arena).resolve_in(
+            program,
+            app,
+            &ChangingMembers::default(),
+            &ExternNamespaces::default(),
+        );
+        self.expressions(Node::Program(program), &names);
         let taken = Node::Program(program).filter_map(|node| {
             let parameters = match node {
                 Node::Class(class) => class
@@ -228,6 +237,64 @@ impl Named {
             });
             self.made.extend(hints);
         }
+        // `toBytes` of an extension gives a `Bytes`, which the app may never name.
+        let bytes = Node::Program(program).filter_map(|node| match node {
+            Node::MethodCall(call) if members => match &call.method {
+                ClassLikeMemberSelector::Identifier(name) if name.value == b"toBytes" => Some(()),
+                _ => None,
+            },
+            _ => None,
+        });
+        if !bytes.is_empty() {
+            self.made.insert(b"sharp\\bytes".to_vec());
+        }
+        // `enumCases` builds each `EnumCase`, which the app may never name.
+        let cases = Node::Program(program).filter_map(|node| match node {
+            Node::MethodCall(call) if members => match &call.method {
+                ClassLikeMemberSelector::Identifier(name) if name.value == b"enumCases" => Some(()),
+                _ => None,
+            },
+            _ => None,
+        });
+        if !cases.is_empty() {
+            self.made.insert(b"sharp\\enumcase".to_vec());
+        }
+        let constructors = Node::Program(program).filter_map(|node| match node {
+            Node::MethodCall(call) if members => match &call.method {
+                ClassLikeMemberSelector::Identifier(name) if name.value == b"constructor" => Some(()),
+                _ => None,
+            },
+            _ => None,
+        });
+        if !constructors.is_empty() {
+            let classes: [&[u8]; 3] = [b"sharp\\constructor", b"sharp\\parameter", b"sharp\\visibility"];
+            self.made.extend(classes.map(<[u8]>::to_vec));
+        }
+        let reflecting: [(&str, &[u8]); 11] = [
+            ("properties", b"sharp\\property"),
+            ("fields", b"sharp\\field"),
+            ("property", b"sharp\\property"),
+            ("field", b"sharp\\field"),
+            ("methods", b"sharp\\method"),
+            ("method", b"sharp\\method"),
+            ("getter", b"sharp\\method"),
+            ("setter", b"sharp\\method"),
+            ("parameters", b"sharp\\parameter"),
+            ("constants", b"sharp\\constant"),
+            ("attributeData", b"sharp\\attributedata"),
+        ];
+        for (member, class) in reflecting {
+            let calls = Node::Program(program).filter_map(|node| match node {
+                Node::MethodCall(call) if members => match &call.method {
+                    ClassLikeMemberSelector::Identifier(name) if name.value == member.as_bytes() => Some(()),
+                    _ => None,
+                },
+                _ => None,
+            });
+            if !calls.is_empty() {
+                self.made.extend([class.to_vec(), b"sharp\\visibility".to_vec()]);
+            }
+        }
         // A call of an extension's method names no class, so each method call takes the classes of `string`'s and
         // `List`'s.
         let calls = Node::Program(program).filter_map(|node| matches!(node, Node::MethodCall(_)).then_some(()));
@@ -238,12 +305,12 @@ impl Named {
         }
     }
 
-    /// The classes `node`'s code makes, and, with `members`, those it calls a static method of or reads a member of.
-    fn expressions(&mut self, node: Node<'_, '_>, names: &ResolvedNames<'_>, members: bool) {
+    /// The classes `node`'s code makes, calls a static method of or reads a member of.
+    fn expressions(&mut self, node: Node<'_, '_>, names: &ResolvedNames<'_>) {
         let classes = node.filter_map(|node| {
             let (made, object) = match node {
-                Node::MethodCall(call) if members => (false, call.object),
-                Node::PropertyAccess(access) if members => (false, access.object),
+                Node::MethodCall(call) => (false, call.object),
+                Node::PropertyAccess(access) => (false, access.object),
                 Node::Instantiation(instantiation) => (true, instantiation.class),
                 _ => return None,
             };
@@ -288,7 +355,7 @@ impl Named {
                     self.made.insert(names.get(class).to_ascii_lowercase());
                 }
                 BindingValue::Expression(expression) => {
-                    self.expressions(Node::Expression(expression), &names, true);
+                    self.expressions(Node::Expression(expression), &names);
                     let taken = binding.parameter_list.iter().flat_map(|list| list.parameters.iter());
                     let taken: Vec<_> = taken.filter_map(|parameter| named(&names, parameter.hint.as_ref()?)).collect();
                     self.taken.extend(taken);
@@ -353,14 +420,22 @@ fn compile_library(database: &mut Database<'_>, tests: bool) {
         .find(|file| file.is_standard_library && file.name.to_ascii_lowercase().ends_with(b"/sharp/module.sharp"))
         .map(|file| (*file).clone());
     let mut named = Named::default();
+    // A bare name of a class of the app's own namespace names that class, not the standard library's of its name.
+    let declared: Vec<(Vec<u8>, bool)> = database
+        .files()
+        .filter(|file| file.name.starts_with(b"app/"))
+        .flat_map(|file| declared_classes(&file))
+        .map(|name| (name, true))
+        .collect();
+    let app = NamespaceClasses::new(declared);
     for file in database.files().filter(|file| is_compiled(file, tests)) {
-        named.read(&file, true);
+        named.read(&file, true, &app);
     }
     if tests {
         // A check of a comparison calls `Expectations`, which no code writes, and it writes each value with `Json`.
         named.called.extend([b"sharp\\internal\\expectations".to_vec(), b"sharp\\encoding\\json".to_vec()]);
     }
-    // A library class the program compiles brings the classes it makes and names after `:`.
+    // A library class the program compiles brings the classes it makes, reads, calls and names after `:`.
     let mut read = BTreeSet::new();
     let mut binds = false;
     loop {
@@ -375,7 +450,7 @@ fn compile_library(database: &mut Database<'_>, tests: bool) {
             break;
         }
         for file in &found {
-            named.read(file, false);
+            named.read(file, false, &app);
         }
     }
     // Added last, so no class an extension's method makes is followed: most of them the app never calls.
@@ -393,6 +468,25 @@ fn compile_library(database: &mut Database<'_>, tests: bool) {
         file.file_type = FileType::Host;
         database.add(file);
     }
+}
+
+/// The full name of each class-like the file declares.
+fn declared_classes(file: &File) -> Vec<Vec<u8>> {
+    let arena = LocalArena::new();
+    let program = parse_file(&arena, file);
+    let names = NameResolver::new(&arena).resolve(program);
+    Node::Program(program).filter_map(|node| {
+        let name = match node {
+            Node::Class(class) => &class.name,
+            Node::Enum(r#enum) => &r#enum.name,
+            Node::Struct(r#struct) => &r#struct.name,
+            Node::Interface(interface) => &interface.name,
+            Node::Event(event) => &event.name,
+            _ => return None,
+        };
+
+        Some(names.get(name).to_vec())
+    })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -416,7 +510,12 @@ fn what_a_class_extends(file: &File) -> Option<Extended> {
 
 /// Whether the class of this name in `Sharp` is an exception the compiler writes.
 fn is_built_in(name: &[u8]) -> bool {
-    mago_native::mir::Exception::ALL.iter().any(|kind| kind.name().as_bytes().eq_ignore_ascii_case(name))
+    // `Error` is PHP's own, and `Sharp.Error` is an interface.
+    let named = |kind: &mago_native::mir::Exception| {
+        *kind != mago_native::mir::Exception::Error && kind.name().as_bytes().eq_ignore_ascii_case(name)
+    };
+
+    mago_native::mir::Exception::ALL.iter().any(named)
 }
 
 fn refuse_all(issues: &IssueCollection) -> ExitCode {

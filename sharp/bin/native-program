@@ -2765,7 +2765,7 @@ echo "The native program's properties that run code ran as expected."
 
 # A property's `set` body and `field`, spec section 6.1: every write runs `set`, a constructor's and an initializer's
 # included, and the initial value fills the storage without it. Its observers, spec section 6.2, run only once the
-# object is built.
+# object is built. A `lazy` property is computed once, and again by a `with` copy, spec section 6.5.
 accessors() {
 cd "$project"
 "$sharp" new console accessors-app
@@ -2815,6 +2815,12 @@ public class Commands
         deep.level = 4;
         deep.depth = 7;
         this.console.writeLine(`${deep.log()} ${deep.dives}`);
+        const plan = new Plan();
+        this.console.writeLine(`${plan.asked}`);
+        plan.id = 2;
+        const first = plan.name;
+        plan.id = 3;
+        this.console.writeLine(`${first} ${plan.name} ${(plan with { id: 4 }).name} ${plan.name}`);
     }
 }
 SHARP
@@ -2927,6 +2933,18 @@ internal class Deep : Gauge
     }
 }
 SHARP
+cat > app/Plan.sharp <<'SHARP'
+namespace App;
+
+internal class Plan
+{
+    public int asked { get; set; } = 0;
+
+    public int id { get; set; } = 1;
+
+    public lazy string name => `plan ${this.id}`;
+}
+SHARP
 "$sharp" debug native "$project/accessors" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
 "$project/accessors" > accessors.out
 diff - accessors.out <<'OUTPUT'
@@ -2937,6 +2955,8 @@ diff - accessors.out <<'OUTPUT'
 did 3 3;will 3 5;did 5 5;will 5 6;did 6 6; 9
 did 3 3;will 3 5;did 5 5;will 5 6;did 6 6;
 will 2 4;did 4 4; 1
+0
+plan 2 plan 2 plan 4 plan 2
 OUTPUT
 echo "The native program's set accessors ran as expected."
 }
@@ -6339,13 +6359,386 @@ OUTPUT
 echo "The native test program's lines ran as expected."
 }
 
+# A struct that holds a union of built-in types compares by the value in it, and an `int` and a `float` as numbers.
+unionfield() {
+cd "$project"
+"$sharp" new console unionfield-app
+cd unionfield-app
+cat > app/Row.sharp <<'SHARP'
+namespace App;
+
+internal struct Row
+{
+    public Row(public int|float number { get; }, public (int|string)? maybe { get; }) {}
+}
+SHARP
+cat > app/Bag.sharp <<'SHARP'
+namespace App;
+
+internal struct Bag
+{
+    public Bag(public int|List<float> many { get; }, public string|Map<string, int> keyed { get; }) {}
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    private void compare(Row one, Row two)
+    {
+        this.console.writeLine(`${one == two} ${one != two}`);
+    }
+
+    private void bags(Bag one, Bag two)
+    {
+        this.console.writeLine(`${one == two}`);
+    }
+
+    public void main()
+    {
+        this.compare(new Row(1, null), new Row(1.0, null));
+        this.compare(new Row(1.5, 2), new Row(1.5, 2));
+        this.compare(new Row(0.0 / 1.0, 2), new Row(0, "2"));
+        this.compare(new Row(1, null), new Row(1, 0));
+        this.compare(new Row(1, "a"), new Row(1, "a"));
+        this.bags(new Bag(1, "a"), new Bag(1, "a"));
+        this.bags(new Bag([1.0, 2.0], "a"), new Bag([1.0, 2.0], "a"));
+        this.bags(new Bag(1, ["a": 1, "b": 2]), new Bag(1, ["b": 2, "a": 1]));
+    }
+}
+SHARP
+"$sharp" debug native "$project/unionfield" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/unionfield" > unionfield.out
+diff - unionfield.out <<'OUTPUT'
+true false
+true false
+false true
+false true
+true false
+true
+true
+true
+OUTPUT
+echo "The native program's equality of unions in a struct ran as expected."
+}
+
+# The standard library's members that run PHP's functions, and only those a program calls compile.
+functions() {
+cd "$project"
+"$sharp" new console functions-app
+cd functions-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.Encoding.Base64;
+import Sharp.Net.Ip;
+import Sharp.Net.Url;
+import Sharp.Net.MailAddress;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        const urlSafe = Base64.encode("hi?>~".toBytes(), true);
+        this.console.writeLine(urlSafe);
+        this.console.writeLine(Base64.encode("hi?>~".toBytes()));
+        this.console.writeLine(`${Base64.decode(urlSafe, true).ok()?.length() ?? -1} ${Base64.decode("*&").ok()?.length() ?? -1}`);
+        this.console.writeLine(`${Ip.isValid("10.0.0.1")} ${Ip.isValid("::1")} ${Ip.isValid("nope")}`);
+        this.console.writeLine(`${Url.isValid("http://a.b/c")} ${Url.isValid("a b")}`);
+        this.console.writeLine(`${MailAddress.isValid("a@b.co")} ${MailAddress.isValid("a@")}`);
+        this.console.writeLine(`${[104, 105].toBytes().toText()}`);
+    }
+}
+SHARP
+"$sharp" debug native "$project/functions" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/functions" > functions.out
+diff - functions.out <<'OUTPUT'
+aGk_Pn4
+aGk/Pn4=
+5 -1
+true true false
+true false
+true false
+hi
+OUTPUT
+echo "The native program's library functions ran as expected."
+}
+
+# `from` and `tryFrom` of a backed enum, the app's and the library's.
+enumfrom() {
+cd "$project"
+"$sharp" new console enumfrom-app
+cd enumfrom-app
+cat > app/Status.sharp <<'SHARP'
+namespace App;
+
+internal enum Status : string
+{
+    case Open = "open";
+    case Paid = "paid";
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.Time.Month;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        this.console.writeLine(`${Status.from("paid") == Status.Paid} ${Status.from("open").value}`);
+        this.console.writeLine(Status.tryFrom("x")?.value ?? "none");
+        this.console.writeLine(Status.tryFrom("open")?.name ?? "none");
+        this.console.writeLine(`${Month.from(3).name} ${Month.tryFrom(13)?.name ?? "none"}`);
+        try {
+            this.console.writeLine(Status.from("late").name);
+        } catch (Throwable failure) {
+            this.console.writeLine(failure.getMessage());
+        }
+        try {
+            this.console.writeLine(Month.from(13).name);
+        } catch (Throwable failure) {
+            this.console.writeLine(failure.getMessage());
+        }
+    }
+}
+SHARP
+"$sharp" debug native "$project/enumfrom" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/enumfrom" > enumfrom.out
+diff - enumfrom.out <<'OUTPUT'
+true open
+none
+Open
+March none
+"late" is not a valid backing value for enum App\Status
+13 is not a valid backing value for enum Sharp\Time\Month
+OUTPUT
+echo "The native program's enum values ran as expected."
+}
+
+# A case made with its enum's type arguments written, and its enum's methods called on it.
+resultcalls() {
+cd "$project"
+"$sharp" new console resultcalls-app
+cd resultcalls-app
+cat > app/PaymentError.sharp <<'SHARP'
+namespace App;
+
+internal enum PaymentError : Error
+{
+    case Expired;
+    public string message => match (this) {
+        PaymentError.Expired => "card expired",
+    };
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        this.console.writeLine(`${Result<int, PaymentError>.Ok(8080).ok() ?? -1}`);
+        this.console.writeLine(`${Result<int, PaymentError>.Err(PaymentError.Expired).ok() ?? -1}`);
+        this.console.writeLine(`${Result<int, PaymentError>.Ok(8080).unwrap()}`);
+        try {
+            this.console.writeLine(`${Result<int, PaymentError>.Err(PaymentError.Expired).unwrap()}`);
+        } catch (Throwable failure) {
+            this.console.writeLine(failure.getMessage());
+        }
+    }
+}
+SHARP
+"$sharp" debug native "$project/resultcalls" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/resultcalls" > resultcalls.out
+diff - resultcalls.out <<'OUTPUT'
+8080
+-1
+8080
+card expired
+OUTPUT
+echo "The native program's calls on a result ran as expected."
+}
+
+# A `T?` tested for its type and for null, a `Map` of nulls, and IP addresses read and written.
+nullable() {
+cd "$project"
+"$sharp" new console nullable-app
+cd nullable-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.Net.IpAddress;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    private void show(Commands? held, int? count, string? word)
+    {
+        if (held is Commands present) {
+            present.console.writeLine("held");
+        }
+        if (count is int number) {
+            this.console.writeLine(`${number + 1}`);
+        }
+        this.console.writeLine(`${held is null} ${held is not null} ${count is not null} ${word is null}`);
+    }
+
+    public void main()
+    {
+        this.show(this, 4, null);
+        this.show(null, null, "a");
+        string pro = "pro";
+        string team = "team";
+        Map<string, int?> limits = ["pro": null];
+        this.console.writeLine(`${limits[pro] ?? 0} ${limits[team] ?? 0}`);
+        this.console.writeLine(`${limits.has(pro)} ${limits.has(team)}`);
+        this.console.writeLine(`${IpAddress.parse("10.0.0.1").ok()?.toString() ?? "none"}`);
+        this.console.writeLine(`${IpAddress.parse("::1").ok()?.toString() ?? "none"}`);
+        this.console.writeLine(`${IpAddress.parse("nope").ok() is null}`);
+    }
+}
+SHARP
+"$sharp" debug native "$project/nullable" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/nullable" > nullable.out
+diff - nullable.out <<'OUTPUT'
+held
+5
+false true true true
+true false false false
+0 0
+true false
+10.0.0.1
+::1
+true
+OUTPUT
+echo "The native program's nullable tests ran as expected."
+}
+
+# The `Bytes` of a `List<int>`, a class the program never names.
+listbytes() {
+cd "$project"
+"$sharp" new console listbytes-app
+cd listbytes-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        List<int> letters = [104, 105];
+        const second = letters.toBytes();
+        this.console.writeLine(`${second.toText()}`);
+    }
+}
+SHARP
+"$sharp" debug native "$project/listbytes" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/listbytes" > listbytes.out
+diff - listbytes.out <<'OUTPUT'
+hi
+OUTPUT
+echo "The native program's list bytes ran as expected."
+}
+
+# A `return`, a `continue` and a `break` after `??`, a loop's own condition included.
+leaving() {
+cd "$project"
+"$sharp" new console leaving-app
+cd leaving-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    private int calls = 0;
+
+    private bool? next()
+    {
+        this.calls += 1;
+        return this.calls % 3 == 0 ? null : this.calls < 7;
+    }
+
+    private int run()
+    {
+        let passes = 0;
+        while (this.next() ?? continue) { passes += 1; }
+        do { passes += 1; } while (this.next() ?? continue);
+        for (let i = 0; this.next() ?? continue; i++) { passes += 1; }
+        while (this.next() ?? break) { passes += 100; }
+        return passes;
+    }
+
+    private string? name(int id) => id % 2 == 0 ? null : `n${id}`;
+
+    private string first(int id)
+    {
+        const found = this.name(id) ?? return "none";
+        return found;
+    }
+
+    private void show(List<int> ids)
+    {
+        for (const id of ids) {
+            const held = `kept ${id}`;
+            const found = this.name(id) ?? continue;
+            this.console.writeLine(`${held} ${found}`);
+            this.console.writeLine(held + (this.name(id + 1) ?? break));
+        }
+        this.name(2) ?? return;
+        this.console.writeLine("not here");
+    }
+
+    public void main()
+    {
+        this.console.writeLine(`${this.run()} ${this.first(1)} ${this.first(2)}`);
+        this.show([1, 2, 3]);
+    }
+}
+SHARP
+"$sharp" debug native "$project/leaving" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+"$project/leaving" > leaving.out
+diff - leaving.out <<'OUTPUT'
+5 n1 none
+kept 1 n1
+OUTPUT
+echo "The native program's leaving on null ran as expected."
+}
+
 # Each function above builds and runs a project of its own, so they run at once, as many as sharp/bin/jobs prints. What
 # each said prints in the order below.
 jobs="$("$root/sharp/bin/jobs")"
 mkfifo "$project/slots"
 exec 9<> "$project/slots"
 for ((slot = 0; slot < jobs; slot++)); do echo >&9; done
-sections=(tested causes commands tasks cycles web timeouts budgets inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers members json collections parse getters accessors objects hashed cases gstat named variants library indexer yield paused closing closed headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names)
+sections=(tested causes commands tasks cycles web timeouts budgets inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers members json collections parse getters accessors objects hashed cases gstat named variants library indexer yield paused closing closed headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving)
 pids=()
 for section in "${sections[@]}"; do
   read -r -u 9

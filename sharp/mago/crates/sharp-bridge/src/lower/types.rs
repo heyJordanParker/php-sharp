@@ -722,10 +722,17 @@ impl<'analysis> Types<'analysis> {
     /// The type a PHP# `is`, `as`, `match` arm, catch clause or `typeof` reads while the code runs, a type parameter or a
     /// class with type arguments, as the analysis records it for the type the code writes, written as
     /// [`Self::type_arguments`] writes a type. None for a class without type arguments.
-    pub(crate) fn tested_type(&self, name: &impl HasSpan) -> Option<String> {
+    pub fn tested_type(&self, name: &impl HasSpan) -> Option<String> {
         let tested = self.artifacts.get_tested_type(name)?;
 
         Some(text(tested, self.codebase, Parameter::Index))
+    }
+
+    /// The PHP# text of the type the declaration's type `hint` of this file writes, as [`Self::tested_type`] writes
+    /// it, or none for a hint the analysis records no type for.
+    #[must_use]
+    pub fn declared_text(&self, hint: &Hint) -> Option<String> {
+        Some(text(self.artifacts.get_declared_type(hint)?, self.codebase, Parameter::Index))
     }
 
     /// Whether the test at `name` is of `List<Any?>` and the analysis knows `value` is a `List` or null, as a list

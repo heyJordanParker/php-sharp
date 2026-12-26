@@ -146,12 +146,18 @@ mod text {
     use std::cell::Cell;
     use std::mem::ManuallyDrop;
 
+    use crate::Scalar;
     use crate::Warn;
+    use crate::base64;
     use crate::csv;
+    use crate::filter;
+    use crate::format;
     use crate::hash;
     use crate::json;
     use crate::mbstring;
     use crate::mixed::Mixed;
+    use crate::network;
+    use crate::pack;
     use crate::pcre;
     use crate::string;
     use crate::value::List;
@@ -238,6 +244,21 @@ mod text {
         let value = Mixed::of_slot(unsafe { &*value });
 
         json::json_problem(&value).map(|(path, held)| texts([path.as_slice(), held.as_slice()]))
+    }
+
+    /// Whether two values of a union of built-in types are `==`.
+    ///
+    /// # Safety
+    ///
+    /// As [`sharp_json_encode_flags`], for both.
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn sharp_any_equals(one: *const Slot, two: *const Slot) -> bool {
+        // SAFETY: the caller's contract above.
+        let one = Mixed::of_slot(unsafe { &*one });
+        // SAFETY: the same.
+        let two = Mixed::of_slot(unsafe { &*two });
+
+        one.same_value(&two)
     }
 
     /// PHP's `mb_convert_encoding` of a `string`, or null where PHP gives `false`.
@@ -378,6 +399,98 @@ mod text {
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_str_repeat(text: Taken, times: i64) -> Text {
         Text::new(string::str_repeat(&text, times).unwrap_or_default())
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_trim_text(text: Taken) -> Text {
+        Text::new(quietly(|warn| string::trim(&text, None, warn).to_vec()))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_rtrim(text: Taken, characters: Taken) -> Text {
+        Text::new(quietly(|warn| string::rtrim(&text, Some(&characters), warn).to_vec()))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_addcslashes(text: Taken, characters: Taken) -> Text {
+        Text::new(quietly(|warn| string::addcslashes(&text, &characters, warn)))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_strtr(text: Taken, from: Taken, to: Taken) -> Text {
+        Text::new(string::strtr(&text, &from, &to))
+    }
+
+    /// The bytes, or null where PHP gives `false`. The standard library reads strictly, so no other mode is.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_base64_decode(text: Taken, strict: bool) -> Option<Text> {
+        strict.then(|| base64::base64_decode(&text)).flatten().map(Text::new)
+    }
+
+    /// PHP's `filter_var` with `FILTER_VALIDATE_IP`, `_EMAIL` or `_URL`: the text, or null where it gives `false`.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_filter_var(text: Taken, filter: i64) -> Option<Text> {
+        let valid = match filter {
+            273 => filter::url(&text),
+            274 => filter::email(&text),
+            275 => filter::ip(&text),
+            _ => false,
+        };
+
+        valid.then(|| Text::clone(&text))
+    }
+
+    /// PHP's `sprintf` of values that are no array and no object.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_sprintf_values(format: Taken, values: ManuallyDrop<List<Slot>>) -> Text {
+        let values: Vec<Mixed> = values.iter().map(Mixed::of_slot).collect();
+
+        Text::new(quietly(|warn| format::sprintf(&format, &scalars(&values), warn)).unwrap_or_default())
+    }
+
+    /// PHP's `pack` of values that are no array and no object.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_pack(format: Taken, values: ManuallyDrop<List<Slot>>) -> Text {
+        let values: Vec<Mixed> = values.iter().map(Mixed::of_slot).collect();
+
+        Text::new(quietly(|warn| pack::pack(&format, &scalars(&values), warn)).unwrap_or_default())
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_pack_ints(format: Taken, values: ManuallyDrop<List<i64>>) -> Text {
+        let values: Vec<Scalar<'_>> = values.iter().map(|&value| Scalar::Int(value)).collect();
+
+        Text::new(quietly(|warn| pack::pack(&format, &values, warn)).unwrap_or_default())
+    }
+
+    fn scalars(values: &[Mixed]) -> Vec<Scalar<'_>> {
+        values
+            .iter()
+            .map(|value| match value {
+                Mixed::Bool(value) => Scalar::Bool(*value),
+                Mixed::Int(value) => Scalar::Int(*value),
+                Mixed::Float(value) => Scalar::Float(*value),
+                Mixed::String(value) => Scalar::String(value),
+                _ => Scalar::Null,
+            })
+            .collect()
+    }
+
+    /// The bytes of the address, or null where PHP gives `false`.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_inet_pton(address: Taken) -> Option<Text> {
+        network::inet_pton(&address).ok().flatten().map(Text::new)
+    }
+
+    /// The address as text, or null where PHP gives `false`.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_inet_ntop(address: Taken) -> Option<Text> {
+        network::inet_ntop(&address).map(Text::new)
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_chr(value: i64) -> Text {
+        Text::new(vec![quietly(|warn| string::chr(value, warn))])
     }
 
     #[unsafe(no_mangle)]
