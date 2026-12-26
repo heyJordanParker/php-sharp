@@ -5,7 +5,7 @@
 # Usage: benchmark/web.sh <image>, as `benchmark/web.sh ghcr.io/heyjordanparker/php-sharp:0.24.194`.
 #
 # The plaintext app is benchmark/runtime/app/Web.sharp, served by <image>'s php-http, and benchmark/runtime/axum, served
-# by Rust's axum. The Laravel app is Laravel 13.49.0 with Octane 2.28.0 and the files in benchmark/laravel/:
+# by Rust's axum, whose /db reads the Laravel app's SQLite rows with rusqlite. The Laravel app is Laravel 13.49.0 with Octane 2.28.0 and the files in benchmark/laravel/:
 # /plaintext, /json, and /db, which reads one of 10,000 SQLite rows through Eloquent, with no middleware group. It is
 # installed inside <image>-dev with the image's own release of heyjordanparker/php-sharp-composer and
 # heyjordanparker/mago-sharp, compiled with that release's `sharp build`, then given Composer's authoritative class map
@@ -191,9 +191,11 @@ printf '| --- | --- | --- | --- | --- | --- |\n'
 
 containers=("$name-axum")
 docker create --name "$name-axum" "$name-axum" timeout 280 taskset -c "$server_cpus" axum-plaintext >/dev/null
+docker cp "$work/laravel/database/database.sqlite" "$name-axum:/database.sqlite" >/dev/null
 docker start "$name-axum" >/dev/null
 ready 'Rust, axum' /
 measure 'Rust, axum' 'plain text' /
+measure 'Rust, axum' 'database' /db
 stop
 
 containers=("$name-plaintext")
