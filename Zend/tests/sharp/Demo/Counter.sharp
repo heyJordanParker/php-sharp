@@ -12,6 +12,8 @@ public class Counter
         return this.count;
     }
 
+    public string named() => this.label;
+
     public float scaled()
     {
         return this.count * this.rate;

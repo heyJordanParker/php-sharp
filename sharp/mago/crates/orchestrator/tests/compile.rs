@@ -1322,7 +1322,7 @@ fn an_edit_that_gives_a_getter_an_effect_refuses_it_as_a_clean_compile_does_solv
     let order = "namespace App;\n\npublic class Order\n{\n    public int price(Meter meter) => meter.now();\n}\n";
     let files = |total: &str| {
         let cart = format!(
-            "namespace App;\n\npublic class Cart\n{{\n    public Cart(private Order order, private Meter meter) {{ }}\n\n    public int total => {total};\n}}\n"
+            "namespace App;\n\npublic class Cart\n{{\n    public Cart(public Order order {{ get; }}, public Meter meter {{ get; }}) {{ }}\n\n    public int total => {total};\n}}\n"
         );
 
         project(&[("app/Meter.sharp", meter), ("app/Order.sharp", order), ("app/Cart.sharp", cart.as_str())])
@@ -1378,7 +1378,7 @@ fn restored(
 fn metered_project(metered: bool, order: &str) -> Database<'static> {
     let total = if metered { "this.order.price(this.meter)" } else { "1" };
     let cart = format!(
-        "namespace App;\n\npublic class Cart\n{{\n    public Cart(private Order order, private Meter meter) {{ }}\n\n    public int total => {total};\n}}\n"
+        "namespace App;\n\npublic class Cart\n{{\n    public Cart(public Order order {{ get; }}, public Meter meter {{ get; }}) {{ }}\n\n    public int total => {total};\n}}\n"
     );
 
     project(&[("app/Meter.sharp", METER), ("app/Order.sharp", order), ("app/Cart.sharp", cart.as_str())])
@@ -3437,7 +3437,7 @@ fn a_module_test_module_or_listener_file_names_the_module_files_it_resolves_serv
         ("app/Mail/SmtpMailer.sharp", "namespace App.Mail;\n\npublic class SmtpMailer : Mailer\n{\n}\n"),
         (
             "app/Shop/Admin/Panel.sharp",
-            "namespace App.Shop.Admin;\n\nimport App.Mail.Mailer;\n\npublic class Panel\n{\n    public Panel(private Mailer mailer) { }\n}\n",
+            "namespace App.Shop.Admin;\n\nimport App.Mail.Mailer;\n\npublic class Panel\n{\n    public Panel(public Mailer mailer { get; }) { }\n}\n",
         ),
         (
             "app/Shop/Admin/Module.sharp",
@@ -3466,7 +3466,7 @@ fn a_module_test_module_or_listener_file_names_the_module_files_it_resolves_serv
         ("app/Shop/OrderPaid.sharp", "namespace App.Shop;\n\npublic event OrderPaid(int orderId);\n"),
         (
             "app/Shop/Tick.sharp",
-            "namespace App.Shop;\n\nimport App.Mail.Mailer;\n\npublic class Tick\n{\n    public Tick(private Mailer mailer) { }\n\n    public void count() on OrderPaid { }\n}\n",
+            "namespace App.Shop;\n\nimport App.Mail.Mailer;\n\npublic class Tick\n{\n    public Tick(public Mailer mailer { get; }) { }\n\n    public void count() on OrderPaid { }\n}\n",
         ),
     ]);
 
@@ -3542,7 +3542,7 @@ fn testing_link(module: &str) -> Vec<(&'static str, String)> {
         ),
         (
             "tests/lib/Link.sharp",
-            "namespace App.Testing.Lib;\n\nimport App.Shared.Runtime;\n\npublic class Link\n{\n    public Link(private Runtime runtime) { }\n\n    public void main()\n    {\n    }\n}\n".to_owned(),
+            "namespace App.Testing.Lib;\n\nimport App.Shared.Runtime;\n\npublic class Link\n{\n    public Link(public Runtime runtime { get; }) { }\n\n    public void main()\n    {\n    }\n}\n".to_owned(),
         ),
     ]
 }
@@ -4132,7 +4132,10 @@ fn a_compile_after_a_class_an_extension_receiver_is_gains_or_loses_its_member_ma
         "public int $balance = 0;",
         "public int $balance = 0;\n\n    public function total(): int\n    {\n        return 9;\n    }",
     );
-    let docblock = wallet.replace("class Wallet", "/** @method int total() */\nclass Wallet");
+    let docblock = wallet.replace("class Wallet", "/** @method int total() */\nclass Wallet").replace(
+        "public int $balance = 0;",
+        "public int $balance = 0;\n\n    public function __call(string $name, array $arguments): mixed\n    {\n        return 9;\n    }",
+    );
 
     // Each row: the files without the member, the files with it, and the refusal the member brings, if any.
     let rows = [
