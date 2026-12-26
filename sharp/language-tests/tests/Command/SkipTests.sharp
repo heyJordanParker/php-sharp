@@ -109,9 +109,7 @@ public class ShortTests
 
         Expect.that(await this.ran(hello) == "✔ 1,202 tests passed.");
         await this.edit(hello, "tests/ShortTests.sharp", `"a`, `"b`);
-        Expect.that(
-            await this.ran(hello) == "✔ 1 test passed. Skipped 1,201 tests this edit can't reach.",
-        );
+        Expect.that(await this.ran(hello) == "✔ 1 test passed. Skipped 1,201 tests this edit can't reach.");
         await folder.remove();
     }
 
