@@ -1721,7 +1721,7 @@ class Slots
     let (classes, mut functions) = mago_native::php::lower(&[("Slots.php", &source[..])], b"App\\Slots", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0), facts: Vec::new() })?;
+    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     // PHP 8.5's own answer.
@@ -1807,7 +1807,7 @@ class Heaps
     let (classes, mut functions) = mago_native::php::lower(&[("Heaps.php", &source[..])], b"App\\Heaps", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0), facts: Vec::new() })?;
+    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     // PHP 8.5's own answer.
@@ -1893,7 +1893,7 @@ class Walks
     let (classes, mut functions) = mago_native::php::lower(&[("Walks.php", &source[..])], b"App\\Walks", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0), facts: Vec::new() })?;
+    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     // PHP 8.5's own answer.
@@ -1950,7 +1950,7 @@ class Trees
     let (classes, mut functions) = mago_native::php::lower(&[("Trees.php", &source[..])], b"App\\Trees", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0), facts: Vec::new() })?;
+    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     // PHP 8.5's own answer.
@@ -2023,7 +2023,7 @@ class Filters
         mago_native::php::lower(&[("Filters.php", &source[..])], b"App\\Filters", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0), facts: Vec::new() })?;
+    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     // PHP 8.5's own answer.
@@ -2106,7 +2106,7 @@ class Takes
     let (classes, mut functions) = mago_native::php::lower(&[("Takes.php", &source[..])], b"App\\Takes", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0), facts: Vec::new() })?;
+    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     // PHP 8.5's own answer.
@@ -2197,7 +2197,7 @@ class Orders
     let (classes, mut functions) = mago_native::php::lower(&[("Orders.php", &source[..])], b"App\\Orders", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0), facts: Vec::new() })?;
+    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     // PHP 8.5's own answer.
@@ -2300,7 +2300,7 @@ class Files
         mago_native::php::lower(&[("Files.php", source.as_bytes())], b"App\\Files", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0), facts: Vec::new() })?;
+    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
     let real = std::fs::canonicalize(&root)?;
     std::fs::remove_dir_all(&root)?;
 
@@ -2371,7 +2371,7 @@ class Joins
     let (classes, mut functions) = mago_native::php::lower(&[("Joins.php", &source[..])], b"App\\Joins", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0), facts: Vec::new() })?;
+    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     // PHP 8.5's own answer.
@@ -2424,7 +2424,7 @@ class Named
     let (classes, mut functions) = mago_native::php::lower(&[("Named.php", &source[..])], b"App\\Named", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0), facts: Vec::new() })?;
+    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     // PHP 8.5's own answer.
