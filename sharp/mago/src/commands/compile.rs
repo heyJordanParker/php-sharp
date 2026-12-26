@@ -3913,6 +3913,12 @@ const HOSTED: &str = "hosted.json";
 
 pub(crate) struct ReadByABuild {
     pub(crate) build: Vec<PathBuf>,
+    /// The marker of the record, which each record a compile writes changes.
+    pub(crate) marker: i64,
+    /// Each source file and folder of `build`, with its status as the compile found it.
+    pub(crate) found: BTreeMap<PathBuf, Status>,
+    /// Each folder the compile read, with the names it held.
+    pub(crate) folders: BTreeMap<PathBuf, BTreeSet<OsString>>,
     pub(crate) hosts: Vec<PathBuf>,
     pub(crate) hosts_code: Vec<PathBuf>,
 }
@@ -3928,11 +3934,22 @@ pub(crate) fn read_by_the_last_build(configuration: &Configuration, root: &Path)
         .chain(record.inputs.iter().map(|(name, ..)| name))
         .map(|name| root.join(name))
         .collect();
+    let found = record
+        .files
+        .iter()
+        .map(|(name, (Found(status, _), _))| (root.join(name), *status))
+        .chain(record.folders.iter().map(|(name, folder)| (root.join(name), folder.status())))
+        .collect();
+    let folders = record
+        .folders
+        .iter()
+        .map(|(name, folder)| (root.join(name), folder.entries().iter().map(|(entry, _)| entry.into()).collect()))
+        .collect();
     let (hosts, hosts_code) = hosted.map_or_else(Default::default, |hosted| {
         (hosted.paths.iter().map(|(name, ..)| root.join(name)).collect(), hosted.code)
     });
 
-    Some(ReadByABuild { build, hosts, hosts_code })
+    Some(ReadByABuild { build, marker: record.marker, found, folders, hosts, hosts_code })
 }
 
 /// What the extension hosts' analysis that followed a compile left in the `.sharp` folder's [`HOSTED`] file: the marker
