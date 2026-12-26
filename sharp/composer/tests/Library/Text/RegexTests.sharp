@@ -1,0 +1,25 @@
+namespace Sharp.Tests.Text;
+
+import Sharp.Testing.Expect;
+import Sharp.Testing.Test;
+import Sharp.Text.Regex;
+
+public final class RegexTests
+{
+    [Test]
+    public void parseGivesAnErrForAPatternThatDoesNotCompileAndRaisesNoWarning()
+    {
+        List<string> handled = [];
+        global.set_error_handler((int level, string message) => {
+            handled.add(message);
+
+            return true;
+        });
+
+        const parsed = Regex.parse("/(/").ok();
+        global.restore_error_handler();
+
+        Expect.that(parsed == null);
+        Expect.that(handled.isEmpty());
+    }
+}
