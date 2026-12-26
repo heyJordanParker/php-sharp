@@ -1980,6 +1980,13 @@ impl Translator<'_, '_> {
         let mut premises = vec!["true".to_owned()];
         for fact in facts {
             premises.push(fact.premise.clone());
+            uses.push(Use {
+                key: fact.statement.clone(),
+                file: fact.file,
+                place: fact.statement.clone(),
+                smaller: None,
+                names_only: false,
+            });
         }
         if let Some(condition) = &law.condition {
             let mut computed = body_of();

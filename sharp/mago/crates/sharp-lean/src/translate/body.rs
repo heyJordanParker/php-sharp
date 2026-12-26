@@ -2673,7 +2673,19 @@ impl<'body, 'program> Body<'body, 'program> {
     fn map_literal(&mut self, expression: &Expression, array: &Array) -> String {
         let r#type = self.checked.types().expression_type(expression);
         let (key, value) = map_types(r#type);
-        let (key, value) = (self.sort_of(&key), self.sort_of(&value));
+        let (mut key, mut value) = (self.sort_of(&key), self.sort_of(&value));
+        // A literal the analysis types by its entries takes its sorts from the first one.
+        if key == UNKNOWN || value == UNKNOWN {
+            let of = |held: &Expression| self.sort_of(self.checked.types().expression_type(held));
+            (key, value) = match array.elements.iter().next() {
+                Some(ArrayElement::KeyValue(entry)) => (of(entry.key), of(entry.value)),
+                Some(ArrayElement::Variadic(spread)) => {
+                    let (key, value) = map_types(self.checked.types().expression_type(spread.value));
+                    (self.sort_of(&key), self.sort_of(&value))
+                }
+                _ => (key, value),
+            };
+        }
         let mut map: Option<String> = None;
         for element in &array.elements {
             let empty = || format!("(Map.mk (as seq.empty (Seq {key})) (as seq.empty (Seq {value})))");
