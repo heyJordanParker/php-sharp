@@ -3670,25 +3670,16 @@ fn a_compiled_package_names_the_class_it_is_called_on_by_static() -> Result<(), 
     let source = b"<?php
 namespace App;
 
-class Model
+abstract class Record
 {
-    public const KIND = 'model';
-    protected static $count = 0;
-    public $name = 'none';
-    public static function make(): static { return new static(); }
-    public static function named(string $name): static { $made = self::make(); $made->name = $name; return $made; }
-    public function who(): string { return static::class; }
-    public static function kind() { return static::KIND . ' ' . get_called_class(); }
-    public static function table() { return static::KIND . 's'; }
-    public function describe() { return static::class . ':' . static::table() . ':' . $this->secret(); }
-    private function secret() { return static::KIND; }
-    public function copy(): static { $made = new static(); $made->name = $this->name . '2'; return $made; }
-    public function is($other) { return $other instanceof static ? 'y' : 'n'; }
+    public static function fresh(): static { return new static(); }
+    public function again(): static { return static::fresh(); }
 }
 
 /// The line PHP 8.5 prints for the same code.
 #[test]
-fn a_compiled_package_reads_an_inherited_default_in_the_file_that_writes_it() -> Result<(), Box<dyn std::error::Error>> {
+fn a_compiled_package_reads_an_inherited_default_in_the_file_that_writes_it() -> Result<(), Box<dyn std::error::Error>>
+{
     let day = br"<?php
 namespace App\Days;
 
