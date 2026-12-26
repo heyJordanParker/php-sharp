@@ -1065,6 +1065,21 @@ impl<'program> Front<'program> {
             .collect()
     }
 
+    /// Whether the class, or one it extends, extends a class that neither a file nor PHP declares.
+    fn orphaned(&self, declared: usize) -> bool {
+        let mut at = declared;
+        while let Some(parent) = self.classes[at].parent {
+            let Some(above) = self.class_named(parent) else {
+                let parent = parent.strip_prefix(b"\\").unwrap_or(parent);
+
+                return !(classes::is_runtime_class(parent) || classes::is_std_class(parent));
+            };
+            at = above;
+        }
+
+        false
+    }
+
     /// Has every method a call by name can reach written, of each class that is used.
     fn reach_by_name(&mut self) -> Result<(), Unsupported> {
         self.reach_functions_by_name();
@@ -1078,7 +1093,8 @@ impl<'program> Front<'program> {
                 let Some(node) = self.classes[declared].class else {
                     continue;
                 };
-                if !(described || self.classes[declared].file == BUILT_IN) {
+                // PHP loads no class whose parent no file declares, so no name reaches one.
+                if !(described || self.classes[declared].file == BUILT_IN) || self.orphaned(declared) {
                     continue;
                 }
                 self.use_class(declared)?;
