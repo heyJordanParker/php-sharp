@@ -4477,3 +4477,58 @@ final class Bare
 
     Ok(())
 }
+
+/// The line PHP 8.5 prints for the same code.
+#[test]
+fn a_compiled_package_encodes_its_objects_as_json() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br"<?php
+namespace App;
+
+class Line
+{
+    public int $count = 2;
+    public string $name;
+    private int $secret = 9;
+    protected ?string $hidden = null;
+    public ?Line $next = null;
+    public int $later;
+}
+
+class Blank {}
+
+class Told implements \JsonSerializable
+{
+    public int $n = 5;
+    public function __construct(private bool $itself) {}
+    public function jsonSerialize(): mixed { return $this->itself ? $this : ['told' => [$this->n, new Blank()]]; }
+}
+final class Encodes
+{
+    public static function run(int $turns): string
+    {
+        $line = new Line();
+        $line->name = 'tea';
+                $line->next = new Line();
+        $seen = json_encode($line) . ' ' . json_encode([new Blank(), new Told(true), new Told(false)]);
+        $seen .= ' ' . json_encode(new Blank(), JSON_PRETTY_PRINT) . json_encode(fn() => 1);
+                $line->next = $line;
+        $seen .= ' ' . var_export(json_encode($line), true) . ' ' . json_last_error() . ' ' . json_last_error_msg();
+
+        return $seen;
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(1)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) =
+        mago_native::php::lower(&[("Encodes.php", &source[..])], b"App\\Encodes", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    assert_eq!(String::from_utf8(output.stdout)?, "{\"count\":2,\"name\":\"tea\",\"next\":{\"count\":2,\"next\":null}} [{},{\"n\":5},{\"told\":[5,{}]}] {}{} false 6 Recursion detected\n");
+
+    Ok(())
+}

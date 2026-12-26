@@ -2575,9 +2575,6 @@ fn json_encode(arguments: &[Mixed]) -> Given {
     let flags = json_flags(arguments, 1, "json_encode", answered)?;
     let depth = usize::try_from(arguments.get(2).map_or(512, int)).unwrap_or(0);
     let value = at(arguments, 0);
-    if json::holds_object(value) {
-        return Err((b"Error", "json_encode() of an object is not answered yet".to_owned()));
-    }
     let encoded = json::json_encode(value, u32::try_from(flags & answered).unwrap_or(0), depth);
 
     json_given(encoded.map(written), flags, Mixed::Bool(false))
