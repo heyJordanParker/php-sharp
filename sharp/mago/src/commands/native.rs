@@ -457,12 +457,15 @@ fn compile_library(database: &mut Database<'_>, tests: bool) {
     }
     // Added last, so no class an extension's method makes is followed: most of them the app never calls.
     if named.calls_members {
-        let extensions: [&[u8]; 5] = [
+        // The last two are the enums those members' parameters default to.
+        let extensions: [&[u8]; 7] = [
             b"sharp\\listmembers",
             b"sharp\\text\\stringmembers",
             b"sharp\\int",
             b"sharp\\float",
             b"sharp\\classmembers",
+            b"sharp\\byteorder",
+            b"sharp\\text\\normalizationform",
         ];
         named.called.extend(extensions.map(<[u8]>::to_vec));
     }
