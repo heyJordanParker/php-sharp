@@ -75,6 +75,7 @@ mod interpolation;
 mod lambda;
 mod library;
 mod magic;
+mod operators;
 mod parameters;
 mod reference;
 mod scope;
@@ -2782,7 +2783,11 @@ impl<'program> Front<'program> {
                     AssignmentOperator::Multiplication(_) => Some(Some(mir::Binary::Multiply)),
                     AssignmentOperator::Modulo(_) => Some(Some(mir::Binary::Remainder)),
                     AssignmentOperator::Concat(_) => Some(None),
-                    _ => return self.refuse(expression, "This assignment"),
+                    AssignmentOperator::Exponentiation(_) => Some(Some(mir::Binary::Power)),
+                    _ => match operators::bitwise_assignment(&assignment.operator) {
+                        Some(operator) => Some(Some(operator)),
+                        None => return self.refuse(expression, "This assignment"),
+                    },
                 };
                 if matches!(assignment.lhs, Expression::ArrayAccess(_) | Expression::ArrayAppend(_)) {
                     if let Some(operator) = operator
@@ -3032,6 +3037,12 @@ impl<'program> Front<'program> {
         lhs: Value,
         rhs: Value,
     ) -> Result<Value, Unsupported> {
+        if !matches!(
+            operator,
+            mir::Binary::Add | mir::Binary::Subtract | mir::Binary::Multiply | mir::Binary::Remainder
+        ) {
+            return self.bitwise(node, operator, lhs, rhs);
+        }
         let number = |kind| matches!(kind, Type::Int | Type::Float);
         let both = number(lhs.1) && number(rhs.1);
         if both && !(operator == mir::Binary::Remainder && (lhs.1 == Type::Float || rhs.1 == Type::Float)) {
@@ -3213,6 +3224,10 @@ impl<'program> Front<'program> {
                 }
                 UnaryPrefixOperator::StringCast(..) => self.cast(body, unary.operand, Type::Text),
                 UnaryPrefixOperator::ArrayCast(..) => self.array_cast(body, unary.operand),
+                UnaryPrefixOperator::BitwiseNot(_) => {
+                    let value = self.value(body, unary.operand)?;
+                    self.bitwise_not(expression, value)
+                }
                 UnaryPrefixOperator::FloatCast(..) | UnaryPrefixOperator::DoubleCast(..) => {
                     self.cast(body, unary.operand, Type::Float)
                 }
@@ -3911,8 +3926,9 @@ impl<'program> Front<'program> {
     }
 
     fn binary(&mut self, body: &mut Body, binary: &Binary<'_>) -> Result<Value, Unsupported> {
-        if self.script && binary.operator.is_null_coalesce() {
-            let left = match self.look(body, binary.lhs)? {
+        if binary.operator.is_null_coalesce() {
+            let read = if self.script { self.look(body, binary.lhs)? } else { self.quiet_read(body, binary.lhs)? };
+            let left = match read {
                 Some(left) => left,
                 None => self.value_of(body, binary.lhs, mir::Type::Mixed)?,
             };
@@ -3931,15 +3947,18 @@ impl<'program> Front<'program> {
             return self.instance_of(body, binary);
         }
         let operator = match binary.operator {
-            BinaryOperator::And(_) | BinaryOperator::Or(_) => {
+            BinaryOperator::And(_) | BinaryOperator::Or(_) | BinaryOperator::LowAnd(_) | BinaryOperator::LowOr(_) => {
                 let lhs = Box::new(self.truth(body, binary.lhs)?);
                 let rhs = Box::new(self.truth(body, binary.rhs)?);
-                let joined = if matches!(binary.operator, BinaryOperator::And(_)) {
+                let joined = if matches!(binary.operator, BinaryOperator::And(_) | BinaryOperator::LowAnd(_)) {
                     mir::Expression::And(lhs, rhs)
                 } else {
                     mir::Expression::Or(lhs, rhs)
                 };
                 return Ok((joined, Type::Bool));
+            }
+            BinaryOperator::Spaceship(_) | BinaryOperator::Exponentiation(_) | BinaryOperator::LowXor(_) => {
+                return self.other_operator(body, binary);
             }
             BinaryOperator::StringConcat(_) => {
                 let lhs = self.text_of(body, binary.lhs)?;
@@ -3957,10 +3976,16 @@ impl<'program> Front<'program> {
             BinaryOperator::LessThanOrEqual(_) => mir::Binary::LessOrEqual,
             BinaryOperator::GreaterThan(_) => mir::Binary::Greater,
             BinaryOperator::GreaterThanOrEqual(_) => mir::Binary::GreaterOrEqual,
-            _ => return self.refuse(binary, "This operator"),
+            _ => match operators::bitwise_operator(&binary.operator) {
+                Some(operator) => operator,
+                None => return self.refuse(binary, "This operator"),
+            },
         };
         let lhs = self.value(body, binary.lhs)?;
         let rhs = self.value(body, binary.rhs)?;
+        if operators::bitwise_operator(&binary.operator).is_some() {
+            return self.bitwise(binary, operator, lhs, rhs);
+        }
         if matches!(operator, mir::Binary::Add | mir::Binary::Subtract | mir::Binary::Multiply | mir::Binary::Remainder)
         {
             return self.arithmetic(binary, operator, lhs, rhs);
