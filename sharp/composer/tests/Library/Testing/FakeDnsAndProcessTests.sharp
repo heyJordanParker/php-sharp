@@ -49,16 +49,20 @@ public final class FakeDnsAndProcessTests
     {
         const process = new FakeProcess();
 
-        const exitRefused = Expect.throws<InvalidOperationException>(() => {
-            process.exit(new ExitCode(1));
-        });
-        const start = Expect.throws<InvalidOperationException>(() => {
-            process.start("cat");
-        });
+        const exitRefused =
+            Expect.throws<InvalidOperationException>(() => {
+                process.exit(new ExitCode(1));
+            });
+        const start =
+            Expect.throws<InvalidOperationException>(() => {
+                process.start("cat");
+            });
 
         Expect.that(exitRefused.getMessage() == "FakeProcess.exit: the run exited with code 1");
-        Expect.that(start.getMessage()
-            == "FakeProcess.start: cat needs a real process, so a test runs it through SystemProcess");
+        Expect.that(
+            start.getMessage()
+            == "FakeProcess.start: cat needs a real process, so a test runs it through SystemProcess",
+        );
         Expect.that(process.exited == [1]);
     }
 
