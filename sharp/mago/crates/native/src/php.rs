@@ -318,7 +318,7 @@ fn type_written(hint: &Hint<'_>) -> Vec<u8> {
 fn is_checked(hint: &Hint<'_>) -> bool {
     if let Hint::Identifier(name) = hint {
         return classes::is_std_class(name.value())
-            || classes::is_runtime_class(name.value())
+            || classes::is_runtime_type(name.value())
             || is_closure(name.value());
     }
     matches!(
@@ -905,7 +905,7 @@ impl<'program> Front<'program> {
                     continue;
                 }
                 self.use_class(declared)?;
-                if described && node.modifiers.iter().any(Modifier::is_abstract) {
+                if node.modifiers.iter().any(Modifier::is_abstract) {
                     continue;
                 }
                 self.made.insert(declared);
@@ -1011,7 +1011,7 @@ impl<'program> Front<'program> {
             Some(Hint::Identifier(name)) if is_closure(name.value()) => Type::Mixed,
             Some(Hint::Identifier(name)) => match self.class_at(name) {
                 Some(class) => return Ok((Type::Object, Some(class))),
-                None if classes::is_std_class(name.value()) || classes::is_runtime_class(name.value()) => Type::Mixed,
+                None if classes::is_std_class(name.value()) || classes::is_runtime_type(name.value()) => Type::Mixed,
                 None => return self.refuse(node, "A class that no file declares"),
             },
             None | Some(Hint::Mixed(_) | Hint::Never(_)) => Type::Mixed,
@@ -1557,9 +1557,17 @@ impl<'program> Front<'program> {
         if let Expression::Identifier(named) = access.class
             && self.class_at(named).is_none()
             && let Some(unit) = self.classes.get(self.text).and_then(|class| self.names.get(class.unit))
-            && let Some(value) = classes::runtime_constant(full_name(unit, named), name.value)
         {
-            return Ok((mir::Expression::Int(value), Type::Int));
+            let full = full_name(unit, named);
+            // `::class` is the name, whether or not anything declares it.
+            if name.value.eq_ignore_ascii_case(b"class") {
+                let written = full.strip_prefix(b"\\").unwrap_or(full);
+
+                return Ok((mir::Expression::Text(written.to_vec()), Type::Text));
+            }
+            if let Some(value) = classes::runtime_constant(full, name.value) {
+                return Ok((mir::Expression::Int(value), Type::Int));
+            }
         }
         let class = match access.class {
             Expression::Parent(_) => match self.parent_of(self.class)? {

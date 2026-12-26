@@ -833,6 +833,15 @@ class Mirrors
         } catch (\Error $abstract) {
             $seen = $seen . $abstract->getMessage() . ';';
         }
+        $mirrored = new \ReflectionObject(new Square('held'));
+        $secret = new \SensitiveParameterValue('kept');
+        $seen = $seen . $mirrored->getName() . ' ' . $mirrored->getShortName() . ' '
+            . ($mirrored instanceof \ReflectionClass ? 'class' : 'other') . ' ' . $secret->getValue() . ';';
+        try {
+            new \ReflectionObject('App\\Square');
+        } catch (\TypeError $text) {
+            $seen = $seen . $text->getMessage() . ';';
+        }
 
         return $seen;
     }
@@ -853,7 +862,9 @@ class Mirrors
         String::from_utf8(output.stdout)?,
         "App\\Square Square App new list App\\Shape area own below;App\\Shape Shape App new list - area own top;\
          App\\Square;Class \"App\\Missing\" does not exist -1;\
-         Access to non-public constructor of class App\\Sealed;Cannot instantiate abstract class App\\Base;\n"
+         Access to non-public constructor of class App\\Sealed;Cannot instantiate abstract class App\\Base;\
+         App\\Square Square class kept;ReflectionObject::__construct(): Argument #1 ($object) must be of type object, \
+         string given;\n"
     );
 
     Ok(())
@@ -1634,6 +1645,790 @@ namespace App {
         String::from_utf8(output.stdout)?,
         "a1b203;23ssy;xy2;2pq0 array queue countable;O:7:\"App\\Bag\":4:{i:0;i:0;i:1;a:3:{s:1:\"a\";i:1;s:1:\"b\";i:2;i:0;i:3;}i:2;a:1:{s:3:\"log\";s:2:\"ss\";}i:3;N;}O:9:\"App\\Nodes\":2:{i:0;a:4:{i:0;O:8:\"App\\Node\":1:{s:4:\"name\";s:1:\"x\";}i:1;i:1;i:2;O:8:\"App\\Node\":1:{s:4:\"name\";s:1:\"y\";}i:3;N;}i:1;a:0:{}}O:8:\"App\\Jobs\":3:{i:0;i:4;i:1;a:0:{}i:2;a:2:{s:7:\"\0*\0kind\";s:1:\"k\";s:16:\"\0App\\Jobs\0hidden\";i:7;}}O:8:\"App\\Jobs\":3:{i:0;i:4;i:1;a:0:{}i:2;a:2:{s:7:\"\0*\0kind\";s:1:\"k\";s:16:\"\0App\\Jobs\0hidden\";i:7;}}\n"
     );
+
+    Ok(())
+}
+
+#[test]
+fn a_package_s_fixed_array_holds_a_set_number_of_values() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br"<?php
+
+namespace App;
+
+class Slots
+{
+    private static function refused(\SplFixedArray $slots, mixed $at): string
+    {
+        try {
+            $slots[$at] = 1;
+
+            return 'written';
+        } catch (\Throwable $refused) {
+            return $refused->getMessage();
+        }
+    }
+
+    private static function appended(\SplFixedArray $slots): string
+    {
+        try {
+            $slots[] = 1;
+
+            return 'appended';
+        } catch (\Error $refused) {
+            return $refused->getMessage();
+        }
+    }
+
+    public static function run(int $turns): string
+    {
+        $slots = new \SplFixedArray(3);
+        $slots[0] = 'a';
+        $slots['1'] = 'b';
+        $seen = $slots->getSize() . \count($slots) . $slots[0] . $slots[1]
+            . (isset($slots[0]) ? ' set' : ' unset') . (isset($slots[2]) ? ' set' : ' unset')
+            . (isset($slots[9]) ? ' set' : ' unset') . ';';
+        foreach ($slots as $at => $value) {
+            $seen = $seen . $at . '=' . $value . ' ';
+        }
+        unset($slots[0]);
+        $seen = $seen . ($slots[0] === null ? 'gone' : 'kept') . ';' . self::refused($slots, -1) . ';'
+            . self::refused($slots, 3) . ';' . self::refused($slots, 'x') . ';' . self::appended($slots) . ';';
+        $slots->setSize(5);
+        $seen = $seen . $slots->getSize() . ($slots[4] === null ? 'null' : 'held');
+        $slots->setSize(2);
+        $from = \SplFixedArray::fromArray([2 => 'x', 4 => 'y']);
+        $listed = \SplFixedArray::fromArray([2 => 'x', 4 => 'y'], false);
+        $seen = $seen . $slots->getSize() . ';' . $from->getSize() . $from[4] . $listed->getSize() . $listed[0] . ';';
+        try {
+            \SplFixedArray::fromArray(['k' => 1]);
+        } catch (\InvalidArgumentException $named) {
+            $seen = $seen . $named->getMessage() . ';';
+        }
+        try {
+            new \SplFixedArray(-1);
+        } catch (\ValueError $short) {
+            $seen = $seen . $short->getMessage() . ';';
+        }
+
+        return $seen . \serialize($from) . \call_user_func('json_encode', $slots->toArray())
+            . ($from instanceof \ArrayAccess && $from instanceof \Countable ? ' array' : ' other');
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(100)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) = mago_native::php::lower(&[("Slots.php", &source[..])], b"App\\Slots", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0), facts: Vec::new() })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    // PHP 8.5's own answer.
+    assert_eq!(
+        String::from_utf8(output.stdout)?,
+        "33ab set unset unset;0=a 1=b 2= gone;Index invalid or out of range;Index invalid or out of range;Can\
+         not access offset of type string on SplFixedArray;[] operator not supported for SplFixedArray\
+         ;5null2;5y2x;array must contain only positive integer keys;SplFixedArray::__construct(): Argument #\
+         1 ($size) must be greater than or equal to 0;O:13:\"SplFixedArray\":5:{i:0;N;i:1;N;i:2;s:1:\"x\";i:3\
+         ;N;i:4;s:1:\"y\";}[null,\"b\"] array\n"
+    );
+
+    Ok(())
+}
+
+#[test]
+fn a_package_s_heaps_and_priority_queues_give_php_s_answers() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br"<?php
+
+namespace App;
+
+class Heaps
+{
+    private static function drained(\SplMinHeap $heap): string
+    {
+        $seen = '';
+        foreach ($heap as $left => $value) {
+            $seen = $seen . $left . ':' . $value . ' ';
+        }
+
+        return $seen . $heap->count();
+    }
+
+    public static function run(int $turns): string
+    {
+        $least = new \SplMinHeap();
+        $most = new \SplMaxHeap();
+        foreach ([5, 3, 9, 1, 7, 2, 8, 6, 4, 0] as $value) {
+            $least->insert($value);
+            $most->insert($value);
+        }
+        $seen = $least->top() . ' ' . $most->top() . ' ' . $least->extract() . $least->extract() . $most->extract()
+            . ' ' . $least->count() . ($least->isEmpty() ? ' empty' : ' full') . ';' . self::drained($least) . ';';
+        $queue = new \SplPriorityQueue();
+        foreach (['a', 'b', 'c', 'd', 'e', 'f', 'g'] as $at => $name) {
+            $queue->insert($name, $at % 3);
+        }
+        $seen = $seen . \count($queue) . $queue->top() . $queue->getExtractFlags() . ' ';
+        while ($queue->valid()) {
+            $seen = $seen . $queue->extract();
+        }
+        $queue->insert('low', 1);
+        $queue->insert('high', 2);
+        $queue->setExtractFlags(\SplPriorityQueue::EXTR_BOTH);
+        $both = $queue->top();
+        $seen = $seen . ' ' . $both['data'] . $both['priority'];
+        $queue->setExtractFlags(\SplPriorityQueue::EXTR_PRIORITY);
+        $seen = $seen . ' ' . $queue->extract() . $queue->key() . ';';
+        try {
+            $queue->setExtractFlags(0);
+        } catch (\RuntimeException $none) {
+            $seen = $seen . $none->getMessage() . ';';
+        }
+        try {
+            (new \SplMinHeap())->top();
+        } catch (\RuntimeException $peeked) {
+            $seen = $seen . $peeked->getMessage() . ';';
+        }
+        try {
+            (new \SplPriorityQueue())->extract();
+        } catch (\RuntimeException $drawn) {
+            $seen = $seen . $drawn->getMessage() . ';';
+        }
+
+        return $seen . \serialize($most) . \serialize($queue)
+            . ($most instanceof \SplHeap && $most instanceof \Countable ? ' heap' : ' other');
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(100)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) = mago_native::php::lower(&[("Heaps.php", &source[..])], b"App\\Heaps", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0), facts: Vec::new() })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    // PHP 8.5's own answer.
+    assert_eq!(
+        String::from_utf8(output.stdout)?,
+        "0 9 019 8 full;7:2 6:3 5:4 4:5 3:6 2:7 1:8 0:9 0;7c1 cfebdag high2 20;Must specify at least one extr\
+         act flag;Can't peek at an empty heap;Can't extract from an empty heap;O:10:\"SplMaxHeap\":2:{i:0;a:0\
+         :{}i:1;a:2:{s:5:\"flags\";i:0;s:13:\"heap_elements\";a:9:{i:0;i:8;i:1;i:7;i:2;i:5;i:3;i:6;i:4;i:3;i:\
+         5;i:2;i:6;i:0;i:7;i:1;i:8;i:4;}}}O:16:\"SplPriorityQueue\":2:{i:0;a:0:{}i:1;a:2:{s:5:\"flags\";i:2;s\
+         :13:\"heap_elements\";a:1:{i:0;a:2:{s:4:\"data\";s:3:\"low\";s:8:\"priority\";i:1;}}}} heap\n"
+    );
+
+    Ok(())
+}
+
+#[test]
+fn a_package_s_iterators_over_another_give_php_s_answers() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br"<?php
+
+namespace App;
+
+class Walks
+{
+    private static function walked(\Traversable $walk): string
+    {
+        $seen = '';
+        foreach ($walk as $key => $value) {
+            $seen = $seen . $key . $value;
+        }
+
+        return $seen . ';';
+    }
+
+    public static function run(int $turns): string
+    {
+        $letters = new \ArrayIterator(['a', 'b', 'c', 'd', 'e']);
+        $seen = self::walked(new \IteratorIterator($letters))
+            . self::walked(new \CallbackFilterIterator($letters, fn($value, $key) => $key % 2 === 0))
+            . self::walked(new \LimitIterator($letters, 1, 3)) . self::walked(new \LimitIterator($letters, 3))
+            . self::walked(new \EmptyIterator()) . self::walked(new \IteratorIterator(new \ArrayObject([7, 8])));
+        $endless = new \InfiniteIterator(new \ArrayIterator(['x', 'y']));
+        $taken = 0;
+        foreach ($endless as $value) {
+            $seen = $seen . $value;
+            $taken++;
+            if ($taken === 5) {
+                break;
+            }
+        }
+        $once = new \NoRewindIterator(new \ArrayIterator([1, 2, 3]));
+        foreach ($once as $value) {
+            $seen = $seen . $value;
+            break;
+        }
+        $seen = $seen . ';' . self::walked($once);
+        $limited = new \LimitIterator($letters, 2, 2);
+        $limited->rewind();
+        $seen = $seen . $limited->getPosition() . $limited->current() . $limited->key()
+            . $limited->getInnerIterator()->current() . ';';
+        try {
+            new \IteratorIterator([1]);
+        } catch (\TypeError $listed) {
+            $seen = $seen . $listed->getMessage() . ';';
+        }
+        try {
+            new \LimitIterator($letters, -1);
+        } catch (\ValueError $short) {
+            $seen = $seen . $short->getMessage() . ';';
+        }
+        try {
+            (new \EmptyIterator())->current();
+        } catch (\BadMethodCallException $none) {
+            $seen = $seen . $none->getMessage() . ';';
+        }
+
+        return $seen . ($endless instanceof \Traversable ? 'walks' : 'other');
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(100)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) = mago_native::php::lower(&[("Walks.php", &source[..])], b"App\\Walks", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0), facts: Vec::new() })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    // PHP 8.5's own answer.
+    assert_eq!(
+        String::from_utf8(output.stdout)?,
+        "0a1b2c3d4e;0a2c4e;1b2c3d;3d4e;;0718;xyxyx1;011223;2c2c;IteratorIterator::__construct(): Argument #1 \
+         ($iterator) must be of type Traversable, array given;LimitIterator::__construct(): Argument #2 ($off\
+         set) must be greater than or equal to 0;Accessing the value of an EmptyIterator;walks\n"
+    );
+
+    Ok(())
+}
+
+#[test]
+fn a_package_s_recursive_iterators_walk_arrays_within_arrays() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br"<?php
+
+namespace App;
+
+class Trees
+{
+    private static function walked(mixed $walk): string
+    {
+        $seen = '';
+        foreach ($walk as $key => $value) {
+            $seen = $seen . $walk->getDepth() . $key . (\is_array($value) ? '*' : $value) . ' ';
+        }
+
+        return $seen . ';';
+    }
+
+    public static function run(int $turns): string
+    {
+        $tree = new \RecursiveArrayIterator(['a' => 1, 'b' => ['c' => 2, 'd' => ['e' => 3]], 'f' => [], 'g' => 4]);
+        $seen = self::walked(new \RecursiveIteratorIterator($tree))
+            . self::walked(new \RecursiveIteratorIterator($tree, \RecursiveIteratorIterator::SELF_FIRST))
+            . self::walked(new \RecursiveIteratorIterator($tree, \RecursiveIteratorIterator::CHILD_FIRST));
+        $shallow = new \RecursiveIteratorIterator($tree, \RecursiveIteratorIterator::SELF_FIRST);
+        $shallow->setMaxDepth(0);
+        $seen = $seen . self::walked($shallow) . $shallow->getMaxDepth() . ';';
+        try {
+            new \RecursiveIteratorIterator(new \ArrayIterator([1]));
+        } catch (\InvalidArgumentException $flat) {
+            $seen = $seen . $flat->getMessage() . ';';
+        }
+
+        return $seen . \count($tree) . ($tree instanceof \ArrayIterator ? ' array' : ' other');
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(100)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) = mago_native::php::lower(&[("Trees.php", &source[..])], b"App\\Trees", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0), facts: Vec::new() })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    // PHP 8.5's own answer.
+    assert_eq!(
+        String::from_utf8(output.stdout)?,
+        "0a1 1c2 2e3 0g4 ;0a1 0b* 1c2 1d* 2e3 0f* 0g4 ;0a1 1c2 2e3 1d* 0b* 0f* 0g4 ;0a1 0b* 0f* 0g4 ;0;An ins\
+         tance of RecursiveIterator or IteratorAggregate creating it is required;4 array\n"
+    );
+
+    Ok(())
+}
+
+#[test]
+fn a_package_s_filter_iterator_keeps_what_its_class_accepts() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br"<?php
+
+namespace App;
+
+class Longer extends \FilterIterator
+{
+    private int $asked = 0;
+
+    public function __construct(mixed $words, private int $least)
+    {
+        parent::__construct($words);
+    }
+
+    public function accept(): bool
+    {
+        $this->asked++;
+
+        return \strlen($this->current()) >= $this->least;
+    }
+
+    public function asked(): int
+    {
+        return $this->asked;
+    }
+}
+
+class Filters
+{
+    public static function run(int $turns): string
+    {
+        $words = new \ArrayIterator(['a', 'bbb', 'cc', 'dddd']);
+        $longer = new Longer($words, 3);
+        $seen = '';
+        foreach ($longer as $key => $word) {
+            $seen = $seen . $key . $word . ' ';
+        }
+        $seen = $seen . $longer->asked() . ';';
+        $longer->rewind();
+        $seen = $seen . $longer->current() . $longer->key();
+        $longer->next();
+        $seen = $seen . $longer->current() . $longer->getInnerIterator()->key() . ';';
+        $none = new Longer($words, 9);
+        foreach ($none as $word) {
+            $seen = $seen . $word;
+        }
+
+        return $seen . ($none->valid() ? 'left' : 'none') . ($none instanceof \FilterIterator ? ' filter' : ' other')
+            . ($none instanceof \Traversable ? ' walks' : ' still');
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(100)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) =
+        mago_native::php::lower(&[("Filters.php", &source[..])], b"App\\Filters", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0), facts: Vec::new() })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    // PHP 8.5's own answer.
+    assert_eq!(String::from_utf8(output.stdout)?, "1bbb 3dddd 4;bbb1dddd3;none filter walks\n");
+
+    Ok(())
+}
+
+#[test]
+fn a_package_s_parameters_take_php_s_interfaces() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br"<?php
+
+namespace App;
+
+use Countable;
+
+class Bag implements Countable, \IteratorAggregate
+{
+    public function __construct(private array $held)
+    {
+    }
+
+    public function count(): int
+    {
+        return \count($this->held);
+    }
+
+    public function getIterator(): \Traversable
+    {
+        return new \ArrayIterator($this->held);
+    }
+}
+
+class Takes
+{
+    private static function sized(Countable $bag): int
+    {
+        return $bag->count();
+    }
+
+    private static function walked(\Traversable $walk): string
+    {
+        $seen = '';
+        foreach ($walk as $value) {
+            $seen = $seen . $value;
+        }
+
+        return $seen;
+    }
+
+    private static function first(?\Iterator $walk): string
+    {
+        return $walk === null ? 'none' : $walk->current();
+    }
+
+    private static function at(\ArrayAccess $entries): string
+    {
+        return $entries['b'];
+    }
+
+    public static function run(int $turns): string
+    {
+        $bag = new Bag(['a', 'b', 'c']);
+        $seen = self::sized($bag) . self::walked($bag) . self::walked(new \ArrayIterator(['d', 'e']))
+            . self::first(new \ArrayIterator(['f'])) . self::first(null)
+            . self::at(new \ArrayObject(['b' => 'g']));
+        try {
+            self::sized(7);
+        } catch (\TypeError $number) {
+            $seen = $seen . ' refused';
+        }
+
+        return $seen;
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(100)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) = mago_native::php::lower(&[("Takes.php", &source[..])], b"App\\Takes", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0), facts: Vec::new() })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    // PHP 8.5's own answer.
+    assert_eq!(String::from_utf8(output.stdout)?, "3abcdefnoneg refused\n");
+
+    Ok(())
+}
+
+#[test]
+fn a_package_s_heaps_order_by_their_class_s_compare() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br"<?php
+
+namespace App;
+
+class Shortest extends \SplHeap
+{
+    public bool $fails = false;
+
+    protected function compare(mixed $one, mixed $other): int
+    {
+        if ($this->fails) {
+            throw new \LogicException('no order');
+        }
+
+        return \strlen($other) - \strlen($one);
+    }
+}
+
+class Least extends \SplMinHeap
+{
+}
+
+class Latest extends \SplPriorityQueue
+{
+    public function compare(mixed $one, mixed $other): int
+    {
+        return $other - $one;
+    }
+}
+
+class Orders
+{
+    public static function run(int $turns): string
+    {
+        $words = new Shortest();
+        foreach (['ccc', 'a', 'dddd', 'bb', 'eeeee'] as $word) {
+            $words->insert($word);
+        }
+        $seen = $words->count() . $words->top() . $words->extract() . ' ';
+        foreach ($words as $left => $word) {
+            $seen = $seen . $left . $word . ' ';
+        }
+        $least = new Least();
+        foreach ([3, 1, 2] as $value) {
+            $least->insert($value);
+        }
+        $seen = $seen . $least->extract() . $least->extract() . $least->extract() . ';';
+        $queue = new Latest();
+        $queue->insert('late', 9);
+        $queue->insert('soon', 1);
+        $queue->insert('then', 5);
+        $queue->setExtractFlags(\SplPriorityQueue::EXTR_DATA);
+        $seen = $seen . $queue->extract() . $queue->extract() . $queue->extract() . ';';
+        $words->insert('x');
+        $words->fails = true;
+        try {
+            $words->insert('yy');
+        } catch (\LogicException $thrown) {
+            $seen = $seen . $thrown->getMessage();
+        }
+        $seen = $seen . ($words->isCorrupted() ? ' corrupted ' : ' sound ') . $words->count() . ';';
+        try {
+            $words->top();
+        } catch (\RuntimeException $refused) {
+            $seen = $seen . $refused->getMessage();
+        }
+        $words->recoverFromCorruption();
+        $words->fails = false;
+
+        return $seen . $words->top() . ($least instanceof \SplMinHeap ? ' min' : ' other')
+            . ($words instanceof \SplHeap ? ' heap' : ' other');
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(100)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) = mago_native::php::lower(&[("Orders.php", &source[..])], b"App\\Orders", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0), facts: Vec::new() })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    // PHP 8.5's own answer.
+    assert_eq!(
+        String::from_utf8(output.stdout)?,
+        "5aa 3bb 2ccc 1dddd 0eeeee 123;soonthenlate;no order corrupted 2;Heap is corrupted, heap properties a\
+         re no longer ensured.x min heap\n"
+    );
+
+    Ok(())
+}
+
+#[test]
+fn a_package_s_file_iterators_walk_a_directory() -> Result<(), Box<dyn std::error::Error>> {
+    let root = std::env::temp_dir().join(format!("sharp-walk-{}", std::process::id()));
+    std::fs::create_dir_all(root.join("b/c"))?;
+    std::fs::write(root.join("a.txt"), "abc")?;
+    std::fs::write(root.join("b/.h"), "")?;
+    std::fs::write(root.join("b/c/d.tar.gz"), "x")?;
+    let source = br"<?php
+
+namespace App;
+
+class Files
+{
+    private static function sorted(array $found): string
+    {
+        $order = new \SplMinHeap();
+        foreach ($found as $one) {
+            $order->insert($one);
+        }
+        $seen = '';
+        foreach ($order as $one) {
+            $seen = $seen . $one . ' ';
+        }
+
+        return $seen . ';';
+    }
+
+    public static function run(int $turns): string
+    {
+        $root = 'ROOT';
+        $found = [];
+        foreach (new \DirectoryIterator($root . '/') as $file) {
+            $found[] = $file->getFilename() . ($file->isDot() ? '*' : '') . ($file->isDir() ? '/' : $file->getSize());
+        }
+        $seen = self::sorted($found);
+        $found = [];
+        foreach (new \FilesystemIterator($root) as $path => $file) {
+            $found[] = $file->getFilename() . '=' . $file->getType() . ($path === $file->getPathname() ? '' : '?');
+        }
+        $seen = $seen . self::sorted($found);
+        $flags = \FilesystemIterator::KEY_AS_FILENAME + \FilesystemIterator::CURRENT_AS_PATHNAME;
+        $named = new \FilesystemIterator($root, $flags);
+        $found = [];
+        foreach ($named as $name => $path) {
+            $found[] = $name . ($path === $root . '/' . $name ? '' : $path);
+        }
+        $seen = $seen . $named->getFlags() . ' ' . self::sorted($found);
+        $walk = new \RecursiveIteratorIterator(
+            new \RecursiveDirectoryIterator($root, \FilesystemIterator::SKIP_DOTS),
+            \RecursiveIteratorIterator::SELF_FIRST,
+        );
+        $found = [];
+        foreach ($walk as $file) {
+            $found[] = $walk->getSubPathname() . '@' . $walk->getDepth() . $file->getExtension()
+                . $file->getBasename('.gz') . ($file->isFile() ? 'f' : 'd');
+        }
+        $seen = $seen . self::sorted($found);
+        foreach (['b/c/d.tar.gz/', 'a', '/', '', 'x/.h'] as $path) {
+            $info = new \SplFileInfo($path);
+            $seen = $seen . $info->getPathname() . ',' . $info->getFilename() . ',' . $info->getPath() . ','
+                . $info->getExtension() . ',' . $info->getBasename() . ';';
+        }
+        try {
+            (new \SplFileInfo('nope'))->getSize();
+        } catch (\RuntimeException $unread) {
+            $seen = $seen . $unread->getMessage() . ';';
+        }
+        try {
+            new \DirectoryIterator('nope');
+        } catch (\UnexpectedValueException $unopened) {
+            $seen = $seen . $unopened->getMessage() . ';';
+        }
+        try {
+            new \FilesystemIterator('');
+        } catch (\ValueError $empty) {
+            $seen = $seen . $empty->getMessage() . ';';
+        }
+
+        return $seen . (new \SplFileInfo($root))->getRealPath() . (\is_file($root . '/a.txt') ? '' : '?');
+    }
+}
+";
+    let source = String::from_utf8(source.to_vec())?.replace("ROOT", &root.to_string_lossy());
+    let text = Expression::Call(FunctionId(1), vec![int(100)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) =
+        mago_native::php::lower(&[("Files.php", source.as_bytes())], b"App\\Files", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0), facts: Vec::new() })?;
+    let real = std::fs::canonicalize(&root)?;
+    std::fs::remove_dir_all(&root)?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    // PHP 8.5's own answer.
+    let expected = ".*/ ..*/ a.txt3 b/ ;a.txt=file b=dir ;288 . .. a.txt b ;a.txt@0txta.txtf b/.h@1h.hf b/c/d.tar.gz@2gz\
+                    d.tarf b/c@1cd b@0bd ;b/c/d.tar.gz,d.tar.gz,b/c,gz,d.tar.gz;a,a,,,a;/,/,,,;,,,,;x/.h,.h,x,h,.h;SplFi\
+                    leInfo::getSize(): stat failed for nope;DirectoryIterator::__construct(nope): Failed to open directo\
+                    ry: No such file or directory;FilesystemIterator::__construct(): Argument #1 ($directory) must not b\
+                    e empty;ROOT\n"
+        .replace("ROOT", &real.to_string_lossy());
+    assert_eq!(String::from_utf8(output.stdout)?, expected);
+
+    Ok(())
+}
+
+#[test]
+fn a_package_s_iterators_that_join_look_ahead_and_filter_trees() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br"<?php
+
+namespace App;
+
+class Joins
+{
+    public static function run(int $turns): string
+    {
+        $joined = new \AppendIterator();
+        $joined->append(new \ArrayIterator([]));
+        $joined->append(new \ArrayIterator([1, 2]));
+        $joined->append(new \ArrayIterator(['x' => 3]));
+        $seen = '';
+        foreach ($joined as $key => $value) {
+            $seen = $seen . $key . $value . $joined->getIteratorIndex() . ' ';
+        }
+        $seen = $seen . ($joined->valid() ? 'more' : 'done') . ';';
+        $ahead = new \CachingIterator(new \ArrayIterator(['a', 'b', 'c']));
+        foreach ($ahead as $value) {
+            $seen = $seen . $value . ($ahead->hasNext() ? ',' : '.') . (string) $ahead;
+        }
+        $cached = new \CachingIterator(new \ArrayIterator(['q' => 'r', 's' => 't']), \CachingIterator::FULL_CACHE);
+        foreach ($cached as $value) {
+            $seen = $seen . $value;
+        }
+        foreach ($cached->getCache() as $key => $value) {
+            $seen = $seen . $key . $value;
+        }
+        try {
+            $seen = $seen . $cached->__toString();
+        } catch (\BadMethodCallException $unread) {
+            $seen = $seen . ';' . $unread->getMessage();
+        }
+        $tree = new \RecursiveCallbackFilterIterator(
+            new \RecursiveArrayIterator([1, [2, 3, [4]], 5]),
+            fn($value, $key, $inner) => $value !== 3,
+        );
+        $walk = new \RecursiveIteratorIterator($tree);
+        foreach ($walk as $key => $value) {
+            $seen = $seen . ' ' . $key . $value . $walk->getDepth();
+        }
+
+        return $seen . ($tree instanceof \CallbackFilterIterator ? ' filter' : ' other');
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(100)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) = mago_native::php::lower(&[("Joins.php", &source[..])], b"App\\Joins", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0), facts: Vec::new() })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    // PHP 8.5's own answer.
+    assert_eq!(
+        String::from_utf8(output.stdout)?,
+        "011 121 x32 done;a,ab,bc.crtqrst;CachingIterator does not fetch string value (see CachingIterator::_\
+         _construct) 010 021 042 250 filter\n"
+    );
+
+    Ok(())
+}
+
+#[test]
+fn a_package_s_names_of_php_s_classes_and_interfaces() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br"<?php
+
+namespace App;
+
+use Generator;
+
+class Watcher implements \SplObserver
+{
+    public function update(\SplSubject $subject): void
+    {
+    }
+}
+
+class Named
+{
+    private static function letters(?Generator $none): string
+    {
+        return $none === null ? 'ab' : 'c';
+    }
+
+    private static function watched(\SplObserver $watcher): string
+    {
+        return \SplObserver::class;
+    }
+
+    public static function run(int $turns): string
+    {
+        return self::letters(null) . ' ' . \ArrayIterator::class . ' ' . Missing::class . ' ' . \Closure::class . ' '
+            . self::watched(new Watcher());
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(100)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) = mago_native::php::lower(&[("Named.php", &source[..])], b"App\\Named", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0), facts: Vec::new() })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    // PHP 8.5's own answer.
+    assert_eq!(String::from_utf8(output.stdout)?, "ab ArrayIterator App\\Missing Closure SplObserver\n");
 
     Ok(())
 }

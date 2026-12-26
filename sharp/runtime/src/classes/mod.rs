@@ -1,14 +1,22 @@
 //! PHP's built-in classes, one file for each.
 
+pub(crate) mod append_iterator;
 pub(crate) mod array_object;
+pub(crate) mod caching_iterator;
+pub(crate) mod directory;
+pub(crate) mod dual_iterator;
 pub(crate) mod fiber;
+pub(crate) mod fixed_array;
+pub(crate) mod heap;
 mod iterator;
 pub(crate) mod linked_list;
 pub(crate) mod object_storage;
+pub(crate) mod recursive_iterator;
 pub(crate) mod reflection_class;
 pub(crate) mod reflection_function;
 pub(crate) mod reflection_method;
 pub(crate) mod reflection_property;
+pub(crate) mod sensitive_parameter_value;
 pub mod std_class;
 pub(crate) mod weak_map;
 pub(crate) mod weak_reference;
@@ -21,5 +29,8 @@ pub(crate) fn walked(
 ) -> Option<Option<(usize, Option<crate::value::Key>, crate::mixed::Mixed)>> {
     let held = array_object::walked(object, from);
 
-    held.or_else(|| linked_list::walked(object, from)).or_else(|| object_storage::walked(object, from))
+    held.or_else(|| linked_list::walked(object, from))
+        .or_else(|| object_storage::walked(object, from))
+        .or_else(|| fixed_array::walked(object, from))
+        .or_else(|| heap::walked(object, from))
 }

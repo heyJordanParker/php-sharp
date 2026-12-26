@@ -12,6 +12,7 @@ use crate::mixed::key_of;
 use crate::mixed::text_of;
 use crate::number::is_numeric;
 use crate::number::numeric_prefix;
+use crate::string;
 use crate::value::Key;
 use crate::value::Text;
 
@@ -204,12 +205,12 @@ pub fn implode(separator: &[u8], pieces: &Array, warn: &mut Warn<'_>) -> Vec<u8>
     let mut joined = Vec::new();
     for (at, (_, piece)) in pieces.iter().enumerate() {
         if at > 0 {
-            joined.extend_from_slice(separator);
+            string::append(&mut joined, separator);
         }
         match &piece {
-            Mixed::String(text) => joined.extend_from_slice(text),
-            Mixed::Int(int) => joined.extend_from_slice(itoa::Buffer::new().format(*int).as_bytes()),
-            _ => joined.extend_from_slice(&text_of(&piece, warn)),
+            Mixed::String(text) => string::append(&mut joined, text),
+            Mixed::Int(int) => string::append(&mut joined, itoa::Buffer::new().format(*int).as_bytes()),
+            _ => string::append(&mut joined, &text_of(&piece, warn)),
         }
     }
 
