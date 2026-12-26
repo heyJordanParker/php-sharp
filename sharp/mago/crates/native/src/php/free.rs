@@ -213,6 +213,7 @@ impl Front<'_> {
             parameters: kinds.len(),
             locals: body.locals,
             returns: returns.map(|kind| kind.0),
+            yields: None,
             body: statements,
         })
     }
@@ -245,6 +246,9 @@ impl Front<'_> {
             exception: None,
             cyclic: false,
             numbered: false,
+            json: None,
+            writes: None,
+            value: None,
             properties: Vec::new(),
             inherited: Vec::new(),
             parent: Vec::new(),
