@@ -1,6 +1,7 @@
-"""Unfolds each method that calls itself once at each call a case names."""
+"""Unfolds each method that calls itself at each call a case names, and at the calls that unfolding names."""
 import re
 
+DEPTH = 4
 TOKEN = re.compile(r'\s+|;[^\n]*|"(?:[^"]|"")*"|\|[^|]*\||[()]|[^\s()|";]+')
 
 
@@ -88,9 +89,17 @@ def unfold(text):
             out.append(("declare-fun", name, tuple(p[1] for p in params), sort))
             out.append(("define-fun", symbol(name), params, sort, body))
             continue
-        for call in found:
-            if call[0] in open_ones:
+        pending, done = [c for c in found if c[0] in open_ones], set()
+        for _ in range(DEPTH):
+            deeper = {}
+            for call in pending:
+                if call in done:
+                    continue
+                done.add(call)
                 out.append(("assert", ("=", call, (symbol(call[0]),) + call[1:])))
+                params, body = recursive[call[0]][2], recursive[call[0]][4]
+                calls(inline(body, {p[0]: a for p, a in zip(params, call[1:])}, defines), open_ones, deeper, set())
+            pending = list(deeper)
         out.append(command)
     return "\n".join(map(show, out)) + "\n"
 
