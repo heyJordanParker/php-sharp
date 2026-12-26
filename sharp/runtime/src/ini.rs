@@ -282,6 +282,13 @@ fn current(name: &'static str, default: Option<&'static str>) -> Option<Vec<u8>>
         .or_else(|| default.map(|default| default.as_bytes().to_vec()))
 }
 
+/// Drops what a function keeps of a setting that changed.
+fn forget_kept(name: &str) {
+    if name == "date.timezone" {
+        crate::date::forget_setting_zone();
+    }
+}
+
 /// PHP's `ini_get`, `None` where it returns false.
 #[must_use]
 pub fn ini_get(name: &[u8]) -> Option<Vec<u8>> {
@@ -297,6 +304,7 @@ pub fn ini_set(name: &[u8], value: &[u8]) -> Option<Vec<u8>> {
     }
     let was = current(name, default).unwrap_or_default();
     CHANGED.with_borrow_mut(|changed| changed.insert(name, value.to_vec()));
+    forget_kept(name);
 
     Some(was)
 }
@@ -305,6 +313,7 @@ pub fn ini_set(name: &[u8], value: &[u8]) -> Option<Vec<u8>> {
 pub fn ini_restore(name: &[u8]) {
     if let Some((name, _, _)) = setting(name) {
         CHANGED.with_borrow_mut(|changed| changed.remove(name));
+        forget_kept(name);
     }
 }
 
