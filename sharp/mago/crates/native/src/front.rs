@@ -4930,7 +4930,7 @@ impl<'program, 'check> Front<'program, 'check> {
         let class = self.codebase.get_class_like(name).map_or(name, |class| class.original_name);
         let dotted = class.as_bytes().iter().map(|&byte| if byte == b'\\' { b'.' } else { byte });
 
-        dotted.chain([b'.']).chain(field.iter().copied()).collect()
+        dotted.chain(*b".").chain(field.iter().copied()).collect()
     }
 
     /// The class of each case of an enum with data: its tag, then the fields it carries. A case that carries none is
