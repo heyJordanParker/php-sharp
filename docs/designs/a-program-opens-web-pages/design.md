@@ -12,7 +12,7 @@ The language owner, 12-25:
 
 > Also how fast can we get this? Is Chromium the best base? Any other options?
 
-- `### Its cost`. For a page with no JavaScript our own engine is the best base, and for the others Chrome.
+- `### Its cost`. Our own engine is the best base for an app's pages. Chrome is the best one for a page somebody else wrote, and for paper.
 
 > also I want a deeper exploration of this. A slightly better playwright can't be the only thing that we can improve & innovate with in 2026.
 
@@ -28,7 +28,7 @@ The language owner, 12-25:
 
 ## Related requests
 
-- **12-24:** "The point is I dind't expect to RUN a bun process." No Node or Bun runs.
+- **12-24:** "The point is I dind't expect to RUN a bun process."
 - **12-26:** "If playwright would take 30 seconds, I want us to take 0.5 seconds. With a browser." `tests-that-click/design.md` stands on this engine.
 
 ## Problem
@@ -37,8 +37,8 @@ A server program has to photograph a page or print an invoice, and a test has to
 
 ### Cause
 
-**Root cause:** each revision asked how to drive Chrome better, and none asked who draws the page. A page of a PHP# app runs no JavaScript, so it needs no Chrome.
-**Proof:** the same test on the same host takes 0.13 s for 1,024 in an engine inside the program, and 0.51 to 0.71 s in Chrome with pages that stay.
+**Root cause:** each revision asked how to drive Chrome better, and none asked who draws the page. An app's own pages need no Chrome.
+**Proof:** the table under `### Its cost`.
 **Decided by:** the PHP# orchestrator.
 
 ## Why
@@ -55,18 +55,18 @@ The build checks the code that uses a browser, and a page is as cheap as any oth
 
 ## Solution
 
-`Sharp.Browser` holds an engine of its own, in Rust, inside the program. It opens every page that runs no JavaScript, and each page a PHP# app draws is one. Chrome opens the others.
+`Sharp.Browser` holds an engine of its own, in Rust, inside the program. It opens the app's pages, with their PHP# code and with JavaScript of npm. `sharp/chrome` drives Chrome, for a page somebody else wrote and for a PDF. The app says which one it uses, where it binds `Browser`.
 
 ## User's perspective
 
-- **They can** do each thing under `### Capabilities`, and choose no engine.
+- **They can** do each thing under `### Capabilities`.
 - **Stays:** an app without the package.
-- **They give up** 17 MB in the app's file. Chrome's 520 MB come only with `sharp/chrome`.
+- **They give up** 17 MB in the app's file, and 48 MB beside it for JavaScript, which a program loads at the first page with a script. Chrome's 520 MB come only with `sharp/chrome`.
 
 ## UX
 
 1. The developer runs `sharp add package sharp/browser`, and writes `singleton Browser = SystemBrowser;` in `app/Module.sharp`.
-2. A service photographs a view of the app, for the picture a shared link shows:
+2. A service photographs a view of the app:
 
 ```csharp
 public async Bytes preview(Offer offer)
@@ -78,10 +78,11 @@ public async Bytes preview(Offer offer)
 }
 ```
 
-3. The first page that needs Chrome says so:
+3. An invoice needs paper, so its service takes `ChromeBrowser` of `sharp/chrome`. The engine's page has no `pdf`, so the build refuses the call without it.
+4. A page that uses something the engine lacks stops there, with its name. It is never drawn wrong in silence:
 
 ```text
-ChromeMissingException: https://shop.example/offer runs JavaScript, so Chrome opens it. Run sharp add package sharp/chrome.
+UnsupportedPageException: /map calls canvas.getContext("webgl"), which SystemBrowser doesn't have. ChromeBrowser of sharp/chrome has it.
 ```
 
 UX.md: none.
@@ -91,53 +92,56 @@ UX.md: none.
 ```diff
   app (PHP#)
 + Sharp.Browser      Page, Locator, Route: what to do, when to wait
-+   the engine       Rust, in the app's own process
++   SystemBrowser    the engine, in Rust, in the app's own process
 +     html5ever        reads the HTML
 +     Stylo            Firefox's styles
 +     Taffy, Parley    boxes and text
 +     input            finds what lies under the pointer, then focus, keys and events
++     V8               runs a page's JavaScript, on the same boxes
 +     Vello            draws, only for a picture
-+   Chrome           for a page that runs JavaScript, and for a PDF
++ sharp/chrome
++   ChromeBrowser    Chrome, in its own process and sandbox
 ```
 
-- **The engine is Blitz's crates, kept in our repository.** We change what a page needs, as WebKit began from KHTML.
+- **The engine is Blitz's crates, kept in our repository.** We change what a page needs, as WebKit began from KHTML. The first of those changes are in `prototype/engine/blitz.patch`.
 - **A page's PHP# code runs in the engine.** It is compiled for the machine, and calls the same functions of the page that `page.js` gives it in a visitor's browser.
-- **One rule picks the engine:** what needs JavaScript or paper goes to Chrome. That is a page with a script or a package of npm, a call of `evaluate`, and `pdf`.
-- **A page can move to Chrome at any call.** One with no JavaScript is its HTML, what was typed, its focus and its scroll. The library gives Chrome those four.
-- **Styles that the engine can't lay out go to Chrome too.** The engine has the list, and reads a page's styles against it. PHP#'s CI lays out all 59 components in both, at three widths. A box that differs by more than a pixel fails the run, until it is fixed or on that list.
-- **Nothing is drawn until a picture is asked for.** Layout runs after a change, for the elements it reaches.
-- **Chrome** runs in its own sandbox, one for each four pages. It ends with the app, also after `kill -9`. Each call is one message to a script in the page.
+- **A page's JavaScript runs in V8, Chrome's own.** Its `document` calls the same functions as PHP# code does. V8 starts each page from a kept state in which those objects stand ready, so a new page shares nothing with the last one.
+- **The engine knows what it lacks.** It holds the web's own list of calls and Stylo's list of styles, with a mark on each it doesn't have. A page that uses a marked one gets the exception above.
+- **No page moves between engines,** so none loses its code or its requests.
+- **Nothing is drawn until a picture is asked for.**
+- **Chrome** runs one process for each four pages. It ends with the app, also after `kill -9`.
 
 ### Its cost
 
+Every test has a new page. Linux, 32 processors shared with other work:
+
 ```text
-Linux, 32 threads, load 62 to 75      the engine       Chrome, pages that stay
-1,024 tests that click                0.13 s           0.51 to 0.71 s
-10,240 tests that click               0.26 s           13.1 s, with new frames
-the first page, with the start        24 ms            140 to 280 ms
-memory with 32 pages                  122 MB           719 MB
+                                            the engine            Chrome or Playwright
+1,024 tests of a PHP# page                  0.20 to 0.27 s        Playwright 36 to 38 s
+10,240 tests of a PHP# page                 1.7 s                 Chrome 13.1 s, new frames
+1,024 tests of a React page                 1.5 to 3.1 s          not run
 ```
 
-A page that Chrome opens costs a new visitor 33 ms, where Playwright takes 83. That is Chrome's own work.
+The page's PHP# code is a Rust stand-in there, until the native build compiles a page.
 
-**How near it draws to Chrome,** on three pages at three widths: with Chrome's sizes for controls, every box of the first page is within 4 pixels, and 340 of 390 on the second within one. The third uses Tailwind, and there text cut after two lines, table borders and column widths differ. [measured.md](measured.md) has the pictures and the list.
+**It draws as Chrome does** on the three pages of the prototype, Tailwind's included: every box is within a pixel at 375, 768 and 1,280 pixels. On ten public pages new to it, a press on a link, button or field finds what it finds in Chrome in 1,688 of 1,803 cases. The build ends the three causes of the others: container queries, `clip`, and links that break over two lines. [measured.md](measured.md) has each page.
 
 The five questions:
 
-1. Yes, Playwright and Blitz, one for each Module.
+1. Yes, one for each Module: Playwright for the calls, Blitz for the engine.
 2. Yes. `sharp/runtime` stays as it is.
 3. The page, in the app's process.
 4. Yes, once a native program can link a package's library.
-5. Yes.
+5. Yes. `newPage` opens a page in both, and the binding says in which.
 
 Decision, new:
 
 ```diff title="docs/decisions/115-php-sharp-has-its-own-browser-engine.md"
 +# 115. PHP# has its own browser engine
 +
-+Agents test pages after each edit, and programs draw pages of their own. PHP#'s own engine opens each page that runs no JavaScript, inside the program. Chrome opens the rest.
++Agents test pages after each edit, and programs draw pages of their own. PHP#'s own engine opens an app's pages inside the program, and V8 runs their JavaScript. A page somebody else wrote opens in Chrome, which the app binds by name.
 +
-+Rejected: Chrome for every page, whose own layout and input cost eleven milliseconds a test. An engine of ours that runs JavaScript, because a visitor's browser is then guessed at, call by call.
++Rejected: Chrome for every page, whose own layout and input cost eleven milliseconds a test. Moving a page from the engine to Chrome while it is open, because its code and its requests stay behind.
 ```
 
 ## Browser engine, `crates/browser-engine`
@@ -151,26 +155,29 @@ A Rust library of its own. It solves one problem: laying out and pressing a page
 +
 +- Another PHP# library can lay out a page of HTML and CSS inside the program. (not built)
 +- Another PHP# library can press, type and scroll in that page, and hear its events. (not built)
++- Another PHP# library can run that page's JavaScript. (not built)
 +- Another PHP# library can draw that page as a picture. (not built)
++- Another PHP# library can learn which call or style of a page the engine lacks. (not built)
 ```
 
 ### Precedent
 
-Blitz, whole. Deviation: PHP# code takes the events, where Dioxus does there.
+Blitz, whole, with its split between the page and its script. Deviations: PHP# code takes the events, where Dioxus does there. V8 stands in the place of Boa, as in Deno.
 
 ### API
 
 ```diff
-+Document    parse, change, resolve(at), box, find, press, type, scroll, picture, handover
++Document    parse, change, resolve(at), box, find, press, type, scroll, picture
++Script      run, step(to), errors, lacks
 ```
 
 ### Depends on
 
-- Stylo, Taffy, Parley, html5ever and Vello.
+- Stylo, Taffy, Parley, html5ever, V8 and Vello.
 
 ## Sharp.Browser, `packages/browser`
 
-A PHP# library, published as `sharp/browser`. `sharp/chrome` holds Chrome alone.
+A PHP# library, published as `sharp/browser`.
 
 ### Capabilities
 
@@ -178,18 +185,16 @@ A PHP# library, published as `sharp/browser`. `sharp/chrome` holds Chrome alone.
 +# Sharp.Browser
 +
 +- A PHP# developer can open an address or a view of the app in a browser on the server. (not built)
-+- A PHP# developer can open, press and photograph a page of the app with no browser installed. (not built)
++- A PHP# developer can open, press and photograph a page of the app with no browser installed, also one with a package of npm. (not built)
 +- A PHP# developer can read what the page shows once its scripts ran. (not built)
 +- A PHP# developer can click, type, choose, scroll and upload in a page, and each waits until the element is ready. (not built)
 +- A PHP# developer can take a screenshot of a page or one element. (not built)
-+- A PHP# developer can print a page as a PDF. (not built)
 +- A PHP# developer can run a script in a page and get its answer as a type the build knows. (not built)
 +- A PHP# developer can see each request a page makes, and answer, change or refuse it. (not built)
 +- A PHP# developer can open each page as a visitor of its own, with a device, a language, a time zone and a proxy. (not built)
 +- A PHP# developer can keep a visitor's sign-in and use it again. (not built)
 +- A PHP# developer can record what a page loaded, and open it again without the network. (not built)
 +- A PHP# developer can open a page on a test's clock and seed, with no wait to sit through and the same page each time. (not built)
-+- A PHP# developer can send Chrome any DevTools command. (not built)
 ```
 
 ### Precedent
@@ -198,7 +203,7 @@ Playwright's library, with the names of its .NET version.
 
 Deviations:
 
-- The engine above opens most pages, and there is no `launch`.
+- The engine above opens the pages, and there is no `launch`.
 - `evaluate<T>` checks the answer against `T`.
 - A page reads the app's `Clock` and `Random`, where Playwright has `page.clock` beside the app's.
 - Left out: its test runner, traces, videos and visible windows.
@@ -206,14 +211,13 @@ Deviations:
 ### API
 
 ```diff
-+Browser           effect: newPage, newContext, version. SystemBrowser(Clock, Random, BrowserOptions) is the real one
-+BrowserOptions    arguments, sandbox (on)
++Browser           effect: newPage, newContext, version. SystemBrowser(Clock, Random) is the real one
 +BrowserContext    Disposable: newPage, pages, cookies, addCookies, clearCookies, storageState,
-+                  addInitScript, route, routeFromHar, request, setOffline, onPage, newCdpSession
++                  addInitScript, route, routeFromHar, request, setOffline, onPage
 +ContextOptions    device, viewport, scale, userAgent, locale, timezone, colorScheme, headers, proxy,
 +                  storageState, serviceWorkers, javaScript, recordHar
 +Page              Disposable: goto, setContent, reload, goBack, goForward, url, title, content
-+                  screenshot, pdf, setViewportSize, frames, context, keyboard, mouse
++                  screenshot, setViewportSize, frames, context, keyboard, mouse
 +                  evaluate<T>, addInitScript, exposeFunction, route
 +                  locator, getByRole, getByText, getByLabel, getByPlaceholder, getByTestId, frameLocator
 +                  waitForLoadState, waitForUrl, waitForFunction
@@ -229,37 +233,49 @@ Deviations:
 +Route             request, fulfill, abort, continueWith, fetch
 +Request, Response url, method, headers, body, status, frame, isNavigation, redirectedFrom, failure
 +Keyboard, Mouse   press, type, down, up │ move, click, wheel, down, up
-+CdpSession        Disposable: send<T>, on<T>
 +LoadState         Load, DomContentLoaded, NetworkIdle
-+Download, Dialog, ConsoleMessage, Cookie, Role, Device, PdfOptions, ScreenshotOptions, PaperFormat
-+BrowserClosedException, BrowserSandboxException, PageCrashedException, NavigationException. A wait that ends throws TimeoutException
++Download, Dialog, ConsoleMessage, Cookie, Role, Device, ScreenshotOptions
++BrowserClosedException, PageCrashedException, NavigationException, UnsupportedPageException. A wait that ends throws TimeoutException
 ```
 
-**On `SystemClock` a page lives in real time,** and each call ends when Playwright's does: `goto` once the page has loaded, `click` once its element was clicked. A tracker that never answers holds neither. The limits are Playwright's, 30 seconds each, and a wait that reaches one throws a `TimeoutException` that names it.
-
-**On a `FakeClock` the page's time stands, and a call moves it.** The call moves the app's clock with it, and ends at the first of these:
-
-- **The page has nothing left to do.** No request is open, no timer that runs once is due within a second, and no animation is on its way to its end. The time moves to each such timer and no further, and stands while a request is open. So a slow machine changes nothing that the page shows.
-- **Nothing on it changed for a second of its time,** with no request open.
-- **30 seconds of its time have passed** for `goto`, and 5 for any other call.
-
-A timer that comes back, a drawing loop and a live stream hold no call, as Angular's `flush` leaves periodic timers alone. The app answers each request, so one without an answer after 30 real seconds throws a `TimeoutException` that names it.
-
-**On a `FakeRandom` a page's random numbers and ids come from it,** in workers too. On `SystemRandom` Chrome's own stay, since a stranger's page may make a key of them.
-
-A page somebody else wrote:
-
-```csharp
-using page = await this.browser.newPage();
-await page.goto("https://shop.example/offer");
-await page.getByRole(Role.Button, "Accept").click();
-const prices = await page.locator(".price").allInnerTexts();
-const image = await page.screenshot(new ScreenshotOptions(fullPage: true));
-```
+**On `SystemClock` a page lives in real time,** and each call ends when Playwright's does. **On a `FakeClock` the page's time stands, and a call moves it** with the app's, until the page has nothing left to do. No test waits for real time. A `FakeRandom` gives a page its random numbers and ids. [time.md](time.md) has the rule for the end of a call, with each limit.
 
 ### Depends on
 
 - The browser engine. Sharp.System, Sharp.Time, Sharp, Sharp.Net, Sharp.Text and Sharp.Encoding.
+
+## Sharp.Chrome, `packages/chrome`
+
+A PHP# library, published as `sharp/chrome`. It brings Chrome's files for the server's system.
+
+### Capabilities
+
+```diff
++# Sharp.Chrome
++
++- A PHP# developer can open any page of the web in Chrome, with every call of Sharp.Browser. (not built)
++- A PHP# developer can print a page as a PDF. (not built)
++- A PHP# developer can send Chrome any DevTools command. (not built)
+```
+
+### Precedent
+
+Playwright's library, as `Sharp.Browser`.
+
+### API
+
+```diff
++ChromeBrowser     a Browser: newPage and newContext give a ChromePage and a ChromeContext. (Clock, Random, ChromeOptions)
++ChromeOptions     arguments, sandbox (on)
++ChromePage        a Page, with pdf
++ChromeContext     a BrowserContext, with newCdpSession
++CdpSession        Disposable: send<T>, on<T>
++PdfOptions, PaperFormat, BrowserSandboxException
+```
+
+### Depends on
+
+- Sharp.Browser, and Sharp.System to start Chrome.
 
 ## Related work
 
@@ -273,21 +289,22 @@ Designs, all first: `php-leaves-the-compiler/design.md` for native programs, `pa
 
 ## Verification
 
-- **Drawn as Chrome draws:** the 59 components and the three pages of `prototype/engine`, each box within a pixel at 375, 768 and 1280 pixels, or on the list.
+- **Drawn as Chrome draws:** the 59 components, every class of Tailwind 4 and the three pages of `prototype/engine`, each box within a pixel at 375, 768 and 1,280 pixels.
+- **Pressed as Chrome presses:** the ten public pages, saved in the repository. A press on each link, button and field finds what it finds in Chrome.
 - **A press:** a covered button gets none, and a hidden one that shows on hover does.
-- **Moved to Chrome:** a page with typed text, then `evaluate`: the text, the focus and the scroll are there.
+- **JavaScript:** the React page of the prototype, searched and paid. A page that calls WebGL gets the exception, with that name.
 - **Alone:** 1,000 pages open at once in one program share no cookie, text or time.
 - **Chrome:** `kill -9` of the app leaves no Chrome 2 seconds later.
 
 ## Done when
 
-- On Linux and macOS, the program of `## UX` gives the picture with no Chrome installed, and the one under `### API` gives its prices with `sharp/chrome`.
-- 1,000 pages of a PHP# app opened, pressed and read take at most 0.2 s on the Linux host.
+- On Linux and macOS, the program of `## UX` gives the picture with no Chrome installed.
+- 1,000 tests that open, press and read a page of a PHP# app, a new page each, take at most 0.5 s on the Linux host, and 10,000 at most 5 s.
 - An invoice of the app is a PDF of one A4 page.
-- `goto` and `screenshot` give each of the ten pages of [measured.md](measured.md), ten times, while containers start.
+- With `ChromeBrowser`, `goto` and `screenshot` give each of the ten companies' pages of [measured.md](measured.md), ten times, while containers start.
 - The library that now keeps 3,141 lines of TypeScript to save pages has a call for each of theirs.
 
 ## Revisions
 
-- 11: an engine of our own, with Chrome for JavaScript and paper. Refused in 10: Chrome for every page.
-- 1 to 10: Chrome as a dependency, sandboxed, on the app's clock.
+- 12: the engine runs JavaScript too, and no page moves to Chrome. Every number is of a new page. Refused in 11: a page with JavaScript in Chrome.
+- 1 to 11: Chrome for every page, then for each page with JavaScript.

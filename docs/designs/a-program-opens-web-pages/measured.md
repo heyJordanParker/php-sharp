@@ -229,6 +229,65 @@ Side by side the two pictures look like one page with taller cards. The engine d
 
 Blitz passes 54.1% of the web's own CSS tests, Servo 53.8%, Firefox 85.6% and Chrome 95.3%, by its own page of 2026-12-26. It passes none of the tests that need JavaScript.
 
+## After the engine's first repairs
+
+`prototype/engine/blitz.patch` changes Blitz at `5a130bc`: line-clamp, a span's own box, the width of a field, the columns and shared borders of a table, the baseline of a field, a select and a flex box in a line, the boxes of a row and of a shape in an SVG, a space at a line's end. `dump.rs` counts the boxes:
+
+```text
+                 within 1 px at 375, 768 and 1,280
+cart, 306        all, all, all
+grid, 130        all, all, all
+Tailwind, 179    all that are shown, at each width
+```
+
+**Pages the engine had never seen.** `pages.mjs` saves each with its styles inside and its scripts out, and both engines draw it in Liberation Sans. `reach.mjs` asks Chrome what lies in the middle of each link, button, field and label, and `dump.rs` asks the engine:
+
+```text
+                         places    the same as in Chrome at 375, 768, 1,280
+Bootstrap, album         32        32, 32, 32
+Bootstrap, checkout      46        46, 46, 46
+Bootstrap, dashboard     25        25, 25, 25
+Bootstrap, pricing       26        26, 26, 26
+Bootstrap, sign-in       11        11, 11, 11
+gov.uk, VAT rates        94        91, 91, 91
+Hacker News              199       188, 199, 199
+shadcn, dashboard        143       114, 114, 106
+shadcn, login            12        12, 12, 12
+shadcn, sign-up          13        13, 13, 13
+together                 601       558, 569, 561
+```
+
+Wikipedia's article is not counted, because the two read its HTML into 1,549 and 1,548 elements.
+
+- **shadcn's dashboard** sets its columns by container queries, which Blitz doesn't have, and holds selects hidden by `clip`.
+- **Hacker News** at 375 pixels has links that break over two lines. Their middle lies beside the text in Chrome.
+
+Boxes are further off than presses: from 98 of the dashboard's 777 to 45 of the sign-up page's 48 are within a pixel, and one wrong box moves all below it.
+
+## JavaScript in the engine
+
+`prototype/engine/script`: the React page `app.jsx`, 100 cards, a search 300 ms after typing and a message after paying, on a clock the program moves. V8 158.1.0 runs it over 21 calls of the page. Each test has a new page and a new script world.
+
+```text
+one thread, a test                      Boa, Blitz's own     V8
+parse                                   30 ms                0.1
+new script world                        in the next          0.6
+React runs, first layout                248 ms               5 to 7
+search, with 350 ms of its clock        38 ms                3 to 5
+pay                                     21 ms                1 to 1.5
+together                                338 ms               10 to 14
+
+1,024 tests, 32 threads                 24.2 s               1.5, 2.2, 3.1 s, at a load of 58 to 80
+```
+
+- All 1,024 passed in each.
+- One test makes 2,746 calls into the page.
+- Made once for the program in 34 to 95 ms: a state of 448 KB with the page's objects, and the script compiled, 435 KB.
+- The program is 65 MB with V8, and 17 MB without.
+- Chrome takes 7.5 to 8.5 ms of processor time to load the same page in a tab that stays, with no search and no press.
+
+**A new page with no JavaScript,** with fonts the engine brings itself: 1,024 tests in 200, 244 and 270 ms on 32 threads, and 10,240 in 1,695 ms, at a load of 20 to 48.
+
 ## Every width of a screen
 
 `widths.rs` lays a page out at each of the 2,241 widths from 320 to 2,560 pixels, on one thread, and reads every box:
