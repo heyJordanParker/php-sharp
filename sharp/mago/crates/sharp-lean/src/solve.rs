@@ -81,6 +81,8 @@ struct Solved {
     wall: f64,
     processor: f64,
     cases: usize,
+    /// Whether each law took more steps than a save's first check gets.
+    long: Vec<bool>,
 }
 
 /// A declaration: the names it uses, its commands, and the digest of them.
@@ -187,6 +189,8 @@ struct Job {
     order: Vec<String>,
     missing: Vec<String>,
     cases: usize,
+    /// The steps the first check of each law's cases gets.
+    firsts: Vec<u32>,
 }
 
 /// The commands that ask the questions of a job: the prelude, each declaration they reach after those it uses, and
@@ -297,6 +301,11 @@ fn open_at(commands: &[Term]) -> Vec<&Term> {
     kept
 }
 
+/// The steps of the first check on a first build, and of the last check.
+const BUILD_STEPS: u32 = 600_000;
+/// The steps of the first check on a save.
+const SAVE_STEPS: u32 = 25_000;
+
 /// Asks a job's laws, each with its cases, of one solver of `context`.
 fn solve(declarations: &Declarations<'_>, job: &Job, shared: Option<&build::Context>) -> Result<Solved, String> {
     let (wall, started) = (Instant::now(), spent());
@@ -325,9 +334,11 @@ fn solve(declarations: &Declarations<'_>, job: &Job, shared: Option<&build::Cont
     let context = shared.or(own.as_ref()).ok_or("no context")?;
     let mut builder = build::Builder::new(context);
     // Few steps first; then the short lists, where a false law over lists shows; then as many steps as a proof takes.
-    let first = setting("SHARP_Z3_FIRST", 25_000);
+    let save = u64::from(setting("SHARP_Z3_FIRST", SAVE_STEPS));
+    let firsts: Vec<u32> = counts.iter().zip(&job.firsts).flat_map(|(count, first)| vec![*first; *count]).collect();
+    let mut long = Vec::new();
     let short = setting("SHARP_Z3_SHORT", 2_000_000);
-    let most = setting("SHARP_Z3_RLIMIT", 600_000);
+    let most = setting("SHARP_Z3_RLIMIT", BUILD_STEPS);
     parts.context += spent() - before;
 
     let mut answers: Vec<(build::Answer, Option<String>, Took)> = Vec::new();
@@ -343,10 +354,12 @@ fn solve(declarations: &Declarations<'_>, job: &Job, shared: Option<&build::Cont
         if command.head() == Some("check-sat") {
             let mut took = Took::default();
             let clock = spent();
-            builder.limit(first);
+            builder.limit(firsts.get(answers.len()).copied().unwrap_or(BUILD_STEPS));
             let counted = builder.steps();
             let mut answer = builder.check();
-            steps.push(builder.steps() - counted);
+            let used = builder.steps() - counted;
+            steps.push(used);
+            long.push(used > save || matches!(answer, build::Answer::Unknown(_)));
             took.first = spent() - clock;
             if matches!(answer, build::Answer::Unknown(_)) {
                 let case = &commands[opened + 1..at];
@@ -428,6 +441,8 @@ fn solve(declarations: &Declarations<'_>, job: &Job, shared: Option<&build::Cont
             ended
         })
         .collect();
+    let mut took_long = long.into_iter();
+    let long = counts.iter().map(|count| took_long.by_ref().take(*count).fold(false, |any, one| any | one)).collect();
 
     let before = spent();
     drop(builder);
@@ -451,7 +466,15 @@ fn solve(declarations: &Declarations<'_>, job: &Job, shared: Option<&build::Cont
         );
     }
 
-    Ok(Solved { parts, laws: ended, slowest, wall: wall.elapsed().as_secs_f64(), processor: spent() - started, cases })
+    Ok(Solved {
+        parts,
+        long,
+        laws: ended,
+        slowest,
+        wall: wall.elapsed().as_secs_f64(),
+        processor: spent() - started,
+        cases,
+    })
 }
 
 /// Proves each law of `asked`, and returns the issue of each one that is not proven. A law whose question is the one
@@ -467,7 +490,8 @@ pub(crate) fn check<'translation>(
     let process = processor();
     let mut declarations = Declarations::new(translations, library);
 
-    let held: BTreeMap<String, String> =
+    // Each proven law's question, and whether its proof took more steps than a save's first check gets.
+    let held: BTreeMap<String, (String, bool)> =
         std::fs::read(record).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
     let mut keys = Vec::new();
     let mut changed: HashSet<&str> = HashSet::new();
@@ -475,13 +499,20 @@ pub(crate) fn check<'translation>(
         for law in laws {
             let question = smt::questions(law);
             let digest = declarations.digest(&question);
-            if held.get(&law.statement) != Some(&digest) {
+            if held.get(&law.statement).map(|(asked, _)| asked) != Some(&digest) {
                 changed.insert(&law.statement);
             }
             keys.push((digest, question));
         }
     }
     let keying = wall.elapsed().as_secs_f64();
+    // A first build finds no record, and nearly all its laws are true, so each starts with the long first check.
+    let save = setting("SHARP_Z3_FIRST", SAVE_STEPS);
+    let started = |statement: &str| match held.get(statement) {
+        Some((_, false)) => save,
+        None if !held.is_empty() => save,
+        _ => BUILD_STEPS,
+    };
 
     let most = setting("SHARP_Z3_CHUNK", 16) as usize;
     let mut proofs = BTreeMap::new();
@@ -496,7 +527,8 @@ pub(crate) fn check<'translation>(
             };
             let calls = law.proof.laws.iter().any(|(called, ..)| changed.contains(called.as_str()));
             if !changed.contains(law.statement.as_str()) && !calls {
-                proofs.insert(law.statement.clone(), digest);
+                let long = held.get(&law.statement).is_some_and(|(_, long)| *long);
+                proofs.insert(law.statement.clone(), (digest, long));
                 continue;
             }
             digests.insert(law.statement.clone(), digest);
@@ -511,10 +543,12 @@ pub(crate) fn check<'translation>(
                 order: Vec::new(),
                 missing: Vec::new(),
                 cases: 0,
+                firsts: Vec::new(),
             });
             job.laws.push(index);
             job.questions.push(question);
             job.cases += cases;
+            job.firsts.push(started(&law.statement));
         }
         jobs.extend(job);
     }
@@ -585,13 +619,13 @@ pub(crate) fn check<'translation>(
         if outcome.slowest.all() > slowest.all() {
             slowest = outcome.slowest;
         }
-        for (&law, ended) in job.laws.iter().zip(outcome.laws) {
+        for ((&law, ended), long) in job.laws.iter().zip(outcome.laws).zip(outcome.long) {
             let law = laws[law];
             match ended {
                 Ended::Proven => {
                     proven += 1;
                     if let Some(digest) = digests.remove(&law.statement) {
-                        proofs.insert(law.statement.clone(), digest);
+                        proofs.insert(law.statement.clone(), (digest, long));
                     }
                 }
                 Ended::Broken(values) => {
