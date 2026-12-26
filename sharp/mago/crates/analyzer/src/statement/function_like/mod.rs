@@ -695,11 +695,18 @@ pub(crate) fn analyze_function_like_when<'ctx, 'ast, 'arena>(
 
     if !function_like_metadata.flags.is_unchecked() {
         if let Some(condition) = condition {
+            let declared: WordSet = block_context.locals.keys().copied().collect();
             condition.analyze(context, block_context, &mut artifacts)?;
             if let Some(class) = block_context.scope.get_class_like() {
                 crate::facts::check_condition(context, &artifacts, class, function_like_metadata, condition);
             }
             assume(context, block_context, &artifacts, condition);
+            // A name the condition binds with `is` ends with it, and the body may bind it again.
+            let bound = |name: &Word| {
+                !declared.contains(name) && !name.as_bytes().iter().any(|byte| matches!(byte, b'-' | b'[' | b':'))
+            };
+            block_context.locals.retain(|name, _| !bound(name));
+            block_context.local_types.retain(|name, _| !bound(name));
         }
 
         if let Some(initializer) = initializer {
