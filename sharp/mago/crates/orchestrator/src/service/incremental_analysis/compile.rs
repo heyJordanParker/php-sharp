@@ -346,6 +346,10 @@ pub struct CompiledFiles {
     library: Library,
     /// The inputs every file's key reads beside its own, as the compile that wrote these computed the keys against.
     key_inputs: KeyInputs,
+    /// The name of the codebase's declarations the compile read.
+    declarations: String,
+    /// The names of the files that stated an `extern` line, which no declaration's hash holds.
+    externs: BTreeSet<Vec<u8>>,
     /// The text of each file of `files` for the law checker, by its name, so the next compile gives the checker that of
     /// a file whose compiled code it keeps without analyzing the file again.
     translations: BTreeMap<Vec<u8>, StoredTranslation>,
@@ -771,6 +775,11 @@ fn form_read(forms: &Fingerprints<'_>, name: Word) -> Read {
 }
 
 impl CompiledFiles {
+    /// The name of each file the compile compiled or refused.
+    pub fn file_names(&self) -> impl Iterator<Item = &[u8]> {
+        self.files.keys().chain(self.refused.keys()).map(Vec::as_slice)
+    }
+
     /// The bytes [`Self::decode`] reads back: `checker`, the build ID of the checker that compiled the files, the hash of
     /// the `configuration` they were compiled with, then the files.
     ///
@@ -1539,6 +1548,33 @@ impl IncrementalAnalysisService {
         self.compile_checking(folder, stamp, unchecked, standard_library, none_refused)
     }
 
+    /// Whether the edits of the files `changed` names leave as it is what a compile wrote with `held`: each declares
+    /// what it did, states no `extern` line now or then, and is none of the files that compile compiled or read.
+    #[must_use]
+    pub fn leaves_compiled<'name>(&self, held: &CompiledFiles, changed: impl IntoIterator<Item = &'name [u8]>) -> bool {
+        let stating_extern = self.stating_extern();
+
+        held.declarations == self.declarations_name().to_string()
+            && changed.into_iter().all(|name| {
+                !held.files.contains_key(name)
+                    && !held.refused.contains_key(name)
+                    && !held.externs.contains(name)
+                    && !held.paths.iter().any(|path| path.path == name)
+                    && !stating_extern.contains(&FileId::new(name))
+            })
+    }
+
+    /// The files that state an `extern` line.
+    fn stating_extern(&self) -> HashSet<FileId> {
+        self.codebase
+            .externs
+            .values()
+            .flatten()
+            .map(|line| line.span.file_id)
+            .chain(self.codebase.extern_namespaces.iter().map(|line| line.span.file_id))
+            .collect()
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn compile_checking<Written>(
         &mut self,
@@ -1764,7 +1800,7 @@ impl IncrementalAnalysisService {
         inputs.end();
         let write = Phase::start("write");
         let made_ahead = forms_ahead.map(|forms| (first.errors.clone(), first.lowered.clone(), forms));
-        let compiled = self.compiled(
+        let mut compiled = self.compiled(
             first,
             first_inputs,
             &files,
@@ -1776,6 +1812,13 @@ impl IncrementalAnalysisService {
             standard_library,
             &translated,
         )?;
+        compiled.1.declarations = declarations.to_string();
+        compiled.1.externs = self
+            .stating_extern()
+            .iter()
+            .filter_map(|file_id| self.database.get_ref(file_id).ok())
+            .map(|file| file.name.to_vec())
+            .collect();
         write.end();
         if let Some((errors, lowered, forms)) = made_ahead {
             self.lowered_ahead = Some(Ahead { lowerings, errors, lowered, forms });
@@ -2117,14 +2160,7 @@ impl IncrementalAnalysisService {
         let mut inputs = Inputs { refused, read_by_declarations: HashMap::default(), input_paths: HashMap::default() };
         // Spec section 27: each file this compile writes a compiled file for whose declarations hash is not all zero is
         // read through its declarations, which its compiled file's header names.
-        let stating_extern: HashSet<FileId> = self
-            .codebase
-            .externs
-            .values()
-            .flatten()
-            .map(|line| line.span.file_id)
-            .chain(self.codebase.extern_namespaces.iter().map(|line| line.span.file_id))
-            .collect();
+        let stating_extern = self.stating_extern();
         // A file the scope leaves unlowered is read through its declarations too unless an error refuses it, as the
         // compile of the whole workspace reads it, so a scoped compile writes the bytes the whole one writes.
         let unlowered: Vec<Arc<File>> = self.lowering_files.as_ref().map_or_else(Vec::new, |scope| {

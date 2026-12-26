@@ -1087,6 +1087,21 @@ struct HostsReach {
 }
 
 impl HostsReach {
+    /// The reach the last compile of the hosts' folder, which wrote `last`, took, as an edit that leaves the folder as
+    /// it is takes it too.
+    fn held(root: &Path, hosts: &HostsCompile, last: &CompiledFiles, database: &Database<'_>) -> Self {
+        let compiled: HashSet<&[u8]> = last.file_names().collect();
+        let files = database
+            .files()
+            .filter(|file| is_lowered(file) && compiled.contains(&*file.name))
+            .map(|file| file.id)
+            .collect();
+        let folders =
+            host_folders(root, hosts).into_iter().filter_map(|(name, _, folder)| Some((name, folder?))).collect();
+
+        Self { root: root.to_path_buf(), files, folders }
+    }
+
     /// `error`, the hosts' failure to start, as the error of the class a host loaded from outside this reach when the
     /// engine refused that class's file, of `database`: the `CompileError` a host's file threw in that file, which the
     /// compile writes for the hosts only once they started. Any other error stays.
@@ -1155,19 +1170,13 @@ fn hosts_reach(
     let mut reach = HashSet::default();
     let mut folders = BTreeMap::new();
     let mut named = Vec::new();
-    for (name, host) in hosts.extension_hosts.iter().filter(|(_, host)| host.enabled) {
-        let path = host.host_file(name).file;
-        let path = path.canonicalize().unwrap_or(path);
-        let folder = path.parent().and_then(|folder| folder.strip_prefix(root).ok()).map(|folder| {
-            let folder = folder.to_string_lossy();
-            if folder.is_empty() { String::new() } else { format!("{folder}/") }
-        });
+    for (name, path, folder) in host_folders(root, hosts) {
         if let Some(folder) = folder {
             for file in files.iter().filter(|file| file.name.starts_with(folder.as_bytes())) {
                 reach.insert(file.id);
                 named.extend(names(file));
             }
-            folders.insert(name.clone(), folder);
+            folders.insert(name, folder);
         }
         // A host's own file may be plain PHP, which names the classes it starts.
         if let Ok(contents) = std::fs::read(&path) {
@@ -1232,6 +1241,94 @@ fn hosts_reach(
     HostsReach { root: root.to_path_buf(), files: reach, folders }
 }
 
+/// Each enabled host of `hosts`, with its own file and the folder of that file under `root`, with its trailing `/`.
+fn host_folders(root: &Path, hosts: &HostsCompile) -> Vec<(String, PathBuf, Option<String>)> {
+    hosts
+        .extension_hosts
+        .iter()
+        .filter(|(_, host)| host.enabled)
+        .map(|(name, host)| {
+            let path = host.host_file(name).file;
+            let path = path.canonicalize().unwrap_or(path);
+            let folder = path.parent().and_then(|folder| folder.strip_prefix(root).ok()).map(|folder| {
+                let folder = folder.to_string_lossy();
+                if folder.is_empty() { String::new() } else { format!("{folder}/") }
+            });
+
+            (name.clone(), path, folder)
+        })
+        .collect()
+}
+
+/// Whether the hosts' folder whose last compile wrote `last` and kept the record `previous` stays as it is for the
+/// project at `root`, whose source files are `sources`: the record holds in all but some source files, no file joined
+/// or left, and the edits of those leave what `server` would compile.
+#[allow(clippy::too_many_arguments)]
+fn leaves_hosts_folder(
+    configuration: &Configuration,
+    root: &Path,
+    hosts: &HostsCompile,
+    previous: &Record,
+    last: &CompiledFiles,
+    sources: &BTreeMap<String, Found>,
+    server: &Server,
+    stamps: &unit::Stamps,
+) -> bool {
+    if !every_input_but_the_sources_is_current(previous, configuration, root, &Verdicts::new(), stamps) {
+        return false;
+    }
+    let found: Vec<(&String, &Found)> =
+        sources.iter().filter(|(name, _)| !previous.outputs.contains_key(name.as_str())).collect();
+    if found.len() != previous.files.len() || !found.iter().all(|(name, _)| previous.files.contains_key(*name)) {
+        return false;
+    }
+    let changed: Vec<&str> = found
+        .into_iter()
+        .filter(|(name, found)| previous.source_hash(name, found).is_none())
+        .map(|(name, _)| name.as_str())
+        .collect();
+    // A host's file names the classes it starts, and each file in its folder is one it loads.
+    let folders = host_folders(root, hosts);
+    let of_a_host = |name: &str| {
+        folders.iter().any(|(_, path, folder)| {
+            folder.as_deref().is_some_and(|folder| name.starts_with(folder)) || path == &root.join(name)
+        })
+    };
+
+    !changed.iter().any(|name| of_a_host(name))
+        && server.leaves_compiled(last, changed.iter().map(|name| name.as_bytes()))
+}
+
+/// Writes the record of the hosts' folder again, whose compile left the folder as `previous` records it, with the
+/// source files as they are now.
+#[allow(clippy::too_many_arguments)]
+fn record_hosts_again(
+    configuration: &Configuration,
+    root: &Path,
+    hosts: &HostsCompile,
+    previous: &Record,
+    folders: &ListedFolders,
+    sources: &BTreeMap<String, Found>,
+    server: &Server,
+    autoloader: Option<&Autoloader>,
+    stamps: &unit::Stamps,
+) -> Result<Option<[u8; 16]>, Error> {
+    let folder = &hosts.folder;
+    let Some(mut record) = Record::start(configuration, root, sources, folders.clone(), folder, autoloader, stamps)
+    else {
+        return Ok(None);
+    };
+    record.outputs = previous.outputs.clone();
+    let inputs = previous
+        .inputs
+        .iter()
+        .map(|(path, ..)| Ok(recorded(path.as_bytes(), stamps.stamp(path.as_bytes())?.as_ref())))
+        .collect::<Result<Vec<Stamp>, DatabaseError>>()?;
+    let written = record.write(&folder.join(INPUTS), Outcome::default(), server.database(), inputs)?;
+
+    Ok(written.map(|(hash, _)| hash))
+}
+
 /// The name of each package the `composer.json` in `folder` requires.
 fn required_packages(folder: &Path) -> Vec<String> {
     std::fs::read(folder.join("composer.json"))
@@ -1267,13 +1364,22 @@ fn write_hosts_folder(
     autoloader: Option<&Autoloader>,
     stamps: &unit::Stamps,
 ) -> Result<(HostsReach, bool, Option<[u8; 16]>), Error> {
-    let reach = hosts_reach(configuration, root, hosts, server.database());
     let folder = &hosts.folder;
     let last = CompiledFiles::decode(
         held_compiled_files(folder).as_deref().unwrap_or_default(),
         BUILD_ID,
         configuration_hash(configuration),
     );
+    if let Some(previous) = &previous
+        && leaves_hosts_folder(configuration, root, hosts, previous, &last, sources, server, stamps)
+    {
+        let reach = HostsReach::held(root, hosts, &last, server.database());
+        let recorded =
+            record_hosts_again(configuration, root, hosts, previous, folders, sources, server, autoloader, stamps)?;
+
+        return Ok((reach, false, recorded));
+    }
+    let reach = hosts_reach(configuration, root, hosts, server.database());
     make_hosts_folder(folder, root);
     // The last compile's outputs, which this one deletes when it no longer writes them.
     let outputs = previous.map(|mut record| std::mem::take(&mut record.outputs)).unwrap_or_default();
@@ -5620,7 +5726,35 @@ final class Boxes implements Plugin, MethodReturnTypeProvider
         let edit = lowered();
 
         assert!(cold.contains("app/Checks/Tally.sharp") && !cold.contains("app/Order.sharp"), "{cold:?}");
-        assert_eq!(edit, Some(BTreeSet::new()), "an edit of the app lowers nothing for the hosts");
+        assert_eq!(edit, None, "an edit of the app compiles nothing for the hosts");
+    }
+
+    /// An edit the hosts' folder doesn't reach writes its record alone, and a declaration it adds compiles it again.
+    #[test]
+    fn an_edit_outside_the_hosts_reach_writes_only_the_record_of_their_folder() {
+        require_php_sdk();
+        const OUTSIDE: &str = "namespace App;\n\ninternal class Outside\n{\n    public int count() => 1;\n}\n";
+        let (_directory, root, configuration) = checked_project();
+        write(&root, "app/Outside.sharp", OUTSIDE);
+        let configuration = reloaded(&configuration);
+        let hosts = HostsCompile::new(&configuration).unwrap().folder;
+        let written = || {
+            written_under(&hosts, || {
+                compile(&configuration, ColorChoice::Never).unwrap();
+            })
+        };
+        compile(&configuration, ColorChoice::Never).unwrap();
+
+        append_newline(&root, "app/Outside.sharp");
+        let body = written();
+        let unchanged = written();
+        write(&root, "app/Outside.sharp", &OUTSIDE.replace("public int count", "public int total"));
+        let declaration = written();
+
+        let record: BTreeSet<PathBuf> = [INPUTS, STORE].into_iter().map(|name| hosts.join(name)).collect();
+        assert_eq!(body, record);
+        assert_eq!(unchanged, BTreeSet::new());
+        assert!(!declaration.is_subset(&record), "{declaration:?}");
     }
 
     /// A source file that leaves the project between two compiles takes its compiled file in the hosts' folder with it,

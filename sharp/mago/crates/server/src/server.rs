@@ -28,6 +28,7 @@ use mago_orchestrator::service::incremental_analysis::Scans;
 use mago_orchestrator::service::incremental_analysis::Work;
 use mago_orchestrator::service::incremental_analysis::codex::LibraryCodex;
 use mago_orchestrator::service::incremental_analysis::compile::Compiled;
+use mago_orchestrator::service::incremental_analysis::compile::CompiledFiles;
 use mago_orchestrator::service::incremental_analysis::compile::ExternAttributes;
 use mago_orchestrator::service::incremental_analysis::compile::ExternEffects;
 use mago_orchestrator::service::incremental_analysis::compile::Family;
@@ -372,6 +373,13 @@ impl Server {
         self.service.set_lowering_files(None);
 
         self.service.compile(folder, stamp, check, standard_library, refusing).map_err(ServerError::from)
+    }
+
+    /// Whether the edits of the files `changed` names leave as it is what a compile wrote with `held`, as
+    /// [`IncrementalAnalysisService::leaves_compiled`] says.
+    #[must_use]
+    pub fn leaves_compiled<'name>(&self, held: &CompiledFiles, changed: impl IntoIterator<Item = &'name [u8]>) -> bool {
+        self.service.leaves_compiled(held, changed)
     }
 
     /// Lower the files of `files` alone into `folder`, before [`Server::compile`], as
