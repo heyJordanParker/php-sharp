@@ -9269,6 +9269,49 @@ fn an_application_selects_by_a_backed_enum_never_by_a_string_fixed_at_compile_ti
     );
 }
 
+/// Spec section 5: a test file may declare the namespace it tests, so `internal-access` in one says which namespace to
+/// declare, and the test builds once it does.
+#[test]
+fn a_test_file_is_told_to_declare_the_namespace_it_tests() {
+    let price = "namespace App.Shop;\n\nclass Price\n{\n    public int views { get; set; } = 0;\n}\n";
+    let test = |namespace: &str, import: &str| -> &'static str {
+        format!(
+            "namespace {namespace};\n\n{import}public class PriceTest\n{{\n    public void looks() {{\n        Price price = new Price();\n        price.views = 1;\n    }}\n}}\n"
+        )
+        .leak()
+    };
+    let helps = |code: &'static str| -> Vec<String> {
+        analyze(&PLUGIN_REGISTRY, settings(), ("tests/PriceTest.sharp", code), &[("app/Shop/Price.sharp", price)])
+            .iter()
+            .filter(|issue| issue.code.as_deref() == Some("internal-access"))
+            .map(|issue| issue.help.clone().unwrap_or_default())
+            .collect()
+    };
+    let declare = "Declare `namespace App.Shop;` in this test file, which may declare the namespace it tests.";
+
+    let outside = helps(test("Tests", "import App.Shop.Price;\n\n"));
+    assert!(!outside.is_empty());
+    assert_eq!(outside, vec![declare; outside.len()]);
+    assert_eq!(helps(test("App.Shop", "")), Vec::<String>::new());
+
+    // A write to a public class's property reaches only its namespace too, spec section 6.1.
+    let public = "namespace App.Shop;\n\npublic class Price\n{\n    public int views { get; set; } = 0;\n}\n";
+    let write = analyze(
+        &PLUGIN_REGISTRY,
+        settings(),
+        ("tests/PriceTest.sharp", test("Tests", "import App.Shop.Price;\n\n")),
+        &[("app/Shop/Price.sharp", public)],
+    );
+    assert_eq!(
+        write
+            .iter()
+            .filter(|issue| issue.code.as_deref() == Some("internal-access"))
+            .map(|issue| issue.help.clone().unwrap_or_default())
+            .collect::<Vec<_>>(),
+        [declare]
+    );
+}
+
 /// Spec section 24: a test file, one an `autoload-dev` folder holds, compares a result with expected text, as
 /// `==`, `!=`, a value pattern, `equals` and `contains` do, where the same comparison in application code is refused.
 #[test]
