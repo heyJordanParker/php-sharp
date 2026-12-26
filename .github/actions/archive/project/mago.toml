@@ -1,6 +1,0 @@
-[source]
-paths = ["app"]
-includes = ["vendor"]
-
-[extension-hosts.rules]
-file = "app/rules.php"
