@@ -83,17 +83,22 @@ impl Method {
 
     /// Whether code of the class `caller` may call it, declared by the class `class`, both by their keys.
     pub(super) fn reached_from(&self, templates: &HashMap<Vec<u8>, Declared>, class: &[u8], caller: &[u8]) -> bool {
-        let namespace = |key: &[u8]| {
-            let end = key.iter().rposition(|byte| *byte == b'\\').unwrap_or_default();
+        reaches(templates, self.visibility, class, caller)
+    }
+}
 
-            key[..=end].to_vec()
-        };
-        match self.visibility {
-            b"Private" => caller == class,
-            b"Protected" => inheritance::is_a(templates, caller, class),
-            b"Internal" => namespace(caller).starts_with(&namespace(class)),
-            _ => true,
-        }
+/// Whether the class `caller` reaches a member of `class` of the visibility.
+pub(super) fn reaches(templates: &HashMap<Vec<u8>, Declared>, visibility: &[u8], class: &[u8], caller: &[u8]) -> bool {
+    let namespace = |key: &[u8]| {
+        let end = key.iter().rposition(|byte| *byte == b'\\').unwrap_or_default();
+
+        key[..=end].to_vec()
+    };
+    match visibility {
+        b"Private" => caller == class,
+        b"Protected" => inheritance::is_a(templates, caller, class),
+        b"Internal" => namespace(caller).starts_with(&namespace(class)),
+        _ => true,
     }
 }
 
