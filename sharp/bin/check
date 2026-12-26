@@ -2369,7 +2369,7 @@ land_ended_at_a_push_lands_on_the_next_run() {
       || [[ $(git -C "$folder/origin.git" rev-parse master) != "$new" ]]; then
       echo "The line sharp/bin/land printed didn't push its branch to master: $printed" >&2
       failed=1
-    elif [[ $printed != *"- The edit retires more."*"cmod board tasks create php-sharp"* ]]; then
+    elif [[ $printed != *"cmod board tasks create php-sharp"*"- The edit retires more."* ]]; then
       echo "The push of a run that counted a rise didn't print it with the command that files it: $printed" >&2
       failed=1
     fi
