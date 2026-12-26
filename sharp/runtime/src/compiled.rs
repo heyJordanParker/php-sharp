@@ -669,14 +669,19 @@ pub(crate) fn mask(written: &str) -> u64 {
     })
 }
 
+/// Whether one of PHP's own functions reads a null as the zero of a scalar it takes, which a user's function doesn't.
+/// PHP deprecates it.
+pub(crate) fn reads_null(mask: u64) -> bool {
+    mask != self::mask("mixed") && mask & NULL == 0 && mask & (STRING | INT | FLOAT | BOOL) != 0
+}
+
 /// The value as a parameter of one of PHP's own functions takes it, or the value back where PHP throws a `TypeError`.
 pub(crate) fn argument(value: Mixed, mask: u64) -> Result<Mixed, Mixed> {
     // A value of any type, a resource among them.
     if mask == self::mask("mixed") {
         return Ok(value);
     }
-    // PHP's own functions read a null as the zero of a scalar they take, which user functions don't.
-    if matches!(value, Mixed::Null) && mask & NULL == 0 {
+    if matches!(value, Mixed::Null) && reads_null(mask) {
         if mask & STRING != 0 {
             return Ok(Mixed::String(Text::new(Vec::new())));
         }
