@@ -1,16 +1,104 @@
 //! The rows of ext/intl's functions, which the table holds only where the program links ICU.
 
 use super::Function;
+use super::Given;
+use super::Refusal;
 use super::at;
 use super::bytes;
+use super::given;
 use super::int;
+use super::writers::Writer;
 use super::written;
+use crate::grapheme;
+use crate::grapheme::Counted;
+use crate::grapheme::Search;
 use crate::icu;
 use crate::icu::Form;
 use crate::icu::Icu;
+use crate::idn;
+use crate::mixed::Array;
 use crate::mixed::Mixed;
+use crate::value::Key;
+use crate::value::Text;
 
 pub(super) const INTL: &[(&str, Function)] = &[
+    ("grapheme_strpos(string $haystack, string $needle, int $offset=, path $locale=)", |a| {
+        position(a, "grapheme_strpos", false, false)
+    }),
+    ("grapheme_stripos(string $haystack, string $needle, int $offset=, path $locale=)", |a| {
+        position(a, "grapheme_stripos", true, false)
+    }),
+    ("grapheme_strrpos(string $haystack, string $needle, int $offset=, path $locale=)", |a| {
+        position(a, "grapheme_strrpos", false, true)
+    }),
+    ("grapheme_strripos(string $haystack, string $needle, int $offset=, path $locale=)", |a| {
+        position(a, "grapheme_strripos", true, true)
+    }),
+    ("grapheme_strstr(string $haystack, string $needle, bool $beforeNeedle=, path $locale=)", |a| {
+        strstr(a, "grapheme_strstr", false)
+    }),
+    ("grapheme_stristr(string $haystack, string $needle, bool $beforeNeedle=, path $locale=)", |a| {
+        strstr(a, "grapheme_stristr", true)
+    }),
+    ("grapheme_strlen(string $string)", |a| {
+        let icu = here("grapheme_strlen")?;
+        let length = grapheme::strlen(icu, &bytes(at(a, 0)));
+
+        answered("grapheme_strlen", length.map(|length| Mixed::Int(length as i64)), Mixed::Null)
+    }),
+    ("grapheme_substr(string $string, int $offset, ?int $length=, path $locale=)", |a| {
+        let icu = here("grapheme_substr")?;
+        let start = int(at(a, 1));
+        let length = given(a, 2).map(int);
+        for (position, parameter, value) in [(2, "offset", Some(start)), (3, "length", length)] {
+            if value.is_some_and(|value| i32::try_from(value).is_err()) {
+                return Err(refused("grapheme_substr", position, parameter, "is too large"));
+            }
+        }
+        let part = grapheme::substr(icu, &bytes(at(a, 0)), start, length);
+        if matches!(part, Ok(None)) {
+            icu::set_error(1, Some("grapheme_substr(): invalid parameters".to_owned()));
+        }
+
+        answered("grapheme_substr", part.map(|part| part.map_or(Mixed::Bool(false), written)), Mixed::Bool(false))
+    }),
+    ("grapheme_str_split(string $string, int $length=)", |a| {
+        let icu = here("grapheme_str_split")?;
+        let length = a.get(1).map_or(1, int);
+        if length <= 0 || length > i64::from(u32::MAX / 4) {
+            let why = format!("must be greater than 0 and less than or equal to {}", u32::MAX / 4);
+
+            return Err(refused("grapheme_str_split", 2, "length", &why));
+        }
+        let text = bytes(at(a, 0));
+        let pieces = grapheme::str_split(icu, &text, usize::try_from(length).unwrap_or(usize::MAX));
+        let listed =
+            pieces.map(|pieces| Mixed::Array(Array::list(pieces.into_iter().map(|piece| written(piece.to_vec())))));
+
+        answered("grapheme_str_split", listed, Mixed::Bool(false))
+    }),
+    (
+        "grapheme_levenshtein(string $string1, string $string2, int $insertion_cost=, int $replacement_cost=, \
+         int $deletion_cost=, path $locale=)",
+        |a| {
+            let icu = here("grapheme_levenshtein")?;
+            let mut costs = [1; 3];
+            let names = ["insertion_cost", "replacement_cost", "deletion_cost"];
+            for ((cost, name), place) in costs.iter_mut().zip(names).zip(2..) {
+                *cost = a.get(place).map_or(1, int);
+                if *cost <= 0 || *cost > i64::from(u32::MAX / 4) {
+                    let why = format!("must be greater than 0 and less than or equal to {}", u32::MAX / 4);
+
+                    return Err(refused("grapheme_levenshtein", place + 1, name, &why));
+                }
+            }
+            let (first, second) = (bytes(at(a, 0)), bytes(at(a, 1)));
+            let locale = a.get(5).map(bytes).unwrap_or_default();
+            let distance = grapheme::levenshtein(icu, &first, &second, costs, &locale);
+
+            answered("grapheme_levenshtein", distance.map(Mixed::Int), Mixed::Bool(false))
+        },
+    ),
     ("normalizer_normalize(string $string, int $form=)", |a| {
         let (icu, form) = asked(a, "normalizer_normalize")?;
         let text = bytes(at(a, 0));
@@ -86,4 +174,155 @@ fn asked(a: &[Mixed], function: &str) -> Result<(&'static Icu, Form), (&'static 
 
 fn failed(status: icu::Status, function: &str, message: &str) {
     icu::set_error(status, Some(format!("{function}(): {message}")));
+}
+
+/// The rows of those that write an argument. The compiler reads them where it links no ICU too, to pass the argument.
+pub(super) const WRITERS: &[(&str, Writer)] = &[
+    ("grapheme_extract(string $haystack, int $size, int $type=, int $offset=, &$next=)", extract),
+    ("idn_to_ascii(string $domain, int $flags=, int $variant=, &$idna_info=)", |a| domain(a, "idn_to_ascii", true)),
+    ("idn_to_utf8(string $domain, int $flags=, int $variant=, &$idna_info=)", |a| domain(a, "idn_to_utf8", false)),
+];
+
+/// ICU, where the program links it.
+fn here(function: &str) -> Result<&'static Icu, Refusal> {
+    icu::linked().ok_or_else(|| (b"Error".as_slice(), format!("Call to undefined function {function}()")))
+}
+
+fn refused(function: &str, position: usize, parameter: &str, why: &str) -> Refusal {
+    (b"ValueError", format!("{function}(): Argument #{position} (${parameter}) {why}"))
+}
+
+/// The answer, or what the function gives where ICU refuses, which intl keeps as its last error.
+fn answered(function: &str, answer: Result<Mixed, grapheme::Failed>, otherwise: Mixed) -> Given {
+    match answer {
+        Ok(value) => Ok(value),
+        Err(grapheme::Failed::Outside) => {
+            Err(refused(function, 3, "offset", "must be contained in argument #1 ($haystack)"))
+        }
+        Err(grapheme::Failed::Icu(status, message)) => {
+            failed(status, function, message);
+
+            Ok(otherwise)
+        }
+    }
+}
+
+fn position(a: &[Mixed], function: &str, ignore_case: bool, last: bool) -> Given {
+    let icu = here(function)?;
+    let locale = a.get(3).map(bytes).unwrap_or_default();
+    let how = Search { ignore_case, last, locale: &locale };
+    let offset = a.get(2).map_or(0, int);
+    let found = grapheme::position(icu, &bytes(at(a, 0)), &bytes(at(a, 1)), offset, how);
+    let found = found.map(|found| found.map_or(Mixed::Bool(false), |found| Mixed::Int(found as i64)));
+
+    answered(function, found, Mixed::Bool(false))
+}
+
+fn strstr(a: &[Mixed], function: &str, ignore_case: bool) -> Given {
+    let icu = here(function)?;
+    let locale = a.get(3).map(bytes).unwrap_or_default();
+    let how = Search { ignore_case, last: false, locale: &locale };
+    let (haystack, needle) = (bytes(at(a, 0)), bytes(at(a, 1)));
+    let before = a.get(2).is_some_and(Mixed::to_bool);
+    let part = grapheme::strstr(icu, &haystack, &needle, before, how);
+    let part = part.map(|part| part.map_or(Mixed::Bool(false), |part| written(part.to_vec())));
+
+    answered(function, part, Mixed::Bool(false))
+}
+
+fn told(a: &mut [Mixed], place: usize, value: Mixed) {
+    if let Some(held) = a.get_mut(place) {
+        *held = value;
+    }
+}
+
+fn extract(a: &mut [Mixed]) -> Given {
+    let icu = here("grapheme_extract")?;
+    let text = bytes(at(a, 0));
+    let size = int(at(a, 1));
+    let kind = a.get(2).map_or(0, int);
+    let mut start = a.get(3).map_or(0, int);
+    if start < 0 {
+        start += text.len() as i64;
+    }
+    told(a, 4, Mixed::Int(start));
+    let counted = match kind {
+        0 => Counted::Graphemes,
+        1 => Counted::Bytes,
+        2 => Counted::Characters,
+        _ => {
+            let why = "must be one of GRAPHEME_EXTR_COUNT, GRAPHEME_EXTR_MAXBYTES, or GRAPHEME_EXTR_MAXCHARS";
+
+            return Err(refused("grapheme_extract", 3, "type", why));
+        }
+    };
+    let outside = |message: &str| {
+        icu::set_error(1, Some(format!("grapheme_extract(): {message}")));
+
+        Ok(Mixed::Bool(false))
+    };
+    let Some(mut from) = usize::try_from(start).ok().filter(|&from| from < text.len() && i32::try_from(from).is_ok())
+    else {
+        return outside("start not contained in string");
+    };
+    if size < 0 {
+        return Err(refused("grapheme_extract", 2, "size", "must be greater than or equal to 0"));
+    }
+    if i32::try_from(size).is_err() {
+        return Err(refused("grapheme_extract", 2, "size", "is too large"));
+    }
+    if size == 0 {
+        return Ok(written(Vec::new()));
+    }
+    // A start inside a character moves on to the next one.
+    while text.get(from).is_some_and(|byte| !matches!(byte, 0x00..=0x7F | 0xC2..=0xF4)) {
+        from += 1;
+    }
+    if from >= text.len() {
+        return outside("grapheme_extract: invalid input string");
+    }
+    let rest = &text[from..];
+    match grapheme::extract(icu, rest, usize::try_from(size).unwrap_or_default(), counted) {
+        Ok(taken) => {
+            told(a, 4, Mixed::Int((from + taken) as i64));
+
+            Ok(written(rest[..taken].to_vec()))
+        }
+        failure => answered("grapheme_extract", failure.map(|_| Mixed::Null), Mixed::Bool(false)),
+    }
+}
+
+/// `idn_to_ascii` or `idn_to_utf8`, which writes what it found of the domain.
+fn domain(a: &mut [Mixed], function: &str, ascii: bool) -> Given {
+    icu::set_error(icu::ZERO_ERROR, None);
+    let icu = here(function)?;
+    let domain = bytes(at(a, 0));
+    if domain.is_empty() {
+        return Err(refused(function, 1, "domain", "must not be empty"));
+    }
+    if a.get(2).is_some_and(|variant| int(variant) != 1) {
+        return Err(refused(function, 2, "flags", "must be INTL_IDNA_VARIANT_UTS46"));
+    }
+    told(a, 3, Mixed::Array(Array::default()));
+    let converted = match idn::converted(icu, &domain, a.get(1).map_or(0, int), ascii) {
+        Ok(converted) => converted,
+        Err(idn::Failed::TooLong) => return Ok(Mixed::Bool(false)),
+        Err(idn::Failed::Icu(status, message)) => {
+            failed(status, function, message);
+
+            return Ok(Mixed::Bool(false));
+        }
+    };
+    icu::set_error(converted.status, None);
+    let mut found = Array::default();
+    for (name, value) in [
+        ("result", written(converted.result.clone())),
+        ("isTransitionalDifferent", Mixed::Bool(converted.transitional_differs)),
+        ("errors", Mixed::Int(i64::from(converted.errors))),
+    ] {
+        found.insert(Key::Text(Text::new(name.as_bytes().to_vec())), value);
+    }
+    told(a, 3, Mixed::Array(found));
+
+    Ok(if converted.errors == 0 { written(converted.result) } else { Mixed::Bool(false) })
 }

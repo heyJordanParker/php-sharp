@@ -1,8 +1,13 @@
 /* The functions of ICU that sharp/runtime calls, for a program that names one of PHP's functions that ICU answers. It
  * is an archive of its own, so no other program links ICU. The runtime's struct src/icu.rs `Icu` reads this table. */
 #include <stddef.h>
+#include <unicode/ubrk.h>
+#include <unicode/ucol.h>
+#include <unicode/uidna.h>
 #include <unicode/unorm2.h>
+#include <unicode/usearch.h>
 #include <unicode/ustring.h>
+#include <unicode/utext.h>
 #include <unicode/utypes.h>
 
 #ifdef SHARP_ICU_DATA
@@ -27,6 +32,27 @@ static const struct {
 	void (*nfkc_casefold)(void);
 	void (*normalize)(void);
 	void (*is_normalized)(void);
+	void (*open_breaks)(void);
+	void (*set_utext)(void);
+	void (*next_break)(void);
+	void (*close_breaks)(void);
+	void (*open_utext)(void);
+	void (*close_utext)(void);
+	void (*open_search)(void);
+	void (*search_collator)(void);
+	void (*reset_search)(void);
+	void (*set_offset)(void);
+	void (*search_next)(void);
+	void (*search_last)(void);
+	void (*close_search)(void);
+	void (*open_collator)(void);
+	void (*set_attribute)(void);
+	void (*collate)(void);
+	void (*close_collator)(void);
+	void (*open_idna)(void);
+	void (*to_ascii)(void);
+	void (*to_unicode)(void);
+	void (*close_idna)(void);
 } table = {
 #define FUNCTION(name) ((void (*)(void))(name))
 	FUNCTION(u_strFromUTF8),
@@ -39,6 +65,27 @@ static const struct {
 	FUNCTION(unorm2_getNFKCCasefoldInstance),
 	FUNCTION(unorm2_normalize),
 	FUNCTION(unorm2_isNormalized),
+	FUNCTION(ubrk_open),
+	FUNCTION(ubrk_setUText),
+	FUNCTION(ubrk_next),
+	FUNCTION(ubrk_close),
+	FUNCTION(utext_openUTF8),
+	FUNCTION(utext_close),
+	FUNCTION(usearch_open),
+	FUNCTION(usearch_getCollator),
+	FUNCTION(usearch_reset),
+	FUNCTION(usearch_setOffset),
+	FUNCTION(usearch_next),
+	FUNCTION(usearch_last),
+	FUNCTION(usearch_close),
+	FUNCTION(ucol_open),
+	FUNCTION(ucol_setAttribute),
+	FUNCTION(ucol_strcoll),
+	FUNCTION(ucol_close),
+	FUNCTION(uidna_openUTS46),
+	FUNCTION(uidna_nameToASCII_UTF8),
+	FUNCTION(uidna_nameToUnicodeUTF8),
+	FUNCTION(uidna_close),
 };
 
 const void *sharp_icu(void)
