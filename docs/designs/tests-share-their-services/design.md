@@ -16,7 +16,7 @@ A developer tests a page of that app. The build stops until the test module bind
 - `SilentResponse` has an empty method.
 - `RedisCache`, `RedisLocks` and `RedisRateLimits` only send commands through the `RedisConnection` they are given.
 
-So the developer writes four lines, in each of 142 files, that say nothing about what the test really touches. The one thing that is real, the Redis server, has no line at all.
+So the developer writes four lines, in each of 142 files, that say nothing about what the test really touches. The Redis server, which is real, has no line at all.
 
 ### Cause
 
@@ -26,7 +26,7 @@ So the developer writes four lines, in each of 142 files, that say nothing about
 4. `RedisConnection` opens the socket and is a plain class, so the word stands on the classes around it.
 
 **Root cause:** `effect class` was made to mean "implements an effect", when a test needs it to mean "reaches the outside".
-**Also causes:** nothing else found.
+**Also causes:** nothing else found. The build also forgets the `uses` of an `[Import]` method, so a class that writes the disk through one looks as if it did nothing.
 **Proof:** three runs of 0.24.227, in [ways.md](ways.md).
 **Decided by:** the PHP# orchestrator.
 
@@ -40,11 +40,11 @@ Each line of a test module then says one true thing: this test touches that real
 
 ## Current state
 
-A class that extends an effect needs the word `effect` as soon as it calls anything, and a test has to bind each class that has the word.
+A class that extends an effect needs the word as soon as it calls anything, and a test has to bind each class that has it.
 
 ## Solution
 
-`effect class` means that the class itself reaches the outside. The build refuses the word on a class that doesn't, and no longer asks for it on a class that only uses effects it is given. `RedisConnection` becomes an effect, because it is what reaches the server.
+`effect class` means that the class itself reaches the outside. The build refuses the word on a class that doesn't, and no longer asks for it on a class that only uses effects it is given. `RedisConnection` becomes an effect, because it is what reaches the server. An `[Import]` method has the effects its `uses` states, as the spec says.
 
 ## Ways
 
@@ -61,8 +61,8 @@ The runs and the reason of each no stand in [ways.md](ways.md).
 
 - **They can** write a class that builds on other effects without a word for it.
 - **They no longer** bind such a class in a test. The web app's ten lines become seven: `SilentResponse` goes, and the three Redis classes become one line for the connection.
-- **Stays:** every fake, every test on the real thing, and the error for a real effect that a test doesn't name.
-- **They change** `new RedisConnection(url)` to `new SystemRedisConnection(url)`, and take the word `effect` off each class the build names.
+- **Stays:** every fake, and the error for a real effect that a test doesn't name.
+- **They change** `new RedisConnection(url)` to `new SystemRedisConnection(url)`, `SystemLocks` to `DatabaseLocks`, and take the word `effect` off each class the build names. A method that calls an `[Import]` method with a `uses` now states that effect, as it does for every other call.
 
 ## UX
 
@@ -73,7 +73,7 @@ error[invalid-effect]: `SilentResponse` reaches nothing outside the program, so 
    = Help: Remove `effect`: `public class SilentResponse : HttpResponseFeature`.
 ```
 
-They remove it. The connection is bound once in the app, and the cache takes it:
+The app binds the connection once, and the cache takes it:
 
 ```sharp title="app/Module.sharp"
 singleton RedisConnection(Environment environment) =
@@ -88,14 +88,26 @@ error[real-effect-in-test]: `CheckoutTests.pays` reaches the real `SystemRedisCo
    = Help: Bind `FakeCache` in the test module, or `SystemRedisConnection` to test against the real one.
 ```
 
-A class that calls PHP itself and lacks the word is refused as today. The error now names the word:
+A class that calls PHP itself and lacks the word is refused. This store writes the disk through an `[Import]` method, and today it builds:
 
-```text
-error[incompatible-effects]: `RedisStore.get` calls `Redis.get`, which has the effect `Cache`.
-   = Help: It reaches the outside itself, so declare it `public effect class RedisStore`.
+```sharp title="app/Shop/DiskStore.sharp"
+public class DiskStore : Store
+{
+    [Import("file_put_contents")]
+    private static int write(string path, string text) uses Files;
+
+    public override void keep(string text) => DiskStore.write("orders.txt", text);
+}
 ```
 
-The three texts are new to the developer. The language owner asked for the kind, "name the line to write", and not for these words.
+```text
+error[incompatible-effects]: `DiskStore.keep` calls `DiskStore.write`, which has the effect `Files`.
+   = Help: It reaches the outside itself, so declare it `public effect class DiskStore`.
+```
+
+With the word it builds, and a test that reaches it has to name it.
+
+The three texts are new. The language owner asked for the kind, "name the line to write", and not for these words.
 
 UX.md: none.
 
@@ -110,26 +122,23 @@ UX.md: none.
 ```
 
 - **"Itself"** covers the class's own methods, those it inherits, static methods, and each object that is no effect, such as the `DriverConnection` a database creates. It ends at a call on an effect object, because that object answers for its own calls.
-- **PHP that has an effect** is a call whose `extern` line says anything but `uses none`. `uses any` counts. `emit` doesn't, because `Events` is no effect class.
+- **PHP that has an effect** is a call whose declaration states one. That is an `extern` line with anything but `uses none`, or an `[Import]` method with a `uses`. `uses any` counts. `emit` doesn't, because `Events` is no effect class.
+- **An `[Import]` method's `uses` reaches its callers,** as an `extern` line's does.
+- **Each `System` class of the library is an effect class, and each class around an effect is named for what it uses:** `RedisCache`, `RedisLocks`, `RedisRateLimits`, and `DatabaseLocks`, which keeps its locks in the app's `Database`.
 - **The check runs where the class is compiled.** The library's classes are checked when PHP# is built, so a project trusts their word and reads none of their code.
 - **It refuses nothing in `tests/` and `Sharp.Testing`,** where a fake may write a file of its own.
-- **Code that holds a `Cache` still has the effect `Cache`,** whatever object is behind it. Nothing changes in what `uses` says.
-- **A test that reaches `SystemRedisConnection` always runs,** as one that reaches any real effect does.
-
-The checks that refuse something, each with its case:
-
-- The word on a class that reaches nothing: the web app's `SilentResponse`.
-- A real effect that a test doesn't name, as today: the owner's own order of 12-23.
+- **Code that holds a `Cache` still has the effect `Cache`,** whatever object is behind it.
+- **A test that reaches `SystemRedisConnection` always runs,** as with any real effect.
 
 The five questions:
 
-1. Yes, Koka's effect handlers. A handler's effects are worked out from its body, so a handler that only calls another effect is that other effect's user. One deviation: PHP# writes the word on the class, because a test module has to name a class.
+1. Yes, Koka's effect handlers. A handler that only calls another effect is that effect's user. The one deviation, the word on the class, is there because a test module has to name a class.
 2. Yes. Dependency injection stays .NET's, and a test on the real thing stays Blood's.
-3. One fact: whether a class itself reaches the outside. Its code holds it, and the word states it where a reader sees it.
+3. One fact: whether a class itself reaches the outside. Its code holds it, and the word shows it.
 4. Yes. Each method's summary already holds its own effects apart from its calls.
 5. Yes: one word, with one meaning.
 
-Data, files and decisions: the library gains `SystemRedisConnection` and `Sharp.Testing` gains `FakeRedisConnection`. No decision is added. The spec's section on effects gets the two meanings above, and its list of standard effects gains `RedisConnection`.
+Data, files and decisions: the library gains `SystemRedisConnection` and `Sharp.Testing` gains `FakeRedisConnection`. No decision is added. The spec's section on effects gets the two meanings above, its list of standard effects gains `RedisConnection`, and `SystemLocks` becomes `DatabaseLocks` in it.
 
 ## sharp, `sharp/mago`
 
@@ -292,7 +301,7 @@ No line changes:
 
 ### Precedent
 
-Entity Framework Core 10, and for `Cache` ASP.NET Core's `HybridCache`. An effect and its `System` class is the shape every other standard effect has.
+Entity Framework Core 10, and for `Cache` ASP.NET Core's `HybridCache`. An effect and its `System` class is the shape every other standard effect has. `DatabaseLocks` takes its name from Laravel's `DatabaseLock`, whose table it already copies.
 
 ### API
 
@@ -313,10 +322,10 @@ Every other class of the folder keeps its calls. These change:
 - public effect class RedisLocks : Locks
 + public class RedisLocks : Locks
 - public effect class SystemLocks : Locks
-+ public class SystemLocks : Locks
++ public class DatabaseLocks : Locks
 ```
 
-In `Sharp.Net`, `RedisRateLimits` loses the word too. In `Sharp.Testing`, `FakeRedisConnection(List<Any?> replies)` answers each command with the next reply and keeps each command in `commands`, as every other fake does.
+`DatabaseLocks` keeps every call of `SystemLocks`, `install(schema)` included. In `Sharp.Net`, `RedisRateLimits` loses the word too. In `Sharp.Testing`, `FakeRedisConnection(List<Any?> replies)` gives each command the next reply, and keeps it in `commands`.
 
 ### Depends on
 
@@ -331,20 +340,10 @@ Other projects: the web app takes the word off its two wrong classes, renames it
 ## Overlaps
 
 - **PHP that a test's code calls with no effect object around it** stays open, such as a page that calls a database library itself. It is a second problem, with its own design: no word on a class changes it.
-- **A method declared `[Import] … uses Files`** is not counted as having an effect today. That is a fault of the same second problem.
 
 ## Verification
 
-Each on a small web app whose test binds nothing, with `sharp test`:
-
-- An `effect class` with an empty method: exit 1, `invalid-effect`, and the help above. Without the word: the test passes.
-- A class without the word that calls an effect it was given: it builds, and the test is refused for the inner effect alone.
-- A class without the word that calls PHP with an effect: exit 1, and the help names `effect`.
-- An `effect class` that calls PHP only through a helper it creates, as `SystemSqliteDatabase` does: it builds.
-- `RedisCache`, `RedisLocks` and `RedisRateLimits` over one `RedisConnection` service: the test names `SystemRedisConnection` once, and passes against a Redis server.
-- `SystemLocks` over a database: the test names the database alone.
-- `sharp build` of the library passes, so the word is right on each of its classes.
-- `sharp test --native` gives the same.
+`sharp test` runs each case in [verification.md](verification.md), and `sharp build` of the library passes, so the word is right on each of its classes.
 
 ## Done when
 
@@ -354,7 +353,8 @@ Each on a small web app whose test binds nothing, with `sharp test`:
 
 ## Revisions
 
-4. The build checks what `effect class` says, so a test names only what is real. Taken back in the third: a shared test module hid a real service from the file that reaches it.
+5. An `[Import]` method's `uses` counts, and `SystemLocks` becomes `DatabaseLocks`.
+4. The build checks what `effect class` says. The shared test module goes, because it hid a real service from the file that reaches it.
 3. The header names the part of the app and the shared modules.
 2. A test file names the shared module.
 1. The first.

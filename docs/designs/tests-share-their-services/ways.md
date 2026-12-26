@@ -12,4 +12,4 @@ On a small web app, whose test binds nothing:
 - An `effect class` with an empty method is refused in the test. The same class without the word passes.
 - A class without the word that calls another effect it was given is refused: "`DiskStore.keep` calls `Shelf.put`, which has the effect `Shelf`, so the pure `Store.keep` cannot accept it".
 - A class without the word that calls PHP's `SplFileObject` is refused with the same error, so this direction holds already.
-- A class without the word that calls PHP through a method declared `[Import] … uses Files` passes, and the file is on the disk. That is the fault under Overlaps in [the design](design.md).
+- A class without the word that calls PHP through a method declared `[Import] … uses Files` passes, and the file is on the disk. The build forgets that `uses`. [The design](design.md) ends this.
