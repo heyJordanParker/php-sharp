@@ -8281,6 +8281,12 @@ public class Commands
         const later = typeof(Billing).method("later") ?? throw new ArgumentOutOfRangeException("name", "later");
         const awaited = later.createInvoker<Function<Async<string>(Object, List<Any?>)>>();
         this.console.writeLine(await awaited(billing, ["awaited"]));
+        this.console.writeLine(Billing.charge(5));
+        const charge = typeof(Billing).method("charge") ?? throw new ArgumentOutOfRangeException("name", "charge");
+        const charged = charge.createInvoker<Function<string(List<Any?>)>>();
+        try { charged([0]); } catch (Throwable failure) { this.console.writeLine(failure.getMessage()); }
+        const price = typeof(Price);
+        try { price.parse(["cents": -2]).unwrap(); } catch (Throwable failure) { this.console.writeLine(failure.getMessage()); }
         try
         {
             pause.createInvoker<Function<string(List<Any?>)>>();
@@ -8314,6 +8320,16 @@ internal class Billing
     internal int twice(int n) => n * 2;
 
     internal async string later(string word) => `${word} later`;
+
+    internal static string charge(int cents) when cents > 0 => `charged ${cents}`;
+}
+SHARP
+cat > app/Price.sharp <<'SHARP'
+namespace App;
+
+public struct Price
+{
+    public required Price(internal int cents { get; }) when cents >= 0 {}
 }
 SHARP
 "$sharp" debug native "$project/invokers" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
@@ -8334,6 +8350,9 @@ none 0
 App\Billing::total(): Argument #3 must be of type int, string given
 direct later
 awaited later
+charged 5
+`Billing.charge` takes cents > 0, and got cents = 0.
+`new Price` takes cents >= 0, and got cents = -2.
 `App.Billing.pause` takes a receiver of `App.Billing` first, and `Function<string(List<Any?>)>` passes `List<Any?>`.
 `App.Billing.pause` returns `string`, and `Function<int(Object, List<Any?>)>` returns `int`.
 OUTPUT
