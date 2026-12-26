@@ -52,6 +52,12 @@ impl Program<'_> {
         })
     }
 
+    /// Whether the file's source writes what stands at `offset`: a law a class-like owes stands past it.
+    #[must_use]
+    pub fn writes(&self, offset: u32) -> bool {
+        (offset as usize) < self.source_text.len()
+    }
+
     /// Returns `true` if the program contains any parsing errors.
     #[inline]
     #[must_use]
