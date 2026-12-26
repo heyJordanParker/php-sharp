@@ -5,6 +5,7 @@ use mago_syntax::cst::Argument;
 use mago_syntax::cst::Call;
 use mago_syntax::cst::ClassLikeMemberSelector;
 use mago_syntax::cst::Expression;
+use mago_syntax::cst::FunctionLikeParameter;
 use mago_syntax::cst::Instantiation;
 use mago_syntax::cst::PropertyAccess;
 use mago_syntax::cst::StaticMethodCall;
@@ -13,7 +14,9 @@ use mago_syntax::cst::Variable;
 use super::Body;
 use super::Front;
 use super::Value;
+use super::boxed;
 use super::full_name;
+use super::told_argument;
 use crate::front::Unsupported;
 use crate::mir;
 use crate::mir::Type;
@@ -158,6 +161,69 @@ fn is_plain(argument: &Argument<'_>) -> bool {
 }
 
 impl Front<'_> {
+    /// The call of the method the selector names on the first value, an object of no known method, with the others.
+    pub(super) fn called_on(
+        &mut self,
+        body: &mut Body,
+        selector: &ClassLikeMemberSelector<'_>,
+        mut passed: Vec<mir::Expression>,
+    ) -> Result<mir::Expression, Unsupported> {
+        let written = match selector {
+            ClassLikeMemberSelector::Identifier(name) => {
+                self.named.insert(name.value.to_ascii_lowercase());
+                let name = Box::new(mir::Expression::Text(name.value.to_vec()));
+
+                return Ok(mir::Expression::Named(name, passed));
+            }
+            ClassLikeMemberSelector::Expression(braced) => braced.expression,
+            _ => return self.refuse(selector, "A call of a computed method"),
+        };
+        self.computed = true;
+        // A name the program makes is called as PHP's pair of an object and a method's name is.
+        let name = self.value_of(body, written, Type::Text)?;
+        let pair = [passed.remove(0), boxed(Type::Text, name)].map(mir::Item::Next);
+        passed.insert(0, boxed(Type::Array, mir::Expression::ArrayOf(pair.into())));
+
+        Ok(mir::Expression::Runtime("sharp_call_value", Type::Mixed, passed))
+    }
+
+    /// The classes whose objects are of the class `wanted`.
+    pub(super) fn made_of(&mut self, wanted: usize) -> Result<Vec<mir::ClassId>, Unsupported> {
+        let mut ids = Vec::new();
+        for declared in 0..self.classes.len() {
+            let made = !self.is_interface(declared) && self.classes[declared].enumeration.is_none();
+            if made && self.closure(declared).contains(&wanted) {
+                ids.push(self.use_class(declared)?);
+            }
+        }
+
+        Ok(ids)
+    }
+
+    /// What a call by name checks a parameter's object against. An enum's cases have no check yet.
+    pub(super) fn class_check(
+        &mut self,
+        of: &[u8],
+        parameter: &FunctionLikeParameter<'_>,
+        position: usize,
+        wanted: usize,
+    ) -> Result<Option<mir::ClassCheck>, Unsupported> {
+        let classes = self.made_of(wanted)?;
+        let name = self.classes[wanted].full.to_vec();
+        let told = told_argument(of, parameter, position);
+
+        Ok((!classes.is_empty()).then_some(mir::ClassCheck { classes, name, told }))
+    }
+
+    /// Whether the object's class may be one below `class` that declares the method `class` lacks.
+    pub(super) fn declared_below(&self, body: &Body, object: &mir::Expression, class: usize, name: &[u8]) -> bool {
+        // A call on `$this` while a property is unset could read that property.
+        let constructing =
+            matches!(object, mir::Expression::Local(local) if *local == body.this()) && !body.unset.is_empty();
+
+        !constructing && self.overridden(class, name)
+    }
+
     /// A static method of a built-in class, where no file declares the class in its place, which a call by name runs.
     pub(super) fn built_in_static(
         &mut self,
