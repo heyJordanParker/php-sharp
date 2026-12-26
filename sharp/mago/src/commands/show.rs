@@ -95,7 +95,7 @@ impl ShowCommand {
     pub fn execute(self, mut configuration: Configuration, color_choice: ColorChoice) -> Result<ExitCode, Error> {
         configuration.include_every_use()?;
         let orchestrator = whole_workspace(&configuration, color_choice, false)?;
-        let mut server = restored_server(&configuration, &orchestrator, None)?;
+        let (mut server, _) = restored_server(&configuration, &orchestrator, None)?;
         server.keep_restored_analysis();
         server.analyze_changed()?;
 
