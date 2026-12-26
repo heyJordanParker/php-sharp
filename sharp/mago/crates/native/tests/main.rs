@@ -4535,3 +4535,73 @@ final class Encodes
 
     Ok(())
 }
+
+/// The line PHP 8.5 prints for the same code.
+#[test]
+fn a_compiled_package_reads_an_enum_case_by_name() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+namespace App;
+
+enum Suit: string
+{
+    case Hearts = 'h';
+    case Spades = 's';
+}
+
+enum Rank: int
+{
+    case Low = 2;
+    case High = 14;
+}
+
+enum Status: string
+{
+    const PREFIX = 'order.';
+
+    case Paid = self::PREFIX . 'paid';
+    case Sent = 'sent';
+}
+
+enum Side { case Left; case Right; }
+
+class Held
+{
+    public static function any(mixed $held): mixed { return $held; }
+}
+final class Cases
+{
+    public static function run(int $turns): string
+    {
+        $all = [Suit::Spades, Rank::High, Status::Paid, Status::Sent];
+        $seen = json_encode($all) . ' ' . json_encode(['s' => Suit::Hearts, 'r' => Rank::Low]);
+        $seen .= ' ' . var_export(json_encode(Side::Left), true) . ' ' . json_last_error() . ' ' . json_last_error_msg();
+        foreach ([Status::Paid, Side::Right, Rank::Low] as $case) {
+            $seen .= ' ' . implode(',', (array) $case) . ' ' . Held::any($case)->name;
+        }
+        $seen .= ' ' . Held::any(Status::Paid)->value . ' ' . Held::any(Rank::High)->value;
+        ob_start();
+        var_dump(Suit::Hearts, Side::Left, [Status::Paid]);
+        var_export([Suit::Hearts, Side::Left]);
+print_r([Rank::Low, Side::Right, Status::Sent]);
+        $seen .= ' ' . ob_get_clean();
+
+        return $seen;
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(1)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) = mago_native::php::lower(&[("Cases.php", &source[..])], b"App\\Cases", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    assert_eq!(
+        String::from_utf8(output.stdout)?,
+        "[\"s\",14,\"order.paid\",\"sent\"] {\"s\":\"h\",\"r\":2} false 11 Non-backed enums have no default serialization Paid,order.paid Paid Right Right Low,2 Low order.paid 14 enum(App\\Suit::Hearts)\nenum(App\\Side::Left)\narray(1) {\n  [0]=>\n  enum(App\\Status::Paid)\n}\narray (\n  0 => \n  \\App\\Suit::Hearts,\n  1 => \n  \\App\\Side::Left,\n)Array\n(\n    [0] => App\\Rank Enum:int\n        (\n            [name] => Low\n            [value] => 2\n        )\n\n    [1] => App\\Side Enum\n        (\n            [name] => Right\n        )\n\n    [2] => App\\Status Enum:string\n        (\n            [name] => Sent\n            [value] => sent\n        )\n\n)\n\n"
+    );
+
+    Ok(())
+}

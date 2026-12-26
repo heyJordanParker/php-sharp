@@ -885,9 +885,12 @@ impl<'program> Front<'program> {
                     let written = if self.may_be_unset(property) { property.written.clone() } else { Vec::new() };
                     let (name, declared_by) = (property.name.to_vec(), property.declared_by.to_vec());
 
-                    mir::Property { name, visibility, declared_by, written }
+                    mir::Property { name, visibility, declared_by, written, word: None }
                 });
-                let properties = properties.collect();
+                let mut properties: Vec<_> = properties.collect();
+                if !self.script {
+                    properties.extend(self.case_properties(used.declared));
+                }
 
                 let inherited = used.inherited.clone();
                 // A text reads an enum's case by name, so its object holds what a program asks a function for.
@@ -1049,6 +1052,7 @@ impl<'program> Front<'program> {
     /// Has every method a call by name can reach written, of each class that is used.
     fn reach_by_name(&mut self) -> Result<(), Unsupported> {
         self.reach_functions_by_name();
+        self.reach_case_words();
         if self.script || (self.named.is_empty() && !self.computed && !self.runs_text && !self.raises) {
             return Ok(());
         }
@@ -1758,6 +1762,47 @@ impl<'program> Front<'program> {
         statements.push(mir::Statement::Return(Some(last)));
 
         Ok(self.written(class, name, 1, body, Some((returns, None)), statements))
+    }
+
+    /// Has the functions that give a case's `name` and `value` written for each enum used, which a read of the case
+    /// by name runs. A text's case holds the two instead.
+    fn reach_case_words(&mut self) {
+        if self.script {
+            return;
+        }
+        let used: Vec<usize> = self.used.iter().map(|used| used.declared).collect();
+        for declared in used {
+            for (word, _) in self.case_words(declared) {
+                self.function_of(declared, word);
+            }
+        }
+    }
+
+    /// The function that gives each property of a case of the class, under the property's name. None for no enum.
+    fn case_words(&self, declared: usize) -> Vec<(&'static [u8], &'static [u8])> {
+        let cases = self.cases_of(declared);
+        let mut words = Vec::new();
+        if let Some(first) = cases.first() {
+            words.push((NAME_OF_CASE, b"name".as_slice()));
+            if matches!(first.item, EnumCaseItem::Backed(_)) {
+                words.push((VALUE_OF_CASE, b"value".as_slice()));
+            }
+        }
+
+        words
+    }
+
+    /// The properties of a case of the class, which its functions give.
+    fn case_properties(&self, declared: usize) -> Vec<mir::Property> {
+        let property = |(word, name): (&[u8], &[u8])| {
+            let at = self.called.iter().position(|(class, held, ..)| *class == declared && held == word)?;
+            let (declared_by, written) = (self.classes[declared].full.to_vec(), Vec::new());
+            let word = Some(mir::FunctionId(self.first + at));
+
+            Some(mir::Property { name: name.to_vec(), visibility: 0, declared_by, written, word })
+        };
+
+        self.case_words(declared).into_iter().filter_map(property).collect()
     }
 
     /// The `value` or the `name` of an enum's case, or none when the access reads neither.
