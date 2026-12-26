@@ -69,7 +69,7 @@ fn described(value: &Mixed) -> Option<Vec<u8>> {
 /// # Safety
 ///
 /// `arguments` points at `count` of them, as `names::Call` says.
-pub(super) unsafe fn passed<'call>(arguments: *const Words, count: usize) -> &'call [Words] {
+pub(crate) unsafe fn passed<'call>(arguments: *const Words, count: usize) -> &'call [Words] {
     if count == 0 {
         return &[];
     }
@@ -79,7 +79,7 @@ pub(super) unsafe fn passed<'call>(arguments: *const Words, count: usize) -> &'c
 }
 
 /// The values the words hold, each with the holder the call gave up.
-pub(super) fn taken(words: &[Words]) -> Vec<Mixed> {
+pub(crate) fn taken(words: &[Words]) -> Vec<Mixed> {
     // SAFETY: a call gives one holder of each argument.
     words.iter().map(|words| unsafe { words.take() }).collect()
 }
