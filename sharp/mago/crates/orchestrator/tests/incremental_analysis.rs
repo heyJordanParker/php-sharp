@@ -5305,3 +5305,44 @@ fn test_watch_base_class_edits_give_each_subclass_of_a_generic_model_the_full_an
         });
     }
 }
+
+/// Spec section 7: a save checks each call against a `when` that a save added, removed or left alone, as a clean
+/// compile does.
+#[test]
+fn a_when_added_kept_or_removed_on_a_save_checks_its_calls_as_a_clean_compile_does() {
+    let hotel = |when: &str| {
+        format!("namespace App;\n\npublic class Hotel\n{{\n    public void nights(int count){when} {{}}\n}}\n")
+    };
+    let desk = |count: &str| {
+        format!(
+            "namespace App;\n\npublic class Desk\n{{\n    public void book(Hotel hotel) {{ hotel.nights({count}); }}\n}}\n"
+        )
+    };
+    let (hotel_id, desk_id) = (FileId::new(b"src/Hotel.sharp"), FileId::new(b"src/Desk.sharp"));
+    let mut db = make_database(vec![("src/Hotel.sharp", &hotel("")), ("src/Desk.sharp", &desk("0"))]);
+    let errors = |service: &IncrementalAnalysisService| {
+        service
+            .last_issues()
+            .expect("the service holds an analysis")
+            .iter()
+            .filter(|issue| issue.code.as_deref() == Some("unshown-condition"))
+            .count()
+    };
+
+    let mut service = make_watch_service(&db);
+    service.analyze().expect("Initial analysis failed.");
+    assert_eq!(errors(&service), 0);
+
+    for (file_id, code, expected, step) in [
+        (hotel_id, hotel(" when count > 0"), 1, "the `when` is added"),
+        (desk_id, desk("-1"), 1, "the caller changes under the `when`"),
+        (hotel_id, hotel(""), 0, "the `when` is removed"),
+        (desk_id, desk("0"), 0, "the caller changes with no `when`"),
+    ] {
+        db.update(file_id, Cow::Owned(code.into_bytes()));
+        service.update_database(db.read_only());
+        service.analyze_incremental(Some(&[file_id])).expect("Incremental analysis failed.");
+        assert_eq!(errors(&service), expected, "{step}");
+        assert_matches_full(&service, &db, step);
+    }
+}
