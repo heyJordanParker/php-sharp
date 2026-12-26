@@ -10,7 +10,6 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
 use std::process::Output;
-use std::process::Stdio;
 
 use mago_database::process;
 
@@ -26,7 +25,6 @@ use common::compiling::compile_succeeds;
 use common::compiling::compile_without_lean;
 use common::compiling::compiled;
 #[cfg(unix)]
-use common::compiling::counting_cache;
 use common::compiling::each_edit_builds_as_a_first_build;
 use common::compiling::files_under;
 use common::compiling::generation_file;
@@ -175,67 +173,6 @@ fn compile_proves_two_stale_law_files_and_refuses_each_one_whose_method_breaks_i
         );
         assert!(generation_file(&compiled(root, &format!("app/Shared/{class}.sharp"))).is_none(), "{class}");
     }
-}
-
-/// What a runner's request holds.
-#[cfg(unix)]
-struct RunnerRequest {
-    /// Each generated module's name and source.
-    modules: Vec<(String, String)>,
-    /// The request's bytes before its checks, which a test keeps to ask the runner about the same modules.
-    through_modules: Vec<u8>,
-}
-
-/// The request of the one runner `counting_cache` started in `folder`: its header and the threads and the heartbeats of
-/// a theorem and of its fixed steps it answers with, the modules an earlier runner stopped in, the generated modules,
-/// then each check's modules and theorems.
-#[cfg(unix)]
-fn runner_request(folder: &Path) -> RunnerRequest {
-    let mut started = std::fs::read_dir(folder.join("started")).unwrap();
-    let request = std::fs::read(started.next().unwrap().unwrap().path()).unwrap();
-    assert!(started.next().is_none(), "one runner started");
-    let mut at = 24;
-    let length = |at: &mut usize| {
-        let length = u32::from_be_bytes(request[*at..*at + 4].try_into().unwrap());
-        *at += 4;
-        usize::try_from(length).unwrap()
-    };
-    let string = |at: &mut usize| {
-        let bytes = length(at);
-        *at += bytes;
-        String::from_utf8(request[*at - bytes..*at].to_vec()).unwrap()
-    };
-    for _ in 0..length(&mut at) {
-        string(&mut at);
-    }
-    let modules = (0..length(&mut at)).map(|_| (string(&mut at), string(&mut at))).collect();
-    let through_modules = request[..at].to_vec();
-    for _ in 0..length(&mut at) {
-        for _ in 0..length(&mut at) {
-            string(&mut at);
-        }
-        for _ in 0..length(&mut at) {
-            for _ in 0..3 {
-                string(&mut at);
-            }
-            at += 1;
-            string(&mut at);
-        }
-    }
-    assert_eq!(at, request.len(), "the request ends after its checks");
-
-    RunnerRequest { modules, through_modules }
-}
-
-/// The generated Lean module of `name` in the request of the one runner `counting_cache` started in `folder`.
-#[cfg(unix)]
-fn generated_module(folder: &Path, name: &str) -> String {
-    runner_request(folder)
-        .modules
-        .into_iter()
-        .find(|(module, _)| module == name)
-        .map(|(_, text)| text)
-        .expect("the request holds the module")
 }
 
 /// A law's proof ends once while its key holds, passed or failed: the next compile reports a failed proof from
@@ -1494,11 +1431,7 @@ fn a_precondition_of_a_case_s_nullable_field_says_nothing_of_other_values() {
     let output = compile_lines(directory.path());
 
     let lines = issue_lines(&output);
-    assert!(
-        lines.len() == 1 && lines[0].contains("law everyPostIsADraft is not proven"),
-        "{}",
-        printed(&output)
-    );
+    assert!(lines.len() == 1 && lines[0].contains("law everyPostIsADraft is not proven"), "{}", printed(&output));
 }
 
 /// A move starts from a case whose `Instant`s keep `Instant`'s checks, so an invariant that a clock's time never
