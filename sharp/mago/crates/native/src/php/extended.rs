@@ -21,9 +21,11 @@ const FIXED_ARRAY: &[u8] = include_bytes!("extended/fixed_array.php");
 const HEAPS: &[u8] = include_bytes!("extended/heap.php");
 const PRIORITY_QUEUE: &[u8] = include_bytes!("extended/priority_queue.php");
 const DATE_TIME: &[u8] = include_bytes!("extended/date_time.php");
+const DATE_ZONE: &[u8] = include_bytes!("extended/date_zone.php");
+const DATE_INTERVAL: &[u8] = include_bytes!("extended/date_interval.php");
 
 /// The name of each class written, in the order `WRITTEN` names the built-ins.
-const NAMED: [&[u8]; 15] = [
+const NAMED: [&[u8]; 17] = [
     b"SharpArrayObject",
     b"SharpSplObjectStorage",
     b"SharpSplDoublyLinkedList",
@@ -39,9 +41,11 @@ const NAMED: [&[u8]; 15] = [
     b"SharpSplFixedArray",
     b"SharpDateTime",
     b"SharpDateTimeImmutable",
+    b"SharpDateTimeZone",
+    b"SharpDateInterval",
 ];
 
-const WRITTEN: [(&[&[u8]], &[u8]); 9] = [
+const WRITTEN: [(&[&[u8]], &[u8]); 11] = [
     (&[b"ArrayObject"], ARRAY_OBJECT),
     (&[b"SplObjectStorage"], OBJECT_STORAGE),
     (&[b"SplDoublyLinkedList", b"SplStack", b"SplQueue"], LISTS),
@@ -51,6 +55,8 @@ const WRITTEN: [(&[&[u8]], &[u8]); 9] = [
     (&[b"ArrayIterator", b"RecursiveArrayIterator"], ARRAY_ITERATOR),
     (&[b"SplFixedArray"], FIXED_ARRAY),
     (&[b"DateTime", b"DateTimeImmutable"], DATE_TIME),
+    (&[b"DateTimeZone"], DATE_ZONE),
+    (&[b"DateInterval"], DATE_INTERVAL),
 ];
 
 fn is(name: &[u8], wanted: &[u8]) -> bool {
