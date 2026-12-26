@@ -39,7 +39,7 @@ for ($round = 0; $round < 100; $round++) {
         Stage::cases(),
         Stage::parse('p'),
         Stage::parse('zzz'),
-        Stage::Default,
+        Stage::DEFAULT,
         Stage::Active instanceof HasLabel,
         (new ReflectionEnum(Stage::class))->getInterfaceNames(),
         Stage::Active->isActive(),
