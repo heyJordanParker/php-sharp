@@ -6,7 +6,7 @@ None of the language owner's. A web app of ours asked on 12-26: its 142 test fil
 
 ## Related requests
 
-- **12-23:** "Stop the build, and name the line to write", on a test that reaches a real effect it doesn't bind.
+- **12-23:** "Stop the build, and name the line to write", on a test that reaches a real effect it doesn't name. That stays: each test file still names what it runs on, now in one line.
 - "make the CORRECT way the ONLY way".
 
 ## Problem
@@ -18,7 +18,7 @@ That app has 142 test files. A test that reaches a real effect has to bind it si
 1. Each test file repeats the same bindings.
 2. A module that binds them once is refused: "holds no test, so its test module would never run".
 
-**Root cause:** PHP# ties a test's services to one file. Dagger, which its modules copy, also has bindings for all tests, and PHP# took only the ones of a single test.
+**Root cause:** a test module can build on the app's modules alone. Dagger, which PHP#'s modules copy, lets any module include another, and PHP# left that out.
 **Also causes:** nothing else found.
 **Proof:** `analyze_bindings` in `sharp/mago/crates/analyzer/src/statement/module.rs`, and the 142 files.
 **Decided by:** the PHP# orchestrator.
@@ -37,25 +37,24 @@ Each test file writes `module : App { … }` with every service its tests need.
 
 ## Solution
 
-`tests/Module.sharp` holds the services that all tests in its folder run on. A test file's own module comes before it.
+`tests/Module.sharp` holds the services once. A test file names it in the header of its module, and gets them all.
 
 ## Ways
 
-| What has to be true | A: a module file in `tests/` | B: a base class for tests | C: `sharp.toml` lists them |
+| What has to be true | A: the file names the shared module | B: the shared module serves every test | C: a base class for tests |
 | --- | --- | --- | --- |
-| Ten services stand once | yes | no, a class can't bind | yes |
-| A test file can still bind one itself | yes | no | yes |
-| The build still names a real effect nobody bound | yes | yes | yes |
-| One way to bind, as in the app | yes | no | no |
+| Ten services stand once | yes | yes | no, a class can't bind |
+| A new service is one edit | yes | yes | no |
+| A test reaches a real database only where its file names it, as he decided on 12-23 | yes | no | yes |
+| A test file can still bind one itself | yes | yes | no |
 
-- **B:** a class takes services in its constructor, and only a module says which ones those are.
-- **C:** a binding is code, such as `new FakeClock(instant)`, and `sharp.toml` holds none.
+- **B, "names it":** a payment provider bound there would be reached by each test somebody adds later, and the build would say nothing.
 
 ## User's perspective
 
-- **They can** bind a service once for every test, or for one folder of tests.
-- **They no longer** repeat it in each file.
-- **Stays:** a test file's own module, and every test that has one.
+- **They can** bind the services of all tests once, and name them in one line for each file.
+- **They no longer** repeat each binding in each file.
+- **Stays:** every test module there is, and the error for a real effect that a test file doesn't name.
 - **They give up** nothing.
 
 ## UX
@@ -63,54 +62,59 @@ Each test file writes `module : App { … }` with every service its tests need.
 ```sharp title="tests/Module.sharp"
 namespace Tests;
 
-module : App
+module
 {
     scoped Database(Environment environment) = new SystemPostgresDatabase(environment.require("DATABASE_URL"));
     singleton Clock = new FakeClock(Instant.parse("2026-01-01T00:00:00Z"));
 }
 ```
 
-A test file needs no module then. One that wants another clock binds that alone, and keeps the shared database:
+A test file names it, and has both:
+
+```sharp title="tests/Shop/OrderTests.sharp"
+module : Tests {}
+```
+
+One that wants another clock binds that alone, and keeps the database:
 
 ```sharp title="tests/Shop/SaleTests.sharp"
-module : App { singleton Clock = new FakeClock(Instant.parse("2026-07-01T00:00:00Z")); }
+module : Tests { singleton Clock = new FakeClock(Instant.parse("2026-07-01T00:00:00Z")); }
 ```
 
-The error for a real effect that nobody bound names both places:
+A file that names neither is refused as today. The help names the shared module when it has the binding:
 
 ```text
-error[real-effect-in-test]: this test reaches SystemPostgresDatabase, and no test module binds it
-   = Help: Bind it in this file, or in tests/Module.sharp for every test.
+error[real-effect-in-test]: `OrderTests.lists` reaches the real `SystemPostgresDatabase`.
+   = Help: Write `module : Tests {}` in this file, whose module binds it.
 ```
 
-Nobody asked for these lines, so they go to the language owner.
+The help line goes to the language owner. He asked for "name the line to write".
 
 UX.md: "Run the tests" takes the help line.
 
 ## Architecture
 
 ```diff
-  the services of one test, the nearest first
+  the services of a test, the nearest first
     the module in its own file
-+   tests/Shop/Module.sharp     every test in tests/Shop
-+   tests/Module.sharp          every test
++   the module its header names, tests/Module.sharp, and the ones above that
     the app's modules, and the standard library's
 ```
 
-- **Which tests it serves:** those in its folder and below. The nearest binding of a service wins, as it does in `app/`.
-- **It overrides the app,** so it names the app's namespace in its header, as each test module does.
-- **An edit of it** runs the tests it serves again.
-- **What is refused:** one with no test in its folder or below, with today's error. Outside the test folders, a `Module.sharp` with a header stays an error.
+- **A header names what the module builds on.** `module : App` builds on the app, as today. `module : Tests` builds on the tests' own module, which builds on the app.
+- **It goes by namespace, as in `app/`:** `module : Tests.Shop` takes `tests/Shop/Module.sharp` first, then `tests/Module.sharp`.
+- **A shared module serves nobody by itself.** Only a header brings it in.
+- **An edit of it** runs the tests of each file that names it again.
 
 The five questions:
 
-1. Yes, Dagger's Hilt: `@TestInstallIn` gives a binding to all tests, and a test's own `@BindValue` comes before it. The deviation is the folder, because PHP#'s modules go by folder.
+1. Yes, Dagger's `@Module(includes = …)`. The deviation is that the file's own binding wins, because a PHP# test module already goes before what its header names.
 2. Yes. Dependency injection still copies .NET's lifetimes and Dagger's check at compile time.
-3. A test needs to know which services it runs on. That fact stands at the widest place it holds for.
-4. Yes. The compiler already reads a test's module before the app's, and reads a list of them now.
+3. Two facts: which services the tests share, and which test files run on them. Each stands once, the second in the file.
+4. Yes. A header already names a namespace, and a `Module.sharp` in `tests/` is already read as that namespace's module.
 5. Yes: one module, as everywhere.
 
-No decision is added. The spec's "A test module is declared in the test file that uses it" gains the shared one.
+No decision is added. The spec's part on test modules gains the header.
 
 ## sharp, `sharp/mago`
 
@@ -189,7 +193,7 @@ No decision is added. The spec's "A test module is declared in the test file tha
  - A PHP# developer can see each failed test with its place, both values and what it printed.
  - A PHP# developer can have a test that never ends stopped, failed and named.
  - A PHP# developer can test an app against a real database or server.
-+- A PHP# developer can say once which services all tests of a folder run on. (not built)
++- A PHP# developer can bind the services that many test files share once, and name them in one line. (not built)
  - A PHP# developer can be sure a test reaches nothing real that its test module doesn't bind.
  - A PHP# developer can have a test of two calls at once run in every order the calls can take. (not built)
  - A PHP# developer can make an outside service fail in a test. (not built)
@@ -223,7 +227,7 @@ No decision is added. The spec's "A test module is declared in the test file tha
 
 ```diff
   - Dependency injection: .NET's. `singleton`, `scoped` and `transient` services, given through constructors.
-+   - Services for all tests: Dagger's Hilt, `@TestInstallIn`.
++   - A module that builds on another: Dagger's `includes`.
 ```
 
 ### API
@@ -241,8 +245,8 @@ None changes.
 ## Related work
 
 Decisions: none.
-Designs: [tests on the real thing](../tests-on-the-real-thing/design.md) made each test name the real effects it reaches. This gives it one place to do so.
-Other projects: the web app deletes its 142 copies.
+Designs: [tests on the real thing](../tests-on-the-real-thing/design.md) made each test file name the real effects it reaches. It still does.
+Other projects: the web app writes one line for ten in 142 files.
 
 ## Overlaps
 
@@ -250,11 +254,11 @@ None.
 
 ## Verification
 
-- Two test files and `tests/Module.sharp` with a real SQLite database: `sharp test` passes, and both read it.
+- Two test files with `module : Tests {}`, and a real SQLite database bound in `tests/Module.sharp`: `sharp test` passes, and both read it.
 - One of the two binds a clock itself: its tests get that clock, and the shared database.
-- `tests/Shop/Module.sharp` binds another clock: the tests below it get that one, and the others don't.
-- A changed `tests/Module.sharp` runs both files again, and a changed `tests/Shop/Module.sharp` only its own.
-- Without the shared binding, the build is refused with the help above, and following it passes.
+- A third file without the header is refused with the help above, and passes once it is followed.
+- `module : Tests.Shop` gets the clock of `tests/Shop/Module.sharp` and the database of `tests/Module.sharp`.
+- A changed `tests/Module.sharp` runs the files that name it again, and no other.
 - `sharp test --native` gives the same.
 
 ## Done when
@@ -264,4 +268,5 @@ None.
 
 ## Revisions
 
+2. A test file names the shared module, so his rule of 12-23 holds, and Dagger's `includes` is what it copies. Refused in the first: the shared module served every test, unnamed.
 1. The first.
