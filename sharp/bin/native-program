@@ -1356,6 +1356,139 @@ OUTPUT
 echo "The native program's generic methods ran with the type arguments it gave."
 }
 
+delegates() {
+# Delegates of methods, a `Field`'s storage, and a stored property in the place of an `abstract` one.
+cd "$project"
+"$sharp" new console delegates-app
+cd delegates-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import TypeError;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        const hidden = typeof(Commands).method("hidden") ?? throw new ArgumentOutOfRangeException("name", "hidden");
+        this.console.writeLine(hidden.createDelegate<Function<string(Commands)>>()(this));
+        this.console.writeLine(hidden.createDelegate<Function<Any?(Object)>>()(this) as string ?? "none");
+        const add = typeof(Sums).method("add") ?? throw new ArgumentOutOfRangeException("name", "add");
+        const sum = add.createDelegate<Function<int(Sums, int, int)>>();
+        this.console.writeLine(`${sum(new Sums(), 1, 2)}`);
+        this.console.writeLine(`${add.createDelegate<Function<int(Sums, int)>>()(new Sums(), 1)}`);
+        this.console.writeLine(`${add.createDelegate<Function<int(Sums, int, int, int)>>()(new Sums(), 4, 5, 6)}`);
+        const twice = typeof(Sums).method("twice") ?? throw new ArgumentOutOfRangeException("name", "twice");
+        this.console.writeLine(`${twice.createDelegate<Function<int(int)>>()(21)}`);
+        const total = typeof(Sums).method("total") ?? throw new ArgumentOutOfRangeException("name", "total");
+        this.console.writeLine(`${total.createDelegate<Function<int(Sums, int, int, int)>>()(new Sums(), 1, 2, 3)}`);
+        const named = typeof(Sums).method("named") ?? throw new ArgumentOutOfRangeException("name", "named");
+        this.console.writeLine(named.createDelegate<Function<string(Sums, Leaf)>>()(new Sums(), new Leaf()));
+        try { add.createDelegate<Function<int(Sums)>>(); }
+        catch (ArgumentException error) { this.console.writeLine(error.getMessage()); }
+        try { add.createDelegate<Function<int(Sums, string)>>(); }
+        catch (ArgumentException error) { this.console.writeLine(error.getMessage()); }
+        try { add.createDelegate<Function<string(Sums, int)>>(); }
+        catch (ArgumentException error) { this.console.writeLine(error.getMessage()); }
+        try { add.createDelegate<Function<int()>>(); }
+        catch (ArgumentException error) { this.console.writeLine(error.getMessage()); }
+        const quiet = typeof(Sums).method("quiet") ?? throw new ArgumentOutOfRangeException("name", "quiet");
+        quiet.createDelegate<Function<void(Sums)>>()(new Sums());
+        this.console.writeLine(`${new Audit().read() as int ?? 0}`);
+        const count = typeof(Audit).fields()[0];
+        const open = typeof(Audit).fields()[1];
+        const audit = new Audit();
+        open.set(audit, 7);
+        this.console.writeLine(`${open.get(audit) as int ?? 0}`);
+        try { open.set(audit, "seven"); }
+        catch (TypeError error) { this.console.writeLine(error.getMessage()); }
+        try { open.get(this); }
+        catch (TypeError error) { this.console.writeLine(error.getMessage()); }
+        const twoFields = typeof(Sums).method("quiet") ?? throw new ArgumentOutOfRangeException("name", "quiet");
+        const nothing = twoFields.createDelegate<Function<Any?(Sums)>>()(new Sums());
+        this.console.writeLine(`${nothing == null}`);
+        this.console.writeLine(new Leaf().content);
+        const Base base = new Leaf();
+        this.console.writeLine(base.content);
+        this.console.writeLine(`${typeof(Leaf).fields().count()}`);
+    }
+
+    private string hidden() => "reached";
+}
+SHARP
+cat > app/Sums.sharp <<'SHARP'
+namespace App;
+
+internal class Sums
+{
+    internal int add(int first, int second = 10) => first + second;
+
+    internal static int twice(int value) => value * 2;
+
+    internal int total(int ...values) => values.count();
+
+    internal string named(Base one) => one.content;
+
+    internal void quiet() {}
+}
+SHARP
+cat > app/Base.sharp <<'SHARP'
+namespace App;
+
+internal abstract class Base
+{
+    internal abstract string content { get; }
+}
+SHARP
+cat > app/Leaf.sharp <<'SHARP'
+namespace App;
+
+internal class Leaf : Base
+{
+    internal final override string content { get; set; } = "leaf";
+}
+SHARP
+cat > app/Audit.sharp <<'SHARP'
+namespace App;
+
+internal class Audit
+{
+    private int count = 3;
+
+    internal int open { get; set; } = 5;
+
+    internal Any? read() => typeof(Audit).fields()[0].get(this);
+}
+SHARP
+"$sharp" debug native "$project/delegates" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+diff <("$project/delegates") - <<'OUTPUT'
+reached
+reached
+3
+11
+9
+42
+3
+leaf
+`App.Sums.add` takes 1 argument, and `Function<int(App.Sums)>` passes 0.
+`App.Sums.add` takes `int` as `first`, and `Function<int(App.Sums, string)>` passes `string`.
+`App.Sums.add` returns `int`, and `Function<string(App.Sums, int)>` returns `string`.
+`App.Sums.add` takes a receiver of `App.Sums` first, and `Function<int()>` passes nothing.
+3
+7
+Cannot assign string to property App\Audit::$open of type int
+`get` takes a receiver of `App\Audit`, and was given `App\Commands`.
+true
+leaf
+leaf
+1
+OUTPUT
+echo "The native program's delegates and fields answered as the engine does."
+}
+
 cycles() {
 # Objects that only hold each other, a million times: through a field, a List, a Map, a lambda and an `Async` that
 # never runs. One ring stays held.
@@ -8421,7 +8554,7 @@ jobs="$("$root/sharp/bin/jobs")"
 mkfifo "$project/slots"
 exec 9<> "$project/slots"
 for ((slot = 0; slot < jobs; slot++)); do echo >&9; done
-sections=(interpreter spec modules defaults tested causes commands tasks atonce access given cycles attributes web timeouts budgets inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers members json collections parse getters accessors objects hashed cases gstat named variants library indexer yield paused closing closed headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places)
+sections=(interpreter spec modules defaults tested causes commands tasks atonce access given delegates cycles attributes web timeouts budgets inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers members json collections parse getters accessors objects hashed cases gstat named variants library indexer yield paused closing closed headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places)
 pids=()
 for section in "${sections[@]}"; do
   read -r -u 9
