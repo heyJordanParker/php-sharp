@@ -5346,3 +5346,35 @@ fn a_when_added_kept_or_removed_on_a_save_checks_its_calls_as_a_clean_compile_do
         assert_matches_full(&service, &db, step);
     }
 }
+
+#[test]
+fn a_class_asked_in_part_keeps_the_uses_of_the_methods_a_recheck_passes_over() {
+    let settings = Settings { find_unused_definitions: true, diff: true, ..Default::default() };
+    let spent = "namespace App;\n\npublic class Spent\n{\n    public int count(int n) => n;\n}\n";
+    let stores = concat!(
+        "namespace App;\n\n",
+        "public class Stores\n{\n",
+        "    private List<int> seen = [];\n\n",
+        "    public int open(int n) => this.owner(n) + new Spent().count(n);\n\n",
+        "    public int close(int n) => this.owner(n) + 2;\n\n",
+        "    private int owner(int n)\n    {\n        this.seen.add(n);\n        return this.seen.count();\n    }\n",
+        "}\n",
+    );
+
+    let mut db = make_database(vec![("src/Spent.sharp", spent), ("src/Stores.sharp", stores)]);
+    let mut service = make_service_with_settings(&db, settings.clone());
+    service.analyze().expect("Initial analysis failed.");
+
+    let widened = "namespace App;\n\npublic class Spent\n{\n    public int count(int n, int by = 2) => n * by;\n}\n";
+    db.update(FileId::new(b"src/Spent.sharp"), Cow::Owned(widened.as_bytes().to_vec()));
+    service.update_database(db.read_only());
+    let incremental = service.analyze_incremental(None).expect("Incremental analysis failed.");
+
+    let full = make_service_with_settings(&db, settings).analyze().expect("Full analysis failed.");
+
+    let (only_incremental, only_full) = diff_issues(&incremental.issues, &full.issues);
+    assert!(
+        only_incremental.is_empty() && only_full.is_empty(),
+        "The recheck differs from a first build.\n  Only in the recheck: {only_incremental:?}\n  Only in the first build: {only_full:?}"
+    );
+}
