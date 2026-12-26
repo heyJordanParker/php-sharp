@@ -138,10 +138,11 @@ class ParseError extends CompileError {}
 class TypeError extends Error {}
 class ValueError extends Error {}
 class ArithmeticError extends Error {}
+
+class UnhandledMatchError extends Error {}
 class AssertionError extends Error {}
 class DivisionByZeroError extends ArithmeticError {}
 
-class UnhandledMatchError extends Error {}
 class ArgumentCountError extends TypeError {}
 
 class ReflectionException extends Exception {}

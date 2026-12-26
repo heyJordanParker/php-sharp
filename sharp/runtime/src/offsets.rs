@@ -77,6 +77,11 @@ pub extern "C" fn sharp_look_step(held: &Slot, property: bool, key: &Slot, from:
     Words::new(names::look((*borrowed(held)).clone(), &step, &from))
 }
 
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_unhandled_match(value: &Slot) -> Words {
+    Words::new(names::unhandled_match(&borrowed(value)))
+}
+
 /// Changes what the slot holds by `change`, and puts it back.
 fn changed(slot: &mut Slot, change: impl FnOnce(&mut Mixed)) {
     let [word, tag] = *slot;

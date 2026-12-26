@@ -1193,6 +1193,9 @@ impl Writer<'_> {
                 self.statements(after)?;
                 self.copy(into, held.at);
             }
+            Expression::Throw(exception, _) => {
+                return self.statement(&Statement::Throw((**exception).clone()));
+            }
             Expression::Then(first, second) => {
                 let file = self.file_of(first)?;
                 let unused = Slot { file, at: self.take(file)? };
