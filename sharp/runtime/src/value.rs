@@ -17,6 +17,9 @@ use std::ops::DerefMut;
 use std::ops::Range;
 use std::ptr::NonNull;
 use std::sync::LazyLock;
+use std::sync::Mutex;
+use std::sync::PoisonError;
+use std::sync::atomic::AtomicI64;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 
@@ -30,6 +33,7 @@ use crate::layout::Layout;
 use crate::mixed::ARRAYS;
 use crate::mixed::Mixed;
 use crate::mixed::counted_slot;
+use crate::parallel;
 use crate::shared::SHARED;
 
 /// The start of every object, as compiled code lays it out.

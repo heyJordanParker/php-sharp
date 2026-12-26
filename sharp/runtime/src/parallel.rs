@@ -96,17 +96,12 @@ pub fn each(count: usize, threads: usize, alone: Duration, run: &(dyn Fn(usize) 
             }
             // No item after this one can be the first, and each one before it was taken already.
             next.fetch_max(count, Ordering::Relaxed);
-            let mut thrown = (index, sharp_thrown().expose_provenance());
+            let thrown = sharp_thrown().expose_provenance();
             let mut first = first.lock().unwrap_or_else(PoisonError::into_inner);
-            if let Some(kept) = first.as_mut()
-                && kept.0 < thrown.0
-            {
-                release(thrown.1);
-                continue;
-            }
-            if let Some(later) = first.replace(thrown) {
-                thrown = later;
-                release(thrown.1);
+            if first.is_some_and(|(earlier, _)| earlier < index) {
+                release(thrown);
+            } else if let Some((_, later)) = first.replace((index, thrown)) {
+                release(later);
             }
         }
     };

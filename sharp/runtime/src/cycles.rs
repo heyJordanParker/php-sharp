@@ -21,6 +21,7 @@ use hashbrown::HashSet;
 
 use crate::mixed::Array;
 use crate::mixed::Mixed;
+use crate::parallel;
 use crate::value;
 use crate::value::Header;
 use crate::value::Key;
