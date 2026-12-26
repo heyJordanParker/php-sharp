@@ -2823,6 +2823,8 @@ impl<'program> Front<'program> {
     fn class_of(&mut self, body: &Body, expression: &mir::Expression) -> Option<usize> {
         match expression {
             mir::Expression::Local(local) => body.classes.get(local.0).copied().flatten(),
+            // What says a call's arguments comes before it.
+            mir::Expression::Then(_, value) => self.class_of(body, value),
             mir::Expression::Field(_, class, index) => self.used.get(class.0)?.properties.get(*index)?.kind.1,
             mir::Expression::Around(_, value, _) => self.class_of(body, value),
             mir::Expression::Instance(_, _, name, _) => self.class_named(name),
