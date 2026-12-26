@@ -271,14 +271,14 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
         place += 1;
     }
     // A declaration the program compiled is bound where its statement runs, and the text declares none of it.
-    let mut bound = HashMap::default();
+    let mut compiled_declarations = HashMap::default();
     for held in &mut classes {
         let Some(node) = held.class.filter(|_| held.unit == 0) else {
             continue;
         };
         let hash = super::guarded::hash(source, node);
         if (compiled.declares)(hash) {
-            bound.insert(node.left_brace.start.offset, hash);
+            compiled_declarations.insert(node.left_brace.start.offset, hash);
             // The file's own classes are those of unit 0.
             held.unit = 1;
         }
@@ -346,7 +346,7 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
         free: Vec::new(),
         writing_hook: None,
         late: HashSet::default(),
-        bound,
+        compiled_declarations,
         later: nested,
         later_functions: Vec::new(),
     };
@@ -575,7 +575,7 @@ impl<'program> Front<'program> {
 
     /// Binds a class the program compiled, as its statement runs.
     pub(super) fn bind_now(&self, node: &Class<'_>) -> Option<mir::Statement> {
-        let hash = *self.bound.get(&node.left_brace.start.offset)?;
+        let hash = *self.compiled_declarations.get(&node.left_brace.start.offset)?;
         let hash = mir::Expression::Int(hash.cast_signed());
         let passed = vec![super::boxed(mir::Type::Int, hash)];
 
