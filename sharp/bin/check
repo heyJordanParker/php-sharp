@@ -2277,7 +2277,7 @@ land_fixture() {
   # The release pre-land downloads is a fake archive whose sharp refuses a .sharp file that holds UNFORMATTED, and every
   # call of curl is logged, so a test counts the downloads.
   printf '#!/bin/sh\nfor file in "$@"; do case $file in *.sharp) grep -q UNFORMATTED "$file" && echo "would change $file" >&2 && exit 1 ;; esac; done\nexit 0\n' > "$folder/bin/fake-sharp"
-  printf '#!/bin/sh\necho "$*" >> "$(dirname "$0")/gh.log"\ncase "$*" in\n  *actions/workflows*) [ ! -x "$(dirname "$0")/during" ] || "$(dirname "$0")/during"; [ ! -f "$(dirname "$0")/runs" ] || cat "$(dirname "$0")/runs" ;;\n  */jobs*) [ ! -f "$(dirname "$0")/failed-jobs" ] || cat "$(dirname "$0")/failed-jobs" ;;\n  *) printf "v0.1.0\\n" ;;\nesac\n' > "$folder/bin/gh"
+  printf '#!/bin/sh\necho "$*" >> "$(dirname "$0")/gh.log"\ncase "$*" in\n  *actions/workflows*) [ ! -x "$(dirname "$0")/during" ] || "$(dirname "$0")/during"; [ ! -f "$(dirname "$0")/runs" ] || cat "$(dirname "$0")/runs" ;;\n  */jobs*) [ ! -f "$(dirname "$0")/failed-jobs" ] || cat "$(dirname "$0")/failed-jobs" ;;\n  "run list"*) echo 42 ;;\n  "run download"*) mkdir -p "$7"; if [ "$5" = speed ]; then echo "{\\"rises\\":[\\"The edit retires more.\\"]}" > "$7/speed.json"; else echo "{\\"rises\\":[]}" > "$7/request.json"; fi ;;\n  *) printf "v0.1.0\\n" ;;\nesac\n' > "$folder/bin/gh"
   printf '#!/bin/sh\necho "$*" >> "$(dirname "$0")/curl.log"\nbin=$(cd "$(dirname "$0")" && pwd)\nwhile [ $# -gt 0 ]; do case $1 in -o) out=$2 ;; https:*) url=$1 ;; esac; shift; done\ncase $url in\n  https://ghcr.io/token*) jq -nc "{token:1}" ;;\n  https://ghcr.io/v2/*) name=${url#*/v2/heyjordanparker/}; if grep -qx "${name%%%%/*}" "$bin/unpublished" 2> /dev/null; then printf 404; else printf 200; fi ;;\n  */releases/latest) printf "https://github.com/heyJordanParker/php-sharp/releases/tag/v0.1.0" ;;\n  *)\n    dir=$(dirname "$out")\n    name=$(basename "$out" .tar.gz)\n    mkdir -p "$dir/$name/bin"\n    cp "$bin/fake-sharp" "$dir/$name/bin/sharp"\n    chmod +x "$dir/$name/bin/sharp"\n    tar -czf "$out" -C "$dir" "$name"\n    rm -rf "$dir/$name" ;;\nesac\n' > "$folder/bin/curl"
   # A cmod that answers each thread's priority and the waiting tasks from the files a test writes, none by default.
   printf '#!/bin/sh\ncase "$*" in\n  "board read "*) printf "{\\"message\\":{\\"labels\\":{\\"priority\\":\\"%%s\\"}}}\\n" "$(cat "$(dirname "$0")/priority-$3" 2> /dev/null)" ;;\n  *--after*) echo "{\\"tasks\\":[],\\"cursor\\":\\"end\\"}" ;;\n  *) jq ".cursor = \\"end\\"" "$(dirname "$0")/waiting" 2> /dev/null || echo "{\\"tasks\\":[],\\"cursor\\":\\"end\\"}" ;;\nesac\n' > "$folder/bin/cmod"
@@ -2365,8 +2365,12 @@ land_ended_at_a_push_lands_on_the_next_run() {
     if [[ $(git -C "$folder/tree" rev-parse HEAD) != "$new" || $held != "$new"$'\t'* || $held == *$'\n'* ]]; then
       echo "The land after one that ended $end didn't leave one land branch of $new: $held" >&2
       failed=1
-    elif ! (cd "$folder/tree" && eval "${printed##*Once it passed: } --dry-run" > /dev/null 2>&1); then
-      echo "The line sharp/bin/land printed to land its branch doesn't run: $printed" >&2
+    elif ! printed="$(cd "$folder/tree" && PATH="$folder/bin:$PATH" eval "${printed##*Once it passed: }" 2>&1)" \
+      || [[ $(git -C "$folder/origin.git" rev-parse master) != "$new" ]]; then
+      echo "The line sharp/bin/land printed didn't push its branch to master: $printed" >&2
+      failed=1
+    elif [[ $printed != *"- The edit retires more."*"cmod board tasks create php-sharp"* ]]; then
+      echo "The push of a run that counted a rise didn't print it with the command that files it: $printed" >&2
       failed=1
     fi
   done

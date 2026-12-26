@@ -898,7 +898,6 @@ jobs:
     permissions:
       actions: write
       contents: read
-      issues: write
       packages: read
     env:
       BASE_IMAGE: ghcr.io/heyjordanparker/debian:trixie
@@ -958,11 +957,8 @@ jobs:
             SPEED_COMMIT="$COMMIT" sharp/bin/check speed
       # benchmark/speed.php prints each count that rose past its bar and exits 0, and writes the lines as `rises`.
       - name: Read each rise the count printed
-        id: rises
         run: |
-          echo "count=$(jq '.rises | length' sharp/build/speed/speed.json)" >> "$GITHUB_OUTPUT"
           jq -r '.rises[] | "- " + .' sharp/build/speed/speed.json >> "$GITHUB_STEP_SUMMARY"
-          { echo 'lines<<RISES'; jq -r '.rises[] | "- " + .' sharp/build/speed/speed.json; echo RISES; } >> "$GITHUB_OUTPUT"
       - name: Upload what the run counted, a push run's the baseline of the changes after it
         if: always()
         uses: ./.github/actions/upload-artifact
@@ -1300,7 +1296,6 @@ jobs:
     permissions:
       actions: write
       contents: read
-      issues: write
       packages: read
     env:
       BASE_IMAGE: ghcr.io/heyjordanparker/debian:trixie
@@ -1397,15 +1392,12 @@ jobs:
           sharp/docker/run env GITHUB_SHA="$GITHUB_SHA" benchmark/cli.sh --built /src/sharp/build/linux-x86_64/install \
             /src/sharp/build/linux-x86_64/mago/debug/sharp /src/sharp/build/twins/release "${baseline[@]}" \
             --write /src/sharp/build/request/cli.json
-          # A program's rise joins the request's, which the summary and Landed's issue already read.
+          # A program's rise joins the request's, which the summary and sharp/bin/land-push read.
           jq --slurpfile cli sharp/build/request/cli.json '.rises += $cli[0].rises' sharp/build/request/request.json > "$RUNNER_TEMP/request.json"
           cp "$RUNNER_TEMP/request.json" sharp/build/request/request.json
       - name: Read each rise the count printed
-        id: rises
         run: |
-          echo "count=$(jq '.rises | length' sharp/build/request/request.json)" >> "$GITHUB_OUTPUT"
           jq -r '.rises[] | "- " + .' sharp/build/request/request.json >> "$GITHUB_STEP_SUMMARY"
-          { echo 'lines<<RISES'; jq -r '.rises[] | "- " + .' sharp/build/request/request.json; echo RISES; } >> "$GITHUB_OUTPUT"
       - name: Upload what the run counted, a push run's the baseline of the changes after it
         if: always()
         uses: ./.github/actions/upload-artifact
