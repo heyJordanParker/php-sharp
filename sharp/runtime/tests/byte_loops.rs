@@ -137,3 +137,15 @@ fn byte_loops_answer_random_inputs_as_php_does() {
 
     assert_eq!(digests, PHP.map(|(_, digest)| digest.to_owned()));
 }
+
+/// `implode` copies a short piece itself, so each length it tells apart joins as Rust's own `join` does.
+#[test]
+fn implode_joins_pieces_and_separators_of_each_length() {
+    let bytes: Vec<u8> = (0..=40).collect();
+    for separator in 0..=40 {
+        let pieces: Vec<&[u8]> = (0..=40).map(|length| &bytes[40 - length..]).collect();
+        let separator = &bytes[..separator];
+
+        assert_eq!(string::implode(separator, &pieces), pieces.join(separator));
+    }
+}
