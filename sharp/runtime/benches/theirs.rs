@@ -451,7 +451,7 @@ fn compiled_cases() {
     let classes: HashMap<&str, HashMap<String, usize>> =
         [("App\\Few", properties(&["id", "name"])), ("App\\Many", properties(&fields))].into_iter().collect();
     let backings: HashMap<&str, &str> = [("App\\Id", "int"), ("App\\Email", "string")].into_iter().collect();
-    let few = vec!["App\\FewKind0".to_owned(), "App\\FewKind1".to_owned()];
+    let few = ["App\\FewKind0".to_owned(), "App\\FewKind1".to_owned()];
     let many: Vec<String> = (0..20).map(|at| format!("App\\ManyKind{at}")).collect();
     let families: HashMap<&str, Vec<&str>> = [
         ("App\\Few", few.iter().map(String::as_str).collect()),
@@ -459,7 +459,7 @@ fn compiled_cases() {
     ]
     .into_iter()
     .collect();
-    let mut values = [7_i64; 20];
+    let mut values = [7i64; 20];
     for (size, class, property, backed) in
         [("short", "App\\Few", "id", "App\\Id"), ("long", "App\\Many", "field19", "App\\Email")]
     {
