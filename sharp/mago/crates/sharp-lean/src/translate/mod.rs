@@ -740,12 +740,12 @@ impl Translator<'_, '_> {
         let r#type = body.class_type(span, full);
         let equal = equal(&mut body);
         let (mut lines, uses, unmodeled) = body.finish();
-        lines.push(format!("return {}", if equal.is_empty() { "true".to_owned() } else { equal.join(" && ") }));
+        lines.push(smt::ret(&smt::all(&equal)));
 
         self.define(
             names::member(lean, name),
             span,
-            &[format!("(a b : {type})")],
+            &[format!("(a {type})"), format!("(b {type})")],
             "Bool",
             (lines, uses, unmodeled),
             None,

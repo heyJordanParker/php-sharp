@@ -440,8 +440,9 @@ impl<'body, 'program> Body<'body, 'program> {
             return;
         };
         let holds = self.value(condition.expression);
-        self.lines.push(format!("if (!{holds}) then"));
+        self.lines.push(smt::branch(&format!("(not {holds})")));
         self.lines.push(smt::THROW.to_owned());
+        self.lines.push(smt::END.to_owned());
         self.path = self.path.branch(condition.expression, true);
     }
 
@@ -854,7 +855,7 @@ impl<'body, 'program> Body<'body, 'program> {
                 if self.nullable_locals.contains(&local.declaration.start.offset)
                     && !self.checked.types().expression_type(expression).is_nullable()
                 {
-                    format!("({lean}.getD default)")
+                    format!("(val {lean})")
                 } else {
                     lean
                 }
@@ -1168,12 +1169,12 @@ impl<'body, 'program> Body<'body, 'program> {
     ) -> String {
         let (held, absent) = match nullable {
             (false, false) => return compare(self, (lhs, rhs)),
-            (true, true) => (format!("({lhs}.isSome && {rhs}.isSome)"), format!("pure ({lhs}.isNone && {rhs}.isNone)")),
-            (true, false) => (format!("{lhs}.isSome"), "pure false".to_owned()),
-            (false, true) => (format!("{rhs}.isSome"), "pure false".to_owned()),
+            (true, true) => (format!("(and ((_ is some) {lhs}) ((_ is some) {rhs}))"), format!("(and ((_ is none) {lhs}) ((_ is none) {rhs}))")),
+            (true, false) => (format!("((_ is some) {lhs})"), smt::pure("false")),
+            (false, true) => (format!("((_ is some) {rhs})"), smt::pure("false")),
         };
         let value =
-            |side: &str, nullable: bool| if nullable { format!("({side}.getD default)") } else { side.to_owned() };
+            |side: &str, nullable: bool| if nullable { format!("(val {side})") } else { side.to_owned() };
         let values = (value(lhs, nullable.0), value(rhs, nullable.1));
         let present = self.nested_lines(|body| compare(body, (&values.0, &values.1)));
 
@@ -1397,16 +1398,16 @@ impl<'body, 'program> Body<'body, 'program> {
         let lhs = self.value(binary.lhs);
         let keeps_null = self.checked.types().expression_type(binary.rhs).is_nullable();
         let (present, rhs) = if exact {
-            (format!("({lhs}.getD default).toInt"), self.exact_branch(binary.rhs))
+            (format!("(val {lhs})"), self.exact_branch(binary.rhs))
         } else if keeps_null {
             (lhs.clone(), self.branch(binary.rhs))
         } else {
-            (format!("({lhs}.getD default)"), self.branch(binary.rhs))
+            (format!("(val {lhs})"), self.branch(binary.rhs))
         };
 
         self.choose(&Choice::If(
-            format!("{lhs}.isSome"),
-            Box::new(Choice::Branch(vec![format!("pure {present}")])),
+            format!("((_ is some) {lhs})"),
+            Box::new(Choice::Branch(vec![smt::pure(&present)])),
             Box::new(Choice::Branch(rhs)),
         ))
     }
@@ -2411,14 +2412,14 @@ impl<'body, 'program> Body<'body, 'program> {
         let returns_null = self.reach.method(declaring, method).is_some_and(|method| method.returns_nullable);
         let present = self.nested_lines(|body| {
             let called =
-                body.call(expression, declaring, class, method, Some(format!("({receiver}.getD default)")), arguments);
+                body.call(expression, declaring, class, method, Some(format!("(val {receiver})")), arguments);
             if returns_null { called } else { format!("(some {called})") }
         });
 
         self.choose(&Choice::If(
-            format!("{receiver}.isSome"),
+            format!("((_ is some) {receiver})"),
             Box::new(Choice::Branch(present)),
-            Box::new(Choice::Branch(vec!["pure none".to_owned()])),
+            Box::new(Choice::Branch(vec![smt::pure("none")])),
         ))
     }
 
@@ -2806,7 +2807,7 @@ impl<'body, 'program> Body<'body, 'program> {
         if self.reach.is_nullable_field(declaring, property.as_bytes())
             && !self.checked.types().expression_type(expression).is_nullable()
         {
-            format!("({read}.getD default)")
+            format!("(val {read})")
         } else {
             read
         }
