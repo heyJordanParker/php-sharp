@@ -1252,7 +1252,6 @@ fn numbers<'context>(
     module: &Module<'context>,
     shared: bool,
 ) -> Result<(FunctionValue<'context>, FunctionValue<'context>), Failure> {
-    let pointer = context.ptr_type(AddressSpace::default());
     let number = context.i32_type();
     let layout = layouts::handles(context);
     let list = module.get_global("sharp_handles").unwrap_or_else(|| {
@@ -1264,7 +1263,6 @@ fn numbers<'context>(
     let grow = module
         .get_function("sharp_handles_grow")
         .unwrap_or_else(|| module.add_function("sharp_handles_grow", context.void_type().fn_type(&[], false), None));
-    let one = number.const_int(1, false);
 
     let take = module.add_function("take_number", number.fn_type(&[], false), Some(Linkage::Internal));
     let builder = context.create_builder();

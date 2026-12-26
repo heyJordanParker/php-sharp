@@ -106,6 +106,7 @@ pub const TABLE: Layout = Layout {
         offset_of!(Table, numbered),
         offset_of!(Table, json),
         offset_of!(Table, value),
+        offset_of!(Table, shared),
     ],
     size: Some(size_of::<Table>()),
 };
