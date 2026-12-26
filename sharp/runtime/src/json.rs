@@ -143,6 +143,125 @@ where
     })
 }
 
+/// The text `JsonValue` compares and hashes `value` by, spec section 24: each object's keys sorted by their UTF-16
+/// units, and each number as RFC 8785 writes it, so 1 and 1.0 write alike. What JSON can't hold writes as `null`.
+pub(crate) fn json_text(value: &Mixed) -> Vec<u8> {
+    let mut encoder = Encoder {
+        out: Vec::with_capacity(128),
+        flags: UNESCAPED_SLASHES | UNESCAPED_UNICODE | UNESCAPED_LINE_TERMINATORS,
+        indent: 0,
+        depth: DEPTH,
+        level: 0,
+        nonfinite_null: true,
+    };
+    encoder.canonical(value);
+
+    encoder.out
+}
+
+impl Encoder {
+    fn canonical(&mut self, value: &Mixed) {
+        match value {
+            Mixed::Bool(flag) => self.out.extend_from_slice(if *flag { b"true" } else { b"false" }),
+            Mixed::Int(whole) => self.out.extend_from_slice(whole.to_string().as_bytes()),
+            Mixed::Float(float) => self.canonical_float(*float),
+            Mixed::String(text) => self.canonical_string(text),
+            Mixed::Array(array) => {
+                let list = array.iter().enumerate().all(|(position, (key, _))| key == Key::Word(position as i64));
+                if list {
+                    self.out.push(b'[');
+                    for (position, (_, held)) in array.iter().enumerate() {
+                        if position > 0 {
+                            self.out.push(b',');
+                        }
+                        self.canonical(&held);
+                    }
+                    self.out.push(b']');
+
+                    return;
+                }
+                let fields = array.iter().map(|(key, held)| match key {
+                    Key::Word(word) => (word.to_string().into_bytes(), held),
+                    Key::Text(text) => (text.to_vec(), held),
+                });
+                self.canonical_object(fields.collect());
+            }
+            Mixed::Map(table) => {
+                let fields: Option<Vec<_>> = table
+                    .iter()
+                    .map(|(key, slot)| match &*key {
+                        Key::Text(text) => Some((text.to_vec(), Mixed::of_slot(slot))),
+                        Key::Word(_) => None,
+                    })
+                    .collect();
+                match fields {
+                    Some(fields) => self.canonical_object(fields),
+                    None => self.out.extend_from_slice(b"null"),
+                }
+            }
+            _ => self.out.extend_from_slice(b"null"),
+        }
+    }
+
+    fn canonical_object(&mut self, mut fields: Vec<(Vec<u8>, Mixed)>) {
+        fields.sort_by_cached_key(|(key, _)| String::from_utf8_lossy(key).encode_utf16().collect::<Vec<u16>>());
+        self.out.push(b'{');
+        for (position, (key, held)) in fields.iter().enumerate() {
+            if position > 0 {
+                self.out.push(b',');
+            }
+            self.canonical_string(key);
+            self.out.push(b':');
+            self.canonical(held);
+        }
+        self.out.push(b'}');
+    }
+
+    fn canonical_string(&mut self, text: &[u8]) {
+        let start = self.out.len();
+        if self.string(text).is_err() {
+            self.out.truncate(start);
+            self.out.extend_from_slice(b"null");
+        }
+    }
+
+    /// ECMAScript's `Number::toString`, from the shortest digits that read back as `float`.
+    fn canonical_float(&mut self, float: f64) {
+        if !float.is_finite() {
+            self.out.extend_from_slice(b"null");
+
+            return;
+        }
+        if float == 0.0 {
+            self.out.push(b'0');
+
+            return;
+        }
+        let scientific = format!("{:e}", float.abs());
+        let (mantissa, exponent) = scientific.split_once('e').unwrap_or((&scientific, "0"));
+        let digits: String = mantissa.chars().filter(|&digit| digit != '.').collect();
+        let count = i32::try_from(digits.len()).unwrap_or(i32::MAX);
+        let point = exponent.parse::<i32>().unwrap_or_default() + 1;
+        let zeros = |length: i32| "0".repeat(usize::try_from(length).unwrap_or_default());
+        let written = if count <= point && point <= 21 {
+            format!("{digits}{}", zeros(point - count))
+        } else if 0 < point && point <= 21 {
+            let (whole, fraction) = digits.split_at(usize::try_from(point).unwrap_or_default());
+            format!("{whole}.{fraction}")
+        } else if -6 < point && point <= 0 {
+            format!("0.{}{digits}", zeros(-point))
+        } else {
+            let (first, rest) = digits.split_at(1);
+            let dot = if rest.is_empty() { "" } else { "." };
+            format!("{first}{dot}{rest}e{:+}", point - 1)
+        };
+        if float < 0.0 {
+            self.out.push(b'-');
+        }
+        self.out.extend_from_slice(written.as_bytes());
+    }
+}
+
 /// What `Json.encode` writes for the objects of a class, as compiled code lays it out.
 #[repr(C)]
 pub(crate) struct Described {

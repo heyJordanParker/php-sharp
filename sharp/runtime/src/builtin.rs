@@ -248,6 +248,19 @@ mod text {
         json::json_problem(&value).map(|(path, held)| texts([path.as_slice(), held.as_slice()]))
     }
 
+    /// The text `JsonValue` compares and hashes a value by, spec section 24.
+    ///
+    /// # Safety
+    ///
+    /// As [`sharp_json_encode_flags`].
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn sharp_json_text(value: *const Slot) -> Text {
+        // SAFETY: the caller's contract above.
+        let value = Mixed::of_slot(unsafe { &*value });
+
+        Text::new(json::json_text(&value))
+    }
+
     /// Whether two values of a union of built-in types are `==`.
     ///
     /// # Safety
@@ -434,7 +447,7 @@ mod text {
     /// The bytes, or null where PHP gives `false`.
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_hex2bin(text: Taken) -> Option<Text> {
-        string::hex2bin(&text).map(Text::new)
+        string::hex2bin(&text).ok().map(Text::new)
     }
 
     /// The normalized text, or null where PHP gives `false`.
@@ -472,7 +485,7 @@ mod text {
         let valid = match filter {
             273 => filter::url(&text),
             274 => filter::email(&text),
-            275 => filter::ip(&text),
+            275 => filter::ip(&text, 0),
             _ => false,
         };
 
