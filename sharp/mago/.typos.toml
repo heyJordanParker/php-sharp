@@ -44,3 +44,5 @@ extend-ignore-re = [
 "thr" = "thr"
 # LLVM's name for the ordered less-than comparison of two floats.
 "OLT" = "OLT"
+# libc's name for the numerator of the Mac's time base.
+"numer" = "numer"
