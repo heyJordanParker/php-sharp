@@ -19468,7 +19468,7 @@ static bool sharp_route_target(zend_object *function_value, zval *target)
 }
 
 /* Spec section 29: Routes' record of the route it matched, which the server runs once `main` returns: the handler's
- * receiver and method with the value it takes, or with no handler, the response the match answered, inside the groups
+ * receiver and method with the value of its route, or with no handler, the response the match answered, inside the groups
  * open now. */
 ZEND_FUNCTION(Sharp_Internal_endpoint)
 {
@@ -19552,8 +19552,8 @@ static void sharp_route_call(zval *target, uint32_t count, zval *arguments, zval
 }
 
 /* Spec section 29: the layer `depth` of the route `main` matched, for Routes.dispatch: the filter of its group `depth`
- * with `context` and `next`, which runs the layer inside it, or past its groups, its handler with `context` and its
- * value, or the response the match answered. */
+ * with `context` and `next`, which runs the layer inside it, or past its groups, its handler with its route's value, or
+ * with `context` as the fallback, or the response the match answered. */
 ZEND_FUNCTION(Sharp_Internal_callEndpoint)
 {
 	zval *context, *next;
@@ -19573,18 +19573,17 @@ ZEND_FUNCTION(Sharp_Internal_callEndpoint)
 	HashTable *groups = Z_ARRVAL_P(zend_hash_index_find(endpoint, 0));
 	zval *handler = zend_hash_index_find(endpoint, 1);
 	zval *argument = zend_hash_index_find(endpoint, 2);
-	zval arguments[2];
-	ZVAL_COPY_VALUE(&arguments[0], context);
 	zval returned;
 	ZVAL_UNDEF(&returned);
 	if (depth < zend_hash_num_elements(groups)) {
+		zval arguments[2];
+		ZVAL_COPY_VALUE(&arguments[0], context);
 		ZVAL_COPY_VALUE(&arguments[1], next);
 		sharp_route_call(zend_hash_index_find(groups, depth), 2, arguments, &returned);
 	} else if (Z_TYPE_P(handler) != IS_ARRAY) {
 		ZVAL_COPY(&returned, argument);
 	} else {
-		ZVAL_COPY_VALUE(&arguments[1], argument);
-		sharp_route_call(handler, Z_TYPE_P(argument) == IS_NULL ? 1 : 2, arguments, &returned);
+		sharp_route_call(handler, 1, Z_TYPE_P(argument) == IS_NULL ? context : argument, &returned);
 	}
 	if (EG(exception)) {
 		zval_ptr_dtor(&returned);

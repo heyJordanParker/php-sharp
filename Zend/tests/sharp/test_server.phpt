@@ -41,8 +41,8 @@ public class Web
     public void main(HttpContext context)
     {
         new Routes(context)
-            .get(new RoutePath<HealthRoute>("/health"), (HttpContext c, HealthRoute route) => HttpResponse.text("ok"))
-            .get(new RoutePath<OrderRoute>("/orders/{id}"), (HttpContext c, OrderRoute route) => HttpResponse.text(`order ${route.id}`));
+            .get(new RoutePath<HealthRoute>("/health"), (HealthRoute route) => HttpResponse.text("ok"))
+            .get(new RoutePath<OrderRoute>("/orders/{id}"), (OrderRoute route) => HttpResponse.text(`order ${route.id}`));
     }
 }
 

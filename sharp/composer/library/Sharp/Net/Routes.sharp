@@ -4,6 +4,7 @@ import Sharp.Encoding.Json;
 import Sharp.Encoding.JsonValue;
 import Sharp.Async;
 import Sharp.Internal;
+import Sharp.Text.Component;
 
 extern Internal.endpoint uses none;
 extern Internal.openGroup uses none;
@@ -29,44 +30,44 @@ public final class Routes
         this.requestSegments = this.requestPath.split("/");
     }
 
-    public Routes get<TRoute : Object>(
+    public Routes get<TRoute : Object, TResult>(
         RoutePath<TRoute> path,
-        Function<HttpResponse|Async<HttpResponse>(HttpContext, TRoute)> handler,
+        Function<TResult(TRoute)> handler,
         Map<string, Any?> defaults = [:],
     ) => this.route([HttpMethod.Get], path, handler, defaults);
 
-    public Routes post<TRoute : Object>(
+    public Routes post<TRoute : Object, TResult>(
         RoutePath<TRoute> path,
-        Function<HttpResponse|Async<HttpResponse>(HttpContext, TRoute)> handler,
+        Function<TResult(TRoute)> handler,
         Map<string, Any?> defaults = [:],
         bool disableAntiforgery = false,
     ) => this.route([HttpMethod.Post], path, handler, defaults, disableAntiforgery);
 
-    public Routes put<TRoute : Object>(
+    public Routes put<TRoute : Object, TResult>(
         RoutePath<TRoute> path,
-        Function<HttpResponse|Async<HttpResponse>(HttpContext, TRoute)> handler,
+        Function<TResult(TRoute)> handler,
         Map<string, Any?> defaults = [:],
         bool disableAntiforgery = false,
     ) => this.route([HttpMethod.Put], path, handler, defaults, disableAntiforgery);
 
-    public Routes patch<TRoute : Object>(
+    public Routes patch<TRoute : Object, TResult>(
         RoutePath<TRoute> path,
-        Function<HttpResponse|Async<HttpResponse>(HttpContext, TRoute)> handler,
+        Function<TResult(TRoute)> handler,
         Map<string, Any?> defaults = [:],
         bool disableAntiforgery = false,
     ) => this.route([HttpMethod.Patch], path, handler, defaults, disableAntiforgery);
 
-    public Routes delete<TRoute : Object>(
+    public Routes delete<TRoute : Object, TResult>(
         RoutePath<TRoute> path,
-        Function<HttpResponse|Async<HttpResponse>(HttpContext, TRoute)> handler,
+        Function<TResult(TRoute)> handler,
         Map<string, Any?> defaults = [:],
         bool disableAntiforgery = false,
     ) => this.route([HttpMethod.Delete], path, handler, defaults, disableAntiforgery);
 
-    public Routes map<TRoute : Object>(
+    public Routes map<TRoute : Object, TResult>(
         List<HttpMethod> methods,
         RoutePath<TRoute> path,
-        Function<HttpResponse|Async<HttpResponse>(HttpContext, TRoute)> handler,
+        Function<TResult(TRoute)> handler,
         Map<string, Any?> defaults = [:],
         bool disableAntiforgery = false,
     ) => this.route(methods, path, handler, defaults, disableAntiforgery);
@@ -80,7 +81,7 @@ public final class Routes
         return this.route([HttpMethod.Post], path, this.answerMcp, [:]);
     }
 
-    public void fallback(Function<HttpResponse|Async<HttpResponse>(HttpContext)> handler)
+    public void fallback<TResult>(Function<TResult(HttpContext)> handler)
     {
         if (!this.answered) {
             this.answered = true;
@@ -116,10 +117,10 @@ public final class Routes
         return this;
     }
 
-    private Routes route<TRoute : Object>(
+    private Routes route<TRoute : Object, TResult>(
         List<HttpMethod> methods,
         RoutePath<TRoute> path,
-        Function<HttpResponse|Async<HttpResponse>(HttpContext, TRoute)> handler,
+        Function<TResult(TRoute)> handler,
         Map<string, Any?> defaults,
         bool disableAntiforgery = false,
     ) {
@@ -181,12 +182,39 @@ public final class Routes
     }
 
     private static async HttpResponse layer(HttpContext context, int depth) =>
-        await Internal.callEndpoint(context, depth, (HttpContext next) => Routes.layer(next, depth + 1));
+        Routes.answer(
+            await Internal.callEndpoint(context, depth, (HttpContext next) => Routes.layer(next, depth + 1)),
+        );
 
-    internal static async HttpResponse ready(HttpResponse response) => response;
+    internal static async Any? ready(Any? value) => value;
 
-    private async HttpResponse answerMcp(HttpContext context, Object route) =>
-        await Mcp.answer(context, this.tools ?? throw new InvalidOperationException("No MCP tools are mapped"));
+    private static HttpResponse answer(Any? value)
+    {
+        if (value == null) {
+            return HttpResponse.statusCode(204);
+        }
+        if (value is HttpResponse response) {
+            return response;
+        }
+        if (value is Answer answer) {
+            return answer.response();
+        }
+        if (value is Component view) {
+            return HttpResponse.html(view);
+        }
+        if (value is Result<Any?, Error> outcome) {
+            if (outcome is Result.Err(Error error)) {
+                return Routes.problem(error.message, null, error is StatusError refusal ? refusal.status : 400);
+            }
+
+            return Routes.answer(outcome.ok());
+        }
+
+        return HttpResponse.json(value);
+    }
+
+    private async HttpResponse answerMcp(Object route) =>
+        await Mcp.answer(this.context, this.tools ?? throw new InvalidOperationException("No MCP tools are mapped"));
 
     private void write(HttpResponse response)
     {
@@ -267,14 +295,12 @@ public final class Routes
         );
     }
 
-    private static HttpResponse problem(string title, Map<string, string>? errors)
+    private static HttpResponse problem(string title, Map<string, string>? errors, int status = 400)
     {
-        Map<string, Any?> details =
-            [
-                "type": "https://tools.ietf.org/html/rfc9110#section-15.5.1",
-                "title": title,
-                "status": 400,
-            ];
+        Map<string, Any?> details = ["title": title, "status": status];
+        if (status == 400) {
+            details = ["type": "https://tools.ietf.org/html/rfc9110#section-15.5.1", "title": title, "status": status];
+        }
         if (errors != null) {
             Map<string, List<string>> listed = [:];
             for (const [field, problem] of errors) {
@@ -284,7 +310,7 @@ public final class Routes
         }
 
         return new HttpResponse(
-            400,
+            status,
             ["content-type" : ["application/problem+json"]],
             Json.encode(details, escapeHtml: false).toBytes(),
         );

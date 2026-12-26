@@ -65,7 +65,7 @@ public class Web
     {
         new Routes(context).group("/files", this.links.required, (Routes files) => files.get(
             Paths.file,
-            (HttpContext c, FileRoute route) => HttpResponse.text(`file ${route.id} ${route.note ?? "-"}`),
+            (FileRoute route) => HttpResponse.text(`file ${route.id} ${route.note ?? "-"}`),
         ));
     }
 }

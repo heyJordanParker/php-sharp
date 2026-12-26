@@ -46,7 +46,7 @@ pub(crate) mod arguments;
 pub mod analyzer;
 pub mod post_process;
 pub mod return_type_fetcher;
-mod route_handlers;
+pub(crate) mod route_handlers;
 pub mod template_result;
 
 /// Represents a resolved function, method, or callable invocation.

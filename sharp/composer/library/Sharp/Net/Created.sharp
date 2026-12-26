@@ -1,0 +1,15 @@
+namespace Sharp.Net;
+
+import Sharp.Encoding.Json;
+
+public struct Created<T> : Answer
+{
+    public Created(public T value { get; }, public string location { get; }) {}
+
+    internal HttpResponse response() =>
+        new HttpResponse(
+            201,
+            ["content-type" : ["application/json"], "location" : [this.location]],
+            Json.encode(this.value).toBytes(),
+        );
+}

@@ -1,0 +1,21 @@
+namespace Sharp.Net;
+
+public struct FileContent : Answer
+{
+    public FileContent(
+        public Bytes bytes { get; },
+        public string contentType { get; },
+        public string? downloadName { get; } = null,
+    ) {}
+
+    internal HttpResponse response()
+    {
+        Map<string, List<string>> headers = ["content-type" : [this.contentType]];
+        if (this.downloadName is string downloadName) {
+            const encoded = global.rawurlencode(downloadName);
+            headers["content-disposition"] = [`attachment; filename=${encoded}; filename*=UTF-8''${encoded}`];
+        }
+
+        return new HttpResponse(200, headers, this.bytes);
+    }
+}
