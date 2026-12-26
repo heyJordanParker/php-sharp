@@ -63,6 +63,7 @@ pub mod sort;
 pub mod stream;
 pub mod string;
 pub mod tests;
+pub mod syslog;
 pub mod throw;
 pub mod url;
 pub mod value;
