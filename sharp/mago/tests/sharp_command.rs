@@ -389,6 +389,34 @@ fn migrations_add_writes_an_empty_migration_named_by_its_time() {
     assert!(source.contains(&format!("public override string id => \"{name}\";")), "{source}");
 }
 
+#[test]
+fn a_library_adds_a_migration_and_updates_its_database() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    std::fs::create_dir_all(root.join("app/Data")).unwrap();
+    std::fs::write(root.join("sharp.toml"), "[workspace]\nname = \"acme/store\"\nnamespace = \"App\"\nlibrary = true\n").unwrap();
+    std::fs::write(
+        root.join("app/Data/Word.sharp"),
+        "namespace App.Data;\n\nimport Sharp.Data.Column;\nimport Sharp.Data.Key;\nimport Sharp.Data.Table;\n\n\
+         [Table(\"words\")]\npublic class Word\n{\n    [Key]\n    public int id { get; set; } = 0;\n\n\
+         \x20   public string text { get; set; } = \"\";\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("app/Data/AppData.sharp"),
+        "namespace App.Data;\n\nimport Sharp.Data.Database;\nimport Sharp.Data.DbContext;\nimport Sharp.Data.DbSet;\n\n\
+         public class AppData : DbContext\n{\n    public AppData(Database database) : super(database) {}\n\n\
+         \x20   public DbSet<Word> words => this.set<Word>();\n}\n",
+    )
+    .unwrap();
+
+    let output = run(root, "migrations", &["add", "First"]);
+
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let files = files_under(&root.join("app/Migrations"));
+    assert!(files.iter().any(|file| file.ends_with("_First.sharp")), "{files:?}");
+}
+
 /// The project's sources are `composer.json`'s: each `autoload` and `autoload-dev` folder and file, less
 /// `autoload.exclude-from-classmap`, with no `mago.toml`.
 #[test]
