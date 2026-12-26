@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use mago_database::loader::Status;
 use mago_orchestrator::service::incremental_analysis::index::Index;
 use mago_orchestrator::service::incremental_analysis::index::Layer;
 use mago_orchestrator::service::incremental_analysis::index::Stamp;
@@ -58,7 +59,10 @@ fn a_stored_layer_reads_back_and_a_damaged_one_reads_as_none() {
 
 #[test]
 fn the_files_and_folders_a_save_compares_the_disk_with_are_the_newest_rows_of_each() {
-    let stamp = |size| Stamp { size, modified_seconds: 1_800_000_000, modified_nanoseconds: 7, hash: [size as u8; 16] };
+    let stamp = |size: u8| Stamp {
+        status: Status(size.into(), 1_800_000_000_000_000_007, 42, 3),
+        hash: [size; 16],
+    };
     let [app, a, b] = [b"app".as_slice(), b"app/A.sharp", b"app/B.sharp"].map(Stamp::key);
     let [first, second, third] = [stamp(1), stamp(2), stamp(3)].map(|stamp| stamp.value());
     let uses = Uses::key(b"App\\A");
