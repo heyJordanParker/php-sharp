@@ -2,6 +2,7 @@
 
 pub(crate) mod array_object;
 pub(crate) mod fiber;
+pub(crate) mod fixed_array;
 mod iterator;
 pub(crate) mod linked_list;
 pub(crate) mod object_storage;
@@ -22,5 +23,7 @@ pub(crate) fn walked(
 ) -> Option<Option<(usize, Option<crate::value::Key>, crate::mixed::Mixed)>> {
     let held = array_object::walked(object, from);
 
-    held.or_else(|| linked_list::walked(object, from)).or_else(|| object_storage::walked(object, from))
+    held.or_else(|| linked_list::walked(object, from))
+        .or_else(|| object_storage::walked(object, from))
+        .or_else(|| fixed_array::walked(object, from))
 }
