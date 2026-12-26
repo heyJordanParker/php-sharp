@@ -464,6 +464,12 @@ pub(crate) fn check<'translation>(
             let note = match ended {
                 Ended::Proven => {
                     proven += 1;
+                    // A law that is proven with each claim turned false is proven from facts that contradict each other,
+                    // or has a `when` nothing meets, so a turned run names each.
+                    if let Some(turned) = std::env::var_os("SHARP_Z3_TURNED") {
+                        let mut names = std::fs::OpenOptions::new().create(true).append(true).open(turned)?;
+                        io::Write::write_all(&mut names, format!("{}\n", law.statement).as_bytes())?;
+                    }
                     if let Some(digest) = digests.remove(&law.statement) {
                         proofs.insert(law.statement.clone(), (digest, long));
                     }
