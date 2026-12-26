@@ -80,6 +80,9 @@ impl<'context> Traces<'context> {
         declared: FunctionValue<'context>,
         body: &mir::Function,
     ) {
+        if std::env::var_os("SHARP_NO_TRACE").is_some() {
+            return;
+        }
         let name = declared.get_name().to_string_lossy().into_owned();
         let site = body.body.iter().find_map(|statement| match statement {
             mir::Statement::Line(site) => Some(site),
