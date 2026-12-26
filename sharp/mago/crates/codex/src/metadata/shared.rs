@@ -17,11 +17,13 @@ use mago_word::Word;
 /// entry alone. So a codebase built on the prelude, as each analysis is, copies only the prelude entries it changes.
 ///
 /// An entry that is deserialized holds its stored bytes, and the word table that was installed when they were read.
-/// It decodes them on its first read through [`Deref`], so an entry nothing reads is never decoded.
+/// It decodes them on its first read through [`Deref`], so an entry nothing reads is never decoded, and holds no room
+/// for a value until then.
 pub struct Shared<T>(Arc<Entry<T>>);
 
 struct Entry<T> {
-    value: OnceLock<T>,
+    /// The value, apart from the entry, which would hold room for a whole value beside the bytes of one nothing read.
+    value: OnceLock<Box<T>>,
     /// What a deserialized entry decodes its value from, until it is read.
     #[cfg(feature = "serde")]
     stored: Mutex<Option<Box<Stored<T>>>>,
@@ -41,7 +43,7 @@ struct Stored<T> {
 impl<T> Entry<T> {
     fn of(value: T) -> Self {
         Self {
-            value: OnceLock::from(value),
+            value: OnceLock::from(Box::new(value)),
             #[cfg(feature = "serde")]
             stored: Mutex::new(None),
         }
@@ -61,7 +63,7 @@ impl<T> Entry<T> {
                     .take()
                     .expect("an entry that holds no value holds its stored bytes");
 
-                (stored.decode)(&stored.bytes, stored.table)
+                Box::new((stored.decode)(&stored.bytes, stored.table))
             })
         }
         #[cfg(not(feature = "serde"))]
@@ -112,7 +114,7 @@ impl<T: Clone> Shared<T> {
     pub fn into_inner(self) -> T {
         self.0.value();
 
-        Arc::unwrap_or_clone(self.0).value.into_inner().expect("an entry's value is decoded")
+        *Arc::unwrap_or_clone(self.0).value.into_inner().expect("an entry's value is decoded")
     }
 }
 
