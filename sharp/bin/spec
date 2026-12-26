@@ -1504,13 +1504,6 @@ function native_entry(array $file, array $claims): ?array
         $contents,
     );
 
-    // PHP's own classes are caught by name once imported.
-    foreach (['TypeError', 'ArgumentCountError'] as $thrown) {
-        if (str_contains($contents, "catch ($thrown ") && !str_contains($contents, "import $thrown;")) {
-            $contents = preg_replace('~import Sharp\.IO\.Console;~', "$0 import $thrown;", $contents, 1);
-        }
-    }
-
     return ['path' => 'app/Commands.sharp', 'contents' => $contents, 'names' => ['App\\Commands']] + $file;
 }
 
