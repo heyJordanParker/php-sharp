@@ -5,6 +5,7 @@ PHP#'s command. It creates, checks, compiles, runs, tests and publishes a PHP# p
 ## Public API
 - The commands `sharp --help` lists.
 - sharp.toml, the project's settings.
+  - `cores` and `limit` of a task.
 - .sharp/, the compiled project the runtime reads.
 
 ## Depends on
