@@ -277,6 +277,8 @@ The five questions:
 +- Methods that are alike: Aroma, Facebook's code search.
 ```
 
+One deviation: S4144 passes over a method of fewer than two statements, and we measure 20 tokens instead, since in PHP# one expression often holds a method's whole logic.
+
 Deviations: S4144 compares the methods of one class, and this compares the project's, as SonarQube's blocks do. S4144 leaves out one-line methods, and this leaves out short ones, because `columnOf` is one line. SonarQube ignores what strings say, and this compares them, because two messages are two rules.
 
 ### API

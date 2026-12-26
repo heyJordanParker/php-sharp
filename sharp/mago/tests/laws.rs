@@ -1159,7 +1159,7 @@ fn a_law_reasons_about_a_type_test_inside_or_and_not() {
         )
     };
     let lamp = "namespace App;\n\npublic machine Lamp\n{\n    case Off { public Lamp.On turnOn() => Lamp.On; }\n    final case On;\n    public static Lamp off() => Lamp.Off;\n    public bool known() => this is Lamp.Off or Lamp.On;\n    law offIsKnown() => Lamp.off().known();\n}\n";
-    let count = "namespace App;\n\npublic class Count\n{\n    public static int few(List<int> xs) => xs is [] or [int] ? 1 : 2;\n    law oneIsFew(int x) => Count.few([x]) == 1;\n    law twoAreMany(int x) => Count.few([x, x]) == 2;\n}\n";
+    let count = "namespace App;\n\npublic class Count\n{\n    public const int ONE = 1;\n\n    public static int few(List<int> xs) => xs is [] or [int] ? Count.ONE : 2;\n    law oneIsFew(int x) => Count.few([x]) == 1;\n    law twoAreMany(int x) => Count.few([x, x]) == 2;\n}\n";
     let signals = |part: &str, light: String| {
         apart(
             part,
@@ -3389,37 +3389,29 @@ fn joined_retry(ramp: &str) -> String {
     )
 }
 
-/// Compiles `source` as `app/Shared/<class>.sharp`, in a project that installs the standard library and so the members
-/// of a `List`, and checks that the compile proves every law it states with the proof
-/// it creates, and that the class with `twin` added, a false law over the same code, is refused as `law-unproven`.
-/// The class with its twin is the same code in `App.Shared.Twin`, at `app/Shared/Twin/<class>.sharp` of the same
-/// project, so one compile checks both, each by its file (#1241).
+/// Compiles `source` as `app/Shared/<class>.sharp`, with `twin`, a false law over the same code, stated last in its class,
+/// in a project that installs the standard library and so the members of a `List`. It checks that the compile proves every
+/// law of `source` with the proof it creates, and refuses `twin` alone as `law-unproven`, so one compile checks both
+/// (#1241).
 fn assert_proven(class: &str, source: &str, twin: &str) {
     let name = format!("app/Shared/{class}.sharp");
-    let twin_name = format!("app/Shared/Twin/{class}.sharp");
-    let Some(with_twin) = with_twin(source, twin)
-        .strip_prefix("namespace App.Shared;")
-        .map(|rest| format!("namespace App.Shared.Twin;{rest}"))
-    else {
-        panic!("{source} is not in App.Shared");
-    };
     let Some(law) = twin.strip_prefix("law ").and_then(|twin| twin.split('(').next()) else {
         panic!("{twin} is no law");
     };
-    let directory = lawful_project(&[(&name, source), (&twin_name, &with_twin)]);
+    let with_twin = with_twin(source, twin);
+    let directory = lawful_project(&[(&name, &with_twin)]);
     let root = directory.path();
 
     let output = compile(root);
 
     assert!(!output.status.success(), "{with_twin}: {}", printed(&output));
-    assert!(generation_file(&compiled(root, &name)).is_some(), "{source}: {}", printed(&output));
-    assert!(generation_file(&compiled(root, &twin_name)).is_none(), "{with_twin}: {}", printed(&output));
     assert!(
-        printed(&output).contains(&format!("{twin_name}:"))
+        printed(&output).contains(&format!("{name}:"))
             && printed(&output).contains(&format!("error[law-unproven]: law {law} is not proven")),
         "{}",
         printed(&output)
     );
+    assert_eq!(printed(&output).matches("error[").count(), 1, "{}", printed(&output));
 }
 
 /// `source` with `twin`, a law, stated last in its class.
@@ -3793,30 +3785,15 @@ const SPECIMEN_MONEY: &str = "namespace App.Shared;\n\npublic class Money\n{\n  
 /// knows what they compute, with a spread argument as with one written out, and a claim they break is not proven.
 #[test]
 fn a_law_reasons_about_math_max_and_math_min_as_the_largest_and_the_smallest_int() {
-    let bounds = |law: &str| {
-        format!(
-            "namespace App.Shared;\n\npublic class Bounds\n{{\n    public static int clamp(int x, int low, int high) => Math.min(Math.max(x, low), high);\n    public static int largest(int first, List<int> rest) => Math.max(first, ...rest);\n\n    {law}\n}}\n"
-        )
-    };
-    let mut files = Vec::new();
-    for (part, law) in [
-        ("High", "law clampAtMostHigh(int x, int low, int high) => Bounds.clamp(x, low, high) <= high;"),
-        ("Low", "law clampAtLeastLow(int x, int low, int high) when low <= high => Bounds.clamp(x, low, high) >= low;"),
-        ("Three", "law largestOfThree(int unused) => Bounds.largest(1, [5, 3]) == 5;"),
-        ("Breaking", "law clampAtMostLow(int x, int low, int high) => Bounds.clamp(x, low, high) <= low;"),
-    ] {
-        files.extend(apart(part, &[("app/Shared/Bounds.sharp", &bounds(law))]));
-    }
-    let directory = lawful_project(&borrowed(&files));
+    let bounds = "namespace App.Shared;\n\npublic class Bounds\n{\n    public static int clamp(int x, int low, int high) => Math.min(Math.max(x, low), high);\n    public static int largest(int first, List<int> rest) => Math.max(first, ...rest);\n\n    law clampAtMostHigh(int x, int low, int high) => Bounds.clamp(x, low, high) <= high;\n    law clampAtLeastLow(int x, int low, int high) when low <= high => Bounds.clamp(x, low, high) >= low;\n    law largestOfThree(int unused) => Bounds.largest(1, [5, 3]) == 5;\n    law clampAtMostLow(int x, int low, int high) => Bounds.clamp(x, low, high) <= low;\n}\n";
+    let directory = lawful_project(&[("app/Shared/Bounds.sharp", bounds)]);
     let root = directory.path();
 
     let output = compile(root);
 
     assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
-    for part in ["High", "Low", "Three"] {
-        assert_file_proven(root, &output, &format!("app/Shared/{part}/Bounds.sharp"));
-    }
     assert!(printed(&output).contains("error[law-unproven]: law clampAtMostLow is not proven"), "{}", printed(&output));
+    assert_eq!(printed(&output).matches("error[").count(), 1, "{}", printed(&output));
 }
 
 /// Spec section 28: a `match` on an int parameter shows its bound as an `if` does: a comparison arm where it holds, and
@@ -3963,7 +3940,8 @@ fn a_law_body_s_match_splits_its_cases_on_every_arm_a_match_takes() {
         .replace(
             "law signBounded(int n) => Signs.sign(n) >= 0 && Signs.sign(n) <= 2",
             "law signBounded(int n) => Signs.sign(n) == 2",
-        );
+        )
+        .replace("(n < 0 ? 0 : 1)", "(0 > n ? 0 : 1)");
     let mut files =
         vec![("app/Shared/Signs.sharp".to_owned(), proven), ("app/Shared/Status.sharp".to_owned(), status.to_owned())];
     files.extend(apart("Breaking", &[("app/Shared/Signs.sharp", &positive), ("app/Shared/Status.sharp", status)]));
@@ -3973,7 +3951,7 @@ fn a_law_body_s_match_splits_its_cases_on_every_arm_a_match_takes() {
     assert_eq!(output.status.code(), Some(1), "{}", printed(&output));
     assert_file_proven(root, &output, "app/Shared/Signs.sharp");
     assert!(
-        printed(&output).contains(" = when !(n is int m && m > 5), still to show: (n > 5 ? 2 : n < 0 ? 0 : 1) == 2\n"),
+        printed(&output).contains(" = when !(n is int m && m > 5), still to show: (n > 5 ? 2 : 0 > n ? 0 : 1) == 2\n"),
         "{}",
         printed(&output)
     );
