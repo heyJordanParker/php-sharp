@@ -318,7 +318,7 @@ fn type_written(hint: &Hint<'_>) -> Vec<u8> {
 fn is_checked(hint: &Hint<'_>) -> bool {
     if let Hint::Identifier(name) = hint {
         return classes::is_std_class(name.value())
-            || classes::is_runtime_class(name.value())
+            || classes::is_runtime_type(name.value())
             || is_closure(name.value());
     }
     matches!(
@@ -1003,7 +1003,7 @@ impl<'program> Front<'program> {
             Some(Hint::Identifier(name)) if is_closure(name.value()) => Type::Mixed,
             Some(Hint::Identifier(name)) => match self.class_at(name) {
                 Some(class) => return Ok((Type::Object, Some(class))),
-                None if classes::is_std_class(name.value()) || classes::is_runtime_class(name.value()) => Type::Mixed,
+                None if classes::is_std_class(name.value()) || classes::is_runtime_type(name.value()) => Type::Mixed,
                 None => return self.refuse(node, "A class that no file declares"),
             },
             None | Some(Hint::Mixed(_) | Hint::Never(_)) => Type::Mixed,
