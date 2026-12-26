@@ -157,11 +157,15 @@ pub fn to_array(value: &Mixed) -> Array {
 ///
 /// An object's properties are read as they are now, so the loop sees what it adds to them.
 ///
-/// # Panics
-///
-/// Panics for an object whose class declares its properties.
+/// Of an object whose class declares its properties, the loop reads those that code of the class `scope` reaches.
 #[must_use]
-pub fn walk(subject: &Mixed, from: usize, keyed: bool, file: &[u8], line: i64) -> Option<(usize, Option<Key>, Mixed)> {
+pub fn walk(
+    subject: &Mixed,
+    from: usize,
+    keyed: bool,
+    scope: &[u8],
+    (file, line): (&[u8], i64),
+) -> Option<(usize, Option<Key>, Mixed)> {
     let entry = |array: &Array| {
         if keyed {
             array.entry_from(from).map(|(next, key, value)| (next, Some(key), value))
@@ -174,13 +178,23 @@ pub fn walk(subject: &Mixed, from: usize, keyed: bool, file: &[u8], line: i64) -
         Mixed::Object(object) => object.with_properties(entry).unwrap_or_else(|| {
             classes::walked(object, from)
                 .or_else(|| classes::iterator::walked(subject, from, keyed))
-                .unwrap_or_else(|| panic!("a `foreach` over a declared class"))
+                .unwrap_or_else(|| declared(object, from, keyed, scope))
         }),
         _ => {
             warn_not_iterable(subject, file, line);
             None
         }
     }
+}
+
+/// The entry of a `foreach` over an object's declared properties, at the place `from` or after it.
+fn declared(object: &Reference, from: usize, keyed: bool, scope: &[u8]) -> Option<(usize, Option<Key>, Mixed)> {
+    let properties = names::shape(object)?.properties.into_iter().enumerate().skip(from);
+    let (at, property) = properties
+        .into_iter()
+        .find(|(_, property)| names::reaches(property.visibility, &property.declared_by, scope))?;
+
+    Some((at + 1, keyed.then(|| key_of(&Text::new(property.name))), property.value))
 }
 
 /// What a `foreach` of a text runs over: the value, or an empty array and PHP's warning for one nothing runs over.
@@ -306,10 +320,11 @@ pub unsafe extern "C" fn sharp_iteration_next(
     value_out: &mut Slot,
     file: ManuallyDrop<Text>,
     line: i64,
+    scope: ManuallyDrop<Text>,
 ) -> bool {
     // SAFETY: the caller's contract above.
     let subject = borrowed(unsafe { &*subject });
-    let Some((next, key, value)) = walk(&subject, *position, key_out.is_some(), &file, line) else {
+    let Some((next, key, value)) = walk(&subject, *position, key_out.is_some(), &scope, (&file, line)) else {
         return false;
     };
     if let (Some(out), Some(key)) = (key_out, key) {

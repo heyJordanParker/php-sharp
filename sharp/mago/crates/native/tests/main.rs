@@ -4221,3 +4221,64 @@ final class Spreads
 
     Ok(())
 }
+
+/// The line PHP 8.5 prints for the same code.
+#[test]
+fn a_compiled_package_walks_an_object_s_properties_as_php_does() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br#"<?php
+namespace App;
+
+class Base
+{
+    public $a = 'A';
+    protected $b = 'B';
+    private $c = 'C';
+    public ?int $unset;
+    public function inBase(object $of): string { $seen = ''; foreach ($of as $k => $v) { $seen .= "$k$v,"; } return $seen; }
+}
+class Child extends Base
+{
+    public $d = 'D';
+    private $e = 'E';
+    public function mine(): string { $seen = ''; foreach ($this as $k => $v) { $seen .= "$k$v,"; } return $seen; }
+}
+class Other
+{
+    public static function outside(Child $of): string { $seen = ''; foreach ($of as $v) { $seen .= $v; } return $seen; }
+    public static function live(Child $of): string
+    {
+        $seen = '';
+        foreach ($of as $k => $v) {
+            $seen .= $v;
+            if ($k === 'a') { $of->d = 'Z'; }
+        }
+        return $seen;
+    }
+}
+final class Walks
+{
+    public static function run(int $turns): string
+    {
+        $child = new Child();
+        $seen = $child->mine() . ' ' . $child->inBase($child) . ' ' . Other::outside($child) . ' ';
+        foreach (new Child() as $k => $v) { $seen .= "$k=$v;"; }
+        $seen .= ' ' . Other::live($child);
+
+        return $seen;
+    }
+}
+"#;
+    let text = Expression::Call(FunctionId(1), vec![int(1)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) =
+        mago_native::php::lower(&[("Walks.php", &source[..])], b"App\\Walks", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    assert_eq!(String::from_utf8(output.stdout)?, "aA,bB,dD,eE, aA,bB,cC,dD, AD a=A;d=D; AZ\n");
+
+    Ok(())
+}
