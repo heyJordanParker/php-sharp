@@ -124,8 +124,7 @@ const locked = await data.orders.fromSql("SELECT * FROM orders WHERE id = ? FOR 
 **Each query brings the newest values into the objects the context already tracks,** those of an `include` too. For each column:
 
 - One the app hasn't changed takes the row's value, and counts as unchanged.
-- One the app changed keeps the app's value, while the row still holds the old one.
-- One the app changed, and another call too, throws an `InvalidOperationException`: "`Order.status` changed in the database after this object was read, and the object changes it too. Read the row before you change it."
+- One the app changed keeps the app's value, and the next save writes it, as today.
 
 Two values that PHP# calls equal, such as the `Decimal`s 1.5 and 1.50, are no change. An object that is marked as deleted stays as it is. When `transaction` runs its body again, the objects first go back to what they held before it, as today.
 
@@ -152,5 +151,5 @@ Each on SQLite, MySQL and PostgreSQL where the database has it, as a `[Test]` of
 - **A read transaction:** a row that another call deletes between two reads is in both, also when each read is a `readTransaction` of its own inside it.
 - **Rules:** a rule that saves in `savedChanges` starts the second rule, and a refused transaction leaves nothing of either.
 - **A marked row:** the rules run, and a column another call changed keeps its new value.
-- **A row read again:** the same object holds what a trigger wrote, and is unchanged. A column the app changed keeps its value, and throws when another call changed it too.
+- **A row read again:** the same object holds what a trigger wrote, and is unchanged. A column the app changed keeps the app's value.
 - **A sum:** of `int`, `float` and `Decimal`, of no rows, and after `take`.

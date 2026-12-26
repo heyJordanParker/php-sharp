@@ -244,7 +244,6 @@ a transaction that names another isolation than the open one     InvalidOperatio
 saveChanges or transaction inside readTransaction                InvalidOperationException
 saveChanges by savingChanges or transactionCommitting            InvalidOperationException, as today
 readTransaction inside a transaction at ReadCommitted            InvalidOperationException
-a query of a row whose column the app and another call changed    InvalidOperationException
 a row whose tag names no class of the family                     FormatException
 ```
 
@@ -414,4 +413,5 @@ Each form has its `[Test]`s in the library, on SQLite, MySQL and PostgreSQL wher
 
 2. A tenth form: a saved row is read again.
 3. A query brings a row's newest values, so `reload` is gone. Sums. What `readTransaction` does in an open transaction. The whole list of what is left out.
+4. A query never throws for a column that the app and another call both changed. It keeps the app's value, as Entity Framework 6 did.
 1. First version.
