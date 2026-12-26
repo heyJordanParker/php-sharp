@@ -1497,7 +1497,7 @@ function native_entry(array $file, array $claims): ?array
     $contents = preg_replace_callback(
         '~\bOutcome\.attempt\((\d+), \(\) => \{ (.*) \}\);~',
         static function (array $m) use ($claims): string {
-            $class = $claims[(int) $m[1]]['class'] ?? 'Exception';
+            $class = $claims[(int) $m[1]]['class'] ?? 'Throwable';
 
             return "try { $m[2] } catch ($class failure) { Outcome.value($m[1], failure.getMessage()); }";
         },
