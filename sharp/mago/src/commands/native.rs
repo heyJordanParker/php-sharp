@@ -425,6 +425,7 @@ fn compile_library(database: &mut Database<'_>, tests: bool) {
     let mut read = BTreeSet::new();
     let mut binds = false;
     loop {
+        let taken = named.taken.len();
         if let Some(module) = &module {
             binds |= named.bind(module);
         }
@@ -432,7 +433,8 @@ fn compile_library(database: &mut Database<'_>, tests: bool) {
         let followed = Named { called, made, extended: named.extended.clone(), ..Named::default() };
         let found: Vec<File> =
             followed.files(database).into_iter().filter(|file| read.insert(file.name.clone())).collect();
-        if found.is_empty() {
+        // A binding's own parameter takes a service, which a binding above it may give.
+        if found.is_empty() && taken == named.taken.len() {
             break;
         }
         for file in &found {
