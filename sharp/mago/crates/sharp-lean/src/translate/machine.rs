@@ -109,6 +109,71 @@ impl Translator<'_, '_> {
             self.claim(full, lean, short, law);
         }
         let machine = Machine { r#enum, metadata: machine, invariants, full, lean, short };
+        for (law, case) in &machine.invariants {
+            let key = names::member(lean, law.name.value);
+            let claim = claim_of(&key);
+            let mut body = Body::new(self.checked, self.reach, full, short.to_owned());
+            let mut uses = vec![self.own_use(&claim, short.to_owned())];
+            let mut closes = Vec::new();
+            let given = machine.constructor(case.as_bytes());
+            let mut ask = |from: Option<&[u8]>, method: &Method, call: &str| {
+                let mut lines = Vec::new();
+                let mut arguments = Vec::new();
+                if let Some(from) = from {
+                    lines.push(format!("(declare-const this {lean})"));
+                    lines.push(format!("(assert ((_ is {}) this))", machine.constructor(from)));
+                    for (held, _) in machine.invariants.iter().filter(|(_, held)| held.as_bytes() == from) {
+                        let held_claim = claim_of(&names::member(lean, held.name.value));
+                        lines.push(format!("(assert (= ({held_claim} this) (ok true)))"));
+                    }
+                    arguments.push("this".to_owned());
+                }
+                for parameter in method.parameter_list.parameters.iter() {
+                    let value = parameter_name(parameter);
+                    let r#type =
+                        parameter.hint.as_ref().map_or_else(|| "Unit".to_owned(), |hint| body.r#type(hint));
+                    lines.push(format!("(declare-const {value} {type})"));
+                    arguments.push(value);
+                }
+                let made = if arguments.is_empty() {
+                    call.to_owned()
+                } else {
+                    format!("({call} {})", arguments.join(" "))
+                };
+                lines.push(format!(
+                    "(assert (not (=> (and ((_ is ok) {made}) ((_ is {given}) (got {made}))) (= ({claim} (got {made})) (ok true)))))"
+                ));
+                closes.push(lines.join("\n"));
+            };
+            for entry in machine.metadata.entry_points.iter().filter(|entry| entry.to.contains(case)) {
+                let Some(method) = machine.entry_point(entry.name) else {
+                    continue;
+                };
+                let entry_key = names::member(lean, method.name.value);
+                uses.push(self.own_use(&entry_key, short.to_owned()));
+                ask(None, method, &entry_key);
+            }
+            for from in machine.cases() {
+                for (r#move, method, move_key) in machine.moves_from(from) {
+                    if r#move.to.contains(case) {
+                        uses.push(self.own_use(&move_key, short.to_owned()));
+                        ask(Some(from.item.name().value), method, &move_key);
+                    }
+                }
+            }
+            self.translation.laws.push(Law {
+                name: String::from_utf8_lossy(law.name.value).into_owned(),
+                statement: key,
+                span: law.name.span,
+                proof: Proof { closes, uses, ..Proof::default() },
+                breaking: None,
+                broken: None,
+                test: None,
+            });
+        }
+        if std::env::var_os("SHARP_SMT").is_some() {
+            return;
+        }
         let shown = self.shown(&machine);
         let moves = self.moves(&machine);
 
