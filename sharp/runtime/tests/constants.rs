@@ -1,7 +1,9 @@
 use std::ffi::c_void;
 
+use sharp_runtime::bcmath;
 use sharp_runtime::defined;
 use sharp_runtime::library;
+use sharp_runtime::mbstring;
 use sharp_runtime::mixed::Array;
 use sharp_runtime::mixed::Mixed;
 use sharp_runtime::names;
@@ -121,4 +123,32 @@ fn an_array_keeps_phps_internal_pointer() {
     array.backward();
     array.backward();
     assert!(held(&array).is_none());
+}
+
+#[test]
+fn bcdiv_and_bcmod_give_phps_digits() {
+    let text = |answer: Result<Vec<u8>, bcmath::Refused>| answer.ok().and_then(|held| String::from_utf8(held).ok());
+    let divided = |first: &str, second: &str, scale| text(bcmath::bcdiv(first.as_bytes(), second.as_bytes(), scale));
+    let left = |first: &str, second: &str, scale| text(bcmath::bcmod(first.as_bytes(), second.as_bytes(), scale));
+
+    assert_eq!(divided("1", "3", 5).as_deref(), Some("0.33333"));
+    assert_eq!(divided("-10", "4", 0).as_deref(), Some("-2"));
+    assert_eq!(divided("1", "0.001", 2).as_deref(), Some("1000.00"));
+    assert_eq!(divided("-1", "1000", 2).as_deref(), Some("0.00"));
+    assert_eq!(divided("0.000012", "1", 6).as_deref(), Some("0.000012"));
+    assert_eq!(left("-10", "3", 0).as_deref(), Some("-1"));
+    assert_eq!(left("10.5", "3.2", 2).as_deref(), Some("0.90"));
+    assert_eq!(left("0.001", "1", 5).as_deref(), Some("0.00100"));
+    assert!(matches!(bcmath::bcdiv(b"1", b"0.0", 2), Err(bcmath::Refused::ByZero(_))));
+}
+
+#[test]
+fn numeric_entities_are_written_and_read_as_php_does() {
+    let every = [[0x80, 0x10_ffff, 0, 0x1f_ffff]];
+    let mut warn = |_: &str| {};
+    let written = mbstring::mb_encode_numericentity("a\u{e9}".as_bytes(), &every, None, false, &mut warn);
+    let read = mbstring::mb_decode_numericentity(b"&#233;&#x20AC;&#65;&#;&", &every, None, &mut warn);
+
+    assert_eq!(written.ok().as_deref(), Some(b"a&#233;".as_slice()));
+    assert_eq!(read.ok().as_deref(), Some("\u{e9}\u{20ac}&#65;&#;&".as_bytes()));
 }
