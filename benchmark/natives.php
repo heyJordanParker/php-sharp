@@ -200,6 +200,35 @@ foreach (['short' => $record, 'long' => '[' . implode(',', array_fill(0, 100, $r
         static fn (array $value): string => json_encode($value));
 }
 
+// The natives the native compiler writes itself, which `sharp/bin/native-speed` times. `variants` has no function
+// in PHP that does its work, so it has no row here.
+final class Few
+{
+    private int $id = 7;
+
+    private string $name = 'Mia';
+}
+
+eval('final class Many { ' . implode(' ', array_map(static fn (int $at): string => "private int \$field$at = $at;", range(0, 19))) . ' }');
+
+enum Id: int
+{
+    case First = 1;
+}
+
+enum Email: string
+{
+    case First = 'a';
+}
+
+foreach (['short' => [Few::class, 'id', Id::class], 'long' => [Many::class, 'field19', Email::class]] as $size => [$class, $property, $type]) {
+    $given = ['class' => $class, 'property' => $property, 'type' => $type, 'row' => new $class()];
+    run('readProperty', $size, '(new ReflectionProperty($class, $property))->getValue($row)', $given, $same);
+    run('fill', $size, '(new ReflectionProperty($class, $property))->setValue($row, 0)', $given, $same,
+        '(new ReflectionProperty($class, $property))->getValue($row)');
+    run('backingType', $size, '(new ReflectionEnum($type))->getBackingType()->getName()', $given, $same);
+}
+
 foreach (['short' => 'D, d M Y H:i:s \\G\\M\\T', 'long' => str_repeat('D, d M Y H:i:s|', 20)] as $size => $format) {
     run('gmdate', $size, 'gmdate($format, 1798113600)', ['format' => $format], $same);
 }
