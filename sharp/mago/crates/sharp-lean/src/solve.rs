@@ -27,9 +27,6 @@ use crate::translate::Law;
 use crate::translate::Translation;
 use term::Term;
 
-/// A declaration: the names it uses, and its commands.
-type Declarations = HashMap<String, (Vec<String>, String)>;
-
 /// The processor seconds this thread spent, so far.
 fn spent() -> f64 {
     let mut time = libc::timespec { tv_sec: 0, tv_nsec: 0 };
@@ -50,62 +47,156 @@ struct Parts {
     context: f64,
     build: f64,
     solve: f64,
+    confirm: f64,
+}
+
+/// The seconds one case took: its first check, the short lists, the full check, and confirming its values.
+#[derive(Debug, Default, Clone, Copy)]
+struct Took {
+    first: f64,
+    short: f64,
+    full: f64,
+    confirm: f64,
+}
+
+impl Took {
+    fn all(self) -> f64 {
+        self.first + self.short + self.full + self.confirm
+    }
 }
 
 /// How one law ended.
 #[derive(Debug, Clone)]
 enum Ended {
     Proven,
-    /// The values of a case's names that break it, and the seconds that case took.
-    Broken(String, f64),
-    Unknown(String, f64),
+    /// The values of a case's names that break it, where they are confirmed.
+    Broken(Option<String>),
+    Unknown(String),
 }
 
 struct Solved {
     parts: Parts,
     laws: Vec<Ended>,
-    slowest: f64,
+    slowest: Took,
+    wall: f64,
+    processor: f64,
+    cases: usize,
 }
 
-/// The commands that ask the questions of `laws`: the prelude, each declaration they reach after those it uses, and
-/// each law's cases.
-fn assemble(declarations: &Declarations, laws: &[(Vec<String>, String)]) -> Result<Vec<Term>, String> {
-    let mut used: Vec<String> = Vec::new();
-    let mut cases = String::new();
-    for (uses, text) in laws {
-        used.extend(uses.iter().cloned());
-        cases.push_str(text);
-    }
-    used.extend(barred(&cases));
+/// A declaration: the names it uses, its commands, and the digest of them.
+struct Held {
+    uses: Vec<String>,
+    text: String,
+    digest: [u8; 32],
+}
 
-    let mut seen: HashSet<String> = HashSet::new();
-    let mut order: Vec<&str> = Vec::new();
-    let mut missing: Vec<String> = Vec::new();
-    let mut stack: Vec<(String, bool)> = used.into_iter().rev().map(|key| (key, false)).collect();
-    while let Some((key, ready)) = stack.pop() {
-        if ready {
-            if let Some((_, text)) = declarations.get(&key) {
-                order.push(text);
+/// The declarations of the project and of the standard library's folder, each made when a law first reaches it.
+struct Declarations<'translation> {
+    project: HashMap<String, &'translation crate::translate::Declaration>,
+    library: &'translation Path,
+    made: HashMap<String, Held>,
+    absent: HashSet<String>,
+}
+
+impl<'translation> Declarations<'translation> {
+    fn new(translations: &'translation [std::sync::Arc<Translation>], library: &'translation Path) -> Self {
+        let project = translations
+            .iter()
+            .flat_map(|translation| &translation.declarations)
+            .map(|held| (smt::plain(&held.key), held))
+            .collect();
+
+        Declarations { project, library, made: HashMap::new(), absent: HashSet::new() }
+    }
+
+    fn make(&mut self, key: &str) {
+        if self.made.contains_key(key) || self.absent.contains(key) {
+            return;
+        }
+        let found = match self.project.get(key) {
+            Some(declaration) => {
+                let (_, uses, text) = smt::declaration(declaration);
+                Some((uses, text))
             }
-            continue;
-        }
-        if !seen.insert(key.clone()) {
-            continue;
-        }
-        let Some((uses, text)) = declarations.get(&key) else {
-            missing.push(key);
-            continue;
+            None => std::fs::read_to_string(self.library.join(format!("{key}.decl"))).ok().map(|held| {
+                let (uses, text) = held.split_once('\n').unwrap_or((&held, ""));
+                let uses = uses.split('\t').filter(|used| !used.is_empty()).map(|used| used.replace('|', "")).collect();
+                (uses, text.to_owned())
+            }),
         };
-        let mut next = uses.clone();
-        next.extend(barred(text).into_iter().filter(|used| *used != key));
-        stack.push((key, true));
-        stack.extend(next.into_iter().rev().map(|used| (used, false)));
+        let Some((mut uses, text)) = found else {
+            self.absent.insert(key.to_owned());
+            return;
+        };
+        uses.extend(barred(&text).into_iter().filter(|used| used != key));
+        let digest = Sha256::digest(text.as_bytes()).into();
+        self.made.insert(key.to_owned(), Held { uses, text, digest });
     }
 
+    /// The names `uses` and `cases` reach, each declaration after those it uses, and the names no declaration has.
+    fn reached(&mut self, uses: &[String], cases: &str) -> (Vec<String>, Vec<String>) {
+        let mut used = uses.to_vec();
+        used.extend(barred(cases));
+        let mut seen: HashSet<String> = HashSet::new();
+        let (mut order, mut missing) = (Vec::new(), Vec::new());
+        let mut stack: Vec<(String, bool)> = used.into_iter().rev().map(|key| (key, false)).collect();
+        while let Some((key, ready)) = stack.pop() {
+            if ready {
+                order.push(key);
+                continue;
+            }
+            if !seen.insert(key.clone()) {
+                continue;
+            }
+            self.make(&key);
+            let Some(held) = self.made.get(&key) else {
+                missing.push(key);
+                continue;
+            };
+            let next: Vec<(String, bool)> = held.uses.iter().rev().map(|used| (used.clone(), false)).collect();
+            stack.push((key, true));
+            stack.extend(next);
+        }
+
+        (order, missing)
+    }
+
+    /// The digest of what a law's question is made of.
+    fn digest(&mut self, question: &(Vec<String>, String)) -> String {
+        let (order, missing) = self.reached(&question.0, &question.1);
+        let mut hasher = Sha256::new();
+        hasher.update(smt::prelude().as_bytes());
+        for key in &order {
+            hasher.update(self.made[key].digest);
+        }
+        for key in &missing {
+            hasher.update(key.as_bytes());
+        }
+        hasher.update(question.1.as_bytes());
+
+        hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+}
+
+/// Some laws of one file, asked of one solver.
+struct Job {
+    file: usize,
+    laws: Vec<usize>,
+    questions: Vec<(Vec<String>, String)>,
+    /// The declarations they reach, in order, and the names no declaration has.
+    order: Vec<String>,
+    missing: Vec<String>,
+    cases: usize,
+}
+
+/// The commands that ask the questions of a job: the prelude, each declaration they reach after those it uses, and
+/// each law's cases.
+fn assemble(declarations: &Declarations<'_>, job: &Job) -> Result<Vec<Term>, String> {
+    let cases: String = job.questions.iter().map(|(_, text)| text.as_str()).collect();
     let mut commands = term::parse(smt::prelude())?;
     let mut declared = Vec::new();
-    for text in order {
-        declared.extend(term::parse(text)?);
+    for key in &job.order {
+        declared.extend(term::parse(&declarations.made[key].text)?);
     }
     let cases = term::parse(&cases)?;
 
@@ -122,7 +213,8 @@ fn assemble(declarations: &Declarations, laws: &[(Vec<String>, String)]) -> Resu
     for command in declared.iter().chain(&cases) {
         command.atoms(&mut named);
     }
-    let unknown: Vec<Term> = missing
+    let unknown: Vec<Term> = job
+        .missing
         .iter()
         .filter(|key| !defined.contains(key.as_str()) && named.contains(key.as_str()))
         .map(|key| Term::list(vec![Term::atom("declare-sort"), Term::atom(key), Term::atom("0")]))
@@ -170,33 +262,53 @@ fn turn(commands: &mut [Term]) {
     }
 }
 
-/// Asks one file's `laws`, each with its cases, of one solver.
-fn solve(
-    declarations: &Declarations,
-    laws: &[(Vec<String>, String)],
-    mut parts: Parts,
-    started: f64,
-) -> Result<Solved, String> {
-    let mut commands = assemble(declarations, laws)?;
-    let cases: Vec<usize> = laws.iter().map(|(_, text)| text.matches("(check-sat)").count()).collect();
+/// The commands of each case of `commands`, between its `push` and its `check-sat`.
+fn cases_of(commands: &[Term]) -> Vec<&[Term]> {
+    let mut opened = 0;
+    let mut found = Vec::new();
+    for (at, command) in commands.iter().enumerate() {
+        match command.head() {
+            Some("push") => opened = at,
+            Some("check-sat") => found.push(&commands[opened + 1..at]),
+            _ => {}
+        }
+    }
+
+    found
+}
+
+/// Asks a job's laws, each with its cases, of one solver of `context`.
+fn solve(declarations: &Declarations<'_>, job: &Job, context: &build::Context) -> Result<Solved, String> {
+    let (wall, started) = (Instant::now(), spent());
+    let mut parts = Parts::default();
+    let mut written = assemble(declarations, job)?;
+    let counts: Vec<usize> = job.questions.iter().map(|(_, text)| text.matches("(check-sat)").count()).collect();
+    if std::env::var_os("SHARP_Z3_TURNED").is_some() {
+        turn(&mut written);
+    }
     parts.assemble += spent() - started;
 
     let before = spent();
-    commands = term::unfold(commands);
-    if std::env::var_os("SHARP_Z3_TURNED").is_some() {
-        turn(&mut commands);
-    }
+    let commands = term::unfold(written.clone());
+    let definitions: Vec<Term> = written
+        .iter()
+        .filter(|command| matches!(command.head(), Some("define-fun" | "define-fun-rec")))
+        .cloned()
+        .collect();
+    let written_cases = cases_of(&written);
+    // A value found where a method is written out only a few calls deep is checked against the whole method.
+    let shallow = commands.iter().any(|command| command.declares().is_some_and(|name| name.ends_with("!step")));
     parts.unfold += spent() - before;
 
     let before = spent();
-    let mut builder = build::Builder::new();
+    let mut builder = build::Builder::new(context);
     // Few steps first; then the short lists, where a false law over lists shows; then as many steps as a proof takes.
-    let first = setting("SHARP_Z3_FIRST", 500_000);
+    let first = setting("SHARP_Z3_FIRST", 600_000);
+    let short = setting("SHARP_Z3_SHORT", 2_000_000);
     let most = setting("SHARP_Z3_RLIMIT", 20_000_000);
     parts.context += spent() - before;
 
-    let mut answers = Vec::new();
-    let mut slowest = 0.0_f64;
+    let mut answers: Vec<(build::Answer, Option<String>, Took)> = Vec::new();
     let mut opened = 0;
     for (at, command) in commands.iter().enumerate() {
         let before = spent();
@@ -204,47 +316,72 @@ fn solve(
             opened = at;
         }
         if command.head() == Some("check-sat") {
-            let wall = Instant::now();
+            let mut took = Took::default();
+            let clock = Instant::now();
             builder.limit(first);
             let mut answer = builder.check();
+            took.first = clock.elapsed().as_secs_f64();
             if matches!(answer, build::Answer::Unknown(_)) {
                 let case = &commands[opened + 1..at];
-                builder.limit(setting("SHARP_Z3_SHORT", 2_000_000));
+                let clock = Instant::now();
+                builder.limit(short);
                 for length in [1, 2, 3] {
                     if let build::Answer::Broken(values) = builder.check_within(case, length)? {
                         answer = build::Answer::Broken(values);
                         break;
                     }
                 }
+                took.short = clock.elapsed().as_secs_f64();
                 if matches!(answer, build::Answer::Unknown(_)) {
+                    let clock = Instant::now();
                     builder.limit(most);
                     answer = builder.check_again(case)?;
+                    took.full = clock.elapsed().as_secs_f64();
                 }
             }
-            let took = wall.elapsed().as_secs_f64();
-            slowest = slowest.max(took);
-            answers.push((answer, took));
             parts.solve += spent() - before;
+            let mut shown = None;
+            if let build::Answer::Broken(values) = &answer {
+                let (clock, before) = (Instant::now(), spent());
+                let confirmed = match written_cases.get(answers.len()) {
+                    Some(case) if shallow && !values.is_empty() => {
+                        builder.limit(short);
+                        builder.confirm(&definitions, case)?
+                    }
+                    _ => true,
+                };
+                shown = confirmed.then(|| values.clone());
+                took.confirm = clock.elapsed().as_secs_f64();
+                parts.confirm += spent() - before;
+            }
+            answers.push((answer, shown, took));
         } else {
             builder.command(command)?;
             parts.build += spent() - before;
         }
     }
 
+    let mut slowest = Took::default();
+    for (_, _, took) in &answers {
+        if took.all() > slowest.all() {
+            slowest = *took;
+        }
+    }
     let mut next = answers.into_iter();
-    let ended = cases
+    let ended = counts
         .iter()
         .map(|count| {
             if *count == 0 {
-                return Ended::Unknown("no case to ask".to_owned(), 0.0);
+                return Ended::Unknown("no case to ask".to_owned());
             }
             let mut ended = Ended::Proven;
-            for (answer, took) in next.by_ref().take(*count) {
+            for (answer, shown, _) in next.by_ref().take(*count) {
                 ended = match (ended, answer) {
                     (ended, build::Answer::Proven) => ended,
-                    (Ended::Broken(values, took), _) => Ended::Broken(values, took),
-                    (_, build::Answer::Broken(values)) => Ended::Broken(values, took),
-                    (_, build::Answer::Unknown(why)) => Ended::Unknown(why, took),
+                    (Ended::Broken(Some(values)), _) => Ended::Broken(Some(values)),
+                    (_, build::Answer::Broken(_)) => Ended::Broken(shown),
+                    (ended @ Ended::Broken(_), _) => ended,
+                    (_, build::Answer::Unknown(why)) => Ended::Unknown(why),
                 };
             }
             ended
@@ -252,88 +389,111 @@ fn solve(
         .collect();
 
     let before = spent();
-    term::forget();
     drop(builder);
+    term::forget();
     parts.context += spent() - before;
 
-    Ok(Solved { parts, laws: ended, slowest })
+    let cases = counts.iter().sum();
+
+    Ok(Solved { parts, laws: ended, slowest, wall: wall.elapsed().as_secs_f64(), processor: spent() - started, cases })
 }
 
-/// The declarations `translations` and the standard library's folder `library` hold.
-fn declarations(translations: &[std::sync::Arc<Translation>], library: &Path) -> io::Result<Declarations> {
-    let mut declarations = Declarations::new();
-    for translation in translations {
-        for held in &translation.declarations {
-            let (key, uses, text) = smt::declaration(held);
-            declarations.insert(key, (uses, text));
-        }
-    }
-    for entry in std::fs::read_dir(library)? {
-        let path = entry?.path();
-        let Some(key) = path.file_name().and_then(|name| name.to_str()).and_then(|name| name.strip_suffix(".decl"))
-        else {
-            continue;
-        };
-        if declarations.contains_key(key) {
-            continue;
-        }
-        let held = std::fs::read_to_string(&path)?;
-        let (uses, text) = held.split_once('\n').unwrap_or((&held, ""));
-        let uses = uses.split('\t').filter(|used| !used.is_empty()).map(|used| used.replace('|', "")).collect();
-        declarations.insert(key.to_owned(), (uses, text.to_owned()));
-    }
-
-    Ok(declarations)
-}
-
-/// Proves each file's laws of `asked`, and returns the issue of each law that is not proven. A file whose questions are
-/// the ones `record` holds as proven is not asked again.
+/// Proves each law of `asked`, and returns the issue of each one that is not proven. A law whose question is the one
+/// `record` holds as proven is not asked again, unless its proof calls a law that changed.
 pub(crate) fn check<'translation>(
-    translations: &[std::sync::Arc<Translation>],
+    translations: &'translation [std::sync::Arc<Translation>],
     asked: &[(&'translation Translation, Vec<&'translation Law>)],
-    library: &Path,
+    library: &'translation Path,
     record: &Path,
     threads: usize,
 ) -> io::Result<Vec<(&'translation Translation, Issue)>> {
     let wall = Instant::now();
     let process = processor();
-    let declarations = declarations(translations, library)?;
-    let read = wall.elapsed().as_secs_f64();
+    let mut declarations = Declarations::new(translations, library);
 
     let held: BTreeMap<String, String> =
         std::fs::read(record).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default();
-    let keyed = Instant::now();
-    let mut proofs = BTreeMap::new();
-    let mut work = Vec::new();
-    for (index, (translation, laws)) in asked.iter().enumerate() {
-        let started = spent();
-        let questions: Vec<(Vec<String>, String)> = laws.iter().map(|law| smt::questions(law)).collect();
-        let commands = assemble(&declarations, &questions).map_err(io::Error::other)?;
-        let mut hasher = Sha256::new();
-        for command in &commands {
-            hasher.update(command.to_string().as_bytes());
+    let mut keys = Vec::new();
+    let mut changed: HashSet<&str> = HashSet::new();
+    for (_, laws) in asked {
+        for law in laws {
+            let question = smt::questions(law);
+            let digest = declarations.digest(&question);
+            if held.get(&law.statement) != Some(&digest) {
+                changed.insert(&law.statement);
+            }
+            keys.push((digest, question));
         }
-        let key: String = hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect();
-        term::forget();
-        let name = String::from_utf8_lossy(&translation.name).into_owned();
-        if held.get(&name) == Some(&key) {
-            proofs.insert(name, key);
-            continue;
-        }
-        work.push((index, name, key, questions, spent() - started));
     }
-    let keying = keyed.elapsed().as_secs_f64();
+    let keying = wall.elapsed().as_secs_f64();
+
+    let most = setting("SHARP_Z3_CHUNK", 16) as usize;
+    let mut proofs = BTreeMap::new();
+    let mut jobs: Vec<Job> = Vec::new();
+    let mut keys = keys.into_iter();
+    let mut digests = HashMap::new();
+    for (file, (_, laws)) in asked.iter().enumerate() {
+        let mut job: Option<Job> = None;
+        for (index, law) in laws.iter().enumerate() {
+            let Some((digest, question)) = keys.next() else {
+                break;
+            };
+            let calls = law.proof.laws.iter().any(|(called, ..)| changed.contains(called.as_str()));
+            if !changed.contains(law.statement.as_str()) && !calls {
+                proofs.insert(law.statement.clone(), digest);
+                continue;
+            }
+            digests.insert(law.statement.clone(), digest);
+            let cases = law.proof.closes.len();
+            if job.as_ref().is_some_and(|job| job.cases + cases > most) {
+                jobs.extend(job.take());
+            }
+            let job = job.get_or_insert_with(|| Job {
+                file,
+                laws: Vec::new(),
+                questions: Vec::new(),
+                order: Vec::new(),
+                missing: Vec::new(),
+                cases: 0,
+            });
+            job.laws.push(index);
+            job.questions.push(question);
+            job.cases += cases;
+        }
+        jobs.extend(job);
+    }
+    for job in &mut jobs {
+        let uses: Vec<String> = job.questions.iter().flat_map(|(uses, _)| uses.iter().cloned()).collect();
+        let cases: String = job.questions.iter().map(|(_, text)| text.as_str()).collect();
+        (job.order, job.missing) = declarations.reached(&uses, &cases);
+    }
+    // The job with the most cases starts first, so none is left to run alone at the end.
+    jobs.sort_by_key(|job| std::cmp::Reverse(job.cases));
+    let asking = jobs.iter().map(|job| job.laws.len()).sum::<usize>();
+    let serial = wall.elapsed().as_secs_f64();
 
     let next = AtomicUsize::new(0);
     let solved = Mutex::new(Vec::new());
     let solving = Instant::now();
+    let declarations = &declarations;
+    let shared = setting("SHARP_Z3_SHARED", 1) == 1;
+    let workers = threads.max(1).min(jobs.len());
     std::thread::scope(|scope| {
-        for _ in 0..threads.max(1).min(work.len()) {
+        for _ in 0..workers {
             scope.spawn(|| {
-                while let Some((index, name, key, questions, _)) = work.get(next.fetch_add(1, Ordering::Relaxed)) {
-                    let outcome = solve(&declarations, questions, Parts::default(), spent());
+                let mut context = shared.then(build::Context::new);
+                while let Some(job) = jobs.get(next.fetch_add(1, Ordering::Relaxed)) {
+                    let own;
+                    let outcome = match &mut context {
+                        Some(context) => solve(declarations, job, context),
+                        None => {
+                            own = build::Context::new();
+                            solve(declarations, job, &own)
+                        }
+                    };
+                    let ended = solving.elapsed().as_secs_f64();
                     if let Ok(mut solved) = solved.lock() {
-                        solved.push((*index, name.clone(), key.clone(), outcome));
+                        solved.push((job, ended, outcome));
                     }
                 }
             });
@@ -342,20 +502,23 @@ pub(crate) fn check<'translation>(
     let solving = solving.elapsed().as_secs_f64();
 
     let mut solved = solved.into_inner().unwrap_or_default();
-    solved.sort_by_key(|(index, ..)| *index);
+    solved.sort_by_key(|(job, ..)| (job.file, job.laws.first().copied()));
     let mut total = Parts::default();
-    let (mut proven, mut broken, mut unknown, mut failed, mut slowest) = (0, 0, 0, 0, 0.0_f64);
+    let (mut proven, mut broken, mut unknown, mut failed) = (0, 0, 0, 0);
+    let (mut shown, mut bare, mut unshown) = (0, 0, 0);
+    let (mut slowest, mut longest, mut work, mut last) = (Took::default(), (0.0_f64, 0.0_f64, 0), 0.0, 0.0_f64);
     let mut reasons: BTreeMap<String, usize> = BTreeMap::new();
     let mut issues = Vec::new();
-    for (index, name, key, outcome) in solved {
-        let (translation, laws) = &asked[index];
+    for (job, ended, outcome) in solved {
+        let (translation, laws) = &asked[job.file];
+        last = last.max(ended);
         let outcome = match outcome {
             Ok(outcome) => outcome,
             Err(why) => {
-                failed += laws.len();
+                failed += job.laws.len();
                 *reasons.entry(why.chars().take(90).collect()).or_default() += 1;
-                for law in laws {
-                    issues.push((*translation, unproven(law, &why)));
+                for &law in &job.laws {
+                    issues.push((*translation, unproven(laws[law], &why)));
                 }
                 continue;
             }
@@ -365,45 +528,80 @@ pub(crate) fn check<'translation>(
         total.context += outcome.parts.context;
         total.build += outcome.parts.build;
         total.solve += outcome.parts.solve;
-        slowest = slowest.max(outcome.slowest);
-        let mut all = true;
-        for (law, ended) in laws.iter().zip(outcome.laws) {
+        total.confirm += outcome.parts.confirm;
+        work += outcome.wall;
+        if outcome.wall > longest.0 {
+            longest = (outcome.wall, outcome.processor, outcome.cases);
+        }
+        if outcome.slowest.all() > slowest.all() {
+            slowest = outcome.slowest;
+        }
+        for (&law, ended) in job.laws.iter().zip(outcome.laws) {
+            let law = laws[law];
             match ended {
-                Ended::Proven => proven += 1,
-                Ended::Broken(values, took) => {
-                    broken += 1;
-                    all = false;
-                    eprintln!("Z3 broken in {took:.3} s with {} values", values.lines().count());
-                    issues.push((*translation, unproven(law, &format!("fails for: {values}"))));
+                Ended::Proven => {
+                    proven += 1;
+                    if let Some(digest) = digests.remove(&law.statement) {
+                        proofs.insert(law.statement.clone(), digest);
+                    }
                 }
-                Ended::Unknown(why, took) => {
+                Ended::Broken(values) => {
+                    broken += 1;
+                    let why = match values {
+                        Some(values) if values.is_empty() => {
+                            bare += 1;
+                            "it takes no value".to_owned()
+                        }
+                        Some(values) => {
+                            shown += 1;
+                            format!("fails for: {values}")
+                        }
+                        None => {
+                            unshown += 1;
+                            "no value of it is confirmed".to_owned()
+                        }
+                    };
+                    issues.push((*translation, unproven(law, &why)));
+                }
+                Ended::Unknown(why) => {
                     unknown += 1;
-                    all = false;
-                    eprintln!("Z3 open after {took:.3} s: {why}");
+                    eprintln!("Z3 open: {why}");
                     issues.push((*translation, unproven(law, &why)));
                 }
             }
-        }
-        if all {
-            proofs.insert(name, key);
         }
     }
     std::fs::write(record, serde_json::to_vec(&proofs).map_err(io::Error::other)?)?;
 
     for (why, count) in reasons {
-        eprintln!("Z3 failed {count} files: {why}");
+        eprintln!("Z3 failed {count} jobs: {why}");
     }
     eprintln!(
-        "Z3 laws: proven {proven}, broken {broken}, open {unknown}, failed {failed} | files asked {} of {} | wall {:.3} s \
-         (declarations {read:.3}, keys {keying:.3}, solving {solving:.3}) | processor {:.3} s | slowest case {slowest:.3} s",
-        work.len(),
+        "Z3 laws: proven {proven}, broken {broken}, open {unknown}, failed {failed} | asked {asking} laws in {} jobs of \
+         {} files | wall {:.3} s (keys {keying:.3}, before solving {serial:.3}, solving {solving:.3}) | processor {:.3} s",
+        jobs.len(),
         asked.len(),
         wall.elapsed().as_secs_f64(),
         processor() - process,
     );
     eprintln!(
-        "Z3 solver threads' processor seconds: assemble {:.3}, unfold {:.3}, build {:.3}, check {:.3}, context {:.3}",
-        total.assemble, total.unfold, total.build, total.solve, total.context,
+        "Z3 threads {workers}: jobs' seconds in all {work:.3}, the last ended at {last:.3}, the longest job {:.3} s wall \
+         and {:.3} s processor for {} cases",
+        longest.0, longest.1, longest.2,
+    );
+    eprintln!(
+        "Z3 solver threads' processor seconds: assemble {:.3}, unfold {:.3}, build {:.3}, check {:.3}, confirm {:.3}, \
+         context {:.3}",
+        total.assemble, total.unfold, total.build, total.solve, total.confirm, total.context,
+    );
+    eprintln!(
+        "Z3 values: shown {shown}, none to show {bare}, not confirmed {unshown} | slowest case {:.3} s (first {:.3}, short \
+         lists {:.3}, full {:.3}, confirm {:.3})",
+        slowest.all(),
+        slowest.first,
+        slowest.short,
+        slowest.full,
+        slowest.confirm,
     );
 
     Ok(issues)

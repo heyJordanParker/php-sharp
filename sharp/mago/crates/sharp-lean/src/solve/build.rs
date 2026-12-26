@@ -54,8 +54,38 @@ struct Pending {
 
 extern "C" fn ignore(_: Ptr, _: c_int) {}
 
+/// One thread's context of Z3, which each of its solvers shares.
+pub(crate) struct Context(Ptr);
+
+impl Context {
+    pub(crate) fn new() -> Context {
+        // SAFETY: each handle comes from the call that makes it.
+        unsafe {
+            let config = Z3_mk_config();
+            Z3_set_param_value(config, c"model".as_ptr(), c"true".as_ptr());
+            let c = Z3_mk_context(config);
+            Z3_del_config(config);
+            Z3_set_error_handler(c, Some(ignore));
+
+            Context(c)
+        }
+    }
+}
+
+impl Drop for Context {
+    fn drop(&mut self) {
+        // SAFETY: no solver of this context outlives it.
+        unsafe { Z3_del_context(self.0) };
+    }
+}
+
 pub(crate) struct Builder {
     c: Ptr,
+    /// The values of the last broken case's constants.
+    values: Vec<(String, Ptr)>,
+    /// Which writing out in full this is, which names its recursive methods apart, and none outside one.
+    full: u32,
+    fulls: u32,
     solver: Ptr,
     sorts: HashMap<String, Ptr>,
     generics: HashMap<String, (Vec<String>, Term)>,
@@ -96,14 +126,10 @@ fn count(items: &[Ptr]) -> c_uint {
 }
 
 impl Builder {
-    pub(crate) fn new() -> Builder {
+    pub(crate) fn new(context: &Context) -> Builder {
         // SAFETY: each handle comes from the call that makes it, and lives as long as the context.
         unsafe {
-            let config = Z3_mk_config();
-            Z3_set_param_value(config, c"model".as_ptr(), c"true".as_ptr());
-            let c = Z3_mk_context(config);
-            Z3_del_config(config);
-            Z3_set_error_handler(c, Some(ignore));
+            let c = context.0;
             let solver = Z3_mk_solver(c);
             Z3_solver_inc_ref(c, solver);
             let sorts = [("Bool", Z3_mk_bool_sort(c)), ("Int", Z3_mk_int_sort(c)), ("String", Z3_mk_string_sort(c))]
@@ -112,6 +138,9 @@ impl Builder {
                 .collect();
 
             Builder {
+                values: Vec::new(),
+                full: 0,
+                fulls: 0,
                 c,
                 solver,
                 sorts,
@@ -799,7 +828,10 @@ impl Builder {
                 let mut parameters = self.bind(&items[2])?;
                 let domain: Vec<Ptr> = parameters.iter().map(|parameter| self.sort_of(*parameter)).collect();
                 let range = self.sort(&items[3], &HashMap::new())?;
-                let symbol = self.symbol(name);
+                let symbol = match self.full {
+                    0 => self.symbol(name),
+                    full => self.symbol(&format!("{name}!full{full}")),
+                };
                 // SAFETY: sorts of this context.
                 let function = unsafe { Z3_mk_rec_func_decl(self.c, symbol, count(&domain), domain.as_ptr(), range) };
                 self.globals.insert(name.to_owned(), Global::Function(function));
@@ -874,6 +906,53 @@ impl Builder {
         Ok(self.check())
     }
 
+    /// Whether the last broken case's values still break it where each method is written out in full for them: its
+    /// constants are fixed to those values, and `definitions` are built again as written, so a method that calls itself
+    /// is its own definition and not a few calls of it. `case` is the case's commands as written.
+    pub(crate) fn confirm(&mut self, definitions: &[Term], case: &[Term]) -> Result<bool, String> {
+        let values = std::mem::take(&mut self.values);
+        let mut confirmed = false;
+        for within in [None, Some(8)] {
+            self.command(&Term::list(vec![Term::atom("pop"), Term::atom("1")]))?;
+            self.command(&Term::list(vec![Term::atom("push"), Term::atom("1")]))?;
+            let globals = self.globals.clone();
+            let written = self.written.clone();
+            self.fulls += 1;
+            self.full = self.fulls;
+            self.within = within;
+            self.limits.clear();
+            let built = definitions.iter().chain(case).try_for_each(|command| self.command(command));
+            self.within = None;
+            self.full = 0;
+            let answer = built.map(|()| {
+                for (name, value) in &values {
+                    if let Some(Global::Constant(constant)) = self.globals.get(name) {
+                        // SAFETY: a constant and a value of its sort, both of this context.
+                        unsafe {
+                            let equal = Z3_mk_eq(self.c, *constant, *value);
+                            Z3_solver_assert(self.c, self.solver, equal);
+                        }
+                    }
+                }
+                for limit in std::mem::take(&mut self.limits) {
+                    // SAFETY: a claim of this context.
+                    unsafe { Z3_solver_assert(self.c, self.solver, limit) };
+                }
+                self.check()
+            });
+            self.globals = globals;
+            self.written = written;
+            match answer? {
+                Answer::Broken(_) => confirmed = true,
+                Answer::Proven => {}
+                Answer::Unknown(_) => continue,
+            }
+            break;
+        }
+
+        Ok(confirmed)
+    }
+
     /// Ends each check after `steps` of the solver's own count, which no clock or load changes.
     pub(crate) fn limit(&mut self, steps: u32) {
         // SAFETY: parameters of this context, given to its solver and released.
@@ -898,14 +977,18 @@ impl Builder {
                     }
                     Z3_model_inc_ref(self.c, model);
                     let mut values = Vec::new();
+                    self.values.clear();
+                    let mut held = Vec::new();
                     for (name, constant) in self.scopes.last().into_iter().flatten() {
                         let mut value = std::ptr::null_mut();
                         if Z3_model_eval(self.c, model, *constant, true, &raw mut value) {
                             let written = text(Z3_ast_to_string(self.c, value)).replace('\n', " ");
                             values.push(format!("{name} = {written}"));
+                            held.push((name.clone(), value));
                         }
                     }
                     Z3_model_dec_ref(self.c, model);
+                    self.values = held;
                     Answer::Broken(values.join("\n"))
                 }
                 _ => {
@@ -923,11 +1006,8 @@ impl Builder {
 
 impl Drop for Builder {
     fn drop(&mut self) {
-        // SAFETY: the solver and then its context, neither used again.
-        unsafe {
-            Z3_solver_dec_ref(self.c, self.solver);
-            Z3_del_context(self.c);
-        }
+        // SAFETY: the solver, not used again.
+        unsafe { Z3_solver_dec_ref(self.c, self.solver) };
     }
 }
 
