@@ -17,6 +17,7 @@ use super::Value;
 use super::closures::variables;
 use super::reads_this;
 use super::reference::declare_shared;
+use super::reference::declare_superglobals;
 use super::script::CLOSURE_PARAMETERS;
 use crate::front::Unsupported;
 use crate::mir;
@@ -223,6 +224,10 @@ impl Front<'_> {
             if inner.checked.is_some() {
                 inner.returned = self.script_classes(hint.as_ref().map(|hint| &hint.hint))?;
             }
+        }
+        if !self.script {
+            let named = std::iter::once(Node::Expression(expression));
+            declare_superglobals(&mut inner, named, &mut statements);
         }
         match expression {
             Expression::ArrowFunction(arrow) => {
