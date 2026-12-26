@@ -72,6 +72,8 @@ env = { AWS_ACCESS_KEY_ID = "app", AWS_SECRET_ACCESS_KEY = "{{ secret }}" }
 S3_UPLOADS_ENDPOINT = "http://127.0.0.1:{{ port }}"
 S3_UPLOADS_KEY = "app"
 S3_UPLOADS_SECRET = "{{ secret }}"
+S3_UPLOADS_BUCKET = "tenants"
+S3_PLATFORM_BUCKET = "platform"
 ```
 
 ```toml
@@ -88,8 +90,12 @@ MERCURE_SUBSCRIBER_JWT_KEY = "{{ secret }}"
 Only its tests use the last two:
 
 ```toml
+[feature.test.conda-dependencies]
+openjdk = "21.*"
+
 [feature.test.services.companies]
-cmd = "docker run --rm -p 127.0.0.1:{{ port }}:8080 -v ./docker/provider-stub:/home/wiremock/mappings:ro wiremock/wiremock:3.13.1"
+cmd = "node_modules/.bin/wiremock --port {{ port }} --root-dir docker/provider-stub"
+depends-on = ["packages"]
 
 [feature.test.services.companies.provides]
 STRIPE_BASE_URL = "http://127.0.0.1:{{ port }}/stripe"
@@ -102,13 +108,14 @@ cmd = "docker run --rm -p 127.0.0.1:{{ port }}:8081 -p 127.0.0.1:{{ port.dns }}:
 provides = { DNS_API = "http://127.0.0.1:{{ port }}", DNS_RESOLVERS = "127.0.0.1:{{ port.dns }}" }
 ```
 
+- **The stand-in for Stripe** is WireMock, from npm, as one more line of that app's `package.json`. Its mappings move into `docker/provider-stub/mappings`.
 - `bun run css`, `VITE_URL` and `DNS_API` stand for that app's own names. The other companies' addresses follow Stripe's.
 - **Goes:** its Compose file, the command that picks ports and makes keys, and the variables of `.env` for the database, Redis, the store and Mercure.
-- **Docker** stays for the tests that need the two stand-ins, because neither program is on conda-forge. The app and all its other tests run without it.
+- **Docker** stays for the domain tests alone, because conda-forge has no PowerDNS, their DNS server. The app and all its other tests run without it.
 - **Its pages** are at `http://testing.localhost:8080`, so it needs no Caddy and no certificate while somebody develops.
 - **Its rehearsal,** with a copy of production's database, stays a command of its own.
 
-I ran the store and Mercure with these commands on a Mac, without Docker, with that app's own Mercure settings. Mercure answered after 1.4 seconds and held 46 MB. The store answered after 7.3 seconds and held 115 MB, on a busy computer.
+I ran the store and Mercure with these commands on a Mac, without Docker, with that app's own Mercure settings. Mercure answered after 1.4 seconds and held 46 MB. The store answered after 7.3 seconds and held 115 MB, on a busy computer. WireMock from npm, on conda-forge's Java, answered after 3.4 seconds and held 160 MB with one mapping.
 
 ## The other one
 

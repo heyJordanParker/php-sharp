@@ -371,6 +371,6 @@ Other projects: our two web apps, as [projects.md](projects.md) says.
 
 ## Revisions
 
-- 5: programs stand once, as in pixi. A service's own variables and the ones it provides are apart. A server can be for the tests alone.
+- 5: programs stand once, as in pixi. A service's own variables and the ones it provides are apart. A server can be for the tests alone. Of the larger app, only the domain tests need Docker.
 - 4: any project fits.
 - 1 to 3: the servers the code names, in a session, as Encore has.
