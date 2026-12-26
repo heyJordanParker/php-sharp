@@ -938,7 +938,10 @@ impl Front<'_, '_> {
             let none = || give(mir::Expression::Null(Type::Object));
             let refused = |problem: Vec<u8>| vec![errors.note(WALK, local(PATH), text(problem)), none()];
             let opened = if sealed.is_empty() {
-                refused(b"an encrypted Secret is read only in the field that holds it, whose name it is encrypted for".into())
+                refused(
+                    b"an encrypted Secret is read only in the field that holds it, whose name it is encrypted for"
+                        .into(),
+                )
             } else {
                 let asked = vec![kept, text(sealed)];
                 let open = mir::Expression::Runtime("sharp_secret_open", Type::Mixed, asked);
@@ -949,11 +952,10 @@ impl Front<'_, '_> {
                     Box::new(mir::Expression::Exception(mir::Exception::InvalidOperation, why())),
                     Box::new(mir::Expression::Exception(mir::Exception::Format, why())),
                 );
-                let unreadable = [b"the encrypted text is not one SHARP_KEYS decrypts for ".as_slice(), sealed].concat();
-                let failed = vec![
-                    when(flag("sharp_secret_unreadable"), refused(unreadable)),
-                    mir::Statement::Throw(thrown),
-                ];
+                let unreadable =
+                    [b"the encrypted text is not one SHARP_KEYS decrypts for ".as_slice(), sealed].concat();
+                let failed =
+                    vec![when(flag("sharp_secret_unreadable"), refused(unreadable)), mir::Statement::Throw(thrown)];
 
                 vec![mir::Statement::Set(plain, open), when(flag("sharp_json_failed"), failed)]
             };

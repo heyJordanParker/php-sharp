@@ -41,10 +41,12 @@ impl Refusal {
                                with `sharp new key`."
                 .to_owned(),
             Refusal::Malformed(entry) => format!("SHARP_KEYS: entry {entry} is not `<id>:<base64 of 32 bytes>`"),
-            Refusal::Outside => "`serialize` writes the stored form of Sharp.Security.Secret, the fields `Json.encode` \
+            Refusal::Outside => {
+                "`serialize` writes the stored form of Sharp.Security.Secret, the fields `Json.encode` \
                                  writes, and a Secret is stored only in a field of a class or struct, whose name its \
                                  encryption is bound to."
-                .to_owned(),
+                    .to_owned()
+            }
             Refusal::Random => "random_bytes(): the system gives no random bytes".to_owned(),
             Refusal::Unreadable => "the encrypted text is not one SHARP_KEYS decrypts".to_owned(),
         }
