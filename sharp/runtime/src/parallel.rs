@@ -22,6 +22,10 @@ const ALONE: Duration = Duration::from_millis(1);
 
 const STACK: usize = 16 << 20;
 
+/// How many runs run now. While one does, compiled code counts holders atomically and takes object numbers here.
+#[unsafe(export_name = "sharp_runs")]
+pub static RUNS: AtomicUsize = AtomicUsize::new(0);
+
 thread_local! {
     /// The list of object numbers the threads of a run share, which is the caller's, or null outside a run.
     static NUMBERS: Cell<*mut c_void> = const { Cell::new(std::ptr::null_mut()) };
@@ -119,7 +123,8 @@ pub unsafe fn each(count: usize, threads: usize, alone: Duration, run: &dyn Fn(u
         }
     };
 
-    // The caller counts atomically before the first thread reads what it holds.
+    // Every thread counts atomically before the first one reads what the caller holds.
+    RUNS.fetch_add(1, Ordering::SeqCst);
     NUMBERS.set(std::ptr::with_exposed_provenance_mut(numbers));
     let roots = std::thread::scope(|scope| {
         let spawn = |_| {
@@ -144,6 +149,8 @@ pub unsafe fn each(count: usize, threads: usize, alone: Duration, run: &dyn Fn(u
     });
     NUMBERS.set(std::ptr::null_mut());
     cycles::keep_roots(roots);
+    // Every thread gave back what it held.
+    RUNS.fetch_sub(1, Ordering::SeqCst);
 
     if let Some((_, thrown)) = first.into_inner().unwrap_or_else(PoisonError::into_inner) {
         sharp_raise(std::ptr::with_exposed_provenance(thrown));

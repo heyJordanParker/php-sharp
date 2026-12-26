@@ -1,4 +1,5 @@
 use std::ffi::c_void;
+use std::sync::Barrier;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -54,4 +55,34 @@ fn the_first_item_that_throws_is_what_the_caller_catches() {
     assert_eq!(&*caught, b"999");
     let held: Vec<i64> = thrown.iter().map(Text::holders).collect();
     assert_eq!(held.iter().sum::<i64>(), i64::try_from(ITEMS).unwrap_or(0) + 1);
+}
+
+#[test]
+fn a_run_that_ends_leaves_another_that_overlaps_it_counted() {
+    let started = Barrier::new(2);
+    let ended = Barrier::new(2);
+    let run = |first: bool| {
+        let shared = Text::new(b"shared".to_vec());
+        let item = |index: usize| {
+            if index == 0 {
+                started.wait();
+                if !first {
+                    ended.wait();
+                    assert!(parallel::RUNS.load(Ordering::SeqCst) >= 1);
+                }
+            }
+            drop(shared.clone());
+        };
+        // SAFETY: each call holds the `string` they share and lets it go.
+        unsafe { parallel::each(ITEMS, cores(), Duration::ZERO, &item) };
+        if first {
+            ended.wait();
+        }
+        assert_eq!(shared.holders(), 1);
+    };
+
+    std::thread::scope(|scope| {
+        scope.spawn(|| run(true));
+        run(false);
+    });
 }

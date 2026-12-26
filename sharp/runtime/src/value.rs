@@ -1466,6 +1466,45 @@ fn with_handles<T>(with: impl FnOnce(*mut Handles) -> T) -> T {
     with(list.cast())
 }
 
+/// A number for a new object, which compiled code asks for while a `parallel()` runs.
+#[unsafe(export_name = "sharp_number_take")]
+pub extern "C" fn take_handle() -> u32 {
+    with_handles(|list| {
+        // SAFETY: no other reference to the list lives.
+        let handles = unsafe { &mut *list };
+        if handles.count == 0 {
+            handles.last += 1;
+
+            handles.last
+        } else {
+            handles.count -= 1;
+            // SAFETY: `back` holds `count` numbers that were given.
+            let slot = unsafe { handles.back.add(handles.count as usize) };
+            // SAFETY: the slot holds the number.
+            unsafe { slot.read() }
+        }
+    })
+}
+
+/// Gives the number of a freed object back, which compiled code asks for while a `parallel()` runs.
+#[unsafe(export_name = "sharp_number_give")]
+pub extern "C" fn give_handle(handle: u32) {
+    with_handles(|list| {
+        // SAFETY: no other reference to the list lives.
+        let handles = unsafe { &*list };
+        if handles.count == handles.room {
+            sharp_handles_grow_list(list);
+        }
+        // SAFETY: as above, and `grow`, which writes the list, has returned.
+        let handles = unsafe { &mut *list };
+        // SAFETY: `back` has room for one more than it holds.
+        let slot = unsafe { handles.back.add(handles.count as usize) };
+        // SAFETY: the slot is inside `back`.
+        unsafe { slot.write(handle) };
+        handles.count += 1;
+    });
+}
+
 /// The flag of a numbered object that a `WeakMap` holds as a key, which compiled code reads as any flag at all.
 const WATCHED: u32 = 1;
 
@@ -1478,23 +1517,7 @@ struct Number {
 
 impl Number {
     fn take() -> Self {
-        let handle = with_handles(|list| {
-            // SAFETY: no other reference to the list lives.
-            let handles = unsafe { &mut *list };
-            if handles.count == 0 {
-                handles.last += 1;
-
-                handles.last
-            } else {
-                handles.count -= 1;
-                // SAFETY: `back` holds `count` numbers that were given.
-                let slot = unsafe { handles.back.add(handles.count as usize) };
-                // SAFETY: the slot holds the number.
-                unsafe { slot.read() }
-            }
-        });
-
-        Self { handle: Cell::new(handle), flags: Cell::new(0) }
+        Self { handle: Cell::new(take_handle()), flags: Cell::new(0) }
     }
 
     const fn none() -> Self {
@@ -1511,20 +1534,7 @@ impl Number {
         if self.flags.replace(0) & WATCHED != 0 {
             crate::classes::weak_map::sharp_weak_freed(handle);
         }
-        with_handles(|list| {
-            // SAFETY: no other reference to the list lives.
-            let handles = unsafe { &*list };
-            if handles.count == handles.room {
-                sharp_handles_grow_list(list);
-            }
-            // SAFETY: as above, and `grow`, which writes the list, has returned.
-            let handles = unsafe { &mut *list };
-            // SAFETY: `back` has room for one more than it holds.
-            let slot = unsafe { handles.back.add(handles.count as usize) };
-            // SAFETY: the slot is inside `back`.
-            unsafe { slot.write(handle) };
-            handles.count += 1;
-        });
+        give_handle(handle);
     }
 }
 

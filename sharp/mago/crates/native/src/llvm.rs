@@ -4,6 +4,7 @@ use std::path::Path;
 
 use inkwell::AddressSpace;
 use inkwell::AtomicOrdering;
+use inkwell::AtomicRMWBinOp;
 use inkwell::FloatPredicate;
 use inkwell::IntPredicate;
 use inkwell::OptimizationLevel;
@@ -945,6 +946,19 @@ struct Layout<'context> {
     cases: Vec<PointerValue<'context>>,
 }
 
+/// Whether a `parallel()` runs now, as sharp/runtime counts them.
+fn running<'context>(
+    context: &'context Context,
+    module: &Module<'context>,
+    builder: &Builder<'context>,
+) -> Result<IntValue<'context>, Failure> {
+    let integer = context.i64_type();
+    let runs = module.get_global("sharp_runs").unwrap_or_else(|| module.add_global(integer, None, "sharp_runs"));
+    let runs = builder.build_load(integer, runs.as_pointer_value(), "")?.into_int_value();
+
+    Ok(builder.build_int_compare(IntPredicate::NE, runs, integer.const_zero(), "")?)
+}
+
 /// The functions that count the holders of an object. Both take the null a slot holds before its first write.
 struct Counting<'context, 'module> {
     context: &'context Context,
@@ -981,9 +995,25 @@ impl<'context, 'module> Counting<'context, 'module> {
             let missing = builder.build_is_null(object, "")?;
             builder.build_conditional_branch(missing, done, counts)?;
             builder.position_at_end(counts);
+            // Threads share objects while a `parallel()` runs, so the count is atomic then.
+            let atomic = context.append_basic_block(function, "atomic");
+            let plain = context.append_basic_block(function, "plain");
+            let counted = context.append_basic_block(function, "counted");
+            builder.build_conditional_branch(running(context, module, &builder)?, atomic, plain)?;
+            let by = integer.const_int(step.cast_unsigned(), true);
+            builder.position_at_end(atomic);
+            let before = builder.build_atomicrmw(AtomicRMWBinOp::Add, object, by, AtomicOrdering::AcquireRelease)?;
+            let shared = builder.build_int_add(before, by, "")?;
+            builder.build_unconditional_branch(counted)?;
+            builder.position_at_end(plain);
             let count = builder.build_load(integer, object, "")?.into_int_value();
-            let count = builder.build_int_add(count, integer.const_int(step.cast_unsigned(), true), "")?;
-            builder.build_store(object, count)?;
+            let own = builder.build_int_add(count, by, "")?;
+            builder.build_store(object, own)?;
+            builder.build_unconditional_branch(counted)?;
+            builder.position_at_end(counted);
+            let count = builder.build_phi(integer, "")?;
+            count.add_incoming(&[(&shared, atomic), (&own, plain)]);
+            let count = count.as_basic_value().into_int_value();
             if step < 0 {
                 let dies = context.append_basic_block(function, "dies");
                 let lives = context.append_basic_block(function, "lives");
@@ -1140,9 +1170,21 @@ fn numbers<'context>(
     let take = module.add_function("take_number", number.fn_type(&[], false), Some(Linkage::Internal));
     let builder = context.create_builder();
     let entry = context.append_basic_block(take, "entry");
+    let shared = context.append_basic_block(take, "shared");
+    let own = context.append_basic_block(take, "own");
     let new = context.append_basic_block(take, "new");
     let back = context.append_basic_block(take, "back");
+    // The threads of a `parallel()` take from one list, which sharp/runtime holds them to in turn.
+    let take_shared = module.add_function("sharp_number_take", number.fn_type(&[], false), None);
+    let give_shared = context.void_type().fn_type(&[number.into()], false);
+    let give_shared = module.add_function("sharp_number_give", give_shared, None);
     builder.position_at_end(entry);
+    builder.build_conditional_branch(running(context, module, &builder)?, shared, own)?;
+    builder.position_at_end(shared);
+    let taken = builder.build_call(take_shared, &[], "")?.try_as_basic_value().basic();
+    let taken = taken.ok_or(Failure::new("a number is missing"))?;
+    builder.build_return(Some(&taken))?;
+    builder.position_at_end(own);
     let highest = builder.build_struct_gep(layout, list, 0, "")?;
     let count = builder.build_struct_gep(layout, list, 1, "")?;
     let given = builder.build_load(number, count, "")?.into_int_value();
@@ -1186,7 +1228,14 @@ fn numbers<'context>(
     builder.position_at_end(watched);
     builder.build_call(freed, &[value.into()], "")?;
     builder.build_unconditional_branch(holds)?;
+    let shared = context.append_basic_block(give, "shared");
+    let own = context.append_basic_block(give, "own");
     builder.position_at_end(holds);
+    builder.build_conditional_branch(running(context, module, &builder)?, shared, own)?;
+    builder.position_at_end(shared);
+    builder.build_call(give_shared, &[value.into()], "")?;
+    builder.build_unconditional_branch(done)?;
+    builder.position_at_end(own);
     let count = builder.build_struct_gep(layout, list, 1, "")?;
     let room = builder.build_struct_gep(layout, list, 2, "")?;
     let given = builder.build_load(number, count, "")?.into_int_value();
