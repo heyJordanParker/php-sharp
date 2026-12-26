@@ -6,6 +6,7 @@ PHP#'s command. It creates, checks, compiles, runs, tests and publishes a PHP# p
 - The commands `sharp --help` lists.
   `sharp test --watch` runs the tests again each time a file changes, and combines with every other option of `sharp test`.
 - sharp.toml, the project's settings.
+  - `cores` and `limit` of a task.
 - .sharp/, the compiled project the runtime reads.
 
 ## Depends on

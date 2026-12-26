@@ -10,7 +10,9 @@
 //! project's autoload folders, name, type and `extra.sharp` read one loaded project and never the file itself.
 
 use std::collections::BTreeMap;
+use std::num::NonZeroU32;
 use std::path::Path;
+use std::time::Duration;
 
 use serde_json::Map;
 use serde_json::Value;
@@ -32,8 +34,8 @@ pub const LOCK: &str = "sharp.lock";
 /// The tables `sharp.toml` takes.
 const TABLES: [&str; 5] = ["workspace", "server", "extension-hosts", "tasks", "container"];
 
-const TASK_KEYS: [&str; 9] =
-    ["args", "clean-env", "cmd", "cwd", "depends-on", "description", "env", "inputs", "outputs"];
+const TASK_KEYS: [&str; 11] =
+    ["args", "clean-env", "cmd", "cores", "cwd", "depends-on", "description", "env", "inputs", "limit", "outputs"];
 
 /// The keys of `sharp.toml`'s `[container]` table.
 const CONTAINER_KEYS: [&str; 9] =
@@ -53,6 +55,10 @@ pub struct Task {
     pub outputs: Vec<String>,
     pub description: Option<String>,
     pub clean_env: bool,
+    /// The cores the task's time is meant for, one when it names none.
+    pub cores: Option<NonZeroU32>,
+    /// The time on an idle computer at which the task is ended.
+    pub limit: Option<Duration>,
 }
 
 #[derive(Debug)]
@@ -763,7 +769,38 @@ fn task(name: &str, value: &toml::Value) -> Result<Task, String> {
         outputs: strings("outputs")?,
         description: string("description")?,
         clean_env,
+        cores: table
+            .get("cores")
+            .map(|value| {
+                value
+                    .as_integer()
+                    .and_then(|cores| u32::try_from(cores).ok())
+                    .and_then(NonZeroU32::new)
+                    .ok_or_else(|| wrong("cores", "a whole number above 0"))
+            })
+            .transpose()?,
+        limit: table
+            .get("limit")
+            .map(|value| {
+                value
+                    .as_str()
+                    .and_then(limit)
+                    .ok_or_else(|| wrong("limit", "a time such as \"500ms\", \"30s\" or \"5m\""))
+            })
+            .transpose()?,
     })
+}
+
+/// A time above 0 written as a whole number of milliseconds, seconds or minutes.
+fn limit(text: &str) -> Option<Duration> {
+    let (number, unit) = text.split_at(text.find(|digit: char| !digit.is_ascii_digit())?);
+    let number = number.parse::<u64>().ok().filter(|number| *number > 0)?;
+    match unit {
+        "ms" => Some(Duration::from_millis(number)),
+        "s" => Some(Duration::from_secs(number)),
+        "m" => number.checked_mul(60).map(Duration::from_secs),
+        _ => None,
+    }
 }
 
 fn string_list(value: &toml::Value) -> Option<Vec<String>> {
