@@ -1485,11 +1485,10 @@ function native_entry(array $file, array $claims): ?array
         return null;
     }
     $contents = preg_replace('~^namespace App;~m', 'namespace App; import Sharp.IO.Console;', $contents, 1);
-    // A program builds no services, so an example class with a constructor of its own runs on the engine only.
-    if (preg_match('~\b' . $class . '\s*\(~', $contents) === 1) {
-        return null;
-    }
-    $contents = preg_replace('~\bclass ' . $class . '\b([^{]*)\{~', "class Commands\\1{\n    public Commands(private Console console) {}\n", $contents, 1);
+    // An example class with a constructor of its own takes the console after what it takes already.
+    $taken = preg_replace('~\bpublic ' . $class . '\s*\(([^\n]*)\)~', 'public Commands($1, private Console console)', $contents, 1, $constructed);
+    $constructor = $constructed === 1 ? '' : "\n    public Commands(private Console console) {}\n";
+    $contents = preg_replace('~\bclass ' . $class . '\b([^{]*)\{~', "class Commands\\1{" . $constructor, $taken, 1);
     $contents = preg_replace('~\bvoid run\(\)~', 'void main()', $contents, 1);
     $contents = preg_replace('~\bOutcome\.ran\(\d+\);~', '', $contents);
     // A program has no lambdas yet, so a claim of a throw catches the class it names around its statement, and records
