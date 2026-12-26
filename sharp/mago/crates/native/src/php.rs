@@ -1980,7 +1980,7 @@ impl<'program> Front<'program> {
                     let set = mir::Expression::SetField(object, id, index, value);
                     statements.push(mir::Statement::Evaluate(set));
                 }
-                None if property.default.is_none() && !self.starts_null(&property) => {
+                None if property.default.is_none() && !property.starts_null() && !self.starts_null(&property) => {
                     body.unset.insert(index);
                 }
                 None => {}
