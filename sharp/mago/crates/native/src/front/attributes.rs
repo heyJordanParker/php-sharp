@@ -470,6 +470,8 @@ fn fallback(default: &Fallback) -> Value {
         Fallback::Text(value) => Value::Text(value.clone()),
         Fallback::EmptyList => Value::List(Vec::new()),
         Fallback::Case(class, case) => Value::Member(class.clone(), case.clone()),
+        // An attribute's argument is a constant, which no default that runs code is.
+        Fallback::Static(..) => Value::Null,
     }
 }
 
