@@ -2132,6 +2132,40 @@ pub extern "C" fn sharp_throwable_or_null(value: Words) -> *const c_void {
     Words::new(value).word as *const c_void
 }
 
+/// What PHP says of a method called on a value that is no object.
+fn no_object(method: &[u8], value: &Mixed) -> String {
+    let given = match value {
+        Mixed::Bool(_) => "bool".to_owned(),
+        value => type_name(value),
+    };
+
+    format!("Call to a member function {}() on {given}", String::from_utf8_lossy(method))
+}
+
+/// The object a method is called on, which PHP refuses where it is none before it works out the call's arguments.
+///
+/// # Safety
+///
+/// `object` points at one value.
+///
+/// # Panics
+///
+/// Panics where PHP throws and the program has no compiled `Error`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_method_target(method: Text, object: *const Words) -> Words {
+    let method = std::mem::ManuallyDrop::new(method);
+    // SAFETY: the caller's contract above.
+    let object = unsafe { &*object }.lent();
+    if !matches!(*object, Mixed::Object(_)) {
+        let why = no_object(&method, &object);
+        assert!(raise(b"error", &why), "{why}");
+
+        return Words::new(Mixed::Null);
+    }
+
+    Words::new((*object).clone())
+}
+
 /// Calls the method of the class of the object, the first argument, from code of the class `from`, or of no class.
 ///
 /// # Panics
@@ -2143,13 +2177,7 @@ pub fn call_method(method: &[u8], arguments: &[Words], from: &[u8]) -> Words {
         return failed(&missing("method", method), arguments);
     };
     if object.tag != crate::mixed::OBJECT {
-        let given = match &*crate::mixed::borrowed(&[object.word, object.tag]) {
-            Mixed::Bool(_) => "bool".to_owned(),
-            given => type_name(given),
-        };
-        let method = String::from_utf8_lossy(method);
-
-        return failed(&format!("Call to a member function {method}() on {given}"), arguments);
+        return failed(&no_object(method, &object.lent()), arguments);
     }
     let slot = [object.word, object.tag];
     let interpreted = match &*crate::mixed::borrowed(&slot) {
