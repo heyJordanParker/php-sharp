@@ -84,11 +84,11 @@ pub(super) const WRITERS: &[(&str, Writer)] = &[
     ("fsockopen(string $hostname, int $port=, &$error_code=, &$error_message=, ?float $timeout=)", fsockopen),
     (
         "stream_socket_client(string $address, &$error_code=, &$error_message=, ?float $timeout=, int $flags=, \
-         ?array $context=)",
+         $context=)",
         stream_socket_client,
     ),
     (
-        "stream_socket_server(string $address, &$error_code=, &$error_message=, int $flags=, ?array $context=)",
+        "stream_socket_server(string $address, &$error_code=, &$error_message=, int $flags=, $context=)",
         stream_socket_server,
     ),
     ("stream_socket_accept($socket, ?float $timeout=, &$peer_name=)", stream_socket_accept),
