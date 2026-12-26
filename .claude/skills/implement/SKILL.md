@@ -65,7 +65,7 @@ This section adds to /build's step 4. Commit each thread's work the moment its D
 3. In your worktree, run `git fetch origin master` and `git rebase --force-rebase --no-keep-empty origin/master`. Send the commit to your test host tree, as [test-host.md](references/test-host.md) says, and run `sharp/bin/check pre-land` there. When your commits change `.github/workflows/sharp.yml`, first run each step they change, with the command, the part names and the environment the workflow uses, on Linux and on the Mac.
 4. Run `git fetch "$SHARP_HOST:lanes/<lane>/tree" +refs/notes/review:refs/notes/<thread id>`, then `sharp/bin/land <thread id> <title>` in the foreground. It pushes `land/<thread id>-<version>-<commit>`, the land branch, and prints the lines that watch its run and push it to `master`. The script alone decides whose turn it is and which version the push gets, so send as soon as your commit is ready, also when a post named another turn or version.
 5. Keep your claim, and start /board's `gh run watch` line in the background.
-6. Once that run passed, run `git push origin <land branch>:master` at once, since every other builder waits for it. You wait for nobody's approval. When master moved first, repeat from step 3.
+6. Once that run passed, run `git push origin origin/<land branch>:master` at once, since every other builder waits for it. You wait for nobody's approval. When master moved first, repeat from step 3.
 7. Then check every Done when line on the `sharp` that run built, and hand the thread over with /build's step 5. When a line fails, fix it from this thread before a release ships it.
 
 When `sharp/bin/land` names a run or a thread ahead of yours, block your thread with
