@@ -400,8 +400,11 @@ fn a_library_runs_the_programs_migrations_add_and_database_update_write() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
     std::fs::create_dir_all(root.join("app/Data")).unwrap();
-    std::fs::write(root.join("sharp.toml"), "[workspace]\nname = \"acme/store\"\nnamespace = \"App\"\nlibrary = true\n")
-        .unwrap();
+    std::fs::write(
+        root.join("sharp.toml"),
+        "[workspace]\nname = \"acme/store\"\nnamespace = \"App\"\nlibrary = true\n",
+    )
+    .unwrap();
     std::fs::write(
         root.join("app/Data/Word.sharp"),
         "namespace App.Data;\n\nimport Sharp.Data.Key;\nimport Sharp.Data.Table;\n\n[Table(\"words\")]\npublic class Word\n{\n    [Key]\n    public late int id { get; private set; }\n\n    public string text { get; set; } = \"\";\n}\n",
@@ -412,11 +415,14 @@ fn a_library_runs_the_programs_migrations_add_and_database_update_write() {
         "namespace App.Data;\n\nimport Sharp.Data.Database;\nimport Sharp.Data.DbContext;\nimport Sharp.Data.DbSet;\n\npublic class AppData : DbContext\n{\n    public AppData(Database database) : super(database) {}\n\n    public DbSet<Word> words => this.set<Word>();\n}\n",
     )
     .unwrap();
-    std::fs::write(
-        root.join("app/Module.sharp"),
-        "namespace App;\n\nimport Sharp.Data.Database;\nimport Sharp.Data.Migrations;\nimport Sharp.Data.SystemSqliteDatabase;\n\nmodule\n{\n    singleton Database = new SystemSqliteDatabase(\"app.db\");\n    transient Migrations = Migrations;\n}\n",
-    )
-    .unwrap();
+    let module = |imports: &str, bindings: &str| {
+        std::fs::write(
+            root.join("app/Module.sharp"),
+            format!("namespace App;\n\nimport Sharp.Data.Database;\n{imports}import Sharp.Data.SystemSqliteDatabase;\n\nmodule\n{{\n    singleton Database = new SystemSqliteDatabase(\"app.db\");\n{bindings}}}\n"),
+        )
+        .unwrap();
+    };
+    module("", "");
     let ran = |arguments: &[&str], program: &str| {
         let output = process::output(
             Command::new(&install.sharp)
@@ -432,6 +438,7 @@ fn a_library_runs_the_programs_migrations_add_and_database_update_write() {
     };
 
     ran(&["migrations", "add", "First"], ".sharp/migrations-add/SharpMigrationsAdd.sharp");
+    module("import Sharp.Data.Migrations;\n", "    transient Migrations = Migrations;\n");
     ran(&["database", "update"], ".sharp/database-update/SharpDatabaseUpdate.sharp");
 }
 
