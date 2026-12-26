@@ -579,6 +579,11 @@ fn emit<'context>(
         }
     }
     let shares = copies.written.iter().any(|copy| copy.get().is_some());
+    if !shares {
+        // No thread of a run frees an exception, so no program without a `parallel()` holds the function that would.
+        let [plain, shared] = exception.drops;
+        shared.replace_all_uses_with(plain);
+    }
     for ((class, layout), described) in program.classes.iter().zip(&mut classes).zip(described) {
         let drop = if shares {
             let header = if class.exception.is_some() { EXCEPTION_HEADER } else { HEADER + u32::from(class.numbered) };
@@ -722,6 +727,8 @@ fn signature<'context>(
 struct ExceptionLayout<'context> {
     object: StructType<'context>,
     table: PointerValue<'context>,
+    /// The function that frees an exception, then the one that does while a `parallel()` runs.
+    drops: [PointerValue<'context>; 2],
 }
 
 impl<'context> ExceptionLayout<'context> {
@@ -753,7 +760,9 @@ impl<'context> ExceptionLayout<'context> {
         table.set_constant(true);
         table.set_linkage(Linkage::Private);
 
-        Ok(Self { object, table: table.as_pointer_value() })
+        let drops = [drop_entry, shared_drop];
+
+        Ok(Self { object, table: table.as_pointer_value(), drops })
     }
 
     /// The function that frees an exception.
