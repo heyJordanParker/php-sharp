@@ -1,3 +1,4 @@
+use mago_database::file::File;
 use mago_phpdoc_syntax::PHPDocParser;
 use mago_phpdoc_syntax::cst::AssertSubject;
 use mago_phpdoc_syntax::cst::Document;
@@ -92,6 +93,17 @@ pub fn apply_common_metadata_flag(flags: &mut MetadataFlags, value: &TagValue<'_
     }
 
     true
+}
+
+pub fn deprecation_text(file: &File, value: &TagValue<'_>) -> Option<Word> {
+    let TagValue::Deprecated(tag) = value else {
+        return None;
+    };
+    let span = tag.description.span;
+    let text = String::from_utf8_lossy(file.contents().get(span.start.offset as usize..span.end.offset as usize)?);
+    let words: Vec<&str> = text.split_whitespace().filter(|part| *part != "*").collect();
+
+    (!words.is_empty()).then(|| word(words.join(" ").as_bytes()))
 }
 
 pub fn for_each_tag_by_ascending_trust<'arena>(

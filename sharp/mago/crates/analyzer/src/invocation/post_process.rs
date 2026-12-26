@@ -117,8 +117,9 @@ pub fn post_invocation_process<'ctx, 'arena>(
                 .with_note(format!(
                     "The {callable_kind_str} {full_callable_name} is marked as deprecated and may be removed or its behavior changed in future versions."
                 ))
-                .with_help(format!(
-                    "Consult the documentation for {full_callable_name} for alternatives or migration instructions."
+                .with_help(metadata.deprecation.map_or_else(
+                    || format!("Consult the documentation for {full_callable_name} for alternatives or migration instructions."),
+                    |text| format!("`@deprecated {text}`"),
                 )),
         );
     }

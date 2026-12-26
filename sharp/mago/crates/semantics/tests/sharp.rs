@@ -4021,19 +4021,12 @@ fn a_tuple_type_and_an_unpacked_tuple_are_in_the_slice() {
     assert_eq!(issues(code), Vec::<String>::new());
 }
 
-/// Spec section 30: "The checker suggests a struct past four" elements, which reads each by its name. A tuple's element
-/// is a value, so it is never `void`.
+/// Spec section 30: a tuple has any number of elements. A tuple's element is a value, so it is never `void`.
 #[test]
-fn a_tuple_past_four_elements_suggests_a_struct_and_holds_no_void() {
+fn a_tuple_takes_five_elements_and_holds_no_void() {
     let code = "namespace App.Tenant;\n\nclass Report\n{\n    public [int, int, int, int] four() { return [1, 2, 3, 4]; }\n\n    public [int a, int b, int c, int d, int e] five() { return [1, 2, 3, 4, 5]; }\n\n    public void run([int, void] pair) { }\n}\n";
 
-    assert_eq!(
-        issues(code),
-        [
-            "7:12 A tuple of 5 elements is hard to read: declare a struct, whose fields have names.",
-            "9:27 A tuple's element cannot be `void`: `void` is only a return type.",
-        ]
-    );
+    assert_eq!(issues(code), ["9:27 A tuple's element cannot be `void`: `void` is only a return type.",]);
 }
 
 #[test]

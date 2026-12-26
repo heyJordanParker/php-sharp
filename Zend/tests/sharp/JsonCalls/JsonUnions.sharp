@@ -18,6 +18,8 @@ public class JsonUnions
     {
         (int|float)? number = 3006;
         List<(int|float)?> numbers = [number];
-        return numbers is List<(float|int)?>;
+        return JsonUnions.opaque(numbers) is List<(float|int)?>;
     }
+
+    private static Any? opaque(Any? value) => value;
 }

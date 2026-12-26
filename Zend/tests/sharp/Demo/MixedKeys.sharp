@@ -24,9 +24,10 @@ public class MixedKeys
         Map<string|Standing, int> tally = MixedKeys.tally("active");
         List<string> lines = [];
         for (const [key, n] of tally) {
-            if (key is Standing status) {
+            const Any? held = key;
+            if (held is Standing status) {
                 lines.add("the case " + status.name);
-            } else if (key is string text) {
+            } else if (held is string text) {
                 lines.add("the string " + text);
             }
         }
