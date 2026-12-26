@@ -58,6 +58,17 @@ zend_string *sharp_mb_buf_finish(mb_convert_buf *buffer)
 	return result;
 }
 
+/* What an encoding writes at the end of no text at all, which `mb_fast_convert` leaves out. */
+zend_string *sharp_mb_ended(const mbfl_encoding *to)
+{
+	mb_convert_buf buffer;
+
+	mb_convert_buf_init(&buffer, 0, '?', MBFL_OUTPUTFILTER_ILLEGAL_MODE_CHAR);
+	to->from_wchar(NULL, 0, &buffer, true);
+
+	return mb_convert_buf_result(&buffer, to);
+}
+
 static size_t width_of(uint32_t code)
 {
 	unsigned int low = 0, high = sizeof(mbfl_eaw_table) / sizeof(mbfl_eaw_table[0]);
