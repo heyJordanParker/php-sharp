@@ -4,6 +4,7 @@ use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::ops::Range;
 
+use crate::DEPRECATION;
 use crate::ValueError;
 use crate::Warn;
 use crate::mbstring::ValueError as RangeError;
@@ -737,7 +738,7 @@ pub fn array_pop(array: &mut Array) -> Mixed {
 fn offset_of(value: &Mixed, warn: &mut Warn<'_>) -> Key {
     match value {
         Mixed::Null => {
-            warn("Using null as an array offset is deprecated, use an empty string instead");
+            warn(&format!("{DEPRECATION}Using null as an array offset is deprecated, use an empty string instead"));
             key_of(&Text::new(Vec::new()))
         }
         Mixed::Bool(flag) => Key::Word(i64::from(*flag)),
@@ -950,7 +951,7 @@ fn end_of(value: &Mixed, argument: usize, name: &str, warn: &mut Warn<'_>) -> Re
         }
         Mixed::Null => {
             warn(&format!(
-                "range(): Passing null to parameter #{argument} (${name}) of type string|int|float is deprecated"
+                "{DEPRECATION}range(): Passing null to parameter #{argument} (${name}) of type string|int|float is deprecated"
             ));
             Ok(End::Int(0))
         }
