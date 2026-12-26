@@ -639,6 +639,182 @@ public class Rule
     assert_eq!(log, "yes no no no\n", "{}", printed(&built));
 }
 
+/// A check that calls every method of its file's analysis and of the codebase that asks the compiler.
+const CHECK_ASKING_THE_COMPILER: &str = r#"namespace App.Checks;
+
+import Sharp.Analysis.Analyzer.FileAnalysisRequirement;
+import Sharp.Analysis.Analyzer.Metadata.MemberIdentifier;
+import Sharp.Analysis.Analyzer.NodeAnalysisContext;
+import Sharp.Analysis.Analyzer.NodeAnalysisHook;
+import Sharp.Analysis.Reporting.Issue;
+import Sharp.Analysis.Reporting.Level;
+import Sharp.Analysis.Syntax.NodeKind;
+import Sharp.Analysis.Types.FunctionLikeIdentifier;
+import Sharp.Analysis.Types.FunctionLikeKind;
+
+public class AsksTheCompiler : NodeAnalysisHook
+{
+    public List<NodeKind> targets => [NodeKind.Program];
+
+    public List<FileAnalysisRequirement> requirements => [];
+
+    public void analyze(NodeAnalysisContext context)
+    {
+        const analysis = context.analysis;
+        analysis.sourceFile();
+        analysis.expressionType(context.node);
+        analysis.multipleExpressionTypes([context.node]);
+        analysis.allExpressionTypes();
+        analysis.inferredReturnTypes();
+        analysis.inferredYieldKeyTypes();
+        analysis.inferredYieldValueTypes();
+
+        const codebase = context.codebase;
+        const name = "App\\Order";
+        const names = [name];
+        const member = new MemberIdentifier(name, "total");
+        const members = [member];
+        const identifier = new FunctionLikeIdentifier(FunctionLikeKind.Method, "total", name);
+        codebase.parse("parsed.php", "<?php");
+        codebase.classExists(name);
+        codebase.checkMultipleClassesExist(names);
+        codebase.interfaceExists(name);
+        codebase.checkMultipleInterfacesExist(names);
+        codebase.traitExists(name);
+        codebase.checkMultipleTraitsExist(names);
+        codebase.enumExists(name);
+        codebase.checkMultipleEnumsExist(names);
+        codebase.classLikeExists(name);
+        codebase.checkMultipleClassLikesExist(names);
+        codebase.classOrTraitExists(name);
+        codebase.checkMultipleClassesOrTraitsExist(names);
+        codebase.classOrInterfaceExists(name);
+        codebase.checkMultipleClassesOrInterfacesExist(names);
+        codebase.namespaceExists("App");
+        codebase.checkMultipleNamespacesExist(["App"]);
+        codebase.classNames();
+        codebase.interfaceNames();
+        codebase.traitNames();
+        codebase.enumNames();
+        codebase.directClassDescendants(name);
+        codebase.multipleDirectClassDescendants(names);
+        codebase.classDescendants(name);
+        codebase.multipleClassDescendants(names);
+        codebase.classAncestors(name);
+        codebase.multipleClassAncestors(names);
+        codebase.class(name);
+        codebase.multipleClasses(names);
+        codebase.interface(name);
+        codebase.multipleInterfaces(names);
+        codebase.trait(name);
+        codebase.multipleTraits(names);
+        codebase.enum(name);
+        codebase.multipleEnums(names);
+        codebase.classLike(name);
+        codebase.multipleClassLikes(names);
+        codebase.function(name);
+        codebase.functionExists(name);
+        codebase.checkMultipleFunctionsExist(names);
+        codebase.functionNames();
+        codebase.multipleFunctions(names);
+        codebase.functionLike(identifier);
+        codebase.multipleFunctionLikes([identifier]);
+        codebase.method(name, "total");
+        codebase.methodExists(name, "total");
+        codebase.checkMultipleMethodsExist(members);
+        codebase.declaringMethod(name, "total");
+        codebase.multipleDeclaringMethods(members);
+        codebase.multipleMethods(members);
+        codebase.findMethods(className: name);
+        codebase.constant(name);
+        codebase.constantExists(name);
+        codebase.checkMultipleConstantsExist(names);
+        codebase.constantNames();
+        codebase.multipleConstants(names);
+        codebase.property(name, "total");
+        codebase.propertyExists(name, "total");
+        codebase.checkMultiplePropertiesExist(members);
+        codebase.multipleProperties(members);
+        codebase.declaringProperty(name, "total");
+        codebase.multipleDeclaringProperties(members);
+        codebase.magicProperty(name, "total");
+        codebase.magicPropertyExists(name, "total");
+        codebase.checkMultipleMagicPropertiesExist(members);
+        codebase.multipleMagicProperties(members);
+        codebase.declaringMagicProperty(name, "total");
+        codebase.multipleDeclaringMagicProperties(members);
+        codebase.classConstant(name, "total");
+        codebase.classConstantExists(name, "total");
+        codebase.checkMultipleClassConstantsExist(members);
+        codebase.multipleClassConstants(members);
+        codebase.enumCase(name, "total");
+        codebase.enumCaseExists(name, "total");
+        codebase.checkMultipleEnumCasesExist(members);
+        codebase.multipleEnumCases(members);
+        const found = codebase.classLikeNames().count();
+        context.report(Level.Warning, "asked", Issue.new(`the check found ${found} types`, context.node.span));
+    }
+}
+"#;
+
+/// An extension host that runs the app's PHP# check.
+const HOST_OF_A_PHP_SHARP_CHECK: &str = r#"<?php
+
+declare(strict_types=1);
+
+use Sharp\Analysis\Analyzer\Plugin;
+use Sharp\Analysis\Analyzer\PluginDefinition;
+use Sharp\Analysis\Analyzer\PluginRegistry;
+use Sharp\Analysis\Extension;
+use Sharp\Analysis\Worker;
+
+final class RunsTheCheck implements Plugin
+{
+    public PluginDefinition $definition { get
+    {
+        return new PluginDefinition('runs-the-check', 'Runs the check', 'Runs App\Checks\AsksTheCompiler.');
+    } }
+
+    public function register(PluginRegistry $registry): void
+    {
+        require_once dirname(__DIR__, 2) . '/app/Checks/AsksTheCompiler.sharp';
+        $registry->registerNodeAnalysisHook(new \App\Checks\AsksTheCompiler());
+    }
+}
+
+(new Worker(new Extension('checks', 'Checks', '0.0.0', analyzerPlugins: [new RunsTheCheck()])))->run();
+"#;
+
+/// A question to the compiler has no effect, so a check, which is pure, may ask every one.
+#[test]
+fn a_check_asks_the_compiler_every_question_and_runs_in_the_build() {
+    common::require_php_sdk(Path::new(env!("CARGO_MANIFEST_DIR")));
+    let directory = lawful_project(&[("app/Checks/AsksTheCompiler.sharp", CHECK_ASKING_THE_COMPILER)]);
+    let root = directory.path();
+    host_at(root, "checks", "app/Checks/host.php", HOST_OF_A_PHP_SHARP_CHECK);
+
+    let built = analyze_with_cache(root, tempfile::tempdir().unwrap().path());
+
+    assert!(built.status.success(), "{}", printed(&built));
+    assert!(printed(&built).contains("the check found"), "{}", printed(&built));
+}
+
+#[test]
+fn a_check_that_reads_a_file_is_still_refused() {
+    common::require_php_sdk(Path::new(env!("CARGO_MANIFEST_DIR")));
+    let check = CHECK_ASKING_THE_COMPILER
+        .replace("public class AsksTheCompiler : NodeAnalysisHook\n{\n", "public class AsksTheCompiler : NodeAnalysisHook\n{\n    public AsksTheCompiler(private Files files) {}\n\n")
+        .replace("import Sharp.Analysis.Types.FunctionLikeIdentifier;\n", "import Sharp.Analysis.Types.FunctionLikeIdentifier;\nimport Sharp.IO.Files;\n")
+        .replace("        const analysis = context.analysis;\n", "        this.files.read(\"composer.json\");\n        const analysis = context.analysis;\n");
+    let directory = lawful_project(&[("app/Checks/AsksTheCompiler.sharp", &check)]);
+
+    let built = analyze_with_cache(directory.path(), tempfile::tempdir().unwrap().path());
+
+    assert!(!built.status.success(), "{}", printed(&built));
+    assert!(printed(&built).contains("error[incompatible-effects]"), "{}", printed(&built));
+    assert!(printed(&built).contains("Files"), "{}", printed(&built));
+}
+
 /// A Roslyn source generator sees the compilation's symbols, and a Kotlin compiler plugin sees the module's own
 /// classes, so a host sees each PHP# file compiled from its current source, on a fresh tree and after an edit. The
 /// hosts' compile lives outside the project, and `sharp build` compiles the project's `.sharp` folder from the same
