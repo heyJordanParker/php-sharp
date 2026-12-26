@@ -29,10 +29,10 @@ fi
 cd "$root/sharp/mago"
 
 # Builds one library a native program links: the runtime, the interpreter with the runtime, which a program that evals
-# links in the runtime's place, or sharp/runtime/web, which holds the HTTP server of a web program. Each has a target
-# folder of its own, so no build waits on another's lock.
+# links in the runtime's place, or sharp/runtime/web, which holds the HTTP server of a web program. They share one target
+# folder, so each crate two of them hold compiles once.
 build_library() {
-  local target="$build/native-$1" archive
+  local target="$build/native-library" archive
   case $1 in
     runtime)
       cargo rustc -p sharp-runtime --lib --crate-type staticlib --target-dir "$target" ${runtime_target[@]+"${runtime_target[@]}"}
