@@ -1279,7 +1279,7 @@ pub fn copied(value: &Mixed) -> Option<Mixed> {
     let Mixed::Object(object) = value else {
         return None;
     };
-    if let Some(copy) = date_time::cloned(object) {
+    if let Some(copy) = date_time::cloned(object).or_else(|| hash_context::cloned(value)) {
         return Some(copy);
     }
     if let Some(properties) = object.properties() {
