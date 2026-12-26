@@ -167,6 +167,8 @@ mod text {
     use crate::secret;
     use crate::secret::Refusal;
     use crate::string;
+    use crate::value::Key;
+    use crate::value::Keyed;
     use crate::value::List;
     use crate::value::Slot;
     use crate::value::Text;
@@ -660,6 +662,65 @@ mod text {
         let found = quietly(|warn| pcre::preg_match(&pattern, &subject, warn).map(|found| found.is_some()));
 
         found.map_or(-1, i64::from)
+    }
+
+    thread_local! {
+        /// What the thread's last `sharp_preg_match_groups` or `sharp_preg_match_sets` matched, until it is taken.
+        static GROUPS: Cell<Option<Keyed>> = const { Cell::new(None) };
+        static SETS: Cell<Option<List<Keyed>>> = const { Cell::new(None) };
+    }
+
+    /// A match as PHP's `$matches` holds it: each group under its name and its number, then the last `(*MARK)` passed.
+    fn matched(found: &pcre::Matches<'_>) -> Keyed {
+        let text = |bytes: &[u8]| Mixed::String(Text::new(bytes.to_vec())).into_slot();
+        let mut groups = Keyed::new(true);
+        for (number, group) in (0..).zip(&found.groups) {
+            let value = group.value.unwrap_or_default();
+            if let Some(name) = &group.name {
+                let name = Key::Text(Text::new(name.to_vec()));
+                // Where two groups share a name, an unmatched one leaves the name's earlier value.
+                if group.value.is_some() || groups.find(&name).is_none() {
+                    groups.put(name, text(value));
+                }
+            }
+            groups.put(Key::Word(number), text(value));
+        }
+        if let Some(mark) = &found.mark {
+            groups.put(Key::Text(Text::new(b"MARK".to_vec())), text(mark));
+        }
+
+        groups
+    }
+
+    /// `preg_match` with its `$matches`, which `sharp_preg_matched` gives: 1 or 0, or -1 where PHP gives `false`.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_preg_match_groups(pattern: Taken, subject: Taken) -> i64 {
+        let found = quietly(|warn| pcre::preg_match(&pattern, &subject, warn));
+        let groups = found.as_ref().ok().and_then(Option::as_ref);
+        GROUPS.set(Some(groups.map_or_else(|| Keyed::new(true), matched)));
+
+        found.map_or(-1, |found| i64::from(found.is_some()))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_preg_matched() -> Keyed {
+        GROUPS.take().unwrap_or_else(|| Keyed::new(true))
+    }
+
+    /// `preg_match_all` with `PREG_SET_ORDER`, whose `$matches` `sharp_preg_sets` gives: how many, or -1 where PHP
+    /// gives `false`.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_preg_match_sets(pattern: Taken, subject: Taken) -> i64 {
+        let found = quietly(|warn| pcre::preg_match_all(&pattern, &subject, warn));
+        let sets = found.as_ref().map(|found| found.iter().map(matched).collect::<Vec<_>>()).unwrap_or_default();
+        SETS.set(Some(List::new(sets)));
+
+        found.map_or(-1, |found| i64::try_from(found.len()).unwrap_or(i64::MAX))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_preg_sets() -> List<Keyed> {
+        SETS.take().unwrap_or_else(|| List::new(Vec::new()))
     }
 
     /// The parts, or null where PHP gives `false`.
