@@ -180,17 +180,21 @@ pub(super) const MULTIBYTE: &[(&str, Function)] = &[
         let Some(kind) = given(a, 0).map(bytes) else {
             return Ok(Mixed::Bool(false));
         };
-        let [kind] = kind[..] else {
+        let unlisted = || {
             let why = "mb_http_input(): Argument #1 ($type) must be one of \"G\", \"P\", \"C\", \"S\", \"I\", or \"L\"";
 
-            return Err((b"ValueError", why.to_owned()));
+            (b"ValueError".as_slice(), why.to_owned())
+        };
+        let [kind] = kind[..] else {
+            return Err(unlisted());
         };
 
-        Ok(match kind.to_ascii_uppercase() {
-            b'I' => Mixed::Array(Array::list([Mixed::text(b"UTF-8")])),
-            b'L' => Mixed::text(b"UTF-8"),
-            _ => Mixed::Bool(false),
-        })
+        match kind.to_ascii_uppercase() {
+            b'G' | b'P' | b'C' | b'S' => Ok(Mixed::Bool(false)),
+            b'I' => Ok(Mixed::Array(Array::list([Mixed::text(b"UTF-8")]))),
+            b'L' => Ok(Mixed::text(b"UTF-8")),
+            _ => Err(unlisted()),
+        }
     }),
     ("mb_decode_mimeheader(string $string)", |a| Ok(written(mbstring::mb_decode_mimeheader(&bytes(at(a, 0)))))),
     ("mb_substitute_character(string|int|null $substitute_character=)", |a| {
