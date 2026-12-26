@@ -383,6 +383,10 @@ pub enum Exception {
     Io,
     /// PHP's `Exception`, which a program's own exception class extends to be none of the others.
     Base,
+    /// PHP's `Error`.
+    Error,
+    /// PHP's `TypeError`.
+    Type,
 }
 
 impl Exception {
@@ -398,7 +402,7 @@ impl Exception {
         Self::ALL.len() as u64 + class.0 as u64
     }
 
-    pub const ALL: [Exception; 8] = [
+    pub const ALL: [Exception; 10] = [
         Exception::Argument,
         Exception::ArgumentOutOfRange,
         Exception::InvalidOperation,
@@ -407,6 +411,8 @@ impl Exception {
         Exception::Overflow,
         Exception::Io,
         Exception::Base,
+        Exception::Error,
+        Exception::Type,
     ];
 
     #[must_use]
@@ -420,6 +426,8 @@ impl Exception {
             Exception::Overflow => "OverflowException",
             Exception::Io => "IOException",
             Exception::Base => "Exception",
+            Exception::Error => "Error",
+            Exception::Type => "TypeError",
         }
     }
 }
@@ -522,8 +530,6 @@ pub enum Expression {
     Caused(Box<Expression>, Box<Expression>),
     /// The exception that caused it, or null.
     ExceptionPrevious(Box<Expression>),
-    /// Whether the exception, which is not null, is of a type one of the tags names.
-    ExceptionIs(Box<Expression>, Vec<u64>),
     /// The name of the exception's class, as PHP# writes it, a `string`.
     ExceptionClass(Box<Expression>),
     /// The one object that holds the statics of a class, whose fields are zero or null until they are set.
