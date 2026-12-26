@@ -9119,14 +9119,18 @@ impl<'program, 'check> Front<'program, 'check> {
                 return self.created(body, expression, of.value, values.value);
             }
             if self.names_internal(object)
-                && name.value == b"read"
+                && matches!(name.value, b"read" | b"readProperty")
                 && let [Argument::Positional(receiver), Argument::Positional(class), Argument::Positional(member)] =
                     arguments.arguments.as_slice()
             {
-                return self.value_read(body, [receiver.value, class.value, member.value]);
+                return self.value_read(
+                    body,
+                    [receiver.value, class.value, member.value],
+                    name.value == b"readProperty",
+                );
             }
             if self.names_internal(object)
-                && name.value == b"write"
+                && matches!(name.value, b"write" | b"fill")
                 && let [
                     Argument::Positional(receiver),
                     Argument::Positional(class),
@@ -9134,7 +9138,9 @@ impl<'program, 'check> Front<'program, 'check> {
                     Argument::Positional(value),
                 ] = arguments.arguments.as_slice()
             {
-                return self.value_written(body, [receiver.value, class.value, member.value, value.value]);
+                let values = [receiver.value, class.value, member.value, value.value];
+
+                return self.value_written(body, values, name.value == b"fill");
             }
             if self.names_internal(object)
                 && matches!(name.value, b"backingType" | b"variants")
