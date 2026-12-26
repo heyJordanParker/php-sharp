@@ -17094,6 +17094,10 @@ ZEND_FUNCTION(Sharp_Internal_runCommand)
 {
 	ZEND_PARSE_PARAMETERS_NONE();
 
+	if (Z_TYPE(SHARP_G(route_endpoint)) != IS_ARRAY) {
+		zend_throw_error(NULL, "No command is recorded to run");
+		RETURN_THROWS();
+	}
 	sharp_command_run(return_value);
 }
 
