@@ -3,6 +3,7 @@ use mago_codex::metadata::property::PropertyMetadata;
 use mago_codex::ttype::atomic::TAtomic;
 use mago_codex::ttype::atomic::array::TArray;
 use mago_codex::ttype::union::TUnion;
+use mago_names::ENTITY_COLUMN;
 use mago_names::ENTITY_FOREIGN_KEY;
 use mago_names::ENTITY_KEY;
 use mago_names::ENTITY_PRIMARY_KEY;
@@ -90,12 +91,14 @@ fn entity_problems(context: &Context<'_, '_>, class: &ClassLikeMetadata) -> Vec<
     let entity = short_name(&class.original_name.to_string());
     let mut problems = Vec::new();
 
-    if !class.has_attribute(codebase, word(ENTITY_TABLE)) {
+    let table_class = codebase.table_class(class);
+    if table_class.is_none() {
         let table = format!("{}s", entity.to_lowercase());
         problems.push(format!("`{entity}` has no `[Table]`. Name its table: `[Table(\"{table}\")]`."));
     }
 
-    let primary: Vec<&[u8]> = class
+    let primary: Vec<&[u8]> = table_class
+        .unwrap_or(class)
         .attributes
         .iter()
         .find(|attribute| codebase.class_key(attribute.name) == codebase.class_key(word(ENTITY_PRIMARY_KEY)))
@@ -108,7 +111,12 @@ fn entity_problems(context: &Context<'_, '_>, class: &ClassLikeMetadata) -> Vec<
         })
         .unwrap_or_default();
     let mut keys: Vec<(String, &PropertyMetadata)> = Vec::new();
-    for (name, property) in class.properties.iter() {
+    // A class of a table that a family shares inherits its key from the class that names the table.
+    let inherited = table_class
+        .filter(|table| table.name != class.name)
+        .into_iter()
+        .flat_map(|table| table.properties.iter().filter(|(name, _)| !class.properties.contains_key(name)));
+    for (name, property) in class.properties.iter().chain(inherited) {
         let name = property_name(name);
         if property.flags.is_static() {
             continue;
@@ -168,7 +176,7 @@ fn entity_problems(context: &Context<'_, '_>, class: &ClassLikeMetadata) -> Vec<
         let target = bare
             .get_single_named_object()
             .and_then(|named| codebase.get_class_like(named.name))
-            .filter(|target| target.has_attribute(codebase, word(ENTITY_TABLE)));
+            .filter(|target| codebase.table_class(target).is_some());
         let Some(target) = target else {
             problems.push(format!(
                 "`[ForeignKey]` goes on a `late` relation to an entity. `{entity}.{name}` is {} `{}`.",
@@ -185,7 +193,9 @@ fn entity_problems(context: &Context<'_, '_>, class: &ClassLikeMetadata) -> Vec<
             class.properties.iter().find(|(candidate, _)| property_name(candidate).as_bytes() == column).and_then(
                 |(_, candidate)| candidate.type_metadata.as_ref().map(|metadata| (&metadata.type_union, candidate)),
             );
-        let key_type = target
+        let key_type = codebase
+            .table_class(target)
+            .unwrap_or(target)
             .properties
             .iter()
             .find(|(_, candidate)| !candidate.flags.is_static() && candidate.has_attribute(codebase, word(ENTITY_KEY)))
@@ -205,6 +215,69 @@ fn entity_problems(context: &Context<'_, '_>, class: &ClassLikeMetadata) -> Vec<
         }
     }
 
+    if let Some(table) = table_class.filter(|table| table.is_tagged()) {
+        problems.extend(family_problems(context, table));
+    }
+
+    problems
+}
+
+/// What no table can hold among the classes of the family `table`, one table: a class that names a table of its own,
+/// and two classes whose properties of one column differ in type.
+fn family_problems(context: &Context<'_, '_>, table: &ClassLikeMetadata) -> Vec<String> {
+    let codebase = context.codebase;
+    let family = short_name(&table.original_name.to_string());
+    let table_name = table
+        .attributes
+        .iter()
+        .find(|attribute| codebase.class_key(attribute.name) == codebase.class_key(word(ENTITY_TABLE)))
+        .and_then(|attribute| codebase.attribute_text(attribute, 0, b"name"))
+        .map(|name| String::from_utf8_lossy(name).into_owned())
+        .unwrap_or_default();
+    let mut problems = Vec::new();
+    let mut columns: Vec<(String, String, String)> = Vec::new();
+    for (_, variant) in codebase.row_classes(table) {
+        let class = short_name(&variant.original_name.to_string());
+        if variant.name != table.name && variant.has_attribute(codebase, word(ENTITY_TABLE)) {
+            problems.push(format!(
+                "`{class}` names a table of its own, and `{family}` already names `{table_name}`. Remove one."
+            ));
+        }
+        for (name, property) in variant.properties.iter() {
+            let name = property_name(name);
+            let computed = property.flags.is_virtual_property() && !property.hooks.contains_key(&word("set"));
+            let Some(union) = property.type_metadata.as_ref().map(|metadata| &metadata.type_union) else {
+                continue;
+            };
+            if property.flags.is_static() || property.flags.is_field() || computed {
+                continue;
+            }
+            let column = property
+                .attributes
+                .iter()
+                .find(|attribute| codebase.class_key(attribute.name) == codebase.class_key(word(ENTITY_COLUMN)))
+                .and_then(|attribute| codebase.attribute_text(attribute, 0, b"name"))
+                .map_or_else(|| name.clone(), |column| String::from_utf8_lossy(column).into_owned());
+            let bare = if union.is_nullable() { union.to_non_nullable() } else { union.clone() };
+            let held = display_sharp_type(context, &bare);
+            let written = format!("`{class}.{name}`");
+            match columns.iter().find(|(known, ..)| *known == column) {
+                Some((_, first, known)) if *known != held => {
+                    let problem = format!(
+                        "{first} is {} `{known}` and {written} {} `{held}`, in one column. Name another: [Column(\"…\")].",
+                        article(known),
+                        article(&held),
+                    );
+                    if !problems.contains(&problem) {
+                        problems.push(problem);
+                    }
+                }
+                Some(_) => {}
+                None => columns.push((column, written, held)),
+            }
+        }
+    }
+
     problems
 }
 
@@ -214,11 +287,11 @@ fn is_unstored_collection(context: &Context<'_, '_>, union: &TUnion) -> bool {
     let codebase = context.codebase;
     let bare = if union.is_nullable() { union.to_non_nullable() } else { union.clone() };
     match bare.get_single() {
-        TAtomic::Array(TArray::List(list)) => !list
+        TAtomic::Array(TArray::List(list)) => list
             .element_type
             .get_single_named_object()
             .and_then(|named| codebase.get_class_like(named.name))
-            .is_some_and(|element| element.has_attribute(codebase, word(ENTITY_TABLE))),
+            .is_none_or(|element| codebase.table_class(element).is_none()),
         TAtomic::Array(_) => true,
         _ => false,
     }

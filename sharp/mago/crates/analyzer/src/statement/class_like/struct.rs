@@ -12,6 +12,7 @@ use mago_codex::ttype::atomic::scalar::TScalar;
 use mago_codex::ttype::get_array_parameters;
 use mago_codex::ttype::template::inferred_type_replacer;
 use mago_codex::ttype::union::TUnion;
+use mago_names::ENTITY_TABLE;
 use mago_reporting::Annotation;
 use mago_reporting::Issue;
 use mago_span::HasSpan;
@@ -398,7 +399,27 @@ fn check_variant(context: &mut Context<'_, '_>, family: &ClassLikeMetadata, vari
             .with_help("Remove the `[Key]`, and change the value to store the case under another name."),
         );
     }
+    let table = family
+        .attributes
+        .iter()
+        .find(|attribute| codebase.class_key(attribute.name) == codebase.class_key(word(ENTITY_TABLE)))
+        .and_then(|attribute| codebase.attribute_text(attribute, 0, b"name"));
     let Some(written) = codebase.variant_name(variant) else {
+        if let Some(table) = table {
+            let (class, family) = (variant_name.to_string(), family_name.to_string());
+            let short = class.strip_suffix(&family).filter(|short| !short.is_empty());
+            context.collector.report_with_code(
+                IssueCode::InvalidStruct,
+                Issue::error(format!(
+                    "`{variant_name}` is a class of the table `{}` and has no key. Name it: [Key(\"{}\")].",
+                    BytesDisplay(table),
+                    short.unwrap_or(&class).to_lowercase()
+                ))
+                .with_annotation(Annotation::primary(name).with_message("Declared here.")),
+            );
+
+            return;
+        }
         context.collector.report_with_code(
             IssueCode::InvalidStruct,
             Issue::error(format!("`{variant_name}` is a variant of `{family_name}` and gives no name for it."))
@@ -414,7 +435,19 @@ fn check_variant(context: &mut Context<'_, '_>, family: &ClassLikeMetadata, vari
         .variants(family)
         .into_iter()
         .find(|(other, other_variant)| *other == Some(written) && other_variant.name != variant.name);
-    if let Some((_, twin)) = twin {
+    if let Some((_, twin)) = twin
+        && table.is_some()
+    {
+        context.collector.report_with_code(
+            IssueCode::InvalidStruct,
+            Issue::error(format!(
+                "`{}` and `{variant_name}` both have the key `{}`. Each class of a table has its own.",
+                display_class_like_name(context, twin.original_name),
+                BytesDisplay(written)
+            ))
+            .with_annotation(Annotation::primary(named_at).with_message("Named here.")),
+        );
+    } else if let Some((_, twin)) = twin {
         context.collector.report_with_code(
             IssueCode::InvalidStruct,
             Issue::error(format!(
