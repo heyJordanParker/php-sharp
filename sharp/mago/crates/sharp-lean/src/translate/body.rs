@@ -436,17 +436,15 @@ impl<'body, 'program> Body<'body, 'program> {
                         let valid = self.valid(Some(element), &held)?;
                         Some(all_elements(&held, value, &valid))
                     }
-                    ("Map", [_, element]) => {
-                        let held = self.fresh();
-                        let distinct = smt::map_distinct(value);
-                        Some(match self.valid(Some(element), &held) {
-                            Some(valid) => {
-                                let values = format!("(Map.values {value})");
-
-                                format!("(and {distinct} {})", all_elements(&held, &values, &valid))
+                    ("Map", [key, element]) => {
+                        let mut parts = vec![smt::map_distinct(value)];
+                        for (side, hint) in [("Map.keys", key), ("Map.values", element)] {
+                            let held = self.fresh();
+                            if let Some(valid) = self.valid(Some(hint), &held) {
+                                parts.push(all_elements(&held, &format!("({side} {value})"), &valid));
                             }
-                            None => distinct,
-                        })
+                        }
+                        Some(smt::all(&parts))
                     }
                     _ => None,
                 };
@@ -456,6 +454,10 @@ impl<'body, 'program> Body<'body, 'program> {
             Hint::Identifier(identifier) if !self.checked.names().is_type_parameter(identifier) => {
                 let class = word(self.checked.names().get(identifier));
                 self.case_enum(class).unwrap_or(class)
+            }
+            Hint::Integer(_) => {
+                let range = format!("(<= (- 9223372036854775808) {value}) (<= {value} 9223372036854775807)");
+                return Some(format!("(and {range})"));
             }
             _ => return None,
         };

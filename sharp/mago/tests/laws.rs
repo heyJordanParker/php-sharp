@@ -3415,6 +3415,19 @@ fn compile_proves_a_law_over_mutual_recursion() {
     );
 }
 
+/// A law over a value it does not know is refused when it is false, also where two methods call each other.
+#[test]
+fn a_false_law_over_mutual_recursion_on_an_unknown_value_is_refused() {
+    let parity = "namespace App.Shared;\n\npublic class Parity\n{\n    public static bool isEven(int n) => n <= 0 ? true : Parity.isOdd(n - 1);\n    public static bool isOdd(int n) => n <= 0 ? false : Parity.isEven(n - 1);\n\n    law alwaysEven(int n) => Parity.isEven(n);\n    law neverEven(int n) => !Parity.isEven(n);\n    law nonsense(int n) => Parity.isEven(n) == Parity.isEven(n) && n == 7;\n}\n";
+    let directory = lawful_project(&[("app/Shared/Parity.sharp", parity)]);
+
+    let output = compile_lines(directory.path());
+
+    let refused: Vec<usize> =
+        issue_lines(&output).iter().filter_map(|line| line.split(':').nth(1)?.parse().ok()).collect();
+    assert_eq!(refused, [8, 9, 10], "{}", printed(&output));
+}
+
 /// A list pattern names an element or only its type, and has a rest anywhere: before the last element, or bare.
 #[test]
 fn compile_proves_a_law_over_list_patterns_with_a_binding_arm_and_a_type_only_arm() {

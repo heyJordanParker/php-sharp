@@ -907,8 +907,9 @@ impl Builder {
     }
 
     /// Asks `case`, a scope's commands, again in a new scope with each list held to `length` elements. Only a value it
-    /// finds counts, and the case's own `pop` closes the scope.
-    pub(crate) fn check_within(&mut self, case: &[Term], length: u32) -> Result<Answer, String> {
+    /// finds counts, and the case's own `pop` closes the scope. None where the case holds no list to shorten, so the
+    /// same question is not asked again.
+    pub(crate) fn check_within(&mut self, case: &[Term], length: u32) -> Result<Option<Answer>, String> {
         self.command(&Term::list(vec![Term::atom("pop"), Term::atom("1")]))?;
         self.command(&Term::list(vec![Term::atom("push"), Term::atom("1")]))?;
         self.within = Some(length);
@@ -918,12 +919,15 @@ impl Builder {
         let shortened = constants.into_iter().try_for_each(|constant| self.shorten(constant, length, 2));
         self.within = None;
         built.and(shortened)?;
+        if self.limits.is_empty() {
+            return Ok(None);
+        }
         for limit in std::mem::take(&mut self.limits) {
             // SAFETY: a claim of this context.
             unsafe { Z3_solver_assert(self.c, self.solver, limit) };
         }
 
-        Ok(self.check())
+        Ok(Some(self.check()))
     }
 
     /// Whether the last broken case's values still break it where each method is written out in full for them: its

@@ -10,6 +10,7 @@ use mago_codex::reference::CascadeEdge;
 use mago_codex::reference::SymbolReferences;
 use mago_codex::symbol::SymbolIdentifier;
 use mago_codex::ttype::atomic::TAtomic;
+use mago_codex::ttype::atomic::scalar::TScalar;
 use mago_codex::ttype::atomic::object::TObject;
 use mago_codex::ttype::get_array_parameters;
 use mago_codex::ttype::is_equatable_interface;
@@ -872,7 +873,14 @@ fn valid_classes(codebase: &CodebaseMetadata, reach: &Reach) -> HashSet<Word> {
         reach.classes.keys().map(|class| (*class, held_classes(codebase, *class))).collect();
     let candidates: Vec<Word> = held.keys().copied().filter(|class| !holds_itself(&held, *class)).collect();
     let mut valid: HashSet<Word> =
-        candidates.iter().copied().filter(|class| checks_arguments(codebase, reach, *class)).collect();
+        candidates
+            .iter()
+            .copied()
+            .filter(|class| {
+                checks_arguments(codebase, reach, *class)
+                    || field_types(codebase, *class).iter().any(|held| holds_int(codebase, held))
+            })
+            .collect();
     loop {
         let added: Vec<Word> = candidates
             .iter()
@@ -920,6 +928,15 @@ fn checks_arguments(codebase: &CodebaseMetadata, reach: &Reach, class: Word) -> 
 /// The key of each class-like a field of `class`, or of a case of `class`, an enum whose cases run as classes, holds a
 /// value of, alone, in a collection or where it takes `null`.
 fn held_classes(codebase: &CodebaseMetadata, class: Word) -> Vec<Word> {
+    field_types(codebase, class)
+        .iter()
+        .flat_map(|held| compared_classes(codebase, held))
+        .map(|value| codebase.class_key(value))
+        .collect()
+}
+
+/// The declared type of each field of `class`, and of each case of `class`, an enum whose cases run as classes.
+fn field_types<'codebase>(codebase: &'codebase CodebaseMetadata, class: Word) -> Vec<&'codebase TUnion> {
     let Some(metadata) = codebase.get_class_like(class) else {
         return Vec::new();
     };
@@ -938,9 +955,20 @@ fn held_classes(codebase: &CodebaseMetadata, class: Word) -> Vec<Word> {
                 .keys()
                 .filter_map(|property| codebase.get_declaring_property(holder.name, *property)?.type_metadata.as_ref())
         })
-        .flat_map(|r#type| compared_classes(codebase, &r#type.type_union))
-        .map(|value| codebase.class_key(value))
+        .map(|r#type| &r#type.type_union)
         .collect()
+}
+
+/// Whether a value of `union` holds an int, which keeps int's range: itself, or an element of a collection.
+fn holds_int(codebase: &CodebaseMetadata, union: &TUnion) -> bool {
+    union.types.iter().any(|atomic| match atomic {
+        TAtomic::Scalar(TScalar::Integer(_)) => true,
+        TAtomic::Array(array) => {
+            let (key, value) = get_array_parameters(array, codebase);
+            holds_int(codebase, &key) || holds_int(codebase, &value)
+        }
+        _ => false,
+    })
 }
 
 /// Whether a value of `class` holds a value of `class` itself, at any depth, through the class-likes `held` gives the

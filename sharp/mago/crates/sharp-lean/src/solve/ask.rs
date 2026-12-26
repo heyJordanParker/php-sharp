@@ -229,7 +229,9 @@ pub(crate) fn ask(
                 builder.limit(short);
                 for length in [1, 2, 3] {
                     let (at_start, counted) = (spent(), builder.steps());
-                    let within = builder.check_within(case, length)?;
+                    let Some(within) = builder.check_within(case, length)? else {
+                        break;
+                    };
                     checked("short", builder.steps() - counted, spent() - at_start);
                     if let build::Answer::Broken(values) = within {
                         answer = build::Answer::Broken(values);
