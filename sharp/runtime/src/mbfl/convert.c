@@ -69,6 +69,25 @@ zend_string *sharp_mb_ended(const mbfl_encoding *to)
 	return mb_convert_buf_result(&buffer, to);
 }
 
+const unsigned char *sharp_mb_buf_bytes(const mb_convert_buf *buffer, size_t *length)
+{
+	*length = buffer->out - (unsigned char *)ZSTR_VAL(buffer->str);
+
+	return (unsigned char *)ZSTR_VAL(buffer->str);
+}
+
+unsigned sharp_mb_buf_state(const mb_convert_buf *buffer)
+{
+	return buffer->state;
+}
+
+/* Takes back what was written past a length, and the state the encoder was in there. */
+void sharp_mb_buf_rewind(mb_convert_buf *buffer, size_t length, unsigned state)
+{
+	buffer->out = (unsigned char *)ZSTR_VAL(buffer->str) + length;
+	buffer->state = state;
+}
+
 static size_t width_of(uint32_t code)
 {
 	unsigned int low = 0, high = sizeof(mbfl_eaw_table) / sizeof(mbfl_eaw_table[0]);
