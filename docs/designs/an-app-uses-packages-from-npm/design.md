@@ -145,7 +145,7 @@ stateDiagram-v2
 
 ### From `sharp.toml` to the page
 
-[how-it-is-built.md](how-it-is-built.md) has each part. A test that calls a package runs in the Chrome that `sharp test` starts for pages, which takes about 0.1 processor seconds for a test class. `prototype/measured.md` has each cost.
+[how-it-is-built.md](how-it-is-built.md) has each part. A test that calls a package runs in the Chrome that `sharp test` starts for pages: about 0.1 processor seconds for a test class. `measured.md` has the rest.
 
 The five questions:
 
@@ -284,6 +284,7 @@ Decision, new:
 +  - Deviation: a package never runs on the server <- a PHP# app holds no JavaScript there. SvelteKit runs a page's code on both.
 +  - Deviation: components of every framework are tags <- a developer writes in React and Svelte. In Svelte that takes a package for each framework, and here one that the app lists.
 +  - Deviation: what a package gives back is checked when it comes back <- a PHP# type holds while the program runs. TypeScript's are gone by then.
++  - Deviation: a test that calls a package runs in Chrome <- SvelteKit runs it in Node, which PHP# has none of.
 ```
 
 ### API
@@ -331,7 +332,7 @@ Designs:
 - Each mistake of `usage.md` gives its message, at the time it says.
 - `sharp run` of `app.md` takes a payment with Stripe's test card, also with the card that asks the buyer to confirm, and `sharp.toml` names no server.
 - A Solid component works in that app once `@astrojs/solid-js` is listed, and `grep -riE "react|svelte|solid-js|vue" sharp/mago/crates sharp/runtime` finds only tests.
-- The test of `Delivery.due` in `app.md` passes and opens no page of the app. `WeekPage` without its first line stops the build.
+- `WeekPage` without its first line stops the build.
 - A job that calls date-fns, and a job that calls a method that does, each stop the build. `sharp package add npm:pg` is refused, and names the part of Node.
 - The 15 packages the discussion counted are imported whole, and at least 501 of their 670 functions need no type named, by `sharp show`.
 - An app without an npm package builds to the same bytes as before.
@@ -339,5 +340,5 @@ Designs:
 
 ## Revisions
 
-- 20: a package makes a page a browser page, and a test calls a package directly.
+- 20: a page that uses a package runs in the browser, and a test calls one directly.
 - 19: SvelteKit is the one Precedent, and no JavaScript runs on the server.
