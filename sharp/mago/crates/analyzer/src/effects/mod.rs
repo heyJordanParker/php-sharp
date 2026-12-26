@@ -40,6 +40,7 @@ use crate::utils::names::sharp_effect_name;
 
 pub(crate) mod check;
 pub mod groups;
+pub mod positions;
 pub(crate) mod summary;
 
 /// A reason a body is impure other than a change of state.
@@ -712,6 +713,10 @@ pub struct Effects {
     transactions: Vec<Transaction>,
     /// The file of each call, with the position of each body it reaches.
     calls: Vec<(FileId, Vec<usize>)>,
+    /// The files the solve read, which [`Effects::solved_from`] names.
+    solved_from: positions::SolvedFrom,
+    /// Whether [`Effects::move_to`] moved a position, so a store holds an earlier one.
+    moved: bool,
 }
 
 /// What a stored [`Effects`] holds: each file's imports and scope once, which each body names by its place among them,
@@ -735,6 +740,7 @@ struct StoredEffects<'effects> {
     parallel: Cow<'effects, [(Parallel, usize)]>,
     transactions: Cow<'effects, [Transaction]>,
     calls: Cow<'effects, [(FileId, Vec<usize>)]>,
+    solved_from: Cow<'effects, [(FileId, [u8; 32])]>,
 }
 
 /// A use of plain PHP no `extern` line declares, with the line it needs and the position of the body that makes it.
@@ -781,6 +787,7 @@ impl serde::Serialize for Effects {
             parallel: Cow::Borrowed(&self.parallel),
             transactions: Cow::Borrowed(&self.transactions),
             calls: Cow::Borrowed(&self.calls),
+            solved_from: Cow::Borrowed(&self.solved_from),
         };
 
         serde::Serialize::serialize(&stored, serializer)
@@ -824,7 +831,28 @@ impl<'de> serde::Deserialize<'de> for Effects {
             parallel: stored.parallel.into_owned(),
             transactions: stored.transactions.into_owned(),
             calls: stored.calls.into_owned(),
+            solved_from: std::sync::Arc::new(stored.solved_from.into_owned()),
+            moved: false,
         })
+    }
+}
+
+impl Effects {
+    /// The files the solve read, each with the ID of the summaries it read of it.
+    #[must_use]
+    pub fn solved_from(&self) -> &[(FileId, [u8; 32])] {
+        &self.solved_from
+    }
+
+    /// Whether a position of the solve moved since a store gave it.
+    #[must_use]
+    pub fn has_moved(&self) -> bool {
+        self.moved
+    }
+
+    /// Keeps `files` as the ones the solve read.
+    pub fn set_solved_from(&mut self, files: Vec<(FileId, [u8; 32])>) {
+        self.solved_from = std::sync::Arc::new(files);
     }
 }
 
@@ -1249,6 +1277,8 @@ impl Effects {
                 .flat_map(|(position, summary)| summary.parallel.iter().map(move |site| (site.clone(), position)))
                 .collect(),
             transactions: summaries.iter().flat_map(|summary| summary.transactions.iter().cloned()).collect(),
+            solved_from: positions::SolvedFrom::default(),
+            moved: false,
             calls: summaries
                 .iter()
                 .zip(targets)

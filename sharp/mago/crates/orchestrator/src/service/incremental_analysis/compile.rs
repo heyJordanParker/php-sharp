@@ -3082,10 +3082,11 @@ impl IncrementalAnalysisService {
             .get_or_init(|| {
                 let name = self.effects_name(declarations);
                 let store = self.queries.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                if let Some(effects) = store.as_ref().and_then(|store| store.answer(store.effects, name)) {
+                let objects = store.as_ref().map(|store| &store.objects);
+                let stored = store.as_ref().and_then(|store| store.answer(store.effects, name));
+                if let Some(effects) = stored.and_then(|effects| self.moved_here(effects, objects)) {
                     return (name, effects);
                 }
-                let objects = store.as_ref().map(|store| &store.objects);
                 let mut states: Vec<_> = self.file_states.iter().collect();
                 states.sort_unstable_by_key(|(file_id, _)| **file_id);
                 let unread = states.iter().filter(|(_, state)| state.effect_summaries.held.get().is_none()).count();
@@ -3115,13 +3116,14 @@ impl IncrementalAnalysisService {
                 let previous: SolvedGroups = stored
                     .and_then(|bytes| bincode::serde::decode_from_slice(&bytes, bincode::config::standard()).ok())
                     .map_or_else(SolvedGroups::default, |(groups, _)| groups);
-                let (effects, next, solved) = Effects::solve_changed(
+                let (mut effects, next, solved) = Effects::solve_changed(
                     &self.codebase,
                     &summaries,
                     &names,
                     self.library.as_deref().map(|library| -> &dyn LibrarySummaries { library }),
                     previous,
                 );
+                effects.set_solved_from(self.solved_from());
                 // Held as the bytes the store writes, a tenth of what the answers take decoded.
                 *held = super::encode(&next).ok().map(Arc::from);
                 self.count(|work| {
