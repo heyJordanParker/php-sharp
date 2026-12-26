@@ -252,6 +252,7 @@ impl Front<'_> {
         selector: &ClassLikeMemberSelector<'_>,
         mut passed: Vec<mir::Expression>,
     ) -> Result<mir::Expression, Unsupported> {
+        let variable;
         let written = match selector {
             ClassLikeMemberSelector::Identifier(name) => {
                 self.named.insert(name.value.to_ascii_lowercase());
@@ -260,6 +261,10 @@ impl Front<'_> {
                 return Ok(mir::Expression::Named(name, passed));
             }
             ClassLikeMemberSelector::Expression(braced) => braced.expression,
+            ClassLikeMemberSelector::Variable(held) => {
+                variable = Expression::Variable(held.clone());
+                &variable
+            }
             _ => return self.refuse(selector, "A call of a computed method"),
         };
         self.computed = true;

@@ -782,6 +782,50 @@ echo Reads::run(10), PHP_EOL;
 }
 
 #[test]
+fn an_eval_calls_a_method_by_a_name_it_makes() -> Result<(), Box<dyn std::error::Error>> {
+    let text = b"
+
+class Printer
+{
+    public function print(string $kind): string
+    {
+        $name = 'p' . $kind;
+
+        return $this->$name(2) . $this->{'p' . 'Diff'}(3);
+    }
+
+    private function pSum(int $n): string
+    {
+        return 's' . $n;
+    }
+
+    private function pDiff(int $n): string
+    {
+        return 'd' . $n;
+    }
+}
+
+class Printers
+{
+    public static function run(int $turns): string
+    {
+        $printer = new Printer();
+
+        return $printer->print('Sum') . $printer->print('Diff');
+    }
+}
+
+echo Printers::run(10), PHP_EOL;
+";
+    let mut output = Vec::new();
+    mago_native::eval::run(text, &mut output)?;
+
+    assert_eq!(String::from_utf8(output)?, "s2d3d2d3\n");
+
+    Ok(())
+}
+
+#[test]
 fn an_eval_makes_objects_of_the_classes_it_declares() -> Result<(), Box<dyn std::error::Error>> {
     let text = b"
 class Counter
