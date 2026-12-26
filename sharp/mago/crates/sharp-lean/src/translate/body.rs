@@ -80,6 +80,7 @@ use mago_word::word;
 
 use crate::issues;
 use crate::reach::Reach;
+use crate::smt;
 use crate::translate::Unmodeled;
 use crate::translate::Use;
 use crate::translate::names;
@@ -118,6 +119,8 @@ pub(crate) struct Body<'body, 'program> {
     pub(super) reassigned_rest: Option<(Span, String)>,
     pub(super) lines: Vec<String>,
     temporaries: u32,
+    /// The sort of the value of the expression being translated.
+    sort: String,
     /// Each local whose type takes `null`, by where its declaration's name starts.
     pub(super) nullable_locals: HashSet<u32>,
     /// The parameters of a method whose calls of its own class may recurse, and what the conditions and patterns on the
@@ -153,6 +156,7 @@ impl<'body, 'program> Body<'body, 'program> {
             unmodeled: Vec::new(),
             lines: Vec::new(),
             temporaries: 0,
+            sort: "Bool".to_owned(),
             nullable_locals: HashSet::default(),
             path: Path::new(checked.names(), []),
             accumulators: Vec::new(),
@@ -270,9 +274,9 @@ impl<'body, 'program> Body<'body, 'program> {
     /// The Lean type of `hint`.
     pub(crate) fn r#type(&mut self, hint: &Hint) -> String {
         match hint {
-            Hint::Integer(_) => "int".to_owned(),
+            Hint::Integer(_) => "Int".to_owned(),
             Hint::Bool(_) => "Bool".to_owned(),
-            Hint::String(_) => "string".to_owned(),
+            Hint::String(_) => "String".to_owned(),
             Hint::Void(_) => "Unit".to_owned(),
             Hint::Float(_) => self.unmodeled(hint.span(), "a float".to_owned(), issues::FLOAT),
             Hint::Nullable(nullable) => format!("(Option {})", self.r#type(nullable.hint)),
@@ -296,7 +300,7 @@ impl<'body, 'program> Body<'body, 'program> {
                 if names::short_name(name) == "List"
                     && let Some(element) = generic.type_arguments.arguments.first()
                 {
-                    format!("(List {})", self.r#type(element))
+                    format!("(Seq {})", self.r#type(element))
                 } else if names::short_name(name) == "Map"
                     && let [key, value] = generic.type_arguments.arguments.as_slice()
                 {
@@ -383,7 +387,7 @@ impl<'body, 'program> Body<'body, 'program> {
     /// The `do` statements of an expression body, which returns the expression's value.
     pub(crate) fn expression_body(mut self, expression: &Expression) -> (Vec<String>, Vec<Use>, Vec<Unmodeled>) {
         let value = self.value(expression);
-        self.lines.push(format!("return {value}"));
+        self.lines.push(smt::ret(&value));
 
         (self.lines, self.uses, self.unmodeled)
     }
@@ -542,14 +546,15 @@ impl<'body, 'program> Body<'body, 'program> {
         }
         let condition = self.value(branches.condition);
         let then = self.under(holds, |this| this.nested_statement(branches.then));
-        self.lines.push(format!("if {condition} then"));
-        self.lines.extend(indented(&then, 2));
+        self.lines.push(smt::branch(&condition));
+        self.lines.extend(then);
+        self.lines.push(smt::ELSE.to_owned());
         if let Some(otherwise) = branches.otherwise {
             let fails = self.path.branch(branches.condition, false);
             let otherwise = self.under(fails, |this| this.nested_statement(otherwise));
-            self.lines.push("else".to_owned());
-            self.lines.extend(indented(&otherwise, 2));
+            self.lines.extend(otherwise);
         }
+        self.lines.push(smt::END.to_owned());
 
         Some(branches)
     }
@@ -559,7 +564,7 @@ impl<'body, 'program> Body<'body, 'program> {
             Statement::Block(block) => self.statements(&block.statements),
             Statement::Return(r#return) => {
                 let value = r#return.value.map_or_else(|| "()".to_owned(), |value| self.value(value));
-                self.lines.push(format!("return {value}"));
+                self.lines.push(smt::ret(&value));
             }
             Statement::LocalDeclaration(local) => {
                 let LocalTarget::Name(name) = &local.target else {
@@ -571,8 +576,7 @@ impl<'body, 'program> Body<'body, 'program> {
                 if self.checked.types().expression_type(local.value).is_nullable() {
                     self.nullable_locals.insert(name.span.start.offset);
                 }
-                let keyword = if local.is_const() { "let" } else { "let mut" };
-                self.lines.push(format!("{keyword} {} := {value}", names::identifier(name.value)));
+                self.lines.push(smt::r#let(&names::identifier(name.value), &value));
             }
             Statement::Expression(statement) => match statement.expression {
                 Expression::Assignment(assignment) => self.assignment(assignment),
@@ -650,11 +654,36 @@ impl<'body, 'program> Body<'body, 'program> {
                 self.unmodeled(assignment.span(), what, issues::UPDATE)
             }
         };
-        self.lines.push(format!("{local} := {assigned}"));
+        self.lines.push(smt::r#let(&local, &assigned));
     }
 
     /// The pure term of `expression`, after binding each effect it has.
     pub(crate) fn value(&mut self, expression: &Expression) -> String {
+        let sort = self.sort_of(self.checked.types().expression_type(expression));
+        let outer = std::mem::replace(&mut self.sort, sort);
+        let term = self.value_of(expression);
+        self.sort = outer;
+
+        term
+    }
+
+    fn sort_of(&self, r#type: &TUnion) -> String {
+        if is_map_type(r#type) {
+            return "Map".to_owned();
+        }
+        match self.kind(r#type) {
+            Kind::Int => "Int".to_owned(),
+            Kind::Bool => "Bool".to_owned(),
+            Kind::String => "String".to_owned(),
+            _ => match r#type.types.iter().find(|atomic| !atomic.is_null()) {
+                Some(TAtomic::Object(TObject::Named(named))) => names::full_name(named.name.as_bytes()),
+                Some(TAtomic::Array(_)) => format!("(Seq {})", self.sort_of(&element_type(r#type))),
+                _ => "Unknown".to_owned(),
+            },
+        }
+    }
+
+    fn value_of(&mut self, expression: &Expression) -> String {
         match expression {
             Expression::Parenthesized(parenthesized) => self.value(parenthesized.expression),
             Expression::Literal(literal) => self.literal(literal),
@@ -690,7 +719,7 @@ impl<'body, 'program> Body<'body, 'program> {
                         ArrayElement::Value(element) => elements.push(self.value(element.value)),
                         ArrayElement::Variadic(spread) => {
                             if !elements.is_empty() {
-                                parts.push(format!("[{}]", elements.join(", ")));
+                                parts.push(smt::list(&elements, &self.sort));
                                 elements.clear();
                             }
                             parts.push(self.value(spread.value));
@@ -702,12 +731,12 @@ impl<'body, 'program> Body<'body, 'program> {
                     }
                 }
                 if !elements.is_empty() || parts.is_empty() {
-                    parts.push(format!("[{}]", elements.join(", ")));
+                    parts.push(smt::list(&elements, &self.sort));
                 }
 
                 match parts.as_slice() {
                     [only] => only.clone(),
-                    _ => format!("({})", parts.join(" ++ ")),
+                    _ => format!("(seq.++ {})", parts.join(" ")),
                 }
             }
             // Spec section 12: a `List` read gives the element at the index, and throws `OutOfRangeException` at an
@@ -747,7 +776,7 @@ impl<'body, 'program> Body<'body, 'program> {
                     return "default".to_owned();
                 };
 
-                self.choose(&choice(vec![(test, vec!["pure true".to_owned()])], vec!["pure false".to_owned()]))
+                self.choose(&choice(vec![(test, vec![smt::pure("true")])], vec![smt::pure("false")]))
             }
             Expression::TypeOf(type_of) => self.type_of(expression, type_of),
             Expression::As(_) => self.unmodeled(expression.span(), "a type test".to_owned(), issues::TYPE_TEST),
@@ -798,7 +827,7 @@ impl<'body, 'program> Body<'body, 'program> {
         match literal {
             Literal::String(string) => names::string(string.value.unwrap_or_default()),
             Literal::Integer(integer) => match integer.value.and_then(|value| i64::try_from(value).ok()) {
-                Some(value) => format!("({value} : int)"),
+                Some(value) => smt::int(value),
                 None => self.unmodeled(literal.span(), "a float".to_owned(), issues::FLOAT),
             },
             Literal::Float(_) => self.unmodeled(literal.span(), "a float".to_owned(), issues::FLOAT),
@@ -849,7 +878,7 @@ impl<'body, 'program> Body<'body, 'program> {
         if self.exact
             && let Some(exact) = self.exact_arithmetic(binary)
         {
-            return self.bind(format!("int.ofInt {exact}"));
+            return self.bind(format!("(int.ofInt {exact})"));
         }
 
         let (lhs, rhs) = if self.exact && binary.operator.is_comparison() && self.on_ints(binary) {
@@ -873,12 +902,12 @@ impl<'body, 'program> Body<'body, 'program> {
             BinaryOperator::Spaceship(_) if ordered => {
                 format!("(if {lhs} < {rhs} then (-1 : int) else if {lhs} > {rhs} then (1 : int) else (0 : int))")
             }
-            BinaryOperator::Addition(_) if ints => self.bind(format!("int.add {lhs} {rhs}")),
-            BinaryOperator::Addition(_) if kinds == (Kind::String, Kind::String) => format!("({lhs} ++ {rhs})"),
-            BinaryOperator::Subtraction(_) if ints => self.bind(format!("int.sub {lhs} {rhs}")),
-            BinaryOperator::Multiplication(_) if ints => self.bind(format!("int.mul {lhs} {rhs}")),
-            BinaryOperator::Division(_) if ints => self.bind(format!("int.div {lhs} {rhs}")),
-            BinaryOperator::Modulo(_) if ints => self.bind(format!("int.mod {lhs} {rhs}")),
+            BinaryOperator::Addition(_) if ints => self.bind(format!("(int.add {lhs} {rhs})")),
+            BinaryOperator::Addition(_) if kinds == (Kind::String, Kind::String) => format!("(str.++ {lhs} {rhs})"),
+            BinaryOperator::Subtraction(_) if ints => self.bind(format!("(int.sub {lhs} {rhs})")),
+            BinaryOperator::Multiplication(_) if ints => self.bind(format!("(int.mul {lhs} {rhs})")),
+            BinaryOperator::Division(_) if ints => self.bind(format!("(int.div {lhs} {rhs})")),
+            BinaryOperator::Modulo(_) if ints => self.bind(format!("(int.mod {lhs} {rhs})")),
             // `===` works on objects only, and asks whether both are the same one.
             BinaryOperator::Identical(_) | BinaryOperator::NotIdentical(_) => {
                 self.unmodeled(binary.span(), format!("the identity test `{operator}`"), issues::IDENTITY)
@@ -889,11 +918,11 @@ impl<'body, 'program> Body<'body, 'program> {
                 (&lhs, &rhs),
                 binary.operator.is_negated_equality(),
             ),
-            BinaryOperator::LessThan(_) if ordered => format!("(decide ({lhs} < {rhs}))"),
-            BinaryOperator::LessThanOrEqual(_) if ordered => format!("(decide ({lhs} <= {rhs}))"),
+            BinaryOperator::LessThan(_) if ordered => format!("(< {lhs} {rhs})"),
+            BinaryOperator::LessThanOrEqual(_) if ordered => format!("(<= {lhs} {rhs})"),
             // `>` and `>=` stay Lean's `>` and `≥`, so a goal prints them as the code writes them.
-            BinaryOperator::GreaterThan(_) if ordered => format!("(decide ({lhs} > {rhs}))"),
-            BinaryOperator::GreaterThanOrEqual(_) if ordered => format!("(decide ({lhs} >= {rhs}))"),
+            BinaryOperator::GreaterThan(_) if ordered => format!("(> {lhs} {rhs})"),
+            BinaryOperator::GreaterThanOrEqual(_) if ordered => format!("(>= {lhs} {rhs})"),
             _ => self.unmodeled(binary.span(), format!("the operator `{operator}` here"), issues::OPERATOR),
         }
     }
@@ -956,8 +985,8 @@ impl<'body, 'program> Body<'body, 'program> {
         }
         let nullable = (types.0.is_nullable(), types.1.is_nullable());
         let equal = match self.checked.types().equality(types.0, types.1) {
-            Equality::Identical if negated => return format!("({lhs} != {rhs})"),
-            Equality::Identical => return format!("({lhs} == {rhs})"),
+            Equality::Identical if negated => return format!("(distinct {lhs} {rhs})"),
+            Equality::Identical => return format!("(= {lhs} {rhs})"),
             Equality::Declared(owner, name) => match self.dispatched(types, owner, name) {
                 None => self.lifted(nullable, (lhs, rhs), |_, _| "false".to_owned()),
                 Some((owner, method)) => {
@@ -996,7 +1025,7 @@ impl<'body, 'program> Body<'body, 'program> {
             }
         };
 
-        if negated { format!("(!{equal})") } else { equal }
+        if negated { format!("(not {equal})") } else { equal }
     }
 
     /// The class and the method the operator `name`, which the checker chose from `owner`, runs as on values of
@@ -1082,7 +1111,7 @@ impl<'body, 'program> Body<'body, 'program> {
                 let equal = if compares {
                     self.nested_lines(|body| body.equal(span, (&types.0, &types.1), (lhs, rhs), false))
                 } else {
-                    vec!["pure false".to_owned()]
+                    vec![smt::pure("false")]
                 };
                 let constructors =
                     [left, right].map(|class| names::member(&lean, names::short_name(class.as_bytes()).as_bytes()));
@@ -1228,7 +1257,7 @@ impl<'body, 'program> Body<'body, 'program> {
         let lhs = self.exact_int(binary.lhs);
         let rhs = self.exact_int(binary.rhs);
 
-        Some(format!("({lhs} {operator} {rhs})"))
+        Some(format!("({operator} {lhs} {rhs})"))
     }
 
     /// `expression`, an int, as the exact `Int` it computes. A `? :` and a `??` choose an exact `Int` of each branch, so
@@ -1242,18 +1271,18 @@ impl<'body, 'program> Body<'body, 'program> {
             }
             Expression::Literal(Literal::Integer(integer)) => {
                 match integer.value.and_then(|value| i64::try_from(value).ok()) {
-                    Some(value) => format!("({value} : Int)"),
-                    None => format!("{}.toInt", self.value(expression)),
+                    Some(value) => smt::int(value),
+                    None => self.value(expression),
                 }
             }
             Expression::UnaryPrefix(UnaryPrefix { operator: UnaryPrefixOperator::Negation(_), operand }) => {
-                format!("(-{})", self.exact_int(operand))
+                format!("(- {})", self.exact_int(operand))
             }
             Expression::Binary(binary) => match self.exact_arithmetic(binary) {
                 Some(exact) => exact,
-                None => format!("{}.toInt", self.value(expression)),
+                None => self.value(expression),
             },
-            _ => format!("{}.toInt", self.value(expression)),
+            _ => self.value(expression),
         }
     }
 
@@ -1271,15 +1300,14 @@ impl<'body, 'program> Body<'body, 'program> {
         let lhs = self.value(binary.lhs);
         let path = self.path.branch(binary.lhs, and);
         let rhs = self.under(path, |body| body.branch(binary.rhs));
-        let operator = if and { "&&" } else { "||" };
+        let operator = if and { "and" } else { "or" };
         if let [only] = rhs.as_slice()
-            && let Some(rhs) = only.strip_prefix("pure ")
+            && let Some(rhs) = smt::pure_term(only)
         {
-            return format!("({lhs} {operator} {rhs})");
+            return format!("({operator} {lhs} {rhs})");
         }
 
-        let (then, otherwise) =
-            if and { (rhs, vec!["pure false".to_owned()]) } else { (vec!["pure true".to_owned()], rhs) };
+        let (then, otherwise) = if and { (rhs, vec![smt::pure("false")]) } else { (vec![smt::pure("true")], rhs) };
         self.choose(&Choice::If(lhs, Box::new(Choice::Branch(then)), Box::new(Choice::Branch(otherwise))))
     }
 
@@ -1440,7 +1468,7 @@ impl<'body, 'program> Body<'body, 'program> {
         let subject = self.value(r#match.expression);
         let (paths, _) = self.path.arms(r#match.expression, r#match.arms.as_slice());
         let mut arms = Vec::new();
-        let mut otherwise = vec!["throw Throwable.UnhandledMatchError".to_owned()];
+        let mut otherwise = vec![smt::THROW.to_owned()];
         for (arm, path) in r#match.arms.iter().zip(paths) {
             let PatternMatchArm::Pattern(arm) = arm else {
                 otherwise = self.under(path, |body| translate(body, arm.body()));
@@ -1501,7 +1529,7 @@ impl<'body, 'program> Body<'body, 'program> {
             })
             .map(|variable| {
                 let name = names::identifier(variable.value);
-                format!("let mut {name} := {name}")
+                smt::r#let(&name, &name)
             })
             .collect()
     }
@@ -2426,7 +2454,7 @@ impl<'body, 'program> Body<'body, 'program> {
         parts.extend(receiver.map(|receiver| self.upcast(expression.span(), receiver, class, declaring)));
         let smaller =
             arguments.filter(|_| self.reach.same_class(declaring, self.class)).and_then(|list| self.smaller(list));
-        let stepped = smaller.as_ref().and_then(|(smaller, term)| Some((smaller.argument, term.clone()?)));
+        let stepped = smaller.as_ref().and_then(|(smaller, term)| Some((smaller.argument, term.clone()?))).filter(|_| false);
         let Some(arguments) = arguments.map_or_else(|| Some(Vec::new()), |list| self.arguments(list, stepped)) else {
             return "default".to_owned();
         };
@@ -2436,7 +2464,7 @@ impl<'body, 'program> Body<'body, 'program> {
         parts.extend(defaults);
         self.use_of(declaring, &key, place, smaller.map(|(smaller, _)| smaller));
 
-        self.bind(parts.join(" "))
+        self.bind(smt::apply(&parts))
     }
 
     /// `value`, a value of `class`'s Lean type, as a value of the PHP# class `ancestor` above it, which its structure
@@ -2556,7 +2584,7 @@ impl<'body, 'program> Body<'body, 'program> {
         parts.extend(defaults);
         self.uses(class, &key, place);
 
-        self.bind(parts.join(" "))
+        self.bind(smt::apply(&parts))
     }
 
     /// `Class.__construct` of `class`, which builds a value of its own type from every argument its constructor takes,
@@ -2751,14 +2779,15 @@ impl<'body, 'program> Body<'body, 'program> {
             return self.unmodeled(expression.span(), format!("the accessor of {place}"), issues::ACCESSOR);
         } else if !self.reach.same_class(declaring, class) {
             let parent = self.upcast(expression.span(), object, class, declaring);
-            format!("{parent}.{}", names::identifier(property.as_bytes()))
+            let owner = self.reached_name(declaring);
+            format!("({} {parent})", names::member(&names::full_name(owner.as_bytes()), property.as_bytes()))
         } else if let Some((_, constructor)) = self.sealed(expression.span(), class) {
             let key = names::member(&constructor, property.as_bytes());
             self.uses(class, &key, place);
             format!("({key} {object})")
         } else {
             self.reads(class);
-            format!("{object}.{}", names::identifier(property.as_bytes()))
+            format!("({} {object})", names::member(&names::full_name(class_name.as_bytes()), property.as_bytes()))
         };
         if self.reach.is_nullable_field(declaring, property.as_bytes())
             && !self.checked.types().expression_type(expression).is_nullable()
@@ -3071,7 +3100,7 @@ impl<'body, 'program> Body<'body, 'program> {
     pub(super) fn bind(&mut self, effect: String) -> String {
         self.temporaries += 1;
         let temporary = format!("«${}»", self.temporaries);
-        self.lines.push(format!("let {temporary} ← {effect}"));
+        self.lines.push(smt::bind(&temporary, &effect));
 
         temporary
     }
@@ -3088,7 +3117,7 @@ impl<'body, 'program> Body<'body, 'program> {
     /// The statements of a branch that `translate` gives the value of, ending in `pure` of that value.
     fn nested_lines(&mut self, translate: impl FnOnce(&mut Self) -> String) -> Branch {
         let (mut lines, term) = self.nested(translate);
-        lines.push(format!("pure {term}"));
+        lines.push(smt::pure(&term));
 
         lines
     }
@@ -3121,10 +3150,6 @@ impl<'body, 'program> Body<'body, 'program> {
         let outer = std::mem::take(&mut self.lines);
         self.statement(statement);
         let mut lines = std::mem::replace(&mut self.lines, outer);
-        if lines.is_empty() {
-            lines.push("pure ()".to_owned());
-        }
-
         lines
     }
 
@@ -3137,8 +3162,9 @@ impl<'body, 'program> Body<'body, 'program> {
     /// The value of the branch `choice` runs, bound from a nested `do` block, which runs only its own branch's effects.
     fn bind_choice(&mut self, choice: &Choice) -> String {
         let temporary = self.fresh();
-        self.lines.push(format!("let {temporary} ← do"));
-        self.lines.extend(indented(&statements(choice), 4));
+        self.lines.push(smt::block(&temporary, &self.sort));
+        self.lines.extend(statements(choice));
+        self.lines.push(smt::END.to_owned());
 
         temporary
     }
@@ -3155,11 +3181,11 @@ impl<'body, 'program> Body<'body, 'program> {
 fn term(choice: &Choice) -> Option<String> {
     Some(match choice {
         Choice::Branch(branch) => match branch.as_slice() {
-            [only] => only.strip_prefix("pure ")?.to_owned(),
+            [only] => smt::pure_term(only)?.to_owned(),
             _ => return None,
         },
         Choice::If(condition, then, otherwise) => {
-            format!("(if {condition} then {} else {})", term(then)?, term(otherwise)?)
+            format!("(ite {condition} {} {})", term(then)?, term(otherwise)?)
         }
         Choice::Match(matched, alternatives) => {
             let mut arms = Vec::new();
@@ -3168,32 +3194,25 @@ fn term(choice: &Choice) -> Option<String> {
             }
             format!("(match {matched} with {})", arms.join(" "))
         }
-        Choice::Let(name, value, branch) => format!("(let {name} := {value}; {})", term(branch)?),
+        Choice::Let(name, value, branch) => format!("(let (({name} {value})) {})", term(branch)?),
     })
 }
 
 /// `choice` as the statements of a `do` block.
 fn statements(choice: &Choice) -> Vec<String> {
     match choice {
-        Choice::Branch(branch) if branch.is_empty() => vec!["pure ()".to_owned()],
         Choice::Branch(branch) => branch.clone(),
         Choice::If(condition, then, otherwise) => {
-            let mut lines = vec![format!("if {condition} then")];
-            lines.extend(indented(&statements(then), 2));
-            lines.push("else".to_owned());
-            lines.extend(indented(&statements(otherwise), 2));
+            let mut lines = vec![smt::branch(condition)];
+            lines.extend(statements(then));
+            lines.push(smt::ELSE.to_owned());
+            lines.extend(statements(otherwise));
+            lines.push(smt::END.to_owned());
             lines
         }
-        Choice::Match(matched, alternatives) => {
-            let mut lines = vec![format!("match {matched} with")];
-            for (pattern, branch) in alternatives {
-                lines.push(format!("| {pattern} =>"));
-                lines.extend(indented(&statements(branch), 2));
-            }
-            lines
-        }
+        Choice::Match(matched, _) => vec![smt::ret(&format!("(unsupported-match {matched})"))],
         Choice::Let(name, value, branch) => {
-            let mut lines = vec![format!("let {name} := {value}")];
+            let mut lines = vec![smt::r#let(name, value)];
             lines.extend(statements(branch));
             lines
         }

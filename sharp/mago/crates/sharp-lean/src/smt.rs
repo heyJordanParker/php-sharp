@@ -1,0 +1,221 @@
+//! PROTOTYPE, never for master: the translation's statements as cvc5 terms, and each law's questions, written to the
+//! folder `SHARP_SMT` names.
+
+use std::collections::HashSet;
+
+use crate::translate::Translation;
+
+pub(crate) const ELSE: &str = "E";
+pub(crate) const END: &str = "F";
+pub(crate) const THROW: &str = "T";
+
+const PRELUDE: &str = "(set-logic ALL)
+(set-option :produce-models true)
+(declare-datatype Res (par (A) ((ok (got A)) (thrown))))
+(define-fun int.ofInt ((x Int)) (Res Int)
+  (ite (and (<= (- 9223372036854775808) x) (<= x 9223372036854775807)) (ok x) (as thrown (Res Int))))
+(define-fun int.add ((x Int) (y Int)) (Res Int) (int.ofInt (+ x y)))
+(define-fun int.sub ((x Int) (y Int)) (Res Int) (int.ofInt (- x y)))
+(define-fun int.mul ((x Int) (y Int)) (Res Int) (int.ofInt (* x y)))
+(define-fun max ((a Int) (b Int)) Int (ite (>= a b) a b))
+";
+
+pub(crate) fn int(value: i64) -> String {
+    if value < 0 { format!("(- {})", value.unsigned_abs()) } else { value.to_string() }
+}
+
+pub(crate) fn apply(parts: &[String]) -> String {
+    match parts {
+        [only] => only.clone(),
+        _ => format!("({})", parts.join(" ")),
+    }
+}
+
+pub(crate) fn list(elements: &[String], sort: &str) -> String {
+    match elements {
+        [] => format!("(as seq.empty {sort})"),
+        [only] => format!("(seq.unit {only})"),
+        _ => format!("(seq.++ {})", elements.iter().map(|element| format!("(seq.unit {element})")).collect::<Vec<_>>().join(" ")),
+    }
+}
+
+pub(crate) fn r#let(name: &str, value: &str) -> String {
+    format!("L\t{name}\t{value}")
+}
+
+pub(crate) fn bind(name: &str, effect: &str) -> String {
+    format!("B\t{name}\t{effect}")
+}
+
+pub(crate) fn ret(value: &str) -> String {
+    format!("R\t{value}")
+}
+
+pub(crate) fn pure(value: &str) -> String {
+    format!("P\t{value}")
+}
+
+pub(crate) fn branch(condition: &str) -> String {
+    format!("I\t{condition}")
+}
+
+pub(crate) fn block(name: &str, sort: &str) -> String {
+    format!("D\t{name}\t{sort}")
+}
+
+pub(crate) fn pure_term(line: &str) -> Option<&str> {
+    line.strip_prefix("P\t")
+}
+
+/// The one term the statements of a body compute, a value or a throw.
+pub(crate) fn fold(lines: &[String], sort: &str) -> String {
+    let thrown = format!("(as thrown (Res {sort}))");
+    let next = |lines: &[String]| fold(lines, sort);
+    let Some((line, rest)) = lines.split_first() else {
+        return "(ok unit)".to_owned();
+    };
+    let mut fields = line.split('\t');
+    let tag = fields.next().unwrap_or_default();
+    let first = fields.next().unwrap_or_default();
+    let second = fields.next().unwrap_or_default();
+    match tag {
+        "L" => format!("(let (({first} {second})) {})", next(rest)),
+        "B" => format!("(match {second} (((ok {first}) {}) (thrown {thrown})))", next(rest)),
+        "R" | "P" => format!("(ok {first})"),
+        "T" => thrown,
+        "I" => {
+            let (then, otherwise, after) = split(rest);
+            let otherwise = otherwise.unwrap_or_default();
+            let then: Vec<String> = then.iter().chain(after).cloned().collect();
+            let otherwise: Vec<String> = otherwise.iter().chain(after).cloned().collect();
+            format!("(ite {first} {} {})", next(&then), next(&otherwise))
+        }
+        "D" => {
+            let (inner, _, after) = split(rest);
+            format!("(match {} (((ok {first}) {}) (thrown {thrown})))", fold(inner, second), next(after))
+        }
+        _ => format!("(unsupported {line})"),
+    }
+}
+
+/// The lines of a block up to its `ELSE`, those after it, and the lines after its `END`.
+fn split(lines: &[String]) -> (&[String], Option<&[String]>, &[String]) {
+    let (mut depth, mut middle) = (0usize, None);
+    for (at, line) in lines.iter().enumerate() {
+        if line.starts_with("I\t") || line.starts_with("D\t") {
+            depth += 1;
+        } else if line == ELSE && depth == 0 {
+            middle = Some(at);
+        } else if line == END {
+            if depth == 0 {
+                return match middle {
+                    Some(middle) => (&lines[..middle], Some(&lines[middle + 1..at]), &lines[at + 1..]),
+                    None => (&lines[..at], None, &lines[at + 1..]),
+                };
+            }
+            depth -= 1;
+        }
+    }
+
+    (lines, None, &[])
+}
+
+/// Whether the computed `term` is true, `or` when its computation throws.
+pub(crate) fn holds(term: &str, or: bool) -> String {
+    format!("(match {term} (((ok holds) holds) (thrown {or})))")
+}
+
+pub(crate) fn write(translation: &Translation) {
+    let Some(folder) = std::env::var_os("SHARP_SMT") else {
+        return;
+    };
+    for law in &translation.laws {
+        let mut written = HashSet::new();
+        let mut text = PRELUDE.to_owned();
+        let mut refused = Vec::new();
+        let used: Vec<String> = law.proof.uses.iter().map(|used| used.key.clone()).collect();
+        for key in used.iter().chain([&law.statement]) {
+            declare(translation, key, &mut written, &mut text, &mut refused);
+        }
+        refused.extend(law.proof.unmodeled.iter().map(|construct| construct.what.clone()));
+        for case in &law.proof.closes {
+            text.push_str(&format!("(push 1)\n{case}\n(check-sat)\n(pop 1)\n"));
+        }
+        for construct in &refused {
+            text = format!("; refused: {construct}\n{text}");
+        }
+        let path = std::path::Path::new(&folder).join(format!("{}.smt2", law.name));
+        let _ = std::fs::write(path, quote(&text));
+    }
+}
+
+fn declare(
+    translation: &Translation,
+    key: &str,
+    written: &mut HashSet<String>,
+    text: &mut String,
+    refused: &mut Vec<String>,
+) {
+    if !written.insert(key.to_owned()) {
+        return;
+    }
+    let Some(declaration) = translation.declarations.iter().find(|declaration| declaration.key == key) else {
+        return;
+    };
+    for used in &declaration.uses {
+        declare(translation, &used.key, written, text, refused);
+    }
+    refused.extend(declaration.unmodeled.iter().map(|construct| construct.what.clone()));
+    text.push_str(&declaration.text);
+    text.push('\n');
+}
+
+/// Writes each Lean name, `«App».«Money».add`, as the solver's symbol `|App.Money.add|`.
+fn quote(text: &str) -> String {
+    let mut out = String::new();
+    let mut characters = text.chars().peekable();
+    while let Some(character) = characters.next() {
+        if character != '«' {
+            out.push(character);
+            continue;
+        }
+        if characters.peek() == Some(&'$') {
+            characters.next();
+            out.push_str("t.");
+            for inner in characters.by_ref() {
+                if inner == '»' {
+                    break;
+                }
+                out.push(inner);
+            }
+            continue;
+        }
+        out.push('|');
+        for inner in characters.by_ref() {
+            if inner == '»' {
+                break;
+            }
+            out.push(inner);
+        }
+        while characters.peek() == Some(&'.') {
+            out.push('.');
+            characters.next();
+            if characters.peek() == Some(&'«') {
+                characters.next();
+                for inner in characters.by_ref() {
+                    if inner == '»' {
+                        break;
+                    }
+                    out.push(inner);
+                }
+            } else {
+                while characters.peek().is_some_and(|next| next.is_alphanumeric() || *next == '_' || *next == '$') {
+                    out.extend(characters.next());
+                }
+            }
+        }
+        out.push('|');
+    }
+
+    out
+}
