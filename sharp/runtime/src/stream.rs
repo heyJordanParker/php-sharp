@@ -30,6 +30,8 @@ pub struct Stream {
     /// Where the unread bytes of `buffer` start.
     at: usize,
     ended: bool,
+    /// The bytes one read asks for.
+    chunk: usize,
     /// Whether it writes where `echo` does, so what `echo` holds goes first.
     echoed: bool,
     /// The names `opendir` read, and the next `readdir` gives, of a directory's stream.
@@ -240,7 +242,7 @@ impl Stream {
 
         let opened = Opened { wrapper: None, kind: "STDIO", mode: b"r".to_vec(), uri: None };
 
-        Self { file, buffer: Vec::new(), at: 0, ended: false, echoed: false, entries, listed, opened }
+        Self { file, buffer: Vec::new(), at: 0, ended: false, chunk: CHUNK, echoed: false, entries, listed, opened }
     }
 
     fn flags(&self) -> libc::c_int {
@@ -336,7 +338,7 @@ impl Stream {
             self.at = 0;
         }
         let from = self.buffer.len();
-        self.buffer.resize(from + CHUNK, 0);
+        self.buffer.resize(from + self.chunk, 0);
         let read = loop {
             match self.file.read(&mut self.buffer[from..]) {
                 Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
@@ -389,6 +391,12 @@ impl Stream {
                 return (searched > 0).then(|| self.take(most.min(searched)));
             }
         }
+    }
+
+    /// PHP's `stream_set_chunk_size`: sets the bytes one read asks for, and answers the ones it asked for before.
+    pub fn stream_set_chunk_size(&mut self, size: usize) -> usize {
+        // A read's room is taken before it reads, so a huge size is cut to what one read gives.
+        std::mem::replace(&mut self.chunk, size.min(1 << 24))
     }
 
     /// PHP's `stream_get_line`: what comes before the next `ending`, which is taken too, or `most` bytes where none
