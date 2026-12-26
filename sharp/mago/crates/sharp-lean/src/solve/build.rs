@@ -96,7 +96,7 @@ fn count(items: &[Ptr]) -> c_uint {
 }
 
 impl Builder {
-    pub(crate) fn new(rlimit: u32) -> Builder {
+    pub(crate) fn new() -> Builder {
         // SAFETY: each handle comes from the call that makes it, and lives as long as the context.
         unsafe {
             let config = Z3_mk_config();
@@ -106,11 +106,6 @@ impl Builder {
             Z3_set_error_handler(c, Some(ignore));
             let solver = Z3_mk_solver(c);
             Z3_solver_inc_ref(c, solver);
-            let params = Z3_mk_params(c);
-            Z3_params_inc_ref(c, params);
-            Z3_params_set_uint(c, params, Z3_mk_string_symbol(c, c"rlimit".as_ptr()), rlimit);
-            Z3_solver_set_params(c, solver, params);
-            Z3_params_dec_ref(c, params);
             let sorts = [("Bool", Z3_mk_bool_sort(c)), ("Int", Z3_mk_int_sort(c)), ("String", Z3_mk_string_sort(c))]
                 .into_iter()
                 .map(|(name, sort)| (name.to_owned(), sort))
@@ -866,6 +861,29 @@ impl Builder {
         }
 
         Ok(self.check())
+    }
+
+    /// Asks `case` again in a new scope, as written.
+    pub(crate) fn check_again(&mut self, case: &[Term]) -> Result<Answer, String> {
+        self.command(&Term::list(vec![Term::atom("pop"), Term::atom("1")]))?;
+        self.command(&Term::list(vec![Term::atom("push"), Term::atom("1")]))?;
+        for command in case {
+            self.command(command)?;
+        }
+
+        Ok(self.check())
+    }
+
+    /// Ends each check after `steps` of the solver's own count, which no clock or load changes.
+    pub(crate) fn limit(&mut self, steps: u32) {
+        // SAFETY: parameters of this context, given to its solver and released.
+        unsafe {
+            let params = Z3_mk_params(self.c);
+            Z3_params_inc_ref(self.c, params);
+            Z3_params_set_uint(self.c, params, Z3_mk_string_symbol(self.c, c"rlimit".as_ptr()), steps);
+            Z3_solver_set_params(self.c, self.solver, params);
+            Z3_params_dec_ref(self.c, params);
+        }
     }
 
     pub(crate) fn check(&mut self) -> Answer {

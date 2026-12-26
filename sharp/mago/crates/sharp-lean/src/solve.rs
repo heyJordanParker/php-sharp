@@ -189,7 +189,10 @@ fn solve(
     parts.unfold += spent() - before;
 
     let before = spent();
-    let mut builder = build::Builder::new(setting("SHARP_Z3_RLIMIT", 2_000_000));
+    let mut builder = build::Builder::new();
+    // Few steps first; then the short lists, where a false law over lists shows; then as many steps as a proof takes.
+    let first = setting("SHARP_Z3_FIRST", 300_000);
+    let most = setting("SHARP_Z3_RLIMIT", 20_000_000);
     parts.context += spent() - before;
 
     let mut answers = Vec::new();
@@ -202,13 +205,20 @@ fn solve(
         }
         if command.head() == Some("check-sat") {
             let wall = Instant::now();
+            builder.limit(first);
             let mut answer = builder.check();
             if matches!(answer, build::Answer::Unknown(_)) {
+                let case = &commands[opened + 1..at];
+                builder.limit(setting("SHARP_Z3_SHORT", 2_000_000));
                 for length in [1, 2, 3] {
-                    if let build::Answer::Broken(values) = builder.check_within(&commands[opened + 1..at], length)? {
+                    if let build::Answer::Broken(values) = builder.check_within(case, length)? {
                         answer = build::Answer::Broken(values);
                         break;
                     }
+                }
+                if matches!(answer, build::Answer::Unknown(_)) {
+                    builder.limit(most);
+                    answer = builder.check_again(case)?;
                 }
             }
             let took = wall.elapsed().as_secs_f64();
