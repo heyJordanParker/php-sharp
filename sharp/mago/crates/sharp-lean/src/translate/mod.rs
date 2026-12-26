@@ -1437,6 +1437,17 @@ impl Translator<'_, '_> {
             method.return_type_hint.as_ref().map_or_else(|| "Unit".to_owned(), |hint| body.r#type(&hint.hint));
 
         body.returns.clone_from(&returns);
+        // A method a subclass replaces is, on any value of the class, a function nothing is known of.
+        let declared = self.checked.types().member_declaration(word(full), word(method.name.value));
+        if declared.kind == (DeclarationKind::Method { overridable: true })
+            && reading.is_none()
+            && receiver.is_none()
+            && self.checked.types().class_declaration(word(full)).kind != DeclarationKind::Interface
+        {
+            let text = format!("(declare-fun {key} ({}) (Res {returns}))", sorts_of(&parameters));
+            self.declare(body, key, method.name.span, text, Role::Definition);
+            return;
+        }
         if !matches!(method.body, MethodBody::Abstract(_)) {
             if method.condition.is_some() {
                 body.when(method.condition);

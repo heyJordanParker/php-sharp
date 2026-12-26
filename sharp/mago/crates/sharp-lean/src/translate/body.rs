@@ -194,6 +194,8 @@ pub(crate) struct Body<'body, 'program> {
     pub(super) lines: Vec<String>,
     temporaries: u32,
     read: Vec<(u32, String, String)>,
+    /// The class-like each sort names.
+    named: std::cell::RefCell<std::collections::HashMap<String, Word>>,
     /// The sort of the value of the expression being translated.
     sort: String,
     /// The sort a `return` gives, of the method or the computed property being translated.
@@ -234,6 +236,7 @@ impl<'body, 'program> Body<'body, 'program> {
             lines: Vec::new(),
             temporaries: 0,
             read: Vec::new(),
+            named: std::cell::RefCell::default(),
             sort: "Bool".to_owned(),
             returns: UNKNOWN.to_owned(),
             nullable_locals: HashSet::default(),
@@ -803,10 +806,60 @@ impl<'body, 'program> Body<'body, 'program> {
             (None, Some(to_held)) => format!("(some {})", self.coerce(term, from, to_held)),
             (Some(from_held), None) => self.coerce(format!("(val {term})"), from_held, to),
             (None, None) => match (from.strip_prefix('«'), to.strip_prefix('«')) {
-                (Some(_), Some(_)) => format!("({from}.«as {}» {term})", to.replace(['«', '»'], "")),
+                (Some(_), Some(_)) => {
+                    let view = format!("{from}.«as {}»", to.replace(['«', '»'], ""));
+                    let answers = self.answers(&view, from, to);
+                    format!("{answers}({view} {term})")
+                }
                 _ => term,
             },
         }
+    }
+
+    /// For each member of the interface `to` a law reaches, that the function of a value of the class `from` passed
+    /// as one answers as the class's own member does: where the code shows the class, it is known.
+    fn answers(&mut self, view: &str, from: &str, to: &str) -> String {
+        let (class, interface) = {
+            let named = self.named.borrow();
+            match (named.get(from), named.get(to)) {
+                (Some(class), Some(interface)) => (*class, *interface),
+                _ => return String::new(),
+            }
+        };
+        let mut answers = String::new();
+        for member in self.reach.members(interface) {
+            let name = String::from_utf8_lossy(member.as_bytes()).into_owned();
+            let asked = names::member(&names::full_name(self.reached_name(interface).as_bytes()), member.as_bytes());
+            let own = names::member(&names::full_name(self.reached_name(class).as_bytes()), member.as_bytes());
+            let place = format!("{}.{name}", names::short_name(self.reached_name(class).as_bytes()));
+            let declaration = self.checked.types().member_declaration(class, word(member.as_bytes()));
+            let value = format!("({view} «$of»)");
+            let mut binders = vec![format!("(«$of» {from})")];
+            let axiom = match declaration.kind {
+                DeclarationKind::Method { overridable: false } if self.reach.method(class, member.as_bytes()).is_some() => {
+                    let sorts = self.parameter_sorts(class, member.as_bytes());
+                    let mut passed = String::new();
+                    for (position, sort) in sorts.iter().enumerate() {
+                        binders.push(format!("(«$a{position}» {sort})"));
+                        passed.push_str(&format!(" «$a{position}»"));
+                    }
+                    format!("(= ({asked} {value}{passed}) ({own} «$of»{passed}))")
+                }
+                DeclarationKind::Property { .. } if self.reach.method(class, member.as_bytes()).is_some() => {
+                    format!("(match ({own} «$of») (((ok «$held») (= ({asked} {value}) «$held»)) (thrown true)))")
+                }
+                DeclarationKind::Property { .. } => format!("(= ({asked} {value}) ({own} «$of»))"),
+                _ => continue,
+            };
+            self.uses(interface, &asked, place.clone());
+            self.uses(class, &own, place);
+            answers.push_str(&format!(
+                "\u{1}(assert (forall ({}) (! {axiom} :pattern ({value}))))\u{2}",
+                binders.join(" ")
+            ));
+        }
+
+        answers
     }
 
     /// The solver's sort of a value of `r#type`.
@@ -848,8 +901,10 @@ impl<'body, 'program> Body<'body, 'program> {
         let class = self.read_as(class);
         let class = self.case_enum(class).unwrap_or(class);
         let class = self.reach.sealed_interfaces(class).first().copied().unwrap_or(class);
+        let sort = names::full_name(self.reached_name(class).as_bytes());
+        self.named.borrow_mut().insert(sort.clone(), class);
 
-        names::full_name(self.reached_name(class).as_bytes())
+        sort
     }
 
     fn value_of(&mut self, expression: &Expression) -> String {
@@ -2313,7 +2368,6 @@ impl<'body, 'program> Body<'body, 'program> {
         };
         let read = self.read_receiver(call.object, class);
         match target.kind {
-            DeclarationKind::Method { overridable: false } => {}
             // Spec sections 22 and 28: a body that reads an interface as one implementer runs that implementer's
             // method, and any other body knows of an interface's method only what the interface's laws say, so it calls
             // it only on an interface that states laws.
@@ -2325,10 +2379,7 @@ impl<'body, 'program> Body<'body, 'program> {
                 let receiver = self.value(call.object);
                 return self.call(expression, declaring, read, method, Some(receiver), Some(&call.argument_list));
             }
-            DeclarationKind::Method { overridable: true } if !self.reach.interface_laws(class).is_empty() => {}
-            DeclarationKind::Method { overridable: true } => {
-                return self.overridable(expression, class, target.name.as_bytes());
-            }
+            DeclarationKind::Method { .. } => {}
             _ => return self.unmodeled(expression.span(), "a call of a function value".to_owned(), issues::LAMBDA),
         }
 

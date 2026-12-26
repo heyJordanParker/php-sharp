@@ -149,6 +149,8 @@ pub struct Reach {
     /// The cases of each reached enum, spec section 20, by the enum's key, each by its name, in the order the enum
     /// declares them.
     cases: HashMap<Word, Vec<Word>>,
+    /// The members each interface declares or inherits, by the interface's key.
+    members: HashMap<Word, Vec<Word>>,
     /// The interfaces each reached class names in its own header, by the class's key, each by its full name, in name
     /// order.
     interfaces: HashMap<Word, Vec<Word>>,
@@ -352,6 +354,19 @@ impl Reach {
                 pending.extend(edges.get(&next).into_iter().flatten().copied());
                 if !next.1.is_empty() {
                     pending.push((next.0, empty_word()));
+                    // A value of an implementer passed as the interface answers as its own member does.
+                    if codebase.get_class_like(next.0).is_some_and(|metadata| metadata.kind.is_interface()) {
+                        pending.extend(
+                            codebase
+                                .all_class_like_descendants
+                                .get(&next.0)
+                                .into_iter()
+                                .flatten()
+                                .filter_map(|descendant| codebase.get_class_like(*descendant))
+                                .filter(|descendant| descendant.flags.is_sharp())
+                                .map(|descendant| keyed(codebase, (descendant.name, next.1))),
+                        );
+                    }
                     pending.extend(field_equalities(codebase, next));
                     pending.extend(sharp_declaration(codebase, next));
                     // A method runs the `when`s it takes, spec section 7, which the files that write them state.
@@ -489,7 +504,34 @@ impl Reach {
         }
         reach.valid = valid_classes(codebase, &reach);
 
+        for (_, interface) in codebase.class_likes_where(|row| row.kind.is_interface()) {
+            let mut members: Vec<Word> = interface
+                .all_parent_interfaces
+                .iter()
+                .filter_map(|parent| codebase.get_class_like(*parent))
+                .chain([interface])
+                .flat_map(|declaring| {
+                    declaring
+                        .methods
+                        .iter()
+                        .copied()
+                        .chain(declaring.properties.keys().map(|property| word(property.as_bytes().strip_prefix(b"$").unwrap_or(property.as_bytes()))))
+                        .collect::<Vec<_>>()
+                })
+                .collect();
+            members.sort_unstable_by(|left, right| left.as_bytes().cmp(right.as_bytes()));
+            members.dedup();
+            reach.members.insert(codebase.class_key(interface.name), members);
+        }
+
         reach
+    }
+
+    /// The members the interface `interface` declares or inherits that a law reaches.
+    pub(crate) fn members(&self, interface: Word) -> Vec<Word> {
+        let members = self.members.get(&self.class_key(interface)).into_iter().flatten();
+
+        members.copied().filter(|member| self.reaches(interface, member.as_bytes())).collect()
     }
 
     /// The files the laws of `file_id` reach, `file_id` included, or none when it states no law.
