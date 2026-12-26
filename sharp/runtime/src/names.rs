@@ -227,7 +227,7 @@ struct Class {
 
 #[derive(Default)]
 struct Names {
-    functions: HashMap<Vec<u8>, Callable>,
+    functions: hashbrown::HashMap<Vec<u8>, Callable, foldhash::fast::RandomState>,
     classes: HashMap<Vec<u8>, Class>,
     /// The class whose objects hold each table, by the table's address.
     tables: HashMap<usize, Vec<u8>>,
@@ -1416,8 +1416,18 @@ fn failed(message: &str, arguments: &[Words]) -> Words {
 /// Panics where no function has the name.
 pub fn call_function(name: &[u8], arguments: &[Words]) -> Words {
     // A string may write the name from the root, as `\\App\\name`.
-    let rooted = folded(name.strip_prefix(b"\\").unwrap_or(name));
-    let found = NAMES.read().unwrap_or_else(PoisonError::into_inner).functions.get(&rooted).copied();
+    let name_from_root = name.strip_prefix(b"\\").unwrap_or(name);
+    let mut buffer = [0; 64];
+    let grown;
+    let rooted = if let Some(rooted) = buffer.get_mut(..name_from_root.len()) {
+        rooted.copy_from_slice(name_from_root);
+        rooted.make_ascii_lowercase();
+        &*rooted
+    } else {
+        grown = folded(name_from_root);
+        &grown
+    };
+    let found = NAMES.read().unwrap_or_else(PoisonError::into_inner).functions.get(rooted).copied();
 
     match found {
         Some(callable) => run(callable, arguments),
