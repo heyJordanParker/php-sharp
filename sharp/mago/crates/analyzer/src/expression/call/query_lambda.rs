@@ -552,6 +552,11 @@ impl<'codebase, 'arena> Translator<'codebase, '_, 'arena> {
         let Some(path) = self.path_of(test.value) else {
             return Err(self.cannot_run(whole));
         };
+        if let [name] = path.as_slice()
+            && let Some(Bound::Row { class: Some(row), alias }) = self.bound(name).cloned()
+        {
+            return self.is_row_class(whole, row, alias, identifier, pattern.variable, negated);
+        }
         let Member::Family { tag, prefix, alias } = self.read(&path, test.value.span())? else {
             return Err(self.cannot_run(whole));
         };
@@ -578,6 +583,41 @@ impl<'codebase, 'arena> Translator<'codebase, '_, 'arena> {
                 (true, true) => format!("({column} <> {literal} OR {column} IS NULL)"),
             }
         }))
+    }
+
+    /// `row is Subclass` of a row of a table that a family of classes shares: the tag column holds the name of the
+    /// class or of one below it.
+    fn is_row_class(
+        &mut self,
+        whole: &'arena Expression<'arena>,
+        row: &'codebase ClassLikeMetadata,
+        alias: Option<String>,
+        identifier: &'arena mago_syntax::cst::Identifier<'arena>,
+        variable: Option<mago_syntax::cst::LocalIdentifier<'arena>>,
+        negated: bool,
+    ) -> Result<Sql, Problem> {
+        let codebase = self.codebase;
+        let case = codebase.get_class_like(word(self.names.get(identifier)));
+        let table = codebase.table_class(row);
+        let tag = table.and_then(|table| table.tag_key(codebase));
+        let (Some(case), Some(table), Some(tag)) = (case, table, tag) else {
+            return Err(self.cannot_run(whole));
+        };
+        if codebase.table_class(case).is_none_or(|other| other.name != table.name) {
+            return Err(self.cannot_run(whole));
+        }
+        let column = format!("{}{}", self.qualifier(alias.as_deref()), String::from_utf8_lossy(tag));
+        let names: Vec<String> = codebase
+            .row_classes(case)
+            .into_iter()
+            .map(|(name, _)| format!("'{}'", String::from_utf8_lossy(name).replace('\'', "''")))
+            .collect();
+        if let Some(variable) = variable {
+            self.scope.push((variable.value, Bound::Row { class: Some(case), alias }));
+        }
+        let word = if negated { "NOT IN" } else { "IN" };
+
+        Ok(Sql::same(&format!("{column} {word} ({})", names.join(", "))))
     }
 
     fn comparison(
@@ -1255,7 +1295,8 @@ impl<'codebase, 'arena> Translator<'codebase, '_, 'arena> {
     ) -> Result<Member<'codebase>, Problem> {
         let unknown = || Problem { span, message: format!("`{name}` is no relation a query reads.") };
         let (class, is_list) = self.target_of(metadata).ok_or_else(unknown)?;
-        let table = self.class_attribute_text(class, ENTITY_TABLE).ok_or_else(unknown)?;
+        let table_class = self.codebase.table_class(class).ok_or_else(unknown)?;
+        let table = self.class_attribute_text(table_class, ENTITY_TABLE).ok_or_else(unknown)?;
         // The query's own row is read under the table's name inside the subquery.
         let outer = alias.map_or_else(|| ROOT.to_string(), |alias| format!("{alias}."));
         let inner = self.alias();
@@ -1293,7 +1334,8 @@ impl<'codebase, 'arena> Translator<'codebase, '_, 'arena> {
     /// The column of the entity's key, the first where `[PrimaryKey]` names several.
     fn key_column(&self, class: &'codebase ClassLikeMetadata) -> Option<String> {
         let codebase = self.codebase;
-        let name = self.class_attribute_text(class, ENTITY_PRIMARY_KEY).or_else(|| {
+        let table_class = codebase.table_class(class).unwrap_or(class);
+        let name = self.class_attribute_text(table_class, ENTITY_PRIMARY_KEY).or_else(|| {
             class
                 .properties
                 .iter()
@@ -1406,7 +1448,7 @@ impl<'codebase, 'arena> Translator<'codebase, '_, 'arena> {
         };
         let class = self.codebase.get_class_like(named)?;
 
-        class.has_attribute(self.codebase, word(ENTITY_TABLE)).then_some((class, is_list))
+        self.codebase.table_class(class).map(|_| (class, is_list))
     }
 
     /// Whether a property is a relation: an entity, or a list of them, that no `[ToJson]` stores.
