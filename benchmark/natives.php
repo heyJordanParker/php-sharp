@@ -25,14 +25,11 @@ define('PARTS', $parts);
 // `$answer` is what `$code` leaves to show, where `$code` is statements and not the call alone.
 function run(string $name, string $size, string $code, array $given = [], ?Closure $shown = null, string $answer = ''): void
 {
-    $rows = getenv('SPEED_ROWS');
-    if ($rows !== false && !in_array("$name/$size", explode(' ', $rows), true)) {
-        return;
-    }
     $rounds = eval("return static function (int \$calls, array \$given) { extract(\$given); while (\$calls--) { $code; } };");
     $value = eval('extract($given); ' . ($answer === '' ? "return $code;" : "$code; return $answer;"));
-    // A row of another part has run once, so what it leaves behind is there for a later row.
-    if (crc32($name) % PARTS !== PART) {
+    // A row this process does not time has run once, so what it leaves behind is there for a later row.
+    $rows = getenv('SPEED_ROWS');
+    if (crc32($name) % PARTS !== PART || ($rows !== false && !in_array("$name/$size", explode(' ', $rows), true))) {
         return;
     }
     $calls = 1;
@@ -73,6 +70,9 @@ foreach (['short' => $short, 'long' => $long] as $size => $data) {
     run('base64_decode', $size, 'base64_decode($encoded)', $given, $same);
     run('hash', $size, "hash('sha256', \$data)", $given, $same);
     run('hash_equals', $size, 'hash_equals($data, $data)', $given, $flag);
+    $hashed = $given + ['hashed' => password_hash($data, PASSWORD_ARGON2ID)];
+    run('password_hash', $size, 'password_hash($data, PASSWORD_ARGON2ID)', $given);
+    run('password_verify', $size, 'password_verify($data, $hashed)', $hashed, $flag);
     run('strlen', $size, 'strlen($data)', $given, $same);
     run('substr', $size, 'substr($data, 7, $length)', $given, $same);
     run('str_starts_with', $size, "str_starts_with(\$data, 'Hello')", $given, $flag);

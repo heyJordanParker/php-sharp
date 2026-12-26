@@ -79,6 +79,7 @@ use crate::context::block::BlockContext;
 use crate::error::AnalysisError;
 use crate::expression::analyze_php_shape;
 use crate::expression::assignment::analyze_assignment;
+use crate::expression::call::record_language_call;
 use crate::expression::is_refused_match;
 use crate::expression::match_arm_hints;
 use crate::expression::result_type_arguments;
@@ -501,8 +502,18 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for LocalDeclaration<'arena> {
                 self.target.span(),
             );
         }
-        if self.is_using() {
+        if let Some(keyword) = self.keyword.as_ref().filter(|_| self.is_using()) {
             report_undisposable_using(context, artifacts, self.value);
+            if let Some(disposed) = artifacts.get_rc_expression_type(self.value).cloned() {
+                record_language_call(
+                    context.codebase,
+                    artifacts,
+                    &block_context.scope,
+                    &disposed,
+                    "dispose",
+                    keyword.span,
+                );
+            }
         }
 
         if let Some((local_type, _)) = local_type {

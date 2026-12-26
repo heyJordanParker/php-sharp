@@ -4,7 +4,6 @@ use mago_codex::ttype::add_optional_union_type;
 use mago_codex::ttype::add_union_type;
 use mago_codex::ttype::combiner::CombinerOptions;
 use mago_codex::ttype::comparator::ComparisonResult;
-use mago_codex::ttype::comparator::union_comparator;
 use mago_codex::ttype::get_mixed;
 use mago_codex::ttype::get_never;
 use mago_codex::ttype::union::TUnion;
@@ -21,6 +20,8 @@ use crate::context::Context;
 use crate::context::block::BlockContext;
 use crate::effects::check::check_effect_static_write;
 use crate::error::AnalysisError;
+use crate::expression::assignment::property_assignment::Stored;
+use crate::expression::assignment::property_assignment::store_in_property;
 use crate::resolver::static_property::StaticProperty;
 use crate::resolver::static_property::resolve_static_properties;
 use crate::utils::get_type_diff;
@@ -60,19 +61,18 @@ pub(crate) fn analyze<'ctx, 'arena>(
 
         let mut union_comparison_result = ComparisonResult::for_dialect(context.dialect);
 
-        if let Some(value) = assigned_value {
-            crate::async_call::expect_value(context, value.span(), &resolved_property.property_type);
-        }
-
-        let type_match_found = union_comparator::is_contained_by(
-            context.codebase,
-            assigned_value_type,
+        let stored = store_in_property(
+            context,
+            block_context,
+            artifacts,
             &resolved_property.property_type,
-            assigned_value_type.ignore_nullable_issues(),
-            assigned_value_type.ignore_falsable_issues(),
-            false,
+            assigned_value_type,
+            assigned_value,
+            property_access.span,
+            !class_is_analyzed,
             &mut union_comparison_result,
         );
+        let type_match_found = stored == Stored::Fits;
 
         let property_name = resolved_property.property_name;
         if context.dialect.is_sharp()
@@ -100,7 +100,7 @@ pub(crate) fn analyze<'ctx, 'arena>(
                 value,
                 &resolved_property.property_type,
             );
-        } else if !type_match_found && union_comparison_result.type_coerced.is_none() {
+        } else if stored == Stored::Unfit && union_comparison_result.type_coerced.is_none() {
             let property = display_property(
                 context,
                 match resolved_property.declaring_class_id {

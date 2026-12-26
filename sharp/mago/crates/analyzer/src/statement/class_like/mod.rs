@@ -99,6 +99,7 @@ use crate::effects::check::check_effect_statics;
 use crate::effects::summary::record_parse;
 use crate::error::AnalysisError;
 use crate::expression::binary::comparison::missing_equality;
+use crate::expression::call::entity_type::check_field_attributes;
 use crate::expression::call::query_lambda;
 use crate::plugin::context::HookContext;
 use crate::resolver::class_name::report_missing_class;
@@ -1291,6 +1292,10 @@ pub(crate) fn analyze_class_like<'ctx, 'ast, 'arena>(
         return Ok(());
     }
 
+    let _reader = mago_codex::member_reads::read_as(mago_codex::reference::ReferenceOrigin::Symbol((
+        class_like_metadata.name,
+        mago_word::empty_word(),
+    )));
     context.prepare_class_initializers(class_like_metadata)?;
     // A backed struct's `parse` reads its value, and runs its constructor as any struct's does, so it records one too.
     if context.codebase.generates_parse(class_like_metadata.name) {
@@ -1836,6 +1841,7 @@ pub(crate) fn analyze_class_like<'ctx, 'ast, 'arena>(
 
     if context.dialect.is_sharp() && class_like_metadata.flags.is_sharp() {
         report_members_named_like_inherited_members(context, class_like_metadata);
+        check_field_attributes(context, class_like_metadata);
         check_sharp_elements(context, class_like_metadata);
         check_public_types_named(context, class_like_metadata);
         machine::check_machine_properties(context, class_like_metadata, members);

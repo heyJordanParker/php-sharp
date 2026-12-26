@@ -18,6 +18,52 @@ use crate::utils::names::display_sharp_type;
 
 const TO_JSON: &str = "Sharp\\Data\\ToJson";
 
+/// The attributes of `Sharp.Data` that describe the column or relation a property is.
+const PROPERTY_ATTRIBUTES: [&str; 7] = [
+    ENTITY_KEY,
+    ENTITY_FOREIGN_KEY,
+    TO_JSON,
+    "Sharp\\Data\\Column",
+    "Sharp\\Data\\InverseProperty",
+    "Sharp\\Data\\MaxLength",
+    "Sharp\\Data\\OnDelete",
+];
+
+/// Reports each attribute of [`PROPERTY_ATTRIBUTES`] on a field `class` declares, which `Sharp.Data` maps to nothing,
+/// spec section 25.
+pub(crate) fn check_field_attributes(context: &mut Context<'_, '_>, class: &ClassLikeMetadata) {
+    let codebase = context.codebase;
+    let entity = short_name(&class.original_name.to_string());
+    let mut problems = Vec::new();
+    for (name, property) in class.properties.iter() {
+        if !property.flags.is_field() || class.declaring_property_ids.get(name) != Some(&class.name) {
+            continue;
+        }
+        let (Some(span), name) = (property.name_span, property_name(name)) else {
+            continue;
+        };
+        for attribute in PROPERTY_ATTRIBUTES {
+            if property.has_attribute(codebase, word(attribute)) {
+                let attribute = short_name(attribute);
+                problems.push((
+                    span,
+                    format!(
+                        "`[{attribute}]` goes on a property, and `{entity}.{name}` is a field, which `Sharp.Data` doesn't map. Declare it with `{{ get; set; }}`."
+                    ),
+                ));
+            }
+        }
+    }
+
+    problems.sort_by_key(|(span, _)| span.start.offset);
+    for (span, problem) in problems {
+        context.collector.report_with_code(
+            IssueCode::InvalidAttributeTarget,
+            Issue::error(problem).with_annotation(Annotation::primary(span).with_message("Declared here.")),
+        );
+    }
+}
+
 /// Reports what is wrong with the entity class the type argument `value` of a call of a method that `[EntityType]` marks
 /// names, as `DbContext.set<T>()`: a class with no `[Table]`, no key, a key that is not `late`, a `Function` or a
 /// collection with no `[ToJson]`, which no column holds, and a `[ForeignKey]` that is not on a relation to an entity or has not its key's type. A type parameter is the

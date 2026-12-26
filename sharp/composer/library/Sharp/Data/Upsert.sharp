@@ -1,0 +1,26 @@
+namespace Sharp.Data;
+
+internal final class Upsert
+{
+    internal Upsert(
+        internal Clause statement { get; },
+        internal int? rows { get; } = null,
+        internal Clause? hidden { get; } = null,
+    ) {}
+
+    internal async int run(Database database)
+    {
+        const written = await database.upsert(this.statement.sql, this.statement.values);
+        const rows = this.rows;
+        if (rows == null) {
+            return written;
+        }
+        const hidden = this.hidden;
+        if (hidden == null || written == rows) {
+            return rows;
+        }
+        const count = global.intval(await database.scalar(hidden.sql, hidden.values));
+
+        return rows - global.min(rows - written, count);
+    }
+}

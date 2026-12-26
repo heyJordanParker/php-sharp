@@ -9175,6 +9175,16 @@ static bool sharp_reaches_property(const zend_execute_data *caller, const zend_c
 	return true;
 }
 
+/* Whether the code `caller` runs is declared in the standard library's namespace `space`, written with its closing
+ * backslash. */
+static bool sharp_runs_in(const zend_execute_data *caller, const char *space)
+{
+	const zend_class_entry *scope = caller ? caller->func->common.scope : NULL;
+	size_t length = strlen(space);
+
+	return scope && ZSTR_LEN(scope->name) > length && memcmp(ZSTR_VAL(scope->name), space, length) == 0;
+}
+
 /* The class `class_name` that declares the property `name` the reflection function `member` uses, with whether the
  * property is static in `is_static`. An instance property's `receiver` must be of the class, and a static one's is
  * ignored, as .NET's PropertyInfo.GetValue ignores it. NULL with an exception for a missing class, a receiver of
@@ -9467,10 +9477,7 @@ ZEND_FUNCTION(Sharp_Internal_fill)
 		Z_PARAM_ZVAL(value)
 	ZEND_PARSE_PARAMETERS_END();
 
-	const zend_execute_data *caller = sharp_reflection_caller(execute_data);
-	const zend_class_entry *scope = caller ? caller->func->common.scope : NULL;
-	if (!scope || ZSTR_LEN(scope->name) < sizeof("Sharp\\Data\\") - 1
-			|| memcmp(ZSTR_VAL(scope->name), "Sharp\\Data\\", sizeof("Sharp\\Data\\") - 1) != 0) {
+	if (!sharp_runs_in(sharp_reflection_caller(execute_data), "Sharp\\Data\\")) {
 		sharp_throw_invalid_operation("`fill` is for the code of Sharp.Data alone.");
 		RETURN_THROWS();
 	}
@@ -9486,10 +9493,11 @@ ZEND_FUNCTION(Sharp_Internal_fill)
 	zend_update_property_ex(info->ce, receiver, name, value);
 }
 
-/* Spec section 25, for the library's `Sharp.Data` namespace alone: the read of the instance property `name` that
- * `class_name` declares on `receiver`, a column of an entity, as `Property.get` reads it. `Sharp.Data` declares it with
- * no effects, so `saveChanges` runs inside `Database.transaction`: a column is stored, and reading it runs no work. */
-ZEND_FUNCTION(Sharp_Internal_readColumn)
+/* Spec section 25, for the standard library alone: the read of the instance property or field `name` that `class_name`
+ * declares on `receiver`, an object the app handed to the library, as a column of an entity or a field of a route. It
+ * reads from the scope of the class that declares it, whatever the member's access, and runs a `get` as `Property.get`
+ * does. The library declares it with no effects, so `saveChanges` runs inside `Database.transaction`. */
+ZEND_FUNCTION(Sharp_Internal_readProperty)
 {
 	zend_object *receiver;
 	zend_string *class_name;
@@ -9502,13 +9510,32 @@ ZEND_FUNCTION(Sharp_Internal_readColumn)
 	ZEND_PARSE_PARAMETERS_END();
 
 	const zend_execute_data *caller = sharp_reflection_caller(execute_data);
-	const zend_class_entry *scope = caller ? caller->func->common.scope : NULL;
-	if (!scope || ZSTR_LEN(scope->name) < sizeof("Sharp\\Data\\") - 1
-			|| memcmp(ZSTR_VAL(scope->name), "Sharp\\Data\\", sizeof("Sharp\\Data\\") - 1) != 0) {
-		sharp_throw_invalid_operation("`readColumn` is for the code of Sharp.Data alone.");
+	if (!sharp_runs_in(caller, "Sharp\\")) {
+		sharp_throw_invalid_operation("`readProperty` is for the code of the standard library alone.");
 		RETURN_THROWS();
 	}
-	sharp_reflected_read(execute_data, receiver, class_name, name, return_value);
+	bool is_static;
+	zend_class_entry *ce = sharp_property_class(receiver, class_name, name, "readProperty", &is_static);
+	if (!ce) {
+		RETURN_THROWS();
+	}
+	const zend_property_info *info = zend_hash_find_ptr(&ce->properties_info, name);
+	const zend_property_info *carrier = sharp_extern_carrier(ce, name);
+	if (carrier) {
+		sharp_extern_call(caller, receiver, carrier, name, NULL, return_value);
+		return;
+	}
+	if (is_static || !info) {
+		sharp_throw_invalid_operation("`readProperty` reads an instance property, and %s::$%s is none.",
+			ZSTR_VAL(class_name), ZSTR_VAL(name));
+		RETURN_THROWS();
+	}
+	zval value;
+	zval *read = zend_read_property_ex(info->ce, receiver, name, false, &value);
+	if (EG(exception) || !read) {
+		RETURN_THROWS();
+	}
+	RETURN_COPY_DEREF(read);
 }
 
 /* Whether the next use of the statics of `ce` runs code a project wrote, spec section 6: the `#statics` of `ce` or of a
@@ -13267,7 +13294,8 @@ static zend_class_entry *sharp_creatable_class(zend_string *value, const sharp_t
 
 /* Spec section 25: `Class<T>.createInstance(arguments)`, a new object of the class `type` names, with its type
  * arguments, created by its constructor with `arguments`, as C#'s `Activator.CreateInstance` makes one. The caller
- * reaches the constructor as a direct `new` would. Throws InvalidArgumentException for an abstract class, an interface,
+ * reaches the constructor as a direct `new` would, and `Sharp.Data` reaches it from the class itself, since it builds
+ * the rows of an entity the app handed it, whatever their access. Throws InvalidArgumentException for an abstract class, an interface,
  * a trait and an enum, for another count of arguments than the constructor takes, and for an argument outside its
  * parameter's declared type, as sharp_method_declared_types reads it for the class value. */
 ZEND_FUNCTION(Sharp_Internal_createInstance)
@@ -13325,10 +13353,9 @@ ZEND_FUNCTION(Sharp_Internal_createInstance)
 			position++;
 		} ZEND_HASH_FOREACH_END();
 	}
-	/* The caller reaches the constructor as a direct `new` would. */
 	const zend_execute_data *caller = sharp_reflection_caller(execute_data);
 	const zend_class_entry *outer = EG(fake_scope);
-	EG(fake_scope) = caller ? caller->func->common.scope : NULL;
+	EG(fake_scope) = sharp_runs_in(caller, "Sharp\\Data\\") ? ce : caller ? caller->func->common.scope : NULL;
 	bool built = sharp_build(ce, arguments, given, return_value);
 	EG(fake_scope) = outer;
 	if (!built) {

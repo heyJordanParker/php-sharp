@@ -17,6 +17,7 @@ use mago_word::word;
 
 use crate::analyzable::Analyzable;
 use crate::artifacts::AnalysisArtifacts;
+use crate::artifacts::CallTarget;
 use crate::code::IssueCode;
 use crate::context::Context;
 use crate::context::block::BlockContext;
@@ -62,6 +63,10 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for NameOf<'arena> {
                 (context.codebase.class_key(name), word(member.name.value)),
                 false,
             );
+            artifacts.record_call_target(
+                member.name.span,
+                CallTarget::Member { class: context.codebase.class_key(name), member: word(member.name.value) },
+            );
 
             return Ok(());
         }
@@ -102,6 +107,13 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for NameOf<'arena> {
                     (context.codebase.class_key(declaring_class), declaring.get_method_name()),
                     false,
                 );
+                artifacts.record_call_target(
+                    member.name.span,
+                    CallTarget::Member {
+                        class: context.codebase.class_key(declaring_class),
+                        member: declaring.get_method_name(),
+                    },
+                );
 
                 return Ok(());
             }
@@ -137,6 +149,10 @@ impl<'ast, 'arena> Analyzable<'ast, 'arena> for NameOf<'arena> {
             &block_context.scope,
             (resolution.declaring_class.name, property_name),
             false,
+        );
+        artifacts.record_call_target(
+            member.name.span,
+            CallTarget::Member { class: resolution.declaring_class.name, member: property_name },
         );
 
         Ok(())

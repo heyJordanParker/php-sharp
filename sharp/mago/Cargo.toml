@@ -163,6 +163,7 @@ semicolon_inside_block = "allow"
 inline_modules = "allow"
 
 [workspace.dependencies]
+argon2 = { version = "0.6", default-features = false, features = ["alloc", "password-hash"] }
 deno_task_shell = "0.33.3"
 # mimalloc 3.3.2, the v3 that libmimalloc-sys 0.1.49 builds, leaves a thread's heap NULL until its first malloc on macOS,
 # and a realloc that keeps its block reads that heap unchecked, so a thread whose first allocation is such a realloc
@@ -273,6 +274,7 @@ rust-embed = { version = "8.7.2", features = ["interpolate-folder-path", "includ
 bincode = { version = "2.0.1", features = ["serde"] }
 libc = "0.2.175"
 ryu = "1.0"
+zmij = "1.0"
 itoa = "1.0"
 notify = { version = "8.2", default-features = false, features = ["macos_kqueue"] }
 xxhash-rust = { version = "0.8", features = ["xxh3"] }

@@ -3,6 +3,7 @@
 
 #![expect(clippy::float_arithmetic, reason = "these are the running program's own `float`s")]
 
+use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::ffi::c_void;
 use std::mem::ManuallyDrop;
@@ -18,6 +19,9 @@ use crate::mixed::numeric_order;
 use crate::mixed::text_of;
 use crate::names;
 use crate::value::Key;
+use crate::value::Keyed;
+use crate::value::List;
+use crate::value::Reference;
 use crate::value::Slot;
 use crate::value::Text;
 
@@ -235,8 +239,26 @@ pub extern "C" fn sharp_mixed_text(word: u64, tag: u64) -> Text {
 pub fn text(value: &Mixed) -> Text {
     match value {
         Mixed::String(text) => text.clone(),
+        Mixed::Object(_) => object_text(value),
         other => Text::new(text_of(other, &mut |_| {})),
     }
+}
+
+/// What an object's `__toString` gives, or PHP's `Error` for one that has none.
+fn object_text(object: &Mixed) -> Text {
+    let class = names::class_of(object, b"");
+    if names::has_method(&class, b"__toString")
+        && let Mixed::String(text) = names::invoke_method(b"__toString", vec![object.clone()], &class)
+    {
+        return text;
+    }
+    if !crate::throw::throwing() {
+        let named = String::from_utf8_lossy(&class);
+        let message = format!("Object of class {named} could not be converted to string");
+        assert!(names::raise(b"error", &message), "{message}");
+    }
+
+    Text::new(Vec::new())
 }
 
 /// A value as PHP's arithmetic reads it.
@@ -660,4 +682,213 @@ pub fn float_of(value: &Mixed) -> f64 {
         }
         _ => int(value) as f64,
     }
+}
+
+/// What `HttpHeaders` refuses in `values`, as the engine words it, or an empty `string` when it takes each header.
+///
+/// A line break in a name or a value would start a header of its own, and two names that differ only in case are one.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_headers_refusal(values: ManuallyDrop<Keyed>) -> Text {
+    let mut held: Vec<Vec<u8>> = Vec::new();
+    let breaks = |text: &[u8]| text.iter().any(|byte| matches!(byte, b'\r' | b'\n'));
+    let refusal = |parts: &[&[u8]]| Text::new(parts.concat());
+    for (name, value) in values.strings() {
+        if breaks(&name) {
+            return refusal(&[b"HttpRequest: a header name holds a line break"]);
+        }
+        if breaks(&value) {
+            return refusal(&[b"HttpRequest: the value of the header \"", &name, b"\" holds a line break"]);
+        }
+        if let Some(first) = held.iter().find(|first| first.eq_ignore_ascii_case(&name)) {
+            return refusal(&[b"HttpRequest: the headers `", first, b"` and `", &name, b"` differ only in case"]);
+        }
+        held.push(name.to_vec());
+    }
+
+    Text::new(Vec::new())
+}
+
+/// The two words a value of any type passes between compiled code and the runtime.
+#[repr(C)]
+pub struct Words {
+    word: u64,
+    tag: u64,
+}
+
+thread_local! {
+    /// The values the running call chain carries, spec section 34, the nearest last. A thread runs one chain at a time.
+    static SCOPES: RefCell<Vec<(Vec<u8>, Mixed)>> = const { RefCell::new(Vec::new()) };
+    /// The dispatches each `Database.transaction` holds, spec section 29, at the number that names its hold, or none
+    /// once it closed.
+    static HELD_EMITS: RefCell<Vec<Option<Vec<Reference>>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Holds `value` under `key` until `sharp_scope_leave`.
+///
+/// # Safety
+///
+/// `value` points at the two words of an `Any`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_scope_enter(key: ManuallyDrop<Text>, value: *const Slot) -> bool {
+    // SAFETY: the caller's contract above.
+    let value = Mixed::of_slot(unsafe { &*value });
+    SCOPES.with_borrow_mut(|scopes| scopes.push((key.to_vec(), value)));
+
+    true
+}
+
+/// Ends the scope the newest `sharp_scope_enter` opened.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_scope_leave() -> bool {
+    SCOPES.with_borrow_mut(Vec::pop).is_some()
+}
+
+/// The value the nearest scope holds under `key`, or null.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_scope_value(key: ManuallyDrop<Text>) -> Words {
+    let held = SCOPES.with_borrow(|scopes| {
+        scopes.iter().rev().find(|(name, _)| name.as_slice() == &key[..]).map(|(_, value)| value.clone())
+    });
+    let [word, tag] = held.unwrap_or(Mixed::Null).into_slot();
+
+    Words { word, tag }
+}
+
+/// The hold an `emit` joins, which the scope of its transaction names under `sharp.emits`.
+fn open_hold() -> Option<usize> {
+    SCOPES.with_borrow(|scopes| match scopes.iter().rev().find(|(name, _)| name.as_slice() == b"sharp.emits") {
+        Some((_, Mixed::Int(number))) => usize::try_from(*number).ok(),
+        _ => None,
+    })
+}
+
+/// Opens a hold for the transaction `Database.transaction` begins, and gives the number that names it.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_emits_hold() -> i64 {
+    HELD_EMITS.with_borrow_mut(|holds| {
+        holds.push(Some(Vec::new()));
+
+        i64::try_from(holds.len() - 1).unwrap_or(i64::MAX)
+    })
+}
+
+/// Keeps `dispatch`, an `Async` that has not run, in the open hold, and says whether there is one.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_emit_held(dispatch: ManuallyDrop<Reference>) -> bool {
+    let number = open_hold();
+
+    HELD_EMITS.with_borrow_mut(|holds| match number.and_then(|number| holds.get_mut(number)?.as_mut()) {
+        Some(hold) => {
+            hold.push(Reference::clone(&dispatch));
+
+            true
+        }
+        None => false,
+    })
+}
+
+/// Closes a hold once its transaction commits: its dispatches join the hold of the transaction around it, or, when
+/// there is none, are given to run in the order they were emitted.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_emits_release(number: i64) -> List<Reference> {
+    let outer = open_hold();
+    let released = HELD_EMITS.with_borrow_mut(|holds| {
+        let number = usize::try_from(number).ok();
+        let mut released = number.and_then(|number| holds.get_mut(number)?.take()).unwrap_or_default();
+        if let Some(hold) = outer.and_then(|outer| holds.get_mut(outer)?.as_mut()) {
+            hold.append(&mut released);
+        }
+
+        released
+    });
+
+    List::new(released)
+}
+
+/// Closes a hold once its transaction rolls back, so no listener hears what it held.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_emits_drop(number: i64) -> bool {
+    let held = HELD_EMITS.with_borrow_mut(|holds| holds.get_mut(usize::try_from(number).ok()?)?.take());
+
+    held.is_some()
+}
+
+/// Ends every scope and hold, for a request that ended with no `finally` run.
+pub fn end_scopes() {
+    SCOPES.with_borrow_mut(Vec::clear);
+    HELD_EMITS.with_borrow_mut(Vec::clear);
+}
+
+/// `spl_object_id`: an id no other object has while this one lives, as PHP's.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_object_id(object: *const u8) -> i64 {
+    object.addr() as i64
+}
+
+/// The table an `HttpHeaders` holds: each header of `values` under its name in lowercase.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_headers(values: ManuallyDrop<Keyed>) -> Words {
+    let mut table = Array::new();
+    for (name, value) in values.strings() {
+        table.insert(Key::Text(Text::new(name.to_ascii_lowercase())), Mixed::String(value));
+    }
+    let [word, tag] = Mixed::Array(table).into_slot();
+
+    Words { word, tag }
+}
+
+/// The value of the header `name`, written in any case, or null.
+///
+/// # Safety
+///
+/// `table` points at the two words of an `Any`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_header(table: *const Slot, name: ManuallyDrop<Text>) -> Option<Text> {
+    // SAFETY: the caller's contract above.
+    let Mixed::Array(table) = Mixed::of_slot(unsafe { &*table }) else {
+        return None;
+    };
+    match table.get(&Key::Text(Text::new(name.to_ascii_lowercase()))) {
+        Some(Mixed::String(value)) => Some(value),
+        _ => None,
+    }
+}
+
+/// The name of each header of the table, in its order.
+///
+/// # Safety
+///
+/// `table` points at the two words of an `Any`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_header_names(table: *const Slot) -> List<Text> {
+    // SAFETY: the caller's contract above.
+    let Mixed::Array(table) = Mixed::of_slot(unsafe { &*table }) else {
+        return List::new(Vec::new());
+    };
+    let names = table.iter().map(|(key, _)| match key {
+        Key::Text(name) => name,
+        // PHP keys a name such as `1` by its number.
+        Key::Word(word) => Text::new(word.to_string().into_bytes()),
+    });
+
+    List::new(names.collect())
+}
+
+/// The value of each header of the table, in its order.
+///
+/// # Safety
+///
+/// `table` points at the two words of an `Any`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_header_values(table: *const Slot) -> List<Text> {
+    // SAFETY: the caller's contract above.
+    let Mixed::Array(table) = Mixed::of_slot(unsafe { &*table }) else {
+        return List::new(Vec::new());
+    };
+    let values = table.iter().filter_map(|(_, value)| match value {
+        Mixed::String(value) => Some(value),
+        _ => None,
+    });
+
+    List::new(values.collect())
 }

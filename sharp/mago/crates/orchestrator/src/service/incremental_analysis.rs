@@ -176,7 +176,7 @@ struct FileState {
     /// and refuse a law that reaches the file, as a compile refuses the file for them.
     package_errors: IssueCollection,
     /// What the last analysis gave the lowering of the file, a PHP# file, when the service keeps lowering inputs and
-    /// that analysis ran from scratch. An incremental analysis skips the methods it keeps, so it gives none, and the
+    /// that analysis ran every method of it. An incremental analysis that asks a file by method gives it none, and the
     /// service's persisted state holds none.
     #[serde(skip)]
     lowering_input: Option<LoweringInput>,
@@ -318,6 +318,67 @@ impl FileState {
     }
 }
 
+/// The methods of a file a recheck passes over, each by its class and key, and the ones it asks.
+struct AskedMethods {
+    asked: Vec<(Word, Word)>,
+    passed_over: Vec<(Word, Word)>,
+}
+
+/// The methods of the file `file_id`, named `name`, that a change to the symbols `changed`, which `readers` read,
+/// leaves to ask again, when it declares one class and some of its methods read none of them. The file runs whole when
+/// its own code reads a changed symbol, or its class's declaration or a symbol its class inherits from changed. A
+/// method among `invalid`, the symbols the change reaches through others, is asked too. The constructor, and each method
+/// `previous` shows it calls, run with every ask, since the class's initialization is checked across them.
+fn asked_methods(
+    file_id: FileId,
+    name: Word,
+    codebase: &CodebaseMetadata,
+    changed: &HashSet<SymbolIdentifier>,
+    invalid: &HashSet<SymbolIdentifier>,
+    readers: &HashSet<ReferenceOrigin>,
+    previous: &SymbolReferences,
+) -> Option<AskedMethods> {
+    let [class] = codebase.get_file_signature(&file_id)?.ast_nodes.as_slice() else {
+        return None;
+    };
+    // A class another file declares too is checked against that file's declaration, and runs whole.
+    let metadata = codebase.get_class_like(class.name).filter(|metadata| metadata.span.file_id == file_id)?;
+    let own = codebase.class_key(class.name);
+    let inherited = |symbol: Word| {
+        let key = codebase.class_key(symbol);
+        key == own
+            || metadata.all_parent_classes.contains(&key)
+            || metadata.all_parent_interfaces.contains(&key)
+            || metadata.used_traits.contains(&key)
+    };
+    if readers.contains(&ReferenceOrigin::File(name)) || changed.iter().any(|(symbol, _)| inherited(*symbol)) {
+        return None;
+    }
+
+    let constructor = mago_word::word("__construct");
+    let mut methods = AskedMethods { asked: Vec::new(), passed_over: Vec::new() };
+    for child in &class.children {
+        let key = member_key(codebase, class.name, child);
+        if codebase.get_method_by_id(&MethodIdentifier::new(class.name, key)).is_none() {
+            continue;
+        }
+        let constructed = key == constructor
+            || previous
+                .referrers_of(&(class.name, key))
+                .any(|origin| origin == ReferenceOrigin::Symbol((class.name, constructor)));
+        if constructed
+            || invalid.contains(&(class.name, key))
+            || readers.contains(&ReferenceOrigin::Symbol((class.name, key)))
+        {
+            methods.asked.push((class.name, key));
+        } else {
+            methods.passed_over.push((class.name, key));
+        }
+    }
+
+    (!methods.passed_over.is_empty()).then_some(methods)
+}
+
 /// What one file's analysis read from the codebase.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct AnalysisReads {
@@ -392,6 +453,10 @@ const EFFECT_SUMMARIES: &[u8] = b"effect-summaries";
 /// The name of the blob of an analysis's tree that holds the effects solve over the analysis named by the state's
 /// `effects`.
 const EFFECTS: &[u8] = b"effects";
+
+/// The name of the blob of an analysis's tree that holds each effects group's answer the last solve made, by all that
+/// decides it, which the next solve takes, whatever analysis it answers.
+const EFFECT_GROUPS: &[u8] = b"effect-groups";
 
 /// The name of the blob of an analysis's tree that holds the law reach over the analysis named by the state's `reach`.
 const REACH: &[u8] = b"reach";
@@ -629,6 +694,8 @@ struct StoredQueries {
     objects: Objects,
     /// The [`EFFECTS`] blob, by the name of the analysis whose solve it holds.
     effects: Option<(ObjectId, ObjectId)>,
+    /// The [`EFFECT_GROUPS`] blob.
+    effect_groups: Option<ObjectId>,
     /// The [`REACH`] blob, by the name of the analysis whose law reach it holds.
     reach: Option<(ObjectId, ObjectId)>,
     /// The [`USE_FINDINGS`] blob, by the name of the analysis whose use findings it holds.
@@ -1026,7 +1093,7 @@ struct SelectiveAnalysisOutput {
     late_symbol_references: SymbolReferences,
     late_symbol_references_by_file: HashMap<FileId, SymbolReferences>,
     reads_by_file: HashMap<FileId, AnalysisReads>,
-    /// What the before-analysis hooks and every callback of the hosts' pass read, for every file.
+    /// What the project-level hooks and every callback of the hosts' pass read, for every file.
     pass_reads: ExtensionReads,
     /// The entries of the workers' class logs the analysis's responses reported.
     class_logs: ClassLogs,
@@ -1069,6 +1136,8 @@ pub enum Part {
 /// an edit checks that it recomputed only what the edit changed.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Work {
+    /// The methods the last recheck asked alone of a file it did not analyze whole, each by its class and its key.
+    pub asked_methods: Vec<(Word, Word)>,
     /// The files a compile analyzed again to lower them.
     pub analyzed_to_lower: HashSet<FileId>,
     /// The files a compile lowered, once for each time it lowered one.
@@ -1079,6 +1148,8 @@ pub struct Work {
     pub encoded_parts: HashSet<Part>,
     /// How many times the service solved the project's effects.
     pub solves: usize,
+    /// How many groups of methods the service solved the effects of, rather than took a kept answer for.
+    pub groups_solved: usize,
     /// How many files' effect summaries the service read from a store.
     pub summaries_read: usize,
     /// How many times a compile walked the reach of the project's laws.
@@ -1133,7 +1204,7 @@ pub struct IncrementalAnalysisService {
     settings: Settings,
     parser_settings: ParserSettings,
     file_states: HashMap<FileId, Shared<FileState>>,
-    /// What the before-analysis hooks and every callback of the hosts' pass read in the last analysis, which counts for
+    /// What the project-level hooks and every callback of the hosts' pass read in the last analysis, which counts for
     /// every file, since a host can answer a later file from what it read for an earlier one.
     pass_reads: ExtensionReads,
     plugin_registry: Arc<PluginRegistry>,
@@ -1226,6 +1297,9 @@ pub struct IncrementalAnalysisService {
     /// gives, made or read from the store the first time [`Self::effects`] is asked after the name changed, which the
     /// project-wide passes and the compile read.
     effects: OnceLock<(ObjectId, Effects)>,
+    /// Each group's answer the last solve made, encoded as [`SolvedGroups`] is, which the next takes: each is kept by
+    /// all that decides it, so no change makes one wrong.
+    solved_groups: Mutex<Option<Arc<[u8]>>>,
     /// The store the service last stored its analysis in or restored it from, which holds the effect summaries of
     /// each file, with the effects solve it holds.
     queries: Mutex<Option<StoredQueries>>,
@@ -1306,6 +1380,7 @@ impl std::fmt::Debug for IncrementalAnalysisService {
             .field("class_logs", &self.class_logs)
             .field("library", &self.library.is_some())
             .field("effects", &self.effects.get().map(|(name, _)| name))
+            .field("solved_groups", &self.solved_groups.lock().unwrap_or_else(PoisonError::into_inner).is_some())
             .field(
                 "queries",
                 &self
@@ -1454,6 +1529,7 @@ impl IncrementalAnalysisService {
             class_logs: ClassLogs::default(),
             library: None,
             effects: OnceLock::new(),
+            solved_groups: Mutex::new(None),
             queries: Mutex::default(),
             #[cfg(not(target_arch = "wasm32"))]
             reach: None,
@@ -1763,6 +1839,10 @@ impl IncrementalAnalysisService {
                 .and_then(|store| store.effects)
                 .filter(|(stored, _)| *stored == self.effects_name(declarations)),
         };
+        let effect_groups = match self.solved_groups.lock().unwrap_or_else(PoisonError::into_inner).as_deref() {
+            Some(groups) => Some(batch.write_blob(groups).map_err(not_stored)?),
+            None => same_store.and_then(|store| store.effect_groups),
+        };
         let own = [&self.native_symbol_references, &self.external_symbol_references, &self.late_symbol_references];
         let references = plain.map_or(own, |plain| {
             [&plain.native_symbol_references, &plain.external_symbol_references, &plain.late_symbol_references]
@@ -1900,6 +1980,9 @@ impl IncrementalAnalysisService {
         if let Some((_, blob)) = effects {
             tree.insert(EFFECTS, Kind::Blob, blob);
         }
+        if let Some(blob) = effect_groups {
+            tree.insert(EFFECT_GROUPS, Kind::Blob, blob);
+        }
         if let Some((_, blob)) = reach {
             tree.insert(REACH, Kind::Blob, blob);
         }
@@ -1936,6 +2019,7 @@ impl IncrementalAnalysisService {
         *queries = Some(StoredQueries {
             objects: Objects::at(objects.folder()),
             effects,
+            effect_groups,
             reach,
             use_findings,
             reached_files,
@@ -2037,6 +2121,7 @@ impl IncrementalAnalysisService {
             return Ok(false);
         };
         let effects = state.effects.zip(tree.get(EFFECTS)).map(|(name, (_, blob))| (ObjectId::from_bytes(name), blob));
+        let effect_groups = tree.get(EFFECT_GROUPS).map(|(_, blob)| blob);
         let reach = state.reach.zip(tree.get(REACH)).map(|(name, (_, blob))| (ObjectId::from_bytes(name), blob));
         let use_findings =
             state.use_findings.zip(tree.get(USE_FINDINGS)).map(|(name, (_, blob))| (ObjectId::from_bytes(name), blob));
@@ -2054,6 +2139,7 @@ impl IncrementalAnalysisService {
                     HOSTED_STALE,
                     EFFECT_SUMMARIES,
                     EFFECTS,
+                    EFFECT_GROUPS,
                     REACH,
                     USE_FINDINGS,
                     REACHED_FILES,
@@ -2156,6 +2242,7 @@ impl IncrementalAnalysisService {
         *self.queries.get_mut().unwrap_or_else(PoisonError::into_inner) = Some(StoredQueries {
             objects: Objects::at(objects.folder()),
             effects,
+            effect_groups,
             reach,
             use_findings,
             reached_files,
@@ -2530,12 +2617,16 @@ impl IncrementalAnalysisService {
         self.codebase_scan_unsent &= self.codebase_scan_plan.is_some();
     }
 
-    /// What each PHP# call of the file `file_id` runs, by the call's range in order, as its last analysis resolved it.
+    /// What each PHP# call written in the file `file_id` runs, by the call's range in order, as its last analysis
+    /// resolved it. A law the file's type owes for its `==` stands past the file's source, so its calls are none.
     pub fn call_targets(&self, file_id: FileId) -> impl Iterator<Item = ((u32, u32), &[CallTarget])> {
+        let written = self.database.get(&file_id).map_or(0, |file| file.sharp_source().len());
+
         self.file_states
             .get(&file_id)
             .into_iter()
             .flat_map(|state| state.call_targets.iter().map(|(range, targets)| (*range, &**targets)))
+            .filter(move |((start, _), _)| (*start as usize) < written)
     }
 
     /// The ranges of the file `file_id` whose name resolves to the class `name`, written as PHP writes it.
@@ -2566,6 +2657,8 @@ impl IncrementalAnalysisService {
                 _ => None,
             }));
         }
+        // A law the file's type owes for its `==` stands past the file's source, so it writes no name of the file's.
+        references.retain(|(start, _)| (*start as usize) < file.sharp_source().len());
 
         references
     }
@@ -2955,6 +3048,17 @@ impl IncrementalAnalysisService {
                 && state.call_targets != file_call_targets
             {
                 state.call_targets = file_call_targets;
+            }
+        }
+    }
+
+    /// Keeps what each file this run analyzed gave the lowering, which holds the file's call targets.
+    fn store_lowering_inputs(&mut self, lowering_inputs: HashMap<FileId, (LoweringInput, bool)>) {
+        for (file_id, (input, reaches_extension)) in lowering_inputs {
+            if let Some(state) = self.file_states.get_mut(&file_id) {
+                state.lowering_input = Some(input);
+                state.call_targets = CallTargets::default();
+                state.reaches_extension = reaches_extension;
             }
         }
     }
@@ -3365,13 +3469,7 @@ impl IncrementalAnalysisService {
                 state.reads = reads_by_file.remove(&file_id).unwrap_or_default();
             }
         }
-        for (file_id, (input, reaches_extension)) in lowering_inputs {
-            if let Some(state) = self.file_states.get_mut(&file_id) {
-                state.lowering_input = Some(input);
-                state.call_targets = CallTargets::default();
-                state.reaches_extension = reaches_extension;
-            }
-        }
+        self.store_lowering_inputs(lowering_inputs);
         self.store_effect_summaries(per_file_effect_summaries);
         self.store_package_errors(per_file_package_errors);
         self.store_parse_issues(per_file_parse_issues);
@@ -4129,13 +4227,13 @@ impl IncrementalAnalysisService {
                 before_issues,
                 per_file_effect_summaries,
                 per_file_package_errors,
-                ..
+                lowering_inputs,
             } = self.run_analyzer_selective(
                 &mut merged_codebase,
                 symbol_references,
                 &self.settings,
                 &files_to_skip,
-                false,
+                self.keeps_lowering_inputs,
             )?;
             self.take_pass_reads(pass_reads, files_to_skip.is_empty());
             self.class_logs.extend(class_logs);
@@ -4239,6 +4337,7 @@ impl IncrementalAnalysisService {
             self.store_package_errors(per_file_package_errors);
             self.store_parse_issues(per_file_parse_issues);
             self.store_call_targets(per_file_call_targets);
+            self.store_lowering_inputs(lowering_inputs);
 
             self.codebase = merged_codebase;
             self.refresh_late_reference_issues();
@@ -4320,7 +4419,7 @@ impl IncrementalAnalysisService {
 
         // The cascade's invalidated symbols populate again too, though their references stand.
         let mut populated_symbols = dirty_symbols.clone();
-        populated_symbols.extend(invalid_symbols);
+        populated_symbols.extend(invalid_symbols.iter().copied());
         populate_codebase_targeted(
             &mut merged_codebase,
             &mut symbol_references,
@@ -4338,17 +4437,44 @@ impl IncrementalAnalysisService {
                     .filter(|(symbol, answer)| {
                         merged_codebase
                             .function_likes
-                            .get(*symbol)
+                            .get(symbol)
                             .is_some_and(|method| method.return_from_body.is_some())
                             || change_fingerprint(**symbol, &merged_codebase, &session) != **answer
                     })
                     .map(|(symbol, _)| *symbol),
             )
             .collect();
+        // A subclass checks its own declaration against the constructor it inherits, which changes apart from the class.
+        let reconstructed: WordSet = diff
+            .get_changed()
+            .iter()
+            .filter(|(class, member)| {
+                member.as_bytes() == b"__construct" && !diff.get_changed().contains(&(*class, mago_word::empty_word()))
+            })
+            .map(|(class, _)| merged_codebase.class_key(*class))
+            .collect();
+        let subclasses = merged_codebase
+            .class_likes
+            .values()
+            .filter(|class| {
+                !reconstructed.is_empty()
+                    && class
+                        .all_parent_classes
+                        .iter()
+                        .chain(&class.used_traits)
+                        .any(|parent| reconstructed.contains(parent))
+            })
+            .map(|class| ReferenceOrigin::Symbol((class.name, mago_word::empty_word())));
         let readers_of_changed: HashSet<ReferenceOrigin> = changed_symbols
             .iter()
             .flat_map(|symbol| previous_native_symbol_references.referrers_of(symbol))
+            .chain(
+                previous_native_symbol_references
+                    .member_reads_of(&changed_symbols)
+                    .map(|(reader, _)| ReferenceOrigin::Symbol(reader)),
+            )
             .chain(diff.get_changed().iter().map(|symbol| ReferenceOrigin::Symbol(*symbol)))
+            .chain(subclasses)
             .collect();
         let reads_changed = |name: mago_word::Word, file_id: &FileId| {
             readers_of_changed.contains(&ReferenceOrigin::File(name))
@@ -4387,6 +4513,7 @@ impl IncrementalAnalysisService {
                     .chain(state.reads.extension.code.listings.keys())
             })
             .chain(pass_reads.listings.keys())
+            .chain(self.pass_reads.after_analysis.listings.keys())
             .copied()
             .collect::<HashSet<_>>()
             .into_iter()
@@ -4402,70 +4529,111 @@ impl IncrementalAnalysisService {
                 state.reads.extension.issues.symbols.keys().chain(state.reads.extension.code.symbols.keys())
             })
             .chain(pass_reads.symbols.keys())
+            .chain(self.pass_reads.after_analysis.symbols.keys())
             .copied()
             .collect::<HashSet<_>>()
             .into_iter()
             .map(|read| (read, read_answer(read, &merged_codebase, &session)))
             .collect();
         let symbol_answered_apart = |(read, answer): (&SymbolRead, &u64)| symbol_answers.get(read) != Some(answer);
-        // Every file counts the before-analysis hooks' reads as its own, so a change to one runs every file again.
+        // Every file counts the project-level hooks' reads as its own, so a change to one runs every file again, and
+        // the after-analysis hooks report each file again.
         let extension_read_changed =
             pass_reads.symbols.iter().any(symbol_answered_apart) || pass_reads.listings.iter().any(answered_apart);
+        // An after-analysis hook reports again only on the files it is handed, so once what such a hook read changes, the
+        // files it reported on are analyzed again, and keep an error only while the hook reports it.
+        let after_analysis = &self.pass_reads.after_analysis;
+        let reported_on: HashSet<FileId> = if after_analysis.symbols.iter().any(symbol_answered_apart)
+            || after_analysis.listings.iter().any(answered_apart)
+        {
+            self.lifecycle_issues.iter().filter_map(|issue| issue.primary_span()).map(|span| span.file_id).collect()
+        } else {
+            HashSet::default()
+        };
         let in_changed_module_namespace = |name: &mago_word::Word| {
             changed_module_namespaces.contains(&mago_word::empty_word())
                 || namespaces_of(name).iter().any(|namespace| changed_module_namespaces.contains(namespace))
         };
+        // A hook reads a whole file's analysis, so with one each file runs whole.
+        let hooked = self
+            .plugin_registry
+            .has_external_after_file_analysis_hooks()
+            .map_err(mago_analyzer::error::AnalysisError::from)?
+            || self
+                .plugin_registry
+                .has_external_after_analysis_hooks()
+                .map_err(mago_analyzer::error::AnalysisError::from)?;
+        let mut asked: HashMap<FileId, AskedMethods> = HashMap::default();
         for file_id in &unchanged_file_ids {
             let Ok(file) = self.database.get(file_id) else {
                 continue;
             };
             let name = mago_word::word(file.name.as_ref());
-            if reads_changed(name, file_id)
-                || self.file_states.get(file_id).is_some_and(|state| {
-                    extension_read_changed
-                        || state
-                            .reads
-                            .listings
-                            .iter()
-                            .chain(&state.reads.extension.issues.listings)
-                            .chain(&state.reads.extension.code.listings)
-                            .any(answered_apart)
-                        || state
-                            .reads
-                            .extension
-                            .issues
-                            .symbols
-                            .iter()
-                            .chain(&state.reads.extension.code.symbols)
-                            .any(symbol_answered_apart)
-                        || migrations_changed && !state.entry_keys.modules.is_empty()
-                        || !changed_module_namespaces.is_empty()
-                            && (!state.entry_keys.modules.is_empty()
-                                || state
-                                    .entry_keys
-                                    .class_like_names
-                                    .iter()
-                                    .chain(&state.entry_keys.constant_names)
-                                    .chain(
-                                        state
-                                            .entry_keys
-                                            .function_like_keys
-                                            .iter()
-                                            .map(|(class, function)| if class.is_empty() { function } else { class }),
-                                    )
-                                    .any(in_changed_module_namespace))
-                        || state.entry_keys.class_like_names.iter().any(|name| {
-                            scanned_namespaces.contains(&mago_word::ascii_lowercase_word(name.as_bytes()))
-                                || namespaces_of(name)
-                                    .iter()
-                                    .any(|namespace| scanned_lowercase_class_likes.contains(namespace))
-                        })
-                })
-            {
+            let reads_apart = self.file_states.get(file_id).is_some_and(|state| {
+                extension_read_changed
+                    || state
+                        .reads
+                        .listings
+                        .iter()
+                        .chain(&state.reads.extension.issues.listings)
+                        .chain(&state.reads.extension.code.listings)
+                        .any(answered_apart)
+                    || state
+                        .reads
+                        .extension
+                        .issues
+                        .symbols
+                        .iter()
+                        .chain(&state.reads.extension.code.symbols)
+                        .any(symbol_answered_apart)
+                    || migrations_changed && !state.entry_keys.modules.is_empty()
+                    || !changed_module_namespaces.is_empty()
+                        && (!state.entry_keys.modules.is_empty()
+                            || state
+                                .entry_keys
+                                .class_like_names
+                                .iter()
+                                .chain(&state.entry_keys.constant_names)
+                                .chain(
+                                    state
+                                        .entry_keys
+                                        .function_like_keys
+                                        .iter()
+                                        .map(|(class, function)| if class.is_empty() { function } else { class }),
+                                )
+                                .any(in_changed_module_namespace))
+                    || state.entry_keys.class_like_names.iter().any(|name| {
+                        scanned_namespaces.contains(&mago_word::ascii_lowercase_word(name.as_bytes()))
+                            || namespaces_of(name)
+                                .iter()
+                                .any(|namespace| scanned_lowercase_class_likes.contains(namespace))
+                    })
+            });
+            if reads_apart || reads_changed(name, file_id) || reported_on.contains(file_id) {
                 invalid_files.insert(name);
+            }
+            if !reads_apart
+                && !hooked
+                && !file.contents().windows(6).any(|bytes| bytes == b"@mago-")
+                && let Some(methods) = asked_methods(
+                    *file_id,
+                    name,
+                    &merged_codebase,
+                    &changed_symbols,
+                    &invalid_symbols,
+                    &readers_of_changed,
+                    &previous_native_symbol_references,
+                )
+            {
+                asked.insert(*file_id, methods);
             }
         }
         let files_to_skip = self.files_to_skip(&unchanged_file_ids, &invalid_files);
+        // A file the change does not reach keeps every answer it holds.
+        asked.retain(|file_id, _| !files_to_skip.contains(file_id));
+        self.count(|work| {
+            work.asked_methods = asked.values().flat_map(|methods| methods.asked.iter().copied()).collect();
+        });
 
         let reanalyzed_file_names: WordSet = new_file_scans
             .iter()
@@ -4525,6 +4693,12 @@ impl IncrementalAnalysisService {
                 merged_codebase.safe_symbol_members.remove(&key);
             }
         }
+        // The analyzer passes over a safe method, whose answers stay the ones the file holds.
+        for key in asked.values().flat_map(|methods| methods.passed_over.iter().copied()) {
+            merged_codebase.safe_symbol_members.insert(key);
+        }
+        let mut settings = self.settings.clone();
+        settings.diff |= !asked.is_empty();
         let scanned: HashSet<FileId> = new_file_scans.iter().map(|(file_id, _)| *file_id).collect();
         self.declare_body_returns(&mut merged_codebase, |file_id| scanned.contains(file_id), &files_to_skip);
         populate.end();
@@ -4546,14 +4720,72 @@ impl IncrementalAnalysisService {
             before_issues,
             per_file_effect_summaries,
             per_file_package_errors,
-            ..
+            lowering_inputs,
         } = self.run_analyzer_selective(
             &mut merged_codebase,
             symbol_references,
-            &self.settings,
+            &settings,
             &files_to_skip,
-            false,
+            self.keeps_lowering_inputs,
         )?;
+        let mut per_file_call_targets = per_file_call_targets;
+        let mut per_file_effect_summaries = per_file_effect_summaries;
+        let mut lowering_inputs = lowering_inputs;
+        for (file_id, methods) in &asked {
+            let Some(state) = self.file_states.get(file_id) else {
+                continue;
+            };
+            let passed_over: Vec<_> = methods
+                .passed_over
+                .iter()
+                .filter_map(|(class, method)| {
+                    Some(merged_codebase.get_method_by_id(&MethodIdentifier::new(*class, *method))?.span)
+                })
+                .collect();
+            let held =
+                |start: u32| passed_over.iter().any(|span| start >= span.start.offset && start < span.end.offset);
+            if let Some(issues) = per_file_issues.get_mut(file_id) {
+                let in_held = |issue: &Issue| issue.primary_span().is_some_and(|span| held(span.start.offset));
+                *issues = state
+                    .unreconciled_analysis_issues
+                    .iter()
+                    .filter(|issue| in_held(issue))
+                    .chain(issues.iter().filter(|issue| !in_held(issue)))
+                    .cloned()
+                    .collect();
+            }
+            // What the lowering would take from this run covers the asked methods alone, so the file keeps none.
+            let targets = match lowering_inputs.remove(file_id) {
+                Some((input, _)) => Some(compact(input.into_call_targets())),
+                None => per_file_call_targets.remove(file_id),
+            };
+            if let Some(targets) = targets {
+                let mut merged: Vec<_> = state
+                    .call_targets
+                    .iter()
+                    .filter(|((start, _), _)| held(*start))
+                    .chain(targets.iter().filter(|((start, _), _)| !held(*start)))
+                    .cloned()
+                    .collect();
+                merged.sort_by_key(|(range, _)| *range);
+                per_file_call_targets.insert(*file_id, merged.into_boxed_slice());
+            }
+            if let Some(summaries) = per_file_effect_summaries.get_mut(file_id) {
+                let store = self.queries.lock().unwrap_or_else(PoisonError::into_inner);
+                let mut merged = state.effect_summaries.read(store.as_ref().map(|store| &store.objects)).to_vec();
+                for summary in summaries.drain(..) {
+                    match merged.iter_mut().find(|held| held.body() == summary.body()) {
+                        Some(held) => *held = summary,
+                        None => merged.push(summary),
+                    }
+                }
+                *summaries = merged;
+            }
+            let reads = reads_by_file.entry(*file_id).or_default();
+            for (listing, answer) in &state.reads.listings {
+                reads.listings.entry(*listing).or_insert(*answer);
+            }
+        }
         self.analyzed_files = per_file_issues.keys().copied().collect();
         self.last_change = Some(PassChange { deleted, diff: changed, modules: changed_modules });
         #[cfg(not(target_arch = "wasm32"))]
@@ -4655,6 +4887,7 @@ impl IncrementalAnalysisService {
         self.store_package_errors(per_file_package_errors);
         self.store_parse_issues(per_file_parse_issues);
         self.store_call_targets(per_file_call_targets);
+        self.store_lowering_inputs(lowering_inputs);
 
         self.codebase = merged_codebase;
         self.refresh_late_reference_issues();
@@ -4980,6 +5213,11 @@ impl IncrementalAnalysisService {
         symbols
             .iter()
             .flat_map(|symbol| self.native_symbol_references.referrers_of(symbol))
+            .chain(
+                self.native_symbol_references
+                    .member_reads_of(symbols)
+                    .map(|(reader, _)| ReferenceOrigin::Symbol(reader)),
+            )
             .chain(symbols.iter().map(|symbol| ReferenceOrigin::Symbol(*symbol)))
             .flat_map(|origin| match origin {
                 ReferenceOrigin::File(name) => vec![FileId::new(name.as_bytes())],
@@ -5489,7 +5727,7 @@ impl IncrementalAnalysisService {
         codebase.safe_symbols.clear();
         codebase.safe_symbol_members.clear();
 
-        let SessionReads { files, before_analysis: pass_reads, class_logs } =
+        let SessionReads { files, project_hooks: pass_reads, class_logs } =
             external_session.map(|session| session.take_reads()).unwrap_or_default();
         for (file_id, reads) in files {
             reads_by_file.entry(file_id).or_default().extension = reads;

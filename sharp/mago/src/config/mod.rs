@@ -48,6 +48,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde::Serialize;
 
+use mago_database::workspace::Scope;
 use mago_php_version::PHPVersion;
 use mago_reporting::ReportingFormat;
 use serde_json::Value;
@@ -274,6 +275,11 @@ pub struct Configuration {
     #[serde(skip)]
     #[schemars(skip)]
     pub is_standard_library: bool,
+
+    /// Whether the run is `sharp publish`, whose compiled project is the same in every checkout of one source.
+    #[serde(skip)]
+    #[schemars(skip)]
+    pub publishing: bool,
 
     /// php-http's address and limits, which `mago compile` writes into each build it publishes as `server.json`.
     #[serde(default)]
@@ -592,11 +598,45 @@ impl Configuration {
             project: Value::Null,
             is_sharp_toml_project: false,
             is_standard_library: false,
+            publishing: false,
             server: ServerConfiguration::default(),
             editor_url: None,
             cli_overrides: CliOverrides::default(),
             environment: Environment::new(),
         }
+    }
+
+    /// Makes the tests sources too, as `sharp test` compiles them.
+    pub fn include_tests(&mut self) {
+        let tests = std::mem::take(&mut self.test_paths);
+        self.source.paths.extend(tests);
+    }
+
+    /// Makes every file that can use a declaration of the project a source: its tests, and the app and tests of each
+    /// project of its workspace that uses it. `sharp show`, `sharp rename` and `sharp move` answer from them.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of reading the workspace.
+    pub fn include_every_use(&mut self) -> Result<(), Error> {
+        self.include_tests();
+        let folder = &self.source.workspace;
+        let folder = std::path::absolute(folder).map_err(|error| Error::Workspace(error.to_string()))?;
+        if let Some(Scope::Member(found, index)) = mago_database::workspace::find(&folder).map_err(Error::Workspace)?
+            && let Some(member) = found.members.get(index)
+        {
+            for user in found.users_of(&member.folder) {
+                let from_here = mago_database::workspace::relative(&member.folder, &user);
+                self.source.paths.extend(
+                    ["app", "tests"]
+                        .into_iter()
+                        .filter(|path| user.join(path).is_dir())
+                        .map(|path| format!("{from_here}/{path}")),
+                );
+            }
+        }
+
+        Ok(())
     }
 
     /// Refuses a run under a `php-version` outside the supported range unless `allow-unsupported-php-version` is

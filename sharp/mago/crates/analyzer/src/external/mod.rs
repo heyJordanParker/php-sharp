@@ -258,6 +258,16 @@ impl ExternalAnalysisSession {
         self.reads.lock().unwrap_or_else(std::sync::PoisonError::into_inner).record(file_id, reads)
     }
 
+    /// Records what the after-analysis hooks read, as [`Self::record_reads`] records the other callbacks' reads.
+    fn record_after_analysis_reads(
+        &self,
+        mut reads: ResponseReads,
+        codebase: &CodebaseMetadata,
+    ) -> Result<(), ExternalAnalyzerError> {
+        reads.answer(codebase, self);
+        self.reads.lock().unwrap_or_else(std::sync::PoisonError::into_inner).record_after_analysis(reads)
+    }
+
     /// `request` with, right after its header, whether the worker times each host rule it runs, which a worker reads in
     /// one place whatever kind the request is.
     fn asking_rule_times(&self, mut request: Vec<Value>) -> Vec<Value> {

@@ -1,5 +1,5 @@
 --TEST--
-A job whose event class writes AutomaticRetry fails after its own attempts, with its own delays between them
+A job whose event class writes AutomaticRetry fails after its own attempts, with its own delays between them, the last repeating
 --EXTENSIONS--
 pdo_sqlite
 pcntl
@@ -14,7 +14,7 @@ $root = container_project('jobs-retry', [
 
         import Sharp.Jobs.AutomaticRetry;
 
-        [AutomaticRetry(attempts: 2, delays: [5])]
+        [AutomaticRetry(attempts: 3, delays: [5])]
         public event InvoiceDue(int orderId);
         SHARP,
     'app/Billing/Log.sharp' => <<<'SHARP'
@@ -94,7 +94,8 @@ remove_project($root);
 --EXPECT--
 the job failed
 attempt 1: queued, 5 s later
-attempt 2: failed
-listener ran: 2 times
-row: failed after 2 attempts, Sharp.IOException: no courier for 7
-console: 2 lines, the last: Jobs: App.Billing.InvoiceDue (job 1) failed attempt 2 of 2: Sharp.IOException: no courier for 7
+attempt 2: queued, 5 s later
+attempt 3: failed
+listener ran: 3 times
+row: failed after 3 attempts, Sharp.IOException: no courier for 7
+console: 3 lines, the last: Jobs: App.Billing.InvoiceDue (job 1) failed attempt 3 of 3: Sharp.IOException: no courier for 7

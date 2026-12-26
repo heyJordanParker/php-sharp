@@ -25,6 +25,31 @@ struct Held {
 }
 
 impl Held {
+    /// Each object with its number, in the order it was first set.
+    fn entries(&self) -> Vec<(Key, Mixed)> {
+        let objects = self.objects.borrow();
+        let found = |from| objects.entry_from(from);
+        let mut entries = Vec::with_capacity(objects.len());
+        let mut next = found(0);
+        while let Some((after, key, object)) = next {
+            entries.push((key, object));
+            next = found(after);
+        }
+
+        entries
+    }
+
+    fn remove(&self, key: &Key) {
+        let old = (self.objects.borrow().get(key), self.values.borrow().get(key));
+        self.objects.borrow_mut().remove(key);
+        self.values.borrow_mut().remove(key);
+        drop(old);
+    }
+
+    fn count(&self) -> Mixed {
+        Mixed::Int(i64::try_from(self.objects.borrow().len()).unwrap_or(i64::MAX))
+    }
+
     /// The object the walk is at, with its number and where the next one is.
     fn entry(&self) -> Option<(usize, Key, Mixed)> {
         self.objects.borrow().entry_from(self.at.get().0)
@@ -54,6 +79,10 @@ pub(crate) static CLASS: BuiltIn = BuiltIn {
         (b"next", next),
         (b"getInfo", get_info),
         (b"setInfo", set_info),
+        (b"addAll", add_all),
+        (b"removeAll", remove_all),
+        (b"removeAllExcept", remove_all_except),
+        (b"__serialize", serialized),
     ],
     statics: &[],
 };
@@ -157,10 +186,7 @@ unsafe extern "C" fn offset_set(_: *const c_void, arguments: *const Words, count
 unsafe extern "C" fn offset_unset(_: *const c_void, arguments: *const Words, count: usize) -> Words {
     method(arguments, count, |held, values| {
         if let Some(key) = keyed(values.first(), "offsetUnset") {
-            let old = (held.objects.borrow().get(&key), held.values.borrow().get(&key));
-            held.objects.borrow_mut().remove(&key);
-            held.values.borrow_mut().remove(&key);
-            drop(old);
+            held.remove(&key);
         }
 
         Mixed::Null
@@ -168,7 +194,7 @@ unsafe extern "C" fn offset_unset(_: *const c_void, arguments: *const Words, cou
 }
 
 unsafe extern "C" fn count(_: *const c_void, arguments: *const Words, length: usize) -> Words {
-    method(arguments, length, |held, _| Mixed::Int(i64::try_from(held.objects.borrow().len()).unwrap_or(i64::MAX)))
+    method(arguments, length, |held, _| held.count())
 }
 
 unsafe extern "C" fn rewind(_: *const c_void, arguments: *const Words, count: usize) -> Words {
@@ -216,5 +242,81 @@ unsafe extern "C" fn set_info(_: *const c_void, arguments: *const Words, count: 
         }
 
         Mixed::Null
+    })
+}
+
+/// PHP's `__serialize`: each object before its value, then the properties, which a storage has none of.
+unsafe extern "C" fn serialized(_: *const c_void, arguments: *const Words, count: usize) -> Words {
+    method(arguments, count, |held, _| {
+        let entries = held.entries().into_iter().flat_map(|(key, object)| {
+            let value = held.values.borrow().get(&key).unwrap_or(Mixed::Null);
+
+            [object, value]
+        });
+        let entries = Mixed::Array(Array::from(entries.collect::<Vec<_>>()));
+
+        Mixed::Array(Array::from(vec![entries, Mixed::Array(Array::new())]))
+    })
+}
+
+/// Calls `answer` with the storage the method is given, or throws PHP's `TypeError` for any other value.
+fn with_other(value: Option<&Mixed>, method: &str, answer: impl FnOnce(&Held)) {
+    let other = match value {
+        Some(Mixed::Object(object)) => object.held_by::<Box<Held>>(&TABLE),
+        _ => None,
+    };
+    let Some(other) = other else {
+        let given = value.map_or_else(|| "null".to_owned(), names::type_name);
+        let message = format!(
+            "SplObjectStorage::{method}(): Argument #1 ($storage) must be of type SplObjectStorage, {given} given"
+        );
+        assert!(names::raise(b"typeerror", &message), "{message}");
+
+        return;
+    };
+
+    answer(other);
+}
+
+unsafe extern "C" fn add_all(_: *const c_void, arguments: *const Words, count: usize) -> Words {
+    method(arguments, count, |held, values| {
+        with_other(values.first(), "addAll", |other| {
+            for (key, object) in other.entries() {
+                let value = other.values.borrow().get(&key).unwrap_or(Mixed::Null);
+                put(&held.values, key.clone(), value);
+                put(&held.objects, key, object);
+            }
+        });
+
+        held.count()
+    })
+}
+
+unsafe extern "C" fn remove_all(_: *const c_void, arguments: *const Words, count: usize) -> Words {
+    method(arguments, count, |held, values| {
+        with_other(values.first(), "removeAll", |other| {
+            for (key, _) in other.entries() {
+                held.remove(&key);
+            }
+            held.at.set((0, 0));
+        });
+
+        held.count()
+    })
+}
+
+unsafe extern "C" fn remove_all_except(_: *const c_void, arguments: *const Words, count: usize) -> Words {
+    method(arguments, count, |held, values| {
+        with_other(values.first(), "removeAllExcept", |other| {
+            for (key, _) in held.entries() {
+                let kept = other.objects.borrow().get(&key).is_some();
+                if !kept {
+                    held.remove(&key);
+                }
+            }
+            held.at.set((0, 0));
+        });
+
+        held.count()
     })
 }

@@ -6,6 +6,7 @@ declare(strict_types=1);
  * Judges each of PHP's functions that sharp-runtime replaces against its two speed lines: less CPU time than PHP's
  * function, and at most 1.2 times the CPU time of the same work in Rust. `php natives-lines.php <ours> <theirs>` takes
  * the two bench binaries of sharp/runtime/benches. Each round runs ours, theirs and benchmarks/natives.php in turn.
+ * Each side's rows are split over one process a core, up to eight, which run side by side.
  *
  * A row whose least time is under two thirds of its line after 4 rounds passes, and every other row runs until it has
  * 20 rounds. It misses a line only when its times are proven slower than the line's in the Mann-Whitney U test at
@@ -119,6 +120,7 @@ $commands = [
     'php' => [PHP_BINARY, '-d', 'opcache.enable_cli=1', '-d', 'opcache.jit=tracing', '-d', 'opcache.jit_buffer_size=64M',
         __DIR__ . '/natives.php'],
 ];
+$parts = max(1, min(8, (int) shell_exec('nproc')));
 $times = ['ours' => [], 'theirs' => [], 'php' => []];
 $parts = max(1, min(8, (int) shell_exec('nproc')));
 $answers = [];

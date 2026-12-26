@@ -51,28 +51,28 @@ pub fn fingerprint_modifiers<'modifier, H>(
 {
     let mut modifier_strings: Vec<&str> = modifiers
         .into_iter()
-        .filter_map(|m| match m {
-            Modifier::Public(_) => None, // Skip public modifier
-            Modifier::Static(_) => Some("static"),
-            Modifier::Final(_) => Some("final"),
-            Modifier::Abstract(_) => Some("abstract"),
-            Modifier::Readonly(_) => Some("readonly"),
-            Modifier::PublicSet(_) => Some("public_set"),
-            Modifier::Protected(_) => Some("protected"),
-            Modifier::ProtectedSet(_) => Some("protected_set"),
-            Modifier::Private(_) => Some("private"),
-            Modifier::PrivateSet(_) => Some("private_set"),
-            Modifier::Virtual(_) => Some("virtual"),
-            Modifier::Override(_) => Some("override"),
-            Modifier::Required(_) => Some("required"),
-            Modifier::Extern(_) => Some("extern"),
-            Modifier::Lazy(_) => Some("lazy"),
-            Modifier::Late(_) => Some("late"),
-            Modifier::Async(_) => Some("async"),
-            Modifier::Internal(_) => Some("internal"),
-            Modifier::Effect(_) => Some("effect"),
-            Modifier::Synchronized(_) => Some("synchronized"),
-            Modifier::Ref(_) => Some("ref"),
+        .map(|m| match m {
+            Modifier::Public(_) => "public",
+            Modifier::Static(_) => "static",
+            Modifier::Final(_) => "final",
+            Modifier::Abstract(_) => "abstract",
+            Modifier::Readonly(_) => "readonly",
+            Modifier::PublicSet(_) => "public_set",
+            Modifier::Protected(_) => "protected",
+            Modifier::ProtectedSet(_) => "protected_set",
+            Modifier::Private(_) => "private",
+            Modifier::PrivateSet(_) => "private_set",
+            Modifier::Virtual(_) => "virtual",
+            Modifier::Override(_) => "override",
+            Modifier::Required(_) => "required",
+            Modifier::Extern(_) => "extern",
+            Modifier::Lazy(_) => "lazy",
+            Modifier::Late(_) => "late",
+            Modifier::Async(_) => "async",
+            Modifier::Internal(_) => "internal",
+            Modifier::Effect(_) => "effect",
+            Modifier::Synchronized(_) => "synchronized",
+            Modifier::Ref(_) => "ref",
         })
         .collect();
 

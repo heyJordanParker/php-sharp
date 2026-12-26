@@ -10,6 +10,7 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
 use std::process::Output;
+use std::process::Stdio;
 
 use mago_database::process;
 use mago_sharp_lean::PACKAGE_FOLDER;
@@ -184,6 +185,8 @@ fn compile_proves_two_stale_law_files_and_refuses_each_one_whose_method_breaks_i
 struct RunnerRequest {
     /// Each generated module's name and source.
     modules: Vec<(String, String)>,
+    /// The request's bytes before its checks, which a test keeps to ask the runner about the same modules.
+    through_modules: Vec<u8>,
 }
 
 /// The request of the one runner `counting_cache` started in `folder`: its header and the threads and the heartbeats of
@@ -209,6 +212,7 @@ fn runner_request(folder: &Path) -> RunnerRequest {
         string(&mut at);
     }
     let modules = (0..length(&mut at)).map(|_| (string(&mut at), string(&mut at))).collect();
+    let through_modules = request[..at].to_vec();
     for _ in 0..length(&mut at) {
         for _ in 0..length(&mut at) {
             string(&mut at);
@@ -223,7 +227,7 @@ fn runner_request(folder: &Path) -> RunnerRequest {
     }
     assert_eq!(at, request.len(), "the request ends after its checks");
 
-    RunnerRequest { modules }
+    RunnerRequest { modules, through_modules }
 }
 
 /// The generated Lean module of `name` in the request of the one runner `counting_cache` started in `folder`.
@@ -1453,6 +1457,88 @@ fn a_law_over_a_struct_reads_the_checks_of_the_instant_its_field_holds() {
 
     assert!(output.status.success(), "{}", printed(&output));
     assert!(generation_file(&compiled(root, "app/Shared/Slot.sharp")).is_some());
+}
+
+/// A law over times a method picks between, as the earlier of two, is proven from each case of the pick, so its steps
+/// never rewrite the whole goal with every definition before they split it.
+#[test]
+fn a_law_over_a_time_a_method_picks_is_proven_within_its_steps() {
+    let kept = "namespace App;\n\nimport Attribute;\nimport Sharp.DynamicallyAccessed;\n\n[Attribute]\n[DynamicallyAccessed]\ninternal final class Kept {}\n";
+    let door = "namespace App;\n\nimport Sharp.Time.Duration;\nimport Sharp.Time.Instant;\n\n[Kept]\npublic machine Door\n{\n    final case Open(Instant idleAt, Instant locksAt);\n    final case Idle(Instant locksAt);\n    final case Locked;\n\n    internal static Door.Open used(Instant opened, Instant touched)\n    {\n        const quiet = touched.plus(Duration.ofMinutes(30));\n        const longest = opened.plus(Duration.ofHours(24));\n\n        return Door.Open(touched.plus(Duration.ofMinutes(5)), quiet < longest ? quiet : longest);\n    }\n\n    internal static Door at(Door door, Instant now) =>\n        door is Door.Open open\n            ? (now >= open.locksAt ? Door.Locked : now >= open.idleAt ? Door.Idle(open.locksAt) : open)\n            : door is Door.Idle idle\n                ? (now >= idle.locksAt ? Door.Locked : idle)\n                : door;\n\n    law aDoorStaysUnlockedUntilThen(Instant opened, Instant touched, Instant now)\n        when now < touched.plus(Duration.ofMinutes(30)) && now < opened.plus(Duration.ofHours(24))\n        => !(Door.at(Door.used(opened, touched), now) is Door.Locked);\n}\n";
+    let directory = lawful_project(&[("app/Kept.sharp", kept), ("app/Door.sharp", door)]);
+    let root = directory.path();
+
+    let output = compile(root);
+
+    assert!(output.status.success(), "{}", printed(&output));
+    assert!(generation_file(&compiled(root, "app/Door.sharp")).is_some());
+}
+
+/// The precondition of an enum case's nullable field quantifies over a variable of its own, apart from the case's
+/// fields, so it reads only the value the field holds. Sharing a field's name, it said that every `Span` keeps the
+/// checks of `Span`'s constructor, which is false, and any claim about the case followed from it.
+#[cfg(unix)]
+#[test]
+fn a_precondition_of_a_case_s_nullable_field_says_nothing_of_other_values() {
+    let directory = lawful_project(&[
+        (
+            "app/Shared/Post.sharp",
+            "namespace App.Shared;\n\npublic enum Post\n{\n    case Draft;\n    case Published(string id, Span? at);\n\n    public bool isDraft() => this is Post.Draft;\n\n    law aPostThatIsNotPublishedIsADraft(Post post) => post is Post.Published || post.isDraft();\n}\n",
+        ),
+        (
+            "app/Shared/Span.sharp",
+            "namespace App.Shared;\n\npublic class Span\n{\n    public Span(\n        public int length { get; },\n    ) {\n        if (length < 0) {\n            throw new ArgumentException(\"negative\");\n        }\n    }\n}\n",
+        ),
+    ]);
+    let lake = tempfile::tempdir().unwrap();
+    let cache = counting_cache(lake.path());
+
+    let output = process::output(command(directory.path(), "never").env("XDG_CACHE_HOME", &cache)).unwrap();
+
+    assert!(output.status.success(), "{}", printed(&output));
+    let modules = runner_request(lake.path()).modules;
+    let post = &modules.iter().find(|(module, _)| module == "Code.«App».«Shared».«Post»").unwrap().1;
+    assert!(
+        post.contains(
+            "| (.«Published» «$1» «$2») => (∀ «$3», «$2» = some «$3» → («App».«Shared».«Span».«$valid» «$3»))"
+        ),
+        "{post}"
+    );
+
+    // Lean refuses a proof that every `Span` is valid from the precondition of a published post that holds none. The
+    // test asks the law checker itself, with the modules the compile gave it and that proof as the one theorem to check.
+    let proof = "theorem every.proof (id : _) (published : «App».«Shared».«Post».«$valid» (.«Published» id none))\n    (span : «App».«Shared».«Span») : «App».«Shared».«Span».«$valid» span :=\n  published span rfl";
+    let mut asked = runner_request(lake.path()).through_modules;
+    let string = |asked: &mut Vec<u8>, text: &str| {
+        asked.extend(u32::try_from(text.len()).unwrap().to_be_bytes());
+        asked.extend(text.as_bytes());
+    };
+    let one = |asked: &mut Vec<u8>| asked.extend(1_u32.to_be_bytes());
+    one(&mut asked);
+    one(&mut asked);
+    string(&mut asked, "Code.«App».«Shared».«Post»");
+    one(&mut asked);
+    string(&mut asked, "every");
+    string(&mut asked, proof);
+    string(&mut asked, "");
+    asked.push(1);
+    string(&mut asked, "");
+    std::fs::write(lake.path().join("asked"), asked).unwrap();
+    let library = std::fs::read_dir(cache.join("mago/lean"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|build| build.is_dir())
+        .unwrap();
+    // `spawn` keeps the standard input the request comes on, which `output` closes.
+    let mut runner = Command::new(library.join(".lake/build/bin/sharp-lean"));
+    runner.stdin(std::fs::File::open(lake.path().join("asked")).unwrap());
+    runner.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let answer = process::spawn(&mut runner).unwrap().wait_with_output().unwrap();
+
+    // The answer is its header, one check's index, its kind, one judgment, and that judgment's kind, 3 for a proof
+    // Lean rejects, and 0 for a theorem proved.
+    assert_eq!(answer.stdout.get(25), Some(&3), "{}", printed(&answer));
+    assert!(String::from_utf8_lossy(&answer.stdout).contains("mismatch"), "{}", printed(&answer));
 }
 
 /// A move starts from a case whose `Instant`s keep `Instant`'s checks, so an invariant that a clock's time never
@@ -4071,6 +4157,55 @@ fn a_law_reaching_a_mutual_recursion_that_does_not_get_smaller_is_refused() {
         "namespace App.Shared;\n\npublic class Shape\n{\n    public static bool isEven(int n) => n <= 0 ? true : Shape.isOdd(n - 1);\n    public static bool isOdd(int n) => n <= 0 ? false : Shape.isEven(n);\n\n    law fourIsEven(int unused) => Shape.isEven(4);\n}\n",
         "Law fourIsEven reaches a recursion that does not get smaller in Shape.isOdd. Write the method as recursion that calls itself on a smaller value: a list's rest from a list pattern, or an int one step towards a bound a condition tested.",
     );
+}
+
+/// A list pattern's rest that code assigns again is no longer the rest of the list, so a call on it passes no smaller
+/// value, and the refusal names the assignment.
+#[test]
+fn a_law_reaching_a_recursion_on_an_assigned_rest_is_refused_and_names_the_assignment() {
+    let cases = [
+        ("            rest = items;\n", "rest = items"),
+        ("            rest = [1, 2];\n", "rest = [1, 2]"),
+        ("            rest = [...rest, first];\n", "rest = [...rest, first]"),
+        ("            if (first > 0) {\n                rest = items;\n            }\n", "rest = items"),
+    ];
+    let in_if = cases.map(|(assigns, assignment)| {
+        let method = format!(
+            "        if (items is [int first, ...List<int> rest]) {{\n{assigns}            return Shape.sum(rest) + first;\n        }}\n        return 0;\n"
+        );
+
+        (method, assignment)
+    });
+    let in_match = (
+        "        match (items) {\n            [int first, ...List<int> rest] => {\n                rest = items;\n                return Shape.sum(rest) + first;\n            },\n            default => {\n                return 0;\n            },\n        }\n".to_owned(),
+        "rest = items",
+    );
+    for (method, assignment) in in_if.into_iter().chain([in_match]) {
+        assert_unmodeled(
+            &format!(
+                "namespace App.Shared;\n\npublic class Shape\n{{\n    public static int sum(List<int> items)\n    {{\n{method}    }}\n\n    law summed(List<int> items) => Shape.sum(items) == 0;\n}}\n"
+            ),
+            &format!(
+                "Law summed reaches a recursion that does not get smaller in Shape.sum. `{assignment}` assigns `rest` again, so it is no longer the rest of the list. Pass the rest as the list pattern binds it, and give a new value a local of its own."
+            ),
+        );
+    }
+}
+
+/// Code assigns a name a list pattern binds as it assigns any local, so a law over it is proved or refused on its
+/// merits.
+#[test]
+fn a_law_over_an_assigned_pattern_name_is_proved_and_a_false_one_is_refused() {
+    let directory = lawful_project(&[(
+        "app/Shared/Shape.sharp",
+        "namespace App.Shared;\n\npublic class Shape\n{\n    public static int inIf(List<int> items)\n    {\n        if (items is [int first, ...List<int> rest]) {\n            rest = items;\n            return rest.count();\n        }\n        return 0;\n    }\n\n    public static int inMatch(List<int> items)\n    {\n        match (items) {\n            [int first, ...List<int> rest] => {\n                if (first > 0) {\n                    rest = items;\n                }\n                return rest.count();\n            },\n            default => {\n                return 0;\n            },\n        }\n    }\n\n    law ifCountsAll(List<int> items) => Shape.inIf(items) == items.count()\n    {\n        match (items) {\n            [] => { return; },\n            [int, ...] => { return; },\n        }\n    }\n\n    law matchKeepsThePositive(int unused) => Shape.inMatch([1, 2, 3]) == 3 && Shape.inMatch([0, 2, 3]) == 2;\n\n    law countsTwo(int unused) => Shape.inIf([1, 2, 3]) == 2;\n}\n",
+    )]);
+
+    let output = compile_lines(directory.path());
+
+    let refused: Vec<String> = issue_lines(&output).into_iter().filter(|line| line.contains("law-unproven")).collect();
+    assert_eq!(refused.len(), 1, "{}", printed(&output));
+    assert!(refused[0].ends_with("law countsTwo is not proven"), "{}", printed(&output));
 }
 
 /// A class whose property holds the class itself, in no `List`, `Map` or nullable, is a Lean structure that holds

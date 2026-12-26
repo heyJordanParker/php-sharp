@@ -118,7 +118,8 @@ fn myers_diff(file_id: FileId, old_signature: &FileSignature, new_signature: &Fi
                             if a_child.signature_hash == b_child.signature_hash {
                                 keep.insert((a.name, a_child.name));
                             } else {
-                                has_child_sig_change = true;
+                                // A method's signature is its own: each read of it is recorded, and the class's
+                                // signature hash says which methods the class has.
                                 changed.insert((a.name, a_child.name));
                             }
                         }

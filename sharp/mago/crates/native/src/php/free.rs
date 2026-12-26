@@ -213,6 +213,7 @@ impl Front<'_> {
             parameters: kinds.len(),
             locals: body.locals,
             returns: returns.map(|kind| kind.0),
+            yields: None,
             body: statements,
         })
     }
@@ -222,7 +223,8 @@ impl Front<'_> {
         let mut signatures = Vec::new();
         for place in 0..self.free.len() {
             let Free { full, class, function } = self.free[place];
-            let held = self.called.iter().position(|(called, name)| *called == class && name.eq_ignore_ascii_case(full));
+            let held =
+                self.called.iter().position(|(called, name)| *called == class && name.eq_ignore_ascii_case(full));
             let Some(held) = held else {
                 continue;
             };
@@ -244,6 +246,9 @@ impl Front<'_> {
             exception: None,
             cyclic: false,
             numbered: false,
+            json: None,
+            writes: None,
+            value: None,
             properties: Vec::new(),
             inherited: Vec::new(),
             parent: Vec::new(),

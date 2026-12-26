@@ -42,6 +42,7 @@ pub mod scope;
 mod internal;
 mod sharp_classes;
 
+pub use internal::walker::pattern_variables;
 pub use sharp_classes::EMIT_EFFECT;
 pub use sharp_classes::PROPERTY_BEHAVIOR;
 pub use sharp_classes::STANDARD_ROOT_CLASSES;
@@ -144,6 +145,7 @@ pub const ENTITY_TYPE: &str = "Sharp\\Internal\\EntityType";
 
 /// The attributes of an entity class and its properties.
 pub const ENTITY_TABLE: &str = "Sharp\\Data\\Table";
+pub const ENTITY_INDEX: &str = "Sharp\\Data\\Index";
 pub const ENTITY_KEY: &str = "Sharp\\Data\\Key";
 pub const ENTITY_PRIMARY_KEY: &str = "Sharp\\Data\\PrimaryKey";
 pub const ENTITY_FOREIGN_KEY: &str = "Sharp\\Data\\ForeignKey";

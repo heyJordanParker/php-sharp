@@ -212,3 +212,12 @@ uuid = { version = "1", features = ["serde"] }
 winnow-dff4ba8e3ae991db = { package = "winnow", version = "1" }
 
 ### END HAKARI SECTION
+
+# A build script takes these too. Listed as the crates' own, every selection of targets builds one copy of each with one
+# link setting, so a build of the native compiler's tests alone compiles nothing the workspace's build holds again.
+[dependencies.anyhow]
+version = "1"
+[dependencies.lazy_static]
+version = "1"
+[dependencies.semver]
+version = "1"

@@ -2,6 +2,7 @@
 
 use mago_syntax::cst::Access;
 use mago_syntax::cst::Argument;
+use mago_syntax::cst::Call;
 use mago_syntax::cst::ClassLikeMemberSelector;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::Instantiation;
@@ -22,21 +23,101 @@ pub(super) fn is_std_class(name: &[u8]) -> bool {
     name.strip_prefix(b"\\").unwrap_or(name).eq_ignore_ascii_case(b"stdClass")
 }
 
+/// The value of a constant of a built-in class sharp/runtime writes.
+pub(super) fn runtime_constant(class: &[u8], constant: &[u8]) -> Option<i64> {
+    let class = class.strip_prefix(b"\\").unwrap_or(class);
+    if class.eq_ignore_ascii_case(b"FilesystemIterator") || class.eq_ignore_ascii_case(b"RecursiveDirectoryIterator") {
+        return match constant {
+            b"CURRENT_AS_FILEINFO" | b"KEY_AS_PATHNAME" => Some(0),
+            b"CURRENT_AS_SELF" => Some(16),
+            b"CURRENT_AS_PATHNAME" => Some(32),
+            b"CURRENT_MODE_MASK" => Some(240),
+            b"KEY_AS_FILENAME" => Some(256),
+            b"NEW_CURRENT_AND_KEY" => Some(256),
+            b"KEY_MODE_MASK" => Some(3840),
+            b"SKIP_DOTS" => Some(4096),
+            b"UNIX_PATHS" => Some(8192),
+            b"FOLLOW_SYMLINKS" => Some(0x4000),
+            _ => None,
+        };
+    }
+    if class.eq_ignore_ascii_case(b"CachingIterator") {
+        return match constant {
+            b"CALL_TOSTRING" => Some(1),
+            b"TOSTRING_USE_KEY" => Some(2),
+            b"TOSTRING_USE_CURRENT" => Some(4),
+            b"TOSTRING_USE_INNER" => Some(8),
+            b"CATCH_GET_CHILD" => Some(16),
+            b"FULL_CACHE" => Some(0x100),
+            _ => None,
+        };
+    }
+    if class.eq_ignore_ascii_case(b"RecursiveIteratorIterator") {
+        return match constant {
+            b"LEAVES_ONLY" => Some(0),
+            b"SELF_FIRST" => Some(1),
+            b"CHILD_FIRST" => Some(2),
+            _ => None,
+        };
+    }
+    if class.eq_ignore_ascii_case(b"SplPriorityQueue") {
+        return match constant {
+            b"EXTR_DATA" => Some(1),
+            b"EXTR_PRIORITY" => Some(2),
+            b"EXTR_BOTH" => Some(3),
+            _ => None,
+        };
+    }
+    let lists = [b"SplDoublyLinkedList".as_slice(), b"SplQueue", b"SplStack"];
+    if !lists.iter().any(|list| class.eq_ignore_ascii_case(list)) {
+        return None;
+    }
+
+    match constant {
+        b"IT_MODE_LIFO" => Some(2),
+        b"IT_MODE_DELETE" => Some(1),
+        b"IT_MODE_FIFO" | b"IT_MODE_KEEP" => Some(0),
+        _ => None,
+    }
+}
+
 /// Whether a declared type or a `new` names a built-in class sharp/runtime writes, whose objects the program uses by
 /// name, as values of any type.
 pub(super) fn is_runtime_class(name: &[u8]) -> bool {
     let name = name.strip_prefix(b"\\").unwrap_or(name);
 
     [
-        b"ArrayIterator".as_slice(),
+        b"AppendIterator".as_slice(),
+        b"ArrayIterator",
         b"ArrayObject",
+        b"CachingIterator",
+        b"CallbackFilterIterator",
+        b"DirectoryIterator",
+        b"EmptyIterator",
         b"Fiber",
+        b"FilesystemIterator",
+        b"InfiniteIterator",
+        b"IteratorIterator",
+        b"LimitIterator",
+        b"NoRewindIterator",
+        b"RecursiveArrayIterator",
+        b"RecursiveCallbackFilterIterator",
+        b"RecursiveDirectoryIterator",
+        b"RecursiveIteratorIterator",
         b"ReflectionClass",
         b"ReflectionFunction",
         b"ReflectionMethod",
+        b"ReflectionObject",
         b"ReflectionProperty",
+        b"SensitiveParameterValue",
         b"SplDoublyLinkedList",
+        b"SplFileInfo",
+        b"SplFixedArray",
+        b"SplHeap",
+        b"SplMaxHeap",
+        b"SplMinHeap",
         b"SplObjectStorage",
+        b"SplPriorityQueue",
         b"SplQueue",
         b"SplStack",
         b"WeakMap",
@@ -44,6 +125,31 @@ pub(super) fn is_runtime_class(name: &[u8]) -> bool {
     ]
     .iter()
     .any(|class| name.eq_ignore_ascii_case(class))
+}
+
+/// Whether a declared type names a built-in class or interface, which no file declares and whose values are of any
+/// type.
+pub(super) fn is_runtime_type(name: &[u8]) -> bool {
+    let bare = name.strip_prefix(b"\\").unwrap_or(name);
+    let interfaces = [
+        b"ArrayAccess".as_slice(),
+        b"BackedEnum",
+        b"Countable",
+        b"Generator",
+        b"Iterator",
+        b"IteratorAggregate",
+        b"JsonSerializable",
+        b"OuterIterator",
+        b"RecursiveIterator",
+        b"SeekableIterator",
+        b"SplObserver",
+        b"SplSubject",
+        b"Stringable",
+        b"Traversable",
+        b"UnitEnum",
+    ];
+
+    is_runtime_class(name) || interfaces.iter().any(|interface| bare.eq_ignore_ascii_case(interface))
 }
 
 /// Whether the argument is one value, written in its place.
@@ -148,7 +254,12 @@ impl Front<'_> {
                 variable.name != b"$this" && (self.dynamic() || held == Some(&Type::Mixed))
             }
             Expression::Access(Access::Property(access)) => self.loose(body, access.object),
+            Expression::Call(Call::Method(call)) => self.loose(body, call.object),
             Expression::ArrayAccess(_) => true,
+            // A built-in object made where it is walked is a value of any type.
+            Expression::Instantiation(new) => {
+                matches!(new.class, Expression::Identifier(name) if is_runtime_class(name.value()))
+            }
             _ => false,
         }
     }

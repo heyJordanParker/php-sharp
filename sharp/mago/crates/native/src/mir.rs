@@ -8,6 +8,20 @@ pub struct Program {
     pub classes: Vec<Class>,
     pub functions: Vec<Function>,
     pub main: FunctionId,
+    /// What the declaration of each class states, in the order of the class values.
+    pub facts: Vec<Facts>,
+}
+
+/// What one class's declaration states.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Facts {
+    /// The text of the class value.
+    pub value: Vec<u8>,
+    /// A bit for each of abstract, interface, struct and enum.
+    pub flags: u64,
+    pub base: Option<Vec<u8>>,
+    pub backing: Option<Vec<u8>>,
+    pub interfaces: Vec<Vec<u8>>,
 }
 
 /// A function's place in [`Program::functions`].
@@ -21,10 +35,48 @@ pub enum CaseValue {
     Text(Vec<u8>),
 }
 
+/// How `Json.encode` gets the value of one field.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum JsonRead {
+    /// From its slot, by the shape `sharp_box` reads it by.
+    Slot(usize, Vec<u8>),
+    /// From the function, which takes the object and gives a value of any type, as a `get` body does.
+    Call(FunctionId),
+}
+
+/// What `Json.encode` writes for an object of a class, spec section 10, with each field as `F` says it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Json<F> {
+    /// The value of one field, as a backed struct and a backed enum write.
+    Value(F),
+    /// A JSON object: the family's key and the variant's name, when it is a variant, then each field under its key,
+    /// without one that `[Key(omitNull: true)]` marks and that holds null.
+    Object { tag: Option<(Vec<u8>, Vec<u8>)>, fields: Vec<(Vec<u8>, F, bool)> },
+}
+
+impl<F> Json<F> {
+    /// The same with each field as `resolve` gives it, or none when it gives one of them none.
+    pub fn with<G>(&self, mut resolve: impl FnMut(&F) -> Option<G>) -> Option<Json<G>> {
+        Some(match self {
+            Json::Value(field) => Json::Value(resolve(field)?),
+            Json::Object { tag, fields } => Json::Object {
+                tag: tag.clone(),
+                fields: fields
+                    .iter()
+                    .map(|(key, field, omits_null)| Some((key.clone(), resolve(field)?, *omits_null)))
+                    .collect::<Option<_>>()?,
+            },
+        })
+    }
+}
+
 /// A class as its objects are laid out: one slot for each field.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Class {
     pub name: Vec<u8>,
+    /// The text of the class value of its objects, which `Class.of` reads from their table. None for a class the
+    /// compiler adds.
+    pub value: Option<Vec<u8>>,
     pub fields: Vec<Type>,
     /// The function each interface method's slot runs on its objects, or none where it implements no such method.
     pub methods: Vec<Option<FunctionId>>,
@@ -34,6 +86,11 @@ pub struct Class {
     pub exception: Option<Exception>,
     /// Whether an object of the class can reach one of its own, so the cycle collector looks at it.
     pub cyclic: bool,
+    /// What `Json.encode` writes for an object of the class. None for a class it does not write yet.
+    pub json: Option<Json<JsonRead>>,
+    /// The `jsonSerialize` of a class that implements `JsonSerializable`, which takes the object and gives what
+    /// `Json.encode` writes for it.
+    pub writes: Option<FunctionId>,
     /// Whether each object takes PHP's number, as every object of a PHP class does.
     pub numbered: bool,
     /// Each field of a PHP class, in the order of the fields: its name, who reads it as `sharp/runtime`'s visibility
@@ -81,6 +138,9 @@ pub struct Function {
     pub returns: Option<Type>,
     /// Whether a call runs nothing and gives an `Async` of what the body returns.
     pub asynchronous: bool,
+    /// The type of the values a method with `yield` gives. A call of one runs nothing, and gives an `Async` of its
+    /// paused body, which [`Statement::Start`] and [`Statement::Resume`] run from one `yield` to the next.
+    pub yields: Option<Type>,
     pub body: Vec<Statement>,
 }
 
@@ -96,10 +156,10 @@ pub enum Type {
     /// A counted reference to a `List`, as sharp/runtime holds it.
     List(Element),
     /// A counted reference to a `Map` or a `Set`, as sharp/runtime holds it, whose keys are `string`s when `text` is set,
-    /// and whose values are counted when `counted` is.
+    /// and whose values are held as `values` says.
     Table {
         text: bool,
-        counted: bool,
+        values: Element,
     },
     /// A counted reference to a function value, whose parameters and result the number names to the front end. It is an
     /// object whose one slot runs it, on the object itself and then the arguments.
@@ -128,6 +188,8 @@ pub enum Element {
     Byte,
     /// A counted reference.
     Counted,
+    /// A value of any type, in its two words.
+    Mixed,
 }
 
 impl Type {
@@ -185,8 +247,7 @@ impl Type {
             | Type::Tuple(_)
             | Type::Async
             | Type::Array => Element::Counted,
-            // The front refuses a collection of values of any type, whose elements would take two words.
-            Type::Mixed => Element::Counted,
+            Type::Mixed => Element::Mixed,
         }
     }
 }
@@ -204,6 +265,12 @@ pub enum Item {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Statement {
+    /// Gives the value to the loop that reads this body, and stops the body until the loop asks for the next one.
+    Yield(Expression),
+    /// Brings the paused body the local holds to its first value, and throws where it can't be read from the start.
+    Start(Local),
+    /// Runs the paused body the local holds to its next value, or to its end.
+    Resume(Local),
     Set(Local, Expression),
     /// Runs an expression for what it does, such as a call, and drops its value.
     Evaluate(Expression),
@@ -224,9 +291,11 @@ pub enum Statement {
         test_first: bool,
     },
     /// Leaves the innermost loop.
-    Break,
+    /// Leaves the loop this many loops out from the innermost.
+    Break(usize),
     /// Goes on with the innermost loop's `step`.
-    Continue,
+    /// Goes to the next pass of the loop this many loops out from the innermost.
+    Continue(usize),
     Return(Option<Expression>),
     /// Throws the exception the expression gives.
     Throw(Expression),
@@ -382,6 +451,10 @@ pub enum Expression {
     Initialize(Box<Expression>, ClassId, Vec<(usize, Expression)>),
     /// The field of an object of the class, by its index.
     Field(Box<Expression>, ClassId, usize),
+    /// The table of [`Program::facts`].
+    Facts,
+    /// The class value of the object, which its table holds.
+    ClassOf(Box<Expression>),
     /// Sets the field, and gives the new value.
     SetField(Box<Expression>, ClassId, usize, Box<Expression>),
     /// Calls the function the slot holds for the class of the object, the first argument, which gives a value of the
@@ -413,10 +486,20 @@ pub enum Expression {
     /// Runs the `Async` to its end and gives its value of the type, or none. Throws what it threw, and
     /// `InvalidOperationException` for one that has run.
     Await(Box<Expression>, Option<Type>),
+    /// Whether the paused body the local holds stands at a value.
+    Valid(Local),
+    /// The value of the type the paused body the local holds stands at.
+    Current(Local, Type),
     /// A new exception of the type, with its message.
     Exception(Exception, Box<Expression>),
     /// The message of the exception, a `string`.
     ExceptionMessage(Box<Expression>),
+    /// The exception, once it holds the second as the one that caused it.
+    Caused(Box<Expression>, Box<Expression>),
+    /// The exception that caused it, or null.
+    ExceptionPrevious(Box<Expression>),
+    /// Whether the exception, which is not null, is of a type one of the tags names.
+    ExceptionIs(Box<Expression>, Vec<u64>),
     /// The name of the exception's class, as PHP# writes it, a `string`.
     ExceptionClass(Box<Expression>),
     /// The one object that holds the statics of a class, whose fields are zero or null until they are set.
@@ -449,6 +532,9 @@ pub enum Expression {
     /// A `List`, `Map` or `Set` as a value of any type: the PHP array of the shape, as sharp/runtime's `sharp_box`
     /// reads it.
     Collected(Vec<u8>, Box<Expression>),
+    /// Reads a value of any type into the collection of the shape, as sharp/runtime's `sharp_parse` does, and gives
+    /// whether every part fit. The first local then holds the collection, and the second else the problems of each part.
+    Parsed(Vec<u8>, Box<Expression>, Local, Local),
     /// Whether a value of any type is a value of the type: a `bool`, an `int`, a `float` or a `string`.
     IsKind(Type, Box<Expression>),
     /// Whether a value of any type is an object of one of the classes.
@@ -458,7 +544,7 @@ pub enum Expression {
     /// A new `Map` or `Set` of the keys of the type, each with its value for a `Map`, which `counted` says is counted.
     Table {
         key: Type,
-        counted: bool,
+        values: Element,
         entries: Vec<(Expression, Option<Expression>)>,
     },
     /// The value of the key, of the first type, in the `Map`, as a `T?` of the second type.

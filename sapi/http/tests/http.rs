@@ -4500,11 +4500,12 @@ const CONSTANTS_PHP: &str = "namespace App;\n\nimport Sharp.Interop.Import;\n\ni
                              [Import(\"define\")]\n    internal static bool defineLong(string name, int value);\n\n    \
                              [Import(\"defined\")]\n    internal static bool isDefined(string name);\n\n    \
                              [Import(\"zend_thread_id\")]\n    internal static int threadId();\n\n    \
-                             [Import(\"strval\")]\n    internal static string text(int value);\n}\n";
+                             [Import(\"strval\")]\n    internal static string text(int value);\n\n    \
+                             [Import(\"file_get_contents\")]\n    internal static string read(string path);\n}\n";
 
 /// A front controller that answers with the id of the PHP thread that serves the request, then, on `/define`, whether
-/// it defined a constant, and on every other path whether that constant is defined and whether `E_ALL`, a constant the
-/// engine registered at startup, is.
+/// it defined a constant, and holds that thread until the FIFO at `FIFO` ends, and on every other path whether that
+/// constant is defined and whether `E_ALL`, a constant the engine registered at startup, is.
 const CONSTANTS_WEB: &str = r#"namespace App;
 
 import Sharp.Net.HttpContext;
@@ -4516,6 +4517,8 @@ public class Web
         context.response.write(Php.text(Php.threadId()));
         if (context.request.url.endsWith("/define")) {
             context.response.write(Php.defineLong("APP_REQUEST_CONSTANT", 7) ? " defined" : " refused");
+            context.response.flush();
+            Php.read("FIFO");
 
             return;
         }
@@ -4529,20 +4532,24 @@ public class Web
 /// startup, which every PHP thread reads from one shared table, reads as defined on each (#2851).
 #[test]
 fn a_constant_one_request_defines_is_undefined_on_the_other_threads_while_startup_constants_read_on_each() {
-    let project = Project::new("constants", &[("app/Php.sharp", CONSTANTS_PHP), ("app/Web.sharp", CONSTANTS_WEB)]);
+    let fifo = Fifo::new("constants");
+    let web = CONSTANTS_WEB.replace("FIFO", &fifo.path.display().to_string());
+    let project = Project::new("constants", &[("app/Php.sharp", CONSTANTS_PHP), ("app/Web.sharp", &web)]);
     let server = Server::serving(&project.root.join("app/Web.sharp"), &[]);
 
-    let defined = server.get("/define", &[]);
-    let (definer, defined_body) = defined.body.split_once(' ').expect("a thread and an answer");
+    // The definer's thread stays busy while the other requests run, so each of them runs on another thread.
+    let mut definer = send(&server, b"GET /define HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    let (status, _) = read_head(&mut definer);
+    let defined = String::from_utf8(read_chunk(&mut definer).expect("the definer's answer")).expect("its text");
     let read: Vec<String> = (0..8 * worker_threads()).map(|_| server.get("/read", &[]).body).collect();
-    let others: Vec<&str> = read
-        .iter()
-        .filter_map(|body| body.split_once(' ').filter(|(thread, _)| *thread != definer).map(|(_, answer)| answer))
-        .collect();
-    let startup: Vec<bool> = read.iter().map(|body| body.ends_with(" startup")).collect();
+    fifo.release();
+    let (definer, defined) = defined.split_once(' ').expect("a thread and an answer");
+    let answers: Vec<(&str, &str)> = read.iter().filter_map(|body| body.split_once(' ')).collect();
 
-    assert_eq!((defined.status, defined_body), (200, "defined"));
-    assert!(!others.is_empty(), "every request ran on the thread that defined the constant: {read:?}");
-    assert_eq!(others, vec!["undefined startup"; others.len()]);
-    assert_eq!(startup, vec![true; read.len()]);
+    assert_eq!((status, defined), (200, "defined"));
+    assert!(answers.iter().all(|(thread, _)| *thread != definer), "{definer}: {read:?}");
+    assert_eq!(
+        answers.iter().map(|(_, answer)| *answer).collect::<Vec<_>>(),
+        vec!["undefined startup"; 8 * worker_threads()]
+    );
 }

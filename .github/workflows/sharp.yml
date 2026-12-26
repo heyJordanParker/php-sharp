@@ -1,6 +1,6 @@
 name: PHP#
 on:
-  # A builder's land/<thread id> branch holds master's tip with the builder's commits rebased onto it, and sharp/bin/land's
+  # A builder's land/<thread id>-<version>-<commit> branch holds master's tip with the builder's commits rebased onto it, and sharp/bin/land's
   # `release: <version>` commit on top, the tree that lands: its run runs every check, the Mac's among them, on that exact
   # commit, and the builder then pushes it to master as a fast-forward. master's own push
   # starts no run here, since its commit is one a land run already tested.
@@ -18,17 +18,18 @@ permissions:
 # Each pull request's run is in a group of its own, as GitHub's documented per-pull-request concurrency is, where a
 # push to the pull request cancels its run in progress, so no push to one pull request cancels another's run: one group
 # for every lane cancelled the pending runs of PRs #792 and #864, which then had no CI_PASSED (#872). A pull request's
-# run uses no Mac, since MAC_TESTS runs only in a land run, so runs at once cost only hosted runners. Each land branch's
-# runs share a group, so a new head pushed to land/<thread id> cancels the branch's earlier run, running or queued: that
-# head was landed again because master moved, so it can never reach master, and 12 such runs held the one Mac for 106 of
-# the 320 minutes after 12-19 00:00Z while 4 changes landed (#2427). A failed job cancels nothing: every run runs each
+# run uses no Mac, since MAC_TESTS runs only in a land run, so runs at once cost only hosted runners. The land runs of one
+# thread on one master share a group, named by their release commit's message, so a second land cancels the first one's
+# run, running or queued: that head is replaced, and 12 such runs held the one Mac for 106 of the 320 minutes after 12-19
+# 00:00Z while 4 changes landed (#2427). landed.yml cancels the runs that a moved master makes stale. A failed job cancels nothing: every run runs each
 # job to its end, a matrix's too, and skips only a job that needs a failed one, so one run reports every failure, where
 # PR #972's cancelled runs reported one failed test each (#983). Each other push and each dispatch runs in a group of
 # its own.
 concurrency:
   group: >-
     ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.url
-    || github.event_name == 'push' && startsWith(github.ref, 'refs/heads/land/') && github.ref || github.run_id }}
+    || github.event_name == 'push' && startsWith(github.ref, 'refs/heads/land/') && github.event.head_commit.message
+    || github.run_id }}
   cancel-in-progress: >-
     ${{ github.event_name == 'pull_request'
     || github.event_name == 'push' && startsWith(github.ref, 'refs/heads/land/') }}
@@ -1418,11 +1419,53 @@ jobs:
         with:
           end: true
 
+  # Each library a native program links, on each Linux platform, built beside the others and handed to NATIVE, which
+  # links all three, so none of them waits for sharp to compile.
+  NATIVE_LIBRARY:
+    name: NATIVE_LIBRARY (${{ matrix.library }}, ${{ matrix.architecture }})
+    needs: CHANGES
+    if: *land
+    strategy:
+      fail-fast: false
+      matrix:
+        library: [runtime, interpreter, web]
+        architecture: [x86_64, aarch64]
+        include:
+          - { architecture: x86_64, runner: ubuntu-24.04 }
+          - { architecture: aarch64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    permissions:
+      actions: write
+      contents: read
+      packages: read
+    env:
+      BASE_IMAGE: ghcr.io/heyjordanparker/debian:trixie
+    steps:
+      - *linux-checkout
+      - *linux-checkout-again
+      - name: Measure the job's CPU-seconds and peak memory
+        uses: ./.github/actions/usage
+      - *log-in-to-ghcr
+      - name: Build the library
+        run: sharp/docker/run sharp/bin/native-program --library ${{ matrix.library }}
+      - name: Pack the library
+        run: tar --zstd -cf "$RUNNER_TEMP/native-library.tar.zst" sharp/build/linux-${{ matrix.architecture }}/native-libraries
+      - name: Upload the library
+        uses: ./.github/actions/upload-artifact
+        with:
+          name: native-library-${{ matrix.library }}-linux-${{ matrix.architecture }}
+          path: ${{ runner.temp }}/native-library.tar.zst
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+      - *write-usage
+
   # The native compiler, which no released sharp links yet, built, linted and tested on each Linux platform, as
   # sharp/bin/native-program explains. MAC_TESTS runs the same script on macOS.
   NATIVE:
     name: NATIVE (${{ matrix.architecture }})
-    needs: CHANGES
+    needs: [CHANGES, NATIVE_LIBRARY]
     if: *land
     strategy:
       fail-fast: false
@@ -1448,12 +1491,21 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: sharp/docker/run sharp/bin/build-mago --engine --debug
+      - name: Download the libraries NATIVE_LIBRARY built
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for library in runtime interpreter web; do
+            sharp/bin/download-artifact "native-library-$library-linux-${{ matrix.architecture }}" "$RUNNER_TEMP/$library"
+            tar --zstd -xf "$RUNNER_TEMP/$library/native-library.tar.zst"
+          done
       - name: Compile a program with the native compiler
         env:
           GH_TOKEN: ${{ github.token }}
           MAGO_DEPS_PUBLISH: ${{ github.event_name == 'push' && '1' || '' }}
         run: >-
           sharp/docker/run env MAGO_ENGINE=/src/sharp/build/linux-${{ matrix.architecture }}/install
+          SHARP_NATIVE_LIBRARIES=/src/sharp/build/linux-${{ matrix.architecture }}/native-libraries
           sharp/bin/native-program
       - *write-usage
 
@@ -1902,6 +1954,12 @@ jobs:
         run: |
           # shellcheck disable=SC2086 # FORMULAE is a list of formulae.
           brew list --versions $FORMULAE
+      # This job's debug build holds the native compiler, so it compiles the workspace once: build-mago gives that build
+      # the folder mago-native, which every step below reads as mago.
+      - name: Keep the job's one debug build in one folder
+        run: |
+          mkdir -p sharp/build/darwin-arm64/mago-native
+          ln -s mago-native sharp/build/darwin-arm64/mago
       # Each library installs from its package, and a land run publishes the package of each one it built (#1023).
       - name: Build the debug engine mago links and the PHP# suite runs on
         env:
@@ -1912,15 +1970,22 @@ jobs:
       # (#1042): the build failed on a runner with no Lean yet, where a runner that kept an earlier job's Lean passed.
       - name: Install elan and Lean
         uses: ./.github/actions/setup-lean
+      - name: Install the LLVM the native compiler links
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MAGO_DEPS_PUBLISH: ${{ github.event_name == 'push' && '1' || '' }}
+        run: sharp/llvm/build
       # sharp and every test binary of the workspace, in the dev profile, which keeps the debug assertions and overflow
-      # checks the tests need, linked with the engine the step before last built, as BUILD_LINUX builds them.
+      # checks the tests need, linked with the engine the Mac's engine step built, as BUILD_LINUX builds them, and with
+      # the native compiler, whose own tests sharp/bin/native-program builds and runs with the libraries they link.
       # On the third-party crates' package, which a land run publishes when it built it (#1802).
       - name: Build mago and its test binaries
         env:
           GH_TOKEN: ${{ github.token }}
           MAGO_DEPS_PUBLISH: ${{ github.event_name == 'push' && '1' || '' }}
           MAGO_ENGINE: ${{ github.workspace }}/sharp/build/darwin-arm64/install
-        run: sharp/bin/build-mago --quiet
+          LLVM_SYS_231_PREFIX: ${{ github.workspace }}/sharp/build/darwin-arm64-llvm/install
+        run: sharp/bin/build-mago --quiet --features mago/native --exclude mago-native
       # The law checker reads its lists of modules and names from Sharp/Lean/Imports.lean, which generate-imports.lean
       # writes from Lean, PHP#'s Lean library and the translator, on the library the build above compiled.
       - name: Sharp/Lean/Imports.lean is what generate-imports.lean writes
@@ -1994,7 +2059,7 @@ jobs:
         run: |
           env -i HOME="$HOME" XDG_CACHE_HOME="$XDG_CACHE_HOME" PATH="$HOME/.elan/bin:/usr/bin:/bin" \
             .github/actions/archive/installer "$RUNNER_TEMP/install" "$GITHUB_WORKSPACE"
-      # Last, since it builds the debug sharp again with the native compiler, which no released sharp links yet.
+      # Last, since it builds the native compiler's libraries and its tests, which take features no step above does.
       - name: Compile a program with the native compiler
         timeout-minutes: 25
         env:
@@ -2043,6 +2108,7 @@ jobs:
       - PHP_HTTP
       - ARCHIVE
       - MAC_TESTS
+      - NATIVE_LIBRARY
       - NATIVE
       - IMAGE
     runs-on: ubuntu-24.04
@@ -2141,7 +2207,7 @@ jobs:
         if: always()
         uses: re-actors/alls-green@b5b5b37504aa4183270bd3d855c52a67f212be35 # v1.3.0
         with:
-          allowed-skips: ${{ github.event_name == 'pull_request' && 'BUILD_LINUX_PACKAGES, MAC_TESTS, NATIVE, ARCHIVE, IMAGE, BOOT_IMAGE, UPSTREAM_AND_HOSTS' || 'BUILD_LINUX_PACKAGES' }}
+          allowed-skips: ${{ github.event_name == 'pull_request' && 'BUILD_LINUX_PACKAGES, MAC_TESTS, NATIVE_LIBRARY, NATIVE, ARCHIVE, IMAGE, BOOT_IMAGE, UPSTREAM_AND_HOSTS' || 'BUILD_LINUX_PACKAGES' }}
           jobs: ${{ toJSON(needs) }}
       - name: Write the job's CPU-seconds and peak memory
         if: always()

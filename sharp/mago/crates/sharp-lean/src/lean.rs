@@ -82,7 +82,7 @@ const PROOF_STEPS: &str = "Sharp.Lean.Proof";
 /// a claim and in a method it calls.
 const MERGING_REWRITES: &[&str] = &["sharp_step", "↓reduceIte", "reduceCtorEq"];
 
-/// The rewrites of the fixed steps' second pass and of their last rewrite of a goal the passes leave open: `sharp_full`,
+/// The rewrites of each goal the fixed steps' first pass splits into and `omega` and `decide` leave open: `sharp_full`,
 /// the lemmas of `sharp_step` and the ones that read an int step as the `Int` it gives, and the simprocs of
 /// [`MERGING_REWRITES`] and of an int literal's value.
 const FULL_REWRITES: &[&str] = &["sharp_full", "↓reduceIte", "reduceCtorEq", "Int64.reduceToInt"];
@@ -577,11 +577,12 @@ fn scripted(law: &Law, program: &Program<'_>) -> Option<String> {
 }
 
 /// The fixed steps that close a case: `sharp_simp_all` with the `statements` of the laws a case holds and the definitions
-/// `plain` as rewrites, in three passes: first with [`MERGING_REWRITES`] and the program's own definitions alone, which
-/// rewrites the goal with the facts that the standard library's calls give, then with [`FULL_REWRITES`] and every
-/// definition, then `omega` or `decide` on each goal it leaves, or that rewrite again once each
-/// value a fact names is in its place, as a case's value is where a fact names the constructor that built it. With
-/// `recursive` definitions, the steps first unfold each of them once, as a recursion on a value the case does not know
+/// `plain` as rewrites, in two passes: first with [`MERGING_REWRITES`] and the program's own definitions alone, which
+/// rewrites the goal with the facts that the standard library's calls give, then `omega` or `decide` on each goal it
+/// splits into, or a rewrite with [`FULL_REWRITES`] and every definition once each value a fact names is in its place,
+/// as a case's value is where a fact names the constructor that built it, then `omega` or `decide` on what that rewrite
+/// leaves. No pass rewrites the whole goal with every definition, which pays for each branch the goal has not yet split
+/// off, as a time a method picks has. With `recursive` definitions, the steps first unfold each of them once, as a recursion on a value the case does not know
 /// needs, and else rewrite with them too, until each recursion ends, as one on values the law writes out needs.
 fn steps(statements: &[&str], plain: &[&str], recursive: &[&str]) -> String {
     let closed = |definitions: &[&[&str]]| {
@@ -592,11 +593,12 @@ fn steps(statements: &[&str], plain: &[&str], recursive: &[&str]) -> String {
         let reached: Vec<&str> = definitions.concat();
         let own: Vec<&str> = own(&reached).collect();
         let close = format!(
-            "all_goals (intros; and_intros; all_goals (intros; subst_vars; first | rfl | omega | decide | ({}; done)))",
+            "all_goals (intros; and_intros; all_goals (intros; subst_vars; first | rfl | omega | decide | ({}; \
+             all_goals (first | omega | decide | (and_intros <;> intros <;> omega)); done)))",
             pass(FULL_REWRITES, &reached)
         );
 
-        format!("({}; {}; {close}; done)", pass(MERGING_REWRITES, &own), pass(FULL_REWRITES, &reached))
+        format!("({}; {close}; done)", pass(MERGING_REWRITES, &own))
     };
     let rewritten = closed(&[plain, recursive]);
     if recursive.is_empty() {
@@ -1072,6 +1074,7 @@ mod tests {
             declarations: Vec::new(),
             receivers: Vec::new(),
             held: Vec::new(),
+            asked: Vec::new(),
         };
 
         let refused = refusals(&[Arc::new(translation)], &HashSet::from_iter([broken]));
@@ -1218,6 +1221,7 @@ mod tests {
             declarations: Vec::new(),
             receivers: Vec::new(),
             held: Vec::new(),
+            asked: Vec::new(),
         })];
         let (program, laws) = (Program::new(&translations), Laws::new(&translations));
         let key = |sources: &str, (heartbeats, steps_heartbeats): (u32, u32), steps: &str| {

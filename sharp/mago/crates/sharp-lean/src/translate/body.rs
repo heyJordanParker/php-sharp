@@ -25,6 +25,7 @@ use mago_codex::ttype::union::TUnion;
 use mago_hash::HashSet;
 use mago_names::binding::Binding;
 use mago_names::binding::php_operator_name;
+use mago_names::pattern_variables;
 use mago_sharp_bridge::CheckedProgram;
 use mago_sharp_bridge::DeclarationKind;
 use mago_sharp_bridge::Equality;
@@ -113,6 +114,8 @@ pub(crate) struct Body<'body, 'program> {
     place: String,
     pub(crate) uses: Vec<Use>,
     pub(crate) unmodeled: Vec<Unmodeled>,
+    /// The first assignment of a list pattern's rest, which is then no smaller value, with why a recursion says so.
+    pub(super) reassigned_rest: Option<(Span, String)>,
     pub(super) lines: Vec<String>,
     temporaries: u32,
     /// Each local whose type takes `null`, by where its declaration's name starts.
@@ -146,6 +149,7 @@ impl<'body, 'program> Body<'body, 'program> {
             class,
             place,
             uses: Vec::new(),
+            reassigned_rest: None,
             unmodeled: Vec::new(),
             lines: Vec::new(),
             temporaries: 0,
@@ -401,6 +405,12 @@ impl<'body, 'program> Body<'body, 'program> {
     /// The `do` statements of a block body. A body that may end without `return` ends in `pure ()`.
     pub(crate) fn block_body(mut self, block: &Block, void: bool) -> (Vec<String>, Vec<Use>, Vec<Unmodeled>) {
         self.statements(&block.statements);
+
+        self.end_block(void)
+    }
+
+    /// What [`Self::block_body`] gives, after the block's statements.
+    pub(super) fn end_block(mut self, void: bool) -> (Vec<String>, Vec<Use>, Vec<Unmodeled>) {
         if void || self.lines.is_empty() {
             self.lines.push("pure ()".to_owned());
         }
@@ -523,6 +533,7 @@ impl<'body, 'program> Body<'body, 'program> {
                 return Some(branches);
             };
             let then = self.under(holds, |this| this.nested_statement(branches.then));
+            let then = [self.assignable(is.pattern), then].concat();
             let otherwise = branches.otherwise.map(|otherwise| self.nested_statement(otherwise));
             let choice = choice(vec![(test, then)], otherwise.unwrap_or_default());
             self.lines.extend(statements(&choice));
@@ -609,9 +620,17 @@ impl<'body, 'program> Body<'body, 'program> {
             self.unmodeled(assignment.lhs.span(), what.to_owned(), issues::PROPERTY_WRITE);
             return;
         };
-        if !matches!(self.checked.names().binding(&target.name), Some(Binding::Local(_))) {
+        let Some(Binding::Local(bound)) = self.checked.names().binding(&target.name) else {
             self.unmodeled(assignment.lhs.span(), "an assignment".to_owned(), issues::LOCAL_ASSIGNMENT);
             return;
+        };
+        if self.reassigned_rest.is_none() && self.path.rest_bound(&bound).is_some() {
+            let reason = format!(
+                "`{}` assigns `{}` again, so it is no longer the rest of the list. Pass the rest as the list pattern binds it, and give a new value a local of its own.",
+                self.source(assignment.span()),
+                String::from_utf8_lossy(target.name.value()),
+            );
+            self.reassigned_rest = Some((assignment.span(), reason));
         }
 
         let local = names::identifier(target.name.value());
@@ -1427,19 +1446,20 @@ impl<'body, 'program> Body<'body, 'program> {
                 otherwise = self.under(path, |body| translate(body, arm.body()));
                 continue;
             };
+            let assignable = self.assignable(arm.pattern);
 
             let Some(guard) = &arm.guard else {
                 let mut tests = Vec::new();
                 for alternative in alternatives(arm.pattern) {
                     tests.push(self.test(&subject, None, r#type, alternative)?);
                 }
-                let branch = self.under(path, |body| translate(body, &arm.body));
+                let branch = [assignable, self.under(path, |body| translate(body, &arm.body))].concat();
                 arms.extend(tests.into_iter().map(|test| (test, branch.clone())));
                 continue;
             };
             let mut test = self.test(&subject, None, r#type, arm.pattern)?;
             test.conditions.push(self.pure(guard.condition, "a guard that can throw", issues::GUARD)?);
-            arms.push((test, self.under(path, |body| translate(body, &arm.body))));
+            arms.push((test, [assignable, self.under(path, |body| translate(body, &arm.body))].concat()));
         }
 
         Some((arms, otherwise))
@@ -1466,6 +1486,24 @@ impl<'body, 'program> Body<'body, 'program> {
         }
 
         std::mem::replace(&mut self.lines, outer)
+    }
+
+    /// The statements that let code assign each local `pattern` binds, since Lean assigns no name a match binds.
+    fn assignable(&self, pattern: &Pattern) -> Vec<String> {
+        let names_of = self.checked.names();
+        let mut variables = Vec::new();
+        pattern_variables(pattern, &mut variables);
+
+        variables
+            .into_iter()
+            .filter(|variable| {
+                matches!(names_of.binding(&variable.span), Some(Binding::Local(local)) if names_of.is_assigned(&local))
+            })
+            .map(|variable| {
+                let name = names::identifier(variable.value);
+                format!("let mut {name} := {name}")
+            })
+            .collect()
     }
 
     /// The test of `x is P`, of the value of `x`.

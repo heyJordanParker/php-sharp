@@ -147,6 +147,7 @@ pub(super) fn wrappers(program: &Program) -> Vec<Wrapper> {
             let ending = if count == taken.len() { String::new() } else { format!("#{count}") };
 
             Function {
+                yields: None,
                 name: [b"named.", function.name.as_slice(), ending.as_bytes()].concat(),
                 parameters: count,
                 locals: taken[..count].iter().map(|kind| given(*kind)).collect(),
@@ -201,6 +202,7 @@ pub(super) fn readers(program: &Program, class: usize) -> Vec<(usize, Function)>
             let object = Expression::Local(Local(0));
             let field = Expression::Field(Box::new(object), ClassId(class), at);
             let function = Function {
+                yields: None,
                 name: [b"read.", held.name.as_slice(), at.to_string().as_bytes()].concat(),
                 parameters: 1,
                 locals: vec![Type::Object],

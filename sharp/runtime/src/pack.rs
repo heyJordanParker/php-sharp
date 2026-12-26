@@ -217,7 +217,8 @@ pub fn unpack(format: &[u8], data: &[u8], offset: i64, warn: &mut Warn<'_>) -> R
 
         return Err(Refused(why.to_owned()));
     };
-    let mut found = Array::new();
+    // Made at the first value, since a format of one code returns an array of its own.
+    let mut found: Option<Array> = None;
     let mut at = 0;
     for part in format.split(|&byte| byte == b'/') {
         let Some((code, count, name)) = entry(part) else {
@@ -271,7 +272,7 @@ pub fn unpack(format: &[u8], data: &[u8], offset: i64, warn: &mut Warn<'_>) -> R
                     b'a' => taken.to_vec(),
                     _ => hex_digits(taken, count.unwrap_or(length * 2), code == b'H'),
                 };
-                found.insert(key(name, 0, false), Mixed::String(Text::new(value)));
+                found.get_or_insert_with(Array::new).insert(key(name, 0, false), Mixed::String(Text::new(value)));
                 at += length;
             }
             _ => {
@@ -306,7 +307,9 @@ pub fn unpack(format: &[u8], data: &[u8], offset: i64, warn: &mut Warn<'_>) -> R
                         short_of(code, size, left, warn);
                         return Ok(None);
                     };
-                    found.insert(key(name, place, count != Some(1)), number(code, taken));
+                    found
+                        .get_or_insert_with(Array::new)
+                        .insert(key(name, place, count != Some(1)), number(code, taken));
                     at += size;
                     place += 1;
                 }
@@ -314,7 +317,7 @@ pub fn unpack(format: &[u8], data: &[u8], offset: i64, warn: &mut Warn<'_>) -> R
         }
     }
 
-    Ok(Some(found))
+    Ok(Some(found.unwrap_or_default()))
 }
 
 /// Where `unpack` puts a value: the code's name, with its number among the code's values where it has several, or no

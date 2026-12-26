@@ -157,6 +157,25 @@ fn store_object(value: &Mixed, object: &Reference, once: bool, stored: &mut Stor
         };
         store_header(name, held.len(), written);
         store_entries(&held, true, stored, written);
+    } else if let Some(held) = class.form.properties.iter().position(|(name, ..)| name == b"sharpHeld") {
+        let Some(mut data) = extended(value, &class.form.properties[held].2) else {
+            return;
+        };
+        let others = class.form.properties.iter().enumerate().filter(|(at, _)| *at != held);
+        let members = others.map(|(at, (name, visibility, declared_by))| {
+            let key = key_of(&Text::new(mangled(name, *visibility, declared_by)));
+
+            (key, field(at).unwrap_or(Mixed::Null))
+        });
+        let mut array = Array::new();
+        for (key, value) in members {
+            array.insert(key, value);
+        }
+        // A storage writes its properties second, and a list or an array third.
+        let place = if data.len() == 2 { 1 } else { 2 };
+        data.insert(Key::Word(place), Mixed::Array(array));
+        store_header(name, data.len(), written);
+        store_entries(&data, true, stored, written);
     } else if class.form.sleeps {
         let Mixed::Array(wanted) = call(b"__sleep") else {
             let _ = names::raise(b"Error", "serialize() of what __sleep() gave is not answered yet");
@@ -194,6 +213,20 @@ fn store_object(value: &Mixed, object: &Reference, once: bool, stored: &mut Stor
     written.push(b'}');
 }
 
+/// What the built-in object writes that an object of a class extending a built-in class keeps, read in the scope of
+/// the class written in the built-in's place.
+fn extended(value: &Mixed, scope: &[u8]) -> Option<Array> {
+    let held = names::invoke_method(b"sharpHeld", vec![value.clone()], scope);
+    let Mixed::Object(_) = &held else {
+        return None;
+    };
+    let held_class = names::class_of(&held, b"");
+    match names::invoke_method(b"__serialize", vec![held], &held_class) {
+        Mixed::Array(data) => Some(data),
+        _ => None,
+    }
+}
+
 impl Stored {
     /// What objects of the class the table of names knows by `declared` are written by.
     fn class(&mut self, declared: u32) -> Option<Rc<Class>> {
@@ -228,8 +261,22 @@ fn store_header(class: &[u8], count: usize, written: &mut Vec<u8>) {
     written.extend_from_slice(b":{");
 }
 
-/// Writes `i:`, the int and `;` as one copy, since a list's every entry writes its key so.
+/// Writes `i:`, the int and `;` as one copy, since a list's every entry writes its key so. An int under 1,000 makes
+/// a copy of a fixed size, written with no call.
 fn store_int(value: i64, written: &mut Vec<u8>) {
+    let digit = |of: u16| b'0' + (of % 10) as u8;
+    match u16::try_from(value) {
+        Ok(value @ ..10) => return written.extend_from_slice(&[b'i', b':', digit(value), b';']),
+        Ok(value @ 10..100) => {
+            return written.extend_from_slice(&[b'i', b':', digit(value / 10), digit(value), b';']);
+        }
+        Ok(value @ 100..1000) => {
+            let text = [b'i', b':', digit(value / 100), digit(value / 10), digit(value), b';'];
+
+            return written.extend_from_slice(&text);
+        }
+        _ => {}
+    }
     let mut digits = itoa::Buffer::new();
     let digits = digits.format(value).as_bytes();
     let mut text = [0; 24];
@@ -241,9 +288,18 @@ fn store_int(value: i64, written: &mut Vec<u8>) {
 }
 
 fn store_text(text: &[u8], written: &mut Vec<u8>) {
-    written.extend_from_slice(b"s:");
-    written.extend_from_slice(itoa::Buffer::new().format(text.len()).as_bytes());
-    written.extend_from_slice(b":\"");
+    // A length under 100 makes a head of a fixed size, written with no call to copy it.
+    match u8::try_from(text.len()) {
+        Ok(length @ ..10) => written.extend_from_slice(&[b's', b':', b'0' + length, b':', b'"']),
+        Ok(length @ 10..100) => {
+            written.extend_from_slice(&[b's', b':', b'0' + length / 10, b'0' + length % 10, b':', b'"']);
+        }
+        _ => {
+            written.extend_from_slice(b"s:");
+            written.extend_from_slice(itoa::Buffer::new().format(text.len()).as_bytes());
+            written.extend_from_slice(b":\"");
+        }
+    }
     written.extend_from_slice(text);
     written.extend_from_slice(b"\";");
 }
@@ -261,7 +317,12 @@ fn store_entries(array: &Array, once: bool, stored: &mut Stored, written: &mut V
     if let Some(values) = array.listed() {
         for (value, key) in values.iter().zip(0..) {
             store_int(key, written);
-            store(value, once && sole(value, 0), stored, written);
+            if let Mixed::String(text) = value {
+                stored.values += 1;
+                store_text(text, written);
+            } else {
+                store(value, once && sole(value, 0), stored, written);
+            }
         }
     } else {
         let mut kept = false;

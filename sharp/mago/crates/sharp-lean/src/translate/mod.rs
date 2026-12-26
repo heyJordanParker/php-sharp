@@ -67,7 +67,10 @@ use mago_word::Word;
 use mago_word::word;
 
 use crate::issues;
+use crate::reach::Question;
 use crate::reach::Reach;
+use crate::reach::ask;
+use crate::reach::asked_by;
 use crate::translate::body::Body;
 use crate::translate::body::class_value;
 use crate::translate::body::indented;
@@ -96,9 +99,18 @@ pub struct Translation {
     pub(crate) receivers: Vec<(String, bool)>,
     /// The Lean name of each data case's field, whose value a proof reads through the theorem `{key}.«$held»`.
     pub(crate) held: Vec<String>,
+    /// What the translation asked the walk and of other files' declarations, in the order first asked.
+    pub(crate) asked: Vec<Question>,
 }
 
 impl Translation {
+    /// What the translation read of the walk and of other files: it holds while its file does and
+    /// [`Reach::answers`] gives these the same hash.
+    #[must_use]
+    pub fn asked(&self) -> &[Question] {
+        &self.asked
+    }
+
     /// Names each file the translation names as `moved` gives it, a file it gives none for as it was: a standard library
     /// file's translation, written where the library's package is the workspace, moves to where a project installs the
     /// package.
@@ -123,8 +135,25 @@ impl Translation {
     }
 }
 
+/// A [`Translation`] with its laws, as a compile keeps it for the next one, which checks the laws of a file whose
+/// compiled code it kept without translating the file again.
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct KeptTranslation(Translation, Vec<Law>);
+
+impl From<&Translation> for KeptTranslation {
+    fn from(translation: &Translation) -> Self {
+        Self(translation.clone(), translation.laws.clone())
+    }
+}
+
+impl From<KeptTranslation> for Translation {
+    fn from(KeptTranslation(translation, laws): KeptTranslation) -> Self {
+        Self { laws, ..translation }
+    }
+}
+
 /// A law the file states.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Law {
     /// As PHP# writes it: `addKeepsCurrency`.
     pub(crate) name: String,
@@ -143,7 +172,7 @@ pub(crate) struct Law {
     pub(crate) test: Option<TestClaim>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct TestClaim {
     pub(crate) test: String,
     pub(crate) claims: usize,
@@ -158,7 +187,7 @@ pub(crate) struct TestClaim {
 /// A law's search for the small values that break it, spec section 28: the Lean text of `<statement>.«$claim»` and
 /// `<statement>.«$breaking»`, which no generated module holds, so a law whose proof closes never elaborates it, and
 /// what that text uses and what of it Lean cannot model.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Breaking {
     pub(crate) text: String,
     pub(crate) uses: Vec<Use>,
@@ -193,6 +222,8 @@ pub(crate) struct Declaration {
     /// A type's Lean text where its own text has a problem and laws only name it: the values of an interface of its
     /// name, of which Lean knows nothing, then its coercions.
     pub(crate) opaque: Option<String>,
+    /// The assignment of a list pattern's rest in a method's body, with why a recursion says so.
+    pub(crate) reassigned_rest: Option<(Span, String)>,
 }
 
 /// What a declaration is in Lean.
@@ -313,12 +344,16 @@ pub fn translate(checked: &CheckedProgram<'_>, reach: &Reach, codebase: &Codebas
             declarations: Vec::new(),
             receivers: Vec::new(),
             held: Vec::new(),
+            asked: Vec::new(),
         },
     };
 
-    for statement in &checked.program().statements {
-        translator.statement(statement);
-    }
+    let ((), asked) = asked_by(|| {
+        for statement in &checked.program().statements {
+            translator.statement(statement);
+        }
+    });
+    translator.translation.asked = asked;
 
     translator.translation
 }
@@ -787,6 +822,7 @@ impl Translator<'_, '_> {
             role: Role::Constructor,
             measure: None,
             opaque: None,
+            reassigned_rest: None,
         });
     }
 
@@ -849,6 +885,7 @@ impl Translator<'_, '_> {
             role: Role::Definition,
             measure: None,
             opaque: None,
+            reassigned_rest: None,
         });
     }
 
@@ -961,7 +998,8 @@ impl Translator<'_, '_> {
                     }
                     _ => Vec::new(),
                 };
-                let binders: Vec<String> = (0..hints.len()).map(|place| format!("«${place}»")).collect();
+                // From the body's own temporaries, which number the variables a precondition quantifies over too.
+                let binders: Vec<String> = hints.iter().map(|_| body.fresh()).collect();
                 let mut parts: Vec<String> =
                     hints.iter().zip(&binders).filter_map(|(hint, binder)| body.valid(*hint, binder)).collect();
                 if parts.is_empty() {
@@ -1398,8 +1436,13 @@ impl Translator<'_, '_> {
             }
         }
 
+        let mut reassigned_rest = None;
         let translated = match &method.body {
-            MethodBody::Concrete(block) => body.block_body(block, void),
+            MethodBody::Concrete(block) => {
+                body.statements(&block.statements);
+                reassigned_rest = body.reassigned_rest.take();
+                body.end_block(void)
+            }
             MethodBody::Expression(expression) => body.expression_body(expression.expression),
             MethodBody::Abstract(_)
                 if self.checked.types().class_declaration(word(full)).kind == DeclarationKind::Interface =>
@@ -1416,6 +1459,9 @@ impl Translator<'_, '_> {
         let names: Vec<String> = method.parameter_list.parameters.iter().map(parameter_name).collect();
         let measure = receiver.is_none().then(|| Measure::of(&translated.1, &names)).flatten();
         self.define(key, method.name.span, &parameters, &returns, translated, measure);
+        if let Some(declared) = self.translation.declarations.last_mut() {
+            declared.reassigned_rest = reassigned_rest;
+        }
     }
 
     /// Each parameter default of the method `key`, spec section 7, as the constant [`names::default`] names, which a
@@ -1578,6 +1624,7 @@ impl Translator<'_, '_> {
         let written = Span::between(law.law.span(), law.name.span);
         // A law the parser added for a class-like that declares `operator ==`, spec section 19, sits past the end of
         // the file's source, so its errors stand at the class-like's name.
+        ask(Question::DeclaredAt(word(full)));
         let span = match self.codebase.get_class_like(full) {
             Some(declared) if written.start.offset as usize >= self.checked.file().contents().len() => {
                 declared.name_span.unwrap_or(declared.span)
@@ -1678,6 +1725,7 @@ impl Translator<'_, '_> {
                 .into_iter()
                 .next()
         })?;
+        ask(Question::DeclaredAt(mago_word::word(&called)));
         let class = self.codebase.get_class_like(mago_word::word(&called))?;
 
         Some((class.span.file_id, class.span.end.offset.checked_sub(1)?))
@@ -1796,6 +1844,7 @@ impl Translator<'_, '_> {
                 role: Role::Definition,
                 measure: None,
                 opaque: None,
+                reassigned_rest: None,
             });
         }
     }
@@ -1804,6 +1853,7 @@ impl Translator<'_, '_> {
     /// `law`'s statement with each value of the interface read as one of `implementer`, as [`Body::reads_as`] says,
     /// named `<implementer>.«creditAdds$Ledger»` and reported on `implementer`'s name.
     fn obligation(&mut self, full: Word, short: &str, law: &LawNode, name: &str, implementer: Word) {
+        ask(Question::DeclaredAt(implementer));
         let (Some(reached), Some(declared)) =
             (self.reach.class(implementer), self.codebase.get_class_like(implementer))
         else {
@@ -1974,6 +2024,7 @@ impl Translator<'_, '_> {
             role: Role::Definition,
             measure: None,
             opaque: None,
+            reassigned_rest: None,
         });
     }
 
@@ -1992,6 +2043,7 @@ impl Translator<'_, '_> {
             role,
             measure: None,
             opaque: None,
+            reassigned_rest: None,
         });
     }
 
@@ -2020,6 +2072,7 @@ impl Translator<'_, '_> {
             role,
             measure: None,
             opaque: Some(opaque),
+            reassigned_rest: None,
         });
     }
 }
@@ -2085,7 +2138,17 @@ fn definition(
         indented(&lines, 2).collect::<Vec<_>>().join("\n")
     );
 
-    Declaration { key, span, text, uses, unmodeled, role: Role::Definition, measure, opaque: None }
+    Declaration {
+        key,
+        span,
+        text,
+        uses,
+        unmodeled,
+        role: Role::Definition,
+        measure,
+        opaque: None,
+        reassigned_rest: None,
+    }
 }
 
 /// `parameter` as the binder `(name : Type)`, with its Lean type as `body` translates it.

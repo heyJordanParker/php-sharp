@@ -13,6 +13,7 @@ use mago_names::display_sharp_member;
 use mago_reporting::Annotation;
 use mago_reporting::Issue;
 use mago_span::HasSpan;
+use mago_span::Span;
 use mago_syntax::cst::Access;
 use mago_syntax::cst::ClassLikeMemberSelector;
 use mago_syntax::cst::Expression;
@@ -49,6 +50,81 @@ use crate::utils::report_int_for_float;
 use crate::utils::template::explain_blocked_substitution;
 use crate::utils::with_function_fit_message;
 use crate::utils::with_set_conversion_help;
+
+/// Whether a property keeps a value written to it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Stored {
+    Fits,
+    DropsReadonly,
+    Unfit,
+}
+
+/// Judges `assigned_value` against `property_type`, the declared type of the property written at `target_span`, an
+/// object's or a class's. `writes_the_value` is false for a write through an index, which passes the whole collection,
+/// whose new element `array_assignment` holds.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn store_in_property<'ctx, 'arena>(
+    context: &mut Context<'ctx, 'arena>,
+    block_context: &BlockContext<'ctx>,
+    artifacts: &mut AnalysisArtifacts,
+    property_type: &TUnion,
+    assigned_value_type: &TUnion,
+    assigned_value: Option<&Expression<'arena>>,
+    target_span: Span,
+    writes_the_value: bool,
+    comparison: &mut ComparisonResult,
+) -> Stored {
+    // Spec section 13: a field or a property keeps only a writable value, since `readonly` never goes on one.
+    if context.dialect.is_sharp()
+        && property_type.drops_readonly_of(context.codebase, assigned_value_type)
+        && let Some(value) = assigned_value
+    {
+        let action =
+            format!("store {} in {}", quoted_source(context, value.span()), quoted_source(context, target_span));
+        report_dropped_readonly(
+            context,
+            block_context,
+            IssueCode::InvalidPropertyAssignmentValue,
+            value,
+            (property_type, assigned_value_type),
+            &action,
+            ", and a field or property keeps only a writable value.",
+        );
+
+        return Stored::DropsReadonly;
+    }
+
+    if let Some(value) = assigned_value {
+        crate::async_call::expect_value(context, value.span(), property_type);
+    }
+
+    let fits = union_comparator::is_contained_by(
+        context.codebase,
+        assigned_value_type,
+        property_type,
+        assigned_value_type.ignore_nullable_issues(),
+        assigned_value_type.ignore_falsable_issues(),
+        false,
+        comparison,
+    );
+    if !fits {
+        return Stored::Unfit;
+    }
+
+    if writes_the_value && let Some(value) = assigned_value {
+        record_function_values(
+            context,
+            artifacts,
+            assigned_value_type,
+            property_type,
+            display_sharp_type,
+            value.span(),
+            IssueCode::InvalidPropertyAssignmentValue,
+        );
+    }
+
+    Stored::Fits
+}
 
 /// Writes the member `access` reaches through `?.`, as [`analyze`] writes `object.name`: PHP# writes it only where the
 /// object is not null, spec section 14.4.
@@ -189,59 +265,19 @@ pub fn analyze<'ctx, 'arena>(
 
         let mut union_comparison_result = ComparisonResult::for_dialect(context.dialect);
 
-        // Spec section 13: a field or a property keeps only a writable value, since `readonly` never goes on one.
-        let mut dropped_readonly = false;
-        if context.dialect.is_sharp()
-            && resolved_property.property_type.drops_readonly_of(context.codebase, assigned_value_type)
-            && let Some(value) = assigned_value
-        {
-            let action = format!(
-                "store {} in {}",
-                quoted_source(context, value.span()),
-                quoted_source(context, property_access.span())
-            );
-            report_dropped_readonly(
-                context,
-                block_context,
-                IssueCode::InvalidPropertyAssignmentValue,
-                value,
-                (&resolved_property.property_type, assigned_value_type),
-                &action,
-                ", and a field or property keeps only a writable value.",
-            );
-            dropped_readonly = true;
-        }
-
-        if let Some(value_span) = assigned_value_span {
-            crate::async_call::expect_value(context, value_span, &resolved_property.property_type);
-        }
-
-        let type_match_found = !dropped_readonly
-            && union_comparator::is_contained_by(
-                context.codebase,
-                assigned_value_type,
-                &resolved_property.property_type,
-                assigned_value_type.ignore_nullable_issues(),
-                assigned_value_type.ignore_falsable_issues(),
-                false,
-                &mut union_comparison_result,
-            );
-
-        // A write through an index passes the whole collection, whose new element `array_assignment` holds.
-        if type_match_found
-            && matches!(write_kind, PropertyWriteKind::Direct | PropertyWriteKind::Coalesce)
-            && let Some(value_span) = assigned_value_span
-        {
-            record_function_values(
-                context,
-                artifacts,
-                assigned_value_type,
-                &resolved_property.property_type,
-                display_sharp_type,
-                value_span,
-                IssueCode::InvalidPropertyAssignmentValue,
-            );
-        }
+        let stored = store_in_property(
+            context,
+            block_context,
+            artifacts,
+            &resolved_property.property_type,
+            assigned_value_type,
+            assigned_value,
+            property_access.span(),
+            matches!(write_kind, PropertyWriteKind::Direct | PropertyWriteKind::Coalesce),
+            &mut union_comparison_result,
+        );
+        let dropped_readonly = stored == Stored::DropsReadonly;
+        let type_match_found = stored == Stored::Fits;
 
         if type_match_found && let Some(replacement) = union_comparison_result.replacement_union_type.take() {
             widened_assigned_type = Some(match widened_assigned_type {

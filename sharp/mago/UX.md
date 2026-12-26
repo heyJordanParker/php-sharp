@@ -85,6 +85,19 @@ Goes to: the converted file.
 Sees: `sharp move App.Old.Door App.New` prints "moved app/Old/Door.sharp to app/New/Door.sharp", and exits 0. A plain PHP class is refused with exit 2.
 Goes to: the class in its new namespace.
 
+## Rename a declaration
+Sees: `sharp rename Order.total grandTotal` prints "Renamed App.Shop.Order.total to grandTotal: 23 uses in 9 files.", then each name in a string or in plain PHP of an unknown type it left alone, and exits 0.
+Sees: the count takes in the uses in `tests/` and in the workspace's projects that use this one.
+Goes to: the changed files.
+
+## Rename while a use may be hidden by an error
+Sees: each place that may use it, with its file, line and column, then "Fix the error there first. No file changed.", and exits 1.
+Goes to: stays.
+
+## Make an edit that would break the build
+Sees: the error the build would give, with its file and line, then "No file changed.", and exits 1.
+Goes to: stays.
+
 ## Run a project
 Sees: `sharp run` prints the build's INFO lines, then the program's output. A web project prints "Now listening on: http://127.0.0.1:8391" for `--urls http://127.0.0.1:8391`. With `--no-build` it prints no build lines.
 Goes to: the program, until it ends.

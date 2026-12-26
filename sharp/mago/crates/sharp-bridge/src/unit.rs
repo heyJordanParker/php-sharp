@@ -242,6 +242,17 @@ pub struct Read {
     pub fingerprint: u64,
 }
 
+/// A `new` or an attribute of a named class, with the parameters its arguments fill.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
+pub struct Construction {
+    pub class: Word,
+    /// How many arguments stand before the first named one.
+    pub positional: u32,
+    pub named: Vec<Word>,
+    /// Whether an argument spreads a list, which fills as many parameters as the list holds.
+    pub spread: bool,
+}
+
 /// What a file's check, and the extensions that analyzed it, read from other declarations. Only these enter the key,
 /// so an edit that changes none of them leaves the compiled code's name unchanged.
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -624,6 +635,8 @@ impl Header {
 pub struct Stamps {
     /// The root the inputs' paths are under.
     root: PathBuf,
+    /// Whether a stamp holds its file's modification time, which only the checkout the run is in shares.
+    timed: bool,
     /// The [`newest_generation`] of the root's `.sharp` folder, which holds the compiled files the run reads, as the run
     /// started or as [`Stamps::read_generation_again`] last found it.
     generation: Mutex<PathBuf>,
@@ -643,6 +656,7 @@ impl Stamps {
     pub fn new(root: &Path) -> Self {
         Self {
             root: root.to_path_buf(),
+            timed: true,
             generation: Mutex::new(newest_generation(&root.join(COMPILED_FOLDER))),
             loaded: OnceLock::new(),
             taken: Mutex::default(),
@@ -651,13 +665,32 @@ impl Stamps {
         }
     }
 
+    /// The table with each modification time at zero, so what it stamps is the same in every checkout of one source.
+    /// The engine then hashes each such input once in a process, to see that it holds.
+    #[must_use]
+    pub fn untimed(mut self) -> Self {
+        self.timed = false;
+
+        self
+    }
+
+    /// `input` as this table keeps it.
+    fn kept(&self, mut input: Input) -> Input {
+        if !self.timed {
+            input.mtime_ns = 0;
+        }
+
+        input
+    }
+
     /// Takes the [`loaded_stamp`] of each of the run's `files` that has one, under its name, once the run's load ends.
     /// The table takes the files of its first load, so a run loads it once.
     pub fn load(&self, files: impl IntoIterator<Item = impl Borrow<File>>) {
         self.loaded.get_or_init(|| {
             files
                 .into_iter()
-                .filter_map(|file| loaded_stamp(file.borrow()).map(|input| (input.path.clone(), input)))
+                .filter_map(|file| loaded_stamp(file.borrow()))
+                .map(|input| (input.path.clone(), self.kept(input)))
                 .collect()
         });
     }
@@ -700,7 +733,7 @@ impl Stamps {
         if let Some(stamped) = self.taken.lock().unwrap_or_else(PoisonError::into_inner).get(path) {
             return Ok(stamped.clone());
         }
-        let stamped = stamp_in(&self.root, path, &|full| self.folder_holds_name(full))?;
+        let stamped = stamp_in(&self.root, path, &|full| self.folder_holds_name(full))?.map(|input| self.kept(input));
         self.taken.lock().unwrap_or_else(PoisonError::into_inner).insert(path.to_vec(), stamped.clone());
 
         Ok(stamped)

@@ -12,14 +12,22 @@ use std::sync::LazyLock;
 use std::sync::PoisonError;
 use std::sync::RwLock;
 
-use crate::classes::fiber;
+use crate::classes::append_iterator;
 use crate::classes::array_object;
+use crate::classes::caching_iterator;
+use crate::classes::directory;
+use crate::classes::dual_iterator;
+use crate::classes::fiber;
+use crate::classes::fixed_array;
+use crate::classes::heap;
 use crate::classes::linked_list;
 use crate::classes::object_storage;
+use crate::classes::recursive_iterator;
 use crate::classes::reflection_class;
 use crate::classes::reflection_function;
-use crate::classes::reflection_property;
 use crate::classes::reflection_method;
+use crate::classes::reflection_property;
+use crate::classes::sensitive_parameter_value;
 use crate::classes::std_class;
 use crate::classes::weak_map;
 use crate::classes::weak_reference;
@@ -227,7 +235,7 @@ struct Class {
 
 #[derive(Default)]
 struct Names {
-    functions: HashMap<Vec<u8>, Callable>,
+    functions: hashbrown::HashMap<Vec<u8>, Callable, foldhash::fast::RandomState>,
     classes: HashMap<Vec<u8>, Class>,
     /// The class whose objects hold each table, by the table's address.
     tables: HashMap<usize, Vec<u8>>,
@@ -258,6 +266,10 @@ pub(crate) struct BuiltIn {
 static NAMES: LazyLock<RwLock<Names>> = LazyLock::new(|| {
     let mut names = Names::default();
     names.declare_built_in(&reflection_class::CLASS);
+    names.declare_built_in(&reflection_class::OBJECT_CLASS);
+    names.classes.entry(folded(reflection_class::OBJECT_CLASS.name)).or_default().parent =
+        folded(reflection_class::CLASS.name);
+    names.declare_built_in(&sensitive_parameter_value::CLASS);
     names.declare_built_in(&reflection_function::CLASS);
     names.declare_built_in(&reflection_property::CLASS);
     let walked: [(&BuiltIn, &[u8]); 2] =
@@ -283,6 +295,92 @@ static NAMES: LazyLock<RwLock<Names>> = LazyLock::new(|| {
     let above = [b"Iterator".as_slice(), b"Traversable", b"ArrayAccess", b"Countable"].map(<[u8]>::to_vec);
     let above = names.listed(&above);
     names.classes.entry(folded(object_storage::CLASS.name)).or_default().above = above;
+    names.declare_built_in(&fixed_array::CLASS);
+    let above = [b"IteratorAggregate".as_slice(), b"Traversable", b"ArrayAccess", b"Countable", b"JsonSerializable"];
+    let above = names.listed(&above.map(<[u8]>::to_vec));
+    names.classes.entry(folded(fixed_array::CLASS.name)).or_default().above = above;
+    let queue: &[&[u8]] = &[b"Iterator", b"Traversable", b"Countable"];
+    let heap: &[&[u8]] = &[b"Iterator", b"Traversable", b"Countable", b"SplHeap"];
+    let heaps = [(&heap::MIN_CLASS, heap), (&heap::MAX_CLASS, heap), (&heap::QUEUE_CLASS, queue)];
+    for (class, above) in heaps {
+        names.declare_built_in(class);
+        let above = names.listed(&above.iter().map(|name| name.to_vec()).collect::<Vec<_>>());
+        names.classes.entry(folded(class.name)).or_default().above = above;
+    }
+    let over = [
+        &dual_iterator::EACH_CLASS,
+        &dual_iterator::FILTERED_CLASS,
+        &dual_iterator::LIMITED_CLASS,
+        &dual_iterator::INFINITE_CLASS,
+        &dual_iterator::UNREWOUND_CLASS,
+        &dual_iterator::EMPTY_CLASS,
+        &dual_iterator::BRANCHING_CLASS,
+        &append_iterator::CLASS,
+        &caching_iterator::CLASS,
+    ];
+    for class in over {
+        names.declare_built_in(class);
+        let above = [b"Iterator".as_slice(), b"Traversable"].map(<[u8]>::to_vec);
+        let above = names.listed(&above);
+        names.classes.entry(folded(class.name)).or_default().above = above;
+    }
+    let recursive = &array_object::RECURSIVE_CLASS;
+    names.declare_built_in(recursive);
+    for (name, call) in array_object::RECURSIVE_METHODS {
+        names.declare_built_in_method(recursive.name, name, call, true);
+    }
+    let above = [b"Iterator".as_slice(), b"Traversable", b"ArrayAccess", b"Countable", b"RecursiveIterator"];
+    let above = names.listed(&above.map(<[u8]>::to_vec));
+    let held = names.classes.entry(folded(recursive.name)).or_default();
+    held.above = above;
+    held.parent = folded(array_object::ITERATOR_CLASS.name);
+    names.declare_built_in(&recursive_iterator::CLASS);
+    let above = names.listed(&[b"Iterator".to_vec(), b"Traversable".to_vec()]);
+    names.classes.entry(folded(recursive_iterator::CLASS.name)).or_default().above = above;
+    let branching = &dual_iterator::BRANCHING_CLASS;
+    for (name, call) in dual_iterator::BRANCHING_METHODS {
+        names.declare_built_in_method(branching.name, name, call, true);
+    }
+    let above = [b"Iterator".as_slice(), b"Traversable", b"RecursiveIterator"].map(<[u8]>::to_vec);
+    let above = names.listed(&above);
+    let held = names.classes.entry(folded(branching.name)).or_default();
+    held.above = above;
+    held.parent = folded(dual_iterator::FILTERED_CLASS.name);
+    let files = [
+        &directory::INFO_CLASS,
+        &directory::DIRECTORY_CLASS,
+        &directory::FILESYSTEM_CLASS,
+        &directory::RECURSIVE_CLASS,
+    ];
+    for (place, class) in files.into_iter().enumerate() {
+        names.declare_built_in(class);
+        // Each has the methods of the ones before it.
+        let methods = [
+            directory::INFO_METHODS.as_slice(),
+            &directory::WALK_METHODS,
+            &directory::FILESYSTEM_METHODS,
+            &directory::RECURSIVE_METHODS,
+        ];
+        for (name, call) in methods[..=place].concat() {
+            names.declare_built_in_method(class.name, name, call, true);
+        }
+        let mut above = vec![b"Stringable".to_vec()];
+        if place > 0 {
+            above.extend([b"Iterator".to_vec(), b"Traversable".to_vec(), b"SeekableIterator".to_vec()]);
+        }
+        if place == 3 {
+            above.push(b"RecursiveIterator".to_vec());
+        }
+        let above = names.listed(&above);
+        let held = names.classes.entry(folded(class.name)).or_default();
+        held.above = above;
+        if place > 0 {
+            held.parent = folded(files[place - 1].name);
+        }
+    }
+    for (name, call) in heap::QUEUE_METHODS {
+        names.declare_built_in_method(heap::QUEUE_CLASS.name, name, call, true);
+    }
     for (name, call) in linked_list::QUEUE_METHODS {
         names.declare_built_in_method(linked_list::QUEUE_CLASS.name, name, call, true);
     }
@@ -385,7 +483,8 @@ pub fn declare_method(
         held.name = class.to_vec();
     }
     let callable = Callable { call, context };
-    let method_held = Method { name: method.to_vec(), callable, instance, visibility, declared_by: declared_by.to_vec() };
+    let method_held =
+        Method { name: method.to_vec(), callable, instance, visibility, declared_by: declared_by.to_vec() };
     held.methods.insert(folded(method), method_held);
 }
 
@@ -1415,8 +1514,18 @@ fn failed(message: &str, arguments: &[Words]) -> Words {
 /// Panics where no function has the name.
 pub fn call_function(name: &[u8], arguments: &[Words]) -> Words {
     // A string may write the name from the root, as `\\App\\name`.
-    let rooted = folded(name.strip_prefix(b"\\").unwrap_or(name));
-    let found = NAMES.read().unwrap_or_else(PoisonError::into_inner).functions.get(&rooted).copied();
+    let name_from_root = name.strip_prefix(b"\\").unwrap_or(name);
+    let mut buffer = [0; 64];
+    let grown;
+    let rooted = if let Some(rooted) = buffer.get_mut(..name_from_root.len()) {
+        rooted.copy_from_slice(name_from_root);
+        rooted.make_ascii_lowercase();
+        &*rooted
+    } else {
+        grown = folded(name_from_root);
+        &grown
+    };
+    let found = NAMES.read().unwrap_or_else(PoisonError::into_inner).functions.get(rooted).copied();
 
     match found {
         Some(callable) => run(callable, arguments),
