@@ -462,6 +462,12 @@ mod text {
         Text::new(quietly(|warn| pack::pack(&format, &scalars(&values), warn)).unwrap_or_default())
     }
 
+    /// PHP's `unpack("C*", …)`: each byte of the data.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_byte_values(data: Taken) -> List<i64> {
+        List::new(data.iter().map(|&byte| i64::from(byte)).collect())
+    }
+
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_pack_ints(format: Taken, values: ManuallyDrop<List<i64>>) -> Text {
         let values: Vec<Scalar<'_>> = values.iter().map(|&value| Scalar::Int(value)).collect();

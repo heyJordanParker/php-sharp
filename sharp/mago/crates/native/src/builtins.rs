@@ -127,6 +127,8 @@ fn text(name: &[u8], arguments: usize) -> Option<Builtin> {
         // Its values follow the format, however many there are.
         b"sprintf" => ("sharp_sprintf_values", &[TEXT, Type::List(Element::Mixed)], TEXT, false),
         b"pack" => ("sharp_pack", &[TEXT, Type::List(Element::Mixed)], TEXT, false),
+        // Only the format `C*` compiles, which gives a `List` where PHP gives an array.
+        b"unpack" if arguments == 2 => ("sharp_byte_values", &[TEXT, TEXT], Type::List(Element::Word), false),
         b"inet_pton" => ("sharp_inet_pton", &[TEXT], TEXT, false),
         b"inet_ntop" => ("sharp_inet_ntop", &[TEXT], TEXT, false),
         b"chr" => ("sharp_chr", &[INT], TEXT, false),
