@@ -210,14 +210,14 @@ impl<'program> Front<'program, '_> {
             Box::new(mir::Expression::Count(list())),
             Box::new(mir::Expression::Int(i64::try_from(kinds.len()).unwrap_or(i64::MAX))),
         );
-        let fits = (0_i64..).zip(&kinds).fold(count, |fits, (index, kind)| {
+        let fits = (0..).zip(&kinds).fold(count, |fits, (index, kind)| {
             let is = mir::Expression::IsKind(*kind, Box::new(at(index)));
             mir::Expression::And(Box::new(fits), Box::new(is))
         });
         let value = Box::new(mir::Expression::Local(held));
         let listed = mir::Expression::Parsed(shape, value, read, problems);
         let test = mir::Expression::And(Box::new(listed), Box::new(fits));
-        let values = (0_i64..).zip(&kinds).map(|(index, kind)| mir::Expression::Unboxed(*kind, Box::new(at(index))));
+        let values = (0..).zip(&kinds).map(|(index, kind)| mir::Expression::Unboxed(*kind, Box::new(at(index))));
         let values = values.collect();
         let tuple = self.tuple(body, &kinds, values);
 
