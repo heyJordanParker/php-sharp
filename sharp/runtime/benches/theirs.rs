@@ -441,7 +441,44 @@ const KEY: &[u8; 32] = b"kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk";
 const NONCE: &[u8; 24] = b"nnnnnnnnnnnnnnnnnnnnnnnn";
 const FIELD: &[u8] = b"App.User.token";
 
+/// The natives the native compiler writes itself, which `sharp/bin/native-speed` times. Each names a class, and one a
+/// property of it, by text. Rust reads neither by itself, so its twin is what its reflection crates do: a registry that
+/// finds a class by its name, and a property's place by its name in the class.
+fn compiled_cases() {
+    let properties = |names: &[&str]| names.iter().enumerate().map(|(at, name)| ((*name).to_owned(), at)).collect();
+    let fields: Vec<String> = (0..20).map(|at| format!("field{at}")).collect();
+    let fields: Vec<&str> = fields.iter().map(String::as_str).collect();
+    let classes: HashMap<&str, HashMap<String, usize>> =
+        [("App\\Few", properties(&["id", "name"])), ("App\\Many", properties(&fields))].into_iter().collect();
+    let backings: HashMap<&str, &str> = [("App\\Id", "int"), ("App\\Email", "string")].into_iter().collect();
+    let few = vec!["App\\FewKind0".to_owned(), "App\\FewKind1".to_owned()];
+    let many: Vec<String> = (0..20).map(|at| format!("App\\ManyKind{at}")).collect();
+    let families: HashMap<&str, Vec<&str>> = [
+        ("App\\Few", few.iter().map(String::as_str).collect()),
+        ("App\\Many", many.iter().map(String::as_str).collect()),
+    ]
+    .into_iter()
+    .collect();
+    let mut values = [7_i64; 20];
+    for (size, class, property, backed) in
+        [("short", "App\\Few", "id", "App\\Id"), ("long", "App\\Many", "field19", "App\\Email")]
+    {
+        let place = || classes.get(black_box(class)).and_then(|class| class.get(black_box(property))).copied();
+        case("readProperty", size, None, || place().map(|at| black_box(&values)[at]));
+        let mut written = 0;
+        case("fill", size, None, || {
+            written += 1;
+            if let Some(at) = place() {
+                black_box(&mut values)[at] = written;
+            }
+        });
+        case("backingType", size, None, || backings.get(black_box(backed)).copied());
+        case("variants", size, None, || families.get(black_box(class)).cloned());
+    }
+}
+
 fn main() {
+    compiled_cases();
     stream_cases();
     file_cases();
     text_cases();
