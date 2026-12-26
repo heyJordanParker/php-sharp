@@ -9494,11 +9494,11 @@ impl<'program, 'check> Front<'program, 'check> {
                             let removed = mir::Expression::Mutate(removing(element), place, at, Some(element));
                             let gone = mir::Expression::Then(Box::new(removed), Box::new(mir::Expression::Bool(true)));
 
-                            return Ok(Some(mir::Expression::Conditional(
+                            return Ok(mir::Expression::Conditional(
                                 Box::new(missing),
                                 Box::new(mir::Expression::Bool(false)),
                                 Box::new(gone),
-                            )));
+                            ));
                         }
                     };
                     let place = self.changed(body, expression, object, null_safe)?;
