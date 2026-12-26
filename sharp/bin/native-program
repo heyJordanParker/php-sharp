@@ -6703,6 +6703,18 @@ listbytes() {
 cd "$project"
 "$sharp" new console listbytes-app
 cd listbytes-app
+cat > app/Line.sharp <<'SHARP'
+namespace App;
+
+internal class Line
+{
+    public Line(public int number) {}
+
+    public static bool operator ==(Line a, Line b) => a.number == b.number;
+
+    public int hash() => this.number;
+}
+SHARP
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
@@ -6732,6 +6744,9 @@ public class Commands
         Set<int> one = [1];
         names[nine] = "nine";
         this.console.writeLine(`${names[swapped] ?? "none"} ${names[turned] ?? "none"} ${names[one] ?? "none"}`);
+        List<Line> lines = [new Line(1), new Line(2), new Line(1)];
+        const removed = lines.remove(new Line(1));
+        this.console.writeLine(`${removed} ${lines.remove(new Line(3))} ${lines.count()} ${lines[0].number}`);
         const read = Int.parse("-007f", 16).unwrap();
         const unread = Int.parse("12abc").ok() ?? 0;
         this.console.writeLine(`${read} ${unread}`);
@@ -6749,6 +6764,7 @@ i
 true false true
 true false false
 pair nine none
+true false 2 2
 -127 0
 é true
 OUTPUT
