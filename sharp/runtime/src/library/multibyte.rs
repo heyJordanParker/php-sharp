@@ -204,8 +204,9 @@ pub(super) const MULTIBYTE: &[(&str, Function)] = &[
             let transfer = given(a, 2).map_or_else(Vec::new, bytes);
             let linefeed = a.get(3).map_or_else(|| b"\r\n".to_vec(), bytes);
             let indent = a.get(4).map_or(0, int);
-            let header =
-                mbstring::mb_encode_mimeheader(&bytes(at(a, 0)), charset.as_deref(), &transfer, &linefeed, indent);
+            let text = bytes(at(a, 0));
+            let warn = &mut names::warn;
+            let header = mbstring::mb_encode_mimeheader(&text, charset.as_deref(), &transfer, &linefeed, indent, warn);
 
             header.map(written).map_err(thrown)
         },

@@ -12,13 +12,14 @@ use super::constant;
 use super::convert;
 use super::lookup;
 use super::mb_language;
+use super::named;
 use super::printed;
 use super::settings;
 use super::sharp_mb_buf_new;
 use super::sharp_mb_ended;
 use super::taken;
-use super::unknown;
 use super::utf8;
+use crate::Warn;
 
 /// How many code points are held at once.
 const HELD: usize = 90;
@@ -273,14 +274,13 @@ pub fn mb_encode_mimeheader(
     transfer_encoding: &[u8],
     linefeed: &[u8],
     indent: i64,
+    warn: &mut Warn<'_>,
 ) -> Result<Vec<u8>, ValueError> {
     let language = mb_language();
     let (mail, mut base64) =
         LANGUAGES.iter().zip(MAIL).find(|(held, _)| held.0 == language).map_or(("UTF-8", true), |(_, mail)| mail);
     let name = charset.unwrap_or(mail.as_bytes());
-    let Some(outcode) = lookup(name) else {
-        return Err(unknown("mb_encode_mimeheader", 2, "charset", name));
-    };
+    let outcode = named(name, "mb_encode_mimeheader", 2, "charset", warn)?;
     let mime: &[u8] = if outcode.mime_name.is_null() { b"" } else { constant(outcode.mime_name) };
     if mime.is_empty() || constant(outcode.name) == b"Quoted-Printable" {
         return Err(ValueError(format!(
