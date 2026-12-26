@@ -9,7 +9,8 @@ public final class SerializedTests
     [Test]
     public void decodeTakesAnAllowedClassByItsPhpSharpName()
     {
-        const decoded = Serialized.decode("O:26:\"Sharp\\Tests\\Encoding\\Crate\":0:{}", ["Sharp.Tests.Encoding.Crate"]);
+        const decoded =
+            Serialized.decode("O:26:\"Sharp\\Tests\\Encoding\\Crate\":0:{}", ["Sharp.Tests.Encoding.Crate"]);
 
         Expect.that(decoded.ok() is Crate);
     }
@@ -21,7 +22,7 @@ public final class SerializedTests
     }
 
     private static string kind(string text) => match (Serialized.decode(text)) {
-        Result.Ok(Any? value) => value == null ? "Ok null" : "Ok",
-        Result.Err(Any error) => "Err",
-    };
+            Result.Ok(Any? value) => value == null ? "Ok null" : "Ok",
+            Result.Err(Any error) => "Err",
+        };
 }

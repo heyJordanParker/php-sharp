@@ -25,11 +25,12 @@ public final class LocalizerTests
     [Test]
     public void aLocalizerThrowsForAMessageIcuCannotFormatAndNamesItsKey()
     {
-        const localizer = new Localizer(["en": ["broken": "{count, plural,"]], ["en"], "en");
+        const localizer = new Localizer(["en" : ["broken": "{count, plural,"]], ["en"], "en");
 
-        const refused = Expect.throws<ArgumentException>(() => {
-            localizer.text("en", "broken", ["count": 1]);
-        });
+        const refused =
+            Expect.throws<ArgumentException>(() => {
+                localizer.text("en", "broken", ["count": 1]);
+            });
 
         Expect.that(refused.getMessage() == "Localizer.text: the message \"broken\" can't be formatted");
     }
@@ -38,8 +39,6 @@ public final class LocalizerTests
     {
         const localizer = new Localizer([:], ["en", "fr", "it"], "en");
 
-        return localizer.culture(
-            new HttpRequest(HttpMethod.Get, "http://example.test/", ["Accept-Language": header]),
-        );
+        return localizer.culture(new HttpRequest(HttpMethod.Get, "http://example.test/", ["Accept-Language": header]));
     }
 }
