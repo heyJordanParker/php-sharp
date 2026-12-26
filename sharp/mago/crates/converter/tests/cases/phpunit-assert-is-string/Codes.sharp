@@ -1,6 +1,0 @@
-namespace App;
-
-public static class Codes
-{
-    public static Any raw() => "x";
-}

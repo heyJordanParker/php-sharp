@@ -1,7 +1,0 @@
-namespace Served;
-
-internal enum Account : string
-{
-    case Ada = "ada";
-    case Bob = "bob";
-}

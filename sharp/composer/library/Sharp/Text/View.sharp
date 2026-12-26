@@ -1,7 +1,0 @@
-namespace Sharp.Text;
-
-import Attribute;
-
-[DynamicallyAccessed]
-[Attribute(Attribute.TARGET_CLASS)]
-public final class View {}
