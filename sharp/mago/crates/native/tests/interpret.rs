@@ -6236,6 +6236,8 @@ $utc = $next->setTimezone(new DateTimeZone('UTC'));
 echo $utc->format('c e'), ' ', $utc->getTimezone()->getName(), ' ', $utc->getOffset(), '|';
 echo (new DateTime('@0'))->format('c e'), '|';
 echo $day instanceof DateTimeInterface ? 'yes' : 'no';
+try { new DateTime('nonsense'); } catch (DateMalformedStringException $thrown) { echo '|', $thrown->getMessage(); }
+try { new DateTimeZone('No/Where'); } catch (DateInvalidTimeZoneException $thrown) { echo '|', $thrown->getMessage(); }
 ";
     let text = String::from_utf8_lossy(text).replace("DATE", "'D, d M Y H:i:s'");
     let mut output = Vec::new();
@@ -6245,6 +6247,45 @@ echo $day instanceof DateTimeInterface ? 'yes' : 'no';
         "2024-03-05 06:07:08.123456 +02:00 EET Europe/Sofia 1709611628|Wed, 03 Apr 2024 23:59:00|",
         "2000-01-31T12:00:00+05:30 GMT+0530 +05:30|2001-02-03T12:00:00+05:30|",
         "2001-02-03T06:30:00+00:00 UTC UTC 0|1970-01-01T00:00:00+00:00 +00:00|yes",
+        "|DateTime::__construct(): Failed to parse time string (nonsense) at position 0 (n): ",
+        "The timezone could not be found in the database|DateTimeZone::__construct(): ",
+        "Unknown or bad timezone (No/Where)",
+    ];
+
+    assert_eq!(String::from_utf8(output)?, printed.concat());
+
+    Ok(())
+}
+
+/// The line PHP 8.5 prints for the same code.
+#[test]
+fn a_text_adds_and_compares_dates_by_intervals() -> Result<(), Box<dyn std::error::Error>> {
+    let text = b"
+$from = new DateTimeImmutable('2024-01-31 10:00:00.5', new DateTimeZone('UTC'));
+$to = new DateTime('2024-03-05 08:30:00', new DateTimeZone('UTC'));
+$gap = $from->diff($to);
+echo $gap->y, $gap->m, $gap->d, $gap->h, $gap->i, $gap->s, ' ', $gap->f, ' ', $gap->invert, ' ', $gap->days, '|';
+echo $gap->format('%R %a days %H:%I:%S.%F %m month %d %% %q'), '|';
+echo $to->diff($from)->format('%r%a'), ' ', $to->diff($from, true)->format('%R%a'), '|';
+$month = new DateInterval('P1M2DT3H4M5S');
+echo $from->add($month)->format('Y-m-d H:i:s'), ' ', $from->sub($month)->format('Y-m-d H:i:s'), '|';
+$to->add($month)->sub(new DateInterval('P1D'));
+echo $to->format('Y-m-d H:i:s'), '|', $month->days === false ? 'no days' : 'days', ' ', $month->f, '|';
+$month->invert = 1; $month->m = 2;
+echo $from->add($month)->format('Y-m-d H:i:s'), '|';
+echo $from->add(DateInterval::createFromDateString('next weekday'))->format('D d'), '|';
+foreach (['bad', 'P1X'] as $spec) {
+    try { new DateInterval($spec); } catch (DateMalformedIntervalStringException $thrown) { echo get_class($thrown), ': ', $thrown->getMessage(), '|'; }
+}
+";
+    let mut output = Vec::new();
+    mago_native::eval::run(text, &mut output)?;
+
+    let printed = [
+        "012222959 0.5 0 33|+ 33 days 22:29:59.500000 1 month 2 % %q|-33 +33|",
+        "2024-03-04 13:04:05 2023-12-29 06:55:55|2024-04-06 11:34:05|no days 0|2023-11-29 06:55:55|Thu 01|",
+        "DateMalformedIntervalStringException: Unknown or bad format (bad)|",
+        "DateMalformedIntervalStringException: Unknown or bad format (P1X)|",
     ];
 
     assert_eq!(String::from_utf8(output)?, printed.concat());

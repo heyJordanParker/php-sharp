@@ -1,6 +1,7 @@
-//! ext/date's `DateTime`, `DateTimeImmutable` and `DateTimeZone`, whose objects each hold a time of timelib's, which
-//! src/engine/date.c builds and changes as php_date.c does.
+//! ext/date's `DateTime`, `DateTimeImmutable`, `DateTimeZone` and `DateInterval`, whose objects each hold a time or
+//! an interval of timelib's, which src/engine/date.c builds and changes as php_date.c does.
 
+use std::cell::Cell;
 use std::ffi::CStr;
 use std::ffi::c_char;
 use std::ffi::c_int;
@@ -45,6 +46,13 @@ unsafe extern "C" {
     fn sharp_date_zone_of(time: *const c_void) -> *mut c_void;
     fn sharp_date_clone(time: *const c_void) -> *mut c_void;
     fn sharp_date_free(time: *mut c_void);
+    fn sharp_interval_new(text: *const u8, length: usize, message: *mut [u8; 256]) -> *mut c_void;
+    fn sharp_interval_said(text: *const u8, length: usize, message: *mut [u8; 256]) -> *mut c_void;
+    fn sharp_date_diff(from: *mut c_void, to: *mut c_void) -> *mut c_void;
+    fn sharp_date_move(time: *mut *mut c_void, interval: *mut c_void, civil: c_int, back: c_int) -> c_int;
+    fn sharp_interval_part(interval: *mut c_void, part: c_int) -> c_longlong;
+    fn sharp_interval_set(interval: *mut c_void, part: c_int, value: c_longlong);
+    fn sharp_interval_free(interval: *mut c_void);
     fn sharp_date_read(
         time: *const c_void,
         timestamp: *mut c_longlong,
@@ -58,19 +66,44 @@ unsafe extern "C" {
     );
 }
 
-/// A time of timelib's, which this alone holds.
-struct Moment(*mut c_void);
+/// A time of timelib's, which this alone holds. Adding an interval gives another in its place.
+struct Moment(Cell<*mut c_void>);
+
+impl Moment {
+    fn new(time: *mut c_void) -> Self {
+        Self(Cell::new(time))
+    }
+
+    fn time(&self) -> *mut c_void {
+        self.0.get()
+    }
+}
 
 impl Drop for Moment {
     fn drop(&mut self) {
         // SAFETY: timelib made it, and nothing else holds it.
-        unsafe { sharp_date_free(self.0) };
+        unsafe { sharp_date_free(self.time()) };
+    }
+}
+
+/// An interval of timelib's, which this alone holds.
+struct Span {
+    interval: *mut c_void,
+    /// Whether it moves a time on the calendar, as `diff`'s does, and not by the clock on the wall.
+    civil: bool,
+}
+
+impl Drop for Span {
+    fn drop(&mut self) {
+        // SAFETY: timelib made it, and nothing else holds it.
+        unsafe { sharp_interval_free(self.interval) };
     }
 }
 
 static TABLE: Table = Table::built_in::<Moment>();
 static IMMUTABLE_TABLE: Table = Table::built_in::<Moment>();
 static ZONE_TABLE: Table = Table::built_in::<Moment>();
+static INTERVAL_TABLE: Table = Table::built_in::<Span>();
 
 pub(crate) static CLASS: BuiltIn = BuiltIn {
     name: b"DateTime",
@@ -87,6 +120,9 @@ pub(crate) static CLASS: BuiltIn = BuiltIn {
         (b"setTime", set_time),
         (b"setTimestamp", set_timestamp),
         (b"setTimezone", set_timezone),
+        (b"diff", diff),
+        (b"add", add),
+        (b"sub", sub),
     ],
     statics: &[],
 };
@@ -106,6 +142,70 @@ pub(crate) static ZONE_CLASS: BuiltIn = BuiltIn {
     methods: &[(b"getName", get_name)],
     statics: &[],
 };
+
+pub(crate) static INTERVAL_CLASS: BuiltIn = BuiltIn {
+    name: b"DateInterval",
+    table: &INTERVAL_TABLE,
+    make: construct_interval,
+    methods: &[(b"format", format_interval)],
+    statics: &[(b"createFromDateString", interval_said)],
+};
+
+/// An interval's properties, in PHP's order, each with its place in timelib's parts.
+const PARTS: [&[u8]; 9] = [b"y", b"m", b"d", b"h", b"i", b"s", b"f", b"invert", b"days"];
+
+/// The interval's property of the name, or none where it has no such property.
+pub(crate) fn interval_property(object: &Reference, name: &[u8]) -> Option<Mixed> {
+    let span = object.held_by::<Span>(&INTERVAL_TABLE)?;
+    let part = PARTS.iter().position(|&part| part == name)?;
+
+    Some(property(span, part))
+}
+
+/// The properties of an interval, or none for any other object.
+pub(crate) fn interval_properties(object: &Reference) -> Option<Vec<(&'static [u8], Mixed)>> {
+    let span = object.held_by::<Span>(&INTERVAL_TABLE)?;
+    let mut properties: Vec<_> = PARTS.iter().enumerate().map(|(part, &name)| (name, property(span, part))).collect();
+    properties.push((b"from_string", Mixed::Bool(false)));
+
+    Some(properties)
+}
+
+/// Writes the interval's property of the name, or gives the value back where it has no such property to write.
+#[expect(clippy::float_arithmetic, reason = "`f` is the fraction of a second")]
+pub(crate) fn set_interval_property(object: &Reference, name: &[u8], value: Mixed) -> Option<Mixed> {
+    let Some(span) = object.held_by::<Span>(&INTERVAL_TABLE) else {
+        return Some(value);
+    };
+    let Some(part) = PARTS.iter().position(|&part| part == name).filter(|&part| part < 8) else {
+        return Some(value);
+    };
+    let written = match (&value, part) {
+        (Mixed::Float(seconds), 6) => (seconds * 1_000_000.0) as i64,
+        (Mixed::Int(seconds), 6) => seconds.saturating_mul(1_000_000),
+        _ => integer(std::slice::from_ref(&value), 0),
+    };
+    // SAFETY: the interval is timelib's, and the part is one of its parts.
+    unsafe { sharp_interval_set(span.interval, part as c_int, written) };
+
+    None
+}
+
+#[expect(clippy::float_arithmetic, reason = "`f` is the fraction of a second")]
+fn property(span: &Span, part: usize) -> Mixed {
+    // SAFETY: the interval is timelib's, and the part is one of its parts.
+    let value = unsafe { sharp_interval_part(span.interval, part as c_int) };
+    match part {
+        6 => Mixed::Float(value as f64 / 1_000_000.0),
+        // timelib's `TIMELIB_UNSET` is -9999999: only `diff` counts the days.
+        8 if value == -9_999_999 => Mixed::Bool(false),
+        _ => Mixed::Int(value),
+    }
+}
+
+fn interval_object(interval: *mut c_void, civil: bool) -> Mixed {
+    Mixed::Object(Reference::built_in(&INTERVAL_TABLE, Span { interval, civil }))
+}
 
 /// What timelib reads of a time.
 struct Read {
@@ -132,7 +232,7 @@ fn read(time: &Moment) -> Read {
     // SAFETY: the time is timelib's, and each place takes what its type says.
     unsafe {
         sharp_date_read(
-            time.0,
+            time.time(),
             &raw mut timestamp,
             &raw mut microsecond,
             &raw mut offset,
@@ -163,7 +263,7 @@ fn read(time: &Moment) -> Read {
 }
 
 fn zone_object(zone: *mut c_void) -> Mixed {
-    Mixed::Object(Reference::built_in(&ZONE_TABLE, Moment(zone)))
+    Mixed::Object(Reference::built_in(&ZONE_TABLE, Moment::new(zone)))
 }
 
 /// The zone a value holds, where it is a `DateTimeZone`.
@@ -206,7 +306,7 @@ fn string(values: &[Mixed], at: usize) -> Vec<u8> {
 fn made(words: &[Words], table: &'static Table, class: &str) -> Words {
     let values = taken(words);
     let written = string(&values, 0);
-    let zone = values.get(1).and_then(zone_of).map_or(std::ptr::null_mut(), |zone| zone.0);
+    let zone = values.get(1).and_then(zone_of).map_or(std::ptr::null_mut(), Moment::time);
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
     let seconds = i64::try_from(now.as_secs()).unwrap_or(i64::MAX);
     let mut message = [0; 256];
@@ -228,7 +328,7 @@ fn made(words: &[Words], table: &'static Table, class: &str) -> Words {
         return thrown(b"datemalformedstringexception", &message);
     }
 
-    Words::new(Mixed::Object(Reference::built_in(table, Moment(time))))
+    Words::new(Mixed::Object(Reference::built_in(table, Moment::new(time))))
 }
 
 unsafe extern "C" fn construct(_: *const c_void, arguments: *const Words, count: usize) -> Words {
@@ -274,14 +374,14 @@ fn method(words: &[Words], answer: impl FnOnce(&Moment, &[Mixed]) -> Words) -> W
 
 /// Changes the object's time and gives it, or changes a copy and gives that for a `DateTimeImmutable`. `change`
 /// answers whether it did.
-fn changed(words: &[Words], change: impl FnOnce(*mut c_void, &[Mixed]) -> bool) -> Words {
+fn changed(words: &[Words], change: impl FnOnce(&Moment, &[Mixed]) -> bool) -> Words {
     let mut values = taken(words).into_iter();
     let Some(Mixed::Object(object)) = values.next() else {
         panic!("a method of DateTime runs on its object");
     };
     let values: Vec<Mixed> = values.collect();
     if let Some(held) = object.held_by::<Moment>(&TABLE) {
-        let done = change(held.0, &values);
+        let done = change(held, &values);
 
         return Words::new(if done { Mixed::Object(object.clone()) } else { Mixed::Bool(false) });
     }
@@ -289,8 +389,8 @@ fn changed(words: &[Words], change: impl FnOnce(*mut c_void, &[Mixed]) -> bool) 
         panic!("a method of DateTime runs on its object");
     };
     // SAFETY: the time is timelib's.
-    let copy = Moment(unsafe { sharp_date_clone(held.0) });
-    if !change(copy.0, &values) {
+    let copy = Moment::new(unsafe { sharp_date_clone(held.time()) });
+    if !change(&copy, &values) {
         return Words::new(Mixed::Bool(false));
     }
 
@@ -327,7 +427,7 @@ unsafe extern "C" fn get_timezone(_: *const c_void, arguments: *const Words, cou
     // SAFETY: a method's call passes its arguments so.
     method(unsafe { passed(arguments, count) }, |held, _| {
         // SAFETY: the time is timelib's.
-        Words::new(zone_object(unsafe { sharp_date_zone_of(held.0) }))
+        Words::new(zone_object(unsafe { sharp_date_zone_of(held.time()) }))
     })
 }
 
@@ -337,7 +437,7 @@ unsafe extern "C" fn modify(_: *const c_void, arguments: *const Words, count: us
         let written = string(values, 0);
         let mut message = [0; 256];
         // SAFETY: the time is timelib's, the text holds its length, and the message takes 256 bytes.
-        let done = unsafe { sharp_date_modify(time, written.as_ptr(), written.len(), &raw mut message) };
+        let done = unsafe { sharp_date_modify(time.time(), written.as_ptr(), written.len(), &raw mut message) };
         if done == 0 {
             let message = format!("DateTime::modify(): {}", said(&message));
             thrown(b"datemalformedstringexception", &message);
@@ -351,7 +451,7 @@ unsafe extern "C" fn set_date(_: *const c_void, arguments: *const Words, count: 
     // SAFETY: a method's call passes its arguments so.
     changed(unsafe { passed(arguments, count) }, |time, values| {
         // SAFETY: the time is timelib's.
-        unsafe { sharp_date_set_date(time, integer(values, 0), integer(values, 1), integer(values, 2)) };
+        unsafe { sharp_date_set_date(time.time(), integer(values, 0), integer(values, 1), integer(values, 2)) };
 
         true
     })
@@ -362,7 +462,7 @@ unsafe extern "C" fn set_time(_: *const c_void, arguments: *const Words, count: 
     changed(unsafe { passed(arguments, count) }, |time, values| {
         let [hour, minute, second, microsecond] = [0, 1, 2, 3].map(|at| integer(values, at));
         // SAFETY: the time is timelib's.
-        unsafe { sharp_date_set_time(time, hour, minute, second, microsecond) };
+        unsafe { sharp_date_set_time(time.time(), hour, minute, second, microsecond) };
 
         true
     })
@@ -372,7 +472,7 @@ unsafe extern "C" fn set_timestamp(_: *const c_void, arguments: *const Words, co
     // SAFETY: a method's call passes its arguments so.
     changed(unsafe { passed(arguments, count) }, |time, values| {
         // SAFETY: the time is timelib's.
-        unsafe { sharp_date_set_timestamp(time, integer(values, 0)) };
+        unsafe { sharp_date_set_timestamp(time.time(), integer(values, 0)) };
 
         true
     })
@@ -385,7 +485,7 @@ unsafe extern "C" fn set_timezone(_: *const c_void, arguments: *const Words, cou
             return false;
         };
         // SAFETY: both are timelib's.
-        unsafe { sharp_date_set_zone(time, zone.0) };
+        unsafe { sharp_date_set_zone(time.time(), zone.time()) };
 
         true
     })
@@ -400,4 +500,156 @@ unsafe extern "C" fn get_name(_: *const c_void, arguments: *const Words, count: 
     };
 
     text(read(zone).name.as_bytes())
+}
+
+unsafe extern "C" fn diff(_: *const c_void, arguments: *const Words, count: usize) -> Words {
+    // SAFETY: a method's call passes its arguments so.
+    method(unsafe { passed(arguments, count) }, |held, values| {
+        let Some(Mixed::Object(other)) = values.first() else {
+            return thrown(
+                b"typeerror",
+                "DateTime::diff(): Argument #1 ($targetObject) must be of type DateTimeInterface",
+            );
+        };
+        let other = other.held_by::<Moment>(&TABLE).or_else(|| other.held_by::<Moment>(&IMMUTABLE_TABLE));
+        let Some(other) = other else {
+            return thrown(
+                b"typeerror",
+                "DateTime::diff(): Argument #1 ($targetObject) must be of type DateTimeInterface",
+            );
+        };
+        // SAFETY: both are timelib's.
+        let interval = unsafe { sharp_date_diff(held.time(), other.time()) };
+        if matches!(values.get(1), Some(Mixed::Bool(true))) {
+            // SAFETY: the interval is timelib's, and its eighth part says whether it goes back.
+            unsafe { sharp_interval_set(interval, 7, 0) };
+        }
+
+        Words::new(interval_object(interval, true))
+    })
+}
+
+fn moved(words: &[Words], back: bool) -> Words {
+    changed(words, |time, values| {
+        let span = match values.first() {
+            Some(Mixed::Object(object)) => object.held_by::<Span>(&INTERVAL_TABLE),
+            _ => None,
+        };
+        let Some(span) = span else {
+            let name = if back { "sub" } else { "add" };
+            let message = format!("DateTime::{name}(): Argument #1 ($interval) must be of type DateInterval");
+            thrown(b"typeerror", &message);
+            return false;
+        };
+        let mut held = time.time();
+        // SAFETY: both are timelib's, and the time it gives takes the old one's place.
+        let done = unsafe { sharp_date_move(&raw mut held, span.interval, c_int::from(span.civil), c_int::from(back)) };
+        time.0.set(held);
+        if done == 0 {
+            names::warn("DateTime::sub(): Only non-special relative time specifications are supported for subtraction");
+        }
+
+        true
+    })
+}
+
+unsafe extern "C" fn add(_: *const c_void, arguments: *const Words, count: usize) -> Words {
+    // SAFETY: a method's call passes its arguments so.
+    moved(unsafe { passed(arguments, count) }, false)
+}
+
+unsafe extern "C" fn sub(_: *const c_void, arguments: *const Words, count: usize) -> Words {
+    // SAFETY: a method's call passes its arguments so.
+    moved(unsafe { passed(arguments, count) }, true)
+}
+
+fn made_interval(
+    words: &[Words],
+    read: unsafe extern "C" fn(*const u8, usize, *mut [u8; 256]) -> *mut c_void,
+    class: &[u8],
+    method: &str,
+) -> Words {
+    let written = string(&taken(words), 0);
+    let mut message = [0; 256];
+    // SAFETY: the text holds its length, and the message takes 256 bytes.
+    let interval = unsafe { read(written.as_ptr(), written.len(), &raw mut message) };
+    if interval.is_null() {
+        return thrown(class, &format!("DateInterval::{method}(): {}", said(&message)));
+    }
+
+    Words::new(interval_object(interval, false))
+}
+
+unsafe extern "C" fn construct_interval(_: *const c_void, arguments: *const Words, count: usize) -> Words {
+    // SAFETY: a call by name passes its arguments so.
+    let words = unsafe { passed(arguments, count) };
+
+    made_interval(words, sharp_interval_new, b"datemalformedintervalstringexception", "__construct")
+}
+
+unsafe extern "C" fn interval_said(_: *const c_void, arguments: *const Words, count: usize) -> Words {
+    // SAFETY: a call by name passes its arguments so.
+    let words = unsafe { passed(arguments, count) };
+
+    made_interval(words, sharp_interval_said, b"datemalformedintervalstringexception", "createFromDateString")
+}
+
+/// php_date.c's `date_interval_format`.
+fn interval_written(format: &[u8], span: &Span) -> Vec<u8> {
+    // SAFETY: the interval is timelib's, and each part is one of its parts.
+    let part = |at: c_int| unsafe { sharp_interval_part(span.interval, at) };
+    let back = part(7) != 0;
+    let mut out = Vec::new();
+    let mut bytes = format.iter().copied();
+    while let Some(byte) = bytes.next() {
+        if byte != b'%' {
+            out.push(byte);
+            continue;
+        }
+        let Some(letter) = bytes.next() else {
+            break;
+        };
+        let at = match letter.to_ascii_lowercase() {
+            b'y' => Some(0),
+            b'm' => Some(1),
+            b'd' => Some(2),
+            b'h' => Some(3),
+            b'i' => Some(4),
+            b's' => Some(5),
+            b'f' => Some(6),
+            _ => None,
+        };
+        let written = match (letter, at) {
+            (b'F', _) => format!("{:06}", part(6)),
+            (b'Y' | b'M' | b'D' | b'H' | b'I' | b'S', Some(at)) => format!("{:02}", part(at)),
+            (b'y' | b'm' | b'd' | b'h' | b'i' | b's' | b'f', Some(at)) => part(at).to_string(),
+            (b'a', _) if part(8) == -9_999_999 => "(unknown)".to_string(),
+            (b'a', _) => part(8).to_string(),
+            (b'r', _) => (if back { "-" } else { "" }).to_string(),
+            (b'R', _) => (if back { "-" } else { "+" }).to_string(),
+            (b'%', _) => "%".to_string(),
+            _ => {
+                out.extend([b'%', letter]);
+                continue;
+            }
+        };
+        out.extend(written.bytes());
+    }
+
+    out
+}
+
+unsafe extern "C" fn format_interval(_: *const c_void, arguments: *const Words, count: usize) -> Words {
+    // SAFETY: a method's call passes its arguments so.
+    let mut values = taken(unsafe { passed(arguments, count) }).into_iter();
+    let value = values.next().unwrap_or(Mixed::Null);
+    let span = match &value {
+        Mixed::Object(object) => object.held_by::<Span>(&INTERVAL_TABLE),
+        _ => None,
+    };
+    let Some(span) = span else {
+        panic!("a method of DateInterval runs on its object");
+    };
+
+    text(&interval_written(&string(&values.collect::<Vec<_>>(), 0), span))
 }
