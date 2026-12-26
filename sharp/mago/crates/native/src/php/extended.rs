@@ -137,28 +137,6 @@ impl Front<'_> {
         Ok(Some(mir::Statement::Evaluate(written)))
     }
 
-    /// Whether a `foreach` runs over an object whose class is PHP's `Iterator` or `IteratorAggregate`.
-    pub(super) fn iterated(&self, body: &Body, expression: &Expression<'_>) -> bool {
-        let Expression::Variable(Variable::Direct(variable)) = expression else {
-            return false;
-        };
-        let class = if variable.name == b"$this" {
-            Some(self.class)
-        } else {
-            body.names.get(variable.name).and_then(|local| body.classes.get(local.0).copied().flatten())
-        };
-
-        !self.script
-            && self.asks_entries()
-            && class.is_some_and(|class| {
-                let above = self.above(class);
-
-                above.iter().any(|name| {
-                    name.eq_ignore_ascii_case(b"Iterator") || name.eq_ignore_ascii_case(b"IteratorAggregate")
-                })
-            })
-    }
-
     /// What the loop walks in place of the object.
     pub(super) fn iterator_of(&mut self, object: mir::Expression) -> mir::Expression {
         let methods: [&[u8]; 6] = [b"getiterator", b"rewind", b"valid", b"current", b"key", b"next"];
