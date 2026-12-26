@@ -348,6 +348,14 @@ impl Reference {
         }
     }
 
+    /// Whether the object's body is the one the tables are for.
+    pub(crate) fn has(&self, tables: &'static Tables) -> bool {
+        let table = self.header().table.get();
+        let held = [&raw const tables.green, &raw const tables.colored, &raw const tables.buffered];
+
+        held.into_iter().any(|one| std::ptr::eq(table, one))
+    }
+
     /// Whether both are holders of one object.
     pub(crate) fn same(&self, other: &Self) -> bool {
         self.0 == other.0

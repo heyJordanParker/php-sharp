@@ -25,6 +25,10 @@ impl Front<'_> {
             return Ok((Type::Object, None));
         }
         let kind = self.kind(parameter, parameter.hint.as_ref())?;
+        // A text's functions are called by name too, which gathers nothing.
+        if parameter.ellipsis.is_some() && self.script {
+            return self.refuse(parameter, "A variadic parameter of a text");
+        }
 
         Ok(if parameter.ellipsis.is_some() { (Type::Array, None) } else { kind })
     }

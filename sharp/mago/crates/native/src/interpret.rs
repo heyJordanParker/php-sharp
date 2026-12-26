@@ -152,8 +152,8 @@ impl Prepared {
         let returned = execute(&self.written, self.main, Vec::new(), &mut held, (class, &this), output);
         let returned = returned.map_err(Fault::message);
         for (&(at, _), (_, holder)) in self.shared.iter().zip(held.split_off(self.variables.len())) {
-            // SAFETY: the front makes a shared value in this register. It holds null when the text ended before it.
-            if let (Some(shared), Some((_, value))) = (unsafe { Shared::of_value(&holder) }, held.get_mut(at)) {
+            // The register holds null where the text ended before it made the shared value.
+            if let (Some(shared), Some((_, value))) = (Shared::of_value(&holder), held.get_mut(at)) {
                 *value = shared.get();
             }
         }
@@ -1740,21 +1740,18 @@ fn turns(
                 }
                 Instruction::BindEntry { array, key, shared } => {
                     let key = compiled::key(&value!(key));
-                    // SAFETY: the front binds only a local it made a shared value in.
-                    let held = unsafe { Shared::of_value(&value!(shared)) };
+                    let held = Shared::of_value(&value!(shared));
                     array_mut(&mut value!(array))?.bind(key, held.ok_or(Fault::Form)?);
                 }
                 Instruction::SharedNew { to, from } => {
                     value!(to) = Shared::new(value!(from).clone()).into_value();
                 }
                 Instruction::SharedRead { to, from } => {
-                    // SAFETY: the front reads only a local it made a shared value in.
-                    let shared = unsafe { Shared::of_value(&value!(from)) };
+                    let shared = Shared::of_value(&value!(from));
                     value!(to) = shared.ok_or(Fault::Form)?.get();
                 }
                 Instruction::SharedWrite { shared, from } => {
-                    // SAFETY: as above.
-                    let held = unsafe { Shared::of_value(&value!(shared)) };
+                    let held = Shared::of_value(&value!(shared));
                     held.ok_or(Fault::Form)?.set(value!(from).clone());
                 }
                 Instruction::IsNull { to, from } => word!(to) = i64::from(matches!(value!(from), Mixed::Null)),
