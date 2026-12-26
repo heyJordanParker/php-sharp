@@ -31,12 +31,13 @@ the same with each step recorded, ms   41 to 47              86 to 88
 ## Compiling
 
 ```text
-a test file of 10 tests, not optimized          0.14 s, 0.9 billion instructions
+a test file of 10 tests, LLVM's fast writer     0.05 s, 0.35 billion instructions
+the same, its normal writer, not optimized      0.13 s, 0.9 billion
 the same, optimized                             1.1 s, 5.6 billion
 an app's class of 10 methods with loops         0.04 s not optimized, 0.10 s optimized
 ```
 
-Each is the difference between a small and a large project, by the number of files. 84% of the compiler's time on the 100 test files is LLVM writing machine code.
+Each is the difference between a small and a large project, by the number of files. The fast writer is one setting of LLVM, `OptimizationLevel::None`. Its 1,000 tests all passed, loaded in 107 to 108 ms and ran in 40 to 42.
 
 ## Keeping the runs
 

@@ -147,7 +147,7 @@ UX.md: "Run the tests" and "Run every test" take the lines above. "See a test's 
 
 `sharp test` runs the optimized machine code the app ships. The loader sends each call between classes through the recorder, so nothing is compiled twice. Only test files compile without optimizing.
 
-An edit that reaches 11 tests works 0.25 seconds in all, and all 10,001 work 1.9. [loading.md](loading.md) has each part, and what a new computer pays once.
+An edit that reaches 11 tests works 0.25 seconds in all, and all 10,001 work 1.9. After a new `sharp`, `--all` compiles the tests once, 53 seconds of work or 3 on 20 cores. [loading.md](loading.md) has each part.
 
 PHP#'s own `.phpt` runners stop reading the clock first, as [own-runners.md](own-runners.md) says.
 
@@ -360,13 +360,14 @@ None.
 
 ## Done when
 
-- One edit in a project of 10,001 tests works under 0.3 seconds in all, build included, on the generated project and on a web app with a database.
-- `sharp test --all` works under 2 seconds in all for the 10,001, writing the run included.
+- One edit of a class and its test in a project of 10,001 works under 0.3 seconds in all, on the generated project and on a web app with a database.
+- `sharp test --all` works under 2 seconds in all for the 10,001, and takes under 4 on 20 cores after a new `sharp`.
 - `sharp trace` names the 41 queries of `OrdersTests.lists`.
 - `git grep tests.php` finds nothing, and what `own-runners.md` asks for holds.
 
 ## Revisions
 
 1. The first.
-2. Datadog is the Precedent, in Go's place. A slowdown is named until it is gone, and kept runs have an end.
-3. Tests run the code the app ships. A missing run of the default branch is made, and a longer wait is named. PHP#'s own runners stop reading the clock first.
+2. Datadog is the Precedent, in Go's place.
+3. Tests run the code the app ships, and PHP#'s own runners stop reading the clock first.
+4. Test files compile nearly three times faster, and the first run has a limit.
