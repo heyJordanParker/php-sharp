@@ -5063,6 +5063,7 @@ fn delete_outputs_but(
         if kept.iter().any(|kept| path.starts_with(kept)) || !path.starts_with(folder) {
             continue;
         }
+        eprintln!("MTZ outputs_but {} folder={}", path.display(), folder.display());
         match std::fs::remove_file(&path) {
             Ok(()) => deleted += 1,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -5120,6 +5121,7 @@ fn delete_all_but(
         if entry.file_type().map_err(|error| DatabaseError::io(IOAction::ReadMetadata, &path, error))?.is_dir() {
             deleted += delete_all_but(&path, kept, owned, now)?;
         } else {
+            eprintln!("MTZ all_but {}", path.display());
             std::fs::remove_file(&path).map_err(|error| DatabaseError::io(IOAction::DeleteFile, &path, error))?;
             deleted += 1;
         }
