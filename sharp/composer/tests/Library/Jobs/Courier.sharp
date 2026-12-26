@@ -3,6 +3,8 @@ namespace Sharp.Tests.Jobs;
 // What the listeners of these tests' jobs do. A test sets `whenRun`, which each job calls as it runs.
 public class Courier
 {
+    public static int ticks { get; set; } = 0;
+
     public static List<int> booked { get; set; } = [];
 
     public static Function<void()>? whenRun { get; set; } = null;
@@ -30,6 +32,11 @@ public class Courier
     public void refuseShipment(Shipped e) on Shipped
     {
         throw new IOException(`no courier for ${e.orderId}`);
+    }
+
+    public void tick(Tick e) on Tick
+    {
+        Courier.ticks += 1;
     }
 
     private static void ran()
