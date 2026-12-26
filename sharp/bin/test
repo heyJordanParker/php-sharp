@@ -1538,7 +1538,11 @@ check_node_growth() {
   install=$(lay_out_install "$scratch/install")
   local host="$install/libexec/sharp/php-http"
   rm "$host"
-  printf '#!/bin/sh\nexec valgrind --tool=cachegrind --cache-sim=no --cachegrind-out-file=/dev/null '"--log-file=\"\$HOST_LOG.%%p\" \"%s\" \"\$@\"\n" "$build_dir/install/bin/php-http" > "$host"
+  # The engine reads the library's code from the folder beside it, and runs as a script here.
+  cp -R "$build_dir/install/bin/library-code" "$install/libexec/sharp/library-code"
+  cp -R "$(dirname "$sharp_executable")/analysis-code/." "$install/libexec/sharp/library-code"
+  cp "$build_dir/install/bin/php-http" "$host-engine"
+  printf '#!/bin/sh\nexec valgrind --tool=cachegrind --cache-sim=no --cachegrind-out-file=/dev/null '"--log-file=\"\$HOST_LOG.%%p\" \"%s\" \"\$@\"\n" "$host-engine" > "$host"
   chmod +x "$host"
   # A list's entry is five nodes of a file.
   for entries in 0 2000 8000; do
@@ -1546,7 +1550,7 @@ check_node_growth() {
     mkdir -p "$project/app/Checks"
     printf '[workspace]\nname = "app/growth"\nnamespace = "App"\n\n[extension-hosts.checks]\nfile = "app/Checks/host.php"\n' \
       > "$project/sharp.toml"
-    { printf 'namespace App;\n\npublic class Totals\n{\n    public static List<int> all() => [\n'
+    { printf 'namespace App;\n\nimport Sharp.DynamicallyAccessed;\n\n[DynamicallyAccessed]\npublic class Totals\n{\n    public static List<int> all() => [\n'
       seq -f '        %.0f,' 1 "$entries"
       printf '    ];\n}\n'; } > "$project/app/Totals.sharp"
     cat > "$project/app/Checks/CountsNodes.sharp" <<'SHARP'
@@ -1558,7 +1562,9 @@ import Sharp.Analysis.Analyzer.NodeAnalysisHook;
 import Sharp.Analysis.Reporting.Issue;
 import Sharp.Analysis.Reporting.Level;
 import Sharp.Analysis.Syntax.NodeKind;
+import Sharp.DynamicallyAccessed;
 
+[DynamicallyAccessed]
 public class CountsNodes : NodeAnalysisHook
 {
     public List<NodeKind> targets => [NodeKind.Program];
