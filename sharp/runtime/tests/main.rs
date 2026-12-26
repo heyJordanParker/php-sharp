@@ -34,6 +34,7 @@ mod parse;
 mod pcre;
 mod process;
 mod random;
+mod reflection;
 mod resource;
 mod scope;
 mod shared;
