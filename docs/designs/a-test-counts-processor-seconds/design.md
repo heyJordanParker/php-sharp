@@ -79,7 +79,7 @@ A test's time is its work plus its waits, without the time it stood in line for 
 +   Its tests waited 5.3 seconds, 5.1 of them in StockTests.readsTheWarehouse.
 ```
 
-A wait below 0.1 seconds is left out, and so is the last line then. A run that passes prints the same two lines.
+A wait below 0.2 seconds is left out, and so is the last line then. A run that passes prints the same two lines.
 
 3. A test that never ends is ended, whether it loops, waits or asks a dead server again and again:
 
@@ -93,7 +93,7 @@ He asked for processor seconds. The words are new to him.
 ```diff title="sharp/mago/UX.md"
  ## Run the tests
 -Sees: "Test run with 3 tests passed after 0.041 seconds."
-+Sees: "Test run with 3 tests passed in 0.041 processor seconds.", and which test waited longest when they waited 0.1 seconds or more
++Sees: "Test run with 3 tests passed in 0.041 processor seconds.", and which test waited longest when they waited 0.2 seconds or more
  ## Have an endless test stopped
 -Sees: "it ran past 60 seconds and was ended."
 +Sees: "it was ended after 60 seconds: 0.2 of work and 59.8 waiting."
@@ -107,34 +107,39 @@ He asked for processor seconds. The words are new to him.
 ```text
 a test process, and the programs it started      one test at a time runs in each
   |
-  |  the system counts for each process:
-  |    work      a processor ran it                              -> printed
-  |    queued    it could run, and every processor was taken     -> left out
-  |
+  |  work      processor seconds of all of them, which the system counts
+  |  waiting   the moments in which none of them could run
+  |  in line   one could run, and every processor was taken       -> counted nowhere
   v
-sharp test:  waiting = clock - work - queued                     -> printed
-             work + waiting >= 60                                -> the test is ended
+sharp test:  prints work and waiting, and ends a test at 60 seconds of both
 ```
 
-- **The system holds the numbers.** Linux gives both for each thread in `schedstat`, and macOS gives them in `proc_pid_rusage`. PHP# samples nothing and guesses nothing.
+- **Work is the system's own count.** It holds every thread and every program, also one that ended.
+- **A wait is seen, ten times a second.** `sharp test` asks the system which threads of the test and its programs can run. One that works and one that stands in line both can. When none can, the test waits. macOS gives it for each process, and Linux for each thread.
+- **So a program that ended leaves nothing behind,** and several that work at once hide no wait.
 - **One limit covers each way a test never ends.** A loop works for 60 seconds, a dead socket waits for 60, and a test that asks a dead server ten times a second does both.
-- **A program that a test starts** adds its work, and its time in line while it runs. Once it has ended, the system keeps only its work, so its last time in line counts as waiting.
-- **What it costs:** one read takes 0.45 microseconds on Linux and 0.67 on macOS, and each test needs one. That is 5 to 7 thousandths of a processor second for 10,001 tests, whose run takes 0.48 seconds today.
+- **What it costs:** the first look comes after a test ran for 0.1 seconds, so a run of small tests has none. A look takes 0.2 thousandths of a processor second on macOS, and 4 on Linux, one for all test processes together.
 
-It was tried with [a small program](work-queue-wait.md), on a Mac whose processors were taken 22 times over:
+It was tried with [a small program](looks.md), on a Mac at a load of 197 on 12 processors, and on Linux with 128 busy programs on 32 processors:
 
 ```text title="Seconds"
-                                          clock   work   queued   waiting
-one processor second of calculation       22.33   1.00   21.33    0.00
-a sleep of 2 seconds                       2.01   0.00    0.00    2.01
-20 tries of a server, 0.1 seconds apart    2.21   0.02    0.07    2.12
+                                       macOS                   Linux
+                                 clock  work  waiting    clock  work  waiting
+a calculation of one second       5.81  1.00     0.00     5.93  1.00     0.00
+a server that never answers       2.00  0.00     1.94     2.00  0.00     1.91
+the same, asked 20 times          2.07  0.02     2.04     2.03  0.02     1.92
+20 programs, one after another    7.52  1.02     0.00     1.70  1.01     0.00
+20 programs of another program   11.30  1.02     0.00     2.02  1.01     0.00
+4 threads, then a wait of 2      12.94  4.00     1.94     5.92  4.00     2.01
 ```
+
+A wait is right within 0.1 seconds.
 
 The five questions:
 
 1. .NET's test platform, with the deviation under `### Precedent`.
 2. It holds for the whole Module.
-3. Two facts, which the system keeps: a process's work, and its time in line.
+3. Two facts, which the system keeps: a process's work, and whether it can run.
 4. Yes.
 5. Yes. No call is added.
 
@@ -219,6 +224,7 @@ No decision is added.
  - A PHP# developer can run all of a project's tests.
  - A PHP# developer can see each failed test with its place, both values and what it printed.
 +- A PHP# developer can see how much processor time a test and a run took, whatever else the machine did. (not built)
++- A PHP# developer can see how long a test waited, and which test of a run waited longest. (not built)
  - A PHP# developer can have a test that never ends stopped, failed and named.
  - A PHP# developer can test an app against a real database or server.
  - A PHP# developer can be sure a test reaches nothing real that its test module doesn't bind.
@@ -292,7 +298,8 @@ None.
 - A test that reads a socket nobody writes to is ended, with 1 second of waiting.
 - A test that asks a closed port again every 100 ms is ended, with both numbers.
 - A test that sleeps for 0.5 seconds and fails prints it as waiting, and the run's last line names it.
-- A test that starts a program which works for half a second reports at least that.
+- A test that starts 20 programs, one after another, reports their work and no waiting, beside four busy programs on every processor.
+- A test with four threads that work and then a wait of a second reports both.
 - One run of the same tests, alone and beside three programs on every processor, gives the same work within 10%, and no waiting for a test that only calculates.
 
 ## Done when
@@ -302,5 +309,6 @@ None.
 
 ## Revisions
 
+- 3: a wait is seen by what can run, so programs that ended and threads side by side count right. The waits have a Capability.
 - 2: a wait is printed beside the work, and one limit holds both. Rust's way is answered.
 - 1: the first.
