@@ -35,7 +35,11 @@ The language owner, 12-26, about the table another project of his prints:
 > shouldn't it be an optional limit & strictly enforced?
 
 - "optional": a task or a step without a limit has none.
-- "strictly enforced": past its limit, a task or a step is ended and fails, as a test is today.
+- "strictly enforced": at its limit, a task or a step is ended and fails, as a test is today.
+
+> also is this clean?
+
+- A limit that did nothing was not. Now a test, a task and a step have one rule, in [limits.md](limits.md).
 
 ## Related requests
 
@@ -127,7 +131,7 @@ private async void restore()
 }
 ```
 
-A step past its limit is ended by a `TimeoutException`.
+A step past its limit is ended by a `TimeoutException`, with all it started.
 
 When the program ends, its table prints, with `restore` as a line. A step that starts inside another stands under it, also in a PHP# program it starts. Steps of one name are one line, as `restore, 3 times`. Work in no step is the line `other`.
 
@@ -371,7 +375,6 @@ Each beside four busy programs on every core, and alone:
 
 ## Revisions
 
-- 1 to 7: `sharp test` alone, with work and waits as sentences.
-- 8 to 10: the table the language owner approved, for every command and for a program's own steps.
+- 1 to 10: from `sharp test` alone to the approved table, for every command and program.
 - 11: `waits` are those of the slowest core, which is counted for a started program and a build too.
-- 13: a limit is enforced. It printed `over` before, and did nothing.
+- 13 and 14: a limit is enforced.
