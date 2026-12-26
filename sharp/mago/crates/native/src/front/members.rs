@@ -52,14 +52,14 @@ pub(super) struct Member {
     /// The name of the case of `Visibility` that reaches its `set` or `init`, none for a get-only one.
     pub(super) writer: Option<&'static [u8]>,
     is_init: bool,
-    is_static: bool,
+    pub(super) is_static: bool,
     is_extern: bool,
     is_virtual: bool,
     is_abstract: bool,
     is_override: bool,
     is_field: bool,
     /// Whether it is storage a `Field` reads.
-    stored: bool,
+    pub(super) stored: bool,
     /// The text of the class value of its type, where its type names no type parameter.
     spelled: Option<Vec<u8>>,
     /// The name of each element of its tuple type, empty for a type with no named element.
