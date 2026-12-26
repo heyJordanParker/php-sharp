@@ -34,6 +34,7 @@
 mod replace;
 
 pub use replace::run_replaceable;
+pub use replace::supervise_successor;
 
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -50,7 +51,7 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::process::ExitCode;
 use std::ptr::null_mut;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant, UNIX_EPOCH};
@@ -290,6 +291,11 @@ pub trait App: Send + Sync + 'static {
 
     /// Takes a newer build of `.sharp/generations`, before the workers that run it start.
     fn take_build(&self, _build: &Path) {}
+
+    /// Whether the app's cache of compiled code has no room left until its process ends.
+    fn cache_is_full(&self) -> bool {
+        false
+    }
 
     /// Answers `request` on the calling worker, and gives `end` the status, the header lines, each `name: value` and a
     /// line break, and what of the body no [`flush`] sent.
@@ -603,6 +609,12 @@ static STOPPING: AtomicBool = AtomicBool::new(false);
 
 /// Whether a worker of a newer file took this process's place, after which its connections end once each has answered.
 static RETIRING: AtomicBool = AtomicBool::new(false);
+/// The process the server moves to, which serves on the same socket, or 0.
+static SUCCESSOR: AtomicI32 = AtomicI32::new(0);
+/// The socket the server accepts on, which a successor inherits.
+static LISTENING: OnceLock<std::net::TcpListener> = OnceLock::new();
+/// Whether a first process started this one, and starts its successor.
+static SUPERVISED: AtomicBool = AtomicBool::new(false);
 
 /// Ends the server's wait once a stop signal arrives, or a newer worker takes this one's place.
 static STOP: Notify = Notify::const_new();
@@ -2322,6 +2334,28 @@ async fn switch(build: PathBuf, workers: Workers) {
     if let Some(replaced) = replaced {
         tokio::spawn(retire(replaced));
     }
+    // A new process starts with an empty cache. The switch came first, so the build is known to start.
+    if app().cache_is_full()
+        && !current_failed()
+        && let Some(listening) = LISTENING.get()
+    {
+        replace::move_to_successor(listening, SUPERVISED.load(Ordering::SeqCst)).await;
+    }
+}
+
+/// Whether a worker of the current generation failed to start.
+fn current_failed() -> bool {
+    lock(&GENERATIONS).last().is_some_and(|generation| generation.failed())
+}
+
+/// Closes every generation to new connections, so the server ends once those it serves are answered.
+fn retire_process() {
+    RETIRING.store(true, Ordering::SeqCst);
+    for generation in lock(&GENERATIONS).iter() {
+        generation.retiring.store(true, Ordering::SeqCst);
+        generation.close();
+    }
+    STOP.notify_one();
 }
 
 /// The exit code a stopped server ends with: 0 once no connection is left, 1 once one still is `shutdown_timeout` after
@@ -2368,13 +2402,23 @@ pub fn stop_on_signal() -> std::io::Result<()> {
         // SAFETY: the set holds the signals every thread blocks, which sigwait takes off the pending set.
         while unsafe { libc::sigwait(&raw const signals, &raw mut signal) } != 0 {}
         loop {
-            let retired = signal == libc::SIGUSR1;
-            if retired { &RETIRING } else { &STOPPING }.store(true, Ordering::SeqCst);
-            for generation in lock(&GENERATIONS).iter() {
-                generation.retiring.fetch_or(retired, Ordering::SeqCst);
-                generation.close();
+            match signal {
+                // A successor asks for its own successor, which only the first process starts.
+                libc::SIGUSR2 => {}
+                libc::SIGUSR1 => retire_process(),
+                _ => {
+                    STOPPING.store(true, Ordering::SeqCst);
+                    let successor = SUCCESSOR.load(Ordering::SeqCst);
+                    if successor != 0 {
+                        // SAFETY: the successor is a child this process hasn't waited for.
+                        unsafe { libc::kill(successor, libc::SIGTERM) };
+                    }
+                    for generation in lock(&GENERATIONS).iter() {
+                        generation.close();
+                    }
+                    STOP.notify_one();
+                }
             }
-            STOP.notify_one();
             // A process that retires still stops at a stop signal.
             // SAFETY: as above.
             while unsafe { libc::sigwait(&raw const signals, &raw mut signal) } != 0 {}
@@ -2401,7 +2445,7 @@ pub struct Serving {
 /// Serves `app` with `settings` until a signal [`stop_on_signal`] waits for, then exits the process: 0 once every request
 /// in flight finished, 1 when one was cut. Returns only when it can't serve.
 pub fn run(served: &'static dyn App, settings: Settings, serving: Serving) -> ExitCode {
-    run_on(served, settings, serving, Inherited { listener: None, ready: None, announce: true })
+    run_on(served, settings, serving, replace::inherited())
 }
 
 /// What a worker gets from the process that started it.
@@ -2481,6 +2525,16 @@ fn run_on(served: &'static dyn App, settings: Settings, serving: Serving, inheri
             return ExitCode::FAILURE;
         }
     };
+    SUPERVISED.store(inherited.ready.is_some(), Ordering::SeqCst);
+    match listener.try_clone() {
+        Ok(listening) => {
+            LISTENING.get_or_init(|| listening);
+        }
+        Err(error) => {
+            eprintln!("php-http: {address}: {error}");
+            return ExitCode::FAILURE;
+        }
+    }
     if inherited.announce {
         println!("Now listening on: {scheme}://{local}");
     }
@@ -2517,6 +2571,16 @@ fn run_on(served: &'static dyn App, settings: Settings, serving: Serving, inheri
     if code == 0 {
         drop(control);
         shut_down();
+    }
+    let successor = SUCCESSOR.load(Ordering::SeqCst);
+    if successor != 0 {
+        if STOPPING.load(Ordering::SeqCst) {
+            // SAFETY: the successor is this process's child, which the stop signal reached too.
+            unsafe { libc::waitpid(successor, null_mut(), 0) };
+        } else if let Some(listening) = LISTENING.get() {
+            let error = replace::become_supervisor(listening, successor);
+            eprintln!("php-http: the server can't start itself again: {error}");
+        }
     }
     std::process::exit(code)
 }
