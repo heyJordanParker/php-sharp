@@ -106,7 +106,8 @@ fn reports_the_duplicate_route_in(issues: &[Value], file: &str) -> bool {
     issues.iter().any(|issue| issue["code"] == "server-proof/duplicate-route" && primary_file(issue) == Some(file))
 }
 
-fn the_named_check_is_the_whole_check() {
+#[test]
+fn a_named_check_reports_every_issue_of_its_file_that_the_whole_check_reports() {
     let repository = Path::new(env!("CARGO_MANIFEST_DIR"));
     common::require_php_sdk(repository);
 
@@ -120,22 +121,13 @@ fn the_named_check_is_the_whole_check() {
         reports_the_duplicate_route_in(&scoped, "src/Second.php"),
         "the cross-file rule sees the file the check did not name: {scoped:#?}"
     );
-    assert!(
-        scoped.iter().any(|issue| primary_file(issue) == Some("src/First.php")),
-        "the named check reports in the unnamed file: {scoped:#?}"
-    );
 
-    let mut whole = whole.iter().collect::<Vec<_>>();
+    let mut whole = whole.iter().filter(|issue| primary_file(issue) == Some("src/Second.php")).collect::<Vec<_>>();
     let mut scoped = scoped.iter().collect::<Vec<_>>();
     whole.sort_by_key(|issue| issue.to_string());
     scoped.sort_by_key(|issue| issue.to_string());
-    assert_eq!(scoped, whole);
+    assert_eq!(scoped, whole, "the unnamed file's saved errors are none the text adds");
     assert!(!scoped_output.status.success(), "the duplicate route fails the check");
-}
-
-#[test]
-fn a_named_check_reports_every_issue_the_whole_check_reports() {
-    the_named_check_is_the_whole_check();
 }
 
 #[test]
@@ -150,9 +142,11 @@ fn every_way_of_naming_a_file_checks_it_against_the_whole_project() {
         );
     }
 
+    let pending = issues(&analyze_stdin(directory.path(), &["--stdin-input", "src/Second.php"], SECOND));
+    assert!(reports_the_duplicate_route_in(&pending, "src/Second.php"), "--stdin-input: {pending:#?}");
+
     for (entry_point, issues) in [
         ("--staged", issues(&analyze(directory.path(), &["--staged"]))),
-        ("--stdin-input", issues(&analyze_stdin(directory.path(), &["--stdin-input", "src/Second.php"], SECOND))),
         ("--watch", first_watch_report(directory.path(), &["--watch"])),
     ] {
         assert!(reports_the_duplicate_route_in(&issues, "src/Second.php"), "{entry_point}: {issues:#?}");

@@ -300,6 +300,12 @@ fn a_pending_text_in_a_new_clone_prints_only_the_errors_it_adds_to_other_files()
         assert!(stdout.contains("non-existent-method") && stdout.contains("Cart.sharp"), "{check}: {stdout}");
         assert!(!stdout.contains("Bad.sharp"), "{check}: {stdout}");
     }
+    let late = "namespace App;\n\npublic class Late\n{\n    public int one() => \"one\";\n}\n";
+    std::fs::write(shop.path().join("app/Late.sharp"), late).unwrap();
+
+    let (_, stdout) = run_sharp_stdin(shop.path(), "app/Price.sharp", renamed);
+
+    assert!(!stdout.contains("Late.sharp"), "a saved error isn't one the text adds: {stdout}");
 }
 
 /// A file that is not saved yet prints what it prints once it is saved.
