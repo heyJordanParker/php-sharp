@@ -1,0 +1,13 @@
+[package]
+name="v8t"
+version="0.1.0"
+edition="2024"
+[dependencies]
+v8 = "=158.1.0"
+mimalloc = "*"
+parley = "*"
+blitz-dom = { path = "../blitz/packages/blitz-dom", features = ["system-fonts"] }
+blitz-html = { path = "../blitz/packages/blitz-html" }
+blitz-traits = { path = "../blitz/packages/blitz-traits" }
+[profile.release]
+debug=1

@@ -1,0 +1,42 @@
+// The rule of a call's end, for tests.mjs and pages.mjs. The page is at rest when it has no request open, by Chrome's own events, and one of these holds:
+// no one-off timer is due within a second and no animation ends, or nothing on it changed for a second of its time. A timer
+// that comes back, a stream and a drawing loop don't count. Opening a page takes at most 30 s of its time, any other call 5 s.
+// A request holds the page's time for at most 5 real seconds. After that it is a stream. PATIENT=30 makes it 30, for tests.
+// Chrome holds an answer that arrives right after a click for up to 100 ms of the page's time, so with that time standing still
+// it never came. DeferRendererTasksAfterInput is that wait, and it is off.
+// Chrome drops its requests when the machine gets a new network, as a starting container brings. p.lost says so,
+// and a page that lost one while it opened is opened again.
+import { spawn } from 'bun'; import { mkdtempSync, readFileSync, existsSync, rmSync } from 'fs'
+class Conn{constructor(ws){this.ws=ws;this.i=0;this.w=new Map();this.ev=new Map();this.on=new Map();ws.onmessage=m=>{const d=JSON.parse(m.data);if(d.id){const e=this.w.get(d.id);this.w.delete(d.id);d.error?e[1](new Error(JSON.stringify(d.error))):e[0](d.result)}else{const k=d.method+d.sessionId,f=this.ev.get(k);if(f){this.ev.delete(k);f(d.params)}this.on.get(d.sessionId)?.(d)}}}
+ send(method,params={},sessionId){return new Promise((a,b)=>{const id=++this.i;this.w.set(id,[a,b]);this.ws.send(JSON.stringify({id,method,params,sessionId}))})}
+ once(m,s){return new Promise(a=>this.ev.set(m+s,a))}}
+export async function chrome(bin,dir){const d=mkdtempSync(dir+'/p-'),c=spawn([bin,'--headless','--no-sandbox','--disable-gpu','--disable-features=DeferRendererTasksAfterInput','--remote-debugging-port=0','--user-data-dir='+d],{stdout:'ignore',stderr:'ignore'})
+ const f=d+'/DevToolsActivePort';while(!existsSync(f)||readFileSync(f,'utf8').split('\n').length<2)await Bun.sleep(3);const[port,path]=readFileSync(f,'utf8').split('\n');const ws=new WebSocket(`ws://127.0.0.1:${port}${path}`);await new Promise(a=>ws.onopen=a)
+ return{b:new Conn(ws),end:async()=>{c.kill(9);await c.exited;rmSync(d,{recursive:true,force:true})}}}
+const patient=(+process.env.PATIENT||5)*1000
+const watch=`(()=>{const P={one:new Map(),from:0,frame:false,open:0,seen:new Map(),wake:null};Object.defineProperty(window,'__rest',{value:P});const st=setTimeout,ct=clearTimeout,raf=requestAnimationFrame
+const back=(f,ms)=>{const k=ms+':'+f;const n=(P.seen.get(k)??0)+1;P.seen.set(k,n)};const isBack=(f,ms)=>(P.seen.get(ms+':'+f)??0)>=3
+window.setTimeout=function(f,ms=0,...a){const id=st(function(){P.one.delete(id);back(f,ms);typeof f=='function'?f.apply(window,a):(0,eval)(f)},ms);if(!isBack(f,ms))P.one.set(id,performance.now()+Math.max(+ms||0,0));return id};window.clearTimeout=id=>{P.one.delete(id);ct(id)}
+const ric=window.requestIdleCallback;window.requestIdleCallback=(f,o)=>{const id=ric(d=>{P.one.delete('i'+id);f(d)},o);P.one.set('i'+id,performance.now()+50);return id};const cic=window.cancelIdleCallback;window.cancelIdleCallback=id=>{P.one.delete('i'+id);cic(id)}
+window.requestAnimationFrame=f=>{P.frame=true;return raf(t=>{P.frame=false;f(t)})}
+const less=()=>{if(--P.open<=0&&P.wake){const w=P.wake;P.wake=null;queueMicrotask(w)}},hold=p=>{P.open++;p.then(less,less);return p}
+const F=fetch;window.fetch=(...a)=>hold(F(...a));for(const m of['text','json','arrayBuffer','blob','formData']){const o=Response.prototype[m];Response.prototype[m]=function(){return hold(o.call(this))}}
+const X=XMLHttpRequest.prototype.send;XMLHttpRequest.prototype.send=function(...a){P.open++;this.addEventListener('loadend',less,{once:true});return X.apply(this,a)}
+new MutationObserver(()=>P.at=performance.now()).observe(document,{subtree:true,childList:true,attributes:true,characterData:true});const scripts=new Set();new MutationObserver(l=>{for(const m of l)for(const e of m.addedNodes)for(const x of[e,...(e.querySelectorAll?.('script[src]')??[])])if(x.nodeName=='SCRIPT'&&x.src&&(!x.type||/javascript|module/.test(x.type)))scripts.add(x)}).observe(document,{subtree:true,childList:true});performance.setResourceTimingBufferSize(5000);const pending=()=>{for(const x of scripts)if(!x.isConnected||performance.getEntriesByName(x.src).length)scripts.delete(x);let k=scripts.size;for(const i of document.images)if(!i.complete&&i.loading!='lazy'&&i.currentSrc)k++;return k};P.look=()=>{const n=performance.now();let next=Infinity;for(const t of P.one.values())if(t<n+1000&&t<next)next=t;let ends=false;for(const a of document.getAnimations())if(a.playState=='running'&&a.effect.getComputedTiming().endTime!=Infinity){a.finish();ends=true}const parts=pending();return[P.open+parts,next==Infinity?-1:Math.max(next-n,0),P.frame&&n<P.from+1000?1:0,ends?1:0,document.readyState=='complete'?1:0,n-Math.max(P.at??0,P.from),parts]}
+P.start=()=>{P.from=performance.now();P.seen.clear()};P.quiet=()=>new Promise(a=>P.open<=0?a():P.wake=a)})()`
+export async function visitor(b,time=946684800){const{browserContextId}=await b.send('Target.createBrowserContext'),{targetId}=await b.send('Target.createTarget',{url:'about:blank',browserContextId}),{sessionId:s}=await b.send('Target.attachToTarget',{targetId,flatten:true})
+ const p={s,steps:0,moved:0,lost:false};p.net=new Set();b.on.set(s,d=>{const m=d.method,q=d.params;if(m=='Network.requestWillBeSent'){if(!/^(EventSource|WebSocket|Ping|Media|Prefetch|CSPViolationReport)$/.test(q.type)&&!q.request.url.startsWith('data:'))p.net.add(q.requestId)}else if(m=='Network.loadingFinished'||m=='Network.loadingFailed'){p.net.delete(q.requestId);if(!p.net.size&&p.still){const w=p.still;p.still=null;w()}if(q.errorText=='net::ERR_NETWORK_CHANGED')p.lost=true}});b.send('Network.enable',{maxTotalBufferSize:0,maxResourceBufferSize:0},s);
+ b.send('Page.enable',{},s);b.send('Page.addScriptToEvaluateOnNewDocument',{source:watch},s);await b.send('Emulation.setVirtualTimePolicy',{policy:'pause',initialVirtualTime:time},s)
+ p.ev=async e=>(await b.send('Runtime.evaluate',{expression:e,returnByValue:true},s)).result.value
+ const run=async ms=>{const e=b.once('Emulation.virtualTimeBudgetExpired',s);b.send('Emulation.setVirtualTimePolicy',{policy:'advance',budget:ms,maxVirtualTimeTaskStarvationCount:1000},s);await e;p.steps++;p.moved+=ms}
+ p.rest=async(most=5000,limit=30000)=>{const t0=performance.now(),m0=p.moved;let calm=0,held=-1,since=0,streams=0;await p.ev('__rest.start()')
+  while(true){if(p.moved-m0>most)return most/1000+' s of its time';if(performance.now()-t0>limit)return'no answer: '+JSON.stringify(p.last)
+   const l=await p.ev('__rest.look()');if(!l){await run(10);continue}const[own,next,frame,ends,loaded,still,parts]=l,all=Math.max(own,p.net.size);p.last=[...l,p.net.size];if(all<streams)streams=all;if(all!=held){held=all;since=performance.now()}else if(all>streams&&performance.now()-since>patient){streams=all;p.streams=all}const inPage=all-streams
+   if(inPage>0||!loaded){calm=0;const q=await Promise.race([own-parts>0?b.send('Runtime.evaluate',{expression:'__rest.quiet()',awaitPromise:true},s).then(()=>1,()=>1):new Promise(a=>p.net.size?p.still=()=>a(1):a(1)),Bun.sleep(20)]);if(!loaded||parts>0)await run(q===1?1:17);continue}
+   if(still>=1000)return'at rest, unchanged for a second';if(next>=0){calm=0;await run(Math.ceil(next)+1);continue}if(frame){calm=0;await run(100);continue}if(ends){calm=0;await run(17);continue}
+   if(++calm>=2)return'at rest';await run(17)}}
+ p.go=async url=>{for(let k=0;;k++){p.lost=false;p.net.clear();const came=b.once('Page.frameNavigated',s),nav=b.send('Page.navigate',{url},s);await came;const{errorText}=await nav;const why=errorText??await p.rest(30000);if(p.lost&&k<3){p.again=k+1;continue}if(errorText)throw new Error('the page did not open: '+errorText);return why}}
+ p.click=async e=>{const[x,y]=JSON.parse(await p.ev(`(()=>{const e=${e};e.scrollIntoView({block:'center'});const r=e.getBoundingClientRect();return JSON.stringify([r.x+r.width/2,r.y+r.height/2])})()`)),o={x,y,button:'left',clickCount:1};await b.send('Input.dispatchMouseEvent',{type:'mousePressed',...o},s);await b.send('Input.dispatchMouseEvent',{type:'mouseReleased',...o},s);return p.rest()}
+ p.fill=async(e,text)=>{await p.click(e);await b.send('Input.insertText',{text},s);return p.rest()}
+ p.end=()=>{b.on.delete(s);return b.send('Target.disposeBrowserContext',{browserContextId})}
+ return p}

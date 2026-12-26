@@ -1,0 +1,415 @@
+diff --git a/packages/blitz-dom/src/document.rs b/packages/blitz-dom/src/document.rs
+index 0895d82..2fcd87d 100644
+--- a/packages/blitz-dom/src/document.rs
++++ b/packages/blitz-dom/src/document.rs
+@@ -3195,6 +3195,31 @@ impl BaseDocument {
+         }
+ 
+         let node = self.get_node(node_id)?;
++        // a row and a row group are as large as their cells
++        if let Some(d) = node.primary_styles().map(|s| s.clone_display()) {
++            use style::values::specified::box_::DisplayInside as D;
++            if matches!(d.inside(), D::TableRow | D::TableRowGroup | D::TableHeaderGroup | D::TableFooterGroup) {
++                return node.children.iter().filter_map(|&c| self.get_node(c).filter(|c| c.is_element()).and_then(|_| self.get_client_bounding_rect(c))).reduce(BoundingRect::union);
++            }
++        }
++        // a shape of an SVG lies where its own numbers put it
++        if let Some(e) = node.element_data().filter(|e| &*e.name.local == "circle" || &*e.name.local == "rect") {
++            let num = |k: &str| e.attrs().iter().find(|a| &*a.name.local == k).and_then(|a| a.value.parse::<f64>().ok()).unwrap_or(0.0);
++            let mut up = node.parent;
++            while let Some(id) = up {
++                let n = self.get_node(id)?;
++                if let Some(svg) = n.element_data().filter(|s| &*s.name.local == "svg") {
++                    let o = self.get_client_bounding_rect(id)?;
++                    let v: Vec<f64> = svg.attrs().iter().find(|a| &*a.name.local == "viewBox").map(|a| a.value.split_whitespace().filter_map(|x| x.parse().ok()).collect()).unwrap_or_default();
++                    let (vx, vy, vw, vh) = if v.len() == 4 { (v[0], v[1], v[2], v[3]) } else { (0.0, 0.0, o.width, o.height) };
++                    if o.width <= 0.0 || o.height <= 0.0 { return Some(BoundingRect { x: 0.0, y: 0.0, width: 0.0, height: 0.0 }); }
++                    let k = (o.width / vw).min(o.height / vh);
++                    let (x, y, w, h) = if &*e.name.local == "circle" { let r = num("r"); (num("cx") - r, num("cy") - r, 2.0 * r, 2.0 * r) } else { (num("x"), num("y"), num("width"), num("height")) };
++                    return Some(BoundingRect { x: o.x + (o.width - vw * k) / 2.0 + (x - vx) * k, y: o.y + (o.height - vh * k) / 2.0 + (y - vy) * k, width: w * k, height: h * k });
++                }
++                up = n.parent;
++            }
++        }
+         let (pos, layout) = self.physical_unrounded_geometry(node_id);
+         let size = layout.size;
+         let scroll = self.client_scroll_offset(node);
+diff --git a/packages/blitz-dom/src/layout/inline/layout.rs b/packages/blitz-dom/src/layout/inline/layout.rs
+index e083856..b26b887 100644
+--- a/packages/blitz-dom/src/layout/inline/layout.rs
++++ b/packages/blitz-dom/src/layout/inline/layout.rs
+@@ -595,7 +595,8 @@ impl LayoutPassState<'_> {
+                 let contain_layout = box_style.slow_clone_contain().contains(Contain::LAYOUT);
+                 let exports_baseline = !(contain_layout
+                     || (baseline_source == BaselineSource::Auto && is_block_axis_scroll_container));
+-                let box_inputs = inline_box_inputs(style.size().width, margin, child_inputs);
++                let mut box_inputs = inline_box_inputs(style.size().width, margin, child_inputs);
++                if !is_flow { box_inputs.run_mode = taffy::RunMode::PerformLayout; }
+                 drop(style);
+ 
+                 let output = self.compute_child_layout(taffy::NodeId::from(ibox.id), box_inputs);
+@@ -1081,6 +1082,15 @@ impl LayoutPassState<'_> {
+             }
+         }
+ 
++        // `line-clamp`: the lines after the last one it keeps take no room
++        let clamp = self.nodes[node_id].primary_styles().map(|s| s.slow_clone_line_clamp()).filter(|c| !c.is_none());
++        if let Some(clamp) = clamp {
++            let keep = match clamp.max_lines.lines { style::values::generics::Optional::Some(n) => n.0 as usize, _ => usize::MAX };
++            if keep < inline_layout.layout.len() {
++                height = (0..keep).filter_map(|i| inline_layout.layout.get(i)).map(|l| l.metrics().line_height).sum();
++            }
++        }
++
+         let height = height / scale;
+         #[cfg(feature = "floats")]
+         let height = if is_bfc_root {
+diff --git a/packages/blitz-dom/src/layout/mod.rs b/packages/blitz-dom/src/layout/mod.rs
+index 6259a73..14747a0 100644
+--- a/packages/blitz-dom/src/layout/mod.rs
++++ b/packages/blitz-dom/src/layout/mod.rs
+@@ -281,7 +281,7 @@ impl LayoutPassState<'_> {
+ 
+             let font_size = style.slow_clone_font_size().used_size().px();
+             let line_height = match style.clone_line_height() {
+-                LineHeight::Normal => font_size * 1.2,
++                LineHeight::Normal => (font_size * 0.905).round() + (font_size * 0.212).round(),
+                 LineHeight::Number(num) => font_size * num.0,
+                 LineHeight::Length(value) => value.0.px(),
+             };
+@@ -376,6 +376,19 @@ impl LayoutPassState<'_> {
+                     return output;
+                 }
+ 
++                if *element_data.name.local == *"select" {
++                    let size = font_styles.map_or(13.3333, |s| s.0); let line = (size * 1.149).floor() + 2.0;
++                    let style = node.layout_style();
++                    let mut out = compute_leaf_layout(
++                        inputs, &style, resolve_calc_value,
++                        |_known_size, _available_space| taffy::Size { width: size * 6.0, height: line },
++                    );
++                    let text = (size * 0.905).round() + (size * 0.212).round();
++                    let baseline = (out.size.height - text) / 2.0 + (size * 0.905).round();
++                    out.baselines = taffy::Baselines { first: Some(baseline), last: Some(baseline) };
++                    return out;
++                }
++
+                 if *element_data.name.local == *"input" {
+                     match element_data.attr(local_name!("type")) {
+                         // if the input type is hidden, hide it
+@@ -409,19 +422,16 @@ impl LayoutPassState<'_> {
+                         | Some(
+                             "text" | "password" | "email" | "number" | "tel" | "url" | "search",
+                         ) => {
+-                            return compute_leaf_layout(
+-                                inputs,
+-                                &node.layout_style(),
+-                                resolve_calc_value,
+-                                |_known_size, _available_space| taffy::Size {
+-                                    width: match inputs.available_space.width {
+-                                        AvailableSpace::Definite(limit) => limit.min(300.0),
+-                                        AvailableSpace::MinContent => 0.0,
+-                                        AvailableSpace::MaxContent => 300.0,
+-                                    },
+-                                    height: resolved_line_height.unwrap_or(16.0),
+-                                },
++                            let (size, line) = font_styles.unwrap_or((13.3333, 15.0));
++                            let style = node.layout_style();
++                            let mut out = compute_leaf_layout(
++                                inputs, &style, resolve_calc_value,
++                                |_known_size, _available_space| taffy::Size { width: size * 13.275, height: line },
+                             );
++                            let text = (size * 0.905).round() + (size * 0.212).round();
++                            let baseline = (out.size.height - text) / 2.0 + (size * 0.905).round();
++                            out.baselines = taffy::Baselines { first: Some(baseline), last: Some(baseline) };
++                            return out;
+                         }
+                         _ => {}
+                     }
+@@ -587,7 +597,9 @@ impl LayoutPassState<'_> {
+                     let mut table_wrapper = TableTreeWrapper {
+                         doc: self,
+                         ctx: context,
++                        style: None,
+                     };
++                    table_wrapper.size_columns(inputs);
+                     let mut output = compute_grid_layout(&mut table_wrapper, node_id, inputs);
+ 
+                     // Absolutely positioned children take no part in the table grid. Their
+diff --git a/packages/blitz-dom/src/layout/table.rs b/packages/blitz-dom/src/layout/table.rs
+index 74e2203..40d805d 100644
+--- a/packages/blitz-dom/src/layout/table.rs
++++ b/packages/blitz-dom/src/layout/table.rs
+@@ -35,6 +35,49 @@ use super::resolve_calc_value;
+ pub struct TableTreeWrapper<'a, 'doc> {
+     pub(crate) doc: &'a mut LayoutPassState<'doc>,
+     pub(crate) ctx: Arc<TableContext>,
++    pub(crate) style: Option<taffy::Style<Atom>>,
++}
++
++impl TableTreeWrapper<'_, '_> {
++    /// CSS 2.1 17.5.2.2, as Chrome does it: a column is between its narrowest and its widest content, and room left
++    /// over goes to each column in proportion to its widest content.
++    pub(crate) fn size_columns(&mut self, inputs: taffy::tree::LayoutInput) {
++        let ctx = Arc::clone(&self.ctx);
++        if ctx.is_fixed || ctx.cells.is_empty() { return; }
++        let n = ctx.style.grid_template_columns.len();
++        let (mut min, mut max) = (vec![0f32; n], vec![0f32; n]);
++        for cell in &ctx.cells {
++            if cell.colspan != 1 || cell.column as usize >= n { continue; }
++            for (space, out) in [(taffy::AvailableSpace::MinContent, &mut min), (taffy::AvailableSpace::MaxContent, &mut max)] {
++                let o = self.doc.compute_child_layout(crate::taffy_node_id(cell.node_id), taffy::tree::LayoutInput {
++                    known_dimensions: taffy::Size::NONE, parent_size: taffy::Size::NONE,
++                    available_space: taffy::Size { width: space, height: taffy::AvailableSpace::MaxContent },
++                    sizing_mode: taffy::SizingMode::InherentSize, run_mode: taffy::RunMode::ComputeSize,
++                    axis: taffy::RequestedAxis::Horizontal, ..inputs });
++                let w = o.size.width.max(if let Some(w) = cell.width { w } else { 0.0 });
++                out[cell.column as usize] = out[cell.column as usize].max(w);
++            }
++        }
++        for i in 0..n { max[i] = max[i].max(min[i]); }
++        let (smin, smax) = (min.iter().sum::<f32>(), max.iter().sum::<f32>());
++        let parent = inputs.parent_size.width;
++        let edges = ctx.style.padding.resolve_or_zero(parent, resolve_calc_value).horizontal_axis_sum() + ctx.style.border.resolve_or_zero(parent, resolve_calc_value).horizontal_axis_sum()
++            + ctx.style.gap.width.resolve_or_zero(parent, resolve_calc_value) * (n as f32 - 1.0);
++        use taffy::MaybeResolve as _;
++        let set = inputs.known_dimensions.width.or(ctx.style.size.width.maybe_resolve(parent, resolve_calc_value));
++        let room = match (set, inputs.available_space.width) {
++            (Some(w), _) => w - edges,
++            (None, taffy::AvailableSpace::MinContent) => smin,
++            (None, taffy::AvailableSpace::MaxContent) => smax,
++            (None, taffy::AvailableSpace::Definite(w)) => (w - edges).min(smax),
++        }.max(smin);
++        if smax <= 0.0 { return; }
++        let tracks = (0..n).map(|i| {
++            let w = if room >= smax { max[i] + (room - smax) * max[i] / smax } else { min[i] + (max[i] - min[i]) * (room - smin) / (smax - smin).max(0.001) };
++            let t: TrackSizingFunction = style_helpers::length(w); t.into()
++        }).collect();
++        let mut style = ctx.style.clone(); style.grid_template_columns = tracks; self.style = Some(style);
++    }
+ }
+ 
+ // Deliberately not `Clone`: `style` may hold raw pointers into `calc_values`.
+@@ -54,6 +97,7 @@ pub struct TableContext {
+     /// Taffy stores calc values as raw pointers, so these must outlive the `style`.
+     #[allow(dead_code)]
+     calc_values: Vec<LengthPercentage>,
++    is_fixed: bool,
+ }
+ 
+ // #[derive(Debug, Clone, Eq, PartialEq)]
+@@ -70,6 +114,10 @@ pub struct TableCell {
+     pub row: u16,
+     /// Index of the column the cell originates in
+     pub column: u16,
++    colspan: u16,
++    rowspan: u16,
++    width: Option<f32>,
++    borders: [f32; 4],
+     style: taffy::Style<Atom>,
+ }
+ 
+@@ -370,6 +418,7 @@ pub(crate) fn build_table_context(
+         })
+         .collect();
+ 
++    let mut collapsed_edges: Option<[f32; 4]> = None;
+     style.gap = match border_collapse {
+         BorderCollapse::Separate => {
+             // In the separated borders model, `border-spacing` also applies between
+@@ -388,6 +437,33 @@ pub(crate) fn build_table_context(
+                 height: style_helpers::length(spacing_y),
+             }
+         }
++        BorderCollapse::Collapse if true => {
++            // CSS 2.1 17.6.2: the widest border at an edge wins, and each side of the edge takes half of it
++            let (nr, nc) = (rows.len(), num_columns as usize);
++            let widths = |id: NodeId| doc.nodes[id].primary_styles().map_or([0.0; 4], |s| { let b = s.get_border(); [side_width(b.border_top_width.0, b.border_top_style), side_width(b.border_right_width.0, b.border_right_style), side_width(b.border_bottom_width.0, b.border_bottom_style), side_width(b.border_left_width.0, b.border_left_style)] });
++            let (mut h, mut v) = (vec![0f32; nr + 1], vec![0f32; nc + 1]);
++            let t = widths(table_root_node_id);
++            h[0] = t[0]; h[nr] = h[nr].max(t[2]); v[0] = t[3]; v[nc] = v[nc].max(t[1]);
++            for (i, row) in rows.iter().enumerate() {
++                let w = widths(row.node_id); h[i] = h[i].max(w[0]); h[i + 1] = h[i + 1].max(w[2]); v[0] = v[0].max(w[3]); v[nc] = v[nc].max(w[1]);
++                if let Some(g) = row.group {
++                    let w = widths(g);
++                    if i == 0 || rows[i - 1].group != Some(g) { h[i] = h[i].max(w[0]); }
++                    if i + 1 == nr || rows[i + 1].group != Some(g) { h[i + 1] = h[i + 1].max(w[2]); }
++                }
++            }
++            for c in &cells {
++                let (r, k) = (c.row as usize, c.column as usize); let (r2, k2) = ((r + c.rowspan as usize).min(nr), (k + c.colspan as usize).min(nc));
++                h[r] = h[r].max(c.borders[0]); h[r2] = h[r2].max(c.borders[2]); v[k] = v[k].max(c.borders[3]); v[k2] = v[k2].max(c.borders[1]);
++            }
++            for c in &mut cells {
++                let (r, k) = (c.row as usize, c.column as usize); let (r2, k2) = ((r + c.rowspan as usize).min(nr), (k + c.colspan as usize).min(nc));
++                doc.nodes[c.node_id].collapsed_border.set(Some([h[r] / 2.0, v[k2] / 2.0, h[r2] / 2.0, v[k] / 2.0]));
++                c.style.border = taffy::Rect { left: style_helpers::length(v[k] / 2.0), right: style_helpers::length(v[k2] / 2.0), top: style_helpers::length(h[r] / 2.0), bottom: style_helpers::length(h[r2] / 2.0) };
++            }
++            collapsed_edges = Some([h[0] / 2.0, v[nc] / 2.0, h[nr] / 2.0, v[0] / 2.0]);
++            taffy::Size::ZERO.map(style_helpers::length)
++        }
+         BorderCollapse::Collapse => first_cell_border
+             .as_ref()
+             .map(|border| {
+@@ -406,12 +482,8 @@ pub(crate) fn build_table_context(
+     };
+ 
+     if border_collapse == BorderCollapse::Collapse {
+-        style.border = taffy::Rect {
+-            left: style.gap.width,
+-            right: style.gap.width,
+-            top: style.gap.height,
+-            bottom: style.gap.height,
+-        };
++        let [t, r, b, l] = collapsed_edges.unwrap_or_default();
++        style.border = taffy::Rect { left: style_helpers::length(l), right: style_helpers::length(r), top: style_helpers::length(t), bottom: style_helpers::length(b) };
+     }
+ 
+     let layout_children = cells
+@@ -433,6 +505,7 @@ pub(crate) fn build_table_context(
+             border_collapse,
+             border_style: first_cell_border,
+             calc_values,
++            is_fixed,
+         },
+         layout_children,
+     )
+@@ -729,8 +802,12 @@ fn collect_table_cells(
+                 }
+             }
+ 
++            let own_width = (style.size.width.tag() == taffy::CompactLength::LENGTH_TAG).then(|| style.size.width.value());
+             style.size.width = style_helpers::auto();
++            let b = stylo_style.get_border();
++            let borders = [side_width(b.border_top_width.0, b.border_top_style), side_width(b.border_right_width.0, b.border_right_style), side_width(b.border_bottom_width.0, b.border_bottom_style), side_width(b.border_left_width.0, b.border_left_style)];
+             cells.push(TableCell {
++                colspan, rowspan, width: own_width, borders,
+                 node_id,
+                 row: row.saturating_sub(1),
+                 column: col,
+@@ -814,7 +891,7 @@ impl taffy::LayoutPartialTree for TableTreeWrapper<'_, '_> {
+     type CustomIdent = Atom;
+ 
+     fn get_core_container_style(&self, _node_id: taffy::NodeId) -> &taffy::Style<Atom> {
+-        &self.ctx.style
++        self.style.as_ref().unwrap_or(&self.ctx.style)
+     }
+ 
+     fn resolve_calc_value(&self, calc: CalcHandle, parent_size: f32) -> f32 {
+diff --git a/packages/blitz-dom/src/node/node.rs b/packages/blitz-dom/src/node/node.rs
+index 08cc20a..dd302db 100644
+--- a/packages/blitz-dom/src/node/node.rs
++++ b/packages/blitz-dom/src/node/node.rs
+@@ -118,6 +118,7 @@ pub struct Node {
+     /// `children` list), so we track the ones we own here to be able to
+     /// deallocate them when this node is reconstructed.
+     pub anonymous_blocks: ThinVec<NodeId>,
++    pub collapsed_border: Cell<Option<[f32; 4]>>,
+     /// The same as layout_children, but sorted by z-index
+     pub paint_children: RefCell<Option<ThinVec<NodeId>>>,
+     pub stacking_context: Option<Box<StackingContext>>,
+@@ -474,6 +475,7 @@ impl Node {
+             layout_children: RefCell::new(None),
+             hoisted_children: RefCell::new(ThinVec::new()),
+             anonymous_blocks: ThinVec::new(),
++            collapsed_border: Cell::new(None),
+             paint_children: RefCell::new(None),
+             stacking_context: None,
+             sc_contribution_cache: RefCell::new(ThinVec::new()),
+@@ -1275,11 +1277,11 @@ impl Node {
+         {
+             // Own-layout_wm by default: the node's own algorithm reads its style in its own axes
+             let layout_wm = styles.writing_mode;
+-            stylo_taffy::TaffyStyloStyle::new_in(styles, flags, layout_wm)
++            { let mut t = stylo_taffy::TaffyStyloStyle::new_in(styles, flags, layout_wm); t.collapsed_border = self.collapsed_border.get(); t }
+         }
+         #[cfg(not(feature = "writing-mode"))]
+         {
+-            stylo_taffy::TaffyStyloStyle::new(styles, flags)
++            { let mut t = stylo_taffy::TaffyStyloStyle::new(styles, flags); t.collapsed_border = self.collapsed_border.get(); t }
+         }
+     }
+ 
+@@ -1961,8 +1963,18 @@ impl Node {
+                         // typographic metrics would otherwise produce rects
+                         // that clip the rendered glyphs. This matches the
+                         // geometry used for text selection highlights.
+-                        let y0 = line_metrics.block_min_coord;
+-                        let y1 = line_metrics.block_max_coord;
++                        let m = glyph_run.run().font_metrics();
++                        let (mut above, mut below) = (m.ascent.round(), m.descent.round());
++                        let mut id = NodeId::from_u64(glyph_run.style().brush.id.as_u64());
++                        while id != self.id { match self.with(id).parent { Some(p) => id = p, None => break } }
++                        if let Some(s) = self.primary_styles() {
++                            let (b, p) = (s.get_border(), s.get_padding());
++                            let pad = |v: &style::values::computed::NonNegativeLengthPercentage| v.0.to_length().map_or(0.0, |l| l.px()) * scale;
++                            above += if b.border_top_style.none_or_hidden() { 0.0 } else { b.border_top_width.0.to_f32_px() * scale } + pad(&p.padding_top);
++                            below += if b.border_bottom_style.none_or_hidden() { 0.0 } else { b.border_bottom_width.0.to_f32_px() * scale } + pad(&p.padding_bottom);
++                        }
++                        let y0 = line_metrics.baseline - above;
++                        let y1 = line_metrics.baseline + below;
+                         union(&mut line_rect, x0, y0, x1, y1);
+                     }
+                     PositionedLayoutItem::InlineBox(inline_box) => {
+@@ -1982,6 +1994,9 @@ impl Node {
+                 }
+             }
+ 
++            // the space a line ends with hangs outside its box
++            let end = line_metrics.offset + line_metrics.advance - line_metrics.hanging_advance;
++            if let Some(r) = &mut line_rect { if line_metrics.hanging_advance > 0.0 && r.right > end { r.right = end.max(r.left); } }
+             line_rect.map(|rect| taffy::Rect {
+                 left: origin_x + rect.left / scale,
+                 top: origin_y + rect.top / scale,
+diff --git a/packages/blitz-dom/src/stylo/prefs.rs b/packages/blitz-dom/src/stylo/prefs.rs
+index 0f56ac3..a619aa3 100644
+--- a/packages/blitz-dom/src/stylo/prefs.rs
++++ b/packages/blitz-dom/src/stylo/prefs.rs
+@@ -10,6 +10,8 @@ pub(crate) fn init_stylo_prefs() {
+         style_config::set_pref!("layout.css.background-clip.text.enabled", true);
+         style_config::set_pref!("layout.css.webkit-text-fill-color.enabled", true);
+         style_config::set_pref!("layout.css.columns.enabled", true);
++        style_config::set_pref!("layout.css.line-clamp.enabled", true);
++        style_config::set_pref!("layout.css.text-overflow.enabled", true);
+         style_config::set_pref!("layout.css.basic-shape-shape.enabled", true);
+         style_config::set_pref!("layout.css.tree-counting-functions.enabled", true);
+         style_config::set_pref!("layout.css.progress-function.enabled", true);
+diff --git a/packages/stylo_taffy/src/wrapper.rs b/packages/stylo_taffy/src/wrapper.rs
+index b189d5a..61ecbaf 100644
+--- a/packages/stylo_taffy/src/wrapper.rs
++++ b/packages/stylo_taffy/src/wrapper.rs
+@@ -44,6 +44,8 @@ pub struct TaffyStyloStyle<T: Deref<Target = ComputedValues>> {
+     pub style: T,
+     /// Extra node-derived flags that are not part of the stylo style
+     pub flags: StyleFlags,
++    /// Top, right, bottom and left border of a cell in a collapsed table
++    pub collapsed_border: Option<[f32; 4]>,
+     /// The writing mode of the algorithm laying this box out, whose inline/block axes the Taffy
+     /// getters are expressed in (see [`crate::writing_mode`]). Defaults to the style's own.
+     #[cfg(feature = "writing-mode")]
+@@ -80,6 +82,7 @@ impl<T: Deref<Target = ComputedValues>> TaffyStyloStyle<T> {
+         Self {
+             style,
+             flags,
++            collapsed_border: None,
+             #[cfg(feature = "writing-mode")]
+             layout_wm,
+             #[cfg(feature = "writing-mode")]
+@@ -96,6 +99,7 @@ impl<T: Deref<Target = ComputedValues>> TaffyStyloStyle<T> {
+         Self {
+             style,
+             flags,
++            collapsed_border: None,
+             #[cfg(feature = "writing-mode")]
+             layout_wm,
+             #[cfg(feature = "writing-mode")]
+@@ -318,6 +322,9 @@ impl<T: Deref<Target = ComputedValues>> taffy::CoreStyle for TaffyStyloStyle<T>
+ 
+     #[inline]
+     fn border(&self) -> taffy::Rect<taffy::LengthPercentage> {
++        if let Some([t, r, b, l]) = self.collapsed_border {
++            return self.rect(taffy::Rect { left: l, right: r, top: t, bottom: b }.map(taffy::style_helpers::length));
++        }
+         let border_styles = self.style.get_border();
+         self.rect(taffy::Rect {
+             left: convert::border(
