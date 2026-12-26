@@ -1,0 +1,341 @@
+//! The natives of the standard library that run calls at once and wait, spec section 34: what `Async.parallel`,
+//! `Clock.timeout` and `SystemClock.sleep` stand on. Each runs `Async` objects from one pause to the next.
+
+use mago_names::binding::Binding;
+use mago_syntax::cst::Argument;
+use mago_syntax::cst::ArgumentList;
+use mago_syntax::cst::CompositeString;
+use mago_syntax::cst::Expression;
+use mago_syntax::cst::StringPart;
+
+use super::ASYNC;
+use super::Body;
+use super::Concrete;
+use super::Front;
+use super::Unsupported;
+use super::tuple_type;
+use crate::mir;
+use crate::mir::Type;
+
+fn read(local: usize) -> mir::Expression {
+    mir::Expression::Local(mir::Local(local))
+}
+
+fn set(local: usize, value: mir::Expression) -> mir::Statement {
+    mir::Statement::Set(mir::Local(local), value)
+}
+
+fn when(condition: mir::Expression, then: Vec<mir::Statement>) -> mir::Statement {
+    mir::Statement::If { condition, then, otherwise: Vec::new() }
+}
+
+fn compare(operator: mir::Binary, left: mir::Expression, right: mir::Expression) -> mir::Expression {
+    mir::Expression::Binary(operator, Type::Int, Box::new(left), Box::new(right))
+}
+
+/// Runs `body` with the local `index` at each number from 0 to before `count`.
+fn each(index: usize, count: mir::Expression, body: Vec<mir::Statement>) -> [mir::Statement; 2] {
+    let next = compare(mir::Binary::Add, read(index), mir::Expression::Int(1));
+    let condition = compare(mir::Binary::Less, read(index), count);
+    let turns = mir::Statement::Loop { condition, body, step: vec![set(index, next)], test_first: true };
+
+    [set(index, mir::Expression::Int(0)), turns]
+}
+
+impl Front<'_, '_> {
+    /// What a call of one of these natives of `Internal` gives, or none for any other native.
+    pub(super) fn task_native(
+        &self,
+        body: &mut Body<'_>,
+        expression: &Expression<'_>,
+        name: &[u8],
+        arguments: &ArgumentList<'_>,
+    ) -> Result<Option<mir::Expression>, Unsupported> {
+        let taken: Vec<&Expression<'_>> = arguments
+            .arguments
+            .iter()
+            .filter_map(|argument| match argument {
+                Argument::Positional(argument) => Some(argument.value),
+                Argument::Named(_) => None,
+            })
+            .collect();
+
+        Ok(Some(match (name, taken.as_slice()) {
+            (b"suspend", [request]) => self.slept(body, expression, request)?,
+            (b"timeout", [call, limit]) => self.limited(body, expression, call, limit)?,
+            _ => return Ok(None),
+        }))
+    }
+
+    /// A request to sleep, `sleep\n{milliseconds}`, the one kind of request a native program makes.
+    fn slept(
+        &self,
+        body: &mut Body<'_>,
+        expression: &Expression<'_>,
+        request: &Expression<'_>,
+    ) -> Result<mir::Expression, Unsupported> {
+        if let Expression::CompositeString(CompositeString::Interpolated(string)) = request.unparenthesized()
+            && let [StringPart::Literal(kind), rest] = string.parts.as_slice()
+            && kind.value == Some(b"sleep\n".as_slice())
+            && let Some(milliseconds) = match rest {
+                StringPart::Expression(value) => Some(*value),
+                StringPart::BracedExpression(braced) => Some(braced.expression),
+                StringPart::Literal(_) => None,
+            }
+        {
+            let milliseconds = self.expression(body, milliseconds)?;
+            let nanoseconds = compare(mir::Binary::Multiply, milliseconds, mir::Expression::Int(1_000_000));
+            let until = mir::Expression::Runtime("sharp_wait_until", Type::Int, vec![nanoseconds]);
+            let waits = mir::Statement::Evaluate(mir::Expression::Wait(Box::new(until)));
+            let answer = Box::new(mir::Expression::Text(Vec::new()));
+
+            return Ok(mir::Expression::Around(vec![waits], answer, Vec::new()));
+        }
+
+        self.refuse(expression, "A wait for other than a time")
+    }
+
+    /// The kind of what each `Async` of the type gives.
+    fn given_by(&self, expression: &Expression<'_>, found: Option<Concrete>) -> Result<Type, Unsupported> {
+        match found {
+            Some(Concrete::Async(Some(gives))) => Ok(gives.kind()),
+            _ => self.refuse(expression, "`Async.parallel` or `Clock.timeout` of calls that give nothing"),
+        }
+    }
+
+    /// `Internal.timeout(call, nanoseconds)`: whether the call ended within the limit, and what it gave. A negative
+    /// limit is a fake clock's, which this program has none of.
+    fn limited(
+        &self,
+        body: &mut Body<'_>,
+        expression: &Expression<'_>,
+        call: &Expression<'_>,
+        limit: &Expression<'_>,
+    ) -> Result<mir::Expression, Unsupported> {
+        let found = self.concrete(self.checked.types().expression_type(call), body.arguments);
+        let gives = self.given_by(expression, found)?;
+        let values = vec![self.expression(body, call)?, self.expression(body, limit)?];
+        let kinds = [Type::Bool, gives];
+        let outcome = tuple_type(kinds.to_vec());
+        // The locals: the call, the limit in nanoseconds, the time it ends, and what it gave.
+        let until = mir::Expression::Runtime("sharp_wait_until", Type::Int, vec![read(1)]);
+        let ended = |ended, value| self.tuple(body, &kinds, vec![mir::Expression::Bool(ended), value]);
+        let over = mir::Expression::Runtime("sharp_wait_over", Type::Bool, vec![read(2)]);
+        let stops = vec![
+            mir::Statement::Evaluate(mir::Expression::Cancel(Box::new(read(0)))),
+            mir::Statement::Return(Some(ended(false, read(3)))),
+        ];
+        let turn = mir::Statement::Loop {
+            condition: mir::Expression::Bool(true),
+            body: vec![
+                when(mir::Expression::Poll(Box::new(read(0))), vec![mir::Statement::Break(0)]),
+                when(over, stops),
+                mir::Statement::Evaluate(mir::Expression::Pause),
+            ],
+            step: Vec::new(),
+            test_first: true,
+        };
+        let statements = vec![
+            mir::Statement::Evaluate(mir::Expression::Begin(Box::new(read(0)))),
+            set(2, until),
+            turn,
+            set(3, mir::Expression::Taken(Box::new(read(0)), Some(gives))),
+            mir::Statement::Return(Some(ended(true, read(3)))),
+        ];
+        let locals = vec![Type::Async, Type::Int, Type::Int, gives];
+        let run = self.task(body, "timeout", 2, locals, outcome, statements);
+
+        Ok(mir::Expression::Await(Box::new(mir::Expression::Call(run, values)), Some(outcome)))
+    }
+
+    /// Whether the expression names the standard library's `Async`.
+    pub(super) fn names_async(&self, expression: &Expression<'_>) -> bool {
+        matches!(expression, Expression::ConstantAccess(name)
+            if matches!(self.checked.names().binding(&name.name), Some(Binding::Class))
+                && self.checked.names().get(&name.name).eq_ignore_ascii_case(ASYNC))
+    }
+
+    /// `Async.parallel(…)` or `Async.parallelAtMost(atOnce, …)`: the `Async` that runs the calls at once, at most
+    /// `atOnce` together, and gives the tuple of what the calls written one by one gave, or the `List` of what the calls
+    /// of a spread `List` gave.
+    pub(super) fn run_at_once(
+        &self,
+        body: &mut Body<'_>,
+        expression: &Expression<'_>,
+        name: &[u8],
+        arguments: &ArgumentList<'_>,
+    ) -> Result<mir::Expression, Unsupported> {
+        let mut taken = Vec::new();
+        for argument in &arguments.arguments {
+            let Argument::Positional(argument) = argument else {
+                return self.refuse(expression, "A call of `Async.parallel` with a named argument");
+            };
+            taken.push((argument.ellipsis.is_some(), argument.value));
+        }
+        let at_once = match name {
+            b"parallel" => mir::Expression::Int(0),
+            _ if taken.first().is_some_and(|(spread, _)| !spread) => {
+                let at_once = self.expression(body, taken.remove(0).1)?;
+                let held = body.temporary(Type::Int);
+                let checked = mir::Expression::Runtime("sharp_at_once_refusal", Type::Text, vec![read(held.0)]);
+                let why = body.temporary(Type::Text);
+                let refused = mir::Expression::Binary(
+                    mir::Binary::NotEqual,
+                    Type::Text,
+                    Box::new(read(why.0)),
+                    Box::new(mir::Expression::Text(Vec::new())),
+                );
+                let thrown = mir::Expression::Exception(mir::Exception::Argument, Box::new(read(why.0)));
+                let statements = vec![
+                    mir::Statement::Set(held, at_once),
+                    mir::Statement::Set(why, checked),
+                    when(refused, vec![mir::Statement::Throw(thrown)]),
+                ];
+
+                mir::Expression::Around(statements, Box::new(read(held.0)), Vec::new())
+            }
+            _ => return self.refuse(expression, "A call of `Async.parallelAtMost` with no `atOnce`"),
+        };
+        let mut calls = Vec::with_capacity(taken.len());
+        let mut kinds = Vec::with_capacity(taken.len());
+        for (spread, call) in &taken {
+            let found = self.concrete(self.checked.types().expression_type(call), body.arguments);
+            let found = match found {
+                Some(Concrete::List(element)) if *spread && taken.len() == 1 => Some(*element),
+                found if !*spread => found,
+                _ => return self.refuse(expression, "A call of `Async.parallel` with calls beside a spread `List`"),
+            };
+            kinds.push(self.given_by(expression, found)?);
+            calls.push(self.expression(body, call)?);
+        }
+        let drive = self.driven(body);
+        let found = self.concrete(self.checked.types().expression_type(expression), body.arguments);
+        let as_list = matches!(found, Some(Concrete::Async(Some(gives))) if matches!(*gives, Concrete::List(_)));
+        let spread = taken.first().is_some_and(|(spread, _)| *spread);
+        if as_list || spread {
+            let Some(&gives) = kinds.first().filter(|first| kinds.iter().all(|kind| kind == *first)) else {
+                return self.refuse(expression, "A `List` of calls that give more than one type");
+            };
+            let results = Type::List(gives.element());
+            let calls = if spread {
+                calls.remove(0)
+            } else {
+                mir::Expression::List(Type::Async.element(), std::mem::take(&mut calls))
+            };
+            // The locals: `atOnce`, the calls, the results, their number, and one call's place.
+            let [list, gathered, count, index] = [1, 2, 3, 4];
+            let one = Box::new(mir::Expression::Index(Box::new(read(list)), Box::new(read(index)), Type::Async));
+            let taken = mir::Expression::Taken(one, Some(gives));
+            let append = mir::Statement::Append(mir::Place::Local(mir::Local(gathered)), taken);
+            let ran = mir::Expression::Call(drive, vec![read(0), read(list)]);
+            let mut statements = vec![
+                mir::Statement::Evaluate(mir::Expression::Await(Box::new(ran), Some(Type::Bool))),
+                set(count, mir::Expression::Count(Box::new(read(list)))),
+                set(gathered, mir::Expression::List(gives.element(), Vec::new())),
+            ];
+            statements.extend(each(index, read(count), vec![append]));
+            statements.push(mir::Statement::Return(Some(read(gathered))));
+            let locals = vec![Type::Int, Type::List(Type::Async.element()), results, Type::Int, Type::Int];
+            let gather = self.task(body, "gathered", 2, locals, results, statements);
+
+            return Ok(mir::Expression::Call(gather, vec![at_once, calls]));
+        }
+        // The locals: `atOnce`, then each call.
+        let list = (1..=calls.len()).map(read).collect();
+        let list = mir::Expression::List(Type::Async.element(), list);
+        let ran = mir::Expression::Call(drive, vec![read(0), list]);
+        let values = kinds
+            .iter()
+            .enumerate()
+            .map(|(place, gives)| mir::Expression::Taken(Box::new(read(place + 1)), Some(*gives)))
+            .collect();
+        let outcome = tuple_type(kinds.clone());
+        let statements = vec![
+            mir::Statement::Evaluate(mir::Expression::Await(Box::new(ran), Some(Type::Bool))),
+            mir::Statement::Return(Some(self.tuple(body, &kinds, values))),
+        ];
+        let locals = std::iter::once(Type::Int).chain(calls.iter().map(|_| Type::Async)).collect();
+        let together = self.task(body, "together", calls.len() + 1, locals, outcome, statements);
+        calls.insert(0, at_once);
+
+        Ok(mir::Expression::Call(together, calls))
+    }
+
+    /// The `async` function that runs a `List` of calls to their ends, at most `atOnce` together when it is above 0,
+    /// which start in their order. When one throws, the others stop where they stand, and it throws what that one threw.
+    fn driven(&self, body: &Body<'_>) -> mir::FunctionId {
+        // The locals: `atOnce`, the calls, their number, how many started, how many run, whether all are at their end,
+        // one call's place, and another's.
+        let [at_once, list, count, started, running, ended, index, other] = [0, 1, 2, 3, 4, 5, 6, 7];
+        let call = |place| Box::new(mir::Expression::Index(Box::new(read(list)), Box::new(read(place)), Type::Async));
+        let stop = vec![mir::Statement::Evaluate(mir::Expression::Cancel(call(other)))];
+        let mut failed = each(other, read(started), stop).to_vec();
+        failed.push(mir::Statement::Evaluate(mir::Expression::Taken(call(index), None)));
+        let full = mir::Expression::And(
+            Box::new(compare(mir::Binary::Greater, read(at_once), mir::Expression::Int(0))),
+            Box::new(compare(mir::Binary::GreaterOrEqual, read(running), read(at_once))),
+        );
+        let starts = vec![
+            when(full, vec![set(ended, mir::Expression::Bool(false)), mir::Statement::Break(0)]),
+            mir::Statement::Evaluate(mir::Expression::Begin(call(index))),
+            set(started, compare(mir::Binary::Add, read(started), mir::Expression::Int(1))),
+        ];
+        let turn = vec![
+            when(compare(mir::Binary::GreaterOrEqual, read(index), read(started)), starts),
+            mir::Statement::If {
+                condition: mir::Expression::Poll(call(index)),
+                then: vec![when(mir::Expression::Failed(call(index)), failed)],
+                otherwise: vec![
+                    set(running, compare(mir::Binary::Add, read(running), mir::Expression::Int(1))),
+                    set(ended, mir::Expression::Bool(false)),
+                ],
+            },
+        ];
+        let mut round = vec![set(running, mir::Expression::Int(0)), set(ended, mir::Expression::Bool(true))];
+        round.extend(each(index, read(count), turn));
+        round.push(when(read(ended), vec![mir::Statement::Break(0)]));
+        round.push(mir::Statement::Evaluate(mir::Expression::Pause));
+        let rounds = mir::Statement::Loop {
+            condition: mir::Expression::Bool(true),
+            body: round,
+            step: Vec::new(),
+            test_first: true,
+        };
+        let statements = vec![
+            set(count, mir::Expression::Count(Box::new(read(list)))),
+            set(started, mir::Expression::Int(0)),
+            rounds,
+            mir::Statement::Return(Some(mir::Expression::Bool(true))),
+        ];
+        let mut locals = vec![Type::Int; 8];
+        locals[list] = Type::List(Type::Async.element());
+        locals[ended] = Type::Bool;
+
+        self.task(body, "driven", 2, locals, Type::Bool, statements)
+    }
+
+    /// An `async` function the compiler writes.
+    fn task(
+        &self,
+        body: &Body<'_>,
+        name: &str,
+        parameters: usize,
+        locals: Vec<Type>,
+        returns: Type,
+        statements: Vec<mir::Statement>,
+    ) -> mir::FunctionId {
+        let number = body.tables.number_function();
+        let function = mir::Function {
+            name: format!("{name}${}", number.0).into_bytes(),
+            parameters,
+            locals,
+            returns: Some(returns),
+            asynchronous: true,
+            yields: None,
+            body: statements,
+        };
+        body.tables.write_function(number, function);
+
+        number
+    }
+}
