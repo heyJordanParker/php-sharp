@@ -34,7 +34,9 @@ public class Order
     public Order itself() => this;
 
     // Calls plain PHP no `extern` declares, so it may have every effect and carries its result alone.
-    public Function<int()> counter() => Order.counted(Arr.isList([1]) ? 1 : 0);
+    public Function<int()> counter() => Order.counted(Arr.isList(Order.entries()) ? 1 : 0);
+
+    private static Map<int, int> entries() => [0: 1];
 
     static Function<int()> counted(int start) => () => start;
 }

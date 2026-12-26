@@ -16,7 +16,9 @@ public class Dictionary : ValueList<Level>
         public int id { get; },
         [Field]
         string? note = null,
-    ) {}
+    ) {
+        this.balance += 0;
+    }
 
     public void touch() {}
 
