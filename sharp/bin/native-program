@@ -6726,6 +6726,9 @@ public class Commands
         this.console.writeLine(`${pair == swapped} ${pair != swapped} ${pair == [2, 1]}`);
         Set<int>|int either = [2, 1];
         this.console.writeLine(`${either == pair} ${either == 1} ${pair != either}`);
+        Map<Set<int>, string> names = [pair: "pair", [3]: "three"];
+        names[[5, 4]] = "nine";
+        this.console.writeLine(`${names[swapped] ?? "none"} ${names[[4, 5]] ?? "none"} ${names[[1]] ?? "none"}`);
         const read = Int.parse("-007f", 16).unwrap();
         const unread = Int.parse("12abc").ok() ?? 0;
         this.console.writeLine(`${read} ${unread}`);
