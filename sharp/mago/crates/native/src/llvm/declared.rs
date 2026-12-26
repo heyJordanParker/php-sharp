@@ -27,6 +27,9 @@ use crate::mir::Type;
 /// The method the front names a class's maker, which a `new` of its name runs.
 pub(super) const MAKES: &[u8] = b"new object";
 
+/// The method the front names the maker that runs no constructor, which `sharp/runtime` calls by this name.
+const BARE: &[u8] = b"bare object";
+
 /// The classes PHP itself declares to be thrown.
 const THROWN_BY_PHP: [&[u8]; 30] = [
     b"Exception",
@@ -109,7 +112,8 @@ pub(super) fn wrappers(program: &Program) -> Vec<Wrapper> {
             return None;
         }
         // What makes an object is called by name with the constructor's arguments, so the wrapper makes the object.
-        let taken = if method == MAKES { &taken[1..] } else { taken };
+        let makes = method == MAKES || method == BARE;
+        let taken = if makes { &taken[1..] } else { taken };
         let signature = signatures.get(&place).copied();
         let parameters = signature.map_or(&[][..], Vec::as_slice);
         // The object a method is called on comes before its parameters.
@@ -123,11 +127,7 @@ pub(super) fn wrappers(program: &Program) -> Vec<Wrapper> {
         }
         let required = parameters.iter().rposition(|held| held.default.is_none()).map_or(0, |last| last + 1);
         let least = if signature.is_some() { first + required } else { taken.len() };
-        let id = if method == MAKES {
-            Some(ClassId(program.classes.iter().position(|held| held.name == class)?))
-        } else {
-            None
-        };
+        let id = if makes { Some(ClassId(program.classes.iter().position(|held| held.name == class)?)) } else { None };
         // A wrapper for each count of arguments a call may give, which passes the default of each it leaves out.
         let written = |count: usize| {
             let arguments = taken.iter().enumerate().filter_map(|(index, kind)| {
@@ -190,7 +190,7 @@ pub(super) fn wrappers(program: &Program) -> Vec<Wrapper> {
             class: class.to_vec(),
             method: method.to_vec(),
             place,
-            instance: signature.is_some() && method != MAKES && first == 1,
+            instance: signature.is_some() && !makes && first == 1,
             functions: (least..=taken.len()).map(written).collect(),
             signature,
         })
