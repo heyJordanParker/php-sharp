@@ -16,7 +16,9 @@ module : Sharp.Tests.Testing
 
 public final class FakeLoggerAndGlobalsTests
 {
-    public FakeLoggerAndGlobalsTests(private PhpGlobals system) {}
+    public FakeLoggerAndGlobalsTests(
+        private PhpGlobals system,
+    ) {}
 
     [Test]
     public void aFakeLoggerKeepsEachRecordAsTheLoggerBuildsIt()

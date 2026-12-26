@@ -13,7 +13,9 @@ module : Sharp.Tests.Data
 
 public final class CacheTests
 {
-    public CacheTests(private Cache cache) {}
+    public CacheTests(
+        private Cache cache,
+    ) {}
 
     [Test]
     public async void incrementOfAValueThatIsNoNumberThrowsAndKeepsTheValue()

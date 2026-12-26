@@ -22,9 +22,13 @@ public final class IntTests
     [Test]
     public void parseSaysWhyATextWritesNoInt()
     {
-        Expect.that(IntTests.refusal("9223372036854775808", 10)
-            == "Int.parse: \"9223372036854775808\" is out of range for an int");
-        Expect.that(IntTests.refusal(" 7", 10) == "Int.parse: \" 7\" is not an int: remove its spaces with trim() first");
+        Expect.that(
+            IntTests.refusal("9223372036854775808", 10)
+            == "Int.parse: \"9223372036854775808\" is out of range for an int",
+        );
+        Expect.that(
+            IntTests.refusal(" 7", 10) == "Int.parse: \" 7\" is not an int: remove its spaces with trim() first",
+        );
         Expect.that(IntTests.refusal("2", 2) == "Int.parse: \"2\" is not an int in base 2");
     }
 
@@ -32,9 +36,10 @@ public final class IntTests
     public void parseThrowsForARadixOutside2To36()
     {
         for (const radix of [1, 37]) {
-            const refused = Expect.throws<ValueError>(() => {
-                Int.parse("1", radix).ok();
-            });
+            const refused =
+                Expect.throws<ValueError>(() => {
+                    Int.parse("1", radix).ok();
+                });
 
             Expect.that(refused.getMessage() == `Int.parse takes a base from 2 to 36, and ${radix} is not one.`);
         }

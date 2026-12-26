@@ -12,12 +12,14 @@ public final class SortedCollectionTests
     {
         const map = new SortedMap<int, int>();
 
-        const first = Expect.throws<InvalidOperationException>(() => {
-            map.first();
-        });
-        const last = Expect.throws<InvalidOperationException>(() => {
-            map.last();
-        });
+        const first =
+            Expect.throws<InvalidOperationException>(() => {
+                map.first();
+            });
+        const last =
+            Expect.throws<InvalidOperationException>(() => {
+                map.last();
+            });
 
         Expect.that(first.getMessage() == "The map is empty.");
         Expect.that(last.getMessage() == "The map is empty.");
@@ -28,12 +30,14 @@ public final class SortedCollectionTests
     {
         const set = new SortedSet<int>();
 
-        const first = Expect.throws<InvalidOperationException>(() => {
-            set.first();
-        });
-        const last = Expect.throws<InvalidOperationException>(() => {
-            set.last();
-        });
+        const first =
+            Expect.throws<InvalidOperationException>(() => {
+                set.first();
+            });
+        const last =
+            Expect.throws<InvalidOperationException>(() => {
+                set.last();
+            });
 
         Expect.that(first.getMessage() == "The set is empty.");
         Expect.that(last.getMessage() == "The set is empty.");
