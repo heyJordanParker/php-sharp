@@ -34,7 +34,7 @@ An agent builds a fresh checkout of a large project. It takes 34.5 s, 24.2 s of 
 
 **Root cause:** decision 057 proves laws with Lean, "Lean stays underneath". The Module's Precedent is Dafny, which gives each law to a solver, a program made to find such answers alone.
 **Also causes:** the build holds 1,360 MB while it waits. Lean's files are 129 MB of the download. A true law stays unproven. Searched: every design here and the Board, for "Lean".
-**Proof:** 817 of the same laws, given to the solver cvc5: 0.20 to 0.22 s on Linux, 0.23 to 0.28 s on the Mac, all proven. Given to Lean: 24.2 s..
+**Proof:** 817 of the same laws, given to the solver cvc5: 0.20 to 0.22 s on Linux, 0.23 to 0.28 s on the Mac, all proven. Given to Lean: 24.2 s.
 **Decided by:** the language owner.
 
 ## Why
