@@ -167,8 +167,19 @@ impl<'lowering> Lowering<'lowering, '_> {
             let is_key = self.attribute_of(&property.attributes, ENTITY_KEY).is_some() || primary.contains(&name);
             let column =
                 self.attribute_argument(&property.attributes, ENTITY_COLUMN, b"name").unwrap_or_else(|| name.clone());
-            let cases = if json { Vec::new() } else { self.cases_of(line, &bare, &column) };
-            let fields = if json {
+            // A struct with a backing type is one column, named as the property, which holds its `value`.
+            let backing = self
+                .named_class(&bare)
+                .filter(|class| !json && !ONE_COLUMN.iter().any(|one| one.as_bytes() == class.original_name.as_bytes()))
+                .and_then(|class| Some((class.original_name.as_bytes(), class.struct_backing_type.clone()?)));
+            let is_backed = backing.is_some();
+            let cases = if json || is_backed { Vec::new() } else { self.cases_of(line, &bare, &column) };
+            let fields = if let Some((class, backing)) = backing {
+                let held = TUnion::from_atomic(backing);
+                let value = (column.clone(), class, b"value".to_vec(), &held);
+
+                vec![self.column_field(line, &value)]
+            } else if json {
                 Vec::new()
             } else if cases.is_empty() {
                 let fields = self.fields_of(&bare, &column);
@@ -186,7 +197,9 @@ impl<'lowering> Lowering<'lowering, '_> {
             let json = self.boolean(line, json);
             let fields = self.list_value(line, &fields);
             let cases = self.list_value(line, &cases);
-            columns.push(self.list_value(line, &[declaring, property, column, r#type, is_key, json, fields, cases]));
+            let is_backed = self.boolean(line, is_backed);
+            let written = [declaring, property, column, r#type, is_key, json, fields, cases, is_backed];
+            columns.push(self.list_value(line, &written));
         }
 
         let unstored = match unstored {
