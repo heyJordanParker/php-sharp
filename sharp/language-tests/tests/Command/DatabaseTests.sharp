@@ -436,6 +436,53 @@ public class M20261222130134_AddTables : Migration
     }
 
     [Test]
+    public async void aNewAppThatBindsMigrationsAddsAndAppliesItsFirst()
+    {
+        const project =
+            await this.projects.create("database-first", [
+                "app/Module.sharp": DatabaseTests.MODULE,
+                "app/Query.sharp": DatabaseTests.QUERY,
+                "app/Data/Word.sharp": `namespace App.Data;
+
+import Sharp.Data.Key;
+import Sharp.Data.Table;
+
+[Table("words")]
+public class Word
+{
+    [Key]
+    public late int id { get; private set; }
+
+    public string text { get; set; } = "";
+}
+`,
+                "app/Data/AppData.sharp": `namespace App.Data;
+
+import Sharp.Data.Database;
+import Sharp.Data.DbContext;
+import Sharp.Data.DbSet;
+
+public class AppData : DbContext
+{
+    public AppData(Database database) : super(database) { }
+
+    public DbSet<Word> words => this.set<Word>();
+}
+`,
+            ]);
+
+        const added = await project.sharp(["migrations", "add", "First"]);
+        Expect.that(added.exitCode == 0);
+        Expect.that(await this.files.exists(project.path("app/Migrations/ModelSnapshot.sharp")));
+        const updated = await project.sharp(["database", "update"]);
+
+        Expect.that(updated.exitCode == 0);
+        const tables = "SELECT group_concat(name) FROM sqlite_master WHERE name = 'words'";
+        Expect.that(await this.query(project, tables) == "words");
+        await project.remove();
+    }
+
+    [Test]
     public async void updateWithNoMigrationsInTheModuleIsRefusedAndLeavesNoFile()
     {
         const project =
