@@ -55,7 +55,13 @@ pub(super) fn is_runtime_class(name: &[u8]) -> bool {
     [
         b"ArrayIterator".as_slice(),
         b"ArrayObject",
+        b"CallbackFilterIterator",
+        b"EmptyIterator",
         b"Fiber",
+        b"InfiniteIterator",
+        b"IteratorIterator",
+        b"LimitIterator",
+        b"NoRewindIterator",
         b"ReflectionClass",
         b"ReflectionFunction",
         b"ReflectionMethod",

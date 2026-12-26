@@ -13,6 +13,7 @@ use std::sync::PoisonError;
 use std::sync::RwLock;
 
 use crate::classes::array_object;
+use crate::classes::dual_iterator;
 use crate::classes::fiber;
 use crate::classes::fixed_array;
 use crate::classes::heap;
@@ -300,6 +301,20 @@ static NAMES: LazyLock<RwLock<Names>> = LazyLock::new(|| {
     for (class, above) in heaps {
         names.declare_built_in(class);
         let above = names.listed(&above.iter().map(|name| name.to_vec()).collect::<Vec<_>>());
+        names.classes.entry(folded(class.name)).or_default().above = above;
+    }
+    let over = [
+        &dual_iterator::EACH_CLASS,
+        &dual_iterator::FILTERED_CLASS,
+        &dual_iterator::LIMITED_CLASS,
+        &dual_iterator::INFINITE_CLASS,
+        &dual_iterator::UNREWOUND_CLASS,
+        &dual_iterator::EMPTY_CLASS,
+    ];
+    for class in over {
+        names.declare_built_in(class);
+        let above = [b"Iterator".as_slice(), b"Traversable"].map(<[u8]>::to_vec);
+        let above = names.listed(&above);
         names.classes.entry(folded(class.name)).or_default().above = above;
     }
     for (name, call) in heap::QUEUE_METHODS {
