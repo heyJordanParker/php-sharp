@@ -19,7 +19,7 @@ fn cores() -> usize {
 fn every_core_holds_and_lets_go_of_the_objects_a_list_shares() {
     let shared = Text::new(b"shared".to_vec());
     let items = List::new(vec![shared.clone(); ITEMS]);
-    let lengths: Vec<AtomicUsize> = (0..ITEMS).map(|_| AtomicUsize::new(0)).collect();
+    let lengths: Vec<AtomicUsize> = std::iter::repeat_with(|| AtomicUsize::new(0)).take(ITEMS).collect();
 
     let item = |index: usize| {
         let held = items.clone();
