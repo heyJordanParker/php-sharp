@@ -6662,6 +6662,7 @@ public class Commands
         this.console.writeLine(`${second.toText()}`);
         const back = second.toList();
         this.console.writeLine(`${back.count()} ${back[0]} ${back[1]}`);
+        this.console.writeLine(letters[1].toCharacter());
     }
 }
 SHARP
@@ -6670,6 +6671,7 @@ SHARP
 diff - listbytes.out <<'OUTPUT'
 hi
 2 104 105
+i
 OUTPUT
 echo "The native program's list bytes ran as expected."
 }
