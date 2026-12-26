@@ -107,6 +107,7 @@ fn text(name: &[u8], arguments: usize) -> Option<Builtin> {
         b"mb_str_pad" => ("sharp_mb_str_pad", &[TEXT, INT, TEXT, INT, TEXT], TEXT, false),
         b"mb_str_split" => ("sharp_mb_str_split", &[TEXT, INT, TEXT], TEXTS, false),
         b"mb_ord" => ("sharp_mb_ord", &[TEXT, TEXT], INT, true),
+        b"mb_chr" => ("sharp_mb_chr", &[INT, TEXT], TEXT, false),
         b"substr" if arguments == 2 => ("sharp_substr_from", &[TEXT, INT], TEXT, false),
         b"substr" => ("sharp_substr", &[TEXT, INT, INT], TEXT, false),
         b"str_repeat" => ("sharp_str_repeat", &[TEXT, INT], TEXT, false),
