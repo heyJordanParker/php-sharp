@@ -110,6 +110,22 @@ pub(crate) fn map_set(map: &str, key: &str, value: &str) -> String {
     found(map, key, &then)
 }
 
+/// The `Map` `map` with each entry of `more` set in turn.
+pub(crate) fn map_merge(map: &str, more: &str, key: &str, value: &str) -> String {
+    let sort = format!("(Map {key} {value})");
+    let set = map_set("map.base", "(seq.nth (Map.keys map.more) map.next)", "(seq.nth (Map.values map.more) map.next)");
+
+    recursive(
+        |function| {
+            format!(
+                "(define-fun-rec {function} ((map.base {sort}) (map.more {sort}) (map.next Int)) {sort} \
+                 (ite (>= map.next (seq.len (Map.keys map.more))) map.base ({function} {set} map.more (+ map.next 1))))"
+            )
+        },
+        |function| format!("({function} {map} {more} 0)"),
+    )
+}
+
 /// That no two keys of the `Map` `map` are equal.
 pub(crate) fn map_distinct(map: &str) -> String {
     format!(

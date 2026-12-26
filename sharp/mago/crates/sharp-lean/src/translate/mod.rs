@@ -1437,17 +1437,6 @@ impl Translator<'_, '_> {
             method.return_type_hint.as_ref().map_or_else(|| "Unit".to_owned(), |hint| body.r#type(&hint.hint));
 
         body.returns.clone_from(&returns);
-        // A method a subclass replaces is, on any value of the class, a function nothing is known of.
-        let declared = self.checked.types().member_declaration(word(full), word(method.name.value));
-        if declared.kind == (DeclarationKind::Method { overridable: true })
-            && reading.is_none()
-            && receiver.is_none()
-            && self.checked.types().class_declaration(word(full)).kind != DeclarationKind::Interface
-        {
-            let text = format!("(declare-fun {key} ({}) (Res {returns}))", sorts_of(&parameters));
-            self.declare(body, key, method.name.span, text, Role::Definition);
-            return;
-        }
         if !matches!(method.body, MethodBody::Abstract(_)) {
             if method.condition.is_some() {
                 body.when(method.condition);
@@ -1939,12 +1928,8 @@ impl Translator<'_, '_> {
                 if facts.iter().any(|fact| fact.statement == statement) {
                     continue;
                 }
-                let arguments: Vec<String> = (1..=*arity).map(|place| format!("«$a{place}»")).collect();
-                let premise = if arguments.is_empty() {
-                    statement.clone()
-                } else {
-                    format!("(∀ {}, {statement} {})", arguments.join(" "), arguments.join(" "))
-                };
+                let _ = arity;
+                let premise = names::member(&statement, b"$all");
                 facts.push(Fact {
                     name: format!("«$h{}»", facts.len() + 1),
                     statement,
@@ -2035,9 +2020,18 @@ impl Translator<'_, '_> {
     /// Declares the law statement `statement` under `key`.
     fn push_statement(&mut self, key: String, span: Span, statement: LawStatement) {
         self.translation.declarations.push(Declaration {
+            text: {
+                let every = names::member(&key, b"$all");
+                let claim = if statement.binders.is_empty() {
+                    key.clone()
+                } else {
+                    let applied = std::iter::once(key.clone()).chain(statement.parameters.iter().cloned()).collect::<Vec<_>>();
+                    format!("(forall ({}) {})", statement.binders.join(" "), smt::apply(&applied))
+                };
+                format!("{}\n(define-fun {every} () Bool {claim})", statement.text)
+            },
             key,
             span,
-            text: statement.text,
             uses: statement.uses,
             unmodeled: statement.unmodeled,
             role: Role::Definition,

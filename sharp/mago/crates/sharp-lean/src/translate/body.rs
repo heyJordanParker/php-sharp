@@ -806,6 +806,10 @@ impl<'body, 'program> Body<'body, 'program> {
             (None, Some(to_held)) => format!("(some {})", self.coerce(term, from, to_held)),
             (Some(from_held), None) => self.coerce(format!("(val {term})"), from_held, to),
             (None, None) => match (from.strip_prefix('«'), to.strip_prefix('«')) {
+                (Some(_), Some(_)) if self.extends(from, to).is_some() => {
+                    let (class, parent) = self.extends(from, to).unwrap();
+                    self.upcast(Span::dummy(0, 0), term, class, parent)
+                }
                 (Some(_), Some(_)) => {
                     let view = format!("{from}.«as {}»", to.replace(['«', '»'], ""));
                     let answers = self.answers(&view, from, to);
@@ -830,29 +834,31 @@ impl<'body, 'program> Body<'body, 'program> {
         for member in self.reach.members(interface) {
             let name = String::from_utf8_lossy(member.as_bytes()).into_owned();
             let asked = names::member(&names::full_name(self.reached_name(interface).as_bytes()), member.as_bytes());
-            let own = names::member(&names::full_name(self.reached_name(class).as_bytes()), member.as_bytes());
-            let place = format!("{}.{name}", names::short_name(self.reached_name(class).as_bytes()));
             let declaration = self.checked.types().member_declaration(class, word(member.as_bytes()));
+            let declaring = declaration.class;
+            let own = names::member(&names::full_name(self.reached_name(declaring).as_bytes()), member.as_bytes());
+            let of = self.upcast(Span::dummy(0, 0), "«$of»".to_owned(), class, declaring);
+            let place = format!("{}.{name}", names::short_name(self.reached_name(class).as_bytes()));
             let value = format!("({view} «$of»)");
             let mut binders = vec![format!("(«$of» {from})")];
             let axiom = match declaration.kind {
-                DeclarationKind::Method { overridable: false } if self.reach.method(class, member.as_bytes()).is_some() => {
-                    let sorts = self.parameter_sorts(class, member.as_bytes());
+                DeclarationKind::Method { overridable: false } if self.reach.method(declaring, member.as_bytes()).is_some() => {
+                    let sorts = self.parameter_sorts(declaring, member.as_bytes());
                     let mut passed = String::new();
                     for (position, sort) in sorts.iter().enumerate() {
                         binders.push(format!("(«$a{position}» {sort})"));
                         passed.push_str(&format!(" «$a{position}»"));
                     }
-                    format!("(= ({asked} {value}{passed}) ({own} «$of»{passed}))")
+                    format!("(= ({asked} {value}{passed}) ({own} {of}{passed}))")
                 }
-                DeclarationKind::Property { .. } if self.reach.method(class, member.as_bytes()).is_some() => {
-                    format!("(match ({own} «$of») (((ok «$held») (= ({asked} {value}) «$held»)) (thrown true)))")
+                DeclarationKind::Property { .. } if self.reach.method(declaring, member.as_bytes()).is_some() => {
+                    format!("(match ({own} {of}) (((ok «$held») (= ({asked} {value}) «$held»)) (thrown true)))")
                 }
-                DeclarationKind::Property { .. } => format!("(= ({asked} {value}) ({own} «$of»))"),
+                DeclarationKind::Property { .. } => format!("(= ({asked} {value}) ({own} {of}))"),
                 _ => continue,
             };
             self.uses(interface, &asked, place.clone());
-            self.uses(class, &own, place);
+            self.uses(declaring, &own, place);
             answers.push_str(&format!(
                 "\u{1}(assert (forall ({}) (! {axiom} :pattern ({value}))))\u{2}",
                 binders.join(" ")
@@ -860,6 +866,28 @@ impl<'body, 'program> Body<'body, 'program> {
         }
 
         answers
+    }
+
+    fn implemented(&mut self, interface: Word, method: &[u8]) {
+        for class in self.reach.implementing(interface) {
+            let declaring = self.checked.types().member_declaration(class, word(method)).class;
+            if self.reach.method(declaring, method).is_none() {
+                continue;
+            }
+            let name = String::from_utf8_lossy(method);
+            let own = names::member(&names::full_name(self.reached_name(declaring).as_bytes()), method);
+            let place = format!("{}.{name}", names::short_name(self.reached_name(declaring).as_bytes()));
+            self.uses(declaring, &own, place);
+        }
+    }
+
+    /// The classes the sorts `from` and `to` name, when `to` is a class above `from`.
+    fn extends(&self, from: &str, to: &str) -> Option<(Word, Word)> {
+        let named = self.named.borrow();
+        let (class, parent) = (*named.get(from)?, *named.get(to)?);
+        let kind = self.checked.types().class_declaration(parent).kind;
+
+        (kind == DeclarationKind::Class).then_some((class, parent))
     }
 
     /// The solver's sort of a value of `r#type`.
@@ -2379,7 +2407,14 @@ impl<'body, 'program> Body<'body, 'program> {
                 let receiver = self.value(call.object);
                 return self.call(expression, declaring, read, method, Some(receiver), Some(&call.argument_list));
             }
-            DeclarationKind::Method { .. } => {}
+            DeclarationKind::Method { overridable: true }
+                if self.checked.types().class_declaration(word(class)).kind == DeclarationKind::Interface =>
+            {
+                self.implemented(class, target.name.as_bytes());
+            }
+            DeclarationKind::Method { overridable: true } => {
+                return self.overridable(expression, class, target.name.as_bytes());
+            }
             _ => return self.unmodeled(expression.span(), "a call of a function value".to_owned(), issues::LAMBDA),
         }
 
@@ -2649,8 +2684,9 @@ impl<'body, 'program> Body<'body, 'program> {
                 }
                 ArrayElement::Variadic(spread) if map.is_none() => map = Some(self.value(spread.value)),
                 ArrayElement::Variadic(spread) => {
-                    let what = "a spread after a Map literal's entry".to_owned();
-                    return self.unmodeled(spread.value.span(), what, issues::ARGUMENT);
+                    let more = self.value(spread.value);
+                    let held = map.unwrap_or_else(empty);
+                    map = Some(smt::map_merge(&held, &more, &key, &value));
                 }
                 element => unreachable!(
                     "the checker accepts a Map literal of entries and spreads of Maps, not {:?}",
@@ -2901,7 +2937,8 @@ impl<'body, 'program> Body<'body, 'program> {
                 }
                 None => {
                     self.reads(below);
-                    format!("({upcast}).{}", names::identifier(field.as_bytes()))
+                    let child = names::full_name(self.reached_name(below).as_bytes());
+                    format!("({} {upcast})", names::member(&child, field.as_bytes()))
                 }
             };
             below = parent;

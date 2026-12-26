@@ -312,7 +312,21 @@ impl Lean {
             };
         }
 
-        if std::env::var_os("SHARP_SMT").is_some() {
+        if let Some(folder) = std::env::var_os("SHARP_SMT") {
+            let program = Program::new(&translations);
+            let laws = Laws::new(&translations);
+            for translation in &translations {
+                for law in translation.laws.iter().filter(|law| law.test.is_none()) {
+                    let refusals = refused(law, &program, &laws, errored);
+                    if !refusals.is_empty() {
+                        let name = names::unescaped(&law.statement);
+                        let _ = fs::write(std::path::Path::new(&folder).join(format!("{name}.refused")), "");
+                        for issue in refusals {
+                            report(&mut issues, translation, issue);
+                        }
+                    }
+                }
+            }
             return Ok(Checked { issues, outcomes_kept: true });
         }
 

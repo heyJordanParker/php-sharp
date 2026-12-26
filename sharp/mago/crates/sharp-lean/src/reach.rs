@@ -151,6 +151,8 @@ pub struct Reach {
     cases: HashMap<Word, Vec<Word>>,
     /// The members each interface declares or inherits, by the interface's key.
     members: HashMap<Word, Vec<Word>>,
+    /// The PHP# classes that implement each interface, by the interface's key.
+    implementing: HashMap<Word, Vec<Word>>,
     /// The interfaces each reached class names in its own header, by the class's key, each by its full name, in name
     /// order.
     interfaces: HashMap<Word, Vec<Word>>,
@@ -522,9 +524,24 @@ impl Reach {
             members.sort_unstable_by(|left, right| left.as_bytes().cmp(right.as_bytes()));
             members.dedup();
             reach.members.insert(codebase.class_key(interface.name), members);
+            let mut implementing: Vec<Word> = codebase
+                .all_class_like_descendants
+                .get(&codebase.class_key(interface.name))
+                .into_iter()
+                .flatten()
+                .filter_map(|descendant| codebase.get_class_like(*descendant))
+                .filter(|class| class.kind.is_class() && class.flags.is_sharp())
+                .map(|class| class.original_name)
+                .collect();
+            implementing.sort_unstable_by(|left, right| left.as_bytes().cmp(right.as_bytes()));
+            reach.implementing.insert(codebase.class_key(interface.name), implementing);
         }
 
         reach
+    }
+
+    pub(crate) fn implementing(&self, interface: Word) -> Vec<Word> {
+        self.implementing.get(&self.class_key(interface)).cloned().unwrap_or_default()
     }
 
     /// The members the interface `interface` declares or inherits that a law reaches.
