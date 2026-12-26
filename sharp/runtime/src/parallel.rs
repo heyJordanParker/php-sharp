@@ -133,6 +133,7 @@ pub unsafe fn each(count: usize, threads: usize, alone: Duration, run: &dyn Fn(u
 
             worker.ok()
         };
+        #[expect(clippy::needless_collect, reason = "every thread starts before the caller takes its first item")]
         let workers: Vec<_> = (1..threads.min(count - taken)).filter_map(spawn).collect();
         work();
 
