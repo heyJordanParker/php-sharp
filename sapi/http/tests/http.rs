@@ -843,6 +843,12 @@ fn saves_that_fill_opcache_move_the_server_to_a_new_process() {
     let project = Project::new("full-opcache", &[("app/Probe.php", probe), ("app/Web.sharp", &index(0))]);
     project.write("cache.php", &cached_array(0));
     project.write(
+        "vendor/autoload.php",
+        "<?php\n\nrequire_once dirname(__DIR__) . '/app/Probe.php';\n\
+         require_once __DIR__ . '/composer/autoload_real.php';\n\
+         require_once __DIR__ . '/heyjordanparker/php-sharp-composer/autoload.php';\n",
+    );
+    project.write(
         "ini/opcache.ini",
         "opcache.enable_cli=1\nopcache.memory_consumption=32\nopcache.file_update_protection=0\nopcache.jit=disable\n",
     );
