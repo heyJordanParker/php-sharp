@@ -49,7 +49,6 @@ use mago_syntax::cst::Property;
 use mago_syntax::cst::PropertyItem;
 use mago_syntax::cst::Statement;
 use mago_syntax::cst::StaticPropertyAccess;
-use mago_syntax::cst::TraitUseSpecification;
 use mago_syntax::cst::Try;
 use mago_syntax::cst::UnaryPostfixOperator;
 use mago_syntax::cst::UnaryPrefixOperator;
@@ -91,6 +90,7 @@ mod scope;
 mod script;
 mod set_hook;
 mod switch;
+mod traits;
 mod unset;
 
 pub use attributes::Attribute;
@@ -153,7 +153,9 @@ pub fn lower(
     }
 
     let late = guarded::expand(&arena, &read, &mut classes, &places, &runs);
+    let running = guarded::running(&classes, &read, &runs);
     extended::adopt(&mut classes);
+    traits::adapt(&arena, &mut classes)?;
     let mut front = Front {
         file: "",
         class: 0,
@@ -192,6 +194,7 @@ pub fn lower(
         writing_hook: None,
         late,
         compiled_declarations: HashMap::default(),
+        running,
     };
     // The first function may be asked for by its class's last part, when one class has it.
     let by_last = || front.classes.iter().position(|declared| declared.name.eq_ignore_ascii_case(class));
@@ -517,6 +520,8 @@ struct Front<'program> {
     late: HashSet<Vec<u8>>,
     /// The hash of each declaration of a text that the program compiled, by the place of its left brace.
     compiled_declarations: HashMap<u32, u64>,
+    /// What ends the compiled name of each class whose file its first use runs.
+    running: HashMap<usize, Vec<u8>>,
 }
 
 /// The locals of the function being written.
@@ -907,6 +912,7 @@ impl<'program> Front<'program> {
                 let parent = self.classes[used.declared].parent.and_then(|parent| self.class_named(parent));
                 let parent = parent.map_or_else(Vec::new, |parent| self.classes[parent].full.to_vec());
                 let restricted = self.restricted(used.declared);
+                name.extend_from_slice(self.running.get(&used.declared).map_or(&[][..], Vec::as_slice));
 
                 mir::Class {
                     json: None,
@@ -1860,9 +1866,6 @@ impl<'program> Front<'program> {
             self.enter((declared, text));
             match member {
                 ClassLikeMember::TraitUse(used) => {
-                    if !matches!(used.specification, TraitUseSpecification::Abstract(_)) {
-                        return self.refuse(member, "A trait whose methods are renamed or picked");
-                    }
                     if used.trait_names.iter().any(|name| self.class_at(name).is_none()) {
                         return self.refuse(member, "A trait no file declares");
                     }
@@ -3499,6 +3502,15 @@ impl<'program> Front<'program> {
     }
 
     fn value(&mut self, body: &mut Body, expression: &Expression<'_>) -> Result<Value, Unsupported> {
+        let loads = self.loads(expression);
+        let (value, kind) = self.value_loaded(body, expression)?;
+        let value = loads.into_iter().rfold(value, |then, load| mir::Expression::Then(Box::new(load), Box::new(then)));
+
+        Ok((value, kind))
+    }
+
+    /// The expression's value, once the files of the class it names have run.
+    fn value_loaded(&mut self, body: &mut Body, expression: &Expression<'_>) -> Result<Value, Unsupported> {
         if let Some((local, kind)) = body.held.get(&assign::place_of(expression)) {
             return Ok((mir::Expression::Local(*local), *kind));
         }

@@ -440,6 +440,7 @@ fn emit<'context>(
         "sharp_property",
         "sharp_property_isset",
         "sharp_new_of",
+        "sharp_load_class",
         "sharp_callable",
         "sharp_callable_method",
         "sharp_property_set",
@@ -575,8 +576,9 @@ fn emit<'context>(
             builder.build_call(declare_method, &arguments, "")?;
         }
         // A class of a file that does more than declare is declared when its first use runs the file.
-        // Such a class's name holds two marks, so it splits into three parts.
-        if program.classes.iter().any(|class| class.name.split(|byte| *byte == 1).count() > 2) {
+        // Such a class's name ends in the file, after its second mark.
+        let loaded = |name: &[u8]| name.contains(&2) || name.split(|byte| *byte == 1).count() > 2;
+        if program.classes.iter().any(|class| loaded(&class.name)) {
             let load = module.add_function("sharp_load_files", nothing.fn_type(&[pointer.into()], false), None);
             let require = module
                 .get_function("sharp_require")
