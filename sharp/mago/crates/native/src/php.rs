@@ -4116,6 +4116,14 @@ impl<'program> Front<'program> {
             let holds = self.truth(body, arguments[0])?;
             return Ok((mir::Expression::Given("sharp_assert", Type::Bool, vec![holds]), Type::Bool));
         }
+        if name == b"debug_backtrace" && arguments.len() <= 2 {
+            // With no options PHP's are `DEBUG_BACKTRACE_PROVIDE_OBJECT`, and no limit.
+            let mut passed = vec![mir::Expression::Int(1), mir::Expression::Int(0)];
+            for (at, argument) in arguments.iter().enumerate() {
+                passed[at] = self.value_of(body, argument, Type::Int)?;
+            }
+            return Ok((mir::Expression::Runtime("sharp_debug_backtrace", Type::Array, passed), Type::Array));
+        }
         // The functions that take any count of values get them as one array.
         let spread = match name.as_slice() {
             b"max" => Some(("sharp_php_max", Type::Mixed, 0)),
