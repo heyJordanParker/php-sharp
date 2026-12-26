@@ -21,9 +21,9 @@ This becomes the section `## Left out` of `Precedent.md`. It was made by going t
 
 ## A query
 
-- `Select` into another shape, `GroupBy`, `Join`, `SelectMany`, `Distinct`, `Union`, and `Average`. `Database.query` runs that SQL.
+- `Select` into another shape, `GroupBy`, `Join`, `SelectMany`, `Distinct`, `Union`, `Sum`, `Min`, `Max` and `Average`. `Database.query` and `Database.scalar` run that SQL.
 - `Single` and `Last`. `first` with a filter or the opposite order reads that row.
-- `Find`, which reads no row that is tracked. `filter` on the key reads the newest one.
+- `Find`, which reads no row that is tracked. `filter` on the key reads one, and `entry(…).reload()` brings its newest values.
 - `AsNoTracking`. Each entity a query gives is tracked.
 - `ThenInclude`, a filter in an `Include`, two lists in one query, and a split query. Each list has its own query.
 - A relation that loads when it is read. Reading one that no query loaded throws.
@@ -32,7 +32,7 @@ This becomes the section `## Left out` of `Precedent.md`. It was made by going t
 
 ## A save
 
-- `Attach`, `Update`, `Entry(…).Reload`, and `ChangeTracker.Clear`. A row is read before it is changed, and each query brings its newest values.
+- `Attach`, `Update`, and `ChangeTracker.Clear`. A row is read before it is changed.
 - A savepoint. A `transaction` in another runs in the open one.
 - An `ExecutionStrategy` of the app's own. `transaction` runs again after a conflict.
 - An event for each state change, and the interceptors for a command, a query's rows and a model.

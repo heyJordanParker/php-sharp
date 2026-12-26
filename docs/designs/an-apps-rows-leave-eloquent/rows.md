@@ -1,8 +1,24 @@
-# The eleven forms, as an app writes them
+# The nine forms, now and after
 
-## 1. A class that is one of several, in one table
+Each is a part of Entity Framework Core 10 as it stands today, with the page of its documentation. "Now" is what PHP# 0.24.216 makes a developer write.
 
-```csharp
+## 1. Several classes in one table
+
+One table holds a row for each platform an app connects to. A Stripe row and a Mailgun row have different columns.
+
+```csharp title="now: one class with every platform's columns, each nullable"
+[Table("integrations")]
+public class Integration
+{
+    [Key]
+    public late int id { get; private set; }
+    public string type { get; set; }
+    public string? stripeAccount { get; set; }
+    public string? mailgunDomain { get; set; }
+}
+```
+
+```csharp title="after: one class for each platform"
 [Table("integrations")]
 [Tag("type")]
 public abstract class Integration
@@ -12,133 +28,144 @@ public abstract class Integration
 }
 
 [Key("stripe")]                              // of Sharp
-public class StripeIntegration : Integration { … }
+public class StripeIntegration : Integration
+{
+    public string account { get; set; }
+}
 ```
 
 `data.integrations.toList()` gives each row as its own class. `filter(row => row is StripeIntegration)` and a `DbSet<StripeIntegration>` read one of them.
 
 **A family is one table.** Each class's own columns may hold null there, because another class's row has none. A row whose tag names no class throws a `FormatException` with the table and the name.
 
-## 2. A property stored as another type
+[Inheritance](https://learn.microsoft.com/en-us/ef/core/modeling/inheritance), table per hierarchy, its default.
 
-```csharp
-public struct Id<T> : int { }
+## 2. A value type in one column
 
-public Id<Domain> domainId { get; set; }
+```diff lang="csharp"
+- public int domainId { get; set; }            // any int fits, an order's id too
++ public struct Id<T> : int { }
++ public Id<Domain> domainId { get; set; }     // the column `domainId`
 ```
 
-A struct with a backing type is one column, named as the property. It works as a key that the database fills in, as a relation's key, in a lambda, and in `executeUpdate`.
+Now, `Id<Domain>` is stored in a column `domainId_value`. A struct with a backing type becomes one column, named as the property. It works as a key that the database fills in, as a relation's key, in a lambda, and in `executeUpdate`.
+
+[Value conversions](https://learn.microsoft.com/en-us/ef/core/modeling/value-conversions).
 
 ## 3. A column the database computes
 
-```csharp
-[ComputedColumnSql("amount - fee")]
-public late Decimal net { get; private set; }
+```diff lang="csharp"
+- public Decimal net => this.amount - this.fee;    // the formula a second time, beside the table's
++ [ComputedColumnSql("amount - fee")]
++ public late Decimal net { get; private set; }    // the database's value, after each save
 ```
 
-`net` holds the database's value after each save.
+Now, a settable `net` is written by each insert, and PostgreSQL refuses to write a generated column.
 
-## 4. A settable property that is stored nowhere
+[Computed columns](https://learn.microsoft.com/en-us/ef/core/modeling/generated-properties#computed-columns).
 
-```csharp
-[NotMapped]
-public FunnelTotals? totals { get; set; }
+## 4. A property in no table
+
+```diff lang="csharp"
++ [NotMapped]
+  public FunnelTotals? totals { get; set; }
 ```
 
-It is in no statement and no migration.
+Now, each settable property is a column. It is then in no statement and no migration.
 
-## 5. A connection kept between requests, with a value
+[Included and excluded properties](https://learn.microsoft.com/en-us/ef/core/modeling/entity-properties#included-and-excluded-properties).
 
-```csharp
-public class TenantRows : DbConnectionInterceptor
-{
-    public TenantRows(private Tenant tenant) { }
+## 5. A transaction with an isolation
 
-    public async void connectionOpened(Database database)
-    {
-        await database.scalar("SELECT set_config('app.tenant_id', ?, false)", [`${this.tenant.id}`]);
-    }
-}
+```diff lang="csharp"
+- await this.database.transaction(() => this.count(link));
++ await this.database.transaction(() => this.count(link), isolation: IsolationLevel.ReadCommitted);
 ```
 
-```csharp
-scoped PostgresDatabase(TenantRows rows) = new SystemPostgresDatabase(url, user, password, [rows]);
+Now, every transaction is serializable. Of 200 visits that raise one counter, 50 at a time, 25 are stored and 175 throw. At `ReadCommitted`, each waits for its turn on the row.
+
+- `Serializable`, the default: as if one transaction ran after another. One that conflicts runs again, up to five times.
+- `ReadCommitted`: each statement sees what is committed when it starts.
+- `Snapshot`: each statement sees what was committed when the transaction began. A page that reads an order and then its lines gets both from one moment. PostgreSQL and MySQL call it `REPEATABLE READ`.
+
+**A `transaction` inside another runs in the open one.** One that names another isolation than the open one throws an `InvalidOperationException`, because its body would lose what it asked for. .NET's `TransactionScope` does the same.
+
+On SQLite each level runs as serializable, because one writer at a time is all it has.
+
+[Transactions](https://learn.microsoft.com/en-us/ef/core/saving/transactions), `BeginTransaction(IsolationLevel)`.
+
+## 6. A saved row, read again
+
+```diff lang="csharp"
+  await this.database.execute("SELECT 1 FROM orders WHERE id = ? FOR UPDATE", [order.id]);
++ await data.entry(order).reload();
+  if (order.invoiceNumber == null) { … }
 ```
 
-**`connectionOpened` runs before the first statement of each scope,** on its connection alone, and before any statement that waits. The pool resets a connection that comes back, so the next request finds no value of this one.
+Now, a second query for the row gives the same object with its old values, so a request can't see what another one stored before it got the lock. `reload` reads the row by its key and sets each column's property, and the object counts as unchanged. An object that was only added stays as it is. A row that is gone throws an `InvalidOperationException` with the class and the key.
 
-## 6. A transaction at read committed
+[Accessing tracked entities](https://learn.microsoft.com/en-us/ef/core/change-tracking/entity-entries), `ReloadAsync`.
 
-```csharp
-await this.database.transaction(() => this.count(link), isolation: IsolationLevel.ReadCommitted);
+## 7. Rules that run though no column changed
+
+```diff lang="csharp"
++ data.entry(contact).state = EntityState.Modified;
+  await data.saveChanges();                        // the contact's rules run
 ```
 
-**Isolation follows .NET's `TransactionScope`.** A `transaction` inside another runs in the open one. One that names another isolation than the open one throws an `InvalidOperationException`, because its body would lose what it asked for. With none named, the outermost is serializable, as today.
-
-## 7. One snapshot around a whole read
-
-```csharp
-return await this.database.readTransaction(() => action.run(request));
-```
-
-**A read transaction runs its body once,** since it can't conflict and has nothing to take back. So the body may call anything. The database refuses a write in it, and `saveChanges` or `transaction` inside it throws first.
-
-**Inside another transaction it keeps its promise or throws:**
-
-- In a `readTransaction`, it runs in the open snapshot.
-- In a serializable `transaction`, it runs in the open one, whose reads already come from one moment, and sees what that one wrote.
-- In a `transaction` at `ReadCommitted`, it throws, because each read there comes from a moment of its own.
-
-## 8. A rule after a save, which may save again
-
-```csharp
-public async void savedChanges(DbContext context, TransactionChanges changes)
-{
-    for (const entry of changes.entries<Order>()) {
-        entry.entity.contact.revenue = await this.paidBy(entry.entity.contact);
-    }
-    await context.saveChanges();
-}
-```
-
-**`savedChanges` runs after a save that wrote or held a marked row, and not after an empty one.** That ends a chain of rules that each save again. `transactionCommitting` still runs once, before the commit, with every change of the chain.
-
-## 9. A row marked as changed
-
-```csharp
-data.entry(contact).state = EntityState.Modified;
-```
-
-Its rules run though no column differs.
+Now, `state` can only be read. A developer who changes a contact's custom field, which is a row of another table, can't start the contact's own rules.
 
 **A marked row writes only what differs.** Another call may have changed the other columns since the row was read, and writing all of them would undo that.
 
-## 10. A saved row, read again
+[Accessing tracked entities](https://learn.microsoft.com/en-us/ef/core/change-tracking/entity-entries), `EntityEntry.State`.
 
-```csharp
-const locked = await data.orders.fromSql("SELECT * FROM orders WHERE id = ? FOR UPDATE", [order.id]).first();
+## 8. A rule after a save
+
+```diff lang="csharp"
+  public class Totals : SaveChangesInterceptor
+  {
+      public async void savingChanges(DbContext context) { … }                             // before the rows are written
++     public async void savedChanges(DbContext context, TransactionChanges changes)        // after, in the same transaction
++     {
++         for (const entry of changes.entries<Order>()) {
++             entry.entity.contact.revenue = await this.paidBy(entry.entity.contact);
++         }
++         await context.saveChanges();
++     }
+  }
 ```
 
-`locked` is the object `order`, and it holds what the row holds now. So an app that asks `order.invoiceNumber == null` after the lock gets the true answer. The same query without the lock gives a link the `path` that a trigger wrote.
+Now, a rule that needs the stored rows, such as a sum over them, has no place. `savedChanges` may save again.
 
-**Each query brings the newest values into the objects the context already tracks,** those of an `include` too. For each column:
+**It runs after a save that wrote or held a marked row, and not after an empty one.** That ends a chain of rules that each save again. `transactionCommitting` still runs once, before the commit, with every change of the chain.
 
-- One the app hasn't changed takes the row's value, and counts as unchanged.
-- One the app changed keeps the app's value, and the next save writes it, as today.
+[Interceptors](https://learn.microsoft.com/en-us/ef/core/logging-events-diagnostics/interceptors), `SavedChanges`.
 
-Two values that PHP# calls equal, such as the `Decimal`s 1.5 and 1.50, are no change. An object that is marked as deleted stays as it is. When `transaction` runs its body again, the objects first go back to what they held before it, as today.
+## 9. A value on each request's connection
 
-**There is no `reload`,** since each query does its work. A lock can't be taken without the new values, so no app can forget the second step.
+```diff lang="csharp"
++ public class TenantRows : DbConnectionInterceptor
++ {
++     public TenantRows(private Tenant tenant) { }
++     public async void connectionOpened(Database database)
++     {
++         await database.scalar("SELECT set_config('app.tenant_id', ?, false)", [`${this.tenant.id}`]);
++     }
++ }
 
-## 11. A sum the build checks
-
-```csharp
-const paid = await data.orders
-    .filter(order => order.contactId == contact.id && order.status == OrderStatus.Paid)
-    .sum(order => order.total.cents);
+- scoped PostgresDatabase() = new SystemPostgresDatabase(url, user, password);
++ scoped PostgresDatabase(TenantRows rows) = new SystemPostgresDatabase(url, user, password, [rows]);
 ```
 
-`sum`, `min` and `max` take a lambda that names one column, and run over the rows that `toList` would give, query filters included. An empty set has the sum 0, and `null` as its `min` and `max`. A column that is null in a row leaves that row out. An `int` column's sum is an `int` on each database. A `Decimal` on SQLite throws, as in a filter, because SQLite stores it as text.
+Now, each request handler has to make that call itself before its first query. PostgreSQL's row-level security reads the value, so a handler that forgets it shows no rows, or another tenant's.
+
+**`connectionOpened` runs before the first statement of each scope,** on its connection alone, and before any statement that waits. The pool resets a connection that comes back, so the next request finds no value of this one.
+
+[Interceptors](https://learn.microsoft.com/en-us/ef/core/logging-events-diagnostics/interceptors), `DbConnectionInterceptor`.
+
+## What is left out
+
+`Precedent.md` names each part of Entity Framework Core 10 that `Sharp.Data` has not, with what a developer writes in its place: [left-out.md](left-out.md).
 
 ## How each is tested
 
@@ -147,9 +174,8 @@ Each on SQLite, MySQL and PostgreSQL where the database has it, as a `[Test]` of
 - **A family:** three classes in one table are stored, read as the base and as one of them, changed and removed. A row with an unknown tag throws.
 - **Columns:** an `Id<T>` as key, relation and filter. A computed value after an insert and an update. A `[NotMapped]` list builds and is in no statement.
 - **The connection:** `connectionOpened` runs once in each scope, before its first statement, and its value is gone in the next scope.
-- **Isolation:** two calls read one row, then lock it at `ReadCommitted` and raise its counter. Both count. The same two number one invoice, and it keeps the first number. A `transaction` that asks for `Serializable` inside it throws.
-- **A read transaction:** a row that another call deletes between two reads is in both, also when each read is a `readTransaction` of its own inside it.
+- **Isolation:** two calls read one row, then lock it at `ReadCommitted`, reload it and raise its counter. Both count. The same two number one invoice, and it keeps the first number. A `transaction` that asks for `Serializable` inside it throws.
+- **A snapshot:** a row that another call deletes between two reads is in both.
 - **Rules:** a rule that saves in `savedChanges` starts the second rule, and a refused transaction leaves nothing of either.
 - **A marked row:** the rules run, and a column another call changed keeps its new value.
-- **A row read again:** the same object holds what a trigger wrote, and is unchanged. A column the app changed keeps the app's value.
-- **A sum:** of `int`, `float` and `Decimal`, of no rows, and after `take`.
+- **A reload:** the same object holds what a trigger wrote, and is unchanged. A row that is gone throws.
