@@ -369,8 +369,8 @@ pub fn error_reporting(level: Option<i64>) -> i64 {
 const FATAL: i64 = 4437;
 
 /// Starts PHP's `@`, and gives the level to set again after it.
-#[unsafe(no_mangle)]
-pub extern "C" fn sharp_silence() -> i64 {
+#[must_use]
+pub fn silence() -> i64 {
     let was = error_reporting(None);
     let _ = error_reporting(Some(was & FATAL));
 
@@ -378,13 +378,10 @@ pub extern "C" fn sharp_silence() -> i64 {
 }
 
 /// Ends PHP's `@`, which keeps a level the silenced code itself set.
-#[unsafe(no_mangle)]
-pub extern "C" fn sharp_unsilence(was: i64) -> i64 {
+pub fn unsilence(was: i64) {
     if error_reporting(None) & !FATAL == 0 {
         let _ = error_reporting(Some(was));
     }
-
-    was
 }
 
 /// PHP's `extension_loaded`: whether every function of the extension has a body here.

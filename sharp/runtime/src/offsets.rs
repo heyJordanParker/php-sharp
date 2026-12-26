@@ -6,6 +6,7 @@ use std::mem::ManuallyDrop;
 use crate::classes::array_object;
 use crate::compiled::key;
 use crate::compiled::owned;
+use crate::ini;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
 use crate::mixed::borrowed;
@@ -80,6 +81,20 @@ pub extern "C" fn sharp_look_step(held: &Slot, property: bool, key: &Slot, from:
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_unhandled_match(value: &Slot) -> Words {
     Words::new(names::unhandled_match(&borrowed(value)))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_silence() -> Words {
+    Words::new(Mixed::Int(ini::silence()))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_unsilence(was: &Slot) -> Words {
+    if let Mixed::Int(was) = *borrowed(was) {
+        ini::unsilence(was);
+    }
+
+    Words::new(Mixed::Null)
 }
 
 /// Changes what the slot holds by `change`, and puts it back.
