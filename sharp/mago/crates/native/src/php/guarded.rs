@@ -1,0 +1,102 @@
+//! A class that a statement declares, such as one inside `if (!class_exists(...))`, and the classes that extend it.
+//!
+//! Two files may declare one name, so each declaration is compiled on its own, and a class that extends the name is
+//! compiled once for each. Its full name ends in [`MARK`] and the hash of its declaration's text, by which the
+//! statement that runs finds it.
+
+use mago_allocator::Arena;
+use mago_allocator::LocalArena;
+use mago_hash::HashSet;
+use mago_span::HasSpan;
+use mago_syntax::cst::Class;
+use mago_syntax::cst::Node;
+use mago_syntax::cst::Statement;
+
+use super::Declared;
+use super::Unit;
+use super::find;
+
+/// Stands between a class's name and what sets its declaration apart. No name PHP writes holds it.
+pub(super) const MARK: u8 = 1;
+
+/// The name PHP shows for a class's full name, which is the part before [`MARK`].
+pub(super) fn shown(full: &[u8]) -> &[u8] {
+    full.split(|byte| *byte == MARK).next().unwrap_or(full)
+}
+
+/// FNV-1a of the declaration's text, which the file has when the program compiles and when it runs.
+pub(super) fn hash(source: &[u8], node: &Class<'_>) -> u64 {
+    let span = node.span();
+    let text = source.get(span.start.offset as usize..span.end.offset as usize).unwrap_or_default();
+
+    text.iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3))
+}
+
+/// Adds the classes declared inside an `if` to those found, and gives each one's place.
+pub(super) fn find_guarded<'program>(
+    node: Node<'program, 'program>,
+    guarded: bool,
+    unit: &Unit<'_, 'program>,
+    found: &mut Vec<Declared<'program>>,
+    places: &mut Vec<usize>,
+) {
+    if guarded && let Node::Statement(statement @ Statement::Class(_)) = node {
+        places.push(found.len());
+        find(std::slice::from_ref(statement), unit, found);
+    }
+    let guarded = guarded || matches!(node, Node::If(_));
+    node.visit_children(&mut |child| find_guarded(child, guarded, unit, found, places));
+}
+
+/// Gives each guarded declaration its own full name, and each class below one a copy for each of them. It returns the
+/// names, in lower case, that stand for a class only once a statement ran.
+pub(super) fn expand<'program>(
+    arena: &'program LocalArena,
+    sources: &[(&str, &[u8])],
+    classes: &mut Vec<Declared<'program>>,
+    places: &[usize],
+) -> HashSet<Vec<u8>> {
+    let marked = |full: &[u8], mark: String| -> &'program [u8] {
+        let name = [full, &[MARK], mark.as_bytes()].concat();
+
+        arena.alloc_slice_copy(&name)
+    };
+    let hashed = |held: &Declared<'program>| {
+        let source = sources.get(held.unit).map_or(&[][..], |(_, source)| source);
+
+        held.class.map_or(0, |node| hash(source, node))
+    };
+    let mut late: HashSet<Vec<u8>> = HashSet::default();
+    for &at in places {
+        let mark = format!("{:x}", hashed(&classes[at]));
+        late.insert(classes[at].full.to_ascii_lowercase());
+        classes[at].full = marked(classes[at].full, mark);
+    }
+    while let Some((at, parent)) = classes.iter().enumerate().find_map(|(at, held)| {
+        let parent = held.parent.filter(|parent| !parent.contains(&MARK))?;
+
+        late.contains(&parent.to_ascii_lowercase()).then_some((at, parent))
+    }) {
+        let child = classes[at].clone();
+        let own = hashed(&child);
+        let declarations: Vec<&[u8]> = classes
+            .iter()
+            .map(|held| held.full)
+            .filter(|full| full.contains(&MARK) && shown(full).eq_ignore_ascii_case(parent))
+            .collect();
+        late.insert(shown(child.full).to_ascii_lowercase());
+        // A class that is guarded itself keeps its mark under each parent.
+        for (number, &declaration) in declarations.iter().enumerate() {
+            let mut copy = child.clone();
+            copy.full = marked(shown(child.full), format!("{own:x}.{number}"));
+            copy.parent = Some(declaration);
+            if number == 0 {
+                classes[at] = copy;
+            } else {
+                classes.push(copy);
+            }
+        }
+    }
+
+    late
+}

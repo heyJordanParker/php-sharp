@@ -198,6 +198,8 @@ pub struct Compiled {
     pub class: fn(&[u8]) -> bool,
     /// Which arguments PHP's function of the name writes, a bit for each place, and which of those it reads first.
     pub writes: Writes,
+    /// Whether the program compiled the declaration whose text has this hash.
+    pub declares: fn(u64) -> bool,
 }
 
 pub type Writes = fn(&[u8]) -> (u32, u32);
@@ -268,6 +270,20 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
         }
         place += 1;
     }
+    // A declaration the program compiled is bound where its statement runs, and the text declares none of it.
+    let mut bound = HashMap::default();
+    for held in &mut classes {
+        let Some(node) = held.class.filter(|_| held.unit == 0) else {
+            continue;
+        };
+        let hash = super::guarded::hash(source, node);
+        if (compiled.declares)(hash) {
+            bound.insert(node.left_brace.start.offset, hash);
+            // The file's own classes are those of unit 0.
+            held.unit = 1;
+        }
+    }
+    nested.retain(|&at| classes[at].unit == 0);
     extended::adopt(&mut classes);
     // The class the top-level statements are written in, which no name finds.
     let top = classes.len();
@@ -329,6 +345,8 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
         lambdas: Vec::new(),
         free: Vec::new(),
         writing_hook: None,
+        late: HashSet::default(),
+        bound,
         later: nested,
         later_functions: Vec::new(),
     };
@@ -555,10 +573,19 @@ impl<'program> Front<'program> {
         Some(declaring(self.later.len() + at))
     }
 
+    /// Binds a class the program compiled, as its statement runs.
+    pub(super) fn bind_now(&self, node: &Class<'_>) -> Option<mir::Statement> {
+        let hash = *self.bound.get(&node.left_brace.start.offset)?;
+        let hash = mir::Expression::Int(i64::from_ne_bytes(hash.to_ne_bytes()));
+        let passed = vec![super::boxed(mir::Type::Int, hash)];
+
+        Some(mir::Statement::Evaluate(mir::Expression::Runtime("sharp_bind_class", mir::Type::Mixed, passed)))
+    }
+
     /// Declares the class written inside a block or a function, as its statement runs.
     pub(super) fn declare_now(&self, node: &Class<'_>) -> Option<mir::Statement> {
         let written = |class: &usize| self.classes[*class].class.is_some_and(|held| held.left_brace == node.left_brace);
-        self.later.iter().position(written).map(declaring)
+        self.later.iter().position(written).map(declaring).or_else(|| self.bind_now(node))
     }
 
     /// Writes what each method of a class the text declares runs.
@@ -659,6 +686,19 @@ impl<'program> Front<'program> {
         let Expression::Identifier(class) = new.class else {
             return Ok(None);
         };
+        if !self.script
+            && let Some(unit) = self.classes.get(self.text).and_then(|declared| self.names.get(declared.unit))
+            && self.late.contains(&full_name(unit, class).to_ascii_lowercase())
+        {
+            let name = mir::Expression::Text(full_name(unit, class).to_vec());
+            let mut passed = vec![super::boxed(mir::Type::Text, name)];
+            for argument in new.argument_list.iter().flat_map(|list| list.arguments.iter()) {
+                passed.push(self.value_of(body, argument.value(), mir::Type::Mixed)?);
+            }
+            let made = mir::Expression::Runtime("sharp_new_of", mir::Type::Mixed, passed);
+
+            return Ok(Some((made, mir::Type::Mixed)));
+        }
         if !self.script || self.class_at(class).is_some_and(|declared| !self.foreign.contains(&declared)) {
             return Ok(None);
         }
@@ -742,7 +782,8 @@ impl<'program> Front<'program> {
     ) -> Result<(), Unsupported> {
         for statement in statements {
             match statement {
-                Statement::Class(_) | Statement::Interface(_) | Statement::Function(_) => {}
+                Statement::Class(node) => written.extend(self.bind_now(node)),
+                Statement::Interface(_) | Statement::Function(_) => {}
                 Statement::Enum(_) | Statement::Trait(_) => {}
                 Statement::Use(_) | Statement::Declare(_) => {}
                 Statement::HaltCompiler(_) => break,

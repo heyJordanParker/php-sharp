@@ -296,6 +296,14 @@ const INTERFACES: [&str; 12] = [
     "UnitEnum",
 ];
 
+/// A compiled declaration of a class: the name it binds, its own key and the key of its parent, all folded.
+#[derive(Clone)]
+struct Variant {
+    name: Vec<u8>,
+    key: Vec<u8>,
+    parent: Vec<u8>,
+}
+
 #[derive(Default)]
 struct Names {
     functions: hashbrown::HashMap<Vec<u8>, Callable, foldhash::fast::RandomState>,
@@ -307,6 +315,8 @@ struct Names {
     /// The classes the interpreter runs, whose objects all hold one table, so each object says its class by its place
     /// here.
     interpreted: Vec<Vec<u8>>,
+    /// The compiled declarations a statement binds, by the hash of each one's text.
+    variants: HashMap<u64, Vec<Variant>>,
     /// Every name a declared class or interface is below.
     above: HashSet<Vec<u8>>,
     /// What each compiled function and method takes of a call by name, by its folded `class::method`, with no class
@@ -512,11 +522,64 @@ pub fn declare_class(
     names.tables.insert(table.addr(), key.clone());
     let above = names.listed(above);
     let parent = names.named(parent);
+    // A declaration a statement binds is kept under its whole name, and shows the part before the mark.
+    let mut name = name;
+    if let Some(at) = name.iter().position(|byte| *byte == 1) {
+        let hash = name[at + 1..].split(|byte| *byte == b'.').next().unwrap_or_default();
+        let hash = std::str::from_utf8(hash).ok().and_then(|hash| u64::from_str_radix(hash, 16).ok());
+        name = &name[..at];
+        if let Some(hash) = hash {
+            let variant = Variant { name: folded(name), key: key.clone(), parent: parent.clone() };
+            names.variants.entry(hash).or_default().push(variant);
+        }
+    }
     let held = names.classes.entry(key).or_default();
     held.above = above;
     held.name = name.to_vec();
     held.parent = parent;
     held.make = make.map(|call| Callable { call, context });
+}
+
+/// Whether the program compiled the declaration whose text has this hash.
+#[must_use]
+pub fn declares_variant(hash: u64) -> bool {
+    NAMES.read().unwrap_or_else(PoisonError::into_inner).variants.contains_key(&hash)
+}
+
+/// Makes a name stand for the compiled declaration whose statement ran: of those with this text, the one below the
+/// parent that is bound.
+///
+/// # Panics
+///
+/// Panics where the program has no compiled `Error`.
+pub fn bind_variant(hash: u64) {
+    let refused = {
+        let mut names = NAMES.write().unwrap_or_else(PoisonError::into_inner);
+        let bound = |parent: &[u8]| match parent.iter().position(|byte| *byte == 1) {
+            Some(at) => names.aliases.get(&parent[..at]).is_some_and(|bound| bound == parent),
+            None => true,
+        };
+        let found = names.variants.get(&hash).and_then(|held| held.iter().find(|variant| bound(&variant.parent)));
+        match found.cloned() {
+            None => Some("A class extends one that is not declared".to_owned()),
+            Some(Variant { name, key, .. })
+                if names.aliases.contains_key(&name) || names.classes.contains_key(&name) =>
+            {
+                let shown = names.classes.get(&key).map_or(&[][..], |held| &held.name);
+                let shown = String::from_utf8_lossy(shown);
+
+                Some(format!("Cannot declare class {shown}, because the name is already in use"))
+            }
+            Some(Variant { name, key, .. }) => {
+                names.aliases.insert(name, key);
+
+                None
+            }
+        }
+    };
+    if let Some(message) = refused {
+        assert!(raise(b"Error", &message), "{message}");
+    }
 }
 
 /// Declares a class the interpreter runs, and gives what its objects say their class by.
