@@ -1,5 +1,8 @@
 //! Writes a middle form program as one object file for this machine.
 
+use std::cell::Cell;
+use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use inkwell::AddressSpace;
@@ -49,6 +52,7 @@ use crate::mir::Element;
 use crate::mir::Exception;
 use crate::mir::Expression;
 use crate::mir::Function;
+use crate::mir::FunctionId;
 use crate::mir::Item;
 use crate::mir::Local;
 use crate::mir::MixedOperator;
@@ -312,7 +316,9 @@ fn emit<'context>(
     };
     let wrappers = declared::wrappers(program);
     let readers: Vec<_> = (0..program.classes.len()).map(|class| declared::readers(program, class)).collect();
-    let counting = Counting::new(context, module, &runtime)?;
+    let counting = Counting::new(context, module, &runtime, false)?;
+    // The counts of the copy that `parallel()` runs.
+    let atomic = Counting::new(context, module, &runtime, true)?;
     let mut classes = program
         .classes
         .iter()
@@ -322,29 +328,14 @@ fn emit<'context>(
             counting.class(&name, header, &class.fields, class.cyclic, class.numbered)
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let functions: Vec<_> = program
-        .functions
-        .iter()
-        .map(|function| {
-            let name = String::from_utf8_lossy(&function.name);
-            let parameters: Vec<BasicMetadataTypeEnum<'context>> =
-                function.locals[..function.parameters].iter().map(|kind| value_type(context, *kind).into()).collect();
-            let stops = function.asynchronous || function.yields.is_some();
-            let returns = if stops { Some(Type::Async) } else { function.returns };
-            let signature = signature(context, returns, &parameters);
-            let declared = module.add_function(&name, signature, Some(Linkage::Internal));
-            if stops {
-                coroutine::mark(context, declared);
-            }
-
-            declared
-        })
-        .collect();
+    let functions: Vec<_> = program.functions.iter().map(|function| declare(context, module, function)).collect();
     // A class's table holds the function that frees an object, the one that visits what it holds, or null when it takes
-    // part in no cycle, what `Json.encode` writes for it, or null, its class value, or null, then the method of each
-    // interface slot.
+    // part in no cycle, what `Json.encode` writes for it, or null, its class value, or null, the function that frees it
+    // while its holders are counted atomically, then the method of each interface slot, and in a program that runs a
+    // `parallel()` the copy of each.
     let literal = literal_table(context, module)?;
     let facts = facts::write(context, module, literal, &program.facts);
+    let mut described = Vec::with_capacity(program.classes.len());
     for (index, (class, layout)) in program.classes.iter().zip(&mut classes).enumerate() {
         let json = match (&class.json, class.writes) {
             (None, None) => pointer.const_null(),
@@ -356,20 +347,9 @@ fn emit<'context>(
             .map_or_else(|| pointer.const_null(), |text| literal_object(context, module, literal, text));
         let numbered = context.i64_type().const_int(class.numbered.into(), false).const_to_pointer(pointer);
         let drop_entry = layout.drop.as_global_value().as_pointer_value();
-        let mut entries = vec![drop_entry, layout.visit, numbered, json, value];
-
-        for method in &class.methods {
-            entries.push(method.map_or_else(
-                || pointer.const_null(),
-                |method| functions[method.0].as_global_value().as_pointer_value(),
-            ));
-        }
-        let table = pointer.const_array(&entries);
-        let global = module.add_global(table.get_type(), None, "table");
-        global.set_initializer(&table);
-        global.set_constant(true);
-        global.set_linkage(Linkage::Private);
-        layout.table = global.as_pointer_value();
+        // The table is written once the copy is, and takes the place of this one.
+        layout.table = module.add_global(pointer, None, "table").as_pointer_value();
+        described.push([drop_entry, layout.visit, numbered, json, value]);
         layout.late.clone_from(&class.late);
         // A case's object lives as long as the program, so its count starts where no release can end it.
         for values in &class.cases {
@@ -391,10 +371,14 @@ fn emit<'context>(
         }
     }
     let numbered = program.classes.iter().any(|class| class.numbered);
-    let exception = ExceptionLayout::new(context, module, &counting, numbered)?;
+    let exception = ExceptionLayout::new(context, module, &counting, &atomic, numbered)?;
     // Only a paused body's `finally` runs as an object is released, so only such a program looks for what one threw.
     let closes = program.functions.iter().any(|function| function.yields.is_some() && has_finally(&function.body));
+    let copies = Copies::new(context, module, program);
     let writer = |value| Writer {
+        copies: &copies,
+        atomic: &atomic,
+        shared: false,
         context,
         module,
         builder: context.create_builder(),
@@ -577,6 +561,58 @@ fn emit<'context>(
         names_declared = Some(constructor);
     }
 
+    // Each copy that code asks for is written, and each method a copy calls on an object brings its copy in every class
+    // that has one there.
+    let width = program.classes.iter().map(|class| class.methods.len()).max().unwrap_or_default();
+    loop {
+        while let Some(id) = copies.next() {
+            let function = &program.functions[id];
+            let writer = Writer { shared: true, counting: &atomic, ..writer(copies.function(FunctionId(id))) };
+            writer.write(function)?;
+        }
+        let slots: Vec<usize> = copies.slots.borrow().iter().copied().collect();
+        for class in &program.classes {
+            for method in slots.iter().filter_map(|slot| class.methods.get(*slot).copied().flatten()) {
+                copies.function(method);
+            }
+        }
+        if copies.queue.borrow().is_empty() {
+            break;
+        }
+    }
+    let shares = copies.written.iter().any(|copy| copy.get().is_some());
+    for ((class, layout), described) in program.classes.iter().zip(&mut classes).zip(described) {
+        let drop = if shares {
+            let header = if class.exception.is_some() { EXCEPTION_HEADER } else { HEADER + u32::from(class.numbered) };
+            let name = String::from_utf8_lossy(&class.name);
+            atomic.class(&name, header, &class.fields, class.cyclic, class.numbered)?.drop
+        } else {
+            layout.drop
+        };
+        let mut entries = described.to_vec();
+        entries.push(drop.as_global_value().as_pointer_value());
+        let method = |values: &dyn Fn(FunctionId) -> Option<PointerValue<'context>>, slot: usize| {
+            let method = class.methods.get(slot).copied().flatten().and_then(values);
+
+            method.unwrap_or_else(|| pointer.const_null())
+        };
+        let own = |id: FunctionId| Some(functions[id.0].as_global_value().as_pointer_value());
+        entries.extend((0..width).map(|slot| method(&own, slot)));
+        if shares {
+            let copy =
+                |id: FunctionId| copies.written[id.0].get().map(|copy| copy.as_global_value().as_pointer_value());
+            entries.extend((0..width).map(|slot| method(&copy, slot)));
+        }
+        let table = pointer.const_array(&entries);
+        let global = module.add_global(table.get_type(), None, "table");
+        global.set_initializer(&table);
+        global.set_constant(true);
+        global.set_linkage(Linkage::Private);
+        let placeholder = layout.table;
+        // Nothing reads the placeholder after this, and a global nothing reads is in no object file.
+        placeholder.replace_all_uses_with(global.as_pointer_value());
+    }
+
     if let Some(settings) = settings {
         let ends = closes.then_some((runtime.paused_end, runtime.pending_take));
 
@@ -702,10 +738,34 @@ impl<'context> ExceptionLayout<'context> {
         context: &'context Context,
         module: &Module<'context>,
         counting: &Counting<'context, '_>,
+        atomic: &Counting<'context, '_>,
         numbered: bool,
     ) -> Result<Self, Failure> {
         let pointer = context.ptr_type(AddressSpace::default());
         let object = context.struct_type(&layouts::exception(context), false);
+        let [drop, shared_drop] = [counting, atomic].map(|counting| Self::drop(context, module, object, counting));
+        let (drop, shared_drop) = (drop?, shared_drop?.as_global_value().as_pointer_value());
+        let visit = counting.visit("exception", object, Self::PREVIOUS, &[Type::Object])?;
+        let word = context.i64_type().const_int(numbered.into(), false).const_to_pointer(pointer);
+        let drop_entry = drop.as_global_value().as_pointer_value();
+        let none = pointer.const_null();
+        let entries = pointer.const_array(&[drop_entry, visit, word, none, none, shared_drop]);
+        let table = module.add_global(entries.get_type(), None, "table");
+        table.set_initializer(&entries);
+        table.set_constant(true);
+        table.set_linkage(Linkage::Private);
+
+        Ok(Self { object, table: table.as_pointer_value() })
+    }
+
+    /// The function that frees an exception.
+    fn drop(
+        context: &'context Context,
+        module: &Module<'context>,
+        object: StructType<'context>,
+        counting: &Counting<'context, '_>,
+    ) -> Result<FunctionValue<'context>, Failure> {
+        let pointer = context.ptr_type(AddressSpace::default());
         let signature = context.void_type().fn_type(&[pointer.into()], false);
         let drop = module.add_function("drop.exception", signature, Some(Linkage::Internal));
         let builder = context.create_builder();
@@ -721,16 +781,8 @@ impl<'context> ExceptionLayout<'context> {
         counting.give_number(&builder, object, held)?;
         builder.build_call(counting.free, &[held.into()], "")?;
         builder.build_return(None)?;
-        let visit = counting.visit("exception", object, Self::PREVIOUS, &[Type::Object])?;
-        let word = context.i64_type().const_int(numbered.into(), false).const_to_pointer(pointer);
-        let drop_entry = drop.as_global_value().as_pointer_value();
-        let entries = pointer.const_array(&[drop_entry, visit, word, pointer.const_null(), pointer.const_null()]);
-        let table = module.add_global(entries.get_type(), None, "table");
-        table.set_initializer(&entries);
-        table.set_constant(true);
-        table.set_linkage(Linkage::Private);
 
-        Ok(Self { object, table: table.as_pointer_value() })
+        Ok(drop)
     }
 }
 
@@ -795,7 +847,8 @@ fn literal_table<'context>(
     builder.build_return(None)?;
     let entries = {
         let none = pointer.const_null();
-        pointer.const_array(&[drop.as_global_value().as_pointer_value(), none, none, none, none])
+        let drop = drop.as_global_value().as_pointer_value();
+        pointer.const_array(&[drop, none, none, none, none, drop])
     };
     let table = module.add_global(entries.get_type(), None, "table");
     table.set_initializer(&entries);
@@ -803,6 +856,63 @@ fn literal_table<'context>(
     table.set_linkage(Linkage::Private);
 
     Ok(table.as_pointer_value())
+}
+
+/// The function of the program's, with no body yet.
+fn declare<'context>(
+    context: &'context Context,
+    module: &Module<'context>,
+    function: &mir::Function,
+) -> FunctionValue<'context> {
+    let name = String::from_utf8_lossy(&function.name);
+    let parameters: Vec<BasicMetadataTypeEnum<'context>> =
+        function.locals[..function.parameters].iter().map(|kind| value_type(context, *kind).into()).collect();
+    let stops = function.asynchronous || function.yields.is_some();
+    let returns = if stops { Some(Type::Async) } else { function.returns };
+    let signature = signature(context, returns, &parameters);
+    let declared = module.add_function(&name, signature, Some(Linkage::Internal));
+    if stops {
+        coroutine::mark(context, declared);
+    }
+
+    declared
+}
+
+/// The second copy of the code `parallel()` can reach, whose counts are atomic. A function is copied once code asks for
+/// it, and all other code stays as it is.
+struct Copies<'context, 'program> {
+    context: &'context Context,
+    module: &'program Module<'context>,
+    functions: &'program [mir::Function],
+    /// The copy of each function that code asked for.
+    written: Vec<Cell<Option<FunctionValue<'context>>>>,
+    /// The copies with no body yet.
+    queue: RefCell<Vec<usize>>,
+    /// The slots of the methods the copies call on objects.
+    slots: RefCell<BTreeSet<usize>>,
+}
+
+impl<'context, 'program> Copies<'context, 'program> {
+    fn new(context: &'context Context, module: &'program Module<'context>, program: &'program Program) -> Self {
+        let written = std::iter::repeat_with(Cell::default).take(program.functions.len()).collect();
+        let (queue, slots) = (RefCell::default(), RefCell::default());
+
+        Self { context, module, functions: &program.functions, written, queue, slots }
+    }
+
+    fn function(&self, id: FunctionId) -> FunctionValue<'context> {
+        self.written[id.0].get().unwrap_or_else(|| {
+            let copy = declare(self.context, self.module, &self.functions[id.0]);
+            self.written[id.0].set(Some(copy));
+            self.queue.borrow_mut().push(id.0);
+
+            copy
+        })
+    }
+
+    fn next(&self) -> Option<usize> {
+        self.queue.borrow_mut().pop()
+    }
 }
 
 /// What a `break`, a `continue`, a `return` or a throw passes on its way out.
@@ -948,43 +1058,6 @@ struct Layout<'context> {
     cases: Vec<PointerValue<'context>>,
 }
 
-/// Whether a `parallel()` runs now, as sharp/runtime counts them.
-fn running<'context>(
-    context: &'context Context,
-    module: &Module<'context>,
-    builder: &Builder<'context>,
-) -> Result<IntValue<'context>, Failure> {
-    let integer = context.i64_type();
-    let runs = module.get_global("sharp_runs").unwrap_or_else(|| module.add_global(integer, None, "sharp_runs"));
-    let runs = builder.build_load(integer, runs.as_pointer_value(), "")?.into_int_value();
-
-    Ok(builder.build_int_compare(IntPredicate::NE, runs, integer.const_zero(), "")?)
-}
-
-/// The function that counts while a `parallel()` runs. It stays out of the counts that don't, which stay as small as a
-/// plain count.
-fn atomic_count<'context>(
-    context: &'context Context,
-    module: &Module<'context>,
-) -> Result<FunctionValue<'context>, Failure> {
-    let pointer = context.ptr_type(AddressSpace::default());
-    let integer = context.i64_type();
-    let signature = integer.fn_type(&[pointer.into(), integer.into()], false);
-    let function = module.add_function("atomic_count", signature, Some(Linkage::Internal));
-    for name in ["cold", "noinline"] {
-        let attribute = context.create_enum_attribute(Attribute::get_named_enum_kind_id(name), 0);
-        function.add_attribute(AttributeLoc::Function, attribute);
-    }
-    let builder = context.create_builder();
-    builder.position_at_end(context.append_basic_block(function, "entry"));
-    let object = function.get_nth_param(0).ok_or(Failure::new("a count takes no object"))?.into_pointer_value();
-    let by = function.get_nth_param(1).ok_or(Failure::new("a count takes no step"))?.into_int_value();
-    let before = builder.build_atomicrmw(AtomicRMWBinOp::Add, object, by, AtomicOrdering::AcquireRelease)?;
-    builder.build_return(Some(&builder.build_int_add(before, by, "")?))?;
-
-    Ok(function)
-}
-
 /// The functions that count the holders of an object. Both take the null a slot holds before its first write.
 struct Counting<'context, 'module> {
     context: &'context Context,
@@ -1004,6 +1077,7 @@ impl<'context, 'module> Counting<'context, 'module> {
         context: &'context Context,
         module: &'module Module<'context>,
         runtime: &Runtime<'context>,
+        shared: bool,
     ) -> Result<Self, Failure> {
         let pointer = context.ptr_type(AddressSpace::default());
         let integer = context.i64_type();
@@ -1011,7 +1085,6 @@ impl<'context, 'module> Counting<'context, 'module> {
         let retain = module.add_function("retain", signature, Some(Linkage::Internal));
         let release = module.add_function("release", signature, Some(Linkage::Internal));
         let header = layouts::header(context);
-        let atomically = atomic_count(context, module)?;
         for (function, step) in [(retain, 1i64), (release, -1)] {
             let builder = context.create_builder();
             let entry = context.append_basic_block(function, "entry");
@@ -1022,25 +1095,18 @@ impl<'context, 'module> Counting<'context, 'module> {
             let missing = builder.build_is_null(object, "")?;
             builder.build_conditional_branch(missing, done, counts)?;
             builder.position_at_end(counts);
-            // Threads share objects while a `parallel()` runs, so the count is atomic then.
-            let atomic = context.append_basic_block(function, "atomic");
-            let plain = context.append_basic_block(function, "plain");
-            let counted = context.append_basic_block(function, "counted");
-            builder.build_conditional_branch(running(context, module, &builder)?, atomic, plain)?;
             let by = integer.const_int(step.cast_unsigned(), true);
-            builder.position_at_end(atomic);
-            let shared = builder.build_call(atomically, &[object.into(), by.into()], "")?.try_as_basic_value().basic();
-            let shared = shared.ok_or(Failure::new("a count is missing"))?.into_int_value();
-            builder.build_unconditional_branch(counted)?;
-            builder.position_at_end(plain);
-            let count = builder.build_load(integer, object, "")?.into_int_value();
-            let own = builder.build_int_add(count, by, "")?;
-            builder.build_store(object, own)?;
-            builder.build_unconditional_branch(counted)?;
-            builder.position_at_end(counted);
-            let count = builder.build_phi(integer, "")?;
-            count.add_incoming(&[(&shared, atomic), (&own, plain)]);
-            let count = count.as_basic_value().into_int_value();
+            // A count of the copy that `parallel()` runs is atomic, since its threads share objects.
+            let count = if shared {
+                let before =
+                    builder.build_atomicrmw(AtomicRMWBinOp::Add, object, by, AtomicOrdering::AcquireRelease)?;
+                builder.build_int_add(before, by, "")?
+            } else {
+                let count = builder.build_load(integer, object, "")?.into_int_value();
+                let count = builder.build_int_add(count, by, "")?;
+                builder.build_store(object, count)?;
+                count
+            };
             if step < 0 {
                 let dies = context.append_basic_block(function, "dies");
                 let lives = context.append_basic_block(function, "lives");
@@ -1051,7 +1117,9 @@ impl<'context, 'module> Counting<'context, 'module> {
                 builder.position_at_end(dies);
                 let slot = builder.build_struct_gep(header, object, 1, "")?;
                 let table = builder.build_load(pointer, slot, "")?.into_pointer_value();
-                let drop = builder.build_load(pointer, table, "")?.into_pointer_value();
+                let own = if shared { layouts::SHARED_DROP } else { 0 };
+                let drop = builder.build_struct_gep(entries, table, own, "")?;
+                let drop = builder.build_load(pointer, drop, "")?.into_pointer_value();
                 builder.build_indirect_call(signature, drop, &[object.into()], "")?;
                 builder.build_unconditional_branch(done)?;
                 builder.position_at_end(lives);
@@ -1069,7 +1137,7 @@ impl<'context, 'module> Counting<'context, 'module> {
             builder.build_return(None)?;
         }
 
-        let (take, give) = numbers(context, module)?;
+        let (take, give) = numbers(context, module, shared)?;
 
         Ok(Self { context, module, retain, release, free: runtime.free, forget: runtime.cycle_forget, take, give })
     }
@@ -1184,58 +1252,42 @@ impl<'context, 'module> Counting<'context, 'module> {
 fn numbers<'context>(
     context: &'context Context,
     module: &Module<'context>,
+    shared: bool,
 ) -> Result<(FunctionValue<'context>, FunctionValue<'context>), Failure> {
     let pointer = context.ptr_type(AddressSpace::default());
     let number = context.i32_type();
     let layout = layouts::handles(context);
-    let list = module.add_global(layout, None, "sharp_handles");
-    list.set_thread_local(true);
+    let list = module.get_global("sharp_handles").unwrap_or_else(|| {
+        let list = module.add_global(layout, None, "sharp_handles");
+        list.set_thread_local(true);
+        list
+    });
     let list = list.as_pointer_value();
-    let grow = module.add_function("sharp_handles_grow", context.void_type().fn_type(&[], false), None);
+    let grow = module
+        .get_function("sharp_handles_grow")
+        .unwrap_or_else(|| module.add_function("sharp_handles_grow", context.void_type().fn_type(&[], false), None));
     let one = number.const_int(1, false);
 
     let take = module.add_function("take_number", number.fn_type(&[], false), Some(Linkage::Internal));
     let builder = context.create_builder();
     let entry = context.append_basic_block(take, "entry");
-    let shared = context.append_basic_block(take, "shared");
-    let own = context.append_basic_block(take, "own");
-    let new = context.append_basic_block(take, "new");
-    let back = context.append_basic_block(take, "back");
-    // The threads of a `parallel()` take from one list, which sharp/runtime holds them to in turn.
-    let take_shared = module.add_function("sharp_number_take", number.fn_type(&[], false), None);
-    let give_shared = context.void_type().fn_type(&[number.into()], false);
-    let give_shared = module.add_function("sharp_number_give", give_shared, None);
     builder.position_at_end(entry);
-    builder.build_conditional_branch(running(context, module, &builder)?, shared, own)?;
-    builder.position_at_end(shared);
-    let taken = builder.build_call(take_shared, &[], "")?.try_as_basic_value().basic();
-    let taken = taken.ok_or(Failure::new("a number is missing"))?;
-    builder.build_return(Some(&taken))?;
-    builder.position_at_end(own);
-    let highest = builder.build_struct_gep(layout, list, 0, "")?;
-    let count = builder.build_struct_gep(layout, list, 1, "")?;
-    let given = builder.build_load(number, count, "")?.into_int_value();
-    let none = builder.build_int_compare(IntPredicate::EQ, given, number.const_zero(), "")?;
-    builder.build_conditional_branch(none, new, back)?;
-    builder.position_at_end(new);
-    let next = builder.build_int_add(builder.build_load(number, highest, "")?.into_int_value(), one, "")?;
-    builder.build_store(highest, next)?;
-    builder.build_return(Some(&next))?;
-    builder.position_at_end(back);
-    let given = builder.build_int_sub(given, one, "")?;
-    builder.build_store(count, given)?;
-    let numbers = builder.build_struct_gep(layout, list, 3, "")?;
-    let numbers = builder.build_load(pointer, numbers, "")?.into_pointer_value();
-    // SAFETY: the list holds `count` numbers that were given.
-    let slot = unsafe { builder.build_gep(number, numbers, &[given], "")? };
-    let taken = builder.build_load(number, slot, "")?;
-    builder.build_return(Some(&taken))?;
+    // The threads of a `parallel()` take from one list, which sharp/runtime holds them to in turn.
+    if shared {
+        let taken = module.add_function("sharp_number_take", number.fn_type(&[], false), None);
+        let taken = builder.build_call(taken, &[], "")?.try_as_basic_value().basic();
+        let taken = taken.ok_or(Failure::new("a number is missing"))?;
+        builder.build_return(Some(&taken))?;
+    } else {
+        take_own(context, &builder, take, layout, list)?;
+    }
 
     let word = context.i64_type();
     let signature = context.void_type().fn_type(&[word.into()], false);
     let give = module.add_function("give_number", signature, Some(Linkage::Internal));
-    let freed = context.void_type().fn_type(&[number.into()], false);
-    let freed = module.add_function("sharp_weak_freed", freed, None);
+    let freed = module.get_function("sharp_weak_freed").unwrap_or_else(|| {
+        module.add_function("sharp_weak_freed", context.void_type().fn_type(&[number.into()], false), None)
+    });
     let entry = context.append_basic_block(give, "entry");
     let watched = context.append_basic_block(give, "watched");
     let listed = context.append_basic_block(give, "listed");
@@ -1255,14 +1307,36 @@ fn numbers<'context>(
     builder.position_at_end(watched);
     builder.build_call(freed, &[value.into()], "")?;
     builder.build_unconditional_branch(holds)?;
-    let shared = context.append_basic_block(give, "shared");
-    let own = context.append_basic_block(give, "own");
     builder.position_at_end(holds);
-    builder.build_conditional_branch(running(context, module, &builder)?, shared, own)?;
-    builder.position_at_end(shared);
-    builder.build_call(give_shared, &[value.into()], "")?;
-    builder.build_unconditional_branch(done)?;
-    builder.position_at_end(own);
+    if shared {
+        let given = context.void_type().fn_type(&[number.into()], false);
+        let given = module.add_function("sharp_number_give", given, None);
+        builder.build_call(given, &[value.into()], "")?;
+        builder.build_unconditional_branch(done)?;
+        grows.remove_from_function().map_err(|()| Failure::new("a block stands in no function"))?;
+        room_for.remove_from_function().map_err(|()| Failure::new("a block stands in no function"))?;
+    } else {
+        give_own(context, &builder, layout, list, grow, value, [grows, room_for, done])?;
+    }
+    builder.position_at_end(done);
+    builder.build_return(None)?;
+
+    Ok((take, give))
+}
+
+/// Writes the rest of `give`, which puts the number on the thread's list.
+fn give_own<'context>(
+    context: &'context Context,
+    builder: &Builder<'context>,
+    layout: StructType<'context>,
+    list: PointerValue<'context>,
+    grow: FunctionValue<'context>,
+    value: IntValue<'context>,
+    [grows, room_for, done]: [BasicBlock<'context>; 3],
+) -> Result<(), Failure> {
+    let pointer = context.ptr_type(AddressSpace::default());
+    let number = context.i32_type();
+    let one = number.const_int(1, false);
     let count = builder.build_struct_gep(layout, list, 1, "")?;
     let room = builder.build_struct_gep(layout, list, 2, "")?;
     let given = builder.build_load(number, count, "")?.into_int_value();
@@ -1280,10 +1354,43 @@ fn numbers<'context>(
     builder.build_store(slot, value)?;
     builder.build_store(count, builder.build_int_add(given, one, "")?)?;
     builder.build_unconditional_branch(done)?;
-    builder.position_at_end(done);
-    builder.build_return(None)?;
 
-    Ok((take, give))
+    Ok(())
+}
+
+/// Writes the body of `take`, which takes a number from the thread's list.
+fn take_own<'context>(
+    context: &'context Context,
+    builder: &Builder<'context>,
+    take: FunctionValue<'context>,
+    layout: StructType<'context>,
+    list: PointerValue<'context>,
+) -> Result<(), Failure> {
+    let pointer = context.ptr_type(AddressSpace::default());
+    let number = context.i32_type();
+    let one = number.const_int(1, false);
+    let new = context.append_basic_block(take, "new");
+    let back = context.append_basic_block(take, "back");
+    let highest = builder.build_struct_gep(layout, list, 0, "")?;
+    let count = builder.build_struct_gep(layout, list, 1, "")?;
+    let given = builder.build_load(number, count, "")?.into_int_value();
+    let none = builder.build_int_compare(IntPredicate::EQ, given, number.const_zero(), "")?;
+    builder.build_conditional_branch(none, new, back)?;
+    builder.position_at_end(new);
+    let next = builder.build_int_add(builder.build_load(number, highest, "")?.into_int_value(), one, "")?;
+    builder.build_store(highest, next)?;
+    builder.build_return(Some(&next))?;
+    builder.position_at_end(back);
+    let given = builder.build_int_sub(given, one, "")?;
+    builder.build_store(count, given)?;
+    let numbers = builder.build_struct_gep(layout, list, 3, "")?;
+    let numbers = builder.build_load(pointer, numbers, "")?.into_pointer_value();
+    // SAFETY: the list holds `count` numbers that were given.
+    let slot = unsafe { builder.build_gep(number, numbers, &[given], "")? };
+    let taken = builder.build_load(number, slot, "")?;
+    builder.build_return(Some(&taken))?;
+
+    Ok(())
 }
 
 /// Writes one function's body.
@@ -1295,6 +1402,11 @@ struct Writer<'context, 'program, 'body> {
     runtime: Runtime<'context>,
     functions: &'program [FunctionValue<'context>],
     counting: &'program Counting<'context, 'program>,
+    copies: &'program Copies<'context, 'program>,
+    /// The counts of the copies.
+    atomic: &'program Counting<'context, 'program>,
+    /// Whether it writes a copy.
+    shared: bool,
     classes: &'program [Layout<'context>],
     declared: &'program [Class],
     /// The locals that hold an object, with the type of each, which each return releases.
@@ -2945,7 +3057,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 let arguments = self.values(arguments)?;
                 self.kept.truncate(mark);
                 let arguments: Vec<BasicMetadataValueEnum<'context>> = arguments.into_iter().map(Into::into).collect();
-                let call = self.builder.build_call(self.functions[id.0], &arguments, "")?;
+                let call = self.builder.build_call(self.program_function(id.0), &arguments, "")?;
                 return self.result(call.try_as_basic_value().basic());
             }
             Expression::Parallel(id, arguments, count) => self.parallel(*id, arguments, count)?,
@@ -3776,7 +3888,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         self.kept.truncate(mark + 1);
         let mut values: Vec<BasicMetadataValueEnum<'context>> = vec![object.into()];
         values.extend(arguments.into_iter().map(BasicMetadataValueEnum::from));
-        let call = self.builder.build_call(self.functions[constructor], &values, "")?;
+        let call = self.builder.build_call(self.program_function(constructor), &values, "")?;
         self.result(call.try_as_basic_value().basic())?;
         self.kept.truncate(mark);
 
@@ -3799,7 +3911,14 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let table = self.builder.build_load(pointer, held, "")?.into_pointer_value();
         // An object's table starts with `layouts::table`'s entries, so the slots start after them.
         let entries = layouts::table(self.context).count_fields();
-        let position = self.context.i64_type().const_int(slot as u64 + u64::from(entries), false);
+        // The copies' methods come after all the program's.
+        let row = if self.shared {
+            self.copies.slots.borrow_mut().insert(slot);
+            self.classes_width()
+        } else {
+            0
+        };
+        let position = self.context.i64_type().const_int((row + slot) as u64 + u64::from(entries), false);
         // SAFETY: every class's table holds an entry for each slot, and the front end numbers no other.
         let entry = unsafe { self.builder.build_gep(pointer, table, &[position], "")? };
         let method = self.builder.build_load(pointer, entry, "")?.into_pointer_value();
@@ -3860,11 +3979,13 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 "",
             )?;
             let value = self.builder.build_load(*kind, slot, "")?;
-            self.retain(value)?;
+            if let Some(object) = self.counted(value)? {
+                self.builder.build_call(self.atomic.retain, &[object.into()], "")?;
+            }
             passed.push(value.into());
         }
         passed.push(index.into());
-        let call = self.builder.build_call(self.functions[id.0], &passed, "")?;
+        let call = self.builder.build_call(self.copies.function(id), &passed, "")?;
         let pair = call.try_as_basic_value().basic().ok_or(Failure::new("a function gives no result"))?;
         let pair = pair.into_struct_value();
         let part = self.builder.build_extract_value(pair, 0, "")?;
@@ -3898,6 +4019,16 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         }
 
         Ok(parts)
+    }
+
+    /// How many methods each class's table holds.
+    fn classes_width(&self) -> usize {
+        self.declared.iter().map(|class| class.methods.len()).max().unwrap_or_default()
+    }
+
+    /// The function of the program's that the code being written calls: its copy, in a copy.
+    fn program_function(&self, id: usize) -> FunctionValue<'context> {
+        if self.shared { self.copies.function(FunctionId(id)) } else { self.functions[id] }
     }
 
     /// The object, the slot of its field, and the field's type.

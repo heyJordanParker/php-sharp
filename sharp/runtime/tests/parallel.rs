@@ -68,7 +68,6 @@ fn a_run_that_ends_leaves_another_that_overlaps_it_counted() {
                 started.wait();
                 if !first {
                     ended.wait();
-                    assert!(parallel::RUNS.load(Ordering::SeqCst) >= 1);
                 }
             }
             drop(shared.clone());

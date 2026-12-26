@@ -80,11 +80,14 @@ pub(crate) struct Table {
     /// The address of the `string` that is the object's class value, which compiled code reads for `Class.of`, or 0
     /// for an object of no class of the program.
     pub(crate) value: usize,
+    /// Frees the object while a `parallel()` runs: compiled code's copy that counts atomically.
+    pub(crate) shared: unsafe extern "C" fn(NonNull<Header>),
 }
 
 impl Table {
     /// The table of the object that stands where a freed cycle held another.
-    pub(crate) const NOTHING: Self = Self { free: Self::keep, visit: None, numbered: 0, json: None, value: 0 };
+    pub(crate) const NOTHING: Self =
+        Self { free: Self::keep, visit: None, numbered: 0, json: None, value: 0, shared: Self::keep };
 
     unsafe extern "C" fn keep(_: NonNull<Header>) {}
 }
@@ -124,9 +127,30 @@ impl Tables {
         T: Body,
     {
         Self {
-            green: Table { free: Object::<T>::drop_box, visit: None, numbered: 0, json: None, value: 0 },
-            colored: Table { free: Object::<T>::free, visit: Some(visit), numbered: 0, json: None, value: 0 },
-            buffered: Table { free: Object::<T>::free, visit: None, numbered: 0, json: None, value: 0 },
+            green: Table {
+                free: Object::<T>::drop_box,
+                visit: None,
+                numbered: 0,
+                json: None,
+                value: 0,
+                shared: Object::<T>::drop_box,
+            },
+            colored: Table {
+                free: Object::<T>::free,
+                visit: Some(visit),
+                numbered: 0,
+                json: None,
+                value: 0,
+                shared: Object::<T>::free,
+            },
+            buffered: Table {
+                free: Object::<T>::free,
+                visit: None,
+                numbered: 0,
+                json: None,
+                value: 0,
+                shared: Object::<T>::free,
+            },
         }
     }
 
@@ -185,7 +209,8 @@ struct Object<T> {
 }
 
 impl<T: Body> Object<T> {
-    const TABLE: &'static Table = &Table { free: Self::free, visit: T::VISIT, numbered: 0, json: None, value: 0 };
+    const TABLE: &'static Table =
+        &Table { free: Self::free, visit: T::VISIT, numbered: 0, json: None, value: 0, shared: Self::free };
 
     unsafe extern "C" fn free(object: NonNull<Header>) {
         if T::VISIT.is_some() || T::TABLES.is_some() {
@@ -231,7 +256,14 @@ impl Table {
     where
         T: 'static,
     {
-        Self { free: Object::<Numbered<T>>::free, visit: None, numbered: 1, json: None, value: 0 }
+        Self {
+            free: Object::<Numbered<T>>::free,
+            visit: None,
+            numbered: 1,
+            json: None,
+            value: 0,
+            shared: Object::<Numbered<T>>::free,
+        }
     }
 }
 
@@ -401,8 +433,9 @@ impl Drop for Reference {
     fn drop(&mut self) {
         let table = self.header().table.get();
         if self.header().count(-1) == 0 {
+            let free = if parallel::running() { table.shared } else { table.free };
             // SAFETY: the object's own table frees it, and no holder is left to read it.
-            unsafe { (table.free)(self.0) };
+            unsafe { free(self.0) };
         } else if table.visit.is_some() {
             // SAFETY: the object is live, and its table can visit what it holds.
             unsafe { sharp_cycle_root(self.0) };
@@ -1559,11 +1592,23 @@ struct Fields {
 }
 
 /// An object of `Fields` whose one field is the array of the properties the program gave it.
-static DYNAMIC: Table =
-    Table { free: Object::<Fields>::free, visit: Some(visit_fields), numbered: 1, json: None, value: 0 };
+static DYNAMIC: Table = Table {
+    free: Object::<Fields>::free,
+    visit: Some(visit_fields),
+    numbered: 1,
+    json: None,
+    value: 0,
+    shared: Object::<Fields>::free,
+};
 
-static FIELDS: Table =
-    Table { free: Object::<Fields>::free, visit: Some(visit_fields), numbered: 1, json: None, value: 0 };
+static FIELDS: Table = Table {
+    free: Object::<Fields>::free,
+    visit: Some(visit_fields),
+    numbered: 1,
+    json: None,
+    value: 0,
+    shared: Object::<Fields>::free,
+};
 
 /// Visits each field that holds a counted value.
 unsafe extern "C" fn visit_fields(object: NonNull<Header>, each: Each, context: *mut c_void) {
@@ -1615,7 +1660,14 @@ impl Drop for Own {
     }
 }
 
-static OWN: Table = Table { free: Object::<Own>::free, visit: Some(visit_own), numbered: 1, json: None, value: 0 };
+static OWN: Table = Table {
+    free: Object::<Own>::free,
+    visit: Some(visit_own),
+    numbered: 1,
+    json: None,
+    value: 0,
+    shared: Object::<Own>::free,
+};
 
 unsafe extern "C" fn visit_own(object: NonNull<Header>, each: Each, context: *mut c_void) {
     // SAFETY: only an object of `Own` has this visit in its table, and only the collector reads it now.
