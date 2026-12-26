@@ -356,12 +356,12 @@ pub struct CompiledFiles {
 struct StoredTranslation {
     key: [u8; 16],
     answers: [u8; 32],
-    bytes: Vec<u8>,
+    bytes: ByteString,
 }
 
 impl StoredTranslation {
     fn read(&self) -> Option<Translation> {
-        bincode::serde::decode_from_slice::<KeptTranslation, _>(&self.bytes, bincode::config::standard())
+        bincode::serde::decode_from_slice::<KeptTranslation, _>(&self.bytes.0, bincode::config::standard())
             .ok()
             .map(|(kept, _)| kept.into())
     }
@@ -591,6 +591,52 @@ struct CompiledFile {
     inputs: Vec<(PathId, bool)>,
 }
 
+/// Bytes that encode as one byte string, which decodes by one copy, where a `Vec<u8>` decodes byte by byte.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct ByteString(pub(super) Vec<u8>);
+
+impl Serialize for ByteString {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        serializer.serialize_bytes(&self.0)
+    }
+}
+
+impl<'de> Deserialize<'de> for ByteString {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct Bytes;
+
+        impl serde::de::Visitor<'_> for Bytes {
+            type Value = ByteString;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a byte string")
+            }
+
+            fn visit_bytes<E>(self, bytes: &[u8]) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(ByteString(bytes.to_vec()))
+            }
+
+            fn visit_byte_buf<E>(self, bytes: Vec<u8>) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(ByteString(bytes))
+            }
+        }
+
+        deserializer.deserialize_byte_buf(Bytes)
+    }
+}
+
 /// A [`CompiledFile`] of [`CompiledFiles`] with the bytes it was decoded from, none for one a compile made or changed. The
 /// record stores each file as one byte string, the bincode of the compiled file, so a compile that keeps a file whose bytes
 /// still hold writes them as they are and encodes only the files it made.
@@ -635,31 +681,7 @@ impl<'de> Deserialize<'de> for StoredFile {
     where
         D: serde::Deserializer<'de>,
     {
-        struct Bytes;
-
-        impl serde::de::Visitor<'_> for Bytes {
-            type Value = Vec<u8>;
-
-            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("the bytes of a compiled file")
-            }
-
-            fn visit_bytes<E>(self, bytes: &[u8]) -> Result<Self::Value, E>
-            where
-                E: serde::de::Error,
-            {
-                Ok(bytes.to_vec())
-            }
-
-            fn visit_byte_buf<E>(self, bytes: Vec<u8>) -> Result<Self::Value, E>
-            where
-                E: serde::de::Error,
-            {
-                Ok(bytes)
-            }
-        }
-
-        let bytes = deserializer.deserialize_byte_buf(Bytes)?;
+        let ByteString(bytes) = ByteString::deserialize(deserializer)?;
         let (file, _) =
             bincode::serde::decode_from_slice(&bytes, bincode::config::standard()).map_err(serde::de::Error::custom)?;
 
@@ -2451,7 +2473,7 @@ impl IncrementalAnalysisService {
                                 bincode::config::standard(),
                             )
                             .ok()
-                            .map(|bytes| StoredTranslation { key: record.key, answers: *answers, bytes }),
+                            .map(|bytes| StoredTranslation { key: record.key, answers: *answers, bytes: ByteString(bytes) }),
                             None => {
                                 last.translations.get(file.name.as_ref()).filter(|held| held.key == record.key).cloned()
                             }

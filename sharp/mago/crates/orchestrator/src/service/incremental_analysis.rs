@@ -168,7 +168,7 @@ struct FileState {
     late_symbol_references: SymbolReferences,
     /// What the file's analysis referenced, encoded, which its share of the reference graph is built from, or none
     /// after a pass that passed over part of the file.
-    references: Option<Vec<u8>>,
+    references: Option<compile::ByteString>,
     /// What the file's analysis read from the codebase, kept apart from the references it contributes: a read only
     /// decides when the file is analyzed again.
     reads: AnalysisReads,
@@ -890,7 +890,7 @@ struct HostedFile {
     parse_issues: Option<IssueCollection>,
     codebase_issues: Option<IssueCollection>,
     late_symbol_references: Option<SymbolReferences>,
-    references: Option<Option<Vec<u8>>>,
+    references: Option<Option<compile::ByteString>>,
     reads: Option<AnalysisReads>,
     effect_summaries: Option<EffectSummaries>,
     package_errors: Option<IssueCollection>,
@@ -1107,7 +1107,7 @@ struct SelectiveAnalysisOutput {
     result: AnalysisResult,
     native_symbol_references: Shared<SymbolReferences>,
     /// What the analysis of each file it analyzed referenced, encoded.
-    per_file_references: HashMap<FileId, Vec<u8>>,
+    per_file_references: HashMap<FileId, compile::ByteString>,
     external_symbol_references: SymbolReferences,
     late_symbol_references: SymbolReferences,
     late_symbol_references_by_file: HashMap<FileId, SymbolReferences>,
@@ -5654,11 +5654,11 @@ impl IncrementalAnalysisService {
         let mut per_file_package_errors: HashMap<FileId, IssueCollection> = HashMap::default();
 
         let mut per_file_call_targets: HashMap<FileId, CallTargets> = HashMap::default();
-        let mut per_file_references: HashMap<FileId, Vec<u8>> = HashMap::default();
+        let mut per_file_references: HashMap<FileId, compile::ByteString> = HashMap::default();
         // Whether every file the pass analyzed referenced what it did before, so the graph holds it already.
         let mut same_references = true;
         let mut take_references = |file_id: FileId, references: &SymbolReferences| {
-            let encoded = encode_part(references)?;
+            let encoded = compile::ByteString(encode_part(references)?);
             let before = self.file_states.get(&file_id).and_then(|state| state.references.as_ref());
             same_references &= before == Some(&encoded);
             per_file_references.insert(file_id, encoded);
