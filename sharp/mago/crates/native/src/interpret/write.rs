@@ -385,6 +385,7 @@ impl Writer<'_> {
                 | "sharp_property_isset"
                 | "sharp_property_unset"
                 | "sharp_to_array"
+                | "sharp_to_object"
                 | "sharp_std_class_new"
                 | "sharp_declare"
                 | "sharp_unpack"
@@ -1334,6 +1335,7 @@ impl Writer<'_> {
                 | "sharp_property_isset"
                 | "sharp_property_unset"
                 | "sharp_to_array"
+                | "sharp_to_object"
                 | "sharp_std_class_new"
                 | "sharp_declare"
                 | "sharp_unpack"
@@ -1364,6 +1366,7 @@ impl Writer<'_> {
                     "sharp_property_isset" => By::Isset,
                     "sharp_property_unset" => By::Remove,
                     "sharp_to_array" => By::ToArray,
+                    "sharp_to_object" => By::ToObject,
                     "sharp_std_class_new" => By::StdClass,
                     "sharp_declare" => By::Declare,
                     "sharp_unpack" => By::Unpack,
@@ -1384,6 +1387,7 @@ impl Writer<'_> {
                     | By::Isset
                     | By::Remove
                     | By::ToArray
+                    | By::ToObject
                     | By::StdClass
                     | By::Declare
                     | By::Unpack
