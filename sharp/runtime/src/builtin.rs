@@ -144,7 +144,7 @@ of_two_strings! {
 /// check their arguments before the call, so none of these meets an argument PHP refuses.
 mod text {
     use std::cell::Cell;
-use std::cell::RefCell;
+    use std::cell::RefCell;
     use std::mem::ManuallyDrop;
 
     use crate::Scalar;
@@ -304,13 +304,29 @@ use std::cell::RefCell;
         Words::new(read.unwrap_or(Mixed::Null))
     }
 
+    /// `Internal.storedValue`: the stored form of a value, or null on one JSON can't hold, which
+    /// [`sharp_json_error`] then says.
+    ///
+    /// # Safety
+    ///
+    /// As [`sharp_json_encode_flags`].
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn sharp_stored_value(value: *const Slot) -> Words {
+        // SAFETY: the caller's contract above.
+        let value = Mixed::of_slot(unsafe { &*value });
+        let stored = json::json_stored(&value);
+        JSON_FAILURE.set(stored.as_ref().err().copied());
+
+        Words::new(stored.unwrap_or(Mixed::Null))
+    }
+
     /// Whether the thread's last `sharp_json_decode` read no JSON.
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_json_failed() -> bool {
         JSON_FAILURE.get().is_some()
     }
 
-    /// Why `sharp_json_encode` gave none, or `sharp_json_decode` read no JSON.
+    /// Why `sharp_json_encode` gave none, `sharp_stored_value` stored none, or `sharp_json_decode` read no JSON.
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_json_error() -> Text {
         let message = match JSON_FAILURE.get() {
