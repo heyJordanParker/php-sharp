@@ -592,6 +592,10 @@ pub(crate) fn declares_property(class: &[u8], name: &[u8]) -> Option<bool> {
     let Some(held) = names.classes.get(&key) else {
         return Some(false);
     };
+    // A closure has no property, and lists no members.
+    if held.above.iter().any(|above| above == b"closure" || above == b"Closure") {
+        return Some(false);
+    }
     let statics = &held.listed.as_ref()?.statics;
 
     Some(statics.iter().any(|property| {
