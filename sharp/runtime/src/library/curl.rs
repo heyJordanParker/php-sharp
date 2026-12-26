@@ -10,7 +10,6 @@ use std::ffi::c_char;
 use std::ffi::c_int;
 use std::ffi::c_long;
 use std::ffi::c_void;
-use std::io::Write;
 
 use super::Function;
 use super::Given;
@@ -197,7 +196,7 @@ fn library(function: &str) -> Result<&'static Curl, Refused> {
     curl::linked().ok_or_else(|| (b"Error".as_slice(), format!("Call to undefined function {function}()")))
 }
 
-fn held<'a>(a: &'a [Mixed], function: &str) -> Result<&'a Held, Refused> {
+fn held<'call>(a: &'call [Mixed], function: &str) -> Result<&'call Held, Refused> {
     let value = a.first().unwrap_or(&Mixed::Null);
     let held = match value {
         Mixed::Object(object) => object.held_by::<Held>(&TABLE),
@@ -239,8 +238,8 @@ fn copy(held: &Held) -> Option<Mixed> {
 }
 
 /// What a transfer's callbacks are given: the handle, and the object a PHP callback takes.
-struct Transfer<'a> {
-    held: &'a Held,
+struct Transfer<'call> {
+    held: &'call Held,
     object: Mixed,
 }
 
@@ -276,7 +275,7 @@ fn give(transfer: &Transfer<'_>, sink: &Sink, data: &[u8]) -> usize {
 /// # Safety
 ///
 /// `data` points at `length` bytes, which outlive the use of them.
-unsafe fn received<'a>(data: *const c_char, length: usize) -> &'a [u8] {
+unsafe fn received<'data>(data: *const c_char, length: usize) -> &'data [u8] {
     if length == 0 {
         return &[];
     }
@@ -583,7 +582,7 @@ fn info(held: &Held, number: i64) -> Option<Mixed> {
             Some(Mixed::String(Text::new(text.to_bytes().to_vec())))
         }
         0x0030_0000 => {
-            let mut double = 0.0_f64;
+            let mut double = 0.0f64;
             // SAFETY: the number asks for a double.
             let code = unsafe { (held.curl.get)(held.easy, number, &raw mut double) };
 
@@ -597,7 +596,7 @@ fn info(held: &Held, number: i64) -> Option<Mixed> {
             (code == 0).then_some(Mixed::Int(long))
         }
         0x0060_0000 => {
-            let mut offset = 0_i64;
+            let mut offset = 0i64;
             // SAFETY: the number asks for a `curl_off_t`, of 64 bits.
             let code = unsafe { (held.curl.get)(held.easy, number, &raw mut offset) };
 
