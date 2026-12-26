@@ -64,8 +64,8 @@ impl<'arena> Kept<'_, 'arena> {
     fn keep(&mut self, borrows: Vec<Borrow>) {
         for borrow in borrows {
             let kept = (borrow.origin, borrow.handed);
-            if !self.kept.contains(&kept) {
-                self.kept.push(kept);
+            if !self.found.contains(&kept) {
+                self.found.push(kept);
             }
         }
     }
