@@ -1528,6 +1528,8 @@ function native_entry(array $file, array $claims): ?array
     }
 
     if ($below) {
+        // Outcome stands in a namespace of its own, since App and a namespace below it can't import each other.
+        $contents = preg_replace('~^namespace [\w.]+;~m', '$0 import App.Records.Outcome;', $contents, 1);
         $launcher = "namespace App;\n\nimport " . str_replace('\\', '.', $file['entry']) . ";\n\n"
             . "public class Commands\n{\n    public void main()\n    {\n        new $class().run();\n    }\n}\n";
 
@@ -1647,12 +1649,22 @@ function native(string $root, string $runtime, string $system, string $sharp): i
         write_project($root, $folder, native_harness($root, $harness, $files), $files);
         // The compiler writes each call of this class's `value` as a record, which the harness's PHP class does on the
         // engine.
-        file_put_contents("$folder/app/Outcome.sharp", NATIVE_OUTCOME);
+        $records = 'App.Outcome';
         if (isset($entry['launcher'])) {
+            $records = 'App.Records.Outcome';
             file_put_contents("$folder/app/Commands.sharp", $entry['launcher']);
+            if (!is_dir("$folder/app/Records")) {
+                mkdir("$folder/app/Records");
+            }
+            $outcome = str_replace(['namespace App;', 'internal class'], ['namespace App.Records;', 'public class'], NATIVE_OUTCOME);
+            file_put_contents("$folder/app/Records/Outcome.sharp", $outcome);
+        } else {
+            // The compiler writes each call of this class's `value` as a record, which the harness's PHP class does on
+            // the engine.
+            file_put_contents("$folder/app/Outcome.sharp", NATIVE_OUTCOME);
         }
         $examples[$folder] = [$id, $example, $reads, $claims];
-        $compiles[$folder] = [[$sharp, '--no-version-check', '--colors', 'never', '--workspace', $folder, 'debug', 'native', "$folder/program", '--runtime', $runtime, '--system', $system, '--records', 'App.Outcome'], ['MAGO_THREADS' => '1']];
+        $compiles[$folder] = [[$sharp, '--no-version-check', '--colors', 'never', '--workspace', $folder, 'debug', 'native', "$folder/program", '--runtime', $runtime, '--system', $system, '--records', $records], ['MAGO_THREADS' => '1']];
     }
 
     $runs = [];
