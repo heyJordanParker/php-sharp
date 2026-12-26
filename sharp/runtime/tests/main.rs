@@ -39,6 +39,7 @@ mod pcre;
 mod process;
 mod random;
 mod resource;
+mod scan;
 mod scope;
 mod shared;
 mod stream;

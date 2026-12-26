@@ -42,6 +42,7 @@ use sharp_runtime::pack;
 use sharp_runtime::password;
 use sharp_runtime::pcre;
 use sharp_runtime::random;
+use sharp_runtime::scan;
 use sharp_runtime::sort;
 use sharp_runtime::stream;
 use sharp_runtime::string;
@@ -912,6 +913,14 @@ fn stored() {
     case("strnatcasecmp", "short", None, || string::natural_order(black_box(b"img12"), black_box(b"IMG10"), true));
     case("levenshtein", "short", None, || string::levenshtein(black_box(b"kitten"), black_box(b"sitting"), 1, 1, 1));
     case("number_format", "short", None, || math::number_format(black_box(1_234_567.891), 2, b".", b","));
+    for (size, times) in [("short", 1), ("long", 20)] {
+        let (text, format) = ("123 abc ".repeat(times), "%d %s ".repeat(times));
+        case("sscanf", size, None, || {
+            let mut read = Vec::with_capacity(2 * times);
+            scan::scan(black_box(text.as_bytes()), black_box(format.as_bytes()), |_, value| read.push(value));
+            read
+        });
+    }
     let ten = Array::list((0..10).map(Mixed::Int));
     let five = [Array::list((0..5).map(Mixed::Int))];
     case("array_intersect", "short", None, || array::array_intersect(black_box(&ten), &five, &mut |_| {}));
