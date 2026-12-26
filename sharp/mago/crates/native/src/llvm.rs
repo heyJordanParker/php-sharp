@@ -508,15 +508,17 @@ fn emit<'context>(
             builder.build_call(declare_class, &arguments, "")?;
             let mut fields = Vec::new();
             for (at, reader) in &readers[index] {
-                let Some((property, visibility, declared_by)) = class.properties.get(*at) else {
+                let Some(property) = class.properties.get(*at) else {
                     continue;
                 };
                 let value = declared::declared(context, module, reader);
                 writer(value).write(reader)?;
                 let read = declared::read(context, module, value, counting.retain)?;
-                let visibility = context.i8_type().const_int(u64::from(*visibility), false);
-                let held = [names.literal(property).into(), names.literal(declared_by).into()];
-                fields.push(context.const_struct(&[held[0], held[1], visibility.into(), read.into()], false));
+                let visibility = context.i8_type().const_int(u64::from(property.visibility), false);
+                let held = [names.literal(&property.name).into(), names.literal(&property.declared_by).into()];
+                let written = names.literal(&property.written).into();
+                let shape = [held[0], held[1], visibility.into(), read.into(), written];
+                fields.push(context.const_struct(&shape, false));
             }
             if let Some(first) = fields.first() {
                 let held = first.get_type().const_array(&fields);

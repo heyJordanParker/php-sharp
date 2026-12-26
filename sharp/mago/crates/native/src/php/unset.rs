@@ -94,6 +94,13 @@ impl<'program> Front<'program> {
         !matches!(field.kind.0, Type::Text | Type::Object) && self.may_be_unset(field)
     }
 
+    /// Whether the property's place holds [`unwritten`] until its first write. A text's number or array holds null.
+    pub(super) fn holds_unwritten(&self, field: &Field<'_>) -> bool {
+        self.storage(field) == Type::Mixed
+            && self.may_be_unset(field)
+            && (field.kind.0 == Type::Mixed || !self.script)
+    }
+
     /// The type of the property's place in an object.
     pub(super) fn storage(&self, field: &Field<'_>) -> Type {
         if self.boxed_unset(field) { Type::Mixed } else { field.kind.0 }
@@ -203,7 +210,7 @@ impl<'program> Front<'program> {
         };
         let field = &self.used[id.0].properties[index];
         let nothing =
-            if field.kind.0 == Type::Mixed { unwritten() } else { mir::Expression::Null(self.storage(field)) };
+            if self.holds_unwritten(field) { unwritten() } else { mir::Expression::Null(self.storage(field)) };
         let this = Box::new(mir::Expression::Local(body.this()));
         let unset = mir::Expression::SetField(this, id, index, Box::new(nothing));
 

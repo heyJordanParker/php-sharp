@@ -64,6 +64,14 @@ impl Front<'_> {
 
             return Ok((mir::Expression::Text(called), mir::Type::Text));
         }
+        // Compiled code says which class it stands in, which decides the properties that are read.
+        if name == b"get_object_vars" && arguments.len() == 1 && !self.script {
+            let scope = if self.classes[self.class].name.is_empty() { &[] } else { self.classes[self.class].full };
+            let object = self.value_of(body, arguments[0], mir::Type::Mixed)?;
+            let passed = vec![object, mir::Expression::Text(scope.to_vec())];
+
+            return Ok((mir::Expression::Runtime("sharp_object_vars", mir::Type::Mixed, passed), mir::Type::Mixed));
+        }
         let scoped = SCOPED.contains(&name) || (name == b"get_class" && arguments.is_empty());
         let Some((place, (written, read))) = row(name).filter(|_| !scoped && !writes_argument(name)) else {
             return self.refuse(expression, "A call of this function");
