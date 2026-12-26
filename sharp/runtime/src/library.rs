@@ -1,5 +1,6 @@
 //! PHP's functions as a text calls them: by name, with values of any type.
 
+mod contexts;
 mod dates;
 mod filtering;
 mod hashing;
@@ -572,12 +573,16 @@ const FUNCTIONS: &[(&str, Function)] = &[
         Ok(Mixed::Null)
     }),
     ("fopen(opened $filename, string $mode, bool $use_include_path=, $context=)", |a| {
-        if a.get(2).is_some_and(Mixed::to_bool) || given(a, 3).is_some() {
-            let why = "fopen() with the include path or a context is not answered yet";
+        if a.get(2).is_some_and(Mixed::to_bool) {
+            let why = "fopen() with the include path is not answered yet";
 
             return Err((b"Error", why.to_owned()));
         }
-        let opened = stream::fopen(&bytes(at(a, 0)), &bytes(at(a, 1)), &mut names::warn);
+        let mut opened = stream::fopen(&bytes(at(a, 0)), &bytes(at(a, 1)), &mut names::warn);
+        // A file takes no option of a context, which the stream keeps.
+        if let (Some(opened), Some(Mixed::Resource(context))) = (&mut opened, given(a, 3)) {
+            opened.context = Some(context.clone());
+        }
 
         Ok(or_false(opened.map(|opened| Mixed::Resource(Resource::new(opened)))))
     }),
@@ -1481,6 +1486,7 @@ fn signatures() -> impl Iterator<Item = (&'static str, Run)> {
         .chain(standard::STANDARD)
         .chain(system::SYSTEM)
         .chain(signals::SIGNALS)
+        .chain(contexts::CONTEXTS)
         .chain(dates::DATES)
         .map(|(signature, function)| (*signature, Run::Reads(*function)));
     let writing = writers::WRITERS.iter().map(|(signature, function)| (*signature, Run::Writes(*function)));
