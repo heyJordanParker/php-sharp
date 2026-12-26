@@ -8,6 +8,8 @@ use std::io;
 use std::path::Path;
 use std::path::PathBuf;
 
+use mago_database::project::PLATFORMS;
+use mago_database::project::closeness;
 use mago_hash::HashMap;
 use rayon::ThreadPool;
 use rayon::ThreadPoolBuilder;
@@ -53,6 +55,8 @@ pub struct Source {
     pub address: String,
     /// For a folder, whether `vendor/` links to it. `None` for git and an archive.
     pub folder: Option<bool>,
+    /// What its `[target.<platform>]` table names. `None` for a table every platform takes.
+    pub platform: Option<String>,
 }
 
 impl Source {
@@ -150,6 +154,8 @@ pub struct Project<'project> {
     pub update: Update,
     /// Whether to leave out the packages only a feature lists, as `sharp publish` does.
     pub production: bool,
+    /// The platform whose packages `vendor/` takes, as `linux-64`.
+    pub platform: &'project str,
 }
 
 impl Project<'_> {
@@ -188,12 +194,48 @@ impl Project<'_> {
         Ok(Restored { locked, installed })
     }
 
+    /// The project as `platform` sees it: what its tables of the platform list, over what every platform takes.
+    fn on(&self, platform: &str) -> Self {
+        let listed = self.request.requires.iter().map(|listed| (&listed.name, listed.platform.as_deref()));
+        let sourced = self.sources.iter().map(|source| (&source.name, source.platform.as_deref()));
+        let named: Vec<_> = listed.chain(sourced).collect();
+        let kept = self.sources.iter().filter(|source| {
+            closeness(source.platform.as_deref(), platform).is_some_and(|own| {
+                !named.iter().any(|(name, table)| {
+                    **name == source.name && closeness(*table, platform).is_some_and(|other| other > own)
+                })
+            })
+        });
+
+        Self {
+            folder: self.folder,
+            root: self.root,
+            request: self.request.on(platform),
+            sources: kept.cloned().collect(),
+            neighbors: self.neighbors.clone(),
+            update: self.update.clone(),
+            production: self.production,
+            platform: self.platform,
+        }
+    }
+
+    /// Whether a table of the project names a platform.
+    fn has_platform_tables(&self) -> bool {
+        self.request.requires.iter().any(|listed| listed.platform.is_some())
+            || self.sources.iter().any(|source| source.platform.is_some())
+    }
+
     /// The lock `before` when this restore installs it as it is, or `None` when it must resolve.
     fn kept(&self, mode: Mode, before: Option<&Lock>) -> Result<Option<Lock>, RestoreError> {
         match (before, mode) {
             (None, Mode::Locked | Mode::Frozen) => Err(RestoreError::Missing),
             (Some(lock), Mode::Frozen) => Ok(Some(lock.clone())),
-            (Some(lock), _) if self.update == Update::Nothing && self.answers(lock) => Ok(Some(lock.clone())),
+            (Some(lock), _)
+                if self.update == Update::Nothing
+                    && PLATFORMS.iter().all(|platform| self.on(platform).answers(&lock.on(platform))) =>
+            {
+                Ok(Some(lock.clone()))
+            }
             (_, Mode::Locked) => Err(RestoreError::Behind),
             (_, Mode::Update) => Ok(None),
         }
@@ -257,8 +299,8 @@ impl Project<'_> {
         Ok((request, hashes))
     }
 
-    /// Picks the versions, keeping each of `before` that still fits, then each of `preferred`, and fetches the ones it
-    /// has no hash of.
+    /// Locks what each platform takes. A platform that the lock of one before it answers takes that one, so a project
+    /// whose platforms ask alike is resolved once.
     fn resolve(
         &self,
         before: Option<&Lock>,
@@ -266,7 +308,37 @@ impl Project<'_> {
         store: &Store,
         channels: &[Channel],
     ) -> Result<Lock, RestoreError> {
-        let entry = |name: &str| before.and_then(|lock| lock.packages.iter().find(|package| package.name == name));
+        let mut preferred = preferred.to_vec();
+        let mut known = before.map(|lock| lock.packages.clone()).unwrap_or_default();
+        let mut locks: Vec<Lock> = Vec::new();
+        for platform in PLATFORMS {
+            let view = self.on(platform);
+            let lock = match locks.iter().find(|lock| view.answers(lock)) {
+                Some(lock) => lock.clone(),
+                None => {
+                    let before = before.map(|lock| lock.on(platform));
+                    view.resolved(before.as_ref(), &known, &preferred, store, channels)?
+                }
+            };
+            known.extend(lock.packages.iter().cloned());
+            preferred.extend(lock.versions());
+            locks.push(lock);
+        }
+        let locks: [Lock; PLATFORMS.len()] = std::array::from_fn(|at| locks[at].clone());
+
+        Ok(Lock::split(locks))
+    }
+
+    /// Picks the versions, keeping each of `before` that still fits, then each of `preferred`, and fetches the ones
+    /// none of `known` has the hash of.
+    fn resolved(
+        &self,
+        before: Option<&Lock>,
+        known: &[Package],
+        preferred: &[(String, Version)],
+        store: &Store,
+        channels: &[Channel],
+    ) -> Result<Lock, RestoreError> {
         let (mut request, hashes) = self.asked(before, store)?;
         for (name, version) in preferred {
             if !request.locked.iter().any(|(locked, _)| locked == name) {
@@ -284,9 +356,11 @@ impl Project<'_> {
                         Some(h1) => h1.clone(),
                         // A folder's files are read as they are.
                         None if self.sources.iter().any(|source| source.name == chosen.name) => String::new(),
-                        None => match entry(&chosen.name)
-                            .filter(|package| package.url == url && package.version == chosen.release.written)
-                        {
+                        None => match known.iter().find(|package| {
+                            package.name == chosen.name
+                                && package.url == url
+                                && package.version == chosen.release.written
+                        }) {
                             Some(package) => package.h1.clone(),
                             None => store.add(&chosen.name, url)?.h1,
                         },
@@ -302,13 +376,15 @@ impl Project<'_> {
     }
 
     fn install(&self, lock: &Lock, store: &Store) -> Result<usize, RestoreError> {
+        let view = self.on(self.platform);
+        let lock = lock.on(self.platform);
         let packages: Vec<&Package> =
             lock.packages.iter().filter(|package| !self.production || package.features.is_empty()).collect();
         let folders = fetching()?.install(|| {
             packages
                 .par_iter()
                 .map(|package| {
-                    let source = self.sources.iter().find(|source| source.name == package.name);
+                    let source = view.sources.iter().find(|source| source.name == package.name);
                     let editable = source.and_then(|source| source.folder);
                     // With no hash, the entry is a folder's, which `--frozen` installs though the project lists it no more.
                     if editable.is_some() || package.h1.is_empty() {
@@ -462,9 +538,32 @@ fn together(
     store: &Store,
     channels: &[Channel],
 ) -> Result<Option<Vec<(String, Version)>>, RestoreError> {
+    let platforms = if members.iter().any(|member| member.project.has_platform_tables()) {
+        &PLATFORMS[..]
+    } else {
+        &PLATFORMS[..1]
+    };
+    let mut preferred = Vec::new();
+    for platform in platforms {
+        let Some(chosen) = together_on(members, platform, store, channels)? else {
+            return Ok(None);
+        };
+        preferred.extend(chosen);
+    }
+
+    Ok(Some(preferred))
+}
+
+/// As [`together`], for what `platform` takes.
+fn together_on(
+    members: &[Member<'_>],
+    platform: &str,
+    store: &Store,
+    channels: &[Channel],
+) -> Result<Option<Vec<(String, Version)>>, RestoreError> {
     let mut all: Option<Request> = None;
     for member in members {
-        let (request, _) = member.project.asked(None, store)?;
+        let (request, _) = member.project.on(platform).asked(None, store)?;
         match &mut all {
             None => all = Some(request),
             Some(all) => {
@@ -495,9 +594,13 @@ fn moved(members: &[Member<'_>], before: &[Option<Lock>], after: &[Lock]) -> Vec
             continue;
         }
         for old in before.iter().flat_map(|lock| &lock.packages) {
-            let new = after.packages.iter().find(|package| package.name == old.name);
-            if let Some(new) = new.filter(|new| new.version != old.version) {
-                moved.push((member.path.clone(), old.name.clone(), old.version.clone(), new.version.clone()));
+            let mut new = after.packages.iter().filter(|package| package.name == old.name).peekable();
+            let Some(first) = new.peek().copied() else { continue };
+            if new.all(|new| new.version != old.version) {
+                let change = (member.path.clone(), old.name.clone(), old.version.clone(), first.version.clone());
+                if !moved.contains(&change) {
+                    moved.push(change);
+                }
             }
         }
     }

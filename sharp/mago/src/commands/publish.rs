@@ -19,6 +19,7 @@ use clap::Parser;
 
 use mago_database::error::DatabaseError;
 use mago_database::error::IOAction;
+use mago_database::project::this_platform;
 use mago_objects::Kind;
 use mago_objects::ObjectId;
 use mago_objects::Objects;
@@ -99,7 +100,7 @@ impl PublishCommand {
                 publish_folder(&compiled_folder)?;
             }
             // After the compile, which reads the test files and what they use.
-            if let Err(message) = packages::leave_out_features(&root) {
+            if let Err(message) = packages::leave_out_features(&root, this_platform()) {
                 eprintln!("error: {message}");
                 outcome.exit_code = ExitCode::FAILURE;
             }
@@ -122,9 +123,10 @@ impl PublishCommand {
             platforms: self.platforms,
             archive: self.archive,
         };
-        // The image takes vendor/ without what only a feature lists, which the project gets back whether or not the
+        // Each image takes vendor/ without what only a feature lists, which the project gets back whether or not the
         // image was built.
-        let built = packages::leave_out_features(&root).and_then(|()| container::publish(&root, &published, &options));
+        let built =
+            container::publish(&root, &published, &options, |platform| packages::leave_out_features(&root, platform));
         let brought_back = packages::bring_back_features(&root);
         match built {
             Ok(lines) => lines.iter().for_each(|line| println!("{line}")),
