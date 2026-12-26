@@ -63,13 +63,16 @@ An agent's first guess is right, and it learns the order once.
 
 ## Solution
 
-Eleven commands change their form, by the one rule. A registry stands before the package's name. Every command keeps what it does.
+Twelve commands change their form, by the one rule. A registry stands before a package's name, wherever a command takes one. Every command keeps what it does.
 
 ## User's perspective
 
 - **They can** guess a command from one rule.
-- **Stays:** `build`, `run`, `watch`, `test`, `format`, `publish`, `restore`, `convert`, `show`, `rename`, `move`, `migrations add`, `database update`, `auth login` and `auth logout`.
-- **They change** the eleven forms below, also in scripts and CI. The old form stops with the new one.
+- **Stays:** `new web`, `new console`, `build`, `run`, `watch`, `test`, `format`, `publish`, `restore`, `convert`, `show`, `rename`, `move`, `migrations add`, `database update`, `auth login`, `auth logout`, and `debug` with `cst`, `outline`, `machine`, `effects` and `extension`.
+- **They change,** also in scripts and CI, and the old form stops with the new one:
+  - the twelve commands marked below
+  - `vendor/name:constraint` to `vendor/name@constraint`, because `:` now ends a registry
+  - the option `--workspace <folder>` to `--project <folder>`
 
 ## UX
 
@@ -81,9 +84,14 @@ $ sharp package add npm:react-day-picker
 Added react-day-picker ^9 to sharp.toml.
 Installed 1 package.
 
-$ sharp package add react-day-picker
-packagist.org has no package "react-day-picker". npm has one: run `sharp package add npm:react-day-picker`.
+$ sharp package why npm:react-day-picker
+sharp.toml needs it.
+
+$ sharp package remove npm:react-day-picker
+Removed react-day-picker from sharp.toml.
 ```
+
+A package has one name in every command, the one it was added by. A name that no registry holds gets today's error.
 
 He asked for the order and the review. Each new form is new to him.
 
@@ -93,15 +101,16 @@ UX.md: the sections of these commands take the new forms, and nothing else in th
 
 ```text
 sharp <verb>               acts on the whole project, or on code you name    build, test, rename
+sharp <verb> <kind>        the same, where the verb has several kinds        new web, debug cst
 sharp <part> <verb>        acts on one part of it                            package add, task run
-      <registry>:<name>@<version>   one package, wherever it comes from      npm:zod@4
+      <registry>:<name>@<constraint>   one package, wherever it comes from      npm:zod@4
 ```
 
 The arguments stand in `sharp/mago/src/commands/`. A form that is gone is one table, old to new, that the argument reader asks when it knows no such command.
 
 The five questions:
 
-1. Yes, .NET 10's.
+1. Yes, .NET 10's. It has all three forms: `dotnet build`, `dotnet new web`, `dotnet package add`.
 2. Yes. The line in `Precedent.md` gains the version and the rule.
 3. A command needs the thing it acts on, and what it does.
 4. Yes.
@@ -223,8 +232,9 @@ No line changes.
 ```diff
 - - The commands: the .NET CLI. `new web|console`, `run --urls`, `watch`, `test`, `publish`, `restore` and `add package`.
 + - The commands: the .NET CLI since .NET 10. A verb acts on the project, as `build`. A part of the project comes before its verb, as `package add` and `tool run`.
-+   - Deviation: a registry stands before a package's name, as `npm:zod` <- one command takes a package from every registry.
++   - Deviation: a registry stands before a package's name, as `npm:zod` in Deno, in every command that takes a package <- one command takes a package from every registry.
 +   - Deviation: `show`, `rename` and `move` name code <- gopls, below.
++   - Deviation: `debug` and `auth` have no .NET command <- each follows the forms above, as a verb with its kinds and as a part with its verbs.
 ```
 
 ### API
@@ -240,7 +250,7 @@ No line changes.
 - sharp new key
 + sharp key create                              dotnet user-jwts create
 - sharp init
-+ sharp project convert                         dotnet project convert: composer.json to sharp.toml
++ sharp project migrate                         dotnet sln migrate: composer.json to sharp.toml, once
   sharp build [<path>...] [--staged] [--stdin-input <path>] [--reporting-format <format>]
 - sharp build --watch
 + sharp watch build                             dotnet watch build
@@ -253,15 +263,15 @@ No line changes.
   sharp convert <path>... [--dry-run]
 
 - sharp add package <name> [--feature <name>] [--npm | --crate | --go | --conda]
-+ sharp package add [<registry>:]<name>[@<version>] [--feature <name>]      dotnet package add
++ sharp package add [<registry>:]<name>[@<constraint>] [--feature <name>]      dotnet package add
 - sharp remove package <name> [--feature <name>]
-+ sharp package remove <name> [--feature <name>]                            dotnet package remove
++ sharp package remove [<registry>:]<name> [--feature <name>]               dotnet package remove
 - sharp list package [--outdated | --vulnerable]
 + sharp package list [--outdated | --vulnerable]                            dotnet package list
 - sharp update [<name>]
-+ sharp package update [<name>]                                             dotnet package update
++ sharp package update [[<registry>:]<name>]                                dotnet package update
 - sharp why <name>
-+ sharp package why <name>                                                  dotnet nuget why
++ sharp package why [<registry>:]<name>                                     dotnet nuget why
 
 - sharp task
 + sharp task list                               dotnet tool list
@@ -274,7 +284,9 @@ No line changes.
   sharp show <name> [--uses]
   sharp rename <name> <new name>
   sharp move <name> <namespace>
-  sharp debug cst|outline|machine|effects|extension|list-files
+  sharp debug cst|outline|machine|effects|extension
+- sharp debug list-files
++ sharp debug files                             the kind alone, as the others
 - sharp completions <shell>
 + sharp completions script <shell>              dotnet completions script
 
@@ -282,11 +294,12 @@ No line changes.
 - --workspace <folder>
 + --project <folder>                            as .NET's
   --threads <n>  --colors <when>  --no-extensions  --no-version-check
-- --php-version <version>  --allow-unsupported-php-version      a PHP# program has no PHP version
+  --php-version <version>  --allow-unsupported-php-version
 ```
 
-- **A registry's name is its key in `sharp.toml`:** `crate:`, `go:`, `conda:` and `npm:`. A name without one is Packagist's, as today.
-- **`vendor/name:constraint` becomes `vendor/name@version`,** .NET's form, because `:` ends a registry.
+- **A registry's name is its key in `sharp.toml`:** `crate:`, `go:`, `conda:` and `npm:`. A name without one is Packagist's, as today. `package list` prints each package by this name, so what it prints can be typed.
+- **`--project <folder>`** runs the command as if from that folder. In the folder of one project it acts on that project, and in the root of several on all of them, as `dotnet package list --project` takes a project or a solution. That is what `--workspace` does today, and its name says it only for the second.
+- **`project migrate`, not `project convert`:** in .NET `project convert` turns a lone file into a project. `sharp convert` stays the one command that turns PHP into PHP#.
 
 ### Depends on
 
@@ -302,7 +315,7 @@ Designs:
 - `an-app-uses-packages-from-npm/design.md`: `npm:`.
 - `a-program-opens-pages-in-chrome/design.md`: `sharp package add sharp/browser`.
 
-Other projects: each that calls one of the eleven, in its scripts and its CI, changes the word.
+Other projects: each that calls one of the twelve, in its scripts and its CI, changes the word.
 
 ## Overlaps
 
@@ -315,9 +328,10 @@ None.
 
 ## Done when
 
-- `git grep -nE 'sharp (add|remove|list) package|sharp (update|why|init)\b|sharp new key|build --watch'` finds only the table of old forms and its test.
+- `git grep -nE 'sharp (add|remove|list) package|sharp (update|why|init)\b|sharp new key|build --watch|debug list-files'` finds only the table of old forms and its test.
 - An empty project takes `sharp package add psr/log`, `package list`, `package why psr/log`, `package update` and `package remove psr/log`, in that order, each with exit 0.
 
 ## Revisions
 
+- 2: `debug` and `auth` are reviewed, `project migrate` replaces `project convert`, a package keeps its registry in every command, each change stands in the user's part, and the hint about npm is gone.
 - 1: first version.
