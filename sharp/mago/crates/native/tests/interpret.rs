@@ -670,6 +670,36 @@ echo Names::run(10), PHP_EOL;
 }
 
 #[test]
+fn an_eval_reads_by_a_computed_name_alone() -> Result<(), Box<dyn std::error::Error>> {
+    let text = b"
+
+class Held
+{
+    public string $unit = 'm';
+}
+
+class Reads
+{
+    public static function run(int $turns): string
+    {
+        $field = 'unit';
+        $held = new Held();
+
+        return $held->$field . $held->{'un' . 'it'};
+    }
+}
+
+echo Reads::run(10), PHP_EOL;
+";
+    let mut output = Vec::new();
+    mago_native::eval::run(text, &mut output)?;
+
+    assert_eq!(String::from_utf8(output)?, "mm\n");
+
+    Ok(())
+}
+
+#[test]
 fn an_eval_makes_objects_of_the_classes_it_declares() -> Result<(), Box<dyn std::error::Error>> {
     let text = b"
 class Counter
