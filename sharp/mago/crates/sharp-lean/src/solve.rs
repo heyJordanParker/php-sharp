@@ -301,7 +301,24 @@ fn solve(declarations: &Declarations<'_>, job: &Job, shared: Option<&build::Cont
         std::fs::write(std::path::Path::new(&folder).join(name), text).map_err(|why| why.to_string())?;
     }
     let assembled = spent() - started;
+    // Writes the case of each law proven both as written and with its claim turned false, for a run whose harness a
+    // turned claim would stop.
+    let both = std::env::var_os("SHARP_Z3_BOTH");
+    let turned = both.as_ref().map(|_| written.clone());
     let mut solved = ask::ask(written, &counts, &job.firsts, shared)?;
+    if let (Some(names), Some(mut turned)) = (both, turned) {
+        ask::turn(&mut turned);
+        let other = ask::ask(turned, &counts, &job.firsts, None)?;
+        for ((written, turned), (_, question)) in solved.laws.iter().zip(&other.laws).zip(&job.questions) {
+            let file = std::fs::OpenOptions::new().create(true).append(true).open(&names);
+            let mut file = file.map_err(|why| why.to_string())?;
+            let line = match (written, turned) {
+                (ask::Ended::Proven, ask::Ended::Proven) => format!("both {}", question.replace('\n', " ")),
+                _ => "one".to_owned(),
+            };
+            io::Write::write_all(&mut file, format!("{line}\n").as_bytes()).map_err(|why| why.to_string())?;
+        }
+    }
     solved.parts.assemble += assembled;
     solved.processor += assembled;
 

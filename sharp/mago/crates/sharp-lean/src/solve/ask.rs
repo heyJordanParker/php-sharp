@@ -80,7 +80,7 @@ pub(crate) struct Solved {
 }
 
 /// Puts each claim in the place of its denial, so a law proven then is one the solver takes though it is false.
-fn turn(commands: &mut [Term]) {
+pub(crate) fn turn(commands: &mut [Term]) {
     for at in 0..commands.len() {
         if commands[at].head() != Some("check-sat") {
             continue;
