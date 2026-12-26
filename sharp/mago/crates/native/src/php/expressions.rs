@@ -25,6 +25,29 @@ impl Front<'_> {
         Ok((mir::Expression::Unary(mir::Unary::Not, truth), Type::Bool))
     }
 
+    /// A copy of the object, on which the class's `__clone` then runs.
+    pub(super) fn cloned(&mut self, body: &mut Body, object: &Expression<'_>) -> Result<Value, Unsupported> {
+        let (value, _) = self.value(body, object)?;
+        let Some(class) = self.class_of(body, &value) else {
+            return self.refuse(object, "A `clone` of a value of no known class");
+        };
+        let extended = (0..self.classes.len())
+            .any(|below| below != class && !self.is_interface(below) && self.closure(below).contains(&class));
+        if self.script || extended || self.is_interface(class) || self.thrown_class(class) {
+            return self.refuse(object, "A `clone` of an object whose class is picked while the program runs");
+        }
+        let copy = mir::Expression::Copy(self.use_class(class)?, Box::new(value));
+        let Some((held, _)) = self.method_of(class, b"__clone") else {
+            return Ok((copy, Type::Object));
+        };
+        let made = body.temporary((Type::Object, Some(class)));
+        let call = mir::Expression::Call(self.function_of(held, b"__clone"), vec![mir::Expression::Local(made)]);
+        let ran = vec![mir::Statement::Set(made, copy), mir::Statement::Evaluate(call)];
+        self.raises = true;
+
+        Ok((mir::Expression::Around(ran, Box::new(mir::Expression::Local(made)), Vec::new()), Type::Object))
+    }
+
     pub(super) fn thrown(&mut self, body: &mut Body, exception: &Expression<'_>) -> Result<Value, Unsupported> {
         let mir::Statement::Throw(value) = self.throw(body, exception)? else {
             return self.refuse(exception, "A `throw` of this");

@@ -3366,6 +3366,7 @@ impl<'program> Front<'program> {
             Expression::Binary(binary) => self.binary(body, binary),
             Expression::Construct(Construct::Empty(empty)) => self.empty(body, empty.value),
             Expression::Throw(throw) => self.thrown(body, throw.exception),
+            Expression::Clone(clone) => self.cloned(body, clone.object),
             Expression::Match(found) => self.matched_value(body, found),
             Expression::Conditional(ternary) => {
                 let Some(then) = ternary.then else {
