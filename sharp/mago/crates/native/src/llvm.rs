@@ -817,6 +817,8 @@ enum Scope<'context, 'body> {
 #[derive(Clone, Copy)]
 struct Tables<'context> {
     new: FunctionValue<'context>,
+    new_any_keyed: FunctionValue<'context>,
+    any_keys: FunctionValue<'context>,
     find: FunctionValue<'context>,
     put: FunctionValue<'context>,
     remove: FunctionValue<'context>,
@@ -839,6 +841,11 @@ impl<'context> Tables<'context> {
                 "sharp_table_new",
                 object.fn_type(&[pointer, pointer, integer, flag, context.i8_type().into()], false),
             ),
+            new_any_keyed: declare(
+                "sharp_table_new_any_keyed",
+                object.fn_type(&[pointer, pointer, integer, context.i8_type().into()], false),
+            ),
+            any_keys: declare("sharp_table_any_keys", object.fn_type(&[pointer], false)),
             find: declare("sharp_table_find", object.fn_type(&[pointer, integer, flag], false)),
             put: declare("sharp_table_put", truth.fn_type(&[pointer, integer, flag, pointer], false)),
             remove: declare("sharp_table_remove", truth.fn_type(&[pointer, integer, flag], false)),
@@ -2098,18 +2105,31 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         })
     }
 
-    fn is_text(&self, key: Type) -> IntValue<'context> {
-        self.context.bool_type().const_int(u64::from(key == Type::Text), false)
-    }
+    /// The one word the runtime takes a key of the type as, and whether it is a `string`, which a key held as a value of
+    /// any type says in its tag.
+    fn word(
+        &self,
+        key: BasicValueEnum<'context>,
+        kind: Type,
+    ) -> Result<(IntValue<'context>, IntValue<'context>), Failure> {
+        let truth = self.context.bool_type();
+        if kind == Type::Mixed {
+            let held = key.into_struct_value();
+            let word = self.builder.build_extract_value(held, 0, "")?.into_int_value();
+            let tag = self.builder.build_extract_value(held, 1, "")?.into_int_value();
+            let string = self.context.i64_type().const_int(COUNTED_TAG, false);
+            let text = self.builder.build_int_compare(IntPredicate::EQ, tag, string, "")?;
 
-    /// The one word the runtime takes a key as.
-    fn word(&self, key: BasicValueEnum<'context>) -> Result<IntValue<'context>, Failure> {
-        Ok(match key {
+            return Ok((word, text));
+        }
+        let word = match key {
             BasicValueEnum::PointerValue(object) => {
                 self.builder.build_ptr_to_int(object, self.context.i64_type(), "")?
             }
             key => key.into_int_value(),
-        })
+        };
+
+        Ok((word, truth.const_int(u64::from(kind == Type::Text), false)))
     }
 
     /// The sixteen bytes the runtime holds a `Map`'s value in, all zero past the value.
@@ -2130,7 +2150,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         for (held, value) in entries {
             let held = self.value(held)?;
             self.keep(held);
-            keys.push(self.word(held)?.into());
+            keys.push(if key == Type::Mixed { held } else { self.word(held, key)?.0.into() });
             if let Some(value) = value {
                 let value = self.value(value)?;
                 self.keep(value);
@@ -2139,7 +2159,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         }
         self.kept.truncate(mark);
         let count = self.context.i64_type().const_int(keys.len() as u64, false);
-        let keys = self.array(self.context.i64_type().into(), &keys)?;
+        let held_as = if key == Type::Mixed { value_type(self.context, key) } else { self.context.i64_type().into() };
+        let keys = self.array(held_as, &keys)?;
         let values = if values.is_empty() {
             pointer.const_null()
         } else {
@@ -2159,9 +2180,15 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Element::Mixed => 2,
         };
         let kind = self.context.i8_type().const_int(kind, false);
-        let arguments = [keys.into(), values.into(), count.into(), self.is_text(key).into(), kind.into()];
-
         // The table becomes the holder of each key and value.
+        if key == Type::Mixed {
+            let arguments = [keys.into(), values.into(), count.into(), kind.into()];
+
+            return self.called(self.runtime.tables.new_any_keyed, &arguments);
+        }
+        let text = self.context.bool_type().const_int(u64::from(key == Type::Text), false);
+        let arguments = [keys.into(), values.into(), count.into(), text.into(), kind.into()];
+
         self.called(self.runtime.tables.new, &arguments)
     }
 
@@ -2170,24 +2197,25 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         &mut self,
         table: &'body Expression,
         key: &'body Expression,
-    ) -> Result<(BasicValueEnum<'context>, IntValue<'context>, BasicValueEnum<'context>), Failure> {
+        kind: Type,
+    ) -> Result<(BasicValueEnum<'context>, (IntValue<'context>, IntValue<'context>), BasicValueEnum<'context>), Failure>
+    {
         let table = self.value(table)?;
         let mark = self.kept.len();
         self.keep(table);
         let key = self.value(key)?;
         self.kept.truncate(mark);
 
-        Ok((table, self.word(key)?, key))
+        Ok((table, self.word(key, kind)?, key))
     }
 
     /// The slot of the key's value, or null.
     fn found(
         &self,
         table: BasicValueEnum<'context>,
-        key: IntValue<'context>,
-        kind: Type,
+        (word, text): (IntValue<'context>, IntValue<'context>),
     ) -> Result<PointerValue<'context>, Failure> {
-        let arguments = [table.into(), key.into(), self.is_text(kind).into()];
+        let arguments = [table.into(), word.into(), text.into()];
 
         Ok(self.called(self.runtime.tables.find, &arguments)?.into_pointer_value())
     }
@@ -2199,8 +2227,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         kind: Type,
         value: Type,
     ) -> Result<BasicValueEnum<'context>, Failure> {
-        let (table, word, key) = self.keyed(table, key)?;
-        let slot = self.found(table, word, kind)?;
+        let (table, word, key) = self.keyed(table, key, kind)?;
+        let slot = self.found(table, word)?;
         self.release(key)?;
         let held = value_type(self.context, value);
         let missing = self.builder.build_is_null(slot, "")?;
@@ -2230,8 +2258,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         key: &'body Expression,
         kind: Type,
     ) -> Result<BasicValueEnum<'context>, Failure> {
-        let (table, word, key) = self.keyed(table, key)?;
-        let slot = self.found(table, word, kind)?;
+        let (table, word, key) = self.keyed(table, key, kind)?;
+        let slot = self.found(table, word)?;
         self.release(key)?;
         self.release(table)?;
 
@@ -2266,8 +2294,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             }
             None => self.context.ptr_type(AddressSpace::default()).const_null(),
         };
-        let word = self.word(key)?;
-        let arguments = [slot.into(), word.into(), self.is_text(kind).into(), held.into()];
+        let (word, text) = self.word(key, kind)?;
+        let arguments = [slot.into(), word.into(), text.into(), held.into()];
         let new = self.called(self.runtime.tables.put, &arguments)?;
         if let Some(object) = object {
             self.release(object)?;
@@ -2289,8 +2317,8 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         }
         let key = self.value(key)?;
         self.kept.truncate(mark);
-        let word = self.word(key)?;
-        let arguments = [slot.into(), word.into(), self.is_text(kind).into()];
+        let (word, text) = self.word(key, kind)?;
+        let arguments = [slot.into(), word.into(), text.into()];
         let had = self.called(self.runtime.tables.remove, &arguments)?;
         self.release(key)?;
         if let Some(object) = object {
@@ -2573,8 +2601,12 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             }
             Expression::Keys(table, kind) => {
                 let table = self.value(table)?;
-                let text = self.is_text(*kind);
-                let keys = self.called(self.runtime.tables.keys, &[table.into(), text.into()])?;
+                let keys = if *kind == Type::Mixed {
+                    self.called(self.runtime.tables.any_keys, &[table.into()])?
+                } else {
+                    let text = self.context.bool_type().const_int(u64::from(*kind == Type::Text), false);
+                    self.called(self.runtime.tables.keys, &[table.into(), text.into()])?
+                };
                 self.release(table)?;
                 keys
             }
