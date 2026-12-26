@@ -27,13 +27,29 @@ pub enum System {
     Musl { libraries: PathBuf },
 }
 
-/// Links `object` with the `runtime` archive into `executable`, for the processor type this build runs on.
+/// Links `object` with the `runtime` archive into `executable`, for the processor type this build runs on. A program
+/// that calls a function ICU answers links the archives of the folder `intl` too, which only a musl program does.
 ///
 /// # Errors
 ///
 /// Returns a message when a path holds a zero byte or lld refuses the link, whose own messages go to standard error.
-pub fn link(object: &Path, runtime: &Path, system: &System, executable: &Path) -> Result<(), String> {
+pub fn link(
+    object: &Path,
+    runtime: &Path,
+    intl: Option<&Path>,
+    system: &System,
+    executable: &Path,
+) -> Result<(), String> {
     let text = |path: &Path| path.to_string_lossy().into_owned();
+    let held = |names: &[&str]| -> Vec<String> {
+        intl.map_or_else(Vec::new, |folder| names.iter().map(|name| text(&folder.join(name))).collect())
+    };
+    // Whole, so its `sharp_icu` takes the place of the runtime's, which says there is none.
+    let mut table = held(&["libsharp_intl.a"]);
+    if !table.is_empty() {
+        table.insert(0, "--whole-archive".to_owned());
+        table.push("--no-whole-archive".to_owned());
+    }
     let arguments: Vec<String> = match system {
         System::MacOs { sdk } => {
             let architecture = if cfg!(target_arch = "aarch64") { "arm64" } else { "x86_64" };
@@ -50,7 +66,10 @@ pub fn link(object: &Path, runtime: &Path, system: &System, executable: &Path) -
             .into_iter()
             .map(str::to_owned)
             .chain([text(executable), text(&libraries.join("crt1.o")), text(&libraries.join("crti.o"))])
-            .chain([text(object), text(runtime), "--start-group".to_owned()])
+            .chain([text(object)])
+            .chain(table)
+            .chain([text(runtime), "--start-group".to_owned()])
+            .chain(held(&["libicui18n.a", "libicuuc.a", "libstdc++.a", "libgcc.a"]))
             .chain([text(&libraries.join("libc.a")), text(&libraries.join("libunwind.a")), "--end-group".to_owned()])
             .chain([text(&libraries.join("crtn.o"))])
             .collect(),

@@ -17,3 +17,10 @@ fn a_text_is_put_in_the_form_asked_for() {
     assert_eq!(put(Form::NfkcCasefold, "\u{fb01}A").as_deref(), Some("fia"));
     assert_eq!(icu.utf16(b"\xff").err().map(|status| icu.error_name(status)).as_deref(), Some("U_INVALID_CHAR_FOUND"));
 }
+
+#[test]
+fn each_name_that_links_icu_has_a_row() {
+    for name in include_str!("../intl/names.txt").lines() {
+        assert!(sharp_runtime::library::row(name.as_bytes()).is_some(), "{name}");
+    }
+}
