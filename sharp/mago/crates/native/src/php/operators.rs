@@ -100,7 +100,7 @@ impl Front<'_> {
         Ok((mir::Expression::Binary(operator, Type::Mixed, lhs, rhs), Type::Mixed))
     }
 
-    /// `~`, `@` and `+` before a value of a text.
+    /// `~` and `+` before a value of a text.
     pub(super) fn loose_unary(
         &mut self,
         body: &mut Body,
@@ -108,8 +108,6 @@ impl Front<'_> {
         unary: &UnaryPrefix<'_>,
     ) -> Result<Value, Unsupported> {
         match unary.operator {
-            // A text prints no warning, so there is none to silence.
-            UnaryPrefixOperator::ErrorControl(_) => self.value(body, unary.operand),
             UnaryPrefixOperator::BitwiseNot(_) => {
                 let (value, kind) = self.value(body, unary.operand)?;
                 if kind == Type::Int {
