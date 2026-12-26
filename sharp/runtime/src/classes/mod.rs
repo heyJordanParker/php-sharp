@@ -1,6 +1,7 @@
 //! PHP's built-in classes, one file for each.
 
 pub(crate) mod array_object;
+pub(crate) mod directory;
 pub(crate) mod dual_iterator;
 pub(crate) mod fiber;
 pub(crate) mod fixed_array;

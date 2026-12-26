@@ -122,7 +122,7 @@ static INFINITE: Table = Table::built_in::<Held>();
 static UNREWOUND: Table = Table::built_in::<Held>();
 static EMPTY: Table = Table::built_in::<()>();
 
-const METHODS: [(&[u8], Call); 7] = [
+const METHODS: [(&[u8], Call); 8] = [
     (b"rewind", rewind),
     (b"valid", valid),
     (b"current", current),
@@ -130,6 +130,7 @@ const METHODS: [(&[u8], Call); 7] = [
     (b"next", next),
     (b"getInnerIterator", get_inner_iterator),
     (b"getPosition", get_position),
+    (b"__call", forwarded),
 ];
 
 pub(crate) static EACH_CLASS: BuiltIn =
@@ -314,6 +315,20 @@ unsafe extern "C" fn get_inner_iterator(_: *const c_void, arguments: *const Word
 
 unsafe extern "C" fn get_position(_: *const c_void, arguments: *const Words, count: usize) -> Words {
     method(arguments, count, |held| Mixed::Int(held.position.get()))
+}
+
+/// A method the iterator does not have runs on the inner one, as PHP's forwards it.
+unsafe extern "C" fn forwarded(_: *const c_void, arguments: *const Words, count: usize) -> Words {
+    // SAFETY: a method's call passes its arguments so.
+    let mut values = taken(unsafe { passed(arguments, count) }).into_iter();
+    let Some(Mixed::Object(object)) = values.next() else {
+        panic!("a method of an iterator runs on its object");
+    };
+    let Some(held) = held_of(&object) else {
+        panic!("a method of an iterator runs on its object");
+    };
+
+    Words::new(super::recursive_iterator::forward(&held.inner, values.collect()))
 }
 
 unsafe extern "C" fn construct_empty(_: *const c_void, _: *const Words, _: usize) -> Words {

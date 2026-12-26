@@ -145,9 +145,26 @@ pub(crate) static CLASS: BuiltIn = BuiltIn {
         (b"getSubIterator", get_sub_iterator),
         (b"setMaxDepth", set_max_depth),
         (b"getMaxDepth", get_max_depth),
+        (b"__call", forwarded),
     ],
     statics: &[],
 };
+
+/// A method the walk does not have runs on the iterator of its depth, as PHP's forwards it.
+unsafe extern "C" fn forwarded(_: *const c_void, arguments: *const Words, count: usize) -> Words {
+    method(arguments, count, |held, values| forward(&held.top().1, values))
+}
+
+/// Calls on the iterator what `__call` takes: the method's name, and the arguments as an array.
+pub(crate) fn forward(iterator: &Mixed, values: Vec<Mixed>) -> Mixed {
+    let mut values = values.into_iter();
+    let (Some(Mixed::String(name)), Some(Mixed::Array(given))) = (values.next(), values.next()) else {
+        return Mixed::Null;
+    };
+    let arguments = std::iter::once(iterator.clone()).chain(given.iter().map(|entry| entry.1)).collect();
+
+    names::invoke_method(&name, arguments, &names::class_of(iterator, b""))
+}
 
 /// Calls `answer` with what the object holds, and the values the call passes.
 fn method(arguments: *const Words, count: usize, answer: impl FnOnce(&Held, Vec<Mixed>) -> Mixed) -> Words {

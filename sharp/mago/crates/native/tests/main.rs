@@ -1721,7 +1721,7 @@ class Slots
     let (classes, mut functions) = mago_native::php::lower(&[("Slots.php", &source[..])], b"App\\Slots", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0) })?;
+    let output = run(&Program { classes, functions, main: FunctionId(0), facts: Vec::new() })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     // PHP 8.5's own answer.
@@ -1807,7 +1807,7 @@ class Heaps
     let (classes, mut functions) = mago_native::php::lower(&[("Heaps.php", &source[..])], b"App\\Heaps", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0) })?;
+    let output = run(&Program { classes, functions, main: FunctionId(0), facts: Vec::new() })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     // PHP 8.5's own answer.
@@ -1893,7 +1893,7 @@ class Walks
     let (classes, mut functions) = mago_native::php::lower(&[("Walks.php", &source[..])], b"App\\Walks", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0) })?;
+    let output = run(&Program { classes, functions, main: FunctionId(0), facts: Vec::new() })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     // PHP 8.5's own answer.
@@ -1950,7 +1950,7 @@ class Trees
     let (classes, mut functions) = mago_native::php::lower(&[("Trees.php", &source[..])], b"App\\Trees", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0) })?;
+    let output = run(&Program { classes, functions, main: FunctionId(0), facts: Vec::new() })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     // PHP 8.5's own answer.
@@ -2023,7 +2023,7 @@ class Filters
         mago_native::php::lower(&[("Filters.php", &source[..])], b"App\\Filters", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0) })?;
+    let output = run(&Program { classes, functions, main: FunctionId(0), facts: Vec::new() })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     // PHP 8.5's own answer.
@@ -2106,7 +2106,7 @@ class Takes
     let (classes, mut functions) = mago_native::php::lower(&[("Takes.php", &source[..])], b"App\\Takes", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0) })?;
+    let output = run(&Program { classes, functions, main: FunctionId(0), facts: Vec::new() })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     // PHP 8.5's own answer.
@@ -2197,7 +2197,7 @@ class Orders
     let (classes, mut functions) = mago_native::php::lower(&[("Orders.php", &source[..])], b"App\\Orders", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0) })?;
+    let output = run(&Program { classes, functions, main: FunctionId(0), facts: Vec::new() })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     // PHP 8.5's own answer.
@@ -2206,6 +2206,113 @@ class Orders
         "5aa 3bb 2ccc 1dddd 0eeeee 123;soonthenlate;no order corrupted 2;Heap is corrupted, heap properties a\
          re no longer ensured.x min heap\n"
     );
+
+    Ok(())
+}
+
+#[test]
+fn a_package_s_file_iterators_walk_a_directory() -> Result<(), Box<dyn std::error::Error>> {
+    let root = std::env::temp_dir().join(format!("sharp-walk-{}", std::process::id()));
+    std::fs::create_dir_all(root.join("b/c"))?;
+    std::fs::write(root.join("a.txt"), "abc")?;
+    std::fs::write(root.join("b/.h"), "")?;
+    std::fs::write(root.join("b/c/d.tar.gz"), "x")?;
+    let source = br"<?php
+
+namespace App;
+
+class Files
+{
+    private static function sorted(array $found): string
+    {
+        $order = new \SplMinHeap();
+        foreach ($found as $one) {
+            $order->insert($one);
+        }
+        $seen = '';
+        foreach ($order as $one) {
+            $seen = $seen . $one . ' ';
+        }
+
+        return $seen . ';';
+    }
+
+    public static function run(int $turns): string
+    {
+        $root = 'ROOT';
+        $found = [];
+        foreach (new \DirectoryIterator($root . '/') as $file) {
+            $found[] = $file->getFilename() . ($file->isDot() ? '*' : '') . ($file->isDir() ? '/' : $file->getSize());
+        }
+        $seen = self::sorted($found);
+        $found = [];
+        foreach (new \FilesystemIterator($root) as $path => $file) {
+            $found[] = $file->getFilename() . '=' . $file->getType() . ($path === $file->getPathname() ? '' : '?');
+        }
+        $seen = $seen . self::sorted($found);
+        $flags = \FilesystemIterator::KEY_AS_FILENAME + \FilesystemIterator::CURRENT_AS_PATHNAME;
+        $named = new \FilesystemIterator($root, $flags);
+        $found = [];
+        foreach ($named as $name => $path) {
+            $found[] = $name . ($path === $root . '/' . $name ? '' : $path);
+        }
+        $seen = $seen . $named->getFlags() . ' ' . self::sorted($found);
+        $walk = new \RecursiveIteratorIterator(
+            new \RecursiveDirectoryIterator($root, \FilesystemIterator::SKIP_DOTS),
+            \RecursiveIteratorIterator::SELF_FIRST,
+        );
+        $found = [];
+        foreach ($walk as $file) {
+            $found[] = $walk->getSubPathname() . '@' . $walk->getDepth() . $file->getExtension()
+                . $file->getBasename('.gz') . ($file->isFile() ? 'f' : 'd');
+        }
+        $seen = $seen . self::sorted($found);
+        foreach (['b/c/d.tar.gz/', 'a', '/', '', 'x/.h'] as $path) {
+            $info = new \SplFileInfo($path);
+            $seen = $seen . $info->getPathname() . ',' . $info->getFilename() . ',' . $info->getPath() . ','
+                . $info->getExtension() . ',' . $info->getBasename() . ';';
+        }
+        try {
+            (new \SplFileInfo('nope'))->getSize();
+        } catch (\RuntimeException $unread) {
+            $seen = $seen . $unread->getMessage() . ';';
+        }
+        try {
+            new \DirectoryIterator('nope');
+        } catch (\UnexpectedValueException $unopened) {
+            $seen = $seen . $unopened->getMessage() . ';';
+        }
+        try {
+            new \FilesystemIterator('');
+        } catch (\ValueError $empty) {
+            $seen = $seen . $empty->getMessage() . ';';
+        }
+
+        return $seen . (new \SplFileInfo($root))->getRealPath() . (\is_file($root . '/a.txt') ? '' : '?');
+    }
+}
+";
+    let source = String::from_utf8(source.to_vec())?.replace("ROOT", &root.to_string_lossy());
+    let text = Expression::Call(FunctionId(1), vec![int(100)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) =
+        mago_native::php::lower(&[("Files.php", source.as_bytes())], b"App\\Files", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0), facts: Vec::new() })?;
+    let real = std::fs::canonicalize(&root)?;
+    std::fs::remove_dir_all(&root)?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    // PHP 8.5's own answer.
+    let expected = ".*/ ..*/ a.txt3 b/ ;a.txt=file b=dir ;288 . .. a.txt b ;a.txt@0txta.txtf b/.h@1h.hf b/c/d.tar.gz@2gz\
+                    d.tarf b/c@1cd b@0bd ;b/c/d.tar.gz,d.tar.gz,b/c,gz,d.tar.gz;a,a,,,a;/,/,,,;,,,,;x/.h,.h,x,h,.h;SplFi\
+                    leInfo::getSize(): stat failed for nope;DirectoryIterator::__construct(nope): Failed to open directo\
+                    ry: No such file or directory;FilesystemIterator::__construct(): Argument #1 ($directory) must not b\
+                    e empty;ROOT\n"
+        .replace("ROOT", &real.to_string_lossy());
+    assert_eq!(String::from_utf8(output.stdout)?, expected);
 
     Ok(())
 }
