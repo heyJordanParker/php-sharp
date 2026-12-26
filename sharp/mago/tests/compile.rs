@@ -1041,7 +1041,7 @@ fn a_command_after_another_does_what_it_does_repeated_alone() {
         "namespace Tests;\n\nimport App.Word;\nimport Sharp.Testing.Expect;\nimport Sharp.Testing.Test;\n\n\
          public class WordTests\n{\n    [Test]\n    public void says()\n    {\n        int n = 1;\n        \
          while (n < 100) {\n            n = n * (Word.text().length() + 2);\n        }\n        \
-         Expect.that(n > 0);\n    }\n}\n",
+         Expect.that(Word.text().length() < n);\n    }\n}\n",
     );
     let edit = &mut 0;
     let build: &[&str] = &["build"];
