@@ -141,7 +141,8 @@ fn append_folder<W: Write>(
             continue;
         }
         let path = entry.path();
-        if archive == Some(path.as_path()) {
+        // What installs a page's npm packages is the build's, and a published app holds no JavaScript beside its pages.
+        if archive == Some(path.as_path()) || path.ends_with(mago_packages::npm::FOLDER) {
             continue;
         }
         let target = name.join(&entry_name);
@@ -628,6 +629,18 @@ mod tests {
 
         assert_eq!(first.digest, second.digest);
         assert!(entries(&second).iter().all(|(name, _, _)| !name.ends_with("shop.tar")));
+    }
+
+    #[test]
+    fn the_layer_holds_no_package_of_npm() {
+        let directory = tempfile::tempdir().unwrap();
+        project(directory.path());
+        std::fs::create_dir_all(directory.path().join("vendor/.npm/node_modules")).unwrap();
+        std::fs::write(directory.path().join("vendor/.npm/node_modules/zod.js"), "export {}").unwrap();
+
+        let layer = build_layer(directory.path(), &directory.path().join(".sharp"), None, 0).unwrap();
+
+        assert!(entries(&layer).iter().all(|(name, _, _)| !name.contains(".npm")));
     }
 
     #[test]
