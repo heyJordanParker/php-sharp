@@ -1,4 +1,4 @@
-/* What an algorithm's table names of ext/hash/hash.c. No native program copies or serializes a context. */
+/* What an algorithm's table names of ext/hash/hash.c. No native program serializes a context. */
 
 #include "php_hash.h"
 
@@ -16,7 +16,9 @@ const char *sharp_hash_message(void)
 
 PHP_HASH_API zend_result php_hash_copy(const void *ops, const void *orig_context, void *dest_context)
 {
-	return FAILURE;
+	memcpy(dest_context, orig_context, ((const php_hash_ops *) ops)->context_size);
+
+	return SUCCESS;
 }
 
 PHP_HASH_API hash_spec_result php_hash_serialize(const php_hashcontext_object *context, zend_long *magic, zval *zv)
