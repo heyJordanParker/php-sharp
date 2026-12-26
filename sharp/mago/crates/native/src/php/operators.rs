@@ -113,16 +113,12 @@ impl Front<'_> {
         }
     }
 
-    /// A statement that writes nothing: a text runs its expression and drops the value.
+    /// A statement that writes nothing: it runs the expression and drops the value.
     pub(super) fn dropped(
         &mut self,
         body: &mut Body,
         expression: &Expression<'_>,
     ) -> Result<mir::Statement, Unsupported> {
-        if !self.script {
-            return self.refuse(expression, "A statement of this expression");
-        }
-
         Ok(mir::Statement::Evaluate(self.value(body, expression)?.0))
     }
 

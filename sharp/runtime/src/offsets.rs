@@ -6,6 +6,8 @@ use std::mem::ManuallyDrop;
 use crate::classes::array_object;
 use crate::compiled::key;
 use crate::compiled::owned;
+use crate::console;
+use crate::handlers;
 use crate::ini;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
@@ -81,6 +83,19 @@ pub extern "C" fn sharp_look_step(held: &Slot, property: bool, key: &Slot, from:
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_unhandled_match(value: &Slot) -> Words {
     Words::new(names::unhandled_match(&borrowed(value)))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_exit(status: &Slot) -> Words {
+    handlers::exit(&borrowed(status))
+}
+
+/// PHP's `echo`, which writes a text to standard output, or to the output buffer the program opened.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_echo(text: Text) -> bool {
+    console::write(|output| output.write_all(&text));
+
+    true
 }
 
 #[unsafe(no_mangle)]

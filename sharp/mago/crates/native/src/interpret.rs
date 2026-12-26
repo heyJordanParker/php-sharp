@@ -830,6 +830,8 @@ enum By {
     Sited,
     /// Starts `@`.
     Silence,
+    /// PHP's `exit`.
+    Exit,
     /// Ends the `@` that gave the first value.
     Unsilence,
     /// What the first value, taken as something to call, gives for the others.
@@ -1690,6 +1692,7 @@ fn turns(
                             names::unset_path(base, &given.collect::<Vec<_>>())
                         }
                         (By::Silence, _) => Mixed::Int(ini::silence()),
+                        (By::Exit, _) => sharp_runtime::handlers::exit(given.first().unwrap_or(&Mixed::Null)),
                         (By::Unsilence, _) => match given.as_slice() {
                             [Mixed::Int(was)] => {
                                 ini::unsilence(*was);
