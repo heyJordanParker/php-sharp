@@ -77,6 +77,7 @@ pub mod url;
 pub mod value;
 pub mod var;
 pub mod version;
+pub mod waits;
 
 #[cfg(not(feature = "budget"))]
 #[global_allocator]

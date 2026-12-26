@@ -2638,6 +2638,13 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 held
             }
             Expression::Await(operand, gives) => return self.awaited(operand, *gives),
+            Expression::Wait(time) => self.waited(time)?,
+            Expression::Pause => self.paused_for_any()?,
+            Expression::Begin(operand) => self.begun(operand)?,
+            Expression::Poll(operand) => self.polled(operand)?,
+            Expression::Failed(operand) => self.failed(operand)?,
+            Expression::Taken(operand, gives) => return self.taken(operand, *gives),
+            Expression::Cancel(operand) => self.cancelled(operand)?,
             Expression::Valid(local) => self.valid(*local)?,
             Expression::Current(local, kind) => self.current_value(*local, *kind)?,
             Expression::Exception(kind, message) => {
