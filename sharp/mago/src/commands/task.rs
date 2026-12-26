@@ -3,22 +3,33 @@
 use std::collections::BTreeMap;
 use std::collections::BTreeSet;
 use std::ffi::OsString;
+use std::num::NonZeroU32;
 use std::path::Path;
 use std::path::PathBuf;
+use std::pin::pin;
 use std::process::ExitCode;
+use std::time::Duration;
 
 use clap::Parser;
+use deno_task_shell::KillSignal;
+use deno_task_shell::SignalKind;
 use globset::GlobBuilder;
 use globset::GlobMatcher;
 use sha2::Digest;
 use sha2::Sha256;
 use walkdir::WalkDir;
 
+use mago_database::clock::Clock;
+use mago_database::clock::SystemClock;
 use mago_database::project;
 use mago_database::project::DependencyArgument;
 use mago_database::project::Task;
 use mago_database::project::TaskCommandLine;
 
+use crate::commands::activity;
+use crate::commands::activity::Count;
+use crate::commands::activity::Counted;
+use crate::commands::activity::processes::Started;
 use crate::consts;
 
 /// The folder of the `.sharp` folder that records what each task with inputs or outputs last ran on.
@@ -41,6 +52,10 @@ const CLEAN_ENVIRONMENT: [&str; 14] = [
     "XPC_FLAGS",
 ];
 
+/// The pause before the first look at a running task, in milliseconds. Each pause is one of the 21 from here, so the
+/// looks come about 40 times a second and never keep step with what the task does.
+const SHORTEST_PAUSE: u64 = 15;
+
 const SYSTEM_PATH: &str = "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
 
 #[derive(Parser, Debug)]
@@ -61,6 +76,12 @@ struct Step<'tasks> {
     name: &'tasks str,
     task: &'tasks Task,
     arguments: Arguments,
+}
+
+/// How a step of a task ended, and what it took.
+struct Ran {
+    code: u8,
+    step: Option<activity::Step>,
 }
 
 struct Project<'folder> {
@@ -99,14 +120,28 @@ impl TaskCommand {
         let project = Project { root, started_in: std::env::current_dir().map_err(|error| error.to_string())? };
         let mut steps = Vec::new();
         order(&project, &tasks, name, task, from_command_line(name, task, words)?, &mut steps)?;
+        let mut counted = Vec::new();
+        let mut code = 0;
         for step in &steps {
-            let code = project.run(step)?;
+            let ran = project.run(step)?;
+            code = ran.code;
+            if let Some(step) = ran.step {
+                if step.ended
+                    && let Some(limit) = step.limit
+                {
+                    eprintln!("error: {} was ended at its limit of {}.", step.name, activity::of_limit(limit));
+                }
+                counted.push(step);
+            }
             if code != 0 {
-                return Ok(code);
+                break;
             }
         }
+        if let Some(table) = activity::table(name, &counted) {
+            eprint!("{table}");
+        }
 
-        Ok(0)
+        Ok(code)
     }
 }
 
@@ -248,9 +283,9 @@ impl Project<'_> {
         Ok(Some(line))
     }
 
-    fn run(&self, step: &Step<'_>) -> Result<u8, String> {
+    fn run(&self, step: &Step<'_>) -> Result<Ran, String> {
         let Some(line) = self.command_line(step)? else {
-            return Ok(0);
+            return Ok(Ran { code: 0, step: None });
         };
         let record = self.record(step);
         if let Some(record) = &record
@@ -259,10 +294,10 @@ impl Project<'_> {
         {
             eprintln!("{}: up to date", step.name);
 
-            return Ok(0);
+            return Ok(Ran { code: 0, step: None });
         }
         eprintln!("{}: {line}", step.name);
-        let code = self.shell(step, &line)?;
+        let (code, counted, ended) = self.shell(step, &line)?;
         if code == 0
             && let Some(record) = &record
             && let Some(current) = self.fingerprint(step, &line)?
@@ -273,11 +308,14 @@ impl Project<'_> {
                 .and_then(|()| std::fs::write(record, current))
                 .map_err(|error| format!("sharp can't write {}: {error}.", record.display()))?;
         }
+        let cores = step.task.cores.unwrap_or(NonZeroU32::MIN);
+        let limit = step.task.limit;
 
-        Ok(code)
+        Ok(Ran { code, step: Some(activity::Step { name: step.name.to_owned(), cores, counted, limit, ended }) })
     }
 
-    fn shell(&self, step: &Step<'_>, line: &str) -> Result<u8, String> {
+    /// Runs `line`, and gives its exit code, what it took, and whether it was ended at the task's limit.
+    fn shell(&self, step: &Step<'_>, line: &str) -> Result<(u8, Counted, bool), String> {
         let script = deno_task_shell::parser::parse(line.trim())
             .map_err(|error| format!("`{}`'s command can't be parsed: {error}", step.name))?;
         let folder = step.task.cwd.as_ref().map_or_else(|| self.root.to_path_buf(), |cwd| self.root.join(cwd));
@@ -289,18 +327,39 @@ impl Project<'_> {
             .enable_all()
             .build()
             .map_err(|error| format!("sharp can't start the task's shell: {error}."))?;
-        let code = tokio::task::LocalSet::new().block_on(
-            &runtime,
-            deno_task_shell::execute(
+        let kill = KillSignal::default();
+        let clock = SystemClock;
+        let ran = tokio::task::LocalSet::new().block_on(&runtime, async {
+            let mut started = Started::new();
+            let mut count = Count::new(step.task.cores.unwrap_or(NonZeroU32::MIN), clock.now());
+            let mut shell = pin!(deno_task_shell::execute(
                 script,
                 environment.into_iter().collect(),
                 folder,
                 Default::default(),
-                Default::default(),
-            ),
-        );
+                kill.clone(),
+            ));
+            let mut ended = false;
+            let mut looks = 0;
+            let code = loop {
+                looks += 1;
+                let pause = Duration::from_millis(SHORTEST_PAUSE + looks * 8 % 21);
+                if let Ok(code) = tokio::time::timeout(pause, &mut shell).await {
+                    break code;
+                }
+                count.look(clock.now(), started.look());
+                if !ended && step.task.limit.is_some_and(|limit| count.counted().time() >= limit) {
+                    ended = true;
+                    started.end();
+                    kill.send(SignalKind::SIGKILL);
+                }
+            };
 
-        Ok(u8::try_from(code).unwrap_or(1))
+            (u8::try_from(code).unwrap_or(1), count.finish(clock.now(), started.worked()), ended)
+        });
+        let (code, counted, ended) = ran;
+
+        Ok((if ended { 1 } else { code }, counted, ended))
     }
 
     fn environment(&self, step: &Step<'_>) -> Result<BTreeMap<OsString, OsString>, String> {

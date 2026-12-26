@@ -13,6 +13,9 @@
 - How tests run and report: .NET's test platform, behind `dotnet test`, as it prints for an agent.
 - Which tests run again: Bazel's `bazel test`. A test whose inputs are the ones it last passed with is not run. A failed test, and one with an external dependency, always runs. PHP# reads each test's inputs from the code, by rapid type analysis, where Bazel reads them from a BUILD file.
 - A project's own checks: Roslyn's analyzers. An analyzer gets the program as the compiler read it, an attribute's arguments included, and never runs the program's code.
+- How a command's time prints: LLVM's `-ftime-report`, as `clang` prints it, where each column adds up to its total.
+  - Deviation: the columns are work, slowest core, waits and time <- its clock column changes with what else runs.
+  - Deviation: a step's own steps stand under it <- it nests nothing.
 - How an error reads: the Rust compiler. The message, the file and line, the line of code with a mark under each part, then the note and the help. An agent gets what a person gets.
 - Questions about the code: gopls. A name is written as the code writes it, `go_symbol_references` gives each use with its line, and `go_package_api` gives what a package offers.
 - Edits to the code: gopls's Rename. It checks that the code still builds before it changes a file.

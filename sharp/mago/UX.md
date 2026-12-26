@@ -118,6 +118,8 @@ Goes to: stays, with each save compiled into .sharp/, until the developer stops 
 
 ## Run a task
 Sees: `sharp task seed` prints "migrate: sharp database update", that command's output, then "seed: …" and its output, and exits with the last command's code. A task with nothing to do prints "assets: up to date". A name sharp.toml doesn't have prints an error listing the ones it has, and exits 1.
+Sees: after the tasks ran, a table on standard error with a line for each, and the columns `all cores`, `slowest core`, `waits` and `time`, which add up to the first line. A line under one second in all prints in ms. A task with a limit shows `of 30.0s` beside its time.
+Sees: a task that reaches its limit prints "error: rehearse was ended at its limit of 30.0s.", then the table, with "ended" on its line. No task after it runs, and it exits 1.
 Goes to: the shell.
 
 ## List the tasks
