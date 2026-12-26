@@ -6,6 +6,11 @@ use std::time::Duration;
 
 use crate::commands::activity::Look;
 
+/// The processor time the calling thread has used.
+pub(crate) fn thread_work() -> Duration {
+    system::thread_work()
+}
+
 /// The processes a step started, under this one.
 #[derive(Debug)]
 pub(crate) struct Started {
@@ -13,6 +18,8 @@ pub(crate) struct Started {
     before: Duration,
     /// The work of this process that only the looks did.
     looking: Duration,
+    /// The part of it the last look added.
+    last_look: Duration,
     /// Each process a look saw, with when it started, so one whose parent ended is still ended.
     seen: BTreeMap<i32, u64>,
 }
@@ -27,7 +34,12 @@ struct Process {
 
 impl Started {
     pub(crate) fn new() -> Self {
-        Self { before: system::own_work() + system::reaped_work(), looking: Duration::ZERO, seen: BTreeMap::new() }
+        Self {
+            before: system::own_work() + system::reaped_work(),
+            looking: Duration::ZERO,
+            last_look: Duration::ZERO,
+            seen: BTreeMap::new(),
+        }
     }
 
     pub(crate) fn look(&mut self) -> Look {
@@ -42,9 +54,21 @@ impl Started {
                 running += process.running;
             }
         }
-        self.looking += system::thread_work().saturating_sub(thread);
+        self.last_look = system::thread_work().saturating_sub(thread);
+        self.looking += self.last_look;
 
         Look { running, worked }
+    }
+
+    /// As [`Self::look`], for a step this process's own threads run too, the one that looks left out.
+    pub(crate) fn look_with_itself(&mut self) -> Look {
+        let thread = system::thread_work();
+        let mut look = self.look();
+        let itself = i32::try_from(std::process::id()).ok().and_then(system::process);
+        look.running += itself.map_or(0, |process| process.running.saturating_sub(1));
+        self.looking += system::thread_work().saturating_sub(thread).saturating_sub(self.last_look);
+
+        look
     }
 
     /// The work of the step once every process it started has ended and been reaped.
