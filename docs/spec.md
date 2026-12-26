@@ -2291,7 +2291,7 @@ public class Basket<TItem : Priced>
 
 **Declaring type parameters:**
 
-- **Names start with `T`:** `TItem`, `TKey`. Another capitalized name is a naming warning, as a name out of its case is (section 24).
+- **Names start with `T`:** `TItem`, `TKey`. Another capitalized name is a compile error, as a name out of its case is (section 24).
 - **The bound is written inline:** `<TItem : DatabaseEntity>`.
 - **Several bounds use `&`:** `<TItem : DatabaseEntity & Shareable>`.
 - **`Object` bounds a type parameter to any object,** `<TValue : Object>`. It joins other bounds with `&`, as in `<TValue : Object & Shareable>`.
@@ -3613,15 +3613,15 @@ public class Square : Shape
 }
 ```
 
-### `readonly` methods and warnings
+### `readonly` methods
 
-Write `readonly` on a method that changes nothing, and drop a `readonly` that warns because it cannot matter.
+Write `readonly` on a method that changes nothing, and drop a `readonly` that cannot matter, which is a compile error.
 
-**A `readonly` that can't matter warns,** as a `?` that can't matter does, and the code compiles: before a type whose value never changes, an `int`, a `string`, an enum, a struct, a function type or a collection of them, in `is` or `as`, and after the parameters of a method with no `this` to keep:
+**A `readonly` that can't matter is a compile error,** as a `?` that can't matter is: before a type whose value never changes, an `int`, a `string`, an enum, a struct, a function type or a collection of them, in `is` or `as`, and after the parameters of a method with no `this` to keep:
 
 <!-- example readonly-cannot-matter: members -->
 ```csharp
-public int count(readonly List<int> numbers) => 0;   // compiles, and warns: a List<int> never changes, so write List<int>
+public int count(readonly List<int> numbers) => 0;   // compile error: a List<int> never changes, so write List<int>
 ```
 
 **A method's `readonly` is its last clause,** after `on` and `uses`, because it talks about the `this` inside the body. Anywhere else it is a compile error that says to write it last:
@@ -3921,7 +3921,7 @@ load().name;                 // "Ada"
 loaded.name;                 // "Ada"
 -->
 
-A read typed `Any?` this way compiles with no warning, and an `as`, an `is` or a `match` states its type, as in `Contact? owner = subscription.owner as Contact;`. A write to such a property takes any value. A read after a write is still what `__get` gives back, so `row.count = "7"; return row.count;` reads `Any?`, not `string`.
+A read typed `Any?` this way compiles as written, and an `as`, an `is` or a `match` states its type, as in `Contact? owner = subscription.owner as Contact;`. A write to such a property takes any value. A read after a write is still what `__get` gives back, so `row.count = "7"; return row.count;` reads `Any?`, not `string`.
 
 A declared property the code can't read, such as an Eloquent model's protected `table` or `hidden`, is the property `__get` reads, as plain PHP reads it from outside the class.
 
@@ -4110,7 +4110,7 @@ Write `a ?? b` for a fallback, `a?.b` to read through a possible `null`, and `??
 
 - **`a ?? b`:** `b` when `a` is null.
 - **`a ??= b`:** assigns `b` only when `a` is null.
-- **`a?.b`:** reads `b`, or gives null when `a` is null. PHP writes this as `?->`. A null `a` skips the rest of the chain, so in `a?.items[0].name` only `a` may be null, and a second `?.` on a link that is never null warns.
+- **`a?.b`:** reads `b`, or gives null when `a` is null. PHP writes this as `?->`. A null `a` skips the rest of the chain, so in `a?.items[0].name` only `a` may be null, and a second `?.` on a link that is never null is a compile error.
 - **`a?.b = c`:** writes `b` only when `a` is not null, as `=`, every compound assignment, `++`, `--` and an index write such as `a?.tags["vip"] = true` do.
 - **`f?.(x)`:** calls `f` only when it is not null.
 - **`a ?? throw …`, `a ?? return`, `a ?? continue` and `a ?? break`:** leave when `a` is null. `return` takes a value when the method returns one.
@@ -4183,7 +4183,7 @@ order?.total += this.fee();                          // compiles: fee() runs onl
 order?.customer.name = "Ada";                        // compiles: skips when order is null; customer is not nullable
 ```
 
-**A `?` or a null check that cannot matter warns,** and the code compiles: a null check, `?.` or `??` on a value whose type has no `?`. Section 24 gives the rule for `?`. A nullable return type on a method that never returns null compiles with no warning.
+**A `?` or a null check that cannot matter is a compile error:** a null check, `?.` or `??` on a value whose type has no `?`. Section 24 gives the rule for `?`. A nullable return type on a method that never returns null compiles.
 
 <!-- example needless-null-checks: members
 private Customer customer = new Customer();
@@ -4191,8 +4191,8 @@ private Customer customer = new Customer();
 ```csharp
 public void renew(Customer customer, Plan plan)
 {
-    if (customer != null) { … }                     // compiles, and warns: customer is Customer, so it can never be null
-    int price = plan.price ?? 0;                     // compiles, and warns: plan.price is int, so ?? never applies
+    if (customer != null) { … }                     // compile error: customer is Customer, so it can never be null
+    int price = plan.price ?? 0;                     // compile error: plan.price is int, so ?? never applies
 }
 public Customer? current() { return this.customer; } // compiles: a caller handles a null it never gets
 ```
@@ -5389,7 +5389,7 @@ const mask = 1 << count;                      // throws ArithmeticError when cou
 
 PHP's `and`, `xor` and `or` do not exist (section 21).
 
-**Interface names** have no `I` prefix and no `Interface` suffix: `Comparable`, `Linkable`. `IComparable` and `ComparableInterface` are naming warnings, as a name out of its case is (section 24).
+**Interface names** have no `I` prefix and no `Interface` suffix: `Comparable`, `Linkable`. `IComparable` and `ComparableInterface` are compile errors, as a name out of its case is (section 24).
 
 ## 20. Enums
 
@@ -6772,7 +6772,7 @@ Reflection lists a class's traits, just as it lists the class's interfaces.
 
 Write `namespace App.Shop;` and `import Vendor.Name;`, with `.` between the parts and each part in Pascal case.
 
-Namespace parts are separated with `.`, and imports use `import`. Every part of a `namespace` line is in Pascal case, as every type but the built-in ones is (section 24), so `namespace App.store;` is a naming warning and `namespace App.Store;` is none.
+Namespace parts are separated with `.`, and imports use `import`. Every part of a `namespace` line is in Pascal case, as every type but the built-in ones is (section 24), so `namespace App.store;` is a compile error and `namespace App.Store;` compiles.
 
 <!-- example namespace-and-import -->
 ```csharp
@@ -7427,9 +7427,9 @@ namespace App.Billing;
 public event InvoicePaid(int invoiceId, Money amount);         // event
 ```
 
-A name that breaks the rule is a warning, as in "Method name `TotalIn` should be in camel case."
+A name that breaks the rule is a compile error, as in "Method name `TotalIn` should be in camel case."
 
-**Names are case-sensitive,** so names that differ only in case are two names: `total()` and `Total()` are two methods, and `Order` and `order` are two classes. Code reaches a declaration only by the name it declares, plain PHP code that calls PHP# code included. PHP's own classes and functions keep PHP's rule. A call written in another case reaches nothing, and the error names the declaration, as PHP# code's compile error "`App\Billing\Invoice` has no member `TotalIn`; did you mean `totalIn`?" and plain PHP's `Error` "Call to undefined method App\Billing\Invoice::TotalIn(); did you mean totalIn()?" do. A type written in another case names nothing either, as the compile error "Cannot find type `INVOICE`; did you mean `Invoice`?" says, and plain PHP's `new`, `instanceof`, `class_exists`, reflection, `unserialize` and autoloader find no class by it. A method that differs from an inherited one only in case is a second method, and an override names its parent's method exactly:
+**Names are case-sensitive,** so names that differ only in case are two names: `toJson()` and `toJSON()` are two methods, and `HtmlPage` and `HTMLPage` are two classes. Code reaches a declaration only by the name it declares, plain PHP code that calls PHP# code included. PHP's own classes and functions keep PHP's rule. A call written in another case reaches nothing, and the error names the declaration, as PHP# code's compile error "`App\Billing\Invoice` has no member `TotalIn`; did you mean `totalIn`?" and plain PHP's `Error` "Call to undefined method App\Billing\Invoice::TotalIn(); did you mean totalIn()?" do. A type written in another case names nothing either, as the compile error "Cannot find type `INVOICE`; did you mean `Invoice`?" says, and plain PHP's `new`, `instanceof`, `class_exists`, reflection, `unserialize` and autoloader find no class by it. A method that differs from an inherited one only in case is a second method, and an override names its parent's method exactly:
 
 <!-- example exact-names: statements
 public int totalIn(string currency) => 1;
@@ -7439,7 +7439,7 @@ this.totalIn("EUR");        // compiles
 this.TotalIn("EUR");        // compile error: no member TotalIn; did you mean totalIn?
 ```
 
-**A plain PHP class below a PHP# class overrides one twin by its exact name, and can't declare the other.** It is written in PHP, where two method names that differ only in case are one name. So a plain subclass of a class with `total()` and `Total()` may declare `Total()`, which overrides `Total()` alone, and declaring both is PHP's "Cannot redeclare". A plain class that implements a PHP# interface and uses its `Defaults` trait takes both twins from the trait, as two methods.
+**A plain PHP class below a PHP# class overrides one twin by its exact name, and can't declare the other.** It is written in PHP, where two method names that differ only in case are one name. So a plain subclass of a class with `toJson()` and `toJSON()` may declare `toJSON()`, which overrides `toJSON()` alone, and declaring both is PHP's "Cannot redeclare". A plain class that implements a PHP# interface and uses its `Defaults` trait takes both twins from the trait, as two methods.
 
 ### Nullable and union types
 
@@ -9894,7 +9894,7 @@ Run `sharp build`. It checks the whole project, and no `.sharp` file runs until 
 sharp build
 ```
 
-**A `.sharp` file runs only after the checker accepts it.** A type error stops it from running. A comment is text in every file Mago reads, `.sharp` and `.php` alike, so no comment hides an issue. A project turns a rule off in its `mago.toml`. `mago.toml`'s `ignore` or the baseline can hide a warning, never one of the language's errors. They can hide an error of an extension host's rule, whose code names its host, as `acme/no-raw-sql`.
+**A `.sharp` file runs only after the checker accepts it.** A type error stops it from running. A comment is text in every file Mago reads, `.sharp` and `.php` alike, so no comment hides an issue. **PHP# has no warnings.** Every check of PHP# code is a compile error or does not exist. A check an extension adds keeps the level the extension gives it, and a plain PHP file's issues keep theirs. A project turns a rule off in its `mago.toml`. `mago.toml`'s `ignore` or the baseline can hide a plain PHP file's warning, never one of the language's errors. They can hide an error of an extension host's rule, whose code names its host, as `acme/no-raw-sql`.
 
 <!-- example a-comment-hides-no-error: members -->
 ```csharp
@@ -11626,7 +11626,7 @@ public [Money, int] totals() { return [this.total, this.count]; }   // compiles:
 const [money, items] = order.totals();                              // unpack an unnamed tuple
 ```
 
-- **A tuple can have any number of elements.** The checker suggests a struct past four.
+- **A tuple can have any number of elements.**
 - **Names are optional in a tuple type.** `[Money, int]` compiles.
 - **A named element that holds a function is called by its name,** as a property that holds one is (section 14): `entry.twice(2)` on a `[Function<int(int)> twice, string name]` runs the element's function, checked by its function type.
 - **A list literal becomes a tuple** when the declared type is a tuple, whatever its elements are: an element a lambda gives, as `[data, media.values().map((Media r) => Reference.copy(r))]`, and a literal a lambda returns through a generic method into a declared tuple. A tuple a `Map` holds stays one through `get(k) ?? throw`, so `const [tag, named, value] = tags.get(k) ?? throw …` unpacks it.
@@ -12626,7 +12626,7 @@ Run `sharp test`. It prints each test that fails, with its file and line.
 sharp test
 ```
 
-- **`sharp test` prints what failed, as it fails.** A failed test is a block: `failed OrdersTests.refundsOnce (1 ms)`, then its file, line and why it failed, with both values of a failed comparison, then `Printed:` with what the test printed. A passed test prints nothing, and the build prints its errors and warnings alone. A test with arguments is one block, with its first failed case and the count of the others. The last 10 lines a test printed are kept, and each value is cut to 300 characters. `--output detailed` cuts nothing. The run ends with one line, which counts the failed tests, the passed ones and those that didn't run.
+- **`sharp test` prints what failed, as it fails.** A failed test is a block: `failed OrdersTests.refundsOnce (1 ms)`, then its file, line and why it failed, with both values of a failed comparison, then `Printed:` with what the test printed. A passed test prints nothing, and the build prints what it reports alone. A test with arguments is one block, with its first failed case and the count of the others. The last 10 lines a test printed are kept, and each value is cut to 300 characters. `--output detailed` cuts nothing. The run ends with one line, which counts the failed tests, the passed ones and those that didn't run.
 - **Every test has 60 seconds,** or the seconds `--test-timeout` gives. A test that runs longer is ended and fails, with the line it was on. A test that ends its process fails alone. The tests after either one run in a new process.
 - **A test run stops after 20 failed tests,** or as many as `--maximum-failed-tests` gives. The tests that didn't run run the next time.
 - **Stopping `sharp` stops what it started.** Ctrl+C's signal, a hangup, as closing a terminal sends, or `kill` ends `sharp watch` with the app and the build it runs, `sharp build --watch` with its build, and `sharp test`, `--watch` included, with its test processes and what runs in their process groups. A program a test starts through `Process` runs in a group of its own. `kill -9` ends `sharp` alone.

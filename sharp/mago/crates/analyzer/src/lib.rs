@@ -74,6 +74,7 @@ pub use async_lambda::ASYNC_PARAMETER;
 mod async_safety;
 mod check_runs_app;
 mod common;
+mod constant_tests;
 mod context;
 mod exception_names;
 mod expression;
@@ -234,7 +235,7 @@ impl<'ctx, 'ast, 'arena> Analyzer<'ctx, 'ast, 'arena> {
                 }
 
                 analysis_result.symbol_references.extend(std::mem::take(&mut artifacts.symbol_references));
-                context.finish_collector(analysis_result);
+                context.finish_collector(program, analysis_result);
 
                 #[cfg(not(target_arch = "wasm32"))]
                 {
@@ -287,7 +288,7 @@ impl<'ctx, 'ast, 'arena> Analyzer<'ctx, 'ast, 'arena> {
         analysis_result.symbol_references.extend(std::mem::take(&mut artifacts.symbol_references));
         analysis_result.symbol_references.add_member_reads(mago_codex::member_reads::take());
         artifacts.asked_bindings = statement::module::take_asked();
-        context.finish_collector(analysis_result);
+        context.finish_collector(program, analysis_result);
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(start) = finish_start {
             telemetry::record_finish(start.elapsed());

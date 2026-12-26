@@ -9,7 +9,7 @@ public enum Stage : string, HasLabel
     case Paused = "p";
     case Closed = "c";
 
-    public const Stage Default = Stage.Active;
+    public const Stage DEFAULT = Stage.Active;
 
     public string label()
     {

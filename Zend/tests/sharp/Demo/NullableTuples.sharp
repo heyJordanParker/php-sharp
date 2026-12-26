@@ -24,7 +24,7 @@ public class NullableTuples
     {
         [int step, string label]? row = null;
         row ??= [5, "close"];
-        return row.label ?? "null";
+        return row.label;
     }
 
     public static string nested()
