@@ -885,9 +885,15 @@ impl<'body, 'program> Body<'body, 'program> {
     fn extends(&self, from: &str, to: &str) -> Option<(Word, Word)> {
         let named = self.named.borrow();
         let (class, parent) = (*named.get(from)?, *named.get(to)?);
-        let kind = self.checked.types().class_declaration(parent).kind;
+        let mut below = class;
+        while let Some(above) = self.reach.class(below).and_then(|reached| reached.parent) {
+            if self.reach.same_class(above, parent) {
+                return Some((class, parent));
+            }
+            below = above;
+        }
 
-        (kind == DeclarationKind::Class).then_some((class, parent))
+        None
     }
 
     /// The solver's sort of a value of `r#type`.
