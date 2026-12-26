@@ -8306,3 +8306,67 @@ class Made
 
     Ok(())
 }
+
+/// The dates PHP 8.5 prints for the same files.
+#[test]
+fn a_period_whose_base_its_own_file_requires_walks_php_s_dates() -> Result<(), Box<dyn std::error::Error>> {
+    let folder = tempfile::tempdir()?;
+    let base = "<?php
+
+if (!class_exists(PeriodBase::class, false)) {
+    class PeriodBase extends DatePeriod
+    {
+    }
+}
+";
+    let period = "<?php
+
+require PHP_VERSION_ID < 80000 ? __DIR__ . '/none.php' : __DIR__ . '/base.php';
+
+final class Period extends PeriodBase
+{
+}
+";
+    let made = b"<?php
+
+class Made
+{
+    public static function run(): string
+    {
+        $utc = new DateTimeZone('UTC');
+        $dates = '';
+        foreach (new Period(new DateTime('2024-01-30', $utc), new DateInterval('P1D'), 2) as $date) {
+            $dates .= $date->format('Y-m-d') . ' ';
+        }
+
+        return $dates;
+    }
+}
+";
+    std::fs::write(folder.path().join("base.php"), base)?;
+    std::fs::write(folder.path().join("Period.php"), period)?;
+    let file = |name: &str| -> Result<String, Box<dyn std::error::Error>> {
+        Ok(folder.path().join(name).to_str().ok_or("the folder is not text")?.to_owned())
+    };
+    let (base_file, period_file) = (file("base.php")?, file("Period.php")?);
+    let main = Function {
+        name: b"App\\Commands::main".to_vec(),
+        parameters: 0,
+        locals: Vec::new(),
+        returns: Some(Type::Int),
+        asynchronous: false,
+        yields: None,
+        body: vec![
+            Statement::WriteLine(vec![Part::Value(Expression::Call(FunctionId(1), Vec::new()))]),
+            Statement::Return(Some(Expression::Int(0))),
+        ],
+    };
+    let sources: [(&str, &[u8]); 3] =
+        [("Made.php", made), (&base_file, base.as_bytes()), (&period_file, period.as_bytes())];
+    let (classes, mut functions) = mago_native::php::lower(&sources, b"Made", b"run", 1)?;
+    functions.insert(0, main);
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "2024-01-30 2024-01-31 2024-02-01 \n");
+
+    Ok(())
+}
