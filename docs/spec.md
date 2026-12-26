@@ -9037,6 +9037,7 @@ extern Model uses Database;   // compiles: Model is no attribute class, so the m
                               // it, whose public and protected methods are never too wide
 ```
 - **PHP's own built-in functions and exception classes come declared.** PHP#'s Composer package declares the effect of each built-in function the standard library calls, so `Files` has the effect `Files`. Each built-in exception class is declared `uses none`, so pure code may `throw new ArgumentException("empty")`.
+- **A question a project's check asks the compiler has no effect,** since the same check gets the same answer for the same program. So a check, which is pure, asks any method of `Sharp.Analysis` that reads the analyzed program, such as `FileAnalysis.sourceFile()`, and still can't read the disk, the clock or the network.
 
 **The standard library's fourteen effect classes replace PHP's built-ins for their effects.** Each lives in the namespace of its domain (section 23), and a `uses` names it by its class name with no import. A name in `uses` resolves as any class name does, so a class the file imports or declares under the name, or one in the file's own namespace, wins over the effect, as `App.Math` wins over `Math`, and a file that imports a facade named `Http` imports the effect under another name, `import Sharp.Net.Http as HttpEffect;`:
 
