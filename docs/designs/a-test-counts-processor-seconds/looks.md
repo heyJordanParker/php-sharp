@@ -25,7 +25,14 @@ The second program ran many short tests in 8 processes, whose waits are known, a
 1,000 tests that only calculate           0.00     0.00         0.00         0.00
 ```
 
-Build each with `cc -O2`, with `-lpthread` on Linux, and run it beside busy programs.
+## Short waits, and the cost of a look
+
+- **So many short waits add up to the right sum.** Each look counts for the time since the last one, for every test process that waits then. A wait of 5 milliseconds is seen in some looks and missed in others, and the run's sum comes out right. The time between two looks varies, so it never keeps step with the tests.
+- **What it costs:** about 0.2 thousandths of a processor second for each look on Linux and 0.4 on macOS, with 8 test processes. A run of 0.48 seconds gets about 20 looks, so 4 to 8 thousandths.
+
+## The programs
+
+Build the first two with `cc -O2`, with `-lpthread` on Linux, and run it beside busy programs.
 
 The first runs one test at a time, and looks whether any thread of it, or of a program it started, can run.
 
@@ -113,3 +120,23 @@ int main(int argc,char**argv){int W=8,T=atoi(argv[1]);double work=atof(argv[2]);
  double c=at(CLOCK_PROCESS_CPUTIME_ID)-c0,u=0,n=at(CLOCK_MONOTONIC);for(int i=0;i<W;i++){struct rusage r;wait4(p[i],&st,0,&r);u+=r.ru_utime.tv_sec+r.ru_stime.tv_sec+(r.ru_utime.tv_usec+r.ru_stime.tv_usec)/1e6;}
  printf("%5d tests, each %.3f of work and %.3f waiting: clock %6.2f  work %6.2f  waiting %6.2f, really %6.2f  (%d looks, %.1f ms)\n",W*T,work,ms/1000.,n-start,u,w,W*T*ms/1000.,looks,c*1000);}
 ```
+
+The third program asks a server on the same computer that works 1 second twice, then sleeps for 2. The server and the test each stand in line, with 80 busy programs on the Mac's 20 processors and 128 on Linux's 8. The test starts with a sleep of 0.5 seconds, part of which passes before the looks begin, so 2.0 to 2.5 is right:
+
+```text title="Seconds"
+                                  clock   the test alone   with its server
+macOS, idle                        4.01             4.01              2.12
+macOS, busy                       11.70            11.70              2.09
+Linux, idle                        4.51             4.51              2.52
+Linux, busy                       32.87            32.85              2.01
+```
+
+The fourth starts four workers of 2 seconds each side by side, then works 1 second alone. An idle machine takes 3.0:
+
+```text title="Seconds, on macOS"
+              clock    work   side by side counted once
+idle           3.31    9.09                        3.02
+80 busy       20.12    9.22                        3.10
+```
+
+Finding the server of a connection took 3 ms on the clock on Linux. On macOS `lsof` took 0.6 seconds, so `sharp test` asks the system's own calls.

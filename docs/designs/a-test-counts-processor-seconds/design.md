@@ -6,24 +6,34 @@ The language owner, 12-26:
 
 > I want to time everything in processor seconds, not clock seconds. In all proejcts.
 
-- `sharp test` gives a time for a failed test and for the run, and a limit for each test. None of them reads the clock any more. Each counts processor seconds: the time the processors worked for the test, over all its threads and the programs it started. A wait uses no processor, so it stands beside them as a number of its own.
+- `sharp test` gives a time for a failed test and for the run, and a limit for each test. None of them reads the clock any more. Each is given in seconds or milliseconds of work, which is the time the processors worked for the test, over all its threads and the programs it started. A wait uses no processor, so it stands beside the work.
+
+> we can STILL use seconds, milliseconds, and all metrics. They're just not CLOCK based.
+>
+> also we need to know wait time separately AND number of cores
+
+- Every number prints as ms or s, with the threads of the test and the cores of the run.
+
+> No, my limits shouldn't get stricter, we need to track the number of threads as well.
+
+- The limit stays 60 seconds, and work that threads do side by side counts once. Four threads that each work 20 seconds use 20, as today on an idle machine.
 
 > Get all agents to see where they time various things in actual seconds (particularly for development feedback) & get them to traige & start threads for approval on how to fix those.
 
-- `sharp test` is what a PHP# developer waits for after each edit. PHP#'s own tools have tasks of their own.
+- `sharp test` is what a PHP# developer waits for after each edit.
 
 > (this models rust or whatever)
 
-- Rust judges its own compiler's speed by the instructions the processor ran, "because it has the least variation", as `rustc-perf` says. That is this idea. `cargo test` itself still reads the clock, and has the 60 seconds of PHP# as a warning, so a test's time goes further than Rust here.
+- Rust judges its compiler's speed by the instructions it ran, as `rustc-perf` says. That is this idea.
 
 > I do NOT want to hear any more excuses that "the mac is overloaded". Shit should be fast & not accumulate.
 
-- Time that a test spends queued for a busy processor counts nowhere. So a test over its limit is slow or waits. A database outside the test is the one part a busy machine still reaches: when its query stands in line, the test waits longer, and its work stays the same.
+- Time that a test spends in line for a busy processor counts nowhere, and neither does that of a database it asks on the same computer. So a test over its limit is slow or waits.
 
 ## Related requests
 
-- **12-23:** "it should all take less than .3 seconds for FULL coverage of any issue & instant feedback if the agent messed up something". That feedback is `sharp build` and `sharp test`.
-- **12-26,** the rule all projects share now: time is the work in processor seconds, plus each wait. Only the wait for a processor is left out.
+- **12-23:** "it should all take less than .3 seconds for FULL coverage of any issue & instant feedback if the agent messed up something". 
+- **12-26,** the rule all projects share now: time is the work, plus each wait. Only the wait for a processor is left out.
 
 ## Problem
 
@@ -69,13 +79,13 @@ A test's time is its work plus its waits, without the time it stood in line for 
 
 ```diff title="sharp test"
 - failed OrdersTests.refundsOnce (412 ms)
-+ failed OrdersTests.refundsOnce (0.04 processor seconds)
++ failed OrdersTests.refundsOnce (40 ms of work, 1 thread)
     app/Orders.sharp:23: expected 1, got 2
 - failed StockTests.readsTheWarehouse (5,310 ms)
-+ failed StockTests.readsTheWarehouse (0.02 processor seconds, and 5.1 waiting)
++ failed StockTests.readsTheWarehouse (20 ms of work, 5.1 s waiting, 1 thread)
     app/Stock.sharp:41: the warehouse did not answer
 - ✘ Test run with 214 tests failed after 7.4 seconds: 2 failed, 212 passed.
-+ ✘ Test run with 214 tests failed in 0.9 processor seconds: 2 failed, 212 passed.
++ ✘ Test run with 214 tests failed: 2 failed, 212 passed. 0.9 s of work on 8 of 12 cores.
 +   Its tests waited 5.3 seconds, 5.1 of them in StockTests.readsTheWarehouse.
 ```
 
@@ -85,21 +95,21 @@ A test's wait below 0.2 seconds is left out of its block. The run's last line st
 
 ```diff title="sharp test"
 - app/Stock.sharp:41: it ran past 60 seconds and was ended.
-+ app/Stock.sharp:41: it was ended after 60 seconds: 0.2 of work and 59.8 waiting.
++ app/Stock.sharp:41: it was ended after 60 s: 0.2 s of work and 59.8 s waiting.
 ```
 
-He asked for processor seconds. The words are new to him.
+The words are new to him.
 
 ```diff title="sharp/mago/UX.md"
  ## Run the tests
 -Sees: "Test run with 3 tests passed after 0.041 seconds."
-+Sees: "Test run with 3 tests passed in 0.041 processor seconds.", and how long its tests waited in all, from 0.2 seconds up, with the one that waited longest
++Sees: "Test run with 3 tests passed. 41 ms of work on 1 of 12 cores.", and how long its tests waited in all, from 0.2 seconds up, with the one that waited longest
  ## Have an endless test stopped
 -Sees: "it ran past 60 seconds and was ended."
-+Sees: "it was ended after 60 seconds: 0.2 of work and 59.8 waiting."
++Sees: "it was ended after 60 s: 0.2 s of work and 59.8 s waiting."
  ## Run every test
 -Sees: "Test run with 10,001 tests passed after 0.482 seconds."
-+Sees: "Test run with 10,001 tests passed in 0.482 processor seconds."
++Sees: "Test run with 10,001 tests passed. 482 ms of work on 8 of 12 cores."
 ```
 
 ## Architecture
@@ -107,37 +117,26 @@ He asked for processor seconds. The words are new to him.
 ```text
 a test process, and the programs it started      one test at a time runs in each
   |
-  |  work      processor seconds of all of them, which the system counts
-  |  waiting   the moments in which none of them could run
+  |  work      what the processors did for all of them, which the system counts
+  |  waiting   the moments in which neither they nor a server they ask could run
   |  in line   one could run, and every processor was taken       -> counted nowhere
   v
-sharp test:  prints work and waiting, and ends a test at 60 seconds of both
+sharp test:  prints work, waiting and threads, and ends a test at 60 seconds of both
 ```
 
 - **Work is the system's own count.** It holds every thread and every program, also one that ended.
 - **A wait is seen by looking, about 40 times a second, from the start of the run to its end,** as a sampling profiler does. `sharp test` asks the system which threads of the test and its programs can run. One that works and one that stands in line both can. When none can, the test waits. macOS gives it for each process, and Linux for each thread.
+- **A server on the same computer is looked at too.** The system names the program at the other end of a test's connection. While that program can run, it works for the test or stands in line, and the test isn't waiting. On a Mac, a database in a container is seen as the container's machine.
+- **Threads side by side count once toward the limit.** Between two looks, the work done is divided by the number of threads that could run, up to the machine's cores.
 - **So a program that ended leaves nothing behind,** and several that work at once hide no wait.
 - **One limit covers each way a test never ends.** A loop works for 60 seconds, a dead socket waits for 60, and a test that asks a dead server ten times a second does both.
-- **So many short waits add up to the right sum.** Each look counts for the time since the last one, for every test process that waits then. A wait of 5 milliseconds is seen in some looks and missed in others, and the run's sum comes out right. The time between two looks varies, so it never keeps step with the tests.
-- **What it costs:** about 0.2 thousandths of a processor second for each look on Linux and 0.4 on macOS, with 8 test processes. A run of 0.48 seconds gets about 20 looks, so 4 to 8 thousandths.
-
-It was tried on a Mac at a load of 139 to 197 on 12 processors, and on Linux beside 128 busy programs on 32. [looks.md](looks.md) has the programs and every number:
-
-```text title="Seconds of waiting, seen and real"
-                                          real    macOS   Linux
-one second of calculation                 0.00     0.00    0.00
-20 programs, started by another one       0.00     0.00    0.00
-a server that never answers               2.00     1.94    1.91
-4 threads that work, then a wait          2.00     1.94    2.01
-216 tests that wait 0.080 each           17.28    16.70   17.24
-800 tests that wait 0.005 each            4.00     4.63    4.05
-```
+It was tried on a Mac and on Linux with every processor busy. A single wait came out within 0.1 seconds, a run of short ones within a sixth, and work was never taken for a wait. [looks.md](looks.md) has every number.
 
 The five questions:
 
-1. .NET's test platform, with the deviation under `### Precedent`.
-2. It holds for the whole Module.
-3. Two facts, which the system keeps: a process's work, and whether it can run.
+1. .NET's test platform, with one deviation.
+2. Yes.
+3. The system keeps both facts: a process's work, and whether it can run.
 4. Yes.
 5. Yes. No call is added.
 
@@ -282,7 +281,7 @@ None changes.
 
 ## Related work
 
-Decisions: none. Designs: none on this.
+Decisions: none. Designs: `sharp-test-keeps-and-compares-runs/design.md` keeps these numbers for every run, once PHP's engine is gone.
 
 ## Overlaps
 
@@ -298,7 +297,8 @@ None.
 - A test that sleeps for 0.5 seconds and fails prints it as waiting, and the run's last line names it.
 - A test that starts 20 programs, one after another, reports their work and no waiting, beside four busy programs on every processor.
 - 216 tests that wait 0.08 seconds each on a real PostgreSQL's `pg_sleep` print 17.28 seconds of waiting within 10%, alone and beside four busy programs on every processor.
-- A test with four threads that work and then a wait of a second reports both.
+- A test with four threads that work and then a wait of a second reports both. Four threads that work 0.6 seconds each pass the limit of 1.
+- A test whose PostgreSQL works 0.5 seconds passes that limit beside four busy programs on every processor.
 - One run of the same tests, alone and beside three programs on every processor, gives the same work within 10%, and no waiting for a test that only calculates.
 
 ## Done when
@@ -308,6 +308,7 @@ None.
 
 ## Revisions
 
+- 6: times print in ms and s, with threads and cores. A database that stands in line no longer counts as waiting. Threads side by side count once, so the limit isn't stricter.
 - 5: a database outside the test can still make it wait longer on a busy machine.
 - 4: the looks cover the whole run, so many short waits add up to the right sum.
 - 3: a wait is seen by what can run, so programs that ended and threads side by side count right. The waits have a Capability.
