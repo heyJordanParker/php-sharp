@@ -296,7 +296,7 @@ No line changes.
   sharp rename <name> <new name>
   sharp move <name> <namespace>
 
-- sharp debug cst <file> [--tokens | --names | --json] and 16 options of `build` for errors and fixes
+- sharp debug cst <file> [--tokens | --names | --json] and 13 options for errors and fixes
 + sharp debug cst <file> [--tokens | --names | --json]
 - sharp debug outline <path>... [--json] [--stdin-input]
 + sharp debug outline [<path>...] [--json] [--stdin-input <path>]
