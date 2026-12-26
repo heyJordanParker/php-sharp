@@ -135,8 +135,10 @@ fn open_at(commands: &[Term]) -> Vec<&Term> {
     kept
 }
 
-/// The steps of the first check on a first build, and of the last check.
+/// The steps of the first check on a first build.
 pub(crate) const BUILD_STEPS: u32 = 600_000;
+/// The steps of the last check: 3 processor seconds at the slowest rate measured.
+pub(crate) const LAST_STEPS: u32 = 7_000_000;
 /// The steps of the first check on a save.
 pub(crate) const SAVE_STEPS: u32 = 25_000;
 
@@ -178,7 +180,7 @@ pub(crate) fn ask(
     let firsts: Vec<u32> = counts.iter().zip(firsts).flat_map(|(count, first)| vec![*first; *count]).collect();
     let mut long = Vec::new();
     let short = setting("SHARP_Z3_SHORT", 2_000_000);
-    let most = setting("SHARP_Z3_RLIMIT", BUILD_STEPS);
+    let most = setting("SHARP_Z3_RLIMIT", LAST_STEPS);
     parts.context += spent() - before;
 
     let mut answers: Vec<(build::Answer, Option<String>, Took)> = Vec::new();
