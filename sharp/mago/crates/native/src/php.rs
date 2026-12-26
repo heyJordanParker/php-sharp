@@ -66,6 +66,7 @@ mod classes;
 mod closures;
 mod computed;
 mod constant;
+mod expressions;
 mod extended;
 mod free;
 mod generator;
@@ -3237,6 +3238,9 @@ impl<'program> Front<'program> {
                 _ => self.refuse(expression, "This operator"),
             },
             Expression::Binary(binary) => self.binary(body, binary),
+            Expression::Construct(Construct::Empty(empty)) => self.empty(body, empty.value),
+            Expression::Throw(throw) => self.thrown(body, throw.exception),
+            Expression::Match(found) => self.matched_value(body, found),
             Expression::Conditional(ternary) => {
                 let Some(then) = ternary.then else {
                     return self.elvis(body, ternary.condition, ternary.r#else);

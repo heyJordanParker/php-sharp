@@ -720,6 +720,8 @@ enum By {
     Unset,
     /// The first value, an exception made at the file and line the others give.
     Sited,
+    /// The exception of a `match` that no arm takes the first value of.
+    UnhandledMatch,
     /// What the first value, taken as something to call, gives for the others.
     Value,
 }
@@ -1309,6 +1311,7 @@ fn turns(
                             let base = given.next().unwrap_or(Mixed::Null);
                             names::unset_path(base, &given.collect::<Vec<_>>())
                         }
+                        (By::UnhandledMatch, _) => names::unhandled_match(given.first().unwrap_or(&Mixed::Null)),
                         (By::Sited, _) => match <[Mixed; 3]>::try_from(given) {
                             Ok([made, file, line]) => names::sited(made, file, line),
                             Err(_) => return Err(Fault::Form),

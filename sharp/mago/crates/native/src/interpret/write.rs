@@ -269,6 +269,7 @@ impl Writer<'_> {
                 | "sharp_iterable"
                 | "sharp_unset_path"
                 | "sharp_sited"
+                | "sharp_unhandled_match"
                 | "sharp_call_value"
                 | "sharp_yield"
                 | "sharp_yield_from",
@@ -876,6 +877,9 @@ impl Writer<'_> {
                 self.statements(after)?;
                 self.copy(into, held.at);
             }
+            Expression::Throw(exception, _) => {
+                return self.statement(&Statement::Throw((**exception).clone()));
+            }
             Expression::Then(first, second) => {
                 let file = self.file_of(first)?;
                 let unused = Slot { file, at: self.take(file)? };
@@ -1001,6 +1005,7 @@ impl Writer<'_> {
                 | "sharp_iterable"
                 | "sharp_unset_path"
                 | "sharp_sited"
+                | "sharp_unhandled_match"
                 | "sharp_call_value"),
                 _,
                 passed,
@@ -1021,6 +1026,7 @@ impl Writer<'_> {
                     "sharp_iterable" => By::Iterable,
                     "sharp_unset_path" => By::Unset,
                     "sharp_sited" => By::Sited,
+                    "sharp_unhandled_match" => By::UnhandledMatch,
                     "sharp_call_value" => By::Value,
                     _ => By::Function,
                 };
