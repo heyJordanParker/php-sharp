@@ -26,7 +26,7 @@ pub fn kept_borrows<'arena>(
     names: &ResolvedNames<'arena>,
     parameters: &FunctionLikeParameterList<'arena>,
     initializer: Option<&ConstructorInitializer<'arena>>,
-    body: &MethodBody<'arena>,
+    body: &'arena MethodBody<'arena>,
 ) -> Vec<(u32, Vec<Handed>)> {
     let mut found = Kept { names, locals: HashMap::default(), kept: Vec::new() };
     for (place, parameter) in parameters.parameters.iter().enumerate() {
@@ -85,15 +85,15 @@ fn written<'ast, 'arena>(target: &'ast Expression<'arena>) -> &'ast Expression<'
     }
 }
 
-impl<'ast, 'arena> MutWalker<'ast, 'arena, ()> for Kept<'_, 'arena> {
-    fn walk_in_local_declaration(&mut self, declaration: &'ast LocalDeclaration<'arena>, _: &mut ()) {
+impl<'arena> MutWalker<'arena, 'arena, ()> for Kept<'_, 'arena> {
+    fn walk_in_local_declaration(&mut self, declaration: &'arena LocalDeclaration<'arena>, _: &mut ()) {
         if let [name] = declaration.target.names().as_slice() {
             let value = self.value(declaration.value);
             self.locals.insert(name.span.start.offset, value);
         }
     }
 
-    fn walk_in_assignment(&mut self, assignment: &'ast Assignment<'arena>, _: &mut ()) {
+    fn walk_in_assignment(&mut self, assignment: &'arena Assignment<'arena>, _: &mut ()) {
         let target = written(assignment.lhs);
         let value = self.value(assignment.rhs);
         if let Expression::ConstantAccess(access) = target

@@ -123,12 +123,15 @@ fn handed(
 }
 
 /// What `arguments`, passed to `constructor`, borrow.
-pub fn arguments_of<'ast, 'arena: 'ast>(
+pub fn arguments_of<'ast, 'arena>(
     names: &ResolvedNames<'_>,
     constructor: Constructor,
     arguments: impl Iterator<Item = &'ast Argument<'arena>>,
     local: &impl Fn(u32) -> Vec<Borrow>,
-) -> Vec<Borrow> {
+) -> Vec<Borrow>
+where
+    'arena: 'ast,
+{
     let mut found = Vec::new();
     for (place, argument) in arguments.enumerate() {
         let passed = match argument {

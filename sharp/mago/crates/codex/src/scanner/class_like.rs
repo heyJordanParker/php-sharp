@@ -2500,6 +2500,7 @@ fn create_static_method(
         return_from_body: None,
         template_types: TemplateTypes::default(),
         attributes: vec![],
+        kept_borrows: Vec::new(),
         method_metadata: Some(MethodMetadata {
             is_final: true,
             is_abstract: false,
