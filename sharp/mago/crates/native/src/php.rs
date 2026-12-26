@@ -432,6 +432,8 @@ const NAME_OF_CASE: &[u8] = b"->name";
 const CONSTRUCTOR: &[u8] = b"__construct";
 /// The function `new` calls, which sets each property's default before the constructor runs. No method has the name.
 const NEW: &[u8] = b"new object";
+/// The function `ReflectionClass::newInstanceWithoutConstructor` calls, which sets each property's default alone.
+const BARE: &[u8] = b"bare object";
 
 struct Front<'program> {
     /// The file and the class of the function being written.
@@ -1066,6 +1068,26 @@ impl<'program> Front<'program> {
                 }
                 self.made.insert(declared);
                 self.function_of(declared, NEW);
+            }
+        }
+        // A class of the program's own may be made with no constructor run, where each property may stand so.
+        if self.named.contains(b"newinstancewithoutconstructor".as_slice()) {
+            for declared in 0..self.classes.len() {
+                let Some(node) = self.classes[declared].class.filter(|_| self.classes[declared].file != BUILT_IN)
+                else {
+                    continue;
+                };
+                if node.modifiers.iter().any(Modifier::is_abstract) {
+                    continue;
+                }
+                let id = self.use_class(declared)?;
+                let safe = self.used[id.0].properties.iter().all(|property| {
+                    property.default.is_some() || property.starts_null() || self.may_be_unset(property)
+                });
+                if safe {
+                    self.made.insert(declared);
+                    self.function_of(declared, BARE);
+                }
             }
         }
         // Text may name any method of a class the program only calls statically, so that class holds them too.
@@ -2068,7 +2090,10 @@ impl<'program> Front<'program> {
             return self.hook_function(class, name);
         }
         if let Some(site) = name.strip_prefix(NEW) {
-            return self.new_object(class, name, site);
+            return self.new_object(class, name, Some(site));
+        }
+        if name == BARE {
+            return self.new_object(class, name, None);
         }
         if name == VALUE_OF_CASE || name == NAME_OF_CASE {
             return self.case_word(class, name);
@@ -2199,7 +2224,8 @@ impl<'program> Front<'program> {
 
     /// What `new` runs: each property's default, then the constructor the class has or inherits. A thrown class has
     /// one for each place that writes `new`, whose `site` gives the line and the file PHP sets before the constructor.
-    fn new_object(&mut self, class: usize, name: &[u8], site: &[u8]) -> Result<mir::Function, Unsupported> {
+    /// With no `site`, no constructor runs.
+    fn new_object(&mut self, class: usize, name: &[u8], site: Option<&[u8]>) -> Result<mir::Function, Unsupported> {
         let id = self.use_class(class)?;
         let constructor = self.method_of(class, CONSTRUCTOR);
         let kinds = match constructor {
@@ -2238,7 +2264,7 @@ impl<'program> Front<'program> {
             let object = Box::new(mir::Expression::Local(this));
             statements.push(mir::Statement::Evaluate(mir::Expression::SetField(object, id, index, value)));
         }
-        let mut words = site.splitn(3, |byte| *byte == b' ').skip(1);
+        let mut words = site.unwrap_or_default().splitn(3, |byte| *byte == b' ').skip(1);
         if let (Some(line), Some(file)) = (words.next(), words.next()) {
             let line = std::str::from_utf8(line).ok().and_then(|line| line.parse().ok()).unwrap_or(0);
             let set = [
@@ -2254,7 +2280,7 @@ impl<'program> Front<'program> {
                 statements.push(mir::Statement::Evaluate(value));
             }
         }
-        if let Some((held, _)) = constructor {
+        if let Some((held, _)) = constructor.filter(|_| site.is_some()) {
             let call = mir::Expression::Call(self.function_bound(held, CONSTRUCTOR, class), arguments);
             statements.push(mir::Statement::Evaluate(call));
         }

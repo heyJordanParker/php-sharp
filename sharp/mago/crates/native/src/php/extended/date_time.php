@@ -108,6 +108,32 @@ class SharpDateTime implements \DateTimeInterface
         return $done === false ? false : $this;
     }
 
+    public static function createFromFormat($format, $datetime, $timezone = null)
+    {
+        $held = \DateTime::createFromFormat($format, $datetime, $timezone);
+
+        return $held === false ? false : static::sharpMade($held);
+    }
+
+    public static function createFromImmutable($object)
+    {
+        return static::sharpMade(\DateTime::createFromImmutable($object));
+    }
+
+    public static function createFromInterface($object)
+    {
+        return static::sharpMade(\DateTime::createFromInterface($object));
+    }
+
+    /** A new object of the class that asks, which holds the date and runs no constructor, as PHP's does. */
+    private static function sharpMade($held)
+    {
+        $made = (new \ReflectionClass(static::class))->newInstanceWithoutConstructor();
+        $made->sharpHeld = $held;
+
+        return $made;
+    }
+
     public static function getLastErrors()
     {
         return \DateTime::getLastErrors();
@@ -255,6 +281,32 @@ class SharpDateTimeImmutable implements \DateTimeInterface
         $changed->sharpHeld = $held;
 
         return $changed;
+    }
+
+    public static function createFromFormat($format, $datetime, $timezone = null)
+    {
+        $held = \DateTimeImmutable::createFromFormat($format, $datetime, $timezone);
+
+        return $held === false ? false : static::sharpMade($held);
+    }
+
+    public static function createFromMutable($object)
+    {
+        return static::sharpMade(\DateTimeImmutable::createFromMutable($object));
+    }
+
+    public static function createFromInterface($object)
+    {
+        return static::sharpMade(\DateTimeImmutable::createFromInterface($object));
+    }
+
+    /** A new object of the class that asks, which holds the date and runs no constructor, as PHP's does. */
+    private static function sharpMade($held)
+    {
+        $made = (new \ReflectionClass(static::class))->newInstanceWithoutConstructor();
+        $made->sharpHeld = $held;
+
+        return $made;
     }
 
     public static function getLastErrors()

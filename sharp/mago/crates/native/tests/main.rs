@@ -4402,3 +4402,76 @@ final class Unwritten
 
     Ok(())
 }
+
+/// The line PHP 8.5 prints for the same code.
+#[test]
+fn a_compiled_package_makes_objects_with_no_constructor() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br"<?php
+namespace App;
+
+class Stamp extends \DateTimeImmutable
+{
+    public string $label = 'none';
+
+    public function __construct(string $label = 'built')
+    {
+        parent::__construct('2026-01-02 03:04:05', new \DateTimeZone('UTC'));
+        $this->label = $label;
+    }
+}
+
+class Day extends \DateTime
+{
+    public function __construct()
+    {
+        parent::__construct('2000-01-01', new \DateTimeZone('UTC'));
+    }
+}
+
+class Plain
+{
+    public int $n = 3;
+    public $u;
+    public function __construct() { $this->u = 'set'; }
+}
+final class Bare
+{
+    public static function run(int $turns): string
+    {
+        $zone = new \DateTimeZone('UTC');
+        $a = Stamp::createFromFormat('Y-m-d H:i', '2024-05-06 07:08', $zone);
+        $seen = get_class($a) . ' ' . $a->label . ' ' . $a->format('c');
+        $seen .= var_export(Stamp::createFromFormat('Y', 'no'), true);
+        $b = Stamp::createFromMutable(new \DateTime('2001-02-03', $zone));
+        $seen .= ' ' . get_class($b) . $b->format(' Y-m-d ') . get_class($b->modify('+1 day'));
+        $c = Stamp::createFromInterface($a);
+        $seen .= ' ' . get_class($c) . $c->format(' H:i ') . $c->label;
+        $d = Day::createFromImmutable($a);
+        $seen .= ' ' . get_class($d) . $d->format(' Y ');
+        $e = Day::createFromFormat('!d/m/Y', '03/04/2022', $zone);
+        $seen .= get_class($e) . $e->format(' c ');
+        $p = (new \ReflectionClass(Plain::class))->newInstanceWithoutConstructor();
+        $seen .= get_class($p) . ' ' . $p->n . var_export($p->u, true);
+        $s = (new \ReflectionClass('stdClass'))->newInstanceWithoutConstructor();
+        $seen .= ' ' . get_class($s);
+        $h = (new \ReflectionClass(Stamp::class))->newInstanceWithoutConstructor();
+        $seen .= ' ' . $h->label;
+
+        return $seen;
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(1)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) =
+        mago_native::php::lower(&[("Bare.php", &source[..])], b"App\\Bare", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    assert_eq!(String::from_utf8(output.stdout)?, "App\\Stamp none 2024-05-06T07:08:00+00:00false App\\Stamp 2001-02-03 App\\Stamp App\\Stamp 07:08 none App\\Day 2024 App\\Day 2022-04-03T00:00:00+00:00 App\\Plain 3NULL stdClass none\n");
+
+    Ok(())
+}

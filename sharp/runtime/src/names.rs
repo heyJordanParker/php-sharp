@@ -1880,6 +1880,9 @@ pub fn rethrow(exception: Mixed) {
     crate::throw::sharp_raise(Words::new(exception).word as *const c_void);
 }
 
+/// The method a compiled class declares to make an object no constructor runs on, which no code can spell.
+pub const BARE: &[u8] = b"bare object";
+
 /// A new object of PHP's class of the name, where the program has it compiled.
 #[must_use]
 pub fn made(class: &[u8], message: &str) -> Option<Mixed> {
