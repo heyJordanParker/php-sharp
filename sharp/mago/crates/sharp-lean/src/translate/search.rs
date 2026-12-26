@@ -20,6 +20,7 @@ use mago_word::Word;
 use mago_word::word;
 
 use crate::reach::Reach;
+use crate::smt;
 use crate::translate::Breaking;
 use crate::translate::Declaration;
 use crate::translate::Translator;
@@ -57,7 +58,9 @@ impl Translator<'_, '_> {
             let (condition_lines, terms, condition_uses, condition_unmodeled) =
                 computed.terms(&[], &[condition.expression]);
             lines.extend(condition_lines);
-            lines.push(format!("unless {} do return true", terms[0]));
+            lines.push(smt::branch(&format!("(not {})", terms[0])));
+            lines.push(smt::ret("true"));
+            lines.push(smt::END.to_owned());
             uses.extend(condition_uses);
             unmodeled.extend(condition_unmodeled);
         }

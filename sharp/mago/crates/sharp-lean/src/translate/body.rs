@@ -1131,14 +1131,14 @@ impl<'body, 'program> Body<'body, 'program> {
                 let elements = (element_type(types.0), element_type(types.1));
 
                 self.lifted(nullable, (lhs, rhs), |body, sides| {
-                    body.elements_equal(span, "Sharp.elementsEqual", &elements, sides)
+                    body.elements_equal(span, false, &elements, sides)
                 })
             }
             Equality::Tables if is_map_type(types.0) && is_map_type(types.1) => {
                 let values = (element_type(types.0), element_type(types.1));
 
                 self.lifted(nullable, (lhs, rhs), |body, sides| {
-                    body.elements_equal(span, "Sharp.Map.equalBy", &values, sides)
+                    body.elements_equal(span, true, &values, sides)
                 })
             }
             Equality::Numbers => return self.unmodeled(span, "a float".to_owned(), issues::FLOAT),
@@ -1270,25 +1270,37 @@ impl<'body, 'program> Body<'body, 'program> {
     }
 
     /// `==` of two `List`s or two `Map`s `lhs` and `rhs`, whose elements, or values, have the types `elements`, as spec
-    /// section 19 compares them, by `compare` of the elements' own `==`: `Sharp.elementsEqual`, which holds when both
-    /// lists hold as many elements and each pair is equal, or `Sharp.Map.equalBy`, which holds when both maps hold as
-    /// many entries and each key of `lhs` is a key of `rhs` with an equal value. Each compares in order until one pair is
-    /// not equal, as the engine compares them.
+    /// section 19 compares them, by the elements' own `==`: both lists hold as many elements and each pair is equal, or
+    /// both maps hold as many entries and each key of `lhs` is a key of `rhs` with an equal value.
     fn elements_equal(
         &mut self,
         span: Span,
-        compare: &str,
+        keyed: bool,
         elements: &(TUnion, TUnion),
         (lhs, rhs): (&str, &str),
     ) -> String {
-        let (a, b) = (self.fresh(), self.fresh());
+        let (a, b, at) = (self.fresh(), self.fresh(), self.fresh());
         let element = self.nested_lines(|body| body.equal(span, (&elements.0, &elements.1), (&a, &b), false));
-        let temporary = self.fresh();
-        self.lines.push(format!("let {temporary} ← {compare} (fun {a} {b} => do"));
-        self.lines.extend(indented(&element, 4));
-        self.lines.push(format!("  ) {lhs} {rhs}"));
+        let equal = smt::fold(&element, "Bool");
+        let (length, left, right, found) = if keyed {
+            let key = format!("(seq.nth (Map.keys {lhs}) {at})");
+            let held = format!("(seq.indexof (Map.keys {rhs}) (seq.unit {key}) 0)");
+            (
+                format!("(Map.keys {lhs})"),
+                format!("(seq.nth (Map.values {lhs}) {at})"),
+                format!("(seq.nth (Map.values {rhs}) {held})"),
+                format!("(seq.contains (Map.keys {rhs}) (seq.unit {key}))"),
+            )
+        } else {
+            (lhs.to_owned(), format!("(seq.nth {lhs} {at})"), format!("(seq.nth {rhs} {at})"), "true".to_owned())
+        };
+        let other = if keyed { format!("(Map.keys {rhs})") } else { rhs.to_owned() };
 
-        temporary
+        format!(
+            "(and (= (seq.len {length}) (seq.len {other})) (forall (({at} Int)) \
+             (=> (and (<= 0 {at}) (< {at} (seq.len {length}))) \
+             (and {found} (let (({a} {left}) ({b} {right})) (= {equal} (ok true)))))))"
+        )
     }
 
     /// `==` of `lhs` and `rhs` by `compare`, which compares two values, where `nullable` tells which side may be null,
@@ -2050,7 +2062,7 @@ impl<'body, 'program> Body<'body, 'program> {
 
                 Some(condition)
             }
-            Pattern::Not(not) => Some(format!("(!{})", self.pattern(subject, r#type, not.pattern)?)),
+            Pattern::Not(not) => Some(format!("(not {})", self.pattern(subject, r#type, not.pattern)?)),
             Pattern::Binary(binary) => {
                 let left = self.pattern(subject, r#type, binary.left)?;
                 let right = self.pattern(subject, r#type, binary.right)?;
@@ -3011,10 +3023,11 @@ impl<'body, 'program> Body<'body, 'program> {
             return "default".to_owned();
         };
         let object = self.value(access.object);
-        let read = self.field("present".to_owned(), word(class), word(member.value), expression);
-        let combine = if self.reach.is_nullable_field(class, member.value) { "bind" } else { "map" };
+        let read = self.field(format!("(val {object})"), word(class), word(member.value), expression);
+        let present = if self.reach.is_nullable_field(class, member.value) { read } else { format!("(some {read})") };
+        let sort = self.sort_of(self.checked.types().expression_type(expression));
 
-        format!("({object}.{combine} (fun present => {read}))")
+        format!("(ite ((_ is some) {object}) {present} (as none {sort}))")
     }
 
     /// The one PHP# class a receiver's value is an instance of, `null` aside, or `None` after recording why it is not.
