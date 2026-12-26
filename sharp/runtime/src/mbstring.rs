@@ -135,6 +135,7 @@ struct Settings {
     mode: c_uint,
     substitute: u32,
     output: Option<&'static [u8]>,
+    identified: bool,
 }
 
 thread_local! {
@@ -145,6 +146,7 @@ thread_local! {
                 mode: SUBSTITUTE_CHAR,
                 substitute: '?' as u32,
                 output: None,
+                identified: false,
             })
         };
 }
@@ -1775,6 +1777,17 @@ pub fn mb_set_language(name: &[u8]) -> Result<(), ValueError> {
             printed(name)
         ))
     })
+}
+
+/// The encoding `mb_http_input` with no type names: the one of the input `mb_parse_str` took last.
+#[must_use]
+pub fn mb_http_input() -> Option<&'static [u8]> {
+    settings().identified.then_some(b"UTF-8")
+}
+
+/// Keeps that a program's input was taken, which is UTF-8.
+pub fn took_input() {
+    SETTINGS.set(Settings { identified: true, ..settings() });
 }
 
 /// PHP's `mb_http_output` with no name.
