@@ -467,7 +467,7 @@ pub(crate) fn check<'translation>(
                     // A law proven both as written and with its claim turned false is proven from facts that contradict
                     // each other, or has a `when` nothing meets, so a run names each to compare.
                     if let Some(names) = std::env::var_os("SHARP_Z3_NAMES") {
-                        let digest = digests.get(&law.statement).map_or("", |(digest, _)| digest.as_str());
+                        let digest = digests.get(&law.statement).map_or("", String::as_str);
                         let mut names = std::fs::OpenOptions::new().create(true).append(true).open(names)?;
                         io::Write::write_all(&mut names, format!("{digest} {}\n", law.statement).as_bytes())?;
                     }
