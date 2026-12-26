@@ -1409,6 +1409,16 @@ impl Tables {
         let mut expressions = HashMap::default();
         let count = instances.len();
         let mut statics_layouts = Vec::new();
+        // A service's class is made by the container and no call, so its constructor always compiles.
+        let served: BTreeSet<&[u8]> = bindings
+            .iter()
+            .flat_map(|bound| match &bound.value {
+                Value::Class(class) => std::slice::from_ref(class),
+                Value::List(classes) => classes.as_slice(),
+                Value::Expression(..) => &[],
+            })
+            .map(Vec::as_slice)
+            .collect();
         let entry = web::entry(templates.values().map(|template| template.file.as_slice()));
         // Each body an interface gives is one function, which every class that leaves it in place runs.
         for instance in &implemented {
@@ -1512,7 +1522,9 @@ impl Tables {
                 if method.is_abstract {
                     continue;
                 }
-                let copies: Vec<Vec<Concrete>> = if method.type_parameters.is_empty() && !method.when_used {
+                let service = method.name == CONSTRUCTOR && served.contains(template.key.as_slice());
+                let copies: Vec<Vec<Concrete>> = if method.type_parameters.is_empty() && (!method.when_used || service)
+                {
                     vec![Vec::new()]
                 } else {
                     used.iter()
