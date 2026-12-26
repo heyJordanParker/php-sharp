@@ -3443,7 +3443,8 @@ impl<'program> Front<'program> {
         parameters: &[Kind],
         method: Option<(usize, &Method<'_>)>,
     ) -> Result<Vec<mir::Expression>, Unsupported> {
-        let arguments = self.arguments(arguments)?;
+        let mut arguments = self.arguments(arguments)?;
+        self.drop_unread(body, &mut arguments, parameters.len());
         if arguments.len() > parameters.len() {
             return self.refuse(node, "A call with more arguments than parameters");
         }
