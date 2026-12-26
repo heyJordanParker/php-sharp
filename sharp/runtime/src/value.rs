@@ -1468,6 +1468,7 @@ fn with_handles<T>(with: impl FnOnce(*mut Handles) -> T) -> T {
 
 /// A number for a new object, which compiled code asks for while a `parallel()` runs.
 #[unsafe(export_name = "sharp_number_take")]
+#[must_use]
 pub extern "C" fn take_handle() -> u32 {
     with_handles(|list| {
         // SAFETY: no other reference to the list lives.
