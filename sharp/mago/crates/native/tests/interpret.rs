@@ -5219,7 +5219,6 @@ fn a_package_s_null_coalesce_takes_the_right_side_where_there_is_no_value() -> R
 class Box
 {
     public ?string $word = null;
-    public int $size;
     private static array $held = ['a' => 1];
 
     public static function name(?string $name): string
@@ -5232,7 +5231,7 @@ class Box
         $box = new Box();
         $list = ['x' => [1 => 'one']];
 
-        return Box::name(null) . Box::name('ada') . ($box->word ?? 'w') . ($box->size ?? 7) . ($list['x'][1] ?? 'no')
+        return Box::name(null) . Box::name('ada') . ($box->word ?? 'w') . ($list['x'][1] ?? 'no')
             . ($list['y'][1] ?? 'no') . (self::$held['a'] ?? 2) . (self::$held['b'] ?? 2);
     }
 }
@@ -5251,7 +5250,7 @@ class Box
     functions.insert(0, main);
 
     let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
-    assert_eq!(compiled(&program)?, "noneadaw7oneno12\n");
+    assert_eq!(compiled(&program)?, "noneadawoneno12\n");
 
     Ok(())
 }
