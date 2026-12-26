@@ -49,7 +49,7 @@ impl Kept for Named {
 
 /// The closure of what `named` names: a function, a `Class::method` or a callable value, or an object and a method. A
 /// closure is its own. A function no code declares throws PHP's `Error`.
-pub(super) fn made(named: Vec<Mixed>) -> Mixed {
+pub(crate) fn made(named: Vec<Mixed>) -> Mixed {
     let callable = match <[Mixed; 2]>::try_from(named) {
         Ok([object, method]) => Mixed::Array(Array::list([object, method])),
         Err(mut named) => match named.pop().unwrap_or(Mixed::Null) {

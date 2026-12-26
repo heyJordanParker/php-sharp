@@ -45,6 +45,7 @@ use mago_syntax::cst::Method;
 use mago_syntax::cst::MethodBody;
 use mago_syntax::cst::Modifier;
 use mago_syntax::cst::Node;
+use mago_syntax::cst::PartialApplication;
 use mago_syntax::cst::Property;
 use mago_syntax::cst::PropertyItem;
 use mago_syntax::cst::Statement;
@@ -3610,7 +3611,12 @@ impl<'program> Front<'program> {
                 (_, None) => self.refuse(expression, "A value of a method that gives none"),
             },
             Expression::Instantiation(new) => self.instantiation(body, expression, new),
-            Expression::PartialApplication(partial) if self.script => self.callable(body, expression, partial),
+            Expression::PartialApplication(partial)
+                if self.script
+                    || matches!(partial, PartialApplication::Function(call) if matches!(call.function, Expression::Identifier(_))) =>
+            {
+                self.callable(body, expression, partial)
+            }
             Expression::AnonymousClass(node) if self.script => self.anonymous_object(body, expression, node),
             Expression::Clone(clone) if self.script => Ok((self.cloned(body, expression, clone)?, Type::Mixed)),
             Expression::Match(found) => self.matched(body, found),
