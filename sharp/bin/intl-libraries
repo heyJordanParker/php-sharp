@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Puts in the folder `intl` of the folder given what a musl program that links ICU links beside the runtime: ICU's
+# functions as one table with ICU's data, and the static libraries of Alpine's ICU, which sharp/docker's build image
+# holds in /opt/sharp-intl. sharp/bin/native-program and sharp/bin/phpt call it.
+root="$(cd "$(dirname "$0")/../.." && pwd)"
+alpine=/opt/sharp-intl
+folder="$1/intl"
+mkdir -p "$folder"
+cp "$alpine"/libicui18n.a "$alpine"/libicuuc.a "$alpine"/libstdc++.a "$alpine"/libgcc.a "$folder/"
+data=("$alpine"/icudt*.dat)
+gcc -O2 -fno-stack-protector -U_FORTIFY_SOURCE "-DSHARP_ICU_DATA=\"${data[0]}\"" \
+  -c "$root/sharp/runtime/intl/icu.c" -o "$folder/icu.o"
+ar rcs "$folder/libsharp_intl.a" "$folder/icu.o"

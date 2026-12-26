@@ -1428,11 +1428,14 @@ static ROWS: LazyLock<Vec<Row>> = LazyLock::new(|| {
         .chain(standard::STANDARD)
         .chain(system::SYSTEM)
         .chain(dates::DATES)
-        .chain(if crate::icu::linked().is_some() { intl::INTL } else { &[] })
         .map(|(signature, function)| (*signature, Run::Reads(*function)));
     let writing = writers::WRITERS.iter().map(|(signature, function)| (*signature, Run::Writes(*function)));
 
-    reading.chain(writing).map(|(signature, function)| Row::read(signature, function)).collect()
+    // Last, so every other row keeps its number whether or not the program links ICU.
+    let linked = if crate::icu::linked().is_some() { intl::INTL } else { &[] };
+    let linked = linked.iter().map(|(signature, function)| (*signature, Run::Reads(*function)));
+
+    reading.chain(writing).chain(linked).map(|(signature, function)| Row::read(signature, function)).collect()
 });
 
 /// The number [`sharp_library_row`] runs the function of the name by, `&` before the name of one that writes an

@@ -67,6 +67,56 @@ if [[ $output != "Hello from cli." ]]; then
 fi
 echo "The native program printed: $output"
 
+# A program that names a function ICU answers links ICU, and no other does.
+if [[ "$(uname -s)" == Linux ]]; then
+  "$root/sharp/bin/intl-libraries" "$(dirname "$SHARP_RUNTIME_ARCHIVE")"
+  "$root/sharp/bin/intl-libraries" "$(dirname "$web_runtime")"
+  console_size="$(stat -c %s "$project/program")"
+  (cd .. && "$sharp" new console intl)
+  cat > ../intl/app/Forms.php <<'PHP'
+<?php
+
+namespace App;
+
+final class Forms
+{
+    public static function composed(string $text): string
+    {
+        return function_exists('normalizer_normalize') ? normalizer_normalize($text) : 'no ICU';
+    }
+}
+PHP
+  cat > ../intl/app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+public class Commands
+{
+    public Commands(
+        private Console console,
+    ) {}
+
+    public void main()
+    {
+        this.console.writeLine(`composed ${Forms.composed("e\u{301}")}`);
+    }
+}
+SHARP
+  (cd ../intl && "$sharp" debug native "$project/intl.out" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES")
+  output="$("$project/intl.out")"
+  if [[ $output != $'composed \xc3\xa9' ]]; then
+    echo "The native program of ICU printed: $output" >&2
+    exit 1
+  fi
+  intl_size="$(stat -c %s "$project/intl.out")"
+  if ((intl_size - console_size < 20000000)); then
+    echo "The console program takes $console_size bytes and the program of ICU $intl_size, so one of them links the wrong one" >&2
+    exit 1
+  fi
+  echo "The native program of ICU ran as expected, at $intl_size bytes beside the console program's $console_size."
+fi
+
 # The standard library's Math compiles into the program, and its calls of PHP's functions run sharp/runtime's.
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
