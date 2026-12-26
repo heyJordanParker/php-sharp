@@ -81,7 +81,7 @@ impl Front<'_> {
                     }
                     _ => None,
                 });
-                let function = self.functions.iter().find(|function| {
+                let function = self.functions.iter().rev().find(|function| {
                     let span = function.span();
                     around(span.start.offset, span.end.offset)
                 });
@@ -95,6 +95,7 @@ impl Front<'_> {
                     (None, None) => text(b""),
                 }
             }
+            MagicConstant::Property(_) if self.script => text(&self.hook_property()),
             MagicConstant::Property(_) => return self.refuse(constant, "`__PROPERTY__`"),
         })
     }

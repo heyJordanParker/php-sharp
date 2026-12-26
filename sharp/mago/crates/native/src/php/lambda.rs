@@ -85,6 +85,9 @@ impl Front<'_> {
             }
             _ => {}
         }
+        if matches!(expression, Expression::ArrowFunction(_)) && taken.iter().any(|name| name == b"$GLOBALS") {
+            return self.refuse(expression, "`$GLOBALS` in an arrow function");
+        }
         let held_by = |name: &[u8]| body.names.contains_key(name) || body.shared.contains_key(name);
         taken.retain(|name| name != b"$this" && held_by(name));
         if reads && !fixed && body.names.contains_key(b"$this".as_slice()) {
@@ -124,6 +127,7 @@ impl Front<'_> {
             members: &[],
             implements: Vec::new(),
             class: None,
+            anonymous: None,
             parent: None,
             enumeration: None,
             traits: Vec::new(),
@@ -232,8 +236,9 @@ impl Front<'_> {
                 statements.push(mir::Statement::Return(Some(given)));
             }
             Expression::Closure(closure) => {
-                declare_shared(&mut inner, closure.body.statements.as_slice(), &mut statements);
-                for statement in closure.body.statements.iter() {
+                let block = closure.body.statements.as_slice();
+                declare_shared(&mut inner, block, &mut statements);
+                for statement in self.leading_globals(&mut inner, block, &mut statements)? {
                     self.statement(&mut inner, statement, &mut statements)?;
                 }
             }

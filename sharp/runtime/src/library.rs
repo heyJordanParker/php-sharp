@@ -1509,8 +1509,7 @@ pub fn row_table() -> String {
     };
 
     // ICU's rows come last, and only a program that links it has them.
-    let icu: Vec<&str> =
-        intl::INTL.iter().map(|(of, _)| *of).chain(intl::WRITERS.iter().map(|(of, _)| *of)).collect();
+    let icu: Vec<&str> = intl::INTL.iter().map(|(of, _)| *of).chain(intl::WRITERS.iter().map(|(of, _)| *of)).collect();
     let linked_always = |row: &&Row| !icu.iter().any(|of| of.split('(').next() == Some(row.name));
 
     ROWS.iter().filter(linked_always).map(line).collect()

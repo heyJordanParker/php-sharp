@@ -948,6 +948,236 @@ fn a_text_asks_the_class_of_a_value() -> Result<(), Box<dyn std::error::Error>> 
     Ok(())
 }
 
+/// The lines PHP 8.5 prints for the same code.
+#[test]
+fn a_text_makes_objects_of_anonymous_classes() -> Result<(), Box<dyn std::error::Error>> {
+    let folder = tempfile::tempdir()?;
+    let main_file = folder.path().join("main.php");
+    std::fs::write(
+        &main_file,
+        b"<?php
+interface Title { public function name(); }
+function make($n) { return new class($n) implements Title {
+    public function __construct(private $held = null) {}
+    public function name() { return $this->held; }
+}; }
+$a = make('ada'); $b = make('bo');
+echo $a->name(), $b->name(), ' ', substr($a::class, 0, 15), ' ', $a instanceof Title ? 'named' : 'not';
+",
+    )?;
+    let mut output = Vec::new();
+
+    mago_native::eval::include(&main_file, false, &mut output)?;
+
+    assert_eq!(String::from_utf8(output)?, "adabo Title@anonymous named");
+
+    Ok(())
+}
+
+/// The lines PHP 8.5 prints for the same code.
+#[test]
+fn a_text_matches_a_value_against_each_arm_in_order() -> Result<(), Box<dyn std::error::Error>> {
+    let folder = tempfile::tempdir()?;
+    let main_file = folder.path().join("main.php");
+    std::fs::write(
+        &main_file,
+        b"<?php
+function say($x) { echo $x, ' '; return $x; }
+function name($n) { return match ($n) { default => 'many', say(1), 2 => 'few', '3' => 'text', 3 => 'three' }; }
+echo name(1), ' ', name(2), ' ', name(3), ' ', name('3'), ' ', name(9);
+",
+    )?;
+    let mut output = Vec::new();
+
+    mago_native::eval::include(&main_file, false, &mut output)?;
+
+    assert_eq!(String::from_utf8(output)?, "1 few 1 few 1 three 1 text 1 many");
+
+    Ok(())
+}
+
+/// The lines PHP 8.5 prints for the same code.
+#[test]
+fn a_text_clones_an_object_and_runs_its_clone_method() -> Result<(), Box<dyn std::error::Error>> {
+    let folder = tempfile::tempdir()?;
+    let main_file = folder.path().join("main.php");
+    std::fs::write(
+        &main_file,
+        b"<?php
+class Chest { public $held = 'a'; public $copies = 0; public function __clone() { $this->copies++; } }
+$one = new Chest; $two = clone $one; $two->held = 'b';
+$plain = new stdClass; $plain->held = 'p'; $other = clone $plain; $other->held = 'q';
+echo $one->held, $one->copies, $two->held, $two->copies, ' ', $plain->held, $other->held;
+",
+    )?;
+    let mut output = Vec::new();
+
+    mago_native::eval::include(&main_file, false, &mut output)?;
+
+    assert_eq!(String::from_utf8(output)?, "a0b1 pq");
+
+    Ok(())
+}
+
+/// The lines PHP 8.5 prints for the same code.
+#[test]
+fn a_text_calls_a_static_method_of_the_class_a_value_holds() -> Result<(), Box<dyn std::error::Error>> {
+    let folder = tempfile::tempdir()?;
+    let main_file = folder.path().join("main.php");
+    std::fs::write(
+        &main_file,
+        b"<?php
+class Maker { public static function make($x) { return 'made ' . $x; } }
+$class = 'Maker'; $object = new Maker; $method = 'make';
+echo $class::make(1), ', ', $object::make(2), ', ', $class::$method(3);
+",
+    )?;
+    let mut output = Vec::new();
+
+    mago_native::eval::include(&main_file, false, &mut output)?;
+
+    assert_eq!(String::from_utf8(output)?, "made 1, made 2, made 3");
+
+    Ok(())
+}
+
+/// The lines PHP 8.5 prints for the same code.
+#[test]
+fn a_text_runs_a_do_loop_and_asks_what_is_empty() -> Result<(), Box<dyn std::error::Error>> {
+    let folder = tempfile::tempdir()?;
+    let main_file = folder.path().join("main.php");
+    std::fs::write(
+        &main_file,
+        b"<?php
+$i = 0; do { $i += 1; if ($i == 2) continue; echo $i; } while ($i < 3);
+$held = ['a' => 0, 'b' => 'x'];
+echo ' ', (int) empty($none), (int) empty($held['a']), (int) empty($held['b']), (int) empty($held['c']['d']);
+",
+    )?;
+    let mut output = Vec::new();
+
+    mago_native::eval::include(&main_file, false, &mut output)?;
+
+    assert_eq!(String::from_utf8(output)?, "13 1101");
+
+    Ok(())
+}
+
+/// The lines PHP 8.5 prints for the same code.
+#[test]
+fn a_text_s_static_variables_keep_their_value_between_calls() -> Result<(), Box<dyn std::error::Error>> {
+    let folder = tempfile::tempdir()?;
+    let main_file = folder.path().join("main.php");
+    std::fs::write(
+        &main_file,
+        b"<?php
+function first($x) { static $held = null, $never; if ($held === null) { $held = $x; } return $held . $never; }
+class Teller { public function next() { static $at = 'a'; $at = $at . '!'; return $at; } }
+echo first(1), first(2), ' ', (new Teller)->next(), ' ', (new Teller)->next();
+",
+    )?;
+    let mut output = Vec::new();
+
+    mago_native::eval::include(&main_file, false, &mut output)?;
+
+    assert_eq!(String::from_utf8(output)?, "11 a! a!!");
+
+    Ok(())
+}
+
+/// The lines PHP 8.5 prints for the same code.
+#[test]
+fn a_script_s_variables_are_the_globals_its_functions_name() -> Result<(), Box<dyn std::error::Error>> {
+    let folder = tempfile::tempdir()?;
+    let main_file = folder.path().join("main.php");
+    std::fs::write(
+        &main_file,
+        b"<?php
+function add($x) { global $held, $count; $held[] = $x; $count += 1; if ($count < 2) add('b'); return $count; }
+$held = []; $count = 0;
+echo add('a'), ' ', $count, ' ', implode(',', $held), ' ';
+$held[] = 'c';
+function read() { global $held, $unset; return count($held) . (int) isset($unset); }
+echo read();
+$set = function ($x) { $y = $x; global $count; $count = $y; };
+global $held;
+$set(7); echo ' ', $count;
+",
+    )?;
+    let mut output = Vec::new();
+
+    mago_native::eval::include(&main_file, false, &mut output)?;
+
+    assert_eq!(String::from_utf8(output)?, "2 2 a,b 30 7");
+
+    Ok(())
+}
+
+/// What PHP prints: a step or a test on a variable that holds no `int` does as it does for any value.
+#[test]
+fn a_text_steps_and_tests_variables_of_any_type() -> Result<(), Box<dyn std::error::Error>> {
+    let text = b"
+function steps($i) { $i++; return $i; }
+function count_up($from, $to) { for ($i = $from; $i < $to; $i++) { echo $i, ','; } $i += $from; return $i; }
+echo steps(1), ' ', steps(1.5), ' ', steps('3'), ' ', steps(null), ' ', steps(9223372036854775807), ' ';
+echo count_up(1, 3), ' ', count_up('1', 2.5), ' ';
+$n = 2; $unset += $n; if ($unset == $n) echo 'same'; if ($missing < $n) echo ' less';
+";
+    let mut output = Vec::new();
+
+    mago_native::eval::run(text, &mut output)?;
+
+    assert_eq!(String::from_utf8(output)?, "2 2.5 4 1 9.2233720368548E+18 1,2,4 1,2,4 same less");
+
+    Ok(())
+}
+
+/// What PHP prints: a function reads and writes the script's globals through `$GLOBALS`.
+#[test]
+fn a_script_s_functions_read_and_write_globals_in_their_array() -> Result<(), Box<dyn std::error::Error>> {
+    let folder = tempfile::tempdir()?;
+    let main_file = folder.path().join("main.php");
+    std::fs::write(
+        &main_file,
+        b"<?php
+function add($x) { $held = $GLOBALS['held']; $held[] = $x; $GLOBALS['held'] = $held; $GLOBALS['count'] += 1; if ($GLOBALS['count'] < 3) add($x + 1); }
+$held = []; $count = 0;
+add(1);
+echo $count, ' ', implode(',', $held), ' ';
+function drop() { unset($GLOBALS['count']); $GLOBALS['made'] = 'new'; return count($GLOBALS['held']); }
+echo drop(), (int) isset($count), ' ';
+function read($name) { $all = $GLOBALS; return $all[$name] . (int) isset($GLOBALS['count']); }
+echo read('made');
+",
+    )?;
+    let mut output = Vec::new();
+
+    mago_native::eval::include(&main_file, false, &mut output)?;
+
+    assert_eq!(String::from_utf8(output)?, "3 1,2,3 30 new0");
+
+    Ok(())
+}
+
+/// What PHP prints: an object with `__toString` as text, and an entry of a value that is no array.
+#[test]
+fn a_text_reads_an_object_as_text_and_a_byte_of_a_string() -> Result<(), Box<dyn std::error::Error>> {
+    let text = b"
+class Named { public function __toString() { return 'named'; } }
+function last($text) { return $text[-1] . $text[0] . $text[9]; }
+$named = new Named();
+echo $named, \" is $named \";
+echo last('abc'), ' '; $five = 5; $nothing = null; echo (int) ($five[0] === null), (int) ($nothing['a'] === null);
+";
+    let mut output = Vec::new();
+
+    mago_native::eval::run(text, &mut output)?;
+
+    assert_eq!(String::from_utf8(output)?, "named is named ca 11");
+
+    Ok(())
+}
+
 /// Each call PHP 8.5 answers this way: who reaches a private and a protected method, and what `__call` takes.
 #[test]
 fn a_call_by_name_reaches_what_php_lets_the_caller_reach() -> Result<(), Box<dyn std::error::Error>> {
@@ -987,7 +1217,9 @@ unsafe extern "C" fn throws(
     _: *const sharp_runtime::names::Words,
     _: usize,
 ) -> sharp_runtime::names::Words {
-    sharp_runtime::throw::sharp_raise(std::ptr::dangling());
+    if let Ok(object) = mago_native::eval::run(b"return new stdClass;", &mut Vec::new()) {
+        sharp_runtime::names::rethrow(object);
+    }
 
     sharp_runtime::names::Words::default()
 }
@@ -3025,9 +3257,10 @@ class Made
 
     public static function start(int $n): int
     {
-        $refused = self::said('goto there; there:');
+        $refused = self::said('goto nowhere;');
         $stopped = self::said('$a = [1]; $b = $a + 1;');
-        $all = $refused . ' ' . $stopped;
+        $twice = self::said('function declaring() { class Twice {} } declaring(); declaring();');
+        $all = $refused . ' ' . $stopped . ' ' . $twice;
         eval('echo $all, PHP_EOL;');
         return 0;
     }
@@ -3038,7 +3271,7 @@ class Made
     functions.insert(0, printing(call));
 
     let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
-    assert_eq!(compiled(&program)?, "error type\n0\n");
+    assert_eq!(compiled(&program)?, "error type error\n0\n");
 
     Ok(())
 }
@@ -5812,6 +6045,292 @@ class Sum
 
     let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
     assert_eq!(compiled(&program)?, "1,-1,36,0.5,1.844674407371E+19,010,216\n");
+
+    Ok(())
+}
+
+#[test]
+fn a_text_reads_the_cases_of_an_enum() -> Result<(), Box<dyn std::error::Error>> {
+    let file = std::env::temp_dir().join("sharp-interpret-cases.php");
+    let text = "<?php enum Pips: string { case Hearts = 'h'; case Spades = 's'; } $one = Pips::Hearts; \
+        echo $one->name, $one->value, (int) ($one === Pips::Hearts), (int) ($one === Pips::Spades), \
+        (int) ($one instanceof Pips), count(Pips::cases());";
+    std::fs::write(&file, text)?;
+    let mut output = Vec::new();
+    mago_native::eval::include(&file, false, &mut output)?;
+    assert_eq!(String::from_utf8(output)?, "Heartsh1012");
+
+    Ok(())
+}
+
+#[test]
+fn a_text_s_property_with_no_type_starts_as_null() -> Result<(), Box<dyn std::error::Error>> {
+    let file = std::env::temp_dir().join("sharp-interpret-untyped.php");
+    let text = "<?php class Shelf { public $held; public ?int $set; public function __construct() { $this->set = 1; } } \
+        $box = new Shelf(); echo (int) ($box->held === null), $box->set; $box->held = 'a'; echo $box->held;";
+    std::fs::write(&file, text)?;
+    let mut output = Vec::new();
+    mago_native::eval::include(&file, false, &mut output)?;
+    assert_eq!(String::from_utf8(output)?, "11a");
+
+    Ok(())
+}
+
+#[test]
+fn a_text_runs_the_operators_only_php_has() -> Result<(), Box<dyn std::error::Error>> {
+    let file = std::env::temp_dir().join("sharp-interpret-operators.php");
+    let text = "<?php $a = 6; $b = 3; $s = 'AB'; \
+        echo $a & $b, $a | $b, $a ^ $b, $a << $b, $a >> 1, $a ** $b, $a <=> $b, ~$a, '|', $s | '  ', '|'; \
+        $a &= 3; $a <<= 4; $a /= 2; $a **= 2; echo $a, '|', +'7', @$b, (int) (true xor false), (false or true and true);";
+    std::fs::write(&file, text)?;
+    let mut output = Vec::new();
+    mago_native::eval::include(&file, false, &mut output)?;
+    assert_eq!(String::from_utf8(output)?, "2754832161-7|ab|256|7311");
+
+    Ok(())
+}
+
+#[test]
+fn a_text_reads_an_increment_s_value() -> Result<(), Box<dyn std::error::Error>> {
+    let file = std::env::temp_dir().join("sharp-interpret-stepped.php");
+    let text = "<?php class Stepped { public static int $n = 0; public static $none; public $a = 5; } $i = 0; $list = [3]; $c = new Stepped(); \
+        echo $i++, ++$i, $i--, --$i, '|', $list[0]++, $list[0], '|', $c->a++, $c->a, '|', ++Stepped::$n, Stepped::$n++, Stepped::$n, (int) (Stepped::$none === null); \
+        while ($i++ < 3) echo '.'; echo $i;";
+    std::fs::write(&file, text)?;
+    let mut output = Vec::new();
+    mago_native::eval::include(&file, false, &mut output)?;
+    assert_eq!(String::from_utf8(output)?, "0220|34|56|1121...4");
+
+    Ok(())
+}
+
+#[test]
+fn a_text_runs_a_statement_for_what_it_calls() -> Result<(), Box<dyn std::error::Error>> {
+    let file = std::env::temp_dir().join("sharp-interpret-dropped.php");
+    let text = "<?php function say($word, $held) { echo $word; return $held; } $x = 1; \
+        say('a', false) || say('b', true); say('c', true) && say('d', true); $x; 42; $x ? say('e', 1) : say('f', 1);";
+    std::fs::write(&file, text)?;
+    let mut output = Vec::new();
+    mago_native::eval::include(&file, false, &mut output)?;
+    assert_eq!(String::from_utf8(output)?, "abcde");
+
+    Ok(())
+}
+
+#[test]
+fn a_text_takes_a_type_that_names_a_class_of_php_s_own() -> Result<(), Box<dyn std::error::Error>> {
+    let file = std::env::temp_dir().join("sharp-interpret-own-types.php");
+    let text = "<?php function two(): Generator { yield 1; yield 2; } function sum(Traversable $all) { $sum = 0; \
+        foreach ($all as $one) $sum += $one; return $sum; } echo sum(two());";
+    std::fs::write(&file, text)?;
+    let mut output = Vec::new();
+    mago_native::eval::include(&file, false, &mut output)?;
+    assert_eq!(String::from_utf8(output)?, "3");
+
+    Ok(())
+}
+
+/// PHP 8.5 prints these lines.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_text_runs_the_hooks_of_a_property() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Made
+{
+    public static function start(string $text): int
+    {
+        eval($text);
+        return 0;
+    }
+}
+";
+    let text = "
+class C {
+    public string $name = 'a' { get => strtoupper($this->name); set => $value . '!'; }
+    public int $twice { get { return $this->held * 2; } }
+    public $held = 2;
+    public $seen { set(string $text) { echo $text, __PROPERTY__; } }
+    public function greet() { $this->name = 'b'; return $this->name; }
+}
+$c = new C();
+echo $c->name, $c->greet(), $c->name, $c->twice, (int) isset($c->twice), '|';
+$c->seen = 'x';
+try { $c->twice = 1; } catch (Error $e) { echo '|', $e->getMessage(); }
+try { echo $c->seen; } catch (Error $e) { echo '|', $e->getMessage(); }
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(text.as_bytes().to_vec())]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    let printed = "AB!B!41|xseen|Property C::$twice is read-only|Property C::$seen is write-only0\n";
+    assert_eq!(compiled(&program)?, printed);
+
+    Ok(())
+}
+
+#[test]
+fn a_text_makes_a_closure_of_what_it_names() -> Result<(), Box<dyn std::error::Error>> {
+    let file = std::env::temp_dir().join("sharp-interpret-callable.php");
+    let text = "<?php function twice($n) { return $n * 2; } class Closed { public $by = 3; public function times($n) { \
+        return $n * $this->by; } public static function add($a, $b) { return $a + $b; } } $f = twice(...); \
+        $m = (new Closed())->times(...); $s = Closed::add(...); $l = strtoupper(...); $again = $f(...); \
+        echo $f(2), $m(2), $s(2, 3), $l('a'), $again(5), (int) ($f instanceof Closure), implode(array_map($f, [1, 2]));";
+    std::fs::write(&file, text)?;
+    let mut output = Vec::new();
+    mago_native::eval::include(&file, false, &mut output)?;
+    assert_eq!(String::from_utf8(output)?, "465A10124");
+
+    Ok(())
+}
+
+#[test]
+fn a_text_finds_a_property_by_a_name_it_computes() -> Result<(), Box<dyn std::error::Error>> {
+    let file = std::env::temp_dir().join("sharp-interpret-computed-property.php");
+    let text = "<?php class Computed { public $ab = 1; public function get($name) { return $this->$name; } } \
+        $c = new Computed(); $name = 'ab'; $c->$name = 5; $c->{'a' . 'b'} += 2; \
+        echo $c->$name, $c->get('ab'), $c->{$name}, (int) isset($c->$name);";
+    std::fs::write(&file, text)?;
+    let mut output = Vec::new();
+    mago_native::eval::include(&file, false, &mut output)?;
+    assert_eq!(String::from_utf8(output)?, "7771");
+
+    Ok(())
+}
+
+#[test]
+fn a_text_starts_a_static_property_as_any_constant_value() -> Result<(), Box<dyn std::error::Error>> {
+    let file = std::env::temp_dir().join("sharp-interpret-static-starts.php");
+    let text = "<?php class Started { const B = 'b'; public static $text = 'a' . self::B; public static array $list = [1, 2]; \
+        public static float $half = 0.5; public static string $typed = self::B; public static function add() { \
+        return count(self::$list); } } echo Started::$text, Started::$half, Started::$typed, Started::add(), Started::$list[1];";
+    std::fs::write(&file, text)?;
+    let mut output = Vec::new();
+    mago_native::eval::include(&file, false, &mut output)?;
+    assert_eq!(String::from_utf8(output)?, "ab0.5b22");
+
+    Ok(())
+}
+
+#[test]
+fn a_text_drops_the_arguments_no_parameter_takes() -> Result<(), Box<dyn std::error::Error>> {
+    let file = std::env::temp_dir().join("sharp-interpret-extra-arguments.php");
+    let text = "<?php function one($a) { return $a; } class Dropped { public function two($b) { return $b; } \
+        public static function three($c) { return $c; } } $x = 9; \
+        echo one(1, $x), (new Dropped())->two(2, 'x'), Dropped::three(3, $x, 4); __halt_compiler(); not printed";
+    std::fs::write(&file, text)?;
+    let mut output = Vec::new();
+    mago_native::eval::include(&file, false, &mut output)?;
+    assert_eq!(String::from_utf8(output)?, "123");
+
+    Ok(())
+}
+
+#[test]
+fn a_text_jumps_to_a_label_and_out_of_two_loops() -> Result<(), Box<dyn std::error::Error>> {
+    let file = std::env::temp_dir().join("sharp-interpret-jumps.php");
+    let text = "<?php function count_up() { $i = 0; again: $i++; if ($i < 3) goto again; return $i; } \
+        for ($i = 0; $i < 3; $i++) { while (true) { if ($i == 1) continue 2; if ($i == 2) break 2; echo $i; break; } } \
+        echo '|', count_up(), '|'; $n = 0; top: switch (++$n) { case 1: goto top; case 2: break; } echo $n; \
+        goto end; echo 'skipped'; end: echo '.';";
+    std::fs::write(&file, text)?;
+    let mut output = Vec::new();
+    mago_native::eval::include(&file, false, &mut output)?;
+    assert_eq!(String::from_utf8(output)?, "0|3|2.");
+    for refused in ["a: a: goto a;", "goto in; while (false) { in: }", "out: try {} finally { goto out; }"] {
+        std::fs::write(&file, format!("<?php {refused}"))?;
+        assert!(mago_native::eval::include(&file, false, &mut Vec::new()).is_err(), "{refused}");
+    }
+
+    Ok(())
+}
+
+#[test]
+fn a_text_declares_a_class_as_its_statement_runs() -> Result<(), Box<dyn std::error::Error>> {
+    let file = std::env::temp_dir().join("sharp-interpret-nested.php");
+    let text = "<?php function build() { class Inner { public $n = 4; public function n() { return $this->n; } } } \
+        echo class_exists('Inner') ? 'early ' : ''; build(); $one = new Inner(); echo $one->n();";
+    std::fs::write(&file, text)?;
+    let mut output = Vec::new();
+    mago_native::eval::include(&file, false, &mut output)?;
+    assert_eq!(String::from_utf8(output)?, "4");
+
+    Ok(())
+}
+
+#[test]
+fn a_text_declares_a_function_as_its_statement_runs() -> Result<(), Box<dyn std::error::Error>> {
+    let file = std::env::temp_dir().join("sharp-interpret-inner.php");
+    let text = "<?php function outer_one() { function inner_one($n) { return __FUNCTION__ . $n; } } \
+        echo function_exists('inner_one') ? 'early ' : ''; outer_one(); echo inner_one(7); \
+        if (true) { function chosen_one() { return ' c'; } } echo chosen_one();";
+    std::fs::write(&file, text)?;
+    let mut output = Vec::new();
+    mago_native::eval::include(&file, false, &mut output)?;
+    assert_eq!(String::from_utf8(output)?, "inner_one7 c");
+
+    Ok(())
+}
+
+/// The line PHP 8.5 prints for the same code.
+#[test]
+fn a_text_extends_php_s_classes_and_uses_their_entries() -> Result<(), Box<dyn std::error::Error>> {
+    let text = b"
+class Bag extends ArrayObject
+{
+    public function sum(): int
+    {
+        $sum = 0;
+        foreach ($this as $value) {
+            $sum += (int) $value;
+        }
+        return $sum;
+    }
+}
+class Loud extends ArrayIterator
+{
+    public int $moves = 0;
+
+    public function next(): void
+    {
+        $this->moves = $this->moves + 1;
+        ArrayIterator::next();
+    }
+}
+class Fixed extends SplFixedArray
+{
+}
+class Longest extends SplMaxHeap
+{
+    protected function compare($one, $other): int
+    {
+        return strlen($one) - strlen($other);
+    }
+}
+$bag = new Bag([1, 2]);
+$bag[] = 3;
+$bag['last'] = 4;
+echo $bag->count(), ' ', $bag['last'], ' ', $bag->sum(), ' ';
+echo isset($bag['last']) ? 'set ' : 'unset ', isset($bag['none']) ? 'set ' : 'unset ';
+$loud = new Loud(['a' => 'b', 'c' => 'd']);
+foreach ($loud as $key => $value) {
+    echo $key, '=', $value, ' ';
+}
+echo $loud->moves, ' ';
+$fixed = new Fixed(2);
+$fixed[0] = 'x';
+echo $fixed[0], ' ', $fixed->getSize(), ' ', $bag instanceof ArrayObject ? 'yes ' : 'no ';
+$heap = new Longest();
+$heap->insert('aa');
+$heap->insert('a');
+$heap->insert('aaaa');
+echo $heap->extract(), ' ', $heap->top(), ' ', $heap->count();
+";
+    let mut output = Vec::new();
+    mago_native::eval::run(text, &mut output)?;
+
+    assert_eq!(String::from_utf8(output)?, "4 4 10 set unset a=b c=d 2 x 2 yes aaaa aa 2");
 
     Ok(())
 }

@@ -2012,6 +2012,17 @@ public class Commands
         this.console.writeLine(`${absent?.count ?? 3} ${present?.count ?? 3}`);
         [Function<int(int)> twice, string name] entry = [(int n) => n * 2, name];
         this.console.writeLine(`${entry.twice(number)} ${entry.name}`);
+        const prices = [new Price(200, "USD"), new Price(900, "EUR")];
+        for (const price of prices.sortedBy(p => p)) {
+            this.console.writeLine(`by class ${price.cents}`);
+        }
+        for (const price of prices.sortedBy(p => [p, 1])) {
+            this.console.writeLine(`in tuple ${price.cents}`);
+        }
+        for (const price of prices.sortedByDescending(p => p)) {
+            this.console.writeLine(`descending ${price.cents}`);
+        }
+        this.console.writeLine(`${prices.minBy(p => p).cents} ${prices.maxBy(p => [p, 1]).cents}`);
     }
 
     private [string name, int count] pair(string name, int count) => [name, count];
@@ -2025,6 +2036,29 @@ public class Commands
     }
 
     private [[string name, int count], bool] nested() => [["in", 9], true];
+}
+SHARP
+cat > app/Price.sharp <<'SHARP'
+namespace App;
+
+internal class Price
+{
+    internal int cents { get; }
+    private string currency { get; }
+
+    public Price(int cents, string currency)
+    {
+        this.cents = cents;
+        this.currency = currency;
+    }
+
+    public static int operator <=>(Price a, Price b)
+    {
+        if (a.currency != b.currency) {
+            return a.currency <=> b.currency;
+        }
+        return a.cents <=> b.cents;
+    }
 }
 SHARP
 "$sharp" debug native "$project/tuples" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
@@ -2061,6 +2095,13 @@ true false false true
 20
 3 4
 48 unpacked
+by class 900
+by class 200
+in tuple 900
+in tuple 200
+descending 200
+descending 900
+900 200
 OUTPUT
 echo "The native program's tuples ran as expected."
 }
@@ -2642,6 +2683,14 @@ parse() {
 cd "$project"
 "$sharp" new console parse-app
 cd parse-app
+cat > app/Renewal.sharp <<'SHARP'
+namespace App;
+
+internal struct Renewal
+{
+    internal Renewal(internal int customer { get; }, internal string? coupon { get; }) {}
+}
+SHARP
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
@@ -2679,6 +2728,10 @@ public class Commands
             total += List<int>.parse(names).ok()?.count() ?? 0;
         }
         this.console.writeLine(`${total}`);
+        Map<string, Any?> payload = ["customer": 3];
+        this.console.writeLine(`${Renewal.parse(payload).unwrap().customer}`);
+        Map<string, Any?> wrong = ["customer": "x"];
+        this.console.writeLine(Renewal.parse(wrong).ok() == null ? "none" : "some");
     }
 }
 SHARP
@@ -2692,6 +2745,8 @@ diff - parse.out <<'OUTPUT'
 none
 n 7
 300000
+3
+none
 OUTPUT
 echo "The native program's parsed collections ran as expected."
 }
@@ -6666,10 +6721,23 @@ listbytes() {
 cd "$project"
 "$sharp" new console listbytes-app
 cd listbytes-app
+cat > app/Line.sharp <<'SHARP'
+namespace App;
+
+internal class Line
+{
+    public Line(public int number { get; }) {}
+
+    public static bool operator ==(Line a, Line b) => a.number == b.number;
+
+    public int hash() => this.number;
+}
+SHARP
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
 import Sharp.IO.Console;
+import Sharp.Encoding.Hex;
 
 public class Commands
 {
@@ -6683,6 +6751,28 @@ public class Commands
         const back = second.toList();
         this.console.writeLine(`${back.count()} ${back[0]} ${back[1]}`);
         this.console.writeLine(letters[1].toCharacter());
+        Set<int> pair = [1, 2];
+        Set<int> swapped = [2, 1];
+        this.console.writeLine(`${pair == swapped} ${pair != swapped} ${pair == [2, 1]}`);
+        Set<int>|int either = [2, 1];
+        this.console.writeLine(`${either == pair} ${either == 1} ${pair != either}`);
+        Map<Set<int>, string> names = [pair: "pair"];
+        Set<int> nine = [5, 4];
+        Set<int> turned = [4, 5];
+        Set<int> one = [1];
+        names[nine] = "nine";
+        this.console.writeLine(`${names[swapped] ?? "none"} ${names[turned] ?? "none"} ${names[one] ?? "none"}`);
+        List<Line> lines = [new Line(1), new Line(2), new Line(1)];
+        const removed = lines.remove(new Line(1));
+        this.console.writeLine(`${removed} ${lines.remove(new Line(3))} ${lines.count()} ${lines[0].number}`);
+        List<Map<string, int>> shelves = [["tea": 3, "pie": 7], ["jam": 1]];
+        const entries = shelves.flatMap(shelf => shelf);
+        this.console.writeLine(`${entries.count()} ${entries[1][0]} ${entries[2][1]}`);
+        const read = Int.parse("-007f", 16).unwrap();
+        const unread = Int.parse("12abc").ok() ?? 0;
+        this.console.writeLine(`${read} ${unread}`);
+        const accented = Hex.decode("65cc81").unwrap().toText();
+        this.console.writeLine(`${accented.normalized()} ${Hex.decode("0g").ok() == null}`);
     }
 }
 SHARP
@@ -6692,6 +6782,13 @@ diff - listbytes.out <<'OUTPUT'
 hi
 2 104 105
 i
+true false true
+true false false
+pair nine none
+true false 2 2
+3 pie 1
+-127 0
+é true
 OUTPUT
 echo "The native program's list bytes ran as expected."
 }

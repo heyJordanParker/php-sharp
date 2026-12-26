@@ -248,6 +248,10 @@ pub struct CodebaseMetadata {
     /// population makes again the rows of the function-likes it wrote.
     #[cfg_attr(feature = "serde", serde(default))]
     listener_rows: StableMap<(Word, Word), ListenerRow>,
+    /// Each function-like that states a `when`, spec section 7, by its key in `function_likes`. Each population makes
+    /// again the keys of the function-likes it wrote, so no population reads the others.
+    #[cfg_attr(feature = "serde", serde(default))]
+    conditional_function_likes: StableSet<(Word, Word)>,
     /// The parents each class-like is a descendant of in `all_class_like_descendants` and
     /// `direct_classlike_descendants`, by its key, so population moves the class-likes it wrote between the parents they
     /// name, and reads no other class-like.
@@ -303,9 +307,6 @@ pub struct CodebaseMetadata {
     /// its span and the static method it runs as, in span order.
     #[cfg_attr(feature = "serde", serde(default))]
     pub extensions: WordMap<Vec<(Span, MethodIdentifier)>>,
-    /// Whether any method states a `when`, spec section 7, so the checker follows what each path knows.
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub has_conditions: bool,
     /// Map from class/interface FQCN to the set of all its descendants (recursive).
     pub all_class_like_descendants: WordMap<WordSet>,
     /// Map from class/interface FQCN to the set of its direct descendants (children).
@@ -552,7 +553,7 @@ impl CodebaseParts<'_> {
             namespace_imports: _,
             import_cycles,
             extensions: _,
-            has_conditions: _,
+            conditional_function_likes,
             all_class_like_descendants,
             direct_classlike_descendants,
             safe_symbols,
@@ -578,6 +579,7 @@ impl CodebaseParts<'_> {
             methods_by_attribute: methods_by_attribute.clone(),
             class_like_rows: class_like_rows.clone(),
             listener_rows: listener_rows.clone(),
+            conditional_function_likes: conditional_function_likes.clone(),
             class_like_parents: class_like_parents.clone(),
             import_cycles: import_cycles.clone(),
             class_like_aliases: class_like_aliases.clone(),
@@ -908,6 +910,12 @@ impl CodebaseMetadata {
         &self.listener_rows
     }
 
+    /// Whether any method states a `when`, spec section 7, so the checker follows what each path knows.
+    #[must_use]
+    pub fn has_conditions(&self) -> bool {
+        !self.conditional_function_likes.is_empty()
+    }
+
     /// Makes again the row of each class-like written since the codebase's issues were last taken, and counts its short
     /// name again.
     pub(crate) fn populate_class_like_rows(&mut self) {
@@ -979,7 +987,7 @@ impl CodebaseMetadata {
     }
 
     /// Takes the rows of each function-like written since the codebase's issues were last taken out of the interop
-    /// names, the methods by attribute and the listeners, then adds the rows of each that is still in the codebase. A
+    /// names, the methods by attribute, the listeners and the function-likes with a `when`, then adds the rows of each that is still in the codebase. A
     /// method's first attribute of a mark is the one that names its function.
     pub(crate) fn populate_function_like_rows(&mut self) {
         if self.written_function_likes.is_empty() {
@@ -995,12 +1003,16 @@ impl CodebaseMetadata {
         }
         self.methods_by_attribute.retain(|_, methods| !methods.is_empty());
         self.listener_rows.retain(|key, _| !written.contains(key));
+        self.conditional_function_likes.retain(|key| !written.contains(key));
 
         let keys: Vec<(Word, Word)> = self.written_function_likes.iter().copied().collect();
         for key in keys {
             let Some(function_like) = self.function_likes.get(&key) else {
                 continue;
             };
+            if function_like.condition.is_some() {
+                self.conditional_function_likes.insert(key);
+            }
             if function_like.method_metadata.is_none() {
                 continue;
             }
@@ -3764,6 +3776,7 @@ impl CodebaseMetadata {
                 methods_by_attribute: _,
                 class_like_rows: _,
                 listener_rows: _,
+                conditional_function_likes: _,
                 class_like_parents: _,
                 written_class_likes: _,
                 written_function_likes: _,
@@ -3796,7 +3809,6 @@ impl CodebaseMetadata {
                 project_files,
                 dev_packages,
                 scanned_class_likes,
-                has_conditions: _,
             } = part;
             self.class_likes.extend(class_likes);
             self.scanned_class_likes.extend(scanned_class_likes);

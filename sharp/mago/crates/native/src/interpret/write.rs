@@ -1,5 +1,9 @@
 //! Writes each function of the middle form as the instructions the loop runs.
 
+use std::cell::OnceCell;
+
+use sharp_runtime::mixed::Mixed;
+use sharp_runtime::statics;
 use sharp_runtime::value::Text;
 
 use crate::eval::Runs;
@@ -12,18 +16,24 @@ use crate::interpret::Register;
 use crate::interpret::Slot;
 use crate::interpret::Written;
 use crate::mir::Binary;
+use crate::mir::CaseValue;
 use crate::mir::Catch;
+use crate::mir::Class;
 use crate::mir::ClassId;
 use crate::mir::Expression;
 use crate::mir::Function;
 use crate::mir::Item;
 use crate::mir::Local;
+use crate::mir::MixedOperator;
 use crate::mir::Part;
 use crate::mir::Place;
 use crate::mir::Program;
 use crate::mir::Statement;
 use crate::mir::Type;
 use crate::mir::Unary;
+use crate::php::operators;
+
+use super::Case;
 
 /// The variables a text passes to what it runs, each by its name and its register.
 pub(super) type Scope = Vec<(Text, Register)>;
@@ -38,7 +48,42 @@ pub(super) fn program(program: &Program) -> Result<Written, String> {
     let methods =
         methods.map(|class| class.methods.iter().map(|held| held.map(|function| function.0 as u32)).collect());
 
-    Ok(Written { functions, declared: Vec::new(), methods: methods.collect(), texts, caught: Vec::new(), scopes })
+    let cases = program.classes.iter().map(cases).collect();
+    let methods = methods.collect();
+
+    Ok(Written {
+        functions,
+        declared: Vec::new(),
+        later: OnceCell::new(),
+        methods,
+        cases,
+        texts,
+        caught: Vec::new(),
+        scopes,
+    })
+}
+
+/// What each field of each case starts as. A field the case gives no value, as each of a class's statics, starts as zero
+/// or null.
+fn cases(class: &Class) -> Vec<Case> {
+    let case = |values: &Vec<CaseValue>| {
+        let field = |(at, kind): (usize, &Type)| match values.get(at) {
+            // A value of any type starts as zero where it starts as null.
+            Some(CaseValue::Int(0)) if *kind == Type::Mixed => Mixed::Null,
+            Some(CaseValue::Int(value)) => Mixed::Int(*value),
+            Some(CaseValue::Text(text)) => Mixed::String(Text::new(text.clone())),
+            None => match kind {
+                Type::Int => Mixed::Int(0),
+                Type::Float => Mixed::Float(0.0),
+                Type::Bool => Mixed::Bool(false),
+                _ => Mixed::Null,
+            },
+        };
+
+        Case { fields: class.fields.iter().enumerate().map(field).collect(), object: OnceCell::new() }
+    };
+
+    class.cases.iter().map(case).collect()
 }
 
 /// The register of the values file each of a function's locals is, for one that holds a value of any type.
@@ -80,12 +125,21 @@ fn advance(register: Register, by: usize) -> Result<Register, String> {
         .ok_or_else(|| "A function with more registers than the interpreter has".to_owned())
 }
 
+type Within = Vec<(u32, bool)>;
+/// A label's name, its place, the `try`s open around it and what else is.
+type Label = (Vec<u8>, u32, usize, Within);
+/// A `goto`'s jump, the label it names, the `try`s open around it and what else is.
+type Goto = (usize, Vec<u8>, usize, Within);
+
 struct Writer<'program> {
     program: &'program Program,
     texts: &'program mut Vec<Text>,
     scopes: &'program mut Vec<Scope>,
     locals: Vec<Slot>,
     instructions: Vec<Instruction>,
+    lines: Vec<(u32, u32, u32)>,
+    /// The registers that are globals, each with its name.
+    globals: Vec<(usize, Register)>,
     /// The first free register of each file, and the most ever taken.
     next: [Register; 2],
     most: [Register; 2],
@@ -94,6 +148,13 @@ struct Writer<'program> {
     /// The open `try`s, each with the `finally` leaving it runs, and how many are open around each loop.
     guards: Vec<Vec<Statement>>,
     around: Vec<usize>,
+    /// The open loops and `finally`s, each by the number it took as it opened, and whether it is a `finally`.
+    within: Within,
+    opened: u32,
+    /// Each label's name, its place, and what is open around it.
+    labels: Vec<Label>,
+    /// The jump of each `goto`, the label it names, and what is open around it.
+    gotos: Vec<Goto>,
 }
 
 fn code(
@@ -109,16 +170,24 @@ fn code(
         scopes,
         locals,
         instructions: Vec::new(),
+        lines: Vec::new(),
+        globals: Vec::new(),
         next,
         most: next,
         loops: Vec::new(),
         guards: Vec::new(),
         around: Vec::new(),
+        within: Vec::new(),
+        opened: 0,
+        labels: Vec::new(),
+        gotos: Vec::new(),
     };
     writer.statements(&function.body)?;
+    writer.go_to()?;
     // A `void` function's last statement is no `return`.
     let nothing = writer.take(File::Word)?;
     writer.instructions.push(Instruction::Constant { to: nothing, word: 0 });
+    writer.leave_globals(None);
     writer.instructions.push(Instruction::Return { value: nothing });
 
     let parameters = writer.locals.iter().copied().zip(function.locals.iter().copied()).take(function.parameters);
@@ -133,7 +202,17 @@ fn code(
     let generator =
         instructions.iter().any(|one| matches!(one, Instruction::Yield { .. } | Instruction::YieldFrom { .. }));
 
-    Ok(Code { class, instructions, parameters, returns: function.returns, values, words, generator })
+    Ok(Code {
+        class,
+        instructions,
+        lines: writer.lines,
+        globals: writer.globals,
+        parameters,
+        returns: function.returns,
+        values,
+        words,
+        generator,
+    })
 }
 
 /// Whether working the expression out writes a local.
@@ -171,6 +250,40 @@ fn immediate(expression: &Expression) -> Option<i32> {
         Expression::Int(value) => i32::try_from(*value).ok(),
         Expression::At(_, inner) => immediate(inner),
         _ => None,
+    }
+}
+
+/// Whether the condition is one comparison.
+fn compares(condition: &Expression) -> bool {
+    match condition {
+        Expression::At(_, inner) => compares(inner),
+        Expression::Binary(operator, Type::Int | Type::Bool, ..) => is_comparison(*operator),
+        _ => false,
+    }
+}
+
+/// The jump back to `top` that does what a loop's one test and the jump after it do.
+fn looping(test: &Instruction, top: u32) -> Option<Instruction> {
+    Some(match *test {
+        Instruction::JumpUnlessLess { left, right, .. } => Instruction::LoopIfLess { left, right, to: top },
+        Instruction::JumpUnlessLessOrEqual { left, right, .. } => {
+            Instruction::LoopIfLessOrEqual { left, right, to: top }
+        }
+        Instruction::JumpUnlessLessImmediate { left, right, .. } => {
+            Instruction::LoopIfLessImmediate { left, right, to: top }
+        }
+        Instruction::JumpUnlessLessOrEqualImmediate { left, right, .. } => {
+            Instruction::LoopIfLessOrEqualImmediate { left, right, to: top }
+        }
+        _ => return None,
+    })
+}
+
+/// The expression under the sites that say where it is written.
+fn beneath(expression: &Expression) -> &Expression {
+    match expression {
+        Expression::At(_, inner) => beneath(inner),
+        _ => expression,
     }
 }
 
@@ -251,6 +364,9 @@ impl Writer<'_> {
             | Expression::Checked(..)
             | Expression::Instance(..)
             | Expression::InstanceOf(..)
+            | Expression::Binary(_, Type::Mixed, ..)
+            | Expression::Case(..)
+            | Expression::Statics(_)
             | Expression::Given("sharp_eval" | "sharp_include" | "sharp_require" | "sharp_variables", ..)
             | Expression::Runtime(
                 "sharp_call_function"
@@ -259,19 +375,26 @@ impl Writer<'_> {
                 | "sharp_call_scoped"
                 | "sharp_class_name"
                 | "sharp_look"
+                | "sharp_unhandled_match"
+                | "sharp_clone"
+                | "sharp_call_computed"
+                | "sharp_static_found"
+                | "sharp_static_keep"
                 | "sharp_property"
                 | "sharp_property_set"
                 | "sharp_property_isset"
                 | "sharp_property_unset"
                 | "sharp_to_array"
                 | "sharp_std_class_new"
+                | "sharp_declare"
                 | "sharp_unpack"
                 | "sharp_iterable"
                 | "sharp_unset_path"
                 | "sharp_sited"
                 | "sharp_call_value"
                 | "sharp_yield"
-                | "sharp_yield_from",
+                | "sharp_yield_from"
+                | operators::NOT,
                 ..,
             )
             | Expression::Named(..)
@@ -308,6 +431,42 @@ impl Writer<'_> {
         class.fields.get(at).copied().ok_or_else(|| "A field the class does not have".to_owned())
     }
 
+    /// Writes an instruction that runs other code, which finds the globals in their table.
+    fn call_out(&mut self, mut instruction: Instruction) -> Result<(), String> {
+        if self.globals.is_empty() {
+            self.instructions.push(instruction);
+            return Ok(());
+        }
+        // A result that goes into a global waits in a register of its own, or the `Load` would undo it.
+        let result = match &mut instruction {
+            Instruction::CallNamed { to, .. } => Some(to),
+            Instruction::Call { to, .. } | Instruction::Invoke { to, .. } if to.file == File::Value => Some(&mut to.at),
+            _ => None,
+        };
+        let held = match result.filter(|to| self.globals.iter().any(|(_, register)| register == *to)) {
+            Some(result) => {
+                let held = self.take(File::Value)?;
+                Some((std::mem::replace(result, held), held))
+            }
+            None => None,
+        };
+        self.instructions.push(Instruction::Publish { kept: NONE, leaving: false });
+        self.instructions.push(instruction);
+        self.instructions.push(Instruction::Load);
+        if let Some((to, from)) = held {
+            self.instructions.push(Instruction::CopyValue { to, from });
+        }
+
+        Ok(())
+    }
+
+    /// Gives the globals back before the function returns the value `kept`, which stays in its register.
+    fn leave_globals(&mut self, kept: Option<Register>) {
+        if !self.globals.is_empty() {
+            self.instructions.push(Instruction::Publish { kept: kept.unwrap_or(NONE), leaving: true });
+        }
+    }
+
     fn call_named<'call>(
         &mut self,
         named: impl Iterator<Item = &'call Expression>,
@@ -327,7 +486,7 @@ impl Writer<'_> {
             self.write_to(argument, Slot { file: File::Value, at })?;
         }
         let count = advance(0, arguments.len())?;
-        self.instructions.push(Instruction::CallNamed { to, name, by, first, count });
+        self.call_out(Instruction::CallNamed { to, name, by, first, count })?;
 
         Ok(())
     }
@@ -406,6 +565,8 @@ impl Writer<'_> {
             if let Some(
                 Instruction::Jump { to }
                 | Instruction::JumpIfZero { to, .. }
+                | Instruction::JumpInts { to, .. }
+                | Instruction::JumpIntsImmediate { to, .. }
                 | Instruction::JumpIfNotZero { to, .. }
                 | Instruction::JumpUnlessEqual { to, .. }
                 | Instruction::JumpUnlessNotEqual { to, .. }
@@ -432,6 +593,28 @@ impl Writer<'_> {
         }
     }
 
+    /// Gives each `goto` the place of its label.
+    fn go_to(&mut self) -> Result<(), String> {
+        for (jump, name, open, within) in std::mem::take(&mut self.gotos) {
+            let Some((_, place, held, around)) = self.labels.iter().find(|label| label.0 == name) else {
+                return Err(format!("'goto' to undefined label '{}'", String::from_utf8_lossy(&name)));
+            };
+            let place = *place;
+            if !within.starts_with(around) {
+                return Err("'goto' into loop or switch statement is disallowed".to_owned());
+            }
+            if within.iter().skip(around.len()).any(|&(_, finally)| finally) {
+                return Err("jumping out of a finally block is disallowed".to_owned());
+            }
+            if *held != open {
+                return Err("A `goto` into or out of a `try` is not interpreted yet".to_owned());
+            }
+            self.land(&[jump], place);
+        }
+
+        Ok(())
+    }
+
     fn jump(&mut self, instruction: Instruction) -> usize {
         self.instructions.push(instruction);
 
@@ -445,9 +628,18 @@ impl Writer<'_> {
             self.instructions.push(Instruction::EndTry);
             self.guards.truncate(place);
             let finally = open.get(place).ok_or("A `try` that is not open")?;
-            self.statements(finally)?;
+            self.finally(finally)?;
         }
         self.guards = open;
+
+        Ok(())
+    }
+
+    fn finally(&mut self, statements: &[Statement]) -> Result<(), String> {
+        self.opened += 1;
+        self.within.push((self.opened, true));
+        self.statements(statements)?;
+        self.within.pop();
 
         Ok(())
     }
@@ -518,10 +710,10 @@ impl Writer<'_> {
         if let Some((exception, thrown)) = around {
             self.guards.pop();
             self.instructions.push(Instruction::EndTry);
-            self.statements(finally)?;
+            self.finally(finally)?;
             let done = self.jump(Instruction::Jump { to: 0 });
             self.land(&[thrown], self.here());
-            self.statements(finally)?;
+            self.finally(finally)?;
             self.instructions.push(Instruction::Throw { from: exception });
             self.land(&[done], self.here());
         }
@@ -541,9 +733,41 @@ impl Writer<'_> {
 
     fn statement(&mut self, statement: &Statement) -> Result<(), String> {
         match statement {
+            Statement::Global(names) => {
+                for (name, local) in names {
+                    let held = self.local(*local)?;
+                    if held.file != File::Value {
+                        return Err("A global that is not a value".to_owned());
+                    }
+                    self.globals.push((statics::place(name), held.at));
+                }
+                // Before the first of them the frame has none, as at its start.
+                self.instructions.push(Instruction::Load);
+            }
+            Statement::Label(name) => {
+                if self.labels.iter().any(|label| label.0 == *name) {
+                    return Err(format!("Label '{}' already defined", String::from_utf8_lossy(name)));
+                }
+                self.labels.push((name.clone(), self.here(), self.guards.len(), self.within.clone()));
+            }
+            Statement::Goto(name) => {
+                let jump = self.jump(Instruction::Jump { to: 0 });
+                self.gotos.push((jump, name.clone(), self.guards.len(), self.within.clone()));
+            }
+            Statement::Line(site) => {
+                let file = self.text(site.file.as_bytes());
+                self.lines.push((self.instructions.len() as u32, file, site.line));
+            }
             Statement::Set(local, value) => {
                 let to = self.local(*local)?;
+                let ints = if to.file == File::Value { self.write_ints(value, to.at)? } else { None };
                 self.write_to(value, to)?;
+                let past = self.here();
+                if let Some(Instruction::Ints { done, .. } | Instruction::IntsImmediate { done, .. }) =
+                    ints.and_then(|ints| self.instructions.get_mut(ints))
+                {
+                    *done = past;
+                }
             }
             Statement::Evaluate(Expression::Given("sharp_echo", _, arguments)) => {
                 let [text] = arguments.as_slice() else {
@@ -576,6 +800,10 @@ impl Writer<'_> {
                 };
                 let array = self.local(array)?.at;
                 let key = self.local(key)?.at;
+                // The line of the increment is the one `IncrementSet` names.
+                for line in otherwise.iter().filter(|statement| matches!(statement, Statement::Line(_))) {
+                    self.statement(line)?;
+                }
                 let done = self.jump(Instruction::IncrementSet { array, key, to: 0 });
                 self.statements(then)?;
                 self.land(&[done], self.here());
@@ -599,17 +827,40 @@ impl Writer<'_> {
                 let top = self.here();
                 self.loops.push((Vec::new(), Vec::new()));
                 self.around.push(self.guards.len());
+                self.opened += 1;
+                self.within.push((self.opened, false));
                 self.statements(body)?;
                 let (breaks, continues) = self.loops.pop().unwrap_or_default();
                 self.around.pop();
+                self.within.pop();
                 self.land(&continues, self.here());
                 self.statements(step)?;
                 if let Some(enter) = enter {
                     self.land(&[enter], self.here());
                 }
                 let mut out = Vec::new();
+                let test = self.instructions.len();
                 self.unless(condition, &mut out)?;
-                self.instructions.push(Instruction::Jump { to: top });
+                let back = self.here();
+                // One comparison jumps back itself. A condition of more than one has jumps to the instruction after it.
+                let last = self.instructions.len().saturating_sub(1);
+                if compares(condition)
+                    && out == [last]
+                    && let Some(turn) = self.instructions.get(last).and_then(|jump| looping(jump, top))
+                {
+                    self.instructions.truncate(last);
+                    self.instructions.push(turn);
+                    out.clear();
+                } else {
+                    self.instructions.push(Instruction::Jump { to: top });
+                }
+                // Two `int`s that pass the test go back at once.
+                if let Some(Instruction::JumpInts { yes, .. } | Instruction::JumpIntsImmediate { yes, .. }) =
+                    self.instructions.get_mut(test)
+                    && *yes == back
+                {
+                    *yes = top;
+                }
                 out.extend(breaks);
                 self.land(&out, self.here());
             }
@@ -634,9 +885,12 @@ impl Writer<'_> {
                 let done = self.jump(Instruction::Next { array, position, key, value, site, to: 0 });
                 self.loops.push((Vec::new(), Vec::new()));
                 self.around.push(self.guards.len());
+                self.opened += 1;
+                self.within.push((self.opened, false));
                 self.statements(body)?;
                 let (mut out, continues) = self.loops.pop().unwrap_or_default();
                 self.around.pop();
+                self.within.pop();
                 self.land(&continues, self.here());
                 self.instructions.push(Instruction::Jump { to: top });
                 out.push(done);
@@ -667,6 +921,7 @@ impl Writer<'_> {
                     self.leave(0)?;
                     at
                 };
+                self.leave_globals((file == File::Value).then_some(value));
                 self.instructions.push(match file {
                     File::Word => Instruction::Return { value },
                     File::Value => Instruction::ReturnValue { value },
@@ -676,6 +931,7 @@ impl Writer<'_> {
                 self.leave(0)?;
                 let value = self.take(File::Word)?;
                 self.instructions.push(Instruction::Constant { to: value, word: 0 });
+                self.leave_globals(None);
                 self.instructions.push(Instruction::Return { value });
             }
             Statement::Try { body, catches, finally } => self.attempt(body, catches, finally)?,
@@ -742,6 +998,20 @@ impl Writer<'_> {
                 let key = self.operand(key)?;
                 no.push(self.jump(Instruction::JumpUnlessIsset { array, key, to: 0 }));
             }
+            Expression::Cast(Type::Bool, value) => {
+                let test = self.jump_ints(value)?;
+                if let Some(test) = test {
+                    no.push(test);
+                }
+                let value = self.operand(condition)?;
+                no.push(self.jump(Instruction::JumpIfZero { value, to: 0 }));
+                let past = self.here();
+                if let Some(Instruction::JumpInts { yes, .. } | Instruction::JumpIntsImmediate { yes, .. }) =
+                    test.and_then(|test| self.instructions.get_mut(test))
+                {
+                    *yes = past;
+                }
+            }
             Expression::Binary(operator, Type::Int | Type::Bool, left, right) if is_comparison(*operator) => {
                 let jump = self.compare(*operator, left, right)?;
                 no.push(self.jump(jump));
@@ -770,6 +1040,53 @@ impl Writer<'_> {
         self.next = mark;
 
         Ok(())
+    }
+
+    /// Puts an instruction for two `int`s ahead of an operator on a PHP text's variables, and gives its place.
+    fn write_ints(&mut self, value: &Expression, to: Register) -> Result<Option<usize>, String> {
+        let Some((operator, left, right)) = self.ints_of(value)? else { return Ok(None) };
+        let place = self.instructions.len();
+        self.instructions.push(match right {
+            Ok(right) => Instruction::Ints { operator, to, left, right, done: 0 },
+            Err(right) => Instruction::IntsImmediate { operator, to, left, right, done: 0 },
+        });
+
+        Ok(Some(place))
+    }
+
+    /// The same for a comparison that a condition tests.
+    fn jump_ints(&mut self, value: &Expression) -> Result<Option<usize>, String> {
+        let Some((operator, left, right)) = self.ints_of(value)? else { return Ok(None) };
+        // Only a comparison says whether to jump.
+        if operator < MixedOperator::Equal as u8 {
+            return Ok(None);
+        }
+
+        Ok(Some(self.jump(match right {
+            Ok(right) => Instruction::JumpInts { operator, left, right, yes: 0, to: 0 },
+            Err(right) => Instruction::JumpIntsImmediate { operator, left, right, yes: 0, to: 0 },
+        })))
+    }
+
+    /// The operator and operands of `value`, where it reads one of a text's variables and then another or a number. A
+    /// compiled program writes no such read.
+    #[allow(clippy::type_complexity)]
+    fn ints_of(&self, value: &Expression) -> Result<Option<(u8, Register, Result<Register, i32>)>, String> {
+        let Expression::Mixed(operator, left, right) = beneath(value) else { return Ok(None) };
+        let read = |value: &Expression| match beneath(value) {
+            Expression::Runtime("sharp_defined", _, read) => match read.as_slice() {
+                [Expression::Local(local)] => self.local(*local).map(|slot| Some(slot.at)),
+                _ => Ok(None),
+            },
+            _ => Ok(None),
+        };
+        let Some(left) = read(left)? else { return Ok(None) };
+        let right = match beneath(right) {
+            Expression::Boxed(Type::Int, number) => immediate(number).map(Err),
+            _ => read(right)?.map(Ok),
+        };
+
+        Ok(right.map(|right| (*operator as u8, left, right)))
     }
 
     /// The jump taken when the comparison of two `int`s does not hold.
@@ -923,7 +1240,7 @@ impl Writer<'_> {
                 let files = parameters.iter().map(|slot| slot.file);
                 let [words, values] = self.arguments(&files.zip(arguments).collect::<Vec<_>>())?;
                 let function = function.0 as u32;
-                self.instructions.push(Instruction::Call { function, words, values, to: into });
+                self.call_out(Instruction::Call { function, words, values, to: into })?;
             }
             Expression::Invoke(slot, _, arguments) => {
                 let mut files = Vec::with_capacity(arguments.len());
@@ -933,7 +1250,14 @@ impl Writer<'_> {
                 let [words, values] = self.arguments(&files)?;
                 // The object is the first argument, so the callee's first value.
                 let (slot, object) = (advance(0, *slot)?, values);
-                self.instructions.push(Instruction::Invoke { slot, object, words, values, to: into });
+                self.call_out(Instruction::Invoke { slot, object, words, values, to: into })?;
+            }
+            Expression::Runtime(operators::NOT, _, passed) => {
+                let [value] = passed.as_slice() else {
+                    return Err("`~` of no one value".to_owned());
+                };
+                let from = self.operand(value)?;
+                self.instructions.push(Instruction::BitNot { to, from });
             }
             Expression::Runtime("sharp_yield", _, passed) => {
                 let (value, key) = passed.split_last().ok_or("A `yield` of nothing")?;
@@ -994,17 +1318,24 @@ impl Writer<'_> {
                 | "sharp_call_scoped"
                 | "sharp_class_name"
                 | "sharp_look"
+                | "sharp_unhandled_match"
+                | "sharp_clone"
+                | "sharp_call_computed"
+                | "sharp_static_found"
+                | "sharp_static_keep"
                 | "sharp_property"
                 | "sharp_property_set"
                 | "sharp_property_isset"
                 | "sharp_property_unset"
                 | "sharp_to_array"
                 | "sharp_std_class_new"
+                | "sharp_declare"
                 | "sharp_unpack"
                 | "sharp_iterable"
                 | "sharp_unset_path"
                 | "sharp_sited"
-                | "sharp_call_value"),
+                | "sharp_call_value"
+                | "sharp_callable"),
                 _,
                 passed,
             ) => {
@@ -1014,17 +1345,24 @@ impl Writer<'_> {
                     "sharp_call_scoped" => By::Scoped,
                     "sharp_class_name" => By::ClassName,
                     "sharp_look" => By::Look,
+                    "sharp_unhandled_match" => By::Unhandled,
+                    "sharp_clone" => By::Clone,
+                    "sharp_call_computed" => By::Computed,
+                    "sharp_static_found" => By::StaticFound,
+                    "sharp_static_keep" => By::StaticKeep,
                     "sharp_property" => By::Property,
                     "sharp_property_set" => By::Set,
                     "sharp_property_isset" => By::Isset,
                     "sharp_property_unset" => By::Remove,
                     "sharp_to_array" => By::ToArray,
                     "sharp_std_class_new" => By::StdClass,
+                    "sharp_declare" => By::Declare,
                     "sharp_unpack" => By::Unpack,
                     "sharp_iterable" => By::Iterable,
                     "sharp_unset_path" => By::Unset,
                     "sharp_sited" => By::Sited,
                     "sharp_call_value" => By::Value,
+                    "sharp_callable" => By::Callable,
                     _ => By::Function,
                 };
                 let parts = match by {
@@ -1035,11 +1373,18 @@ impl Writer<'_> {
                     | By::Remove
                     | By::ToArray
                     | By::StdClass
+                    | By::Declare
                     | By::Unpack
                     | By::Iterable
                     | By::Unset
                     | By::Sited
-                    | By::Value => 0,
+                    | By::Value
+                    | By::Callable
+                    | By::Clone
+                    | By::Computed
+                    | By::StaticFound
+                    | By::StaticKeep
+                    | By::Unhandled => 0,
                     By::Static | By::Scoped => 2,
                     // The function's name, then the file and line of the call.
                     By::Function => 3,
@@ -1095,6 +1440,13 @@ impl Writer<'_> {
                 self.call_named(std::iter::once(&**name), By::Object, arguments, to)?;
             }
             Expression::Allocate(class) => self.allocate(*class, to)?,
+            Expression::Case(class, index) => {
+                let case = advance(0, *index)?;
+                self.instructions.push(Instruction::Case { to, class: class.0 as u32, case });
+            }
+            Expression::Statics(class) => {
+                self.instructions.push(Instruction::Case { to, class: class.0 as u32, case: 0 });
+            }
             Expression::New(class, constructor, arguments) => {
                 // The object is made apart, since an argument may read the local it goes to.
                 let object = self.take(File::Value)?;
@@ -1113,7 +1465,7 @@ impl Writer<'_> {
                 let gives = callee.returns.map_or(Ok(File::Word), file)?;
                 let unused = Slot { file: gives, at: self.take(gives)? };
                 let function = constructor.0 as u32;
-                self.instructions.push(Instruction::Call { function, words, values, to: unused });
+                self.call_out(Instruction::Call { function, words, values, to: unused })?;
                 self.copy(into, object);
             }
             Expression::IsWritten(object, class, at) => {
@@ -1256,6 +1608,15 @@ impl Writer<'_> {
         right: &Expression,
         to: Register,
     ) -> Result<(), String> {
+        if kind == Type::Int
+            && operator == Binary::Subtract
+            && let Some(left) = immediate(left)
+        {
+            let right = self.operand(right)?;
+            self.instructions.push(Instruction::SubtractFromImmediate { to, left, right });
+
+            return Ok(());
+        }
         if matches!(kind, Type::Int | Type::Bool)
             && let Some(right) = immediate(right)
         {
@@ -1286,6 +1647,7 @@ impl Writer<'_> {
                 _ => Instruction::Int { operator, to, left, right },
             },
             Type::Float => Instruction::Float { operator, to, left, right },
+            Type::Mixed => Instruction::Operate { operator, to, left, right },
             Type::Text if operator == Binary::Equal => Instruction::TextEqual { to, left, right },
             Type::Text if operator == Binary::NotEqual => {
                 self.instructions.push(Instruction::TextEqual { to, left, right });
@@ -1310,8 +1672,11 @@ fn counted(condition: &Expression, otherwise: &[Statement]) -> Option<(Local, Lo
     let (Expression::Local(array), Expression::Local(key)) = (&**array, &**key) else {
         return None;
     };
-    match otherwise {
-        [Statement::ArrayIncrement(Place::Local(counted), Expression::Local(at))] if counted == array && at == key => {
+    let mut counting = otherwise.iter().filter(|statement| !matches!(statement, Statement::Line(_)));
+    match (counting.next(), counting.next()) {
+        (Some(Statement::ArrayIncrement(Place::Local(counted), Expression::Local(at))), None)
+            if counted == array && at == key =>
+        {
             Some((*array, *key))
         }
         _ => None,

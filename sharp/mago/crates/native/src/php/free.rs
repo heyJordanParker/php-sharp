@@ -55,6 +55,7 @@ pub(super) fn find_functions<'program>(
         implements: Vec::new(),
         is_trait: false,
         class: None,
+        anonymous: None,
         parent: None,
         enumeration: None,
         traits: Vec::new(),

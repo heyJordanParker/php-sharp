@@ -94,6 +94,7 @@ fn moved(workspace: &Path) -> Result<Moved, String> {
     }
     if !done.locked.is_empty() {
         let packages = done.locked.iter().map(|locked| Package {
+            target: Default::default(),
             name: locked.name.clone(),
             version: locked.version.clone(),
             channel: None,

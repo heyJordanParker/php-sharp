@@ -161,12 +161,18 @@ impl Settings {
 }
 
 /// Builds the image of the project in `workspace`, whose published `.sharp` folder is `compiled`, and sends it where
-/// `options` and `sharp.toml` say. Returns the lines to print.
+/// `options` and `sharp.toml` say. `install` puts in `vendor/` the packages of the platform it is given, before that
+/// platform's image takes them. Returns the lines to print.
 ///
 /// # Errors
 ///
 /// Returns the refusal's text.
-pub fn publish(workspace: &Path, compiled: &Path, options: &Options) -> Result<Vec<String>, String> {
+pub fn publish(
+    workspace: &Path,
+    compiled: &Path,
+    options: &Options,
+    install: impl Fn(&str) -> Result<(), String>,
+) -> Result<Vec<String>, String> {
     let manifest = mago_database::project::read_sharp_toml(workspace)?.ok_or_else(|| {
         "sharp publish --container reads sharp.toml, and this project has none. Run `sharp init`.".to_owned()
     })?;
@@ -194,11 +200,13 @@ pub fn publish(workspace: &Path, compiled: &Path, options: &Options) -> Result<V
     let mut client = Client::new(DockerConfig::read());
     let base = Reference::parse(&settings.base)?;
     let archive = options.archive.as_deref().map(resolved).transpose()?;
-    let layer = image::build_layer(workspace, compiled, archive.as_deref(), settings.user)?;
+    let mut layers = Vec::new();
     let mut images = Vec::new();
     for platform in &settings.platforms {
         let from = image::fetch_base(&mut client, &base, platform)?;
         let command = settings.command(platform);
+        install(&platform.packages())?;
+        let layer = image::build_layer(workspace, compiled, archive.as_deref(), settings.user)?;
         let run = Run {
             user: settings.user,
             env: &settings.env,
@@ -207,6 +215,7 @@ pub fn publish(workspace: &Path, compiled: &Path, options: &Options) -> Result<V
             command: &command,
         };
         images.push(Image::build(&from, platform, &layer, &run)?);
+        layers.push(layer);
     }
     let published = Published::of(&images)?;
     let cache = cache_folder()?;
@@ -217,7 +226,7 @@ pub fn publish(workspace: &Path, compiled: &Path, options: &Options) -> Result<V
         image::write_archive(
             destination,
             &images,
-            &layer,
+            &layers,
             &published,
             &settings.repository,
             &settings.tags,
@@ -230,7 +239,7 @@ pub fn publish(workspace: &Path, compiled: &Path, options: &Options) -> Result<V
         ));
     }
     if let Some(registry) = &settings.registry {
-        let pushed = push(&mut client, registry, &settings, &images, &layer, &published, &base, &cache)?;
+        let pushed = push(&mut client, registry, &settings, &images, &layers, &published, &base, &cache)?;
         lines.push(format!("Pushed {} for {platforms}.", join_and(pushed)));
     }
     if let Some(engine) = engine {
@@ -242,7 +251,7 @@ pub fn publish(workspace: &Path, compiled: &Path, options: &Options) -> Result<V
         image::write_archive(
             file.path(),
             &images,
-            &layer,
+            &layers,
             &published,
             &settings.repository,
             &settings.tags,
@@ -282,7 +291,7 @@ fn push(
     registry: &str,
     settings: &Settings,
     images: &[Image],
-    layer: &Layer,
+    app_layers: &[Layer],
     published: &Published,
     base: &Reference,
     cache: &Path,
@@ -293,7 +302,8 @@ fn push(
     };
     let target = Reference { registry: host.to_owned(), repository, reference: "latest".to_owned() };
     for image in images {
-        for descriptor in image.layers.iter().filter(|descriptor| descriptor.digest != layer.digest) {
+        let based = |descriptor: &&Descriptor| app_layers.iter().all(|layer| layer.digest != descriptor.digest);
+        for descriptor in image.layers.iter().filter(based) {
             if client.has_blob(&target, &descriptor.digest)? {
                 continue;
             }
@@ -304,8 +314,10 @@ fn push(
             client.upload(&target, &descriptor.digest, &path, descriptor.size)?;
         }
     }
-    if !client.has_blob(&target, &layer.digest)? {
-        client.upload(&target, &layer.digest, layer.file.path(), layer.size)?;
+    for layer in app_layers {
+        if !client.has_blob(&target, &layer.digest)? {
+            client.upload(&target, &layer.digest, layer.file.path(), layer.size)?;
+        }
     }
     for image in images {
         let config = image.config_descriptor();

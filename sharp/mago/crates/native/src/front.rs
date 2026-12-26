@@ -159,6 +159,9 @@ const EXPECTATIONS: &[u8] = b"sharp\\internal\\expectations";
 /// The name of the method `operator ==` runs as.
 const EQUALITY: &[u8] = b"op_Equality";
 
+/// The name of the method `operator <=>` runs as.
+const COMPARISON: &[u8] = b"op_Comparison";
+
 /// The field of an object of an enum with data that holds which case it is, its place in the enum.
 const TAG: usize = 0;
 
@@ -440,12 +443,12 @@ impl Concrete {
             Concrete::Object(_) => Type::Object,
             Concrete::List(element) => Type::List(element.kind().element()),
             Concrete::Map(key, value) => {
-                let text = key.kind() == Type::Text || keys::separator(key).is_some();
+                let text = key.kind() == Type::Text || keys::written(key);
 
                 Type::Table { text, values: value.kind().element() }
             }
             Concrete::Set(element) => {
-                let text = element.kind() == Type::Text || keys::separator(element).is_some();
+                let text = element.kind() == Type::Text || keys::written(element);
 
                 Type::Table { text, values: mir::Element::Word }
             }
@@ -2086,7 +2089,13 @@ impl Tables {
     /// The function of a member of a `List` that reads each `element` in turn, such as `map` or `indexOf`. It takes the
     /// list, then the member's argument of type `kind`, where the member has one. `given` is what a function argument
     /// gives, and the element's own type for a value argument.
-    fn walk(&self, name: &[u8], element: Type, argument: Option<(Type, Type)>) -> Option<mir::FunctionId> {
+    fn walk(
+        &self,
+        name: &[u8],
+        element: Type,
+        argument: Option<(Type, Type)>,
+        order: Option<mir::FunctionId>,
+    ) -> Option<mir::FunctionId> {
         if name == ELEMENTS {
             return Some(self.elements_walk(element));
         }
@@ -2110,7 +2119,7 @@ impl Tables {
             Type::Text => Some(true),
             _ => None,
         };
-        let ordered = matches!(given, Type::Int | Type::Float | Type::Text);
+        let ordered = matches!(given, Type::Int | Type::Float | Type::Text) || order.is_some();
         let nothing = || mir::Expression::List(element.element(), Vec::new());
         let table = |key: Type| mir::Expression::Table { key, values: element.element(), entries: Vec::new() };
         let put = |key: mir::Expression, value: Option<mir::Expression>, kind| {
@@ -2201,7 +2210,14 @@ impl Tables {
             (b"minBy" | b"maxBy", true) if ordered => {
                 let beats = if name == b"minBy" { mir::Binary::Less } else { mir::Binary::Greater };
                 let first = mir::Expression::Binary(mir::Binary::Equal, Type::Int, read(index), int(0));
-                let better = mir::Expression::Binary(beats, given, read(key), read(best));
+                let better = match order {
+                    Some(order) => {
+                        let compared = mir::Expression::Call(order, vec![*read(key), *read(best)]);
+
+                        mir::Expression::Binary(beats, Type::Int, Box::new(compared), int(0))
+                    }
+                    None => mir::Expression::Binary(beats, given, read(key), read(best)),
+                };
                 let kept = mir::Statement::If {
                     condition: mir::Expression::Or(Box::new(first), Box::new(better)),
                     then: vec![mir::Statement::Set(best, *read(key)), mir::Statement::Set(result, *read(held))],
@@ -2652,9 +2668,39 @@ impl Tables {
         Some(self.written("List==", 2, vec![kind, kind, Type::Int], Type::Bool, body))
     }
 
+    /// The function that gives where a `List` first holds a value equal to another by `==`, or -1.
+    fn list_position(&self, kind: Type, element: &Concrete, value: Type) -> Option<mir::FunctionId> {
+        let [list, sought, index] = [0, 1, 2].map(mir::Local);
+        let read = |local| Box::new(mir::Expression::Local(local));
+        let int = |value| Box::new(mir::Expression::Int(value));
+        let held = mir::Expression::Index(read(list), read(index), element.kind());
+        let equal = self.equal(element, held, mir::Expression::Local(sought))?;
+        let next = mir::Expression::Binary(mir::Binary::Add, Type::Int, read(index), int(1));
+        let count = Box::new(mir::Expression::Count(read(list)));
+        let each = mir::Statement::Loop {
+            condition: mir::Expression::Binary(mir::Binary::Less, Type::Int, read(index), count),
+            body: vec![mir::Statement::If {
+                condition: equal,
+                then: vec![mir::Statement::Return(Some(mir::Expression::Local(index)))],
+                otherwise: Vec::new(),
+            }],
+            step: vec![mir::Statement::Set(index, next)],
+            test_first: true,
+        };
+        let body = vec![mir::Statement::Set(index, *int(0)), each, mir::Statement::Return(Some(*int(-1)))];
+
+        Some(self.written("List.position", 2, vec![kind, value, Type::Int], Type::Int, body))
+    }
+
     /// Below 0 when `left` sorts before `right`, 0 when neither does, and above 0 otherwise. Null sorts first, and a
     /// tuple element by element.
-    fn order(&self, kind: &Concrete, left: mir::Expression, right: mir::Expression) -> Option<mir::Expression> {
+    fn order(
+        &self,
+        kind: &Concrete,
+        left: mir::Expression,
+        right: mir::Expression,
+        operator: &dyn Fn(&Instance) -> Option<mir::FunctionId>,
+    ) -> Option<mir::Expression> {
         let int = |value| Box::new(mir::Expression::Int(value));
         let pick = |condition, then, otherwise| mir::Expression::Conditional(Box::new(condition), then, otherwise);
         let compare = |operator, kind, left: &mir::Expression, right: &mir::Expression| {
@@ -2673,14 +2719,17 @@ impl Tables {
 
                 pick(same, int(0), Box::new(pick(left, int(1), int(-1))))
             }
-            Concrete::Tuple(elements) => mir::Expression::Call(self.tuple_order(elements)?, vec![left, right]),
+            Concrete::Tuple(elements) => {
+                mir::Expression::Call(self.tuple_order(elements, operator)?, vec![left, right])
+            }
+            Concrete::Object(instance) => mir::Expression::Call(operator(instance)?, vec![left, right]),
             Concrete::Nullable(held) => {
                 let is_null = |side: &mir::Expression| mir::Expression::IsNull(Box::new(side.clone()));
                 let (left_null, right_null) = (is_null(&left), is_null(&right));
                 let value = |side: mir::Expression| {
                     if held.kind().maybe().is_maybe() { mir::Expression::Unwrap(Box::new(side)) } else { side }
                 };
-                let present = self.order(held, value(left), value(right))?;
+                let present = self.order(held, value(left), value(right), operator)?;
                 let first = pick(right_null.clone(), int(0), int(-1));
                 let second = pick(right_null, int(1), Box::new(present));
 
@@ -2691,7 +2740,11 @@ impl Tables {
     }
 
     /// The function that orders two tuples of the elements.
-    fn tuple_order(&self, elements: &[Concrete]) -> Option<mir::FunctionId> {
+    fn tuple_order(
+        &self,
+        elements: &[Concrete],
+        operator: &dyn Fn(&Instance) -> Option<mir::FunctionId>,
+    ) -> Option<mir::FunctionId> {
         let kinds: Vec<Type> = elements.iter().map(Concrete::kind).collect();
         let class = self.add_class(b"tuple", kinds.clone(), None);
         let order = mir::Local(2);
@@ -2700,7 +2753,8 @@ impl Tables {
             |local, index| mir::Expression::Field(Box::new(mir::Expression::Local(mir::Local(local))), class, index);
         let mut body = Vec::new();
         for (index, element) in elements.iter().enumerate() {
-            body.push(mir::Statement::Set(order, self.order(element, field(0, index), field(1, index))?));
+            let compared = self.order(element, field(0, index), field(1, index), operator)?;
+            body.push(mir::Statement::Set(order, compared));
             let zero = Box::new(mir::Expression::Int(0));
             body.push(mir::Statement::If {
                 condition: mir::Expression::Binary(mir::Binary::NotEqual, Type::Int, Box::new(read()), zero),
@@ -2714,13 +2768,18 @@ impl Tables {
         Some(self.written("order", 2, vec![tuple, tuple, Type::Int], Type::Int, body))
     }
 
-    /// The function of a `sortedBy` whose key is a tuple: it takes the list and the function, pairs each value with its
-    /// key, sorts the pairs by their keys and gives the values.
-    fn sort_by_tuple(&self, element: Type, kind: Type, key: &[Concrete], descending: bool) -> Option<mir::FunctionId> {
-        let held = tuple_type(key.iter().map(Concrete::kind).collect());
+    /// The function of a `sortedBy` whose keys `order` orders: it takes the list and the function, pairs each value with
+    /// its key, sorts the pairs by their keys and gives the values.
+    fn sort_by_order(
+        &self,
+        element: Type,
+        kind: Type,
+        held: Type,
+        order: mir::FunctionId,
+        descending: bool,
+    ) -> mir::FunctionId {
         let pair = tuple_type(vec![held, element]);
         let class = self.add_class(b"tuple", vec![held, element], None);
-        let order = self.tuple_order(key)?;
         let part = |tuple: mir::Expression, index| mir::Expression::Field(Box::new(tuple), class, index);
         let sort = self.merged(pair, Type::Int, |left, right| {
             let (left, right) = if descending { (right, left) } else { (left, right) };
@@ -2766,7 +2825,7 @@ impl Tables {
         body.extend(each(pairs, taking));
         body.push(mir::Statement::Return(Some(*read(result))));
 
-        Some(self.written("sortedBy", 2, locals, whole, body))
+        self.written("sortedBy", 2, locals, whole, body)
     }
 
     /// The function that gives what `operation` makes of the value so far and each element in turn, from the first
@@ -5977,7 +6036,12 @@ impl<'program, 'check> Front<'program, 'check> {
     ) -> Result<mir::Expression, Unsupported> {
         let (tested, held) = self.tested(body, object)?;
         let kind = self.type_of(body, expression)?;
-        let mut value = self.call(body, expression, Some(mir::Expression::Local(held)))?;
+        let mut receiver = mir::Expression::Local(held);
+        // The method of an `int?`, a `float?` or a `bool?` takes the value it holds.
+        if body.locals.get(held.0).is_some_and(|held| held.is_maybe()) {
+            receiver = mir::Expression::Unwrap(Box::new(receiver));
+        }
+        let mut value = self.call(body, expression, Some(receiver))?;
         let gives_maybe = match &value {
             mir::Expression::Find(_, _, element) => element.maybe().is_maybe(),
             mir::Expression::Invoke(_, returns, _) => returns.is_some_and(Type::is_maybe),
@@ -6512,7 +6576,7 @@ impl<'program, 'check> Front<'program, 'check> {
             Concrete::Set(element) => (element, None),
             _ => return Ok(None),
         };
-        if keys::separator(key).is_some() {
+        if keys::written(key) {
             return Ok(Some((Type::Text, value)));
         }
         // A key is one word compared as it is, or a `string` by its bytes: an enum's case is its one object.
@@ -6613,6 +6677,25 @@ impl<'program, 'check> Front<'program, 'check> {
         matches!(held, Some(Concrete::Map(_, value)) if matches!(*value, Concrete::Nullable(_)))
     }
 
+    /// The key the function of a `sortedBy` gives, when an order of its own orders it: a tuple, or an object, which its
+    /// class's `operator <=>` orders, either of which may be null.
+    fn ordered_key(&self, body: &Body<'_>, function: &Expression<'_>) -> Option<Concrete> {
+        if let Some(elements) = self.tuple_key(body, function) {
+            return Some(Concrete::Tuple(elements));
+        }
+        let found = self.checked.types().expression_type(function);
+        let [TAtomic::Callable(TCallable::Signature(signature))] = found.types.as_ref() else {
+            return None;
+        };
+        let key = self.concrete(signature.get_return_type()?, body.arguments)?;
+        let object = match &key {
+            Concrete::Nullable(held) => held.as_ref(),
+            key => key,
+        };
+
+        matches!(object, Concrete::Object(_)).then_some(key)
+    }
+
     /// The elements of the tuple the key function of a `sortedBy` gives, when it gives one. A literal it gives is a
     /// tuple, since no other `List` has an order.
     fn tuple_key(&self, body: &Body<'_>, function: &Expression<'_>) -> Option<Vec<Concrete>> {
@@ -6663,6 +6746,43 @@ impl<'program, 'check> Front<'program, 'check> {
         ];
 
         body.tables.written("toList", 2, locals, list, written)
+    }
+
+    /// The function that gathers the entries of the `Map` another function gives for each value of a `List`.
+    fn flat_entries(&self, body: &Body<'_>, element: Type, kind: Type, key: Type, value: Type) -> mir::FunctionId {
+        let [list, taken, result, index, held, answered] = [0, 1, 2, 3, 4, 5].map(mir::Local);
+        let read = |local| Box::new(mir::Expression::Local(local));
+        let int = |value| Box::new(mir::Expression::Int(value));
+        let entry = tuple_type(vec![key, value]);
+        let gathered = Type::List(entry.element());
+        let table = Type::Table { text: key == Type::Text, values: value.element() };
+        let pairs = self.pairs(body, key, value);
+        let answer = mir::Expression::Invoke(0, Some(table), vec![*read(taken), *read(held)]);
+        let keys = mir::Expression::Keys(read(answered), key);
+        let entries = mir::Expression::Call(pairs, vec![keys, *read(answered)]);
+        let place = Box::new(mir::Place::Local(result));
+        let extend = mir::Expression::Mutate("sharp_list_extend_references", place, vec![entries], None);
+        let next = mir::Expression::Binary(mir::Binary::Add, Type::Int, read(index), int(1));
+        let count = Box::new(mir::Expression::Count(read(list)));
+        let each = mir::Statement::Loop {
+            condition: mir::Expression::Binary(mir::Binary::Less, Type::Int, read(index), count),
+            body: vec![
+                mir::Statement::Set(held, mir::Expression::Index(read(list), read(index), element)),
+                mir::Statement::Set(answered, answer),
+                mir::Statement::Evaluate(extend),
+            ],
+            step: vec![mir::Statement::Set(index, next)],
+            test_first: true,
+        };
+        let locals = vec![Type::List(element.element()), kind, gathered, Type::Int, element, table];
+        let written = vec![
+            mir::Statement::Set(result, mir::Expression::List(entry.element(), Vec::new())),
+            mir::Statement::Set(index, *int(0)),
+            each,
+            mir::Statement::Return(Some(*read(result))),
+        ];
+
+        body.tables.written("flatMap", 2, locals, gathered, written)
     }
 
     /// The local or the field that holds the `List` `expression` reads.
@@ -7255,7 +7375,7 @@ impl<'program, 'check> Front<'program, 'check> {
         if kind == Some(Type::Async) && !self.calls_native(expression, b"headerEntries") {
             match self.value_of(body, expression) {
                 Some(Concrete::List(element)) => {
-                    let Some(walk) = body.tables.walk(ELEMENTS, element.kind(), None) else {
+                    let Some(walk) = body.tables.walk(ELEMENTS, element.kind(), None, None) else {
                         return self.refuse(expression, "A `List` of these values read as an `Iterable`");
                     };
                     let list = self.expression(body, expression)?;
@@ -7617,6 +7737,21 @@ impl<'program, 'check> Front<'program, 'check> {
                             self.expression_as(body, binary.rhs, list)?,
                         ];
                         let equal = mir::Expression::Runtime("sharp_any_list_equals", Type::Bool, sides);
+                        match operator {
+                            BinaryOperator::NotEqual(_) => mir::Expression::Unary(mir::Unary::Not, Box::new(equal)),
+                            _ => equal,
+                        }
+                    }
+                    // A union's value and one of its types are compared as two values of any type.
+                    operator @ (BinaryOperator::Equal(_) | BinaryOperator::NotEqual(_))
+                        if (self.type_of(body, binary.lhs)? == Type::Mixed)
+                            != (self.type_of(body, binary.rhs)? == Type::Mixed) =>
+                    {
+                        let sides = vec![
+                            self.expression_as(body, binary.lhs, Some(Type::Mixed))?,
+                            self.expression_as(body, binary.rhs, Some(Type::Mixed))?,
+                        ];
+                        let equal = mir::Expression::Runtime("sharp_any_equals", Type::Bool, sides);
                         match operator {
                             BinaryOperator::NotEqual(_) => mir::Expression::Unary(mir::Unary::Not, Box::new(equal)),
                             _ => equal,
@@ -8077,7 +8212,7 @@ impl<'program, 'check> Front<'program, 'check> {
 
             return Ok(if negated { mir::Expression::Unary(mir::Unary::Not, Box::new(test)) } else { test });
         }
-        let Pattern::Type(TypePattern { hint, fields: None, properties: None, variable }) = pattern else {
+        let Pattern::Type(TypePattern { hint, fields: None, properties: None, variable }) = inner else {
             return self.refuse(expression, "An `is` of other than an `Any`");
         };
         // A test of a `T?` for `T` is a test that it holds a value.
@@ -8120,6 +8255,11 @@ impl<'program, 'check> Front<'program, 'check> {
             } else if let Some(scope) = body.scopes.last_mut() {
                 scope.insert(name, held);
             }
+        }
+
+        // `is not T name` holds the value too, for the code that runs where the test is false.
+        if negated {
+            found = mir::Expression::Unary(mir::Unary::Not, Box::new(found));
         }
 
         Ok(mir::Expression::Then(Box::new(assigned), Box::new(found)))
@@ -8465,10 +8605,11 @@ impl<'program, 'check> Front<'program, 'check> {
         }
 
         [lhs, rhs].into_iter().any(|side| {
-            matches!(
-                self.concrete(self.checked.types().expression_type(side), body.arguments),
-                Some(Concrete::Nullable(held)) if matches!(*held, Concrete::Object(_) | Concrete::Map(..))
-            )
+            match self.concrete(self.checked.types().expression_type(side), body.arguments) {
+                Some(Concrete::Set(_) | Concrete::Map(..)) => true,
+                Some(Concrete::Nullable(held)) => matches!(*held, Concrete::Object(_) | Concrete::Map(..)),
+                _ => false,
+            }
         })
     }
 
@@ -8826,6 +8967,17 @@ impl<'program, 'check> Front<'program, 'check> {
         {
             return self.parsed(body, expression, arguments);
         }
+        // A struct or a class that declares no `parse` has the one the language gives it.
+        if let Some(Expression::ConstantAccess(class)) = object
+            && name.value == b"parse"
+            && matches!(self.checked.names().binding(&class.name), Some(Binding::Class))
+        {
+            let class = self.checked.names().get(&class.name).to_ascii_lowercase();
+            let template = body.tables.templates.get(&class);
+            if template.is_some_and(|template| template.methods.iter().all(|method| method.name != b"parse")) {
+                return self.parsed(body, expression, arguments);
+            }
+        }
         // `Self` is no value, so a call on it is the call of a static method.
         let on_self = matches!(object, Some(Expression::Self_(_)));
         if on_self && body.this.is_some() {
@@ -8992,6 +9144,24 @@ impl<'program, 'check> Front<'program, 'check> {
                 values.remove(0);
             }
 
+            if builtin.symbol == "sharp_preg_replace_counted" {
+                let Some(mir::Expression::Local(count)) = values.pop() else {
+                    return self.refuse(expression, "`preg_replace` that counts into other than a local");
+                };
+                let held = body.temporary(builtin.returns);
+                let replaced = mir::Expression::Runtime(builtin.symbol, builtin.returns, values);
+                let counted = mir::Expression::Runtime("sharp_preg_replaced", Type::Int, Vec::new());
+                let kept = mir::Expression::Then(
+                    Box::new(mir::Expression::Assign(count, Box::new(counted))),
+                    Box::new(mir::Expression::Local(held)),
+                );
+
+                return Ok(mir::Expression::Then(
+                    Box::new(mir::Expression::Assign(held, Box::new(replaced))),
+                    Box::new(kept),
+                ));
+            }
+
             let called = mir::Expression::Runtime(builtin.symbol, builtin.returns, values);
 
             if builtin.symbol == "sharp_json_encode" {
@@ -9098,7 +9268,7 @@ impl<'program, 'check> Front<'program, 'check> {
             if self.keyed_by_members(body, object)
                 && (!member && !matches!(name.value, b"add" | b"contains") || name.value == b"keys")
             {
-                return self.refuse(expression, "This method of a `Map` or a `Set` of members");
+                return self.refuse(expression, "This method of a `Map` or a `Set` keyed by members or sets");
             }
             let changes = matches!(name.value, b"set" | b"add" | b"remove" | b"getOrPut");
             if changes {
@@ -9217,7 +9387,7 @@ impl<'program, 'check> Front<'program, 'check> {
                     // A union adds the other set's values to this one. Each other member walks this set's values.
                     let (source, taken) =
                         if name.value == b"union" { (keys(other), *table) } else { (keys(*table), other) };
-                    let Some(walk) = body.tables.walk(name.value, key, Some((set, key))) else {
+                    let Some(walk) = body.tables.walk(name.value, key, Some((set, key)), None) else {
                         return self.refuse(expression, "This method of a `Set` of these values");
                     };
                     mir::Expression::Call(walk, vec![source, taken])
@@ -9336,7 +9506,37 @@ impl<'program, 'check> Front<'program, 'check> {
                         Type::Float => "sharp_list_remove_float",
                         Type::Bool => "sharp_list_remove_bool",
                         Type::Text => "sharp_list_remove_text",
-                        _ => return self.refuse(expression, "`remove` of a `List` of these values"),
+                        _ => {
+                            let kind = self.type_of(body, object)?;
+                            let held = self.concrete(self.checked.types().expression_type(object), body.arguments);
+                            let found = match &held {
+                                Some(Concrete::List(held)) => body.tables.list_position(kind, held, element),
+                                _ => None,
+                            };
+                            let Some(function) = found else {
+                                return self.refuse(expression, "`remove` of a `List` of these values");
+                            };
+                            let place = self.changed(body, expression, object, null_safe)?;
+                            let value = self.expression_as(body, value.value, Some(element))?;
+                            let at = body.temporary(Type::Int);
+                            let found = mir::Expression::Call(function, vec![(*list).clone(), value]);
+                            let found = Box::new(mir::Expression::Assign(at, Box::new(found)));
+                            let missing = mir::Expression::Binary(
+                                mir::Binary::Less,
+                                Type::Int,
+                                found,
+                                Box::new(mir::Expression::Int(0)),
+                            );
+                            let at = vec![mir::Expression::Local(at)];
+                            let removed = mir::Expression::Mutate(removing(element), place, at, Some(element));
+                            let gone = mir::Expression::Then(Box::new(removed), Box::new(mir::Expression::Bool(true)));
+
+                            return Ok(mir::Expression::Conditional(
+                                Box::new(missing),
+                                Box::new(mir::Expression::Bool(false)),
+                                Box::new(gone),
+                            ));
+                        }
                     };
                     let place = self.changed(body, expression, object, null_safe)?;
                     let value = self.expression_as(body, value.value, Some(element))?;
@@ -9717,7 +9917,7 @@ impl<'program, 'check> Front<'program, 'check> {
                 mir::Expression::Call(fold, vec![list, operation, initial])
             }
             (b"array_unique", _, _) if matches!(element, Type::Int | Type::Text) => {
-                let Some(walk) = body.tables.walk(b"toSet", element, None) else {
+                let Some(walk) = body.tables.walk(b"toSet", element, None, None) else {
                     return self.refuse(expression, "`distinct` of a `List` of these values");
                 };
 
@@ -9996,18 +10196,36 @@ impl<'program, 'check> Front<'program, 'check> {
                 Some((element, element))
             }
             Some(argument)
-                if matches!(name, b"sortedBy" | b"sortedByDescending") && self.tuple_key(body, argument).is_some() =>
+                if matches!(name, b"sortedBy" | b"sortedByDescending" | b"minBy" | b"maxBy")
+                    && self.ordered_key(body, argument).is_some() =>
             {
-                let key = self.tuple_key(body, argument).unwrap_or_default();
-                let held = tuple_type(key.iter().map(Concrete::kind).collect());
-                let kind = function_type((vec![element], Some(held)));
-                values.push(self.expression_as(body, argument, Some(kind))?);
-                let descending = name == b"sortedByDescending";
-                let Some(sort) = body.tables.sort_by_tuple(element, kind, &key, descending) else {
+                let key = self.ordered_key(body, argument);
+                let operator = |instance: &Instance| {
+                    self.method_of(body.tables, instance, COMPARISON, Vec::new()).map(|signature| signature.id)
+                };
+                let [left, right] = [0, 1].map(|local| mir::Expression::Local(mir::Local(local)));
+                let ordering = key.as_ref().and_then(|key| {
+                    let held = key.kind();
+                    let compared = body.tables.order(key, left, right, &operator)?;
+                    let body_of_order = vec![mir::Statement::Return(Some(compared))];
+                    let order = body.tables.written("order", 2, vec![held, held], Type::Int, body_of_order);
+
+                    Some((held, order))
+                });
+                let Some((held, order)) = ordering else {
                     return self.refuse(expression, "A key of these values");
                 };
+                let kind = function_type((vec![element], Some(held)));
+                values.push(self.expression_as(body, argument, Some(kind))?);
+                let walk = match name {
+                    b"minBy" | b"maxBy" => body.tables.walk(name, element, Some((kind, held)), Some(order)),
+                    _ => Some(body.tables.sort_by_order(element, kind, held, order, name == b"sortedByDescending")),
+                };
+                let Some(walk) = walk else {
+                    return self.refuse(expression, "This method of a collection of these values");
+                };
 
-                return Ok(mir::Expression::Call(sort, values));
+                return Ok(mir::Expression::Call(walk, values));
             }
             Some(argument) if name == b"sortedWith" => {
                 let kind = self.type_of(body, argument)?;
@@ -10023,6 +10241,20 @@ impl<'program, 'check> Front<'program, 'check> {
             Some(argument) => {
                 let kind = self.type_of(body, argument)?;
                 let taken = function_of(kind).filter(|(parameters, _)| *parameters == [element]);
+                // A function that gives a `Map` flattens into its entries.
+                if name == b"flatMap"
+                    && let Some((_, Some(Type::Table { .. }))) = taken
+                    && let Some(Concrete::List(entry)) =
+                        self.concrete(self.checked.types().expression_type(expression), body.arguments)
+                    && let Concrete::Tuple(held) = *entry
+                    && let [key, value] = held.as_slice()
+                {
+                    let function = self.expression_as(body, argument, Some(kind))?;
+                    let walk = self.flat_entries(body, element, kind, key.kind(), value.kind());
+                    values.push(function);
+
+                    return Ok(mir::Expression::Call(walk, values));
+                }
                 let Some((_, Some(given))) = taken else {
                     return self.refuse(expression, "A function of this type over a collection");
                 };
@@ -10033,7 +10265,7 @@ impl<'program, 'check> Front<'program, 'check> {
         };
         let walk = match argument {
             Some((kind, given)) if name == b"groupBy" => body.tables.group(element, kind, given),
-            _ => body.tables.walk(name, element, argument),
+            _ => body.tables.walk(name, element, argument, None),
         };
         let Some(walk) = walk else {
             return self.refuse(expression, "This method of a collection of these values");

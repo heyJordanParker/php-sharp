@@ -141,8 +141,7 @@ fn append_folder<W: Write>(
             continue;
         }
         let path = entry.path();
-        // What installs a page's npm packages is the build's, and a published app holds no JavaScript beside its pages.
-        if archive == Some(path.as_path()) || path.ends_with(mago_packages::npm::FOLDER) {
+        if archive == Some(path.as_path()) {
             continue;
         }
         let target = name.join(&entry_name);
@@ -236,6 +235,18 @@ impl Platform {
             }
             _ => Err(format!("`{text}` is no platform. Write it as linux/amd64 or linux/arm64.")),
         }
+    }
+
+    /// The platform whose packages the image takes, as `linux-64` for `linux/amd64`.
+    #[must_use]
+    pub fn packages(&self) -> String {
+        let processor = match self.architecture.as_str() {
+            "amd64" => "64",
+            "arm64" => "aarch64",
+            other => other,
+        };
+
+        format!("{}-{processor}", self.os)
     }
 
     /// Linux on this machine's processor.
@@ -503,7 +514,7 @@ impl Published {
 pub fn write_archive(
     destination: &Path,
     images: &[Image],
-    layer: &Layer,
+    app_layers: &[Layer],
     published: &Published,
     repository: &str,
     tags: &[String],
@@ -548,10 +559,12 @@ pub fn write_archive(
 
         Ok(())
     };
-    file(&mut tar, &layer.digest, layer.file.path())?;
+    for layer in app_layers {
+        file(&mut tar, &layer.digest, layer.file.path())?;
+    }
     for image in images {
         for descriptor in &image.layers {
-            if descriptor.digest != layer.digest {
+            if app_layers.iter().all(|layer| layer.digest != descriptor.digest) {
                 let path = layer_file(descriptor)?;
                 file(&mut tar, &descriptor.digest, &path)?;
             }
@@ -629,18 +642,6 @@ mod tests {
 
         assert_eq!(first.digest, second.digest);
         assert!(entries(&second).iter().all(|(name, _, _)| !name.ends_with("shop.tar")));
-    }
-
-    #[test]
-    fn the_layer_holds_no_package_of_npm() {
-        let directory = tempfile::tempdir().unwrap();
-        project(directory.path());
-        std::fs::create_dir_all(directory.path().join("vendor/.npm/node_modules")).unwrap();
-        std::fs::write(directory.path().join("vendor/.npm/node_modules/zod.js"), "export {}").unwrap();
-
-        let layer = build_layer(directory.path(), &directory.path().join(".sharp"), None, 0).unwrap();
-
-        assert!(entries(&layer).iter().all(|(name, _, _)| !name.contains(".npm")));
     }
 
     #[test]
@@ -808,8 +809,10 @@ mod tests {
         let archive = directory.path().join("shop.tar");
         let tags = ["1.0.0".to_owned(), "latest".to_owned()];
 
-        write_archive(&archive, &images, &layer, &published, "shop", &tags, &mut |_| Err("no base layer".to_owned()))
-            .unwrap();
+        write_archive(&archive, &images, std::slice::from_ref(&layer), &published, "shop", &tags, &mut |_| {
+            Err("no base layer".to_owned())
+        })
+        .unwrap();
 
         let mut tar = tar::Archive::new(File::open(&archive).unwrap());
         let mut names = Vec::new();

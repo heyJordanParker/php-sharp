@@ -17,6 +17,7 @@ use chrono::Utc;
 use mago_database::clock::Clock;
 use mago_database::clock::SystemClock;
 use mago_database::loader::STANDARD_LIBRARY_PACKAGE;
+use mago_database::project::closeness;
 use serde_json::Map;
 use serde_json::Value;
 use ureq::Agent;
@@ -80,6 +81,9 @@ impl fmt::Display for SourceError {
 
 impl std::error::Error for SourceError {}
 
+/// The field of a PHP# package's manifest that holds what its `[target.<platform>.dependencies]` tables list.
+pub(crate) const TARGETS: &str = "sharp-target";
+
 /// One release of a package, as its registry describes it.
 #[derive(Debug, Clone)]
 pub struct Release {
@@ -110,6 +114,27 @@ impl Release {
     #[must_use]
     pub fn url(&self) -> Option<&str> {
         self.fields.get("dist")?.get("url")?.as_str()
+    }
+
+    /// The names and ranges it requires on `platform`: its `require`, with what its own tables of the platform add.
+    #[must_use]
+    pub fn requires(&self, platform: Option<&str>) -> Vec<(&str, &str)> {
+        let targets = self.fields.get(TARGETS).and_then(Value::as_object);
+        let mut taken: Vec<(u8, &Value)> = targets
+            .into_iter()
+            .flatten()
+            .filter_map(|(selector, table)| Some((closeness(Some(selector), platform?)?, table)))
+            .collect();
+        if taken.is_empty() {
+            return self.links("require").collect();
+        }
+
+        taken.sort_by_key(|(closeness, _)| *closeness);
+        let added = taken.into_iter().filter_map(|(_, table)| table.as_object()).flatten();
+        let mut requires: BTreeMap<&str, &str> = self.links("require").collect();
+        requires.extend(added.filter_map(|(name, range)| Some((name.as_str(), range.as_str()?))));
+
+        requires.into_iter().collect()
     }
 
     /// The names and ranges of one of `require`, `replace`, `provide` and `conflict`, as written.
@@ -170,14 +195,24 @@ pub(crate) fn sharp_manifest(folder: &Path) -> Result<Option<Map<String, Value>>
     };
     if let Some(listed) = mago_database::project::read_packages(folder)? {
         let mut require = Map::new();
+        let mut targets = Map::new();
         for dependency in listed.dependencies.into_iter().filter(|dependency| dependency.feature.is_none()) {
             let range = match dependency.from {
                 mago_database::project::From::Channel { range, .. } => range,
                 _ => "*".to_owned(),
             };
-            require.insert(dependency.name, Value::from(range));
+            let table = match dependency.platform {
+                None => Some(&mut require),
+                Some(platform) => targets.entry(platform).or_insert_with(|| Value::Object(Map::new())).as_object_mut(),
+            };
+            if let Some(table) = table {
+                table.insert(dependency.name, Value::from(range));
+            }
         }
         manifest.insert("require".to_owned(), Value::Object(require));
+        if !targets.is_empty() {
+            manifest.insert(TARGETS.to_owned(), Value::Object(targets));
+        }
     }
     let require = manifest.entry("require").or_insert_with(|| Value::Object(Map::new()));
     if let Some(require) = require.as_object_mut() {

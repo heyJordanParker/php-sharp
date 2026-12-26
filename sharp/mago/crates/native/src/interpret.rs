@@ -6,10 +6,13 @@
 
 #![expect(clippy::float_arithmetic, reason = "these are the running program's own `float`s")]
 
+mod callable;
 mod generator;
+mod operators;
 mod write;
 
 use std::cell::Cell;
+use std::cell::OnceCell;
 use std::io::Write;
 use std::rc::Rc;
 use std::sync::atomic::AtomicUsize;
@@ -23,6 +26,7 @@ use sharp_runtime::mixed::Mixed;
 use sharp_runtime::names;
 use sharp_runtime::names::Words;
 use sharp_runtime::shared::Shared;
+use sharp_runtime::statics;
 use sharp_runtime::throw;
 use sharp_runtime::value::Key;
 use sharp_runtime::value::Reference;
@@ -181,7 +185,7 @@ impl Prepared {
 
     /// A new object of the class, whose fields are null.
     pub(crate) fn instance(&self, class: usize, fields: usize) -> Mixed {
-        let declared = self.written.declared.get(class).copied().unwrap_or(u32::MAX);
+        let declared = self.written.declared.get(class).map_or(u32::MAX, Cell::get);
         let class = u32::try_from(class).unwrap_or(u32::MAX);
 
         Mixed::Object(Reference::instance(class, declared, fields))
@@ -190,8 +194,13 @@ impl Prepared {
     /// Says what the table of names knows each class by, which its objects then say.
     pub(crate) fn declared_as(&mut self, declared: Vec<u32>) {
         if let Some(written) = Rc::get_mut(&mut self.written) {
-            written.declared = declared;
+            written.declared = declared.into_iter().map(Cell::new).collect();
         }
+    }
+
+    /// Says what declares each class a text writes inside a block or a function.
+    pub(crate) fn declares(&self, later: Later) {
+        self.written.later.get_or_init(|| later);
     }
 
     /// Runs one of the program's functions with these arguments, and gives what it returns.
@@ -236,6 +245,14 @@ const NONE: Register = Register::MAX;
 
 #[derive(Clone, Copy)]
 enum Instruction {
+    /// Gives the globals the frame has back to their table. `kept` stays in its register too, as every one does when
+    /// the frame leaves.
+    Publish {
+        kept: Register,
+        leaving: bool,
+    },
+    /// Takes the frame's globals from their table.
+    Load,
     Constant {
         to: Register,
         word: i64,
@@ -288,6 +305,33 @@ enum Instruction {
         right: i32,
     },
     /// The remainder by a constant that is not 0.
+    /// A number written in the text, less an `int`.
+    SubtractFromImmediate {
+        to: Register,
+        left: i32,
+        right: Register,
+    },
+    /// The test at a loop's bottom, which jumps back to `to` while it holds.
+    LoopIfLess {
+        left: Register,
+        right: Register,
+        to: u32,
+    },
+    LoopIfLessOrEqual {
+        left: Register,
+        right: Register,
+        to: u32,
+    },
+    LoopIfLessImmediate {
+        left: Register,
+        right: i32,
+        to: u32,
+    },
+    LoopIfLessOrEqualImmediate {
+        left: Register,
+        right: i32,
+        to: u32,
+    },
     RemainderImmediate {
         to: Register,
         left: Register,
@@ -460,6 +504,37 @@ enum Instruction {
         from: Register,
     },
     /// PHP's operator on two values of any type, as sharp/runtime numbers it.
+    /// An `Operator` of two `int`s, or of an `int` and a number written in the text, which skips to `done`, past the
+    /// instructions after it that do the same for any value.
+    Ints {
+        operator: u8,
+        to: Register,
+        left: Register,
+        right: Register,
+        done: u32,
+    },
+    IntsImmediate {
+        operator: u8,
+        to: Register,
+        left: Register,
+        right: i32,
+        done: u32,
+    },
+    /// A comparison of two `int`s that jumps to `yes` or `to`, and goes on for any other value.
+    JumpInts {
+        operator: u8,
+        left: Register,
+        right: Register,
+        yes: u32,
+        to: u32,
+    },
+    JumpIntsImmediate {
+        operator: u8,
+        left: Register,
+        right: i32,
+        yes: u32,
+        to: u32,
+    },
     Operator {
         operator: u8,
         to: Register,
@@ -497,6 +572,24 @@ enum Instruction {
         to: Register,
         object: Register,
         at: Register,
+    },
+    /// The object of an enum's case, or the one that holds a class's statics.
+    Case {
+        to: Register,
+        class: u32,
+        case: u16,
+    },
+    /// An operator only a text has, on two values of any type.
+    Operate {
+        operator: Binary,
+        to: Register,
+        left: Register,
+        right: Register,
+    },
+    /// `~` of a value of any type.
+    BitNot {
+        to: Register,
+        from: Register,
     },
     SetField {
         object: Register,
@@ -693,6 +786,8 @@ const FRAME: usize = 1 << 16;
 enum By {
     /// The function of a row of the library.
     Row,
+    /// The closure of what `(...)` follows.
+    Callable,
     /// The property a value of any type holds under a name.
     Property,
     /// A write to it.
@@ -705,6 +800,8 @@ enum By {
     ToArray,
     /// A new `stdClass`.
     StdClass,
+    /// Declares the class of the number the text writes inside a block or a function.
+    Declare,
     /// The `...` before an argument no parameter takes.
     Unpack,
     /// What a `foreach` of a text runs over, which warns where the value is nothing it runs over.
@@ -720,6 +817,16 @@ enum By {
     ClassName,
     /// What a chain of entries and properties holds, the first value being what it starts at.
     Look,
+    /// `$class::method()`, given the class, the method's name and the arguments.
+    Computed,
+    /// A `static` variable's value, given its key, or null before a call gave it one.
+    StaticFound,
+    /// Keeps the value a `static` variable starts with, given its key and the value.
+    StaticKeep,
+    /// PHP's `clone`.
+    Clone,
+    /// A `match` none of whose arms holds the subject.
+    Unhandled,
     /// The first value without the entry the others lead to.
     Unset,
     /// The first value, an exception made at the file and line the others give.
@@ -732,6 +839,10 @@ struct Code {
     /// The class whose method this is, or nothing, which decides what its calls by name reach.
     class: Vec<u8>,
     instructions: Vec<Instruction>,
+    /// Where each statement's instructions start, and the file and line it is written at.
+    lines: Vec<(u32, u32, u32)>,
+    /// The registers that are globals, each with the place of its name in the table of them.
+    globals: Vec<(usize, Register)>,
     /// Where each parameter goes, and its type.
     parameters: Vec<(Slot, Type)>,
     returns: Option<Type>,
@@ -741,18 +852,32 @@ struct Code {
     generator: bool,
 }
 
+pub(crate) type Later = Box<dyn Fn(usize) -> Option<(usize, u32)>>;
+
 struct Written {
     functions: Vec<Code>,
     /// What the table of names knows each class by, for each declared in it.
-    declared: Vec<u32>,
+    declared: Vec<Cell<u32>>,
+    /// Declares a class written inside a block or a function, and gives its number and what the table of names
+    /// knows it by.
+    later: OnceCell<Later>,
     /// Each class's function for each method slot.
     methods: Vec<Vec<Option<u32>>>,
+    /// Each class's objects that live as long as the program: an enum's cases, and the one that holds its statics.
+    cases: Vec<Vec<Case>>,
     /// The `string`s the program writes, each held once.
     texts: Vec<Text>,
     /// The classes each `catch` of a text names.
     caught: Vec<Vec<u8>>,
     /// The variables each `eval`, `include` and `require` of a text shares with what it runs.
     scopes: Vec<write::Scope>,
+}
+
+/// One object of a class, which the first instruction that reads it makes.
+struct Case {
+    /// What each field starts as.
+    fields: Vec<Mixed>,
+    object: OnceCell<Mixed>,
 }
 
 /// An open `try`.
@@ -878,6 +1003,100 @@ impl Drop for Nesting {
     }
 }
 
+/// The exception with the file and line of the statement being run, unless it says where it was made. `after` is the
+/// place of the instruction that follows the one that threw.
+#[cold]
+#[inline(never)]
+fn placed(exception: Mixed, written: &Written, code: &Code, after: usize) -> Mixed {
+    let throwable = names::is_a(&exception, b"Exception") || names::is_a(&exception, b"Error");
+    if !throwable || compiled::int(&names::invoke_method(b"getLine", vec![exception.clone()], b"")) != 0 {
+        return exception;
+    }
+    let starts = code.lines.partition_point(|&(start, ..)| (start as usize) < after);
+    let Some(&(_, file, line)) = starts.checked_sub(1).and_then(|at| code.lines.get(at)) else {
+        return exception;
+    };
+    let Some(file) = written.texts.get(file as usize) else {
+        return exception;
+    };
+
+    names::sited(exception, Mixed::String(file.clone()), Mixed::Int(i64::from(line)))
+}
+
+/// Whether the function's frame holds its globals. The script's top level holds them only where no function's variables
+/// run it, and `$GLOBALS` is the script's wherever it is read.
+fn holds_globals(globals: &[(usize, Register)], function: usize) -> bool {
+    function != 0 || !statics::runs_in_function() || globals.first().is_some_and(|&(place, _)| place == statics::ALL)
+}
+
+/// Gives each global the frame has back to its table. The value a frame that goes on reads is `kept`.
+#[cold]
+#[inline(never)]
+fn publish(globals: &[(usize, Register)], function: usize, values: &mut [Mixed], kept: Register, leaving: bool) {
+    if !holds_globals(globals, function) {
+        return;
+    }
+    for &(place, register) in globals {
+        if let Some(held) = values.get_mut(usize::from(register)) {
+            let copied = leaving || register == kept;
+            statics::give_back(place, || if copied { held.clone() } else { std::mem::replace(held, Mixed::Null) });
+        }
+    }
+}
+
+#[cold]
+#[inline(never)]
+fn load(globals: &[(usize, Register)], function: usize, values: &mut [Mixed]) {
+    if !holds_globals(globals, function) {
+        return;
+    }
+    for &(place, register) in globals {
+        if let Some(mut value) = statics::borrow(place)
+            && let Some(held) = values.get_mut(usize::from(register))
+        {
+            // An unset global keeps its place in the table, and has none in the array.
+            if place == statics::ALL
+                && let Mixed::Array(all) = &mut value
+            {
+                let unset: Vec<_> = all.iter().filter(|(_, held)| is_unset(held)).map(|(key, _)| key).collect();
+                for key in unset {
+                    all.remove(&key);
+                }
+            }
+            *held = value;
+        }
+    }
+}
+
+const TO_TEXT: &[u8] = b"__toString";
+
+/// The byte of a `string` at an offset, which counts from the end where it is below 0, or `""` past either end.
+fn offset_of(text: &[u8], offset: &Mixed) -> Result<Mixed, Fault> {
+    let Mixed::Int(offset) = *offset else { return Err(Fault::Form) };
+    let at = if offset < 0 { text.len().checked_sub(offset.unsigned_abs() as usize) } else { Some(offset as usize) };
+    let byte = at.and_then(|at| text.get(at));
+
+    Ok(Mixed::String(Text::new(byte.map_or_else(Vec::new, |&byte| vec![byte]))))
+}
+
+/// What the runtime's operator of the number gives two `int`s, or nothing where it has more to do, as for a division
+/// or a result no `int` holds.
+#[inline]
+fn of_ints(operator: u8, one: i64, two: i64) -> Option<Mixed> {
+    Some(match operator {
+        0 => Mixed::Int(one.checked_add(two)?),
+        1 => Mixed::Int(one.checked_sub(two)?),
+        2 => Mixed::Int(one.checked_mul(two)?),
+        5 | 7 => Mixed::Bool(one == two),
+        6 | 8 => Mixed::Bool(one != two),
+        9 => Mixed::Bool(one < two),
+        10 => Mixed::Bool(one <= two),
+        11 => Mixed::Bool(one > two),
+        12 => Mixed::Bool(one >= two),
+        _ => return None,
+    })
+}
+
 /// The variables a text holds: the ones its code never names, then each named one that is set.
 fn variables_of(held: &write::Scope, values: &[Mixed]) -> Array {
     let value = |register: Register| values.get(usize::from(register)).filter(|value| !is_unset(value));
@@ -971,6 +1190,10 @@ fn turns(
         if let Some((register, exception)) = held.take() {
             *v.get_mut(usize::from(register)).ok_or(Fault::Form)? = exception;
         }
+        // A frame a call or a throw comes back to takes its globals again. One that starts takes them at its `Load`.
+        if at > 0 && !code.globals.is_empty() {
+            load(&code.globals, function, v);
+        }
         let instructions = code.instructions.as_slice();
         // Runs one function's instructions until it calls another or returns.
         loop {
@@ -985,6 +1208,17 @@ fn turns(
                 ($register:expr) => {
                     v[$register as usize]
                 };
+            }
+            macro_rules! jump_ints {
+                ($operator:expr, $one:expr, $two:expr, $yes:expr, $no:expr) => {{
+                    let holds = matches!(of_ints($operator, $one, $two), Some(Mixed::Bool(true)));
+                    let next = if holds { $yes } else { $no } as usize;
+                    // Only a loop jumps back.
+                    if next < at && ending::asked() {
+                        return Err(Fault::Ended);
+                    }
+                    at = next;
+                }};
             }
             macro_rules! enter {
                 ($callee:expr, $first:expr, $first_value:expr, $to:expr) => {{
@@ -1024,7 +1258,20 @@ fn turns(
             }
             macro_rules! throw {
                 ($exception:expr) => {{
-                    let exception: Mixed = $exception;
+                    let exception: Mixed = placed($exception, written, code, at);
+                    // Each frame the exception leaves gives its globals back.
+                    let kept = tries.last().map_or(0, |handler| handler.depth);
+                    let catches = !tries.is_empty();
+                    if !code.globals.is_empty() {
+                        publish(&code.globals, function, v, NONE, !catches);
+                    }
+                    for frame in frames.iter().skip(kept) {
+                        if let Some(held) = written.functions.get(frame.function)
+                            && let Some(registers) = values.get_mut(frame.values..)
+                        {
+                            publish(&held.globals, frame.function, registers, NONE, !catches);
+                        }
+                    }
                     let Some(handler) = tries.pop() else {
                         let thrown = names::throw(exception);
                         return Err(if thrown { Fault::Thrown } else { Fault::Uncatchable });
@@ -1044,17 +1291,30 @@ fn turns(
                 ($result:expr) => {{
                     let returned = $result;
                     if throw::throwing() {
-                        // With no `try` open the exception stays on its way out.
-                        if tries.is_empty() {
-                            return Err(Fault::Thrown);
-                        }
                         // It is taken here, so a call a `finally` makes sees none on its way out.
                         if let Some(exception) = names::thrown() {
+                            // With no `try` open it stays on its way out, as it is.
+                            if tries.is_empty() {
+                                names::rethrow(placed(exception, written, code, at));
+                                return Err(Fault::Thrown);
+                            }
                             throw!(exception);
                         }
                     }
                     returned
                 }};
+            }
+            // `isset` of an entry, which an object answers itself.
+            macro_rules! is_set {
+                ($array:ident, $key:ident) => {
+                    match object_entries(&value!($array)) {
+                        Some(held) => {
+                            let passed = vec![held, value!($key).clone()];
+                            called!(names::invoke_method(b"offsetExists", passed, b"")).to_bool()
+                        }
+                        None => isset(&value!($array), &value!($key))?,
+                    }
+                };
             }
             // Leaves the generator's function here, to go on at `$resume`.
             macro_rules! pause {
@@ -1117,6 +1377,17 @@ fn turns(
                     }
                 }};
             }
+            macro_rules! loop_if {
+                ($holds:expr, $to:expr) => {{
+                    let holds: bool = $holds;
+                    if holds {
+                        if ending::asked() {
+                            return Err(Fault::Ended);
+                        }
+                        at = $to as usize;
+                    }
+                }};
+            }
             match *instruction {
                 Instruction::Constant { to, word } => word!(to) = word,
                 Instruction::Text { to, text } => {
@@ -1146,12 +1417,27 @@ fn turns(
                 Instruction::SubtractImmediate { to, left, right } => {
                     word!(to) = word!(left).checked_sub(i64::from(right)).ok_or(Fault::Overflow)?;
                 }
+                Instruction::SubtractFromImmediate { to, left, right } => {
+                    word!(to) = i64::from(left).checked_sub(word!(right)).ok_or(Fault::Overflow)?;
+                }
+                Instruction::LoopIfLess { left, right, to } => loop_if!(word!(left) < word!(right), to),
+                Instruction::LoopIfLessOrEqual { left, right, to } => loop_if!(word!(left) <= word!(right), to),
+                Instruction::LoopIfLessImmediate { left, right, to } => {
+                    loop_if!(word!(left) < i64::from(right), to);
+                }
+                Instruction::LoopIfLessOrEqualImmediate { left, right, to } => {
+                    loop_if!(word!(left) <= i64::from(right), to);
+                }
                 Instruction::MultiplyImmediate { to, left, right } => {
                     word!(to) = word!(left).checked_mul(i64::from(right)).ok_or(Fault::Overflow)?;
                 }
                 Instruction::RemainderImmediate { to, left, right } => {
                     word!(to) = word!(left).wrapping_rem(i64::from(right));
                 }
+                Instruction::Operate { operator, to, left, right } => {
+                    value!(to) = ran!(operators::operate(operator, &value!(left), &value!(right)));
+                }
+                Instruction::BitNot { to, from } => value!(to) = ran!(operators::not(&value!(from))),
                 Instruction::Int { operator, to, left, right } => {
                     word!(to) = divided!(integers(operator, word!(left), word!(right)));
                 }
@@ -1210,8 +1496,23 @@ fn turns(
                     enter!(callee, first, first_value, to);
                 }
                 Instruction::New { to, class, fields } => {
-                    let declared = written.declared.get(class as usize).copied().unwrap_or(u32::MAX);
+                    let declared = written.declared.get(class as usize).map_or(u32::MAX, Cell::get);
                     value!(to) = Mixed::Object(Reference::instance(class, declared, usize::from(fields)));
+                }
+                Instruction::Case { to, class, case } => {
+                    let held = written.cases.get(class as usize).and_then(|cases| cases.get(case as usize));
+                    let held = held.ok_or(Fault::Form)?;
+                    let object = held.object.get_or_init(|| {
+                        let declared = written.declared.get(class as usize).map_or(u32::MAX, Cell::get);
+                        let object = Reference::instance(class, declared, held.fields.len());
+                        for (at, value) in held.fields.iter().enumerate() {
+                            // The object has a field for each value.
+                            let _ = object.set_field(at, value.clone());
+                        }
+
+                        Mixed::Object(object)
+                    });
+                    value!(to) = object.clone();
                 }
                 Instruction::Field { to, object, at: field } => {
                     let found = object_of(&value!(object))?.field(usize::from(field)).ok_or(Fault::Form)?;
@@ -1255,6 +1556,38 @@ fn turns(
                             Some(class) => names::invoke_new(&class, given),
                             None => names::no_scope(class),
                         },
+                        (By::Clone, _) => match given.get(2).and_then(names::copied) {
+                            Some(copy) => {
+                                if names::has_method(&names::class_of(&copy, b""), b"__clone") {
+                                    let method = [copy.clone(), Mixed::String(Text::new(b"__clone".to_vec()))];
+                                    let mut callable = Array::new();
+                                    for (at, part) in method.into_iter().enumerate() {
+                                        callable.insert(Key::Word(at as i64), part);
+                                    }
+                                    let _ = names::call_value(&Mixed::Array(callable), Vec::new());
+                                }
+                                copy
+                            }
+                            None => {
+                                if !names::raise(b"Error", "Trying to clone an uncloneable object") {
+                                    return Err(Fault::Uncatchable);
+                                }
+                                Mixed::Null
+                            }
+                        },
+                        (By::Unhandled, _) => {
+                            let message = match given.first() {
+                                Some(Mixed::Int(value)) => format!("Unhandled match case {value}"),
+                                Some(Mixed::String(text)) => {
+                                    format!("Unhandled match case '{}'", String::from_utf8_lossy(text))
+                                }
+                                _ => "Unhandled match case".to_owned(),
+                            };
+                            if !names::raise(b"UnhandledMatchError", &message) {
+                                return Err(Fault::Uncatchable);
+                            }
+                            Mixed::Null
+                        }
                         (By::Look, _) => {
                             let mut given = given.into_iter();
                             let base = given.next().unwrap_or(Mixed::Null);
@@ -1284,6 +1617,17 @@ fn turns(
                             }
                         }
                         (By::StdClass, _) => std_class::new(),
+                        (By::Declare, _) => {
+                            let [Mixed::Int(at)] = given.as_slice() else {
+                                return Err(Fault::Form);
+                            };
+                            let declare = written.later.get().ok_or(Fault::Form)?;
+                            let at = usize::try_from(*at).map_err(|_| Fault::Form)?;
+                            if let Some((class, identity)) = declare(at) {
+                                written.declared.get(class).ok_or(Fault::Form)?.set(identity);
+                            }
+                            Mixed::Null
+                        }
                         (By::Unpack, _) => {
                             given.iter().for_each(std_class::unpack);
                             Mixed::Null
@@ -1299,6 +1643,7 @@ fn turns(
                             // SAFETY: the call gives one holder of its result.
                             unsafe { answered.take() }
                         }
+                        (By::Callable, _) => called!(callable::made(given)),
                         (By::Value, _) => {
                             let mut given = given.into_iter();
                             let callee = given.next().unwrap_or(Mixed::Null);
@@ -1306,6 +1651,36 @@ fn turns(
                                 Some(returned) => returned,
                                 None if names::raise(b"Error", "Value not callable") => Mixed::Null,
                                 None => return Err(Fault::Form),
+                            }
+                        }
+                        (By::StaticFound, _) => {
+                            let key = compiled::text(given.first().ok_or(Fault::Form)?);
+                            statics::found(&key).map_or(Mixed::Null, Shared::into_value)
+                        }
+                        (By::StaticKeep, _) => {
+                            let [key, held] = given.as_slice() else {
+                                return Err(Fault::Form);
+                            };
+                            // SAFETY: the front gives the local it made a shared value in.
+                            let held = unsafe { Shared::of_value(held) }.ok_or(Fault::Form)?;
+                            statics::keep(compiled::text(key).to_vec(), held);
+                            Mixed::Null
+                        }
+                        (By::Computed, _) => {
+                            let mut given = given.into_iter();
+                            let mut callee = Array::new();
+                            for (at, part) in (0..).zip(given.by_ref().take(2)) {
+                                // A static method is called on the object's class, not on the object.
+                                let part = match &part {
+                                    Mixed::Object(_) => Mixed::String(Text::new(names::class_of(&part, b""))),
+                                    _ => part,
+                                };
+                                callee.insert(Key::Word(at), part);
+                            }
+                            match names::call_value(&Mixed::Array(callee), given.collect()) {
+                                Some(returned) => returned,
+                                None if names::raise(b"Error", "Value not callable") => Mixed::Null,
+                                None => return Err(Fault::Uncatchable),
                             }
                         }
                         (By::Unset, _) => {
@@ -1327,6 +1702,16 @@ fn turns(
                         _ => return Err(Fault::Form),
                     };
                     value!(to) = called!(returned);
+                }
+                Instruction::Publish { kept, leaving } => {
+                    if !code.globals.is_empty() {
+                        publish(&code.globals, function, v, kept, leaving);
+                    }
+                }
+                Instruction::Load => {
+                    if !code.globals.is_empty() {
+                        load(&code.globals, function, v);
+                    }
                 }
                 Instruction::Unset { to } => value!(to) = unset(),
                 Instruction::Throw { from } => throw!(value!(from).clone()),
@@ -1440,9 +1825,43 @@ fn turns(
                 Instruction::BoxBool { to, from } => value!(to) = Mixed::Bool(word!(from) != 0),
                 Instruction::BoxFloat { to, from } => value!(to) = Mixed::Float(float(word!(from))),
                 Instruction::CastInt { to, from } => word!(to) = compiled::int(&value!(from)),
-                Instruction::CastText { to, from } => value!(to) = Mixed::String(compiled::text(&value!(from))),
+                Instruction::CastText { to, from } => {
+                    value!(to) = match &value!(from) {
+                        held @ Mixed::Object(_) if names::has_method(&names::class_of(held, b""), TO_TEXT) => {
+                            let object = value!(from).clone();
+                            called!(names::invoke_method(TO_TEXT, vec![object], b""))
+                        }
+                        held => Mixed::String(compiled::text(held)),
+                    };
+                }
                 Instruction::CastFloat { to, from } => word!(to) = bits(compiled::float_of(&value!(from))),
                 Instruction::CastBool { to, from } => word!(to) = i64::from(value!(from).to_bool()),
+                Instruction::Ints { operator, to, left, right, done } => {
+                    if let (&Mixed::Int(one), &Mixed::Int(two)) = (&value!(left), &value!(right))
+                        && let Some(result) = of_ints(operator, one, two)
+                    {
+                        value!(to) = result;
+                        at = done as usize;
+                    }
+                }
+                Instruction::IntsImmediate { operator, to, left, right, done } => {
+                    if let &Mixed::Int(one) = &value!(left)
+                        && let Some(result) = of_ints(operator, one, i64::from(right))
+                    {
+                        value!(to) = result;
+                        at = done as usize;
+                    }
+                }
+                Instruction::JumpInts { operator, left, right, yes, to } => {
+                    if let (&Mixed::Int(one), &Mixed::Int(two)) = (&value!(left), &value!(right)) {
+                        jump_ints!(operator, one, two, yes, to);
+                    }
+                }
+                Instruction::JumpIntsImmediate { operator, left, right, yes, to } => {
+                    if let &Mixed::Int(one) = &value!(left) {
+                        jump_ints!(operator, one, i64::from(right), yes, to);
+                    }
+                }
                 Instruction::Operator { operator, to, left, right } => {
                     // PHP refuses an array or an object before it looks for a zero.
                     let typed = !compiled::refuses(&value!(left)) && !compiled::refuses(&value!(right));
@@ -1505,10 +1924,17 @@ fn turns(
                 Instruction::Run { to, runs, code: run, once, file, scope } => {
                     let held = written.scopes.get(scope as usize).ok_or(Fault::Form)?;
                     let mut variables = variables_of(held, v);
+                    // The text takes the script's globals from their table, once its variables are read.
+                    if !code.globals.is_empty() {
+                        publish(&code.globals, function, v, NONE, false);
+                    }
                     let run = compiled::text(&value!(run));
                     let file = String::from_utf8_lossy(&written.texts[file as usize]);
                     let from = if frames.is_empty() && code.class.is_empty() { class } else { code.class.as_slice() };
+                    let global = function == 0 && frames.is_empty() && !statics::runs_in_function();
+                    let before = statics::in_function(!global);
                     let ran = eval::run_from_text(runs, &run, once, &file, &mut variables, this.clone(), from);
+                    let _ = statics::in_function(before);
                     let mut rest = None;
                     for (name, register) in held {
                         if &**name == REST {
@@ -1522,6 +1948,9 @@ fn turns(
                     if let Some(register) = rest {
                         value!(register) = Mixed::Array(variables);
                     }
+                    if !code.globals.is_empty() {
+                        load(&code.globals, function, v);
+                    }
                     value!(to) = called!(ran);
                 }
                 Instruction::Echo { from } => {
@@ -1533,7 +1962,13 @@ fn turns(
                 Instruction::NewArray { to } => value!(to) = Mixed::Array(Array::new()),
                 Instruction::Push { array, value } => {
                     let value = value!(value).clone();
-                    array_mut(&mut value!(array))?.push(value);
+                    match object_entries(&value!(array)) {
+                        Some(held) => {
+                            let passed = vec![held, Mixed::Null, value];
+                            called!(names::invoke_method(b"offsetSet", passed, b""));
+                        }
+                        None => array_mut(&mut value!(array))?.push(value),
+                    }
                 }
                 Instruction::Spread { array, values } => {
                     let values = value!(values).clone();
@@ -1543,9 +1978,17 @@ fn turns(
                     compiled::spread(array_mut(&mut value!(array))?, &values);
                 }
                 Instruction::Insert { array, key, value } => {
-                    let key = compiled::key(&value!(key));
                     let value = value!(value).clone();
-                    array_mut(&mut value!(array))?.insert(key, value);
+                    match object_entries(&value!(array)) {
+                        Some(held) => {
+                            let passed = vec![held, value!(key).clone(), value];
+                            called!(names::invoke_method(b"offsetSet", passed, b""));
+                        }
+                        None => {
+                            let key = compiled::key(&value!(key));
+                            array_mut(&mut value!(array))?.insert(key, value);
+                        }
+                    }
                 }
                 Instruction::Increment { array, key } => {
                     let Ok([held, key]) = v.get_disjoint_mut([usize::from(array), usize::from(key)]) else {
@@ -1555,18 +1998,30 @@ fn turns(
                     called!(compiled::with_key(key, |key| compiled::increment(written, key)));
                 }
                 Instruction::Get { to, array, key } => {
-                    let held = array_of(&value!(array))?;
-                    let found = compiled::with_key(&value!(key), |key| held.get(key));
-                    value!(to) = found.unwrap_or(Mixed::Null);
+                    value!(to) = match object_entries(&value!(array)) {
+                        Some(held) => {
+                            let passed = vec![held, value!(key).clone()];
+                            called!(names::invoke_method(b"offsetGet", passed, b""))
+                        }
+                        // A script reads an entry of any value.
+                        None => match &value!(array) {
+                            Mixed::String(text) => offset_of(text, &value!(key))?,
+                            Mixed::Null | Mixed::Bool(_) | Mixed::Int(_) | Mixed::Float(_) => Mixed::Null,
+                            held => {
+                                let held = array_of(held)?;
+                                compiled::with_key(&value!(key), |key| held.get(key)).unwrap_or(Mixed::Null)
+                            }
+                        },
+                    };
                 }
                 Instruction::Isset { to, array, key } => {
-                    word!(to) = i64::from(isset(&value!(array), &value!(key))?);
+                    word!(to) = i64::from(is_set!(array, key));
                 }
                 Instruction::JumpIfIsset { array, key, to } => {
-                    jump_unless!(!isset(&value!(array), &value!(key))?, to);
+                    jump_unless!(!is_set!(array, key), to);
                 }
                 Instruction::JumpUnlessIsset { array, key, to } => {
-                    jump_unless!(isset(&value!(array), &value!(key))?, to);
+                    jump_unless!(is_set!(array, key), to);
                 }
                 Instruction::IncrementSet { array, key, to } => {
                     let Ok([held, key]) = v.get_disjoint_mut([usize::from(array), usize::from(key)]) else {
@@ -1648,6 +2103,13 @@ fn turns(
                         None => at = done as usize,
                     }
                 }
+                // An `IteratorAggregate` is walked by the iterator it gives, which the loop holds in its place.
+                Instruction::Next { array, position, .. } if word!(position) == 0 && is_aggregate(&value!(array)) => {
+                    let subject = value!(array).clone();
+                    let own = code.class.as_slice();
+                    value!(array) = called!(names::invoke_method(b"getIterator", vec![subject], own));
+                    at -= 1;
+                }
                 Instruction::Next { array, position, key, value, to: done, .. }
                     if matches!(value!(array), Mixed::Object(_)) =>
                 {
@@ -1706,6 +2168,20 @@ fn object_of(value: &Mixed) -> Result<&Reference, Fault> {
     match value {
         Mixed::Object(object) => Ok(object),
         _ => Err(Fault::Form),
+    }
+}
+
+/// The value, where it is an object, whose own methods answer `[...]`.
+#[inline]
+fn object_entries(value: &Mixed) -> Option<Mixed> {
+    (matches!(value, Mixed::Object(_)) && !is_unset(value)).then(|| value.clone())
+}
+
+/// Whether the value is an object that is no iterator and gives one.
+fn is_aggregate(value: &Mixed) -> bool {
+    matches!(value, Mixed::Object(_)) && !is_unset(value) && {
+        let class = names::class_of(value, b"");
+        !names::has_method(&class, b"rewind") && names::has_method(&class, b"getIterator")
     }
 }
 

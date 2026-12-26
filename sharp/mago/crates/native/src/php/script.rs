@@ -7,17 +7,22 @@ use mago_hash::HashSet;
 use mago_names::ResolvedNames;
 use mago_names::resolver::NameResolver;
 use mago_span::HasSpan;
+use mago_syntax::cst::Argument;
 use mago_syntax::cst::Access;
 use mago_syntax::cst::Call;
+use mago_syntax::cst::Class;
 use mago_syntax::cst::ClassConstantAccess;
 use mago_syntax::cst::ClassLikeConstantSelector;
 use mago_syntax::cst::ClassLikeMember;
 use mago_syntax::cst::ClassLikeMemberSelector;
+use mago_syntax::cst::EnumCase;
 use mago_syntax::cst::EnumCaseItem;
 use mago_syntax::cst::Expression;
+use mago_syntax::cst::Function;
 use mago_syntax::cst::FunctionLikeParameterList;
 use mago_syntax::cst::Hint;
 use mago_syntax::cst::Instantiation;
+use mago_syntax::cst::Literal;
 use mago_syntax::cst::Modifier;
 use mago_syntax::cst::Node;
 use mago_syntax::cst::Property;
@@ -32,12 +37,15 @@ use super::BUILT_IN;
 use super::Body;
 use super::CONSTRUCTOR;
 use super::Declared;
+use super::Field;
 use super::Front;
 use super::Kind;
 use super::NEW;
 use super::THROWABLE;
 use super::UNTOLD;
 use super::Unit;
+use super::anonymous::find_anonymous;
+use super::extended;
 use super::find;
 use super::full_name;
 use super::included::declare_assigned;
@@ -46,6 +54,40 @@ use super::reference::declare_shared;
 use super::reference::declare_shared_at_top;
 use crate::front::Unsupported;
 use crate::mir;
+
+/// Adds each class the file writes anywhere but at its top to the classes, and says where each is in them.
+fn find_nested<'program>(
+    node: Node<'program, 'program>,
+    unit: &Unit<'_, 'program>,
+    found: &mut Vec<Declared<'program>>,
+) -> Vec<usize> {
+    let mut nested = Vec::new();
+    if let Node::Statement(statement @ Statement::Class(class)) = node
+        && !found.iter().any(|held| {
+            held.unit == unit.place && held.full == unit.names.resolve(&class.name).unwrap_or(class.name.value)
+        })
+    {
+        nested.push(found.len());
+        find(std::slice::from_ref(statement), unit, found);
+    }
+    node.visit_children(&mut |child| nested.extend(find_nested(child, unit, found)));
+
+    nested
+}
+
+fn declaring(at: usize) -> mir::Statement {
+    let at = mir::Expression::Int(i64::try_from(at).unwrap_or(i64::MAX));
+    let passed = vec![super::boxed(mir::Type::Int, at)];
+
+    mir::Statement::Evaluate(mir::Expression::Runtime("sharp_declare", mir::Type::Mixed, passed))
+}
+
+fn find_functions_within<'program>(node: Node<'program, 'program>, found: &mut Vec<&'program Function<'program>>) {
+    if let Node::Function(function) = node {
+        found.push(function);
+    }
+    node.visit_children(&mut |child| find_functions_within(child, found));
+}
 
 pub type Made = (mir::ClassId, Option<mir::FunctionId>, Vec<u8>, Vec<Vec<u8>>);
 
@@ -58,9 +100,19 @@ pub struct Listed {
     pub methods: Vec<Listing>,
     pub statics: Vec<Listing>,
 }
+const GLOBALS: &[u8] = b"$GLOBALS";
 
 /// The name [`Front::script_parameters`] takes a closure's parameters under.
 pub(super) const CLOSURE_PARAMETERS: &[u8] = b"{closure}";
+
+/// Whether the expression only reads a value.
+fn unread(body: &Body, expression: &Expression<'_>) -> bool {
+    match expression {
+        Expression::Literal(_) => true,
+        Expression::Variable(Variable::Direct(variable)) => body.set.contains(variable.name),
+        _ => false,
+    }
+}
 
 /// What a text or a file lowers to. The first function runs the top-level statements.
 pub struct Script {
@@ -84,6 +136,10 @@ pub struct Script {
     pub shared: Vec<(Vec<u8>, mir::Local)>,
     /// The classes each `catch` names, which its types count.
     pub caught: Vec<Vec<u8>>,
+    /// The classes written inside a block or a function, each declared as its statement runs.
+    pub later: Vec<mir::ClassId>,
+    /// The functions written there, by name, each declared the same way. Their numbers follow the classes'.
+    pub later_functions: Vec<(Vec<u8>, mir::FunctionId)>,
 }
 
 /// One step of a chain of entries and properties.
@@ -144,6 +200,7 @@ pub struct Compiled {
 pub type Writes = fn(&[u8]) -> (u32, u32);
 
 /// A method of a class a text declares.
+#[derive(Clone)]
 pub struct Declaring {
     pub class: mir::ClassId,
     pub name: Vec<u8>,
@@ -184,7 +241,10 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
     let mut names = Vec::new();
     let mut newlines = Vec::new();
     let mut statements: &[Statement<'_>] = &[];
-    for (place, (file, source)) in [(name, source), (BUILT_IN, THROWABLE)].into_iter().enumerate() {
+    let mut nested = Vec::new();
+    let mut read = vec![(name, source), (BUILT_IN, THROWABLE)];
+    let mut place = 0;
+    while let Some((file, source)) = read.get(place).copied() {
         let program = parse_file_content(&arena, FileId::new(file.as_bytes()), source);
         if program.has_errors() {
             return Err(Unsupported { file: file.to_owned(), offset: 0, construct: "A file that does not parse" });
@@ -192,13 +252,20 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
         let resolved = NameResolver::new(&arena).resolve(program);
         let unit = Unit { place, file, strict: 0, names: &resolved };
         find(program.statements.as_slice(), &unit, &mut classes);
+        if place == 0 {
+            nested = find_nested(Node::Program(program), &unit, &mut classes);
+        }
+        find_anonymous(Node::Program(program), &unit, &arena, &mut classes);
         names.push(resolved);
         let ends = source.iter().enumerate().filter(|(_, byte)| **byte == b'\n');
         newlines.push(ends.map(|(at, _)| at).collect::<Vec<_>>());
         if place == 0 {
             statements = program.statements.as_slice();
+            read.extend(extended::sources(&classes).into_iter().map(|source| (BUILT_IN, source)));
         }
+        place += 1;
     }
+    extended::adopt(&mut classes);
     // The class the top-level statements are written in, which no name finds.
     let top = classes.len();
     classes.push(Declared {
@@ -210,6 +277,7 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
         members: &[],
         implements: Vec::new(),
         class: None,
+        anonymous: None,
         parent: None,
         enumeration: None,
         traits: Vec::new(),
@@ -230,6 +298,8 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
         called: Vec::new(),
         script: true,
         widened: HashSet::default(),
+        hook: None,
+        static_starts: Vec::new(),
         scoped: false,
         functions: statements
             .iter()
@@ -254,12 +324,29 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
         lambdas: Vec::new(),
         free: Vec::new(),
         writing_hook: None,
+        later: nested,
+        later_functions: Vec::new(),
     };
+    front.find_functions_within(statements)?;
     let mut body = Body { returns: Some((mir::Type::Mixed, None)), ..Body::default() };
     let mut written = Vec::new();
     declare_assigned(&mut body, statements);
     let shared = declare_shared_at_top(&mut body, statements, &mut written);
     front.top_level(&mut body, statements, &mut written)?;
+    let globals = body.names.iter().filter(|(name, local)| {
+        name.starts_with(b"$") && name.as_slice() != b"$this" && body.locals.get(local.0) == Some(&mir::Type::Mixed)
+    });
+    let globals: Vec<_> = globals.map(|(name, local)| (name[1..].to_vec(), *local)).collect();
+    // The array holds each global, so a register of its own would be a second holder of it.
+    if let Some(first) = statements.first()
+        && globals.len() > 1
+        && body.names.contains_key(GLOBALS)
+    {
+        return front.refuse(first, "`$GLOBALS` beside a variable of the script");
+    }
+    if !globals.is_empty() {
+        written.insert(0, mir::Statement::Global(globals));
+    }
     let variables = body.names.iter();
     let variables = variables.map(|(name, local)| (name.strip_prefix(b"$").unwrap_or(name).to_vec(), *local));
     let mut variables: Vec<_> = variables.collect();
@@ -270,11 +357,15 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
     let parameters = body.locals.len();
     let mut script = scripted(name.as_bytes(), parameters, body, written, end);
     script.parameters = 0;
-    let declared = front.functions.clone().into_iter();
+    let top_functions = front.functions.len() - front.later_functions.len();
+    let declared = front.functions.clone().into_iter().take(top_functions);
     let declared = declared.map(|held| (held.name.value.to_vec(), front.function_of(top, held.name.value))).collect();
+    let later_functions = front.later_functions.clone().into_iter();
+    let later_functions =
+        later_functions.map(|held| (held.name.value.to_vec(), front.function_of(top, held.name.value))).collect();
     // Code outside the text calls its classes by name, so each method is written whether or not the text calls it.
     let (mut made, mut methods) = (Vec::new(), Vec::new());
-    for class in 0..top {
+    for class in (0..front.classes.len()).filter(|&class| class != top) {
         front.declare_class(class, &mut made, &mut methods)?;
     }
     let held = front.classes.iter().take(top).filter(|held| held.unit == 0 && held.is_trait);
@@ -295,11 +386,30 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
         methods.push(Declaring { class, name, function: invoke, visibility: 0, instance: true, declared_by });
     }
     let caught = std::mem::take(&mut front.caught);
+    let mut later = Vec::new();
+    for class in front.later.clone() {
+        later.push(front.use_class(class)?);
+    }
+    script.body.splice(0..0, std::mem::take(&mut front.static_starts));
     functions.insert(0, script);
 
     let interfaces = front.interfaces().filter(|held| !held.name.is_empty());
     let interfaces = interfaces.map(|held| (held.name, held.above)).collect();
-    Ok(Script { classes, functions, declared, made, interfaces, traits, listed, methods, variables, shared, caught })
+    Ok(Script {
+        classes,
+        functions,
+        declared,
+        made,
+        interfaces,
+        traits,
+        listed,
+        methods,
+        variables,
+        shared,
+        caught,
+        later,
+        later_functions,
+    })
 }
 
 impl Front<'_> {
@@ -358,6 +468,89 @@ impl Front<'_> {
 
         Ok(Listed { class: self.classes[class].full.to_vec(), methods, statics })
     }
+}
+
+impl<'program> Front<'program> {
+    /// Whether the property starts as null: a text's, with no default, held as a value of any type. PHP throws where one
+    /// with a type is read before it is set, and a text reads null there.
+    pub(super) fn starts_null(&self, property: &Field<'_>) -> bool {
+        self.script && property.default.is_none() && property.kind.0 == mir::Type::Mixed
+    }
+
+    /// Each case's object holding its `name`, and its `value` where every case writes one out, or none for a class that
+    /// is no enum.
+    pub(super) fn case_fields(&self, declared: usize) -> Option<CaseFields> {
+        let cases = self.cases_of(declared);
+        if cases.is_empty() {
+            return None;
+        }
+        let value = |case: &EnumCase<'_>| match &case.item {
+            EnumCaseItem::Backed(item) => match item.value {
+                Expression::Literal(Literal::String(text)) => {
+                    text.value.map(|text| (mir::Type::Text, mir::CaseValue::Text(text.to_vec())))
+                }
+                Expression::Literal(Literal::Integer(number)) => number
+                    .value
+                    .and_then(|number| i64::try_from(number).ok())
+                    .map(|number| (mir::Type::Int, mir::CaseValue::Int(number))),
+                _ => None,
+            },
+            _ => None,
+        };
+        let values: Option<Vec<_>> = cases.iter().map(|case| value(case)).collect();
+        let property = |name: &[u8]| (name.to_vec(), 0, self.classes[declared].full.to_vec());
+        let mut fields = vec![mir::Type::Text];
+        let mut properties = vec![property(b"name")];
+        if let Some((kind, _)) = values.as_ref().and_then(|values| values.first()) {
+            fields.push(*kind);
+            properties.push(property(b"value"));
+        }
+        let held = cases.iter().enumerate().map(|(index, case)| {
+            let name = mir::CaseValue::Text(case.item.name().value.to_vec());
+            let value = values.as_ref().and_then(|values| values.get(index)).map(|(_, value)| value.clone());
+
+            std::iter::once(name).chain(value).collect()
+        });
+
+        Some((fields, held.collect(), properties))
+    }
+
+    /// Adds each function written anywhere but at the file's top to the functions, after those at the top.
+    fn find_functions_within(&mut self, statements: &'program [Statement<'program>]) -> Result<(), Unsupported> {
+        let mut within = Vec::new();
+        for statement in statements {
+            find_functions_within(Node::Statement(statement), &mut within);
+        }
+        for function in within {
+            if self
+                .functions
+                .iter()
+                .any(|held| held.name.value == function.name.value && held.span() == function.span())
+            {
+                continue;
+            }
+            if self.functions.iter().any(|held| held.name.value.eq_ignore_ascii_case(function.name.value)) {
+                return self.refuse(function, "A function declared in two places");
+            }
+            self.functions.push(function);
+            self.later_functions.push(function);
+        }
+
+        Ok(())
+    }
+
+    /// Declares the function written inside a block or a function, as its statement runs.
+    pub(super) fn declare_function_now(&self, node: &Function<'_>) -> Option<mir::Statement> {
+        let at = self.later_functions.iter().position(|held| held.span() == node.span())?;
+
+        Some(declaring(self.later.len() + at))
+    }
+
+    /// Declares the class written inside a block or a function, as its statement runs.
+    pub(super) fn declare_now(&self, node: &Class<'_>) -> Option<mir::Statement> {
+        let written = |class: &usize| self.classes[*class].class.is_some_and(|held| held.left_brace == node.left_brace);
+        self.later.iter().position(written).map(declaring)
+    }
 
     /// Writes what each method of a class the text declares runs.
     fn declare_class(
@@ -367,7 +560,9 @@ impl Front<'_> {
         methods: &mut Vec<Declaring>,
     ) -> Result<(), Unsupported> {
         let declared = &self.classes[class];
-        if declared.unit != 0 || (declared.class.is_none() && declared.enumeration.is_none()) {
+        // A class written in place of a built-in one is the text's to declare where no program compiled it.
+        let written = extended::built_in_of(declared.full).is_some() && !self.foreign.contains(&class);
+        if (declared.unit != 0 && !written) || (!declared.is_class() && declared.enumeration.is_none()) {
             return Ok(());
         }
         let has_objects = declared.class.is_some_and(|node| !node.modifiers.iter().any(Modifier::is_abstract));
@@ -412,7 +607,7 @@ impl Front<'_> {
             at = self.parent_of(held)?;
         }
 
-        Ok(())
+        self.declare_hooks(class, id, methods)
     }
 
     /// A script's `new` of a class it does not declare, which the program finds by its name while it runs.
@@ -517,6 +712,9 @@ impl Front<'_> {
                 Statement::Class(_) | Statement::Interface(_) | Statement::Function(_) => {}
                 Statement::Enum(_) | Statement::Trait(_) => {}
                 Statement::Use(_) | Statement::Declare(_) => {}
+                Statement::HaltCompiler(_) => break,
+                // A script's top-level variables are its globals already.
+                Statement::Global(_) => {}
                 Statement::Namespace(namespace) => {
                     self.top_level(body, namespace.statements().as_slice(), written)?;
                 }
@@ -535,11 +733,14 @@ impl Front<'_> {
         name: &[u8],
         arguments: &[&Expression<'_>],
     ) -> Result<Option<(mir::Expression, mir::Type)>, Unsupported> {
-        let Some(function) = self.functions.iter().copied().find(|one| one.name.value.eq_ignore_ascii_case(name))
-        else {
+        let at_top = self.functions.len() - self.later_functions.len();
+        let mut declared = self.functions.iter().copied().take(at_top);
+        let Some(function) = declared.find(|one| one.name.value.eq_ignore_ascii_case(name)) else {
             return Ok(None);
         };
         let parameters = &function.parameter_list.parameters;
+        let mut arguments = arguments.to_vec();
+        self.drop_unread(body, &mut arguments, parameters.len());
         if arguments.len() > parameters.len() {
             return self.refuse(expression, "A call with more arguments than parameters");
         }
@@ -563,6 +764,29 @@ impl Front<'_> {
         let id = self.function_of(top, function.name.value);
 
         Ok(Some((Self::written_back(body, from, mir::Expression::Call(id, passed)), mir::Type::Mixed)))
+    }
+
+    /// Drops the arguments past a text's `taken` parameters, where each one only reads a value.
+    pub(super) fn drop_unread(&self, body: &Body, arguments: &mut Vec<&Expression<'_>>, taken: usize) {
+        if self.script && arguments.get(taken..).is_some_and(|extra| extra.iter().all(|one| unread(body, one))) {
+            arguments.truncate(taken);
+        }
+    }
+
+    /// The arguments of a call without those [`Front::drop_unread`] drops.
+    pub(super) fn without_unread<'argument>(
+        &self,
+        body: &Body,
+        arguments: &'argument [Argument<'argument>],
+        taken: usize,
+    ) -> &'argument [Argument<'argument>] {
+        let only_read = |argument: &Argument<'_>| {
+            matches!(argument, Argument::Positional(one) if one.ellipsis.is_none() && unread(body, one.value))
+        };
+        match arguments.split_at_checked(taken) {
+            Some((kept, extra)) if self.script && extra.iter().all(only_read) => kept,
+            _ => arguments,
+        }
     }
 
     /// What a chain of entries and properties holds, or null where a step is not there, as `isset` and `??` read one.
@@ -614,6 +838,21 @@ impl Front<'_> {
     ) -> Result<mir::Expression, Unsupported> {
         let mut all = None;
         for value in values {
+            // An entry of a variable that is an array is looked up once, with no look along a chain.
+            if let Expression::ArrayAccess(access) = value
+                && let Expression::Variable(Variable::Direct(variable)) = access.array
+                && body.set.contains(variable.name)
+                && body.names.get(variable.name).is_some_and(|local| body.locals[local.0] == mir::Type::Array)
+            {
+                let array = Box::new(self.value_of(body, access.array, mir::Type::Array)?);
+                let key = Box::new(self.value_of(body, access.index, mir::Type::Mixed)?);
+                let set = mir::Expression::ArrayIsset(array, key);
+                all = Some(match all {
+                    Some(before) => mir::Expression::And(Box::new(before), Box::new(set)),
+                    None => set,
+                });
+                continue;
+            }
             let held = match self.look(body, value)? {
                 Some(held) => held,
                 None => self.value_of(body, value, mir::Type::Mixed)?,
@@ -627,6 +866,92 @@ impl Front<'_> {
         }
 
         Ok(all.unwrap_or(mir::Expression::Bool(true)))
+    }
+
+    /// Whether a script's `empty` of the value holds: it is not there, or it is false as a condition.
+    pub(super) fn script_empty(
+        &mut self,
+        body: &mut Body,
+        value: &Expression<'_>,
+    ) -> Result<mir::Expression, Unsupported> {
+        let held = match self.look(body, value)? {
+            Some(held) => held,
+            None => self.value_of(body, value, mir::Type::Mixed)?,
+        };
+        let truth = mir::Expression::Cast(mir::Type::Bool, Box::new(held));
+
+        Ok(mir::Expression::Unary(mir::Unary::Not, Box::new(truth)))
+    }
+
+    /// Makes each variable a `global` statement of the function's body names the global of its name, from the body's
+    /// start. It gives the other statements. A `global` after its variable is named is refused.
+    pub(super) fn leading_globals<'block, 'arena>(
+        &self,
+        body: &mut Body,
+        statements: &'block [Statement<'arena>],
+        written: &mut Vec<mir::Statement>,
+    ) -> Result<Vec<&'block Statement<'arena>>, Unsupported> {
+        let mut names = Vec::new();
+        let mut rest = Vec::with_capacity(statements.len());
+        let mut before = Vec::new();
+        // A generator's frame leaves at a `yield`, which gives no global back.
+        let pauses = statements.iter().any(|one| super::generator::yields(Node::Statement(one)));
+        for statement in statements {
+            let Statement::Global(global) = statement else {
+                super::scope::variables(Node::Statement(statement), &mut before);
+                rest.push(statement);
+                continue;
+            };
+            for variable in global.variables.iter() {
+                let Variable::Direct(variable) = variable else {
+                    return self.refuse(statement, "A `global` of a computed name");
+                };
+                if body.shared.contains_key(variable.name) || body.scope.is_some() {
+                    return self.refuse(statement, "A `global` held by reference");
+                }
+                if pauses {
+                    return self.refuse(statement, "A `global` in a generator");
+                }
+                if before.iter().any(|name| name == variable.name) {
+                    return self.refuse(statement, "A `global` of a variable the function has named");
+                }
+                let local = if let Some(local) = body.names.get(variable.name) {
+                    *local
+                } else {
+                    let local = body.temporary((mir::Type::Mixed, None));
+                    body.names.insert(variable.name.to_vec(), local);
+                    local
+                };
+                if body.locals.get(local.0) != Some(&mir::Type::Mixed) {
+                    return self.refuse(statement, "A `global` parameter");
+                }
+                body.set.remove(variable.name);
+                let name = variable.name.strip_prefix(b"$").unwrap_or(variable.name);
+                names.push((name.to_vec(), local));
+            }
+        }
+        let mut read = Vec::new();
+        for statement in statements {
+            super::scope::variables(Node::Statement(statement), &mut read);
+        }
+        if let Some(statement) = statements.first()
+            && read.iter().any(|name| name == GLOBALS)
+        {
+            if !names.is_empty() {
+                return self.refuse(statement, "`$GLOBALS` beside a `global`");
+            }
+            if pauses {
+                return self.refuse(statement, "`$GLOBALS` in a generator");
+            }
+            let local = body.temporary((mir::Type::Mixed, None));
+            body.names.insert(GLOBALS.to_vec(), local);
+            names.push((GLOBALS[1..].to_vec(), local));
+        }
+        if !names.is_empty() {
+            written.push(mir::Statement::Global(names));
+        }
+
+        Ok(rest)
     }
 
     /// A script's `unset` of a variable, or of an entry an array in a variable holds.
@@ -760,7 +1085,7 @@ impl Front<'_> {
         else {
             return Ok(None);
         };
-        if !self.script || self.class_at(class).is_some() {
+        if !self.script || self.class_at(class).is_some() || self.written_above(call.class).is_some() {
             return Ok(None);
         }
         let Some(unit) = self.classes.get(self.text).and_then(|declared| self.names.get(declared.unit)) else {
@@ -872,8 +1197,10 @@ impl Front<'_> {
             body.returned = self.script_classes(Some(&hint.hint))?;
         }
         let block = function.body.statements.as_slice();
+        body.named = function.name.value.to_vec();
         declare_assigned(&mut body, block);
         declare_shared(&mut body, block, &mut statements);
+        let block = self.leading_globals(&mut body, block, &mut statements)?;
         for statement in block {
             self.statement(&mut body, statement, &mut statements)?;
         }
@@ -916,6 +1243,9 @@ pub(super) fn scripted(
         body: statements,
     }
 }
+
+/// What the objects of an enum's cases are laid out as, their values and their properties.
+type CaseFields = (Vec<mir::Type>, Vec<Vec<mir::CaseValue>>, Vec<(Vec<u8>, u8, Vec<u8>)>);
 
 /// Adds the classes the type names, and gives whether it takes no other object.
 fn named_classes<'program>(

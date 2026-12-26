@@ -14,6 +14,7 @@ use mago_names::ResolvedNames;
 use mago_names::resolver::NameResolver;
 use mago_span::HasSpan;
 use mago_syntax::cst::Access;
+use mago_syntax::cst::AnonymousClass;
 use mago_syntax::cst::Argument;
 use mago_syntax::cst::ArgumentList;
 use mago_syntax::cst::ArrayElement;
@@ -61,8 +62,11 @@ use crate::mir::MixedOperator;
 use crate::mir::Type;
 use scope::Declares;
 
+mod anonymous;
 mod assign;
+mod callable;
 mod classes;
+mod cloning;
 mod closures;
 mod computed;
 mod constant;
@@ -75,12 +79,14 @@ mod interpolation;
 mod lambda;
 mod library;
 mod magic;
+mod matching;
 mod nested;
-mod operators;
+pub(crate) mod operators;
 mod parameters;
 mod reference;
 mod scope;
 mod script;
+mod set_hook;
 mod switch;
 mod unset;
 
@@ -88,6 +94,8 @@ pub use included::REST;
 pub use magic::EVALUATED;
 pub use script::Compiled;
 pub use script::Declaring;
+pub use script::Listed;
+pub use script::Made;
 pub use script::Script;
 use script::Writes;
 pub use script::lower_file;
@@ -148,6 +156,10 @@ pub fn lower(
         called: Vec::new(),
         script: false,
         widened: HashSet::default(),
+        later: Vec::new(),
+        later_functions: Vec::new(),
+        hook: None,
+        static_starts: Vec::new(),
         scoped: false,
         functions: Vec::new(),
         namespaces: Vec::new(),
@@ -192,6 +204,8 @@ struct Declared<'program> {
     implements: Vec<&'program [u8]>,
     /// The class's node, none for an interface.
     class: Option<&'program Class<'program>>,
+    /// The node of a `new class {}`.
+    anonymous: Option<&'program AnonymousClass<'program>>,
     /// The enum's node, none for a class and an interface.
     enumeration: Option<&'program Enum<'program>>,
     /// The class it extends.
@@ -200,6 +214,12 @@ struct Declared<'program> {
     traits: Vec<&'program [u8]>,
     /// Whether it is a trait, which has no node either.
     is_trait: bool,
+}
+
+impl Declared<'_> {
+    fn is_class(&self) -> bool {
+        self.class.is_some() || self.anonymous.is_some()
+    }
 }
 
 /// A file being read for its classes.
@@ -267,6 +287,7 @@ fn find<'program>(
             members,
             implements,
             class,
+            anonymous: None,
             enumeration,
             parent,
         });
@@ -429,6 +450,13 @@ struct Front<'program> {
     /// The variables of the function being written that hold values of more than one type.
     widened: HashSet<Vec<u8>>,
     script: bool,
+    /// The classes of a text that are declared as their statements run.
+    later: Vec<usize>,
+    later_functions: Vec<&'program mago_syntax::cst::Function<'program>>,
+    /// The property whose hook is being written.
+    hook: Option<Vec<u8>>,
+    /// What a text writes to its static properties before it runs, for those that start as no word holds.
+    static_starts: Vec<mir::Statement>,
     /// Whether the method being written runs text, so each of its variables holds a value of any type.
     scoped: bool,
     /// The functions a script declares, which its class of no name holds.
@@ -489,6 +517,8 @@ struct Body {
     shared: HashMap<Vec<u8>, mir::Local>,
     /// The writes of variables passed by reference, which follow the call that takes them.
     back: Vec<mir::Statement>,
+    /// The name of the script's function or method, which keys its `static` variables. A closure has none.
+    named: Vec<u8>,
 }
 
 impl Body {
@@ -723,7 +753,7 @@ impl<'program> Front<'program> {
             }
         };
         let mut held = self.used.iter().flat_map(|used| &used.properties);
-        if (self.runs_text || self.reflects) && held.any(|property| self.hooked(property).is_some()) {
+        if (self.runs_text || self.reflects) && held.any(|property| self.declared_hooks(property).is_some()) {
             return Err(self.unsupported("A property with hooks in a program that writes properties by name"));
         }
         let mut classes: Vec<mir::Class> = self
@@ -778,6 +808,9 @@ impl<'program> Front<'program> {
                 let properties = properties.collect();
 
                 let inherited = used.inherited.clone();
+                // A text reads an enum's case by name, so its object holds what a program asks a function for.
+                let held = self.script.then(|| self.case_fields(used.declared)).flatten();
+                let (fields, cases, properties) = held.unwrap_or((fields, cases, properties));
 
                 let parent = self.classes[used.declared].parent.and_then(|parent| self.class_named(parent));
                 let parent = parent.map_or_else(Vec::new, |parent| self.classes[parent].full.to_vec());
@@ -1032,6 +1065,21 @@ impl<'program> Front<'program> {
         self.class_named(full_name(self.names.get(unit)?, name))
     }
 
+    /// The class written in place of a built-in one, where the expression names the built-in and the class being
+    /// written extends it, so `ArrayIterator::next()` there is `parent::next()`.
+    fn written_above(&self, node: &Expression<'_>) -> Option<usize> {
+        let Expression::Identifier(name) = node else {
+            return None;
+        };
+        let unit = self.names.get(self.classes.get(self.text)?.unit)?;
+        let named = full_name(unit, name);
+        let named = named.strip_prefix(b"\\").unwrap_or(named);
+
+        self.closure(self.class).into_iter().filter(|&at| at != self.class).find(|&at| {
+            extended::built_in_of(self.classes[at].full).is_some_and(|built_in| built_in.eq_ignore_ascii_case(named))
+        })
+    }
+
     /// The class of an expression that names one, as `new` and `::` do.
     fn class_of_name(&self, node: &Expression<'_>) -> Result<usize, Unsupported> {
         match node {
@@ -1055,7 +1103,13 @@ impl<'program> Front<'program> {
             Some(Hint::Identifier(name)) if is_closure(name.value()) => Type::Mixed,
             Some(Hint::Identifier(name)) => match self.class_at(name) {
                 Some(class) => return Ok((Type::Object, Some(class))),
-                None if classes::is_std_class(name.value()) || classes::is_runtime_type(name.value()) => Type::Mixed,
+                // A text names classes PHP has of its own, such as `Generator`.
+                None if classes::is_std_class(name.value())
+                    || classes::is_runtime_type(name.value())
+                    || self.script =>
+                {
+                    Type::Mixed
+                }
                 None => return self.refuse(node, "A class that no file declares"),
             },
             None | Some(Hint::Mixed(_) | Hint::Never(_)) => Type::Mixed,
@@ -1436,6 +1490,7 @@ impl<'program> Front<'program> {
         let members = self.members_of(declared);
         let outer = self.enter((declared, declared));
         let mut fields = Vec::new();
+        let mut starting = Vec::new();
         for (text, member) in members {
             self.enter((declared, text));
             let ClassLikeMember::Property(Property::Plain(property)) = member else {
@@ -1462,6 +1517,11 @@ impl<'program> Front<'program> {
                     (Some(Expression::Literal(Literal::True(_))), Type::Bool) => (1, None),
                     (Some(Expression::Literal(Literal::Integer(integer))), Type::Int) => {
                         (integer.value.and_then(|value| i64::try_from(value).ok()).unwrap_or_default(), None)
+                    }
+                    (Some(default), _) if self.script => {
+                        let value = self.value_as(&mut Body::default(), default, kind, UNTOLD)?;
+                        starting.push((name, value));
+                        (0, None)
                     }
                     (Some(default), _) => (0, Some(self.value_as(&mut Body::default(), default, kind, UNTOLD)?)),
                     (None, _) => return self.refuse(member, "A static property with no first value"),
@@ -1494,13 +1554,20 @@ impl<'program> Front<'program> {
             properties.push(scope::started(declared_by));
         }
         let statics = Some(starts);
+        let id = mir::ClassId(self.used.len());
+        for (name, value) in starting {
+            if let Some(at) = properties.iter().position(|property| property.name == name) {
+                let set = mir::Expression::SetField(Box::new(mir::Expression::Statics(id)), id, at, Box::new(value));
+                self.static_starts.push(mir::Statement::Evaluate(set));
+            }
+        }
         self.used.push(Used { declared, properties, statics, first_values, inherited: Vec::new() });
 
         Ok(mir::ClassId(self.used.len() - 1))
     }
 
     fn is_interface(&self, declared: usize) -> bool {
-        self.classes[declared].class.is_none() && self.classes[declared].enumeration.is_none()
+        !self.classes[declared].is_class() && self.classes[declared].enumeration.is_none()
     }
 
     /// The cases of an enum, none for a class and an interface.
@@ -1662,7 +1729,7 @@ impl<'program> Front<'program> {
         if self.classes[declared].enumeration.is_some() {
             return Ok(Vec::new());
         }
-        if self.classes[declared].class.is_none() {
+        if !self.classes[declared].is_class() {
             return Err(self.unsupported("An object of an interface"));
         }
         let public = |modifiers: &[Modifier<'_>]| {
@@ -1718,6 +1785,9 @@ impl<'program> Front<'program> {
                             classes,
                         }));
                     }
+                }
+                ClassLikeMember::Property(Property::Hooked(property)) if self.script => {
+                    properties.push(Rc::new(self.hooked_field(member, property, declared_by)?));
                 }
                 ClassLikeMember::Property(Property::Hooked(property)) => {
                     if !self.takes_hooks(declared, property) {
@@ -1811,11 +1881,14 @@ impl<'program> Front<'program> {
         if self.classes[class].name.is_empty() {
             return if self.script { self.script_function(name) } else { self.free_function(class, name) };
         }
-        if name.starts_with(hooks::SET) {
-            return self.hook_function(class, name);
+        if name.starts_with(set_hook::SET_HOOK) {
+            return self.set_hook_function(class, name);
         }
         if name == scope::STATICS {
             return self.statics_start(class);
+        }
+        if name.starts_with(b"$") {
+            return self.hook_function(class, name);
         }
         if let Some(site) = name.strip_prefix(NEW) {
             return self.new_object(class, name, site);
@@ -1873,6 +1946,9 @@ impl<'program> Front<'program> {
         let MethodBody::Concrete(block) = &method.body else {
             return self.refuse(method, "A method with no body");
         };
+        if self.script {
+            body.named = method.name.value.to_vec();
+        }
         self.scoped = !self.script && scope::runs_text(Node::Method(method));
         if self.scoped {
             scope::open(&mut body, Node::Method(method), &mut statements);
@@ -1883,7 +1959,12 @@ impl<'program> Front<'program> {
         if !self.scoped {
             reference::declare_shared(&mut body, block.statements.as_slice(), &mut statements);
         }
-        for statement in block.statements.iter() {
+        let rest = if self.script {
+            self.leading_globals(&mut body, block.statements.as_slice(), &mut statements)?
+        } else {
+            block.statements.iter().collect()
+        };
+        for statement in rest {
             let before = statements.len();
             self.statement(&mut body, statement, &mut statements)?;
             for written in &statements[before..] {
@@ -1956,7 +2037,7 @@ impl<'program> Front<'program> {
                 }
                 // The constructor that runs checks the ones its own class declares.
                 let held = constructor.map(|(held, _)| self.use_class(held)).transpose()?;
-                if held.is_none_or(|held| index >= self.used[held.0].properties.len()) {
+                if !self.starts_null(&property) && held.is_none_or(|held| index >= self.used[held.0].properties.len()) {
                     return Err(self.unsupported("A property the constructor may leave unset"));
                 }
                 continue;
@@ -2021,7 +2102,11 @@ impl<'program> Front<'program> {
                     let set = mir::Expression::SetField(object, id, index, value);
                     statements.push(mir::Statement::Evaluate(set));
                 }
-                None if property.default.is_none() && !property.starts_null() && !self.may_be_unset(&property) => {
+                None if property.default.is_none()
+                    && !property.starts_null()
+                    && !self.may_be_unset(&property)
+                    && !self.starts_null(&property) =>
+                {
                     body.unset.insert(index);
                 }
                 None => {}
@@ -2086,9 +2171,15 @@ impl<'program> Front<'program> {
         statement: &Statement<'_>,
         written: &mut Vec<mir::Statement>,
     ) -> Result<(), Unsupported> {
+        if self.script {
+            written.push(mir::Statement::Line(mir::Site { file: self.file.to_owned(), line: self.line_of(statement) }));
+        }
         match statement {
+            Statement::Static(declared) if self.script => self.declare_static(body, declared, written)?,
             Statement::Block(block) => written.append(&mut self.statements(body, block.statements.as_slice())?),
             Statement::Noop(_) => {}
+            Statement::Class(node) if self.script => written.extend(self.declare_now(node)),
+            Statement::Function(node) if self.script => written.extend(self.declare_function_now(node)),
             Statement::Constant(constant) => written.extend(self.declared_constants(body, constant)?),
             Statement::Unset(unset) if unset.values.iter().all(|value| self.loose_property(body, value)) => {
                 for value in unset.values.iter() {
@@ -2181,6 +2272,11 @@ impl<'program> Front<'program> {
                 body.set = before;
                 written.push(mir::Statement::Loop { condition, body: turn, step: Vec::new(), test_first: true });
             }
+            Statement::DoWhile(r#do) => {
+                let turn = self.statements(body, std::slice::from_ref(r#do.statement))?;
+                let condition = self.truth(body, r#do.condition)?;
+                written.push(mir::Statement::Loop { condition, body: turn, step: Vec::new(), test_first: false });
+            }
             Statement::For(r#for) => {
                 for initialization in r#for.initializations.iter() {
                     written.push(self.effect(body, initialization)?);
@@ -2214,8 +2310,10 @@ impl<'program> Front<'program> {
                 }
                 written.push(echoed(mir::Expression::Text(text.to_vec())));
             }
-            Statement::Break(r#break) if r#break.level.is_none() => written.push(mir::Statement::Break(0)),
-            Statement::Continue(r#continue) if r#continue.level.is_none() => written.push(mir::Statement::Continue(0)),
+            Statement::Break(out) => written.push(mir::Statement::Break(self.loops_out(statement, out.level)?)),
+            Statement::Continue(on) => written.push(mir::Statement::Continue(self.loops_out(statement, on.level)?)),
+            Statement::Goto(goto) if self.script => written.push(mir::Statement::Goto(goto.label.value.to_vec())),
+            Statement::Label(label) if self.script => written.push(mir::Statement::Label(label.name.value.to_vec())),
             _ => return self.refuse(statement, "This statement"),
         }
 
@@ -2339,7 +2437,7 @@ impl<'program> Front<'program> {
     fn tags(&mut self, caught: usize) -> Result<Vec<u64>, Unsupported> {
         let mut tags = Vec::new();
         for declared in 0..self.classes.len() {
-            if self.classes[declared].class.is_some() && self.closure(declared).contains(&caught) {
+            if self.classes[declared].is_class() && self.closure(declared).contains(&caught) {
                 let id = self.use_class(declared)?;
                 tags.push(mir::Exception::tag_of(id));
             }
@@ -2532,7 +2630,7 @@ impl<'program> Front<'program> {
         let class = self.class_of_name(access.class)?;
         // A class shares the static properties of the class it extends, unless it declares them again.
         for held in self.closure(class) {
-            if self.classes[held].class.is_none() {
+            if !self.classes[held].is_class() {
                 continue;
             }
             let id = self.use_statics(held)?;
@@ -2571,7 +2669,7 @@ impl<'program> Front<'program> {
             }
             Expression::Access(access) => {
                 let (object, class, index, property) = self.property(body, access)?;
-                if self.hooked(&property).is_some() {
+                if self.declared_hooks(&property).is_some() {
                     return self.refuse(array, "A write into an array that a property with hooks holds");
                 }
                 if !matches!(property.kind.0, Type::Array | Type::Mixed) || body.unset.contains(&index) {
@@ -2732,6 +2830,15 @@ impl<'program> Front<'program> {
             Expression::Instantiation(new) => {
                 return Ok(mir::Statement::Evaluate(self.instantiation(body, expression, new)?.0));
             }
+            Expression::AnonymousClass(node) if self.script => {
+                return Ok(mir::Statement::Evaluate(self.anonymous_object(body, expression, node)?.0));
+            }
+            Expression::Clone(clone) if self.script => {
+                return Ok(mir::Statement::Evaluate(self.cloned(body, expression, clone)?));
+            }
+            Expression::Match(matched) if self.script => {
+                return Ok(mir::Statement::Evaluate(self.matched(body, matched)?));
+            }
             Expression::Yield(yielded) if self.script => {
                 return Ok(mir::Statement::Evaluate(self.yielded(body, yielded)?.0));
             }
@@ -2789,7 +2896,9 @@ impl<'program> Front<'program> {
                     AssignmentOperator::Modulo(_) => Some(Some(mir::Binary::Remainder)),
                     AssignmentOperator::Concat(_) => Some(None),
                     AssignmentOperator::Exponentiation(_) => Some(Some(mir::Binary::Power)),
-                    _ => match operators::bitwise_assignment(&assignment.operator) {
+                    _ => match operators::bitwise_assignment(&assignment.operator)
+                        .or_else(|| operators::assigned_of(&assignment.operator).filter(|_| self.script))
+                    {
                         Some(operator) => Some(Some(operator)),
                         None => return self.refuse(expression, "This assignment"),
                     },
@@ -2819,9 +2928,10 @@ impl<'program> Front<'program> {
             Expression::UnaryPrefix(unary) => match unary.operator {
                 UnaryPrefixOperator::PreIncrement(_) => (unary.operand, Some(Some(mir::Binary::Add)), None),
                 UnaryPrefixOperator::PreDecrement(_) => (unary.operand, Some(Some(mir::Binary::Subtract)), None),
-                _ => return self.refuse(expression, "A statement of this expression"),
+                UnaryPrefixOperator::ErrorControl(_) if self.script => return self.effect(body, unary.operand),
+                _ => return self.dropped(body, expression),
             },
-            _ => return self.refuse(expression, "A statement of this expression"),
+            _ => return self.dropped(body, expression),
         };
         if let Some(written) = self.loose_write(body, target, operator, value)? {
             return Ok(written);
@@ -3042,6 +3152,9 @@ impl<'program> Front<'program> {
         lhs: Value,
         rhs: Value,
     ) -> Result<Value, Unsupported> {
+        if self.script && operators::loose(operator) {
+            return self.loose_operator(node, operator, lhs, rhs);
+        }
         if !matches!(
             operator,
             mir::Binary::Add | mir::Binary::Subtract | mir::Binary::Multiply | mir::Binary::Remainder
@@ -3134,9 +3247,17 @@ impl<'program> Front<'program> {
 
                     return Ok((read, Type::Mixed));
                 }
-                let array = Box::new(self.value_of(body, access.array, Type::Array)?);
+                // A script reads an entry of a value of any type, as of a `string`.
+                let array = if self.script {
+                    match self.value(body, access.array)? {
+                        (value, Type::Array | Type::Mixed) => value,
+                        (value, kind) => boxed(kind, value),
+                    }
+                } else {
+                    self.value_of(body, access.array, Type::Array)?
+                };
                 let key = Box::new(self.value_of(body, access.index, Type::Mixed)?);
-                Ok((mir::Expression::ArrayGet(array, key), Type::Mixed))
+                Ok((mir::Expression::ArrayGet(Box::new(array), key), Type::Mixed))
             }
             // The text runs in the interpreter, which a program that evals links.
             Expression::Construct(Construct::Eval(eval)) => {
@@ -3158,6 +3279,9 @@ impl<'program> Front<'program> {
             }
             Expression::Construct(Construct::RequireOnce(require)) => {
                 self.included(body, expression, require.value, "sharp_require", true)
+            }
+            Expression::Construct(Construct::Empty(empty)) if self.script => {
+                Ok((self.script_empty(body, empty.value)?, Type::Bool))
             }
             Expression::Construct(Construct::Isset(isset)) => {
                 if self.script {
@@ -3239,8 +3363,10 @@ impl<'program> Front<'program> {
                 UnaryPrefixOperator::BoolCast(..) | UnaryPrefixOperator::BooleanCast(..) => {
                     Ok((self.truth(body, unary.operand)?, Type::Bool))
                 }
+                _ if self.script => self.loose_unary(body, expression, unary),
                 _ => self.refuse(expression, "This operator"),
             },
+            Expression::UnaryPostfix(unary) if self.script => self.stepped(body, expression, unary.operand, false),
             Expression::Binary(binary) => self.binary(body, binary),
             Expression::Conditional(ternary) => {
                 let Some(then) = ternary.then else {
@@ -3269,6 +3395,10 @@ impl<'program> Front<'program> {
                 (_, None) => self.refuse(expression, "A value of a method that gives none"),
             },
             Expression::Instantiation(new) => self.instantiation(body, expression, new),
+            Expression::PartialApplication(partial) if self.script => self.callable(body, expression, partial),
+            Expression::AnonymousClass(node) if self.script => self.anonymous_object(body, expression, node),
+            Expression::Clone(clone) if self.script => Ok((self.cloned(body, expression, clone)?, Type::Mixed)),
+            Expression::Match(matched) if self.script => Ok((self.matched(body, matched)?, Type::Mixed)),
             Expression::CompositeString(string) => self.interpolated(body, expression, string),
             Expression::Yield(yielded) if self.script => self.yielded(body, yielded),
             // The key of `$a[k]` inside a string, where a name stands for its own text.
@@ -3311,6 +3441,12 @@ impl<'program> Front<'program> {
         body: &mut Body,
         expression: &Expression<'_>,
     ) -> Result<(mir::Expression, Option<Kind>), Unsupported> {
+        if let Expression::Call(Call::StaticMethod(call)) = expression
+            && self.script
+            && computed::held_by_value(call.class)
+        {
+            return Ok((self.computed_static_call(body, expression, call)?, Some((Type::Mixed, None))));
+        }
         if let Some(called) = self.foreign_static(body, expression)? {
             return Ok(called);
         }
@@ -3325,9 +3461,13 @@ impl<'program> Front<'program> {
                 (Some(object), class, &call.method, &call.argument_list)
             }
             Expression::Call(Call::StaticMethod(call)) => {
-                if let Some(made) = self.built_in_static(body, call)? {
+                let written = self.written_above(call.class);
+                if written.is_none()
+                    && let Some(made) = self.built_in_static(body, call)?
+                {
                     return Ok((made, Some((Type::Mixed, None))));
                 }
+                above = written.is_some();
                 let class = match call.class {
                     Expression::Parent(_) => {
                         above = true;
@@ -3340,7 +3480,10 @@ impl<'program> Front<'program> {
                     Expression::Static(_) if !self.one_method_below(&call.method) => {
                         return self.refuse(expression, "`static` in a class that another extends");
                     }
-                    named => self.class_of_name(named)?,
+                    named => match written {
+                        Some(written) => written,
+                        None => self.class_of_name(named)?,
+                    },
                 };
                 (None, class, &call.method, &call.argument_list)
             }
@@ -3538,6 +3681,7 @@ impl<'program> Front<'program> {
             return Ok(values);
         }
         let declared = method.map(|(_, method)| &method.parameter_list);
+        let arguments = self.without_unread(body, arguments, parameters.len());
         let arguments = self.placed(node, declared, parameters.len(), arguments)?;
         let mut values = Vec::with_capacity(parameters.len());
         for (position, (argument, kind)) in arguments.into_iter().zip(parameters).enumerate() {
@@ -3591,16 +3735,28 @@ impl<'program> Front<'program> {
             return Ok(called);
         }
         let class = self.class_of_name(new.class)?;
-        let id = self.use_class(class)?;
         if self.classes[class].class.is_some_and(|node| node.modifiers.iter().any(Modifier::is_abstract)) {
             return self.refuse(expression, "An object of an abstract class");
         }
+        let written = new.argument_list.as_ref().map_or(&[][..], |list| list.arguments.as_slice());
+
+        self.object_of(body, expression, class, written)
+    }
+
+    /// A new object of the class, whose constructor the arguments are passed to.
+    fn object_of(
+        &mut self,
+        body: &mut Body,
+        expression: &Expression<'_>,
+        class: usize,
+        written: &[Argument<'_>],
+    ) -> Result<Value, Unsupported> {
+        let id = self.use_class(class)?;
         let method = self.method_of(class, CONSTRUCTOR);
         let parameters = match method {
             Some((held, method)) => self.signature(held, method)?.0,
             None => Vec::new(),
         };
-        let written = new.argument_list.as_ref().map_or(&[][..], |list| list.arguments.as_slice());
         let from = body.back.len();
         let arguments = self.passed(body, expression, written, &parameters, method)?;
         self.made.insert(class);
@@ -3915,6 +4071,10 @@ impl<'program> Front<'program> {
             (value, kind @ (Type::Mixed | Type::Float | Type::Bool)) => {
                 Ok(mir::Expression::Cast(Type::Text, Box::new(boxed(kind, value))))
             }
+            // A script's object gives its own text while it runs.
+            (value, Type::Object) if self.script => {
+                Ok(mir::Expression::Cast(Type::Text, Box::new(boxed(Type::Object, value))))
+            }
             _ => self.refuse(node, "A value of this type as text"),
         }
     }
@@ -3951,7 +4111,8 @@ impl<'program> Front<'program> {
                 };
                 return Ok((joined, Type::Bool));
             }
-            BinaryOperator::Spaceship(_) | BinaryOperator::Exponentiation(_) | BinaryOperator::LowXor(_) => {
+            BinaryOperator::LowXor(_) => return self.other_operator(body, binary),
+            BinaryOperator::Spaceship(_) | BinaryOperator::Exponentiation(_) if !self.script => {
                 return self.other_operator(body, binary);
             }
             BinaryOperator::StringConcat(_) => {
@@ -3970,13 +4131,18 @@ impl<'program> Front<'program> {
             BinaryOperator::LessThanOrEqual(_) => mir::Binary::LessOrEqual,
             BinaryOperator::GreaterThan(_) => mir::Binary::Greater,
             BinaryOperator::GreaterThanOrEqual(_) => mir::Binary::GreaterOrEqual,
-            _ => match operators::bitwise_operator(&binary.operator) {
+            _ => match operators::bitwise_operator(&binary.operator)
+                .or_else(|| operators::binary_of(&binary.operator).filter(|_| self.script))
+            {
                 Some(operator) => operator,
                 None => return self.refuse(binary, "This operator"),
             },
         };
         let lhs = self.value(body, binary.lhs)?;
         let rhs = self.value(body, binary.rhs)?;
+        if self.script && operators::loose(operator) {
+            return self.loose_operator(binary, operator, lhs, rhs);
+        }
         if operators::bitwise_operator(&binary.operator).is_some() {
             return self.bitwise(binary, operator, lhs, rhs);
         }
