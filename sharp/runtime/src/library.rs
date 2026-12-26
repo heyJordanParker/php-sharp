@@ -597,7 +597,17 @@ const FUNCTIONS: &[(&str, Function)] = &[
     }),
     ("fread($stream, int $length)", |a| {
         let length = usize::try_from(int(at(a, 1))).ok().filter(|&length| length > 0);
-        let read = streamed(a, "fread", |open| length.map(|length| open.fread(length)))?;
+        let read = streamed(a, "fread", |open| {
+            // A socket that gave nothing in time answers false.
+            let read = length.map(|length| open.fread(length));
+            let failed = open.timed_out() && read.as_ref().is_some_and(Vec::is_empty);
+
+            (read, failed)
+        })?;
+        let (read, failed) = read;
+        if failed {
+            return Ok(Mixed::Bool(false));
+        }
         let why = "fread(): Argument #2 ($length) must be greater than 0";
 
         read.map(written).ok_or_else(|| (b"ValueError".as_slice(), why.to_owned()))
