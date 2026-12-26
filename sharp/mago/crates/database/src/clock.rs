@@ -181,10 +181,6 @@ pub struct ThreadClock(#[cfg(target_os = "macos")] libc::mach_port_t, #[cfg(not(
 #[cfg(unix)]
 impl ThreadClock {
     /// The clock of the calling thread.
-    ///
-    /// # Panics
-    ///
-    /// Panics when the system gives the thread no CPU clock.
     #[cfg(target_os = "macos")]
     #[must_use]
     pub fn of_this_thread() -> Self {
@@ -194,6 +190,11 @@ impl ThreadClock {
         Self(unsafe { libc::pthread_mach_thread_np(thread) })
     }
 
+    /// The clock of the calling thread.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the system gives the thread no CPU clock.
     #[cfg(not(target_os = "macos"))]
     #[must_use]
     pub fn of_this_thread() -> Self {
@@ -232,6 +233,10 @@ impl ThreadClock {
     }
 
     /// The CPU time the thread has used, in user and system mode.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the thread's CPU clock can't be read, as of a thread that ended.
     #[cfg(not(target_os = "macos"))]
     #[must_use]
     pub fn time(self) -> Duration {
