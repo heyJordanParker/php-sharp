@@ -542,12 +542,12 @@ fn post(held: &Held, value: &Mixed) -> Result<bool, Refused> {
                 };
                 let name = CString::new(name).unwrap_or_default();
                 let data = bytes(&value);
-                // SAFETY: the part belongs to `mime`, and libcurl copies the name and the data.
-                unsafe {
-                    let part = (held.curl.mime_part)(mime);
-                    (held.curl.mime_name)(part, name.as_ptr());
-                    (held.curl.mime_data)(part, data.as_ptr().cast(), data.len());
-                }
+                // SAFETY: `mime` is this call's own.
+                let part = unsafe { (held.curl.mime_part)(mime) };
+                // SAFETY: the part belongs to `mime`, and libcurl copies the name.
+                unsafe { (held.curl.mime_name)(part, name.as_ptr()) };
+                // SAFETY: as above, with the data's length.
+                unsafe { (held.curl.mime_data)(part, data.as_ptr().cast(), data.len()) };
             }
             let code = held.set_pointer(SET_MIME, mime);
             let old = held.mime.replace(mime);
@@ -653,14 +653,14 @@ fn escaped(a: &[Mixed], function: &str, unescape: bool) -> Given {
         return Ok(Mixed::Bool(false));
     };
     let mut written_length = 0;
-    // SAFETY: the handle is open, and the text holds its length. A length of 0 asks libcurl to count up to a zero byte.
-    let given = unsafe {
-        let start = if length == 0 { c"".as_ptr() } else { text.as_ptr().cast() };
-        if unescape {
-            (held.curl.unescape)(held.easy, start, length, &raw mut written_length)
-        } else {
-            (held.curl.escape)(held.easy, start, length)
-        }
+    // A length of 0 asks libcurl to count up to a zero byte.
+    let start = if length == 0 { c"".as_ptr() } else { text.as_ptr().cast() };
+    let given = if unescape {
+        // SAFETY: the handle is open, and the text holds its length.
+        unsafe { (held.curl.unescape)(held.easy, start, length, &raw mut written_length) }
+    } else {
+        // SAFETY: as above.
+        unsafe { (held.curl.escape)(held.easy, start, length) }
     };
     if given.is_null() {
         return Ok(Mixed::Bool(false));
