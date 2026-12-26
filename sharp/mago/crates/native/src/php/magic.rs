@@ -6,6 +6,7 @@ use mago_syntax::cst::MagicConstant;
 use mago_syntax::cst::Statement;
 
 use super::Front;
+use super::guarded;
 use crate::constants;
 use crate::constants::Constant;
 use crate::front::Unsupported;
@@ -41,7 +42,7 @@ impl Front<'_> {
         let held = self.classes.get(self.text);
         let file = held.map_or(self.file, |held| held.file);
         let text = |value: &[u8]| (mir::Expression::Text(value.to_vec()), mir::Type::Text);
-        let class = self.classes.get(self.class).map_or(&[][..], |class| class.full);
+        let class = self.classes.get(self.class).map_or(&[][..], |class| guarded::shown(class.full));
         let at = constant.span().start.offset;
         let around = |start: u32, end: u32| start <= at && at < end;
 
@@ -68,7 +69,7 @@ impl Front<'_> {
             MagicConstant::Class(_) => text(class),
             MagicConstant::Trait(_) => {
                 let written_in_trait = self.text != self.class;
-                let name = held.filter(|_| written_in_trait).map_or(&[][..], |held| held.full);
+                let name = held.filter(|_| written_in_trait).map_or(&[][..], |held| guarded::shown(held.full));
 
                 text(name)
             }
@@ -87,7 +88,7 @@ impl Front<'_> {
                 });
                 match (method, function) {
                     (Some(method), _) if matches!(constant, MagicConstant::Method(_)) => {
-                        let class = held.map_or(&[][..], |held| held.full);
+                        let class = held.map_or(&[][..], |held| guarded::shown(held.full));
                         text(&[class, b"::", method].concat())
                     }
                     (Some(method), _) => text(method),

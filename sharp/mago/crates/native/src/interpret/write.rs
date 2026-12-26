@@ -388,6 +388,7 @@ impl Writer<'_> {
                 | "sharp_to_object"
                 | "sharp_std_class_new"
                 | "sharp_declare"
+                | "sharp_bind_class"
                 | "sharp_unpack"
                 | "sharp_iterable"
                 | "sharp_unset_path"
@@ -1339,6 +1340,7 @@ impl Writer<'_> {
                 | "sharp_to_object"
                 | "sharp_std_class_new"
                 | "sharp_declare"
+                | "sharp_bind_class"
                 | "sharp_unpack"
                 | "sharp_iterable"
                 | "sharp_unset_path"
@@ -1371,6 +1373,7 @@ impl Writer<'_> {
                     "sharp_to_object" => By::ToObject,
                     "sharp_std_class_new" => By::StdClass,
                     "sharp_declare" => By::Declare,
+                    "sharp_bind_class" => By::Bind,
                     "sharp_unpack" => By::Unpack,
                     "sharp_iterable" => By::Iterable,
                     "sharp_unset_path" => By::Unset,
@@ -1393,6 +1396,7 @@ impl Writer<'_> {
                     | By::ToObject
                     | By::StdClass
                     | By::Declare
+                    | By::Bind
                     | By::Unpack
                     | By::Iterable
                     | By::Unset
