@@ -1529,7 +1529,10 @@ function native_entry(array $file, array $claims): ?array
 
     if ($below) {
         // Outcome stands in a namespace of its own, since App and a namespace below it can't import each other.
-        $contents = preg_replace('~^namespace [\w.]+;~m', '$0 import App.Records.Outcome;', $contents, 1);
+        $contents = str_replace('import App.Outcome;', 'import App.Records.Outcome;', $contents);
+        if (!str_contains($contents, 'import App.Records.Outcome;')) {
+            $contents = preg_replace('~^namespace [\w.]+;~m', '$0 import App.Records.Outcome;', $contents, 1);
+        }
         $launcher = "namespace App;\n\nimport " . str_replace('\\', '.', $file['entry']) . ";\n\n"
             . "public class Commands\n{\n    public void main()\n    {\n        new $class().run();\n    }\n}\n";
 
@@ -1645,10 +1648,11 @@ function native(string $root, string $runtime, string $system, string $sharp): i
             continue;
         }
         $files[$entries[0]] = $entry;
+        if (isset($entry['launcher'])) {
+            $files = array_map(static fn (array $file): array => ['contents' => str_replace('import App.Outcome;', 'import App.Records.Outcome;', $file['contents'])] + $file, $files);
+        }
         $folder = "$work/$id";
         write_project($root, $folder, native_harness($root, $harness, $files), $files);
-        // The compiler writes each call of this class's `value` as a record, which the harness's PHP class does on the
-        // engine.
         $records = 'App.Outcome';
         if (isset($entry['launcher'])) {
             $records = 'App.Records.Outcome';
