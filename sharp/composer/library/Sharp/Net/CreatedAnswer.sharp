@@ -1,0 +1,9 @@
+namespace Sharp.Net;
+
+/// What Routes reads of a Created<T>, whatever its T is.
+internal interface CreatedAnswer
+{
+    Any? body { get; }
+
+    string location { get; }
+}

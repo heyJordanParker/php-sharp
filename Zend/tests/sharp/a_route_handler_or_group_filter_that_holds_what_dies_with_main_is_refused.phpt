@@ -19,13 +19,13 @@ public class Web
 {$main}
     }
 
-    public HttpResponse show(HttpContext context, AdminRoute route) => HttpResponse.text("admin");
+    public HttpResponse show(AdminRoute route) => HttpResponse.text("admin");
 
     public async HttpResponse signedIn(HttpContext context, Function<Async<HttpResponse>(HttpContext)> next) =>
         await next(context);
 
-    public Function<HttpResponse(HttpContext, OrderRoute)> pick() =>
-        (HttpContext c, OrderRoute route) => HttpResponse.text("picked");
+    public Function<HttpResponse(OrderRoute)> pick() =>
+        (OrderRoute route) => HttpResponse.text("picked");
 
     public Function<Async<HttpResponse>(HttpContext, Function<Async<HttpResponse>(HttpContext)>)> pickFilter() =>
         (HttpContext c, Function<Async<HttpResponse>(HttpContext)> next) => next(c);
@@ -35,13 +35,12 @@ SHARP;
 $crud = <<<'SHARP'
 namespace App;
 
-import Sharp.Net.HttpContext;
 import Sharp.Net.HttpResponse;
 import Sharp.Net.Routes;
 
 public class Crud
 {
-    public Routes map(Routes routes, Function<HttpResponse(HttpContext, OrderRoute)> handler) =>
+    public Routes map(Routes routes, Function<HttpResponse(OrderRoute)> handler) =>
         routes.get(Paths.order, handler);
 }
 
@@ -62,12 +61,12 @@ SHARP;
 $cases = [
     'route-captures-a-local' => <<<'SHARP'
         const region = "eu";
-        new Routes(context).get(Paths.order, (HttpContext c, OrderRoute route) => HttpResponse.text(region));
+        new Routes(context).get(Paths.order, (OrderRoute route) => HttpResponse.text(region));
 SHARP,
     'route-handler-a-method-returns' => <<<'SHARP'
         new Routes(context).get(Paths.order, this.pick());
 SHARP,
-    'route-handler-a-parameter' => '        new Crud().map(new Routes(context), (HttpContext c, OrderRoute route) => HttpResponse.text("crud"));',
+    'route-handler-a-parameter' => '        new Crud().map(new Routes(context), (OrderRoute route) => HttpResponse.text("crud"));',
     'filter-captures-a-local' => <<<'SHARP'
         const role = "admin";
         new Routes(context).group("/admin", (HttpContext c, Function<Async<HttpResponse>(HttpContext)> next) => role.length() > 0 ? next(c) : HttpResponse.statusCode(403), (Routes admin) => admin.get(Paths.admin, this.show));
@@ -78,7 +77,7 @@ SHARP,
     'written-at-the-route' => <<<'SHARP'
         new Routes(context)
             .group("/admin", this.signedIn, (Routes admin) => admin.get(Paths.admin, this.show))
-            .get(Paths.order, (HttpContext c, OrderRoute route) => HttpResponse.text(`order ${route.id}`));
+            .get(Paths.order, (OrderRoute route) => HttpResponse.text(`order ${route.id}`));
 SHARP,
 ];
 foreach ($cases as $name => $main) {
@@ -101,7 +100,7 @@ foreach ($cases as $name => $main) {
 ?>
 --EXPECT--
 route-captures-a-local
-error - invalid-argument: The handler of `Paths.order` captures `main`'s local `region`, which is gone once `main` returns. Read it in the handler from `context`, or from a service.
+error - invalid-argument: The handler of `Paths.order` captures `main`'s local `region`, which is gone once `main` returns. Read it in the handler from a service.
 route-handler-a-method-returns
 error - invalid-argument: The handler of `Paths.order` is the value `this.pick()` returns, which the compiler can't call after `main`. Name the method, as `this.orders.show`.
 route-handler-a-parameter

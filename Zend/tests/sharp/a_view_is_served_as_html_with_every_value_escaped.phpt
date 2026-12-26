@@ -79,7 +79,7 @@ public class Web
     {
         new Routes(context).get(
             new RoutePath<OrdersRoute>("/orders"),
-            (HttpContext c, OrdersRoute route) => HttpResponse.html(new OrderList(orders: [
+            (OrdersRoute route) => HttpResponse.html(new OrderList(orders: [
                 new Order("A-1", "Ada"),
                 new Order("A-2", "<b>Bob</b>"),
             ])),

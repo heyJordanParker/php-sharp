@@ -63,7 +63,7 @@ public class Web
     private async HttpResponse through(HttpContext context, Function<Async<HttpResponse>(HttpContext)> next) =>
         await next(context);
 
-    private HttpResponse done(HttpContext context, NoValues route) => HttpResponse.text("done");
+    private HttpResponse done(NoValues route) => HttpResponse.text("done");
 }
 
 SHARP,

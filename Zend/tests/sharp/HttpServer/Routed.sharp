@@ -15,6 +15,7 @@ import Sharp.Time.Duration;
 public class Routed
 {
     public Routed(
+        private HttpContext context,
         private Authorize authorize,
         private Orders orders,
         private Authentication authentication,
@@ -27,14 +28,14 @@ public class Routed
         new Routes(context)
             .group("/orders", this.signedIn, (Routes orders) => orders.get(Paths.order, this.orders.show))
             .group("/admin", this.adminsOnly, (Routes admin) => admin.get(Paths.admin, this.account))
-            .group("/cross", this.cors, (Routes cross) => cross.post(Paths.crossOrders, (
-                HttpContext c,
-                HealthRoute route,
-            ) => HttpResponse.text("made", 201)))
-            .group("/limited", this.limit, (Routes limited) => limited.get(Paths.limitedPing, (
-                HttpContext c,
-                HealthRoute route,
-            ) => HttpResponse.text("pong")))
+            .group("/cross", this.cors, (Routes cross) => cross.post(
+                Paths.crossOrders,
+                (HealthRoute route) => HttpResponse.text("made", 201),
+            ))
+            .group("/limited", this.limit, (Routes limited) => limited.get(
+                Paths.limitedPing,
+                (HealthRoute route) => HttpResponse.text("pong"),
+            ))
             .get(Paths.invoice, this.invoice)
             .get(Paths.signIn, this.signIn)
             .get(Paths.signInGuest, this.signInGuest)
@@ -46,7 +47,7 @@ public class Routed
             .get(Paths.go, this.go)
             .get(Paths.link, this.link)
             .get(Paths.about, this.slug, defaults: ["slug": "about"])
-            .get(Paths.health, (HttpContext c, HealthRoute route) => HttpResponse.text("ok"));
+            .get(Paths.health, (HealthRoute route) => HttpResponse.text("ok"));
     }
 
     public async HttpResponse signedIn(HttpContext context, Function<Async<HttpResponse>(HttpContext)> next) =>
@@ -58,40 +59,40 @@ public class Routed
     public async HttpResponse limit(HttpContext context, Function<Async<HttpResponse>(HttpContext)> next) =>
         await this.limits.limit(context, next, `limited:${context.request.remoteAddress}`, 5, Duration.ofMinutes(1));
 
-    public HttpResponse signIn(HttpContext context, HealthRoute route)
+    public HttpResponse signIn(HealthRoute route)
     {
-        this.authentication.signIn(context, "ada");
+        this.authentication.signIn(this.context, "ada");
 
         return HttpResponse.text("signed in");
     }
 
-    public HttpResponse signInGuest(HttpContext context, HealthRoute route)
+    public HttpResponse signInGuest(HealthRoute route)
     {
-        this.authentication.signIn(context, "bob");
+        this.authentication.signIn(this.context, "bob");
 
         return HttpResponse.text("signed in");
     }
 
-    public HttpResponse signOut(HttpContext context, HealthRoute route)
+    public HttpResponse signOut(HealthRoute route)
     {
-        this.authentication.signOut(context);
+        this.authentication.signOut(this.context);
 
         return HttpResponse.text("signed out");
     }
 
-    public HttpResponse go(HttpContext context, OrderRoute route) =>
+    public HttpResponse go(OrderRoute route) =>
         HttpResponse.redirect(Paths.order.path(new OrderRoute(route.id)));
 
-    public HttpResponse link(HttpContext context, HealthRoute route) =>
+    public HttpResponse link(HealthRoute route) =>
         HttpResponse.text(Paths.user.path(new CreateUser("a b@c", 7)));
 
-    public HttpResponse slug(HttpContext context, SlugRoute route) => HttpResponse.text(route.slug);
+    public HttpResponse slug(SlugRoute route) => HttpResponse.text(route.slug);
 
-    public async HttpResponse account(HttpContext context, OrderRoute route) =>
-        HttpResponse.text(await this.authentication.user(context) ?? "");
+    public async HttpResponse account(OrderRoute route) =>
+        HttpResponse.text(await this.authentication.user(this.context) ?? "");
 
-    public async HttpResponse invoice(HttpContext context, OrderRoute route) =>
-        await this.authorization.allows(context, this.authorize.owns, route)
+    public async HttpResponse invoice(OrderRoute route) =>
+        await this.authorization.allows(this.context, this.authorize.owns, route)
             ? HttpResponse.text("invoice")
             : HttpResponse.statusCode(403);
 

@@ -518,6 +518,12 @@ pub fn verify_argument_type<'arena>(
         input_expression,
         invocation_target,
         argument_offset,
+    ) || crate::invocation::route_handlers::refuses_context_handler(
+        context,
+        input_type,
+        input_expression,
+        invocation_target,
+        argument_offset,
     ) {
         return false;
     }
