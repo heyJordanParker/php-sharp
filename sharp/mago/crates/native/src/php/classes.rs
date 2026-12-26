@@ -26,62 +26,21 @@ pub(super) fn is_std_class(name: &[u8]) -> bool {
     name.strip_prefix(b"\\").unwrap_or(name).eq_ignore_ascii_case(b"stdClass")
 }
 
-/// The value of a constant of a built-in class sharp/runtime writes.
+/// The value of a built-in class's constant.
 pub(super) fn runtime_constant(class: &[u8], constant: &[u8]) -> Option<i64> {
     let class = class.strip_prefix(b"\\").unwrap_or(class);
-    if class.eq_ignore_ascii_case(b"FilesystemIterator") || class.eq_ignore_ascii_case(b"RecursiveDirectoryIterator") {
-        return match constant {
-            b"CURRENT_AS_FILEINFO" | b"KEY_AS_PATHNAME" => Some(0),
-            b"CURRENT_AS_SELF" => Some(16),
-            b"CURRENT_AS_PATHNAME" => Some(32),
-            b"CURRENT_MODE_MASK" => Some(240),
-            b"KEY_AS_FILENAME" => Some(256),
-            b"NEW_CURRENT_AND_KEY" => Some(256),
-            b"KEY_MODE_MASK" => Some(3840),
-            b"SKIP_DOTS" => Some(4096),
-            b"UNIX_PATHS" => Some(8192),
-            b"FOLLOW_SYMLINKS" => Some(0x4000),
-            _ => None,
-        };
-    }
-    if class.eq_ignore_ascii_case(b"CachingIterator") {
-        return match constant {
-            b"CALL_TOSTRING" => Some(1),
-            b"TOSTRING_USE_KEY" => Some(2),
-            b"TOSTRING_USE_CURRENT" => Some(4),
-            b"TOSTRING_USE_INNER" => Some(8),
-            b"CATCH_GET_CHILD" => Some(16),
-            b"FULL_CACHE" => Some(0x100),
-            _ => None,
-        };
-    }
-    if class.eq_ignore_ascii_case(b"RecursiveIteratorIterator") {
-        return match constant {
-            b"LEAVES_ONLY" => Some(0),
-            b"SELF_FIRST" => Some(1),
-            b"CHILD_FIRST" => Some(2),
-            _ => None,
-        };
-    }
-    if class.eq_ignore_ascii_case(b"SplPriorityQueue") {
-        return match constant {
-            b"EXTR_DATA" => Some(1),
-            b"EXTR_PRIORITY" => Some(2),
-            b"EXTR_BOTH" => Some(3),
-            _ => None,
-        };
-    }
-    let lists = [b"SplDoublyLinkedList".as_slice(), b"SplQueue", b"SplStack"];
-    if !lists.iter().any(|list| class.eq_ignore_ascii_case(list)) {
-        return None;
-    }
+    let of_class = |classes: &[&[u8]]| classes.iter().any(|held| class.eq_ignore_ascii_case(held));
 
-    match constant {
-        b"IT_MODE_LIFO" => Some(2),
-        b"IT_MODE_DELETE" => Some(1),
-        b"IT_MODE_FIFO" | b"IT_MODE_KEEP" => Some(0),
-        _ => None,
-    }
+    class_constants::CLASS_CONSTANTS
+        .iter()
+        .filter(|(classes, _)| of_class(classes))
+        .flat_map(|(_, constants)| constants.iter())
+        .find(|(name, _)| *name == constant)
+        .map(|(_, value)| *value)
+}
+
+mod class_constants {
+    include!("../../../../../runtime/src/class_constants.rs");
 }
 
 /// Whether a declared type or a `new` names a built-in class sharp/runtime writes, whose objects the program uses by

@@ -65,7 +65,9 @@ pub(crate) fn check_unowned_disposables<'arena>(
                 "`{quoted}` makes a `Disposable`, and only its owner may hold it: a `using` local, a `return`, a field of a `Disposable` class, or a module binding."
             ))
             .with_annotation(Annotation::primary(span).with_message("Made here, with no owner."))
-            .with_help("Hold it in a `using` local, which disposes it when its block ends."),
+            .with_help(
+                "Hold it in a `using` local, which disposes it when its block ends, or bind its class by itself in a module and take it in a constructor.",
+            ),
         );
     }
 }
