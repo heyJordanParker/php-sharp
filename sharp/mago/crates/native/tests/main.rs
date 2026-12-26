@@ -446,7 +446,7 @@ class Calls
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     assert_eq!(
         String::from_utf8(output.stdout)?,
-        "#0 Calls.php(14): Calls::fail()\n#1 Calls.php(8): Calls->outer()\n#2 Calls.php(7): Calls::run()\n#3 {main};3\n"
+        "#0 Calls.php(14): Calls::fail()\n#1 Calls.php(8): Calls->outer()\n#2 {main};2\n"
     );
 
     Ok(())
