@@ -144,6 +144,7 @@ of_two_strings! {
 /// check their arguments before the call, so none of these meets an argument PHP refuses.
 mod text {
     use std::cell::Cell;
+use std::cell::RefCell;
     use std::mem::ManuallyDrop;
 
     use crate::Scalar;
@@ -346,9 +347,19 @@ mod text {
         )
     }
 
-    /// Runs `function`, and drops what it would warn of.
+    thread_local! {
+        /// What the last call run by `quietly` that warned would have warned.
+        static SILENCED: RefCell<Option<String>> = const { RefCell::new(None) };
+    }
+
+    /// Runs `function`, and keeps what it would warn of for `sharp_silenced_warning`.
     fn quietly<R>(function: impl FnOnce(&mut Warn<'_>) -> R) -> R {
-        function(&mut |_| {})
+        function(&mut |warning| SILENCED.set(Some(warning.to_owned())))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_silenced_warning() -> Option<Text> {
+        SILENCED.with_borrow(|warning| warning.as_ref().map(|warning| Text::new(warning.as_bytes().to_vec())))
     }
 
     fn texts<'text>(parts: impl IntoIterator<Item = &'text [u8]>) -> List<Text> {
@@ -730,6 +741,18 @@ pub extern "C" fn sharp_environment() -> Keyed {
     }
 
     variables
+}
+
+/// The entries of a folder by their names, each true for a folder that is not a link, or null where it can't be read.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_directory_entries(directory: ManuallyDrop<Text>) -> Option<Keyed> {
+    let found = file::directory_entries(&directory)?;
+    let mut entries = Keyed::new(false);
+    for (name, folder) in found {
+        entries.put(Key::Text(Text::new(name)), Mixed::Bool(folder).into_slot());
+    }
+
+    Some(entries)
 }
 
 /// PHP's `putenv` of `NAME=value`, whose name the caller checks.
