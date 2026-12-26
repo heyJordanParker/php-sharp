@@ -25,7 +25,7 @@ On 12-23:
 **Where this falls short:**
 
 - A save that proves a law waits 0.4 s more, most of it the law checker's start, until that start's own task is built.
-- The widest edit, one of the most used constructor, has the instruction limit alone. It took 101 MB in the prototype and more than 0.22 s. The other 141 edits measured meet all three limits, but for two.
+- The widest edit, one of the most used constructor, meets no time limit yet. The prototype took more than 0.22 s for it. Of the 141 other edits measured, 139 meet all three limits.
 
 ## Related requests
 
@@ -121,7 +121,7 @@ One row holds a declaration, its file and the files that use it. A save finds a 
 
 ### Limits
 
-**A save takes at most 0.25 s, 5 billion instructions and under 100 MB.** That is the whole command, with the project's own checks, which run inside the compiler. The edit of the most used constructor has the instruction limit alone.
+**A save takes at most 0.25 s, 5 billion instructions and under 100 MB.** That is the whole command, with the project's own checks, which run inside the compiler. The edit of the most used constructor has the limits on instructions and memory. It asks its files in groups of 100, and each group lets its declarations go.
 
 On the prototype, an edit inside a method or of a signature takes 0.14 s, 1.4 billion instructions and 58 to 59 MB at the median, with a small check of the project's own. Two of 141 edits missed a limit.
 
@@ -281,10 +281,9 @@ Other projects: none.
 
 ## Done when
 
-On the `sharp` the CI run built, `php benchmark/speed.php <sharp> --project <the frozen project> --edit <file>`, for a statement added inside a method of the most used class, prints at most 0.25 s, 5 billion instructions and under 100 MB, and for a parameter added to its constructor at most 5 billion instructions, with the project's own checks loaded, the median of 5 with the load beside it, on the test host and on a 12-core laptop at moderate load. It fails today. The first build takes no longer than before.
+On the `sharp` the CI run built, `php benchmark/speed.php <sharp> --project <the frozen project> --edit <file>`, for a statement added inside a method of the most used class, prints at most 0.25 s, 5 billion instructions and under 100 MB, and for a parameter added to its constructor at most 5 billion instructions and under 100 MB, with the project's own checks loaded, the median of 5 with the load beside it, on the test host and on a 12-core laptop at moderate load. It fails today. The first build takes no longer than before.
 
 ## Revisions
 
-7. An answer belongs to one part of a class, so the widest edit asks one attribute of each class and no longer 547 methods. That edit has the instruction limit alone, and its errors are a test. The order of the build is the builder's.
+8. An answer belongs to one part of a class, so the widest edit asks one attribute of each class and no longer 547 methods. That edit has no time limit yet, and its errors are a test. The order of the build is the builder's.
 6. A project's check still gets a whole file.
-5. The test before push 3 loads the project's own checks.

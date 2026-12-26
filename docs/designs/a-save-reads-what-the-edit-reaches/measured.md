@@ -18,3 +18,5 @@ Two of the 141 missed, one at 0.30 s and one at 108 MB.
 | the attribute, with all it loaded before | 0.83 | 3.28 | 125 |
 
 Each took more than 0.22 s. The right errors need a load between the last two rows.
+
+Asked in groups of 100 files, each letting its declarations go, whole classes took 102 MB where all at once took 133.
