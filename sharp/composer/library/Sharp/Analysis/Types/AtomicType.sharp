@@ -1,6 +1,0 @@
-namespace Sharp.Analysis.Types;
-
-public interface AtomicType
-{
-    string toString();
-}

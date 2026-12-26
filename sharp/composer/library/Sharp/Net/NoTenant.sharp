@@ -1,9 +1,0 @@
-namespace Sharp.Net;
-
-internal class NoTenant
-{
-    public NoTenant(HttpContext context)
-    {
-        throw new BadHttpRequestException(`No tenant serves the host ${context.request.host}.`, 404);
-    }
-}

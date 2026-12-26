@@ -1,7 +1,0 @@
-namespace Sharp.Analysis.Reporting;
-
-public enum AnnotationKind : int
-{
-    case Primary = 1;
-    case Secondary = 2;
-}
