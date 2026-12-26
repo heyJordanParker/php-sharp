@@ -1919,7 +1919,7 @@ fn test_watch_a_blank_line_above_a_module_rechecks_no_file_that_names_no_place_i
     db.update(shop_id, Cow::Owned(format!("\n{shop}").into_bytes()));
     service.update_database(db.read_only());
     service.analyze_incremental(Some(&[shop_id])).expect("Incremental analysis failed.");
-    let analyzed = service.work().analyzed_files.clone();
+    let analyzed = &service.work().analyzed_files;
     assert!(!analyzed.contains(&FileId::new(b"app/Shop/Label.sharp")), "{analyzed:?}");
     assert_matches_full(&service, &db, "a blank line is added above the Shop module");
 }
