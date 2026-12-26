@@ -12665,7 +12665,7 @@ sharp test
 ```
 
 - **`sharp test` prints what failed, as it fails.** A failed test is a block: `failed OrdersTests.refundsOnce (1 ms)`, then its file, line and why it failed, with both values of a failed comparison, then `Printed:` with what the test printed. A passed test prints nothing, and the build prints what it reports alone. A test with arguments is one block, with its first failed case and the count of the others. The last 10 lines a test printed are kept, and each value is cut to 300 characters. `--output detailed` cuts nothing. The run ends with one line, which counts the failed tests, the passed ones and those that didn't run.
-- **Every test has 60 seconds,** or the seconds `--test-timeout` gives. A test that runs longer is ended and fails, with the line it was on. A test that ends its process fails alone. The tests after either one run in a new process.
+- **Every test has 60 seconds on an idle computer,** or the seconds `--test-timeout` gives. Threads that work side by side count once, and time in line for a busy core counts nowhere. A test that takes longer is ended and fails, with the line it was on. A test that ends its process fails alone. The tests after either one run in a new process.
 - **A test run stops after 20 failed tests,** or as many as `--maximum-failed-tests` gives. The tests that didn't run run the next time.
 - **Stopping `sharp` stops what it started.** Ctrl+C's signal, a hangup, as closing a terminal sends, or `kill` ends `sharp watch` with the app and the build it runs, `sharp build --watch` with its build, and `sharp test`, `--watch` included, with its test processes and what runs in their process groups. A program a test starts through `Process` runs in a group of its own. `kill -9` ends `sharp` alone.
 
