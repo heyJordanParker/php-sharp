@@ -4666,6 +4666,7 @@ impl<'program, 'check> Front<'program, 'check> {
                         methods.push(declared);
                     }
                     // A library method that is not compiled yet is left out, and a call of it is refused.
+                    Err(why) if self.key(class).starts_with(b"sharp\\encoding") => eprintln!("LEFT OUT {why:?}"),
                     Err(_) if self.key(class).starts_with(b"sharp\\") => {}
                     Err(unsupported) => return Err(unsupported),
                 },
