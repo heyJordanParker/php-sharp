@@ -35,7 +35,7 @@ Every land run runs one job on the Mac's runner: `MAC_TESTS`, which runs the PHP
 
 Each change lands alone, because on a shared branch one broken commit turns every later one red. Each issue is its own branch and PR, and its land run tests it rebased onto master's tip, the exact commit master then holds, so master stays green, and a broken change fails its batch, then its own, while the changes behind it go on. A PR starts the required runs because its builder opens it with the language owner's `gh` login, where one that `GITHUB_TOKEN` opened would start no workflow. A change to `sharp/bin/spec` reaches master in a PR of its own.
 
-A landing whose land run counted a rise in `SPEED` or the request bench opens one issue from `landed.yml`, and a push to master that found no passed land run opens the red-master issue. A change fixes it forward, and other changes keep landing. A release publishes only a tree a full run passed, as the release's path explains.
+`SPEED` fails a land run on a rise above 1%, or its bar where that is wider, in the law corpus, an edit's instructions or the peak memory, on a law that costs 10% more, and on a law no longer proven. A wanted rise passes when its commit's message has a line `Speed rise: <row>, <why>`, the row the failing line names. A landing whose land run counted a rise in `SPEED` or the request bench opens one issue from `landed.yml`, and a push to master that found no passed land run opens the red-master issue. A change fixes it forward, and other changes keep landing. A release publishes only a tree a full run passed, as the release's path explains.
 
 ## A release's path
 

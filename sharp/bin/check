@@ -278,7 +278,8 @@ release() {
 # sharp's (#2329, #2386). A baseline is the baseline commit as it builds, so the commit is checked out beside them as
 # `tree`, from a depth 1 fetch of it, and its own benchmark/speed.php counts its sharp with its own `sharp/composer`: a
 # commit that adds a library member its compiler knows would otherwise give master's sharp a library it can't compile
-# (#2403).
+# (#2403). The messages of the commits since the baseline commit go beside them as `messages`, where a wanted rise has
+# its line, as benchmark/speed.php explains.
 speed_baseline() {
   local base commits commit runs run found=""
   base="$(cd "$root" && "$root/sharp/bin/network" gh api "repos/{owner}/{repo}/compare/master...$2" \
@@ -303,6 +304,8 @@ speed_baseline() {
   (cd "$root" && "$root/sharp/bin/network" gh run download "$run" --name speed --dir "$1")
   echo "The speed baseline is run $run's, of commit $commit: $2's merge base $base with master, or its newest ancestor with one."
   (cd "$root" && "$root/sharp/bin/network" gh run download "$run" --name sharp-Linux --dir "$1")
+  (cd "$root" && "$root/sharp/bin/network" gh api "repos/{owner}/{repo}/compare/$commit...$2" \
+    --jq '.commits[].commit.message' > "$1/messages")
   (cd "$root" && "$root/sharp/bin/network" git fetch --quiet --no-tags --depth=1 origin "$commit" \
     && git worktree add --quiet --detach "$1/tree" "$commit")
 }
@@ -1828,6 +1831,7 @@ case "$1 $2" in
     query=${2#*/\{repo\}/}
     case "$query" in
       compare/master...*) cat "$SPEED_BASELINE_FIXTURE/merge-base" ;;
+      compare/3333333333333333333333333333333333333333...*) echo 'Speed rise: edit, wanted' ;;
       commits\?sha=*) cat "$SPEED_BASELINE_FIXTURE/commits" ;;
       actions/runs\?head_sha=*)
         commit=${query#*head_sha=}
@@ -1855,8 +1859,9 @@ GIT
   mkdir -p "$folder"
   printed="$(PATH="$TMPDIR/speed-baseline-bin:$PATH" SPEED_BASELINE_FIXTURE="$root/sharp/bin/fixtures/speed-baseline" \
     "$root/sharp/bin/check" --speed-baseline "$folder" 2222222222222222222222222222222222222222 2>&1)" || true
-  if [[ ! -e $folder/speed || ! -e $folder/sharp-Linux || ! -e $folder/tree/benchmark/speed.php ]]; then
-    echo "speed_baseline_downloads_the_baseline_sharp: sharp/bin/check --speed-baseline, for sharp/bin/fixtures/speed-baseline, left '$(cd "$folder" && echo *)' in its folder, where speed, sharp-Linux and tree belong, and printed:" >&2
+  if [[ ! -e $folder/speed || ! -e $folder/sharp-Linux || ! -e $folder/tree/benchmark/speed.php ]] \
+    || ! grep -qx 'Speed rise: edit, wanted' "$folder/messages"; then
+    echo "speed_baseline_downloads_the_baseline_sharp: sharp/bin/check --speed-baseline, for sharp/bin/fixtures/speed-baseline, left '$(cd "$folder" && echo *)' in its folder, where messages, speed, sharp-Linux and tree belong, and printed:" >&2
     echo "$printed" >&2
     return 1
   fi
@@ -2058,6 +2063,48 @@ speed_project_needs_edit() {
     return 1
   fi
 }
+# The SPEED job fails a rise past its failing bar, so it never reaches master unseen, and passes one below it, or one its
+# commit's message names as wanted, but never a law that is no longer proven (th_sf53fzfxu3e5). A stub sharp logs one law
+# with the heartbeats and the ending each case names.
+speed_fails_a_rise() {
+  local folder="$TMPDIR/speed-fails-a-rise"
+  rm -rf "$folder"
+  mkdir -p "$folder/project" "$folder/bin"
+  echo '{}' > "$folder/project/composer.json"
+  echo '{}' > "$folder/project/composer.lock"
+  touch "$folder/project/a"
+  printf '#!/bin/sh\n' > "$folder/bin/composer"
+  # shellcheck disable=SC2016 # The script is the stub's, whose $ the shell must not expand.
+  printf '#!/bin/sh\ncase "$*" in\n*--version) echo "sharp 1.2.3" ;;\n*build) echo "The law App.Money.sum ended $ENDED after 0.1 s and $HEARTBEATS thousand heartbeats of the provers'\'' time." >&2 ;;\nesac\n' \
+    > "$folder/sharp"
+  chmod +x "$folder/bin/composer" "$folder/sharp"
+  echo '{"laws": {"App.Money.sum": {"proved": true, "heartbeats": 10000}}, "corpus_heartbeats": 10000, "instructions": []}' \
+    > "$folder/baseline.json"
+  echo 'refactor: sum money' > "$folder/plain"
+  printf 'feat: sum money\n\nSpeed rise: App.Money.sum, it now proves overflow\nSpeed rise: corpus_heartbeats, the same law\n' \
+    > "$folder/wanted"
+  # Exits with speed.php's status when the law logs $1 heartbeats and ends $2, under the commit messages $3.
+  judged() {
+    PATH="$folder/bin:$PATH" HEARTBEATS="$1" ENDED="$2" php "$root/benchmark/speed.php" "$folder/sharp" \
+      --project "$folder/project" --edit a --scenarios feedback --baseline "$folder/baseline.json" \
+      --messages "$folder/$3" > "$folder/printed" 2>&1
+  }
+  local heartbeats ended messages expected line status
+  while IFS='|' read -r heartbeats ended messages expected line; do
+    status=0
+    judged "$heartbeats" "$ended" "$messages" || status=$?
+    if [[ $status != "$expected" ]] || ! grep -qF -- "$line" "$folder/printed"; then
+      echo "speed_fails_a_rise: a law of $heartbeats heartbeats that ended $ended, under the $messages message, exited $status, where $expected and '$line' belong, and printed:" >&2
+      cat "$folder/printed" >&2
+      return 1
+    fi
+  done <<'CASES'
+18000|proved|plain|1|Speed rise: App.Money.sum, <why>
+10050|proved|plain|0|App.Money.sum counts 10,050 thousand heartbeats
+18000|proved|wanted|0|Wanted: it now proves overflow
+18000|refused|wanted|1|is no longer proven
+CASES
+}
 # speed.php keeps one prepared copy of a project for each build it measures. After it prepares one, it keeps the two
 # others used last, and deletes each older one no run holds (th_tisoa3e3yeed). Four stub builds prepare four copies of a
 # small project, then a run that stops in its compile holds the oldest left while two more builds prepare theirs.
@@ -2140,6 +2187,7 @@ gate_workflows() {
   step lint_workflows
   step speed_project_needs_edit
   step speed_deletes_old_copies
+  step speed_fails_a_rise
   step sparse_checkouts_suit_their_mode
   step release_takes_its_land_run_as_input
   step release_takes_its_land_runs_commit
@@ -3455,7 +3503,8 @@ speed() {
   rm -r "$baseline/tree"
   git -C "$root" worktree prune
   echo "The pull request's sharp, on its own benchmark:"
-  php "$root/benchmark/speed.php" "$sharp" --baseline "$baseline/speed.json" ${SPEED_WRITE:+--write "$SPEED_WRITE"}
+  php "$root/benchmark/speed.php" "$sharp" --baseline "$baseline/speed.json" --messages "$baseline/messages" \
+    ${SPEED_WRITE:+--write "$SPEED_WRITE"}
 }
 gate_speed() {
   step speed

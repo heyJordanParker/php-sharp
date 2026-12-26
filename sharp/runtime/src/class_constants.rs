@@ -121,12 +121,7 @@ pub(crate) const CLASS_CONSTANTS: &[Held] = &[
             (b"IS_REPEATABLE", 128),
         ],
     ),
-    (
-        &[b"ReflectionAttribute"],
-        &[
-            (b"IS_INSTANCEOF", 2),
-        ],
-    ),
+    (&[b"ReflectionAttribute"], &[(b"IS_INSTANCEOF", 2)]),
     (
         &[b"DateTimeZone"],
         &[

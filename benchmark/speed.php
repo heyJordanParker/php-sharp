@@ -11,19 +11,25 @@ declare(strict_types=1);
  * on macOS. Lean's work, the cold compiles' proving, is what the heartbeats count.
  *
  * Usage: php benchmark/speed.php <sharp> [--project <folder> --edit <path> [--scenarios <list>] [--refused <count>]]
- *        [--baseline <file>] [--write <file>]
+ *        [--baseline <file> [--messages <file>]] [--write <file>]
  *
  * <sharp> is the release build users run. It writes c2ks, c2kf and the law corpus with
  * benchmark/c2k.php into a temporary folder, has <sharp> compile the standard library package each one installed, as a
  * release compiles the one it ships, and compiles each from cold, then edits app/M66/Score.sharp of c2ks and of c2kf, whose host fails to load, in
  * place, which no law reaches, for a whole `sharp build`. With --write, it writes what it measured and the commit it
  * measured as a baseline, which only the SPEED job writes, since instructions differ between machines. With
- * --baseline, it prints each rise it finds, and exits 0, since a rise opens an issue for the maintainer and holds no
- * change: any law of the baseline counting more than LAW_HEARTBEAT_NOISE heartbeats above its own or ending unproven
+ * --baseline, it prints each rise it finds: any law of the baseline counting more than LAW_HEARTBEAT_NOISE heartbeats above its own or ending unproven
  * where the baseline proved it, the corpus counting more than CORPUS_GROWTH times its heartbeats, or, when the
  * baseline counted its instructions on this platform, the edit retiring more than INSTRUCTION_GROWTH times them or its
  * peak resident set passing MEMORY_GROWTH times the baseline's peak_rss_bytes. --write also writes each printed rise as
- * `rises`, as the SPEED job's step that opens the issue reads them. The edit's counted run sets HEAP_STATS, and the
+ * `rises`, which the SPEED job prints in the run's summary and Landed opens an issue for.
+ *
+ * It exits 1 when a rise passes its failing bar: a law counting more than LAW_FAILING_GROWTH times its heartbeats and
+ * more than LAW_HEARTBEAT_NOISE above them, or the corpus, an edit's instructions or the peak resident set passing
+ * FAILING_GROWTH times the baseline's, or its bar above where that is wider. A wanted rise passes when a line of
+ * --messages, the commit messages since the baseline's commit, reads `Speed rise: <row>, <why>`, the row each failing
+ * line names, and it prints the reason. A law the baseline proved and this run didn't fails whatever the messages say.
+ * The edit's counted run sets HEAP_STATS, and the
  * `peak rss` of mimalloc's `process:` line is its peak_rss_bytes, which --write writes beside the instructions. Under
  * cachegrind it counts valgrind's process, sharp in it. A baseline without peak_rss_bytes compares no memory.
  *
@@ -66,7 +72,7 @@ declare(strict_types=1);
 
 // Each bar is twice the largest move SPEED counted between 70 consecutive master commits that changed no Rust, C,
 // header or Lean file (#1690): the edit's instructions moved at most 0.0495%, the corpus's heartbeats at most 0.0022%,
-// and one law at most 3 heartbeats. A change that raises a count past its bar goes back.
+// and one law at most 3 heartbeats. A count past its bar is listed, and one past its failing bar fails the run.
 const LAW_HEARTBEAT_NOISE = 6;
 const CORPUS_GROWTH = 1.0001;
 const INSTRUCTION_GROWTH = 1.001;
@@ -77,6 +83,10 @@ const INSTRUCTION_GROWTH = 1.001;
 // no ELF section's size but .strtab's, by 7 bytes. The larger move is 1.42%. 20,000,000 more bytes held to exit moved
 // it 16.0 MiB (#1843).
 const MEMORY_GROWTH = 1.029;
+/** The smallest rise that fails a run, of the corpus, an edit's instructions and the peak memory. */
+const FAILING_GROWTH = 1.01;
+/** The smallest rise of one law that fails a run. */
+const LAW_FAILING_GROWTH = 1.1;
 /**
  * What the edit's counted run sets: mimalloc prints its statistics at exit, and purges nothing, so no timer decides
  * when pages go back.
@@ -94,7 +104,7 @@ $mago = array_shift($arguments);
 $options = [];
 while ($arguments !== []) {
     $option = array_shift($arguments);
-    if (!in_array($option, ['--project', '--edit', '--baseline', '--write', '--scenarios', '--refused'], true) || $arguments === []) {
+    if (!in_array($option, ['--project', '--edit', '--baseline', '--messages', '--write', '--scenarios', '--refused'], true) || $arguments === []) {
         $mago = null;
         break;
     }
@@ -107,11 +117,12 @@ if ($mago !== null && isset($options['--project']) && !isset($options['--edit'])
 $scenarios = isset($options['--scenarios']) ? explode(',', $options['--scenarios']) : SCENARIOS;
 if ($mago === null || !is_executable($mago) || (isset($options['--project']) && !is_dir($options['--project']))
     || (isset($options['--edit']) && !isset($options['--project']))
+    || (isset($options['--messages']) && (!isset($options['--baseline']) || !is_file($options['--messages'])))
     || (isset($options['--refused']) && (!isset($options['--project']) || !ctype_digit($options['--refused'])))
     || (isset($options['--scenarios'])
         && (!isset($options['--project']) || isset($options['--write']) || array_diff($scenarios, SCENARIOS) !== []))) {
     fwrite(STDERR, "Usage: php {$argv[0]} <mago> [--project <folder> --edit <path> [--scenarios <list>] [--refused <count>]] "
-        . "[--baseline <file>] [--write <file>]\n"
+        . "[--baseline <file> [--messages <file>]] [--write <file>]\n"
         . "<list> is a comma-separated choice of " . implode(', ', SCENARIOS) . ", which only --project takes and --write refuses.\n");
     exit(2);
 }
@@ -135,10 +146,28 @@ $measured = isset($options['--project'])
         (int) ($options['--refused'] ?? 0))
     : measure_generated($mago, $root);
 
-$rises = isset($options['--baseline'])
+$found = isset($options['--baseline'])
     ? rises($measured, json_decode(file_get_contents($options['--baseline']), true, flags: JSON_THROW_ON_ERROR),
         isset($options['--project']))
     : [];
+preg_match_all('/^Speed rise: (\S+), (.+)$/m',
+    isset($options['--messages']) ? file_get_contents($options['--messages']) : '', $lines);
+$wanted = array_combine($lines[1], $lines[2]);
+$rises = [];
+$failed = false;
+foreach ($found as ['row' => $row, 'line' => $line, 'fails' => $fails, 'unproven' => $unproven]) {
+    if ($unproven) {
+        $line .= ' This fails the run, since the law is no longer proven.';
+        $failed = true;
+    } elseif ($fails && isset($wanted[$row])) {
+        $line .= ' Wanted: ' . trim($wanted[$row]);
+    } elseif ($fails) {
+        $line .= " This fails the run: fix it, or, when the rise is wanted, add `Speed rise: {$row}, <why>` to its "
+            . "commit's message.";
+        $failed = true;
+    }
+    $rises[] = $line;
+}
 if (isset($options['--write'])) {
     ksort($measured['laws']);
     $measured['rises'] = $rises;
@@ -147,37 +176,43 @@ if (isset($options['--write'])) {
 foreach ($rises as $rise) {
     fwrite(STDERR, "{$rise}\n");
 }
-exit(0);
+exit($failed ? 1 : 0);
 
 /**
- * Each count of `$measured` that passes its bar over the `$baseline`'s, as the header explains, one line each.
+ * Each count of `$measured` that passes its bar over the `$baseline`'s, as the header explains: its row, the line that
+ * says it, whether it passes its failing bar, and whether it is a law no longer proven.
  *
  * @param array<string, mixed> $measured
  * @param array<string, mixed> $baseline
  *
- * @return list<string>
+ * @return list<array{row: string, line: string, fails: bool, unproven: bool}>
  */
 function rises(array $measured, array $baseline, bool $project): array
 {
     $rises = [];
+    $rise = static function (string $row, string $line, bool $fails, bool $unproven = false) use (&$rises): void {
+        $rises[] = ['row' => $row, 'line' => $line, 'fails' => $fails, 'unproven' => $unproven];
+    };
     foreach ($baseline['laws'] as $law => $before) {
         $now = $measured['laws'][$law] ?? null;
         if ($before['proved'] && !($now['proved'] ?? false)) {
-            $rises[] = $now === null
+            $rise($law, $now === null
                 ? sprintf("%s was proved with %s thousand heartbeats and is now unjudged.", $law, number_format($before['heartbeats']))
                 : sprintf("%s was proved with %s thousand heartbeats and now ends %s after %s.", $law,
-                    number_format($before['heartbeats']), $now['ended'], number_format($now['heartbeats']));
+                    number_format($before['heartbeats']), $now['ended'], number_format($now['heartbeats'])), true, true);
         } elseif ($now !== null && $now['heartbeats'] > $before['heartbeats'] + LAW_HEARTBEAT_NOISE) {
-            $rises[] = sprintf("%s counts %s thousand heartbeats, %s more than its %s.", $law, number_format($now['heartbeats']),
-                number_format($now['heartbeats'] - $before['heartbeats']), number_format($before['heartbeats']));
+            $rise($law, sprintf("%s counts %s thousand heartbeats, %s more than its %s.", $law, number_format($now['heartbeats']),
+                number_format($now['heartbeats'] - $before['heartbeats']), number_format($before['heartbeats'])),
+                $now['heartbeats'] > LAW_FAILING_GROWTH * $before['heartbeats']);
         }
     }
     if ($measured['corpus_heartbeats'] > CORPUS_GROWTH * max($baseline['corpus_heartbeats'], 1)) {
-        $rises[] = sprintf($project
+        $rise('corpus_heartbeats', sprintf($project
             ? "The project's laws count %s thousand heartbeats, %.3f times their %s."
             : "The law corpus counts %s thousand heartbeats, %.3f times its %s.",
             number_format($measured['corpus_heartbeats']), $measured['corpus_heartbeats'] / max($baseline['corpus_heartbeats'], 1),
-            number_format($baseline['corpus_heartbeats']));
+            number_format($baseline['corpus_heartbeats'])),
+            $measured['corpus_heartbeats'] > FAILING_GROWTH * max($baseline['corpus_heartbeats'], 1));
     }
     $before = $baseline['instructions'];
     $now = $measured['instructions'];
@@ -189,15 +224,16 @@ function rises(array $measured, array $baseline, bool $project): array
     } else {
         foreach (['no_change' => 'The no-change compile', 'edit' => 'The edit', 'refused_edit' => 'The edit of a project with refused files'] as $run => $named) {
             if (isset($before[$run], $now[$run]) && $now[$run] > INSTRUCTION_GROWTH * $before[$run]) {
-                $rises[] = sprintf("%s retires %s instructions, %.3f times its %s.", $named, number_format($now[$run]),
-                    $now[$run] / $before[$run], number_format($before[$run]));
+                $rise($run, sprintf("%s retires %s instructions, %.3f times its %s.", $named, number_format($now[$run]),
+                    $now[$run] / $before[$run], number_format($before[$run])), $now[$run] > FAILING_GROWTH * $before[$run]);
             }
         }
         $before = $baseline['peak_rss_bytes'] ?? null;
         $now = $measured['peak_rss_bytes'] ?? null;
         if ($before !== null && $now !== null && $now > MEMORY_GROWTH * $before) {
-            $rises[] = sprintf("The edit's peak resident set is %s bytes, %.3f times its %s.", number_format($now),
-                $now / $before, number_format($before));
+            $rise('peak_rss_bytes', sprintf("The edit's peak resident set is %s bytes, %.3f times its %s.",
+                number_format($now), $now / $before, number_format($before)),
+                $now > max(FAILING_GROWTH, MEMORY_GROWTH) * $before);
         }
     }
 

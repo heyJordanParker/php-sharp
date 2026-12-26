@@ -956,13 +956,11 @@ jobs:
           sharp/docker/run env CARGO_TARGET_DIR=/src/sharp/build/speed SPEED_BASELINE=/src/sharp/build/speed/baseline \
             SPEED_WRITE=/src/sharp/build/speed/speed.json SPEED_PROFILE=/src/sharp/build/speed/profile \
             SPEED_COMMIT="$COMMIT" sharp/bin/check speed
-      # benchmark/speed.php prints each count that rose past its bar and exits 0, and writes the lines as `rises`.
-      - name: Read each rise the count printed
-        id: rises
-        run: |
-          echo "count=$(jq '.rises | length' sharp/build/speed/speed.json)" >> "$GITHUB_OUTPUT"
-          jq -r '.rises[] | "- " + .' sharp/build/speed/speed.json >> "$GITHUB_STEP_SUMMARY"
-          { echo 'lines<<RISES'; jq -r '.rises[] | "- " + .' sharp/build/speed/speed.json; echo RISES; } >> "$GITHUB_OUTPUT"
+      # benchmark/speed.php prints each count that rose past its bar and writes the lines as `rises`. It fails the step
+      # above on a rise past its failing bar that no commit's message names as wanted, as its header explains.
+      - name: Write each rise the count printed
+        if: '!cancelled()'
+        run: jq -r '.rises[] | "- " + .' sharp/build/speed/speed.json >> "$GITHUB_STEP_SUMMARY"
       - name: Upload what the run counted, a push run's the baseline of the changes after it
         if: always()
         uses: ./.github/actions/upload-artifact
@@ -2085,9 +2083,8 @@ jobs:
           done < "$RUNNER_TEMP/left"
   # This workflow's one required check. It needs every check job, and fails unless each of them passed, MAC_TESTS,
   # ARCHIVE, IMAGE, LINUX, SPEC and UPSTREAM_AND_HOSTS skipped on a pull request alone: Mago's among them, MAGO_CHECKS and
-  # PLAIN_PHP, which runs sharp from Composer on plain PHP. SPEED, which counts what proving and compiling cost (#853),
-  # runs only in a land run and is no check of this job (#2465). It needs no release build, so a builder lands once the
-  # checks pass (#952).
+  # PLAIN_PHP, which runs sharp from Composer on plain PHP, and SPEED, which counts what proving and compiling cost
+  # (#853) and fails a rise past its bar, skipped on a pull request too, since it runs only in a land run (#2465).
   CI_PASSED:
     if: always() && (github.event_name == 'push' || github.event_name == 'pull_request')
     needs:
@@ -2099,6 +2096,7 @@ jobs:
       - BUILD_LINUX_PACKAGES
       - MAGO_CHECKS
       - PLAIN_PHP
+      - SPEED
       - LINUX
       - MAGO
       - UPSTREAM_AND_HOSTS
@@ -2207,7 +2205,7 @@ jobs:
         if: always()
         uses: re-actors/alls-green@b5b5b37504aa4183270bd3d855c52a67f212be35 # v1.3.0
         with:
-          allowed-skips: ${{ github.event_name == 'pull_request' && 'BUILD_LINUX_PACKAGES, MAC_TESTS, NATIVE_LIBRARY, NATIVE, ARCHIVE, IMAGE, BOOT_IMAGE, UPSTREAM_AND_HOSTS' || 'BUILD_LINUX_PACKAGES' }}
+          allowed-skips: ${{ github.event_name == 'pull_request' && 'BUILD_LINUX_PACKAGES, MAC_TESTS, NATIVE_LIBRARY, NATIVE, ARCHIVE, IMAGE, BOOT_IMAGE, UPSTREAM_AND_HOSTS, SPEED' || 'BUILD_LINUX_PACKAGES' }}
           jobs: ${{ toJSON(needs) }}
       - name: Write the job's CPU-seconds and peak memory
         if: always()
