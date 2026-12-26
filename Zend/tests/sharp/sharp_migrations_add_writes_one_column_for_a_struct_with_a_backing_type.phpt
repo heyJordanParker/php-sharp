@@ -54,6 +54,7 @@ $root = container_project('backed-migration', [
     'app/Data/Page.sharp' => <<<'SHARP'
         namespace App.Data;
 
+        import Sharp.Data.ComputedColumnSql;
         import Sharp.Data.ForeignKey;
         import Sharp.Data.Key;
         import Sharp.Data.Table;
@@ -62,6 +63,9 @@ $root = container_project('backed-migration', [
         public class Page
         {
             public string title { get; set; } = "";
+
+            [ComputedColumnSql("length(\"title\")")]
+            public late int size { get; private set; }
 
             [Key]
             public late int id { get; private set; }
@@ -118,6 +122,7 @@ table.column<string?>("backup");
 table.column<int>("id", generated: true);
 schema.createTable("pages", (TableBuilder table) => {
 table.column<string>("title");
+table.column<int>("size", computedSql: "length(\"title\")");
 table.column<int>("id", generated: true);
 table.column<int>("domainId");
 No changes: the model matches app/Migrations/ModelSnapshot.sharp.
