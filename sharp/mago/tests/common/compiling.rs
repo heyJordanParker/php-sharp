@@ -209,6 +209,10 @@ pub fn sharp_folder_files(root: &Path) -> Vec<PathBuf> {
         .chain(
             generation_files(&newest_generation(root)).into_iter().map(|(name, _)| Path::new("generations").join(name)),
         )
+        .map(|path| match path.strip_prefix("sources") {
+            Ok(inside) => Path::new("sources/*").join(inside.components().skip(1).collect::<PathBuf>()),
+            Err(_) => path,
+        })
         .collect();
     files.sort();
     files
