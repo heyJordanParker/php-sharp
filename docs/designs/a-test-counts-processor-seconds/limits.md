@@ -20,13 +20,13 @@ At its limit, each program, call and query it started is ended first, so none wr
 
 ## When
 
-The time so far is compared with the limit 40 times a second. A busy computer ends nothing, because time in line counts nowhere.
+The time so far is compared with the limit 40 times a second. Time in line for a busy core counts nowhere.
 
 A wait for a server that doesn't tell its own work is counted by the clock, and ends at the limit like any other. A test has that rule today. A step that waits for such a service, as for an image build, calls `addWork` while the service works, and that work leaves its waits.
 
 ## A step that is already too slow
 
-It fails from the day it has a limit. So a project gives it one once it is fast enough. Two steps of the project that times its steps by hand are past theirs today, and that project lets them pass. They get their limit when their speed work is done, and until then the table shows their time alone.
+It gets the time it takes now as its limit, so it can't get slower, and its speed work lowers that. Two steps of the project that times its steps by hand are past their limits today, and it moves to this table that way. Its releases go on, and both steps stand beside a limit.
 
 ## The checks
 
