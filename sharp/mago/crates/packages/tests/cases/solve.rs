@@ -45,7 +45,13 @@ fn channel(test: &str, packages: Value) -> Channel {
 fn request(requires: &[(&str, &str)]) -> Request {
     let requires = requires
         .iter()
-        .map(|&(name, range)| Listed { name: name.to_owned(), range: range.to_owned(), channel: None, feature: None })
+        .map(|&(name, range)| Listed {
+            name: name.to_owned(),
+            range: range.to_owned(),
+            channel: None,
+            feature: None,
+            platform: None,
+        })
         .collect();
 
     Request { project: "acme/shop".to_owned(), requires, ..Request::default() }

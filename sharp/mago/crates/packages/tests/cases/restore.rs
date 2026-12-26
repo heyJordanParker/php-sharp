@@ -23,6 +23,7 @@ fn restore(folder: &Path, shared: &str, range: &str, mode: Mode) -> Result<Resto
         range: range.to_owned(),
         channel: None,
         feature: None,
+        platform: None,
     };
     let project = Project {
         folder,
@@ -32,10 +33,16 @@ fn restore(folder: &Path, shared: &str, range: &str, mode: Mode) -> Result<Resto
             requires: vec![listed("acme/shared", range)],
             ..Request::default()
         },
-        sources: vec![Source { name: "acme/shared".to_owned(), address: format!("../{shared}"), folder: Some(false) }],
+        sources: vec![Source {
+            name: "acme/shared".to_owned(),
+            address: format!("../{shared}"),
+            folder: Some(false),
+            platform: None,
+        }],
         neighbors: Vec::new(),
         update: Update::Nothing,
         production: false,
+        platform: "linux-64",
     };
 
     project.restore(mode, &Store::new(cache("restore-store")), || Ok(Vec::new())).map_err(|error| error.to_string())
@@ -102,11 +109,13 @@ fn a_production_restore_leaves_out_what_only_a_feature_lists() {
         range: "*".to_owned(),
         channel: None,
         feature: feature.map(str::to_owned),
+        platform: None,
     };
     let source = |name: &str| Source {
         name: format!("acme/{name}"),
         address: format!("../restore-production-{name}"),
         folder: Some(false),
+        platform: None,
     };
     let restore = |mode: Mode, production: bool| {
         let project = Project {
@@ -121,6 +130,7 @@ fn a_production_restore_leaves_out_what_only_a_feature_lists() {
             neighbors: Vec::new(),
             update: Update::Nothing,
             production,
+            platform: "linux-64",
         };
 
         project.restore(mode, &Store::new(cache("restore-store")), || Ok(Vec::new())).unwrap().installed
@@ -153,7 +163,13 @@ fn a_workspace_has_one_lock_and_reads_each_neighbor_as_it_is_now() {
     }
     let holds = |version: &str| format!(r#"{{"name": "acme/billing", "version": "{version}"}}"#);
     fs::write(library.join("composer.json"), holds("1.0.0")).unwrap();
-    let listed = || Listed { name: "acme/billing".to_owned(), range: "*".to_owned(), channel: None, feature: None };
+    let listed = || Listed {
+        name: "acme/billing".to_owned(),
+        range: "*".to_owned(),
+        channel: None,
+        feature: None,
+        platform: None,
+    };
     let restore = |mode: Mode| {
         let member = |path: &str, requires: Vec<Listed>| Member {
             path: path.to_owned(),
@@ -163,12 +179,18 @@ fn a_workspace_has_one_lock_and_reads_each_neighbor_as_it_is_now() {
                 root: Root { name: "acme/shop", version: "1.0.0", autoload: &serde_json::Value::Null },
                 sources: requires
                     .iter()
-                    .map(|one| Source { name: one.name.clone(), address: "../billing".to_owned(), folder: Some(false) })
+                    .map(|one| Source {
+                        name: one.name.clone(),
+                        address: "../billing".to_owned(),
+                        folder: Some(false),
+                        platform: None,
+                    })
                     .collect(),
                 neighbors: requires.iter().map(|one| one.name.clone()).collect(),
                 request: Request { project: path.to_owned(), requires, ..Request::default() },
                 update: Update::Nothing,
                 production: false,
+                platform: "linux-64",
             },
         };
         let members = [member("services/api", vec![listed()]), member("services/billing", Vec::new())];

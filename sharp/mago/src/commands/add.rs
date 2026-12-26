@@ -31,6 +31,10 @@ pub struct AddPackageCommand {
     /// The feature that needs it, rather than every install.
     #[arg(long)]
     pub feature: Option<String>,
+
+    /// The one platform that takes it, as `linux-64`, rather than every platform.
+    #[arg(long)]
+    pub platform: Option<String>,
 }
 
 impl AddCommand {
@@ -42,7 +46,7 @@ impl AddCommand {
         };
 
         packages::run(workspace, &["require", &package.name], || {
-            packages::add(workspace, name, range, package.feature.as_deref())
+            packages::add(workspace, name, range, package.feature.as_deref(), package.platform.as_deref())
         })
     }
 }

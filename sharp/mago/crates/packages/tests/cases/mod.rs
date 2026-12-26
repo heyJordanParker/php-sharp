@@ -1,6 +1,7 @@
 mod install;
 mod lock;
 mod login;
+mod platforms;
 mod registry;
 mod restore;
 mod serve;
