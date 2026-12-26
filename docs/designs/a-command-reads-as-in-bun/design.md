@@ -22,12 +22,11 @@ The language owner, 12-26, before it:
 
 > Review the full CLI API & make sure it's canonical & system precedented. This is sloppy.
 
-- `### API` holds every command and option, each beside Bun's own.
+- `commands.md` holds every command and option, each beside Bun's own.
 
 ## Related requests
 
 - **12-25:** "the goal is to make the CORRECT way to do shit the ONLY way in php# & reduce agentic mistakes." So `sharp` takes none of Bun's second names, such as `bun i` and `bun a`, and each old form is refused and names the new one.
-- **12-18:** "we want to remove php as a dependency & maintaining composer is against that". `sharp pm migrate` stays the one way out of a `composer.json`.
 
 ## Problem
 
@@ -45,12 +44,11 @@ sharp auth login repo.acme.com  part, verb
 ### Cause
 
 1. The agent guesses `sharp add psr/log`, as `bun add zod`, and gets an error.
-2. The commands were copied from .NET's command line, and those .NET lacks, such as `why` and `update`, were each named alone.
-3. The first fix copied .NET again, in its newer order, because `Precedent.md` names it.
+2. The commands were copied from .NET's command line, and those .NET lacks, such as `why`, were each named alone.
 
-**Root cause:** `sharp/mago/Precedent.md` says "The commands: the .NET CLI". PHP# reads as C#, so the tool took C#'s command line too, and nobody asked which command line agents type most and which covers most of what `sharp` does. .NET has no lock file by default, no word for a task, and one registry.
-**Also causes:** `--npm`, `--crate`, `--go` and `--conda` at the end of a command, in two other designs.
-**Proof:** `bun --help` of 1.5.0 and the commands of 0.24.215, side by side in `### API`.
+**Root cause:** `sharp/mago/Precedent.md` says "The commands: the .NET CLI". PHP# reads as C#, so the tool took C#'s command line too. .NET has no lock file by default, no word for a task, and one registry.
+**Also causes:** `--npm` and `--crate` at the end of a command, in two other designs.
+**Proof:** `bun --help` of 1.5.0 and the commands of 0.24.215, side by side in `commands.md`.
 **Decided by:** the language owner.
 
 ## Why
@@ -67,25 +65,32 @@ The commands are .NET's, in the order of its older versions.
 
 ## Solution
 
-Each command that Bun has takes Bun's form. A command that Bun lacks keeps its own, and follows Bun's shape. Everything a developer can do today stays, but for the two losses below.
+Each command that Bun has takes Bun's form. A command or an option that Bun lacks keeps what it does, and follows Bun's shape. It ships after `php-leaves-the-compiler/design.md`, so `build` gets its new meaning and its new words once.
+
+## Ways
+
+| | Bun's words, every command kept | Bun's words, and `watch`, `task`, `publish` folded | A second name for each command |
+| --- | --- | --- | --- |
+| "use BUN as a precedent, not dotnet" | no: Bun has no `watch`, `task`, or `publish` that builds | yes | no |
+| "a typical order" for every command | yes | yes | no: two orders stay |
+| "the CORRECT way to do shit the ONLY way" | no: `run --watch` and `watch` | yes | no |
+| everything a developer does today | yes | yes | yes |
+
+- **Every command kept:** an agent types `sharp run --watch`, as in Bun, and gets an error, or both forms stay.
+
 
 ## User's perspective
 
 - **They can** type what they type in a Bun project.
 - **Stays as it is:** `update`, `why`, `test`, `convert`, `show`, `rename`, `move`, `migrations add`, `database update`, `debug`, `completions` and `help`.
-- **Changes,** also in scripts and CI, and each old form stops with the new one in its error: each `-` line of `### API`.
-- **They lose:**
-  - `restore --frozen`, which installs a `sharp.lock` that no longer fits `sharp.toml`. Nothing in this repository calls it. `--frozen-lockfile` stops there, as Bun does.
-  - the options of `debug cst` that fix code and filter errors. `sharp check` finds errors, and `sharp fmt` applies the fixes.
+- **Changes,** also in scripts and CI, and each old form stops with the new one in its error: each `-` line of `commands.md`.
+- **They lose** nothing they can do. The options of `debug cst` that fix code and filter errors go, because `sharp fmt` and `sharp check` do that.
 
 ## UX
 
 ```text
 $ sharp add package psr/log
 error: `sharp add package` is `sharp add`. Run `sharp add psr/log`.
-
-$ sharp add psr/log:^3
-error: `psr/log:^3` is `psr/log@^3`. Run `sharp add psr/log@^3`.
 
 $ sharp add npm:react-day-picker
 Added react-day-picker ^9 to sharp.toml.
@@ -94,11 +99,8 @@ Installed 1 package.
 $ sharp build app/Till.sharp
 error: `sharp build` takes no files. Run `sharp check app/Till.sharp`.
 
-$ sharp init
-error: `sharp create web <name>` starts a project. `sharp pm migrate` moves a composer.json to sharp.toml.
-
-$ sharp run sed
-error: sharp.toml has no task `sed`, and there is no such file. Did you mean `seed`?
+$ sharp build --production
+error: `sharp build` has one kind of build, and it is the one to ship. Leave out `--production`.
 ```
 
 He asked for the order, the review and Bun. Each new form is new to him.
@@ -109,7 +111,7 @@ UX.md: the sections of these commands take the new forms, and nothing else in th
 
 ```text
 sharp <verb> [options] [<what it acts on>]    add, install, run, test, build, check, fmt      bun add, bun test
-sharp <family> <verb>                         pm migrate, migrations add, database update     bun pm migrate
+sharp <family> <verb>                         pm migrate, migrations add, key generate        bun pm migrate
       <registry>:<name>@<version>             npm:zod@4                                       bun add npm:nanoid
 ```
 
@@ -117,7 +119,9 @@ The arguments stand in `sharp/mago/src/commands/`. One table there holds each fo
 
 **`sharp run <name>` runs a task or a file,** as `bun run <file or script>` does. A task's name goes first, and `./seed` is always a file. `sharp run` alone starts the app, so `sharp run --help` lists the tasks under the options, where `bun run` lists the scripts. `--watch`, `--port`, `--hostname` and `--no-build` belong to an app or a file, and with a task they are refused.
 
-**`sharp check` checks, and `sharp build` checks and compiles.** Today `sharp build <file>` checks that file and compiles nothing, so one word does two things. Bun has a word for each.
+**`sharp check` checks, and `sharp build` writes the app.** Today `sharp build <file>` checks that file and compiles nothing, so one word does two things. Bun has a word for each.
+
+**`sharp build` writes one executable, and that is what ships.** `php-leaves-the-compiler/design.md` makes it so: with no engine, no runtime reads a folder, and `publish` would write the same file again. What `publish` adds there moves into `build`: the links `bin/shop` and `bin/php`, and the image with `--container`. In Bun this is `bun compile`, and `sharp compile` is refused and names `sharp build`.
 
 The five questions:
 
@@ -125,7 +129,7 @@ The five questions:
 2. Yes. The line in `Precedent.md` names Bun.
 3. A command needs what it does, and the thing it acts on.
 4. Yes.
-5. Yes. `watch` and `publish` go, because they are `run` and `build` with an option. `task` goes, because `run` runs it.
+5. Yes. `watch` goes, because it is `run` with an option, and `publish`, because `build` writes what ships. `task` goes, because `run` runs it.
 
 ## sharp, `sharp/mago`
 
@@ -242,12 +246,16 @@ No line changes.
 ```diff
 - - The commands: the .NET CLI. `new web|console`, `run --urls`, `watch`, `test`, `publish`, `restore` and `add package`.
 + - The commands: Bun's command line. A command is a verb, its options, then what it acts on, and a package is `<registry>:<name>@<version>`.
-+   - Deviation: none of Bun's second names, such as `bun i` <- one way to do each thing.
++   - Deviation: none of Bun's second names, such as `bun i` and `-t` <- one way to do each thing.
++   - Deviation: `sharp build` writes the executable, which is `bun compile` <- PHP# has no bundle, so one word is enough.
++   - Deviation: `sharp init` is refused <- a project is a web or a console one, so `sharp create` asks which.
++   - Deviation: `sharp run` takes `--hostname` <- a Bun app picks its host in its code, and a PHP# app gets it from outside.
++   - Deviation: `install --skip-lockfile-check` <- it installs a lock that no longer fits, which Bun can't.
 +   - Deviation: `sharp run` alone starts the app, and `sharp run --help` lists the tasks <- a project has one app, which Bun's has to name.
 +   - Deviation: `sharp test` runs the tests an edit reaches, and `--all` runs every one <- Bun runs all, and `--changed` asks git.
 +   - Deviation: `sharp fmt` applies the fixes too, which is `bun lint --fix` <- PHP# has no linter beside its build.
 +   - Deviation: `build --container` and its options <- Bun builds no image.
-+   - Deviation: `convert`, `show`, `rename`, `move`, `debug`, `migrations`, `database` and `create key` <- Bun has none of these. `login` and `logout` are words Bun reserves.
++   - Deviation: `convert`, `show`, `rename`, `move`, `debug`, `migrations`, `database` and `key generate` <- Bun has none of these. `login` and `logout` are words Bun reserves.
 ```
 
 ### API
@@ -258,82 +266,7 @@ No line changes.
   - .sharp/, the compiled project the runtime reads.
 ```
 
-```diff title="Packages"
-- sharp add package <name> [--feature <name>]
-+ sharp add [<registry>:]<name>[@<version>] [--feature <name>]      bun add
-- sharp remove package <name> [--feature <name>]
-+ sharp remove [<registry>:]<name> [--feature <name>]               bun remove
-- sharp restore [--locked | --frozen]
-+ sharp install [--frozen-lockfile]                                 bun install
-  sharp update [[<registry>:]<name>]                                bun update
-- sharp list package
-+ sharp list                                                        bun list
-- sharp list package --outdated
-+ sharp outdated                                                    bun outdated
-- sharp list package --vulnerable
-+ sharp audit                                                       bun audit
-  sharp why [<registry>:]<name>                                     bun why
-- sharp init
-+ sharp pm migrate                                                  bun pm migrate
-- sharp auth login <host> [--token <token> | --username <name> --password <password>]
-+ sharp login <host> [--token <token> | --username <name> --password <password>]
-- sharp auth logout <host>
-+ sharp logout <host>
-```
-
-```diff title="A project"
-- sharp new web|console <name>
-+ sharp create web|console <name>                                   bun create <template> <folder>
-- sharp new key
-+ sharp create key
-- sharp build [<path>...] [--staged] [--stdin-input <path>] [--reporting-format <format>]
-+ sharp check [<path>...] [--staged] [--stdin-filepath <path>] [--reporting-format <format>]      bun check
-- sharp build [--watch] [--reporting-format <format>]
-- sharp publish [--container [--registry <host>] [--tag <tag>]... [--platform <list>] [--archive <file>]]
-+ sharp build [--watch] [--reporting-format <format>] [--production]                              bun build
-+             [--container [--registry <host>] [--tag <tag>]... [--platform <list>] [--archive <file>]]
-- sharp run [--urls <url>] [--no-build] [<file> [<argument>...]]
-- sharp watch [--urls <url>] [<file> [<argument>...]]
-- sharp task [<name> [<argument>...]]
-+ sharp run [--watch] [--port <port>] [--hostname <host>] [--no-build] [<task or file> [<argument>...]]   bun run
-- sharp test [--all] [--filter <name>] [--no-run] [--test-timeout <seconds>] [--maximum-failed-tests <n>] [--output <level>]
-+ sharp test [--all] [-t, --test-name-pattern <pattern>] [--no-run] [--timeout <milliseconds>] [--bail[=<n>]] [--output <level>]   bun test
-- sharp format [<path>...] [--verify-no-changes] [--staged] [--stdin-input <path>]
-+ sharp fmt [<path>...] [--check] [--staged] [--stdin-filepath <path>]                            bun fmt
-  sharp convert <path>... [--dry-run]
-```
-
-```diff title="Code, data, and every command"
-  sharp show <name> [--uses]
-  sharp rename <name> <new name>
-  sharp move <name> <namespace>
-  sharp migrations add <name>
-  sharp database update [<migration>]
-- sharp debug cst <file> [--tokens | --names | --json] and 13 options for errors and fixes
-+ sharp debug cst <file> [--tokens | --names | --json]
-- sharp debug outline <path>... [--json] [--stdin-input]
-+ sharp debug outline [<path>...] [--json] [--stdin-filepath <path>]
-  sharp debug machine <name>
-  sharp debug effects <report>
-  sharp debug list-files [--zero-terminate]
-  sharp debug extension list [--json]
-  sharp debug extension validate
-  sharp completions <shell>
-  sharp help [<command>]
-
-  every command
-- --workspace <folder>
-+ --cwd <folder>                                                    bun --cwd
-  --threads <n>  --colors <when>  --no-extensions  --no-version-check  --help  --version
-  --php-version <version>  --allow-unsupported-php-version
-```
-
-- **A registry's name is its key in `sharp.toml`:** `npm:`, `crate:`, `go:` and `conda:`. A name without one is Packagist's, as today. `sharp list` prints each package by this name, so what it prints can be typed.
-- **`sharp check`** takes the whole project when no path is given.
-- **`sharp build --production`** is what `publish` does: it keeps only what the runtime reads. `--container` includes it.
-- **`--port` and `--hostname`** are the two parts of `--urls`, with the same defaults.
-- **`--test-name-pattern`** is a regular expression, as Bun's. A plain name still matches as it does today.
-- **`--timeout`** is in milliseconds, 60,000 unless it is given. `--bail` alone stops at the first failure, and without it a run stops at 20, as today.
+[commands.md](commands.md) holds every command and option of the first line, today's and the new one, beside Bun's own.
 
 ### Depends on
 
@@ -342,6 +275,8 @@ None changes.
 ## Related work
 
 Decisions: none.
+
+`php-leaves-the-compiler/design.md` ships first, and its `sharp publish` becomes `sharp build`.
 
 Designs that name these commands take the new words:
 
@@ -358,7 +293,7 @@ Other projects: each that calls a changed command, in its scripts and its CI, ch
 ## Verification
 
 - `sharp/mago/tests/sharp_command.rs`: each new form runs, and each old command, option and package name exits 2 with the new one in its text.
-- `sharp --help` prints the list of `### API`.
+- `sharp --help` prints the list of `commands.md`.
 
 ## Done when
 
@@ -368,4 +303,5 @@ Other projects: each that calls a changed command, in its scripts and its CI, ch
 
 ## Revisions
 
+- 2: `build` writes the executable that ships, so `publish` and `--production` go. Every form that Bun lacks is named as a deviation. `key generate` prints the key. `--skip-lockfile-check` keeps `restore --frozen`. Three ways stand side by side.
 - 1: Bun is the Precedent. The design `every-command-names-its-thing-first`, which copied .NET 10, is refused.
