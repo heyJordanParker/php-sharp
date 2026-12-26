@@ -684,3 +684,28 @@ mod stops {
         }
     }
 }
+
+#[test]
+fn guide_prints_a_topic_and_names_the_nearest_of_an_unknown_one() {
+    let directory = workspace(LAID);
+
+    let list = run(directory.path(), "guide", &[]);
+    let page = run(directory.path(), "guide", &["async"]);
+    let unknown = run(directory.path(), "guide", &["asinc"]);
+
+    assert!(String::from_utf8_lossy(&list.stdout).lines().any(|line| line.starts_with("async  A method")));
+    assert!(String::from_utf8_lossy(&page.stdout).starts_with("# `async`\n\n**A method that waits"));
+    assert_eq!(unknown.status.code(), Some(1));
+    assert_eq!(String::from_utf8_lossy(&unknown.stderr), "No topic `asinc`. The nearest are: async.\n");
+}
+
+#[test]
+fn a_failed_build_ends_with_the_pages_of_its_errors() {
+    let directory = workspace("namespace Demo;\n\npublic class Report\n{\n    public int total() => strlen(\"a\");\n}\n");
+
+    let output = run(directory.path(), "build", &[]);
+    let said = String::from_utf8_lossy(&output.stdout) + String::from_utf8_lossy(&output.stderr);
+
+    assert_eq!(output.status.code(), Some(1), "{said}");
+    assert!(said.contains("To read how this works: sharp guide functions\n"), "{said}");
+}
