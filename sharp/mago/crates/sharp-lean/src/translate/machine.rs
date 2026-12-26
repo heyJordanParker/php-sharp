@@ -186,7 +186,7 @@ impl Translator<'_, '_> {
                 test: None,
             });
         }
-        if std::env::var_os("SHARP_SMT").is_some() {
+        if std::env::var_os("SHARP_SMT").is_some() || std::env::var_os("SHARP_Z3_LIBRARY").is_some() {
             return;
         }
         let shown = self.shown(&machine);
