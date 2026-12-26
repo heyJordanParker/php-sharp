@@ -201,6 +201,7 @@ fn same(first: &Mixed, second: &Mixed) -> bool {
 
 /// Asks each loader for the class of the name, until the program declares it or one throws.
 pub fn load_class(name: &[u8]) {
+    names::run_file(name);
     // A program with no loader pays no more than this.
     if LOADERS.with_borrow(Vec::is_empty) || names::knows(name) {
         return;
