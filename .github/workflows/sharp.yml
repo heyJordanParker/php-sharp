@@ -617,6 +617,8 @@ jobs:
             /ext/sharp/
             /sapi/http/Cargo.toml
             /sharp/mago/
+            # The text `sharp guide` prints, which the build puts into sharp.
+            /docs/spec.md
             # sharp/mago's workspace holds sharp/runtime, which compiles PHP's own PCRE2.
             /sharp/runtime/
             /ext/pcre/pcre2lib/
@@ -845,6 +847,8 @@ jobs:
             /rust-toolchain.toml
             /sharp/bin/
             /sharp/mago/
+            # The text `sharp guide` prints, which the build puts into sharp.
+            /docs/spec.md
             # sharp/mago's workspace holds sharp/runtime, which compiles PHP's own PCRE2.
             /sharp/runtime/
             /ext/pcre/pcre2lib/
@@ -1153,6 +1157,8 @@ jobs:
             /sharp/docker/Dockerfile
             /sharp/docker/tools/Dockerfile
             /sharp/mago/
+            # The text `sharp guide` prints, which the build puts into sharp.
+            /docs/spec.md
             # sharp/mago's workspace holds sharp/runtime, which compiles PHP's own PCRE2.
             /sharp/runtime/
             /ext/pcre/pcre2lib/
@@ -1545,6 +1551,8 @@ jobs:
             /rust-toolchain.toml
             /sharp/bin/
             /sharp/mago/
+            # The text `sharp guide` prints, which the build puts into sharp.
+            /docs/spec.md
             # sharp/mago's workspace holds sharp/runtime, which compiles PHP's own PCRE2.
             /sharp/runtime/
             /ext/pcre/pcre2lib/
@@ -1634,6 +1642,8 @@ jobs:
             /sharp/composer/
             /sharp/harness/
             /sharp/mago/
+            # The text `sharp guide` prints, which the build puts into sharp.
+            /docs/spec.md
             # sharp/mago's workspace holds sharp/runtime, which compiles PHP's own PCRE2.
             /sharp/runtime/
             /ext/pcre/pcre2lib/

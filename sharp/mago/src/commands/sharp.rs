@@ -27,6 +27,7 @@ use crate::commands::extension::ExtensionCommand;
 use crate::commands::fix::FixCommand;
 use crate::commands::format::FormatCommand;
 use crate::commands::generate_key::GenerateKeyCommand;
+use crate::commands::guide::GuideCommand;
 use crate::commands::init::InitCommand;
 use crate::commands::list::ListCommand;
 use crate::commands::list_files::ListFilesCommand;
@@ -264,6 +265,12 @@ pub enum SharpCommand {
     #[command(name = "why")]
     Why(WhyCommand),
 
+    /// Print how a part of the language works.
+    ///
+    /// **Usage**: `sharp guide [<topic>]`
+    #[command(name = "guide")]
+    Guide(GuideCommand),
+
     /// Show a declaration and every use of it.
     ///
     /// **Usage**: `sharp show <name>`
@@ -449,10 +456,11 @@ pub struct SharpArguments {
 }
 
 impl SharpCommand {
-    /// Runs a command that reads no project: the one that prints a key or completions, writes a project or a migration, or installs packages.
+    /// Runs a command that reads no project: the one that prints a key, completions or the guide, writes a project or a migration, or installs packages.
     pub fn execute_without_a_project(&self, workspace: Option<&Path>) -> Option<Result<ExitCode, Error>> {
         match self {
             Self::Completions(command) => Some(command.execute()),
+            Self::Guide(command) => Some(Ok(command.execute())),
             Self::New(NewCommand { command: NewSubcommand::Key(_) }) => Some(GenerateKeyCommand.execute()),
             Self::New(NewCommand { command: NewSubcommand::Web(command) }) => {
                 Some(Ok(command.execute(WEB, &current_folder(workspace))))

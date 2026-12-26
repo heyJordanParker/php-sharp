@@ -90,6 +90,8 @@
 - A PHP# developer can print a key for the key ring SHARP_KEYS.
 
 ## Inspect
+- A PHP# developer can read how a part of the language works, with no network.
+- A PHP# developer can see which part of the guide explains a build error.
 - A PHP# developer can see a file's syntax tree.
 - A developer can write a highlighter from what each word of a file is.
 - A PHP# developer can see a file's outline.
