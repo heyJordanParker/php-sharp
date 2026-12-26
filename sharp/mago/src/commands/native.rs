@@ -213,7 +213,7 @@ impl Named {
             });
             self.bound.extend(bound);
         }
-        // What a class names after `:`, whose interfaces and abstract classes the program compiles too.
+        // What a class names after `:`, which the program compiles with it, its base class included.
         let heritage = Node::Program(program).filter_map(|node| match node {
             Node::Inheritance(inheritance) => Some(
                 inheritance
@@ -227,7 +227,7 @@ impl Named {
             ),
             _ => None,
         });
-        self.extended.extend(heritage.into_iter().flatten());
+        self.made.extend(heritage.into_iter().flatten());
         // A library method may call an interface it takes, whose implementers the program compiles none of.
         let taken = Node::Program(program).filter_map(|node| match node {
             Node::FunctionLikeParameter(parameter) if !members => match parameter.hint.as_ref() {
@@ -239,16 +239,22 @@ impl Named {
         self.extended.extend(taken);
         // A call's type argument, as of `Json.parse<JsonValue>`, names a class the call makes.
         let lists = Node::Program(program).filter_map(|node| match node {
-            Node::MethodCall(call) if members => call.type_arguments.as_ref(),
+            Node::MethodCall(call) => call.type_arguments.as_ref(),
             _ => None,
         });
         for list in lists {
             let hints = Node::TypeArgumentList(list).filter_map(|node| match node {
-                Node::Hint(Hint::Identifier(name)) => Some(names.get(name).to_ascii_lowercase()),
+                Node::Hint(Hint::Identifier(name)) => names.resolve(name).map(<[u8]>::to_ascii_lowercase),
                 _ => None,
             });
             self.made.extend(hints);
         }
+        // An attribute of the app's is made where reflection reads it, which may be in the library alone.
+        let attributes = Node::Program(program).filter_map(|node| match node {
+            Node::Attribute(attribute) if members => names.resolve(&attribute.name).map(<[u8]>::to_ascii_lowercase),
+            _ => None,
+        });
+        self.made.extend(attributes);
         // `toBytes` of an extension gives a `Bytes`, which the app may never name.
         let bytes = Node::Program(program).filter_map(|node| match node {
             Node::MethodCall(call) if members => match &call.method {
@@ -272,7 +278,7 @@ impl Named {
             self.made.insert(b"sharp\\enumcase".to_vec());
         }
         let constructors = Node::Program(program).filter_map(|node| match node {
-            Node::MethodCall(call) if members => match &call.method {
+            Node::MethodCall(call) => match &call.method {
                 ClassLikeMemberSelector::Identifier(name) if name.value == b"constructor" => Some(()),
                 _ => None,
             },
@@ -298,7 +304,7 @@ impl Named {
         ];
         for (member, class) in reflecting {
             let calls = Node::Program(program).filter_map(|node| match node {
-                Node::MethodCall(call) if members => match &call.method {
+                Node::MethodCall(call) => match &call.method {
                     ClassLikeMemberSelector::Identifier(name) if name.value == member.as_bytes() => Some(()),
                     _ => None,
                 },
@@ -306,6 +312,22 @@ impl Named {
             });
             if !calls.is_empty() {
                 self.made.extend([class.to_vec(), b"sharp\\visibility".to_vec()]);
+            }
+        }
+        // A library class that holds what reflection gives names its class in a type, whose template it needs. So does
+        // one that takes a query's lambda, which the compiler makes an `Expression`.
+        if !members {
+            let held = Node::Program(program).filter_map(|node| match node {
+                Node::Hint(Hint::Identifier(name)) => names.resolve(name),
+                Node::Hint(Hint::Generic(generic)) => names.resolve(&generic.name),
+                _ => None,
+            });
+            for class in held.into_iter().map(<[u8]>::to_ascii_lowercase) {
+                if reflecting.iter().any(|(_, reflected)| *reflected == class) {
+                    self.made.extend([class, b"sharp\\visibility".to_vec()]);
+                } else if mago_analyzer::query_lambda::is_expression(&class) {
+                    self.made.insert(class);
+                }
             }
         }
         // A call of an extension's method names no class, so each method call takes the classes of `string`'s and
@@ -380,7 +402,7 @@ impl Named {
         binds
     }
 
-    /// The standard library's files of these classes: of each class it names after `:`, only an interface's or an
+    /// The standard library's files of these classes: of each type a library method takes, only an interface's or an
     /// abstract class's.
     fn files(&self, database: &Database<'_>) -> Vec<File> {
         // A library class's file sits at its name under the library's folder.

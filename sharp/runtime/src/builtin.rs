@@ -221,6 +221,17 @@ mod text {
         hash::password_verify(&stored, &hashed)
     }
 
+    /// PHP's `json_encode` of `value`, or null where PHP gives `false`.
+    ///
+    /// # Safety
+    ///
+    /// `value` points at a value of any type as compiled code holds it, which keeps its holder.
+    #[unsafe(no_mangle)]
+    pub unsafe extern "C" fn sharp_json_encode_value(value: *const Slot) -> Option<Text> {
+        // SAFETY: the caller's contract above.
+        json::json_encode(&Mixed::of_slot(unsafe { &*value }), 0, 512).ok().map(Text::new)
+    }
+
     /// PHP's `json_encode` of `value` with `flags`, or null where PHP gives `false`.
     ///
     /// # Safety
@@ -402,6 +413,18 @@ mod text {
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_substr(text: Taken, from: i64, length: i64) -> Text {
         Text::new(string::substr(&text, from, Some(length)).to_vec())
+    }
+
+    /// Where `needle` starts at or after `offset`, or -1 where PHP gives `false`.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_strpos_at(text: Taken, needle: Taken, offset: i64) -> i64 {
+        string::strpos(&text, &needle, offset).ok().flatten().unwrap_or(-1)
+    }
+
+    /// PHP's `strcspn` from `offset` to the end.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_strcspn(text: Taken, characters: Taken, offset: i64) -> i64 {
+        string::strcspn(&text, &characters, offset, None)
     }
 
     #[unsafe(no_mangle)]

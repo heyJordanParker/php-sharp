@@ -374,7 +374,11 @@ pub(super) fn by_text(
     halved(arms, held, none)
 }
 
-fn halved(mut arms: Vec<(Vec<u8>, mir::Expression)>, held: mir::Local, none: &mir::Expression) -> mir::Expression {
+pub(super) fn halved(
+    mut arms: Vec<(Vec<u8>, mir::Expression)>,
+    held: mir::Local,
+    none: &mir::Expression,
+) -> mir::Expression {
     let compared = |operator, text: &[u8]| {
         let named = Box::new(mir::Expression::Text(text.to_vec()));
 
@@ -398,7 +402,7 @@ fn boxed_default(default: &Fallback) -> Option<mir::Expression> {
     let (kind, value) = match default {
         Fallback::Null => return Some(mir::Expression::Null(Type::Mixed)),
         // A case is an object of the program, which this default does not build.
-        Fallback::Case(..) => return None,
+        Fallback::Case(..) | Fallback::Made(..) => return None,
         Fallback::Bool(value) => (Type::Bool, mir::Expression::Bool(*value)),
         Fallback::Int(value) => (Type::Int, mir::Expression::Int(*value)),
         Fallback::Float(value) => (Type::Float, mir::Expression::Float(*value)),

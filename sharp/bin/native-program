@@ -1572,11 +1572,41 @@ module
     singleton Database = new SystemPostgresDatabase("$settings", "$user", "$password");
 }
 SHARP
+cat > app/Order.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Data.Key;
+import Sharp.Data.Table;
+
+[Table("orders")]
+internal class Order
+{
+    [Key]
+    public late int id { get; private set; }
+    public string customer { get; set; } = "";
+    public int cents { get; set; } = 0;
+}
+SHARP
+cat > app/Shop.sharp <<'SHARP'
+namespace App;
+
+import Sharp.Data.Database;
+import Sharp.Data.DbContext;
+import Sharp.Data.DbSet;
+
+internal class Shop : DbContext
+{
+    public Shop(Database database) : super(database) {}
+
+    internal DbSet<Order> orders => this.set<Order>();
+}
+SHARP
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
 import Sharp.Data.Database;
 import PDOException;
+import Sharp.InvalidOperationException;
 import Sharp.IO.Console;
 
 public class Commands
@@ -1613,6 +1643,19 @@ public class Commands
         } catch (PDOException failure) {
             this.console.writeLine(failure.getMessage());
         }
+        await this.database.execute("DROP TABLE IF EXISTS orders");
+        await this.database.execute("CREATE TABLE orders (id serial PRIMARY KEY, customer text, cents int)");
+        await this.database.execute("INSERT INTO orders (customer, cents) VALUES ('a', 1), ('b', 2)");
+        const shop = new Shop(this.database);
+        const least = 1;
+        for (const order of await shop.orders.filter(o => o.cents > least).toList()) {
+            this.console.writeLine(`${order.id} ${order.customer} ${order.cents}`);
+        }
+        try {
+            this.console.writeLine(`${new Order().id}`);
+        } catch (InvalidOperationException unset) {
+            this.console.writeLine(unset.getMessage());
+        }
     }
 
     private void print(Map<string, Any?> row, string name)
@@ -1636,11 +1679,14 @@ true
 SQLSTATE[42703]: column "nothing" does not exist
 true
 SQLSTATE[23505]: duplicate key value violates unique constraint "t_pkey"
+2 b 2
+App.Order.id is read before its first write.
 OUTPUT
 echo "The native program read and wrote PostgreSQL as the engine does."
 
 # A web program's requests query on their worker's loop, so four on each processor that each wait a second in the
 # database hold no thread. They share each worker's one connection, so they take turns on it.
+rm app/Order.sharp app/Shop.sharp
 cat > app/Web.sharp <<'SHARP'
 namespace App;
 

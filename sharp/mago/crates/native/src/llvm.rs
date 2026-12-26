@@ -2743,6 +2743,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                     let value = self.value(value)?;
                     let slot = self.slot(object.into_pointer_value(), *class, *index)?;
                     self.store(slot, value)?;
+                    self.flag_write(object.into_pointer_value(), *class, *index)?;
                 }
                 self.kept.truncate(mark);
                 object
@@ -2758,7 +2759,10 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Expression::IsWritten(object, class, index) => {
                 let (object, slot, kind) = self.field(object, *class, *index)?;
                 let value = self.builder.build_load(kind, slot, "")?;
-                let written = self.builder.build_is_not_null(value.into_pointer_value(), "")?;
+                let written = match value {
+                    BasicValueEnum::PointerValue(pointer) => self.builder.build_is_not_null(pointer, "")?,
+                    _ => self.written_flag(object, *class, *index)?,
+                };
                 self.release(object)?;
                 written.into()
             }
@@ -2783,6 +2787,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 self.kept.truncate(mark);
                 self.retain(value)?;
                 self.store(slot, value)?;
+                self.flag_write(object.into_pointer_value(), *class, *index)?;
                 self.release(object)?;
                 value
             }
@@ -3725,7 +3730,13 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let Some((_, message)) = classes[class.0].late.iter().find(|(slot, _)| *slot == index) else {
             return Ok(());
         };
-        let unset = self.builder.build_is_null(value.into_pointer_value(), "")?;
+        let unset = match value {
+            BasicValueEnum::PointerValue(pointer) => self.builder.build_is_null(pointer, "")?,
+            _ => {
+                let flag = self.written_flag(object, class, index)?;
+                self.builder.build_not(flag, "")?
+            }
+        };
         let (throws, goes_on) = (self.block("unset"), self.block("written"));
         self.builder.build_conditional_branch(unset, throws, goes_on)?;
         self.builder.position_at_end(throws);
@@ -3733,6 +3744,30 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let exception = self.thrown(Exception::InvalidOperation, self.literal(message.as_bytes()))?;
         self.raise(exception)?;
         self.builder.position_at_end(goes_on);
+
+        Ok(())
+    }
+
+    /// The flag of a `late` number, the field after it, as it is now.
+    fn written_flag(
+        &self,
+        object: BasicValueEnum<'context>,
+        class: ClassId,
+        index: usize,
+    ) -> Result<IntValue<'context>, Failure> {
+        let slot = self.slot(object.into_pointer_value(), class, index + 1)?;
+        let kind = value_type(self.context, self.classes[class.0].fields[index + 1]);
+
+        Ok(self.builder.build_load(kind, slot, "")?.into_int_value())
+    }
+
+    /// Flags a write of the field `index`, when it is a `late` number.
+    fn flag_write(&self, object: PointerValue<'context>, class: ClassId, index: usize) -> Result<(), Failure> {
+        let late = self.classes[class.0].late.iter().any(|(slot, _)| *slot == index);
+        if late && !self.classes[class.0].fields[index].is_counted() {
+            let flag = self.slot(object, class, index + 1)?;
+            self.store(flag, self.context.bool_type().const_int(1, false).into())?;
+        }
 
         Ok(())
     }
