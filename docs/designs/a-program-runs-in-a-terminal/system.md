@@ -6,6 +6,7 @@
 - **Resize:** `TIOCSWINSZ`. The system tells the program with `SIGWINCH`.
 - **Hand over:** `sendmsg` with `SCM_RIGHTS`. A message is its length in 4 bytes, then its text.
 - **Signal and kill:** `kill` with the program's id. `open` first asks whether it is there.
+- **A program that ended:** the runtime waits for each program it started, so none stays in the system's list, and `open` on its id fails.
 - **A port at once:** `SO_REUSEADDR`.
 - **`exec`:** `execve`, with every open file but the three standard ones closed.
 - **Raw mode:** `tcsetattr`. `SIGWINCH` ends a `waitForSignal`.

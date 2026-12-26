@@ -24,16 +24,17 @@ public class Holder
         if (message is null) {
             return;
         }
-        const ask = Json.parse<Ask>(message.text).unwrap();
         if (message.terminal is Terminal kept) {
-            await this.agents.show(ask.id, kept);
+            await this.agents.show(Json.parse<Started>(message.text).unwrap(), kept);
             return;
         }
+        const ask = Json.parse<Ask>(message.text).unwrap();
 
         using terminal = this.process.openTerminal(ask.size);
-        const started = this.process.startInTerminal(terminal, ask.program, ask.arguments, ask.directory);
-        await builder.send(Json.encode(new Started(ask.id, started.id)), terminal);
-        await this.agents.show(ask.id, terminal);
+        const program = this.process.startInTerminal(terminal, ask.program, ask.arguments, ask.directory);
+        const started = new Started(ask.id, program.id);
+        await builder.send(Json.encode(started), terminal);
+        await this.agents.show(started, terminal);
     }
 
     private async void view(Stream viewer)
@@ -43,7 +44,7 @@ public class Holder
 }
 ```
 
-`Agents` is the app's own: `show` reads a terminal until its program ends, and writes each output to its viewers. `join` reads which agent a viewer wants, and passes on what it types.
+`Started` holds the agent's name and its program's id, so each holder can signal it. `Agents` is the app's own: `show` reads a terminal until its program ends, and writes each output to its viewers. `join` reads which agent a viewer wants, and passes on what it types.
 
 When the builder ended instead, the next one asks for all, and `Agents` sends each terminal it holds.
 

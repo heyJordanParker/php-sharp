@@ -396,6 +396,7 @@ On macOS and Linux, in the native build:
 - A test for each call, with a shell as the program.
 - The holder of [holder.md](holder.md) keeps 100 terminals. While they print nothing, it works 0 seconds in a minute.
 - The program it starts lists its open files, and finds the terminal alone.
+- After `read` gave `null`, `open` on the program's id fails.
 - A viewer that is ended with an exception leaves the shell with echo.
 - A program that ignores `SIGHUP` ends on `kill` from the second holder, and so does a shell while a command runs in it.
 - The test in [holder.md](holder.md) runs with fakes alone.
