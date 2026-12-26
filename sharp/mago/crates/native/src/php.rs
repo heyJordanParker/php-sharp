@@ -4035,8 +4035,11 @@ impl<'program> Front<'program> {
             let of = self.method_written(class, method);
             let text = self.declaring(class, method.name.value).map_or(class, |(text, _)| text);
             let taken = &method.parameter_list;
+            if counts {
+                return self.refuse(node, "A call of a function that reads its arguments, with a spread argument");
+            }
 
-            return self.spread_passed(body, node, taken, parameters, &of, (class, text), arguments);
+            return Ok((self.spread_passed(body, node, taken, parameters, &of, (class, text), arguments)?, None));
         }
         if let Some(last) = last.filter(|last| last.ellipsis.is_some())
             && let Some((class, method)) = method
