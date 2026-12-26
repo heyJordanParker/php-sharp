@@ -1160,7 +1160,7 @@ impl<'program> Front<'program> {
             Expression::Static(_) => Ok(self.class_named_by_static()),
             Expression::Identifier(name) => match self.class_at(name) {
                 Some(class) => Ok(class),
-                None => self.refuse(node, "A class that no file declares"),
+                None => self.refuse(node, Box::leak(format!("TRY {}", String::from_utf8_lossy(name.value())).into_boxed_str())),
             },
             _ => self.refuse(node, "A computed class"),
         }
@@ -1184,7 +1184,7 @@ impl<'program> Front<'program> {
                 {
                     Type::Mixed
                 }
-                None => return self.refuse(node, "A class that no file declares"),
+                None => return self.refuse(node, Box::leak(format!("TRY2 {}", String::from_utf8_lossy(name.value())).into_boxed_str())),
             },
             None | Some(Hint::Mixed(_) | Hint::Never(_)) => Type::Mixed,
             Some(hint) if is_checked(hint) => Type::Mixed,

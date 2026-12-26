@@ -6375,3 +6375,30 @@ echo $seen;
 
     Ok(())
 }
+
+#[test]
+fn zz_carbon() {
+    fn read(folder: &std::path::Path, into: &mut Vec<(String, Vec<u8>)>) {
+        let Ok(entries) = std::fs::read_dir(folder) else { return };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = path.to_string_lossy().into_owned();
+            if ["/Lang", "/Laravel", "/PHPStan", "/Cli", "/Resources", "/Test"].iter().any(|skip| name.ends_with(skip)) {
+                continue;
+            }
+            if path.is_dir() {
+                read(&path, into);
+            } else if path.extension().is_some_and(|extension| extension == "php") {
+                into.push((name, std::fs::read(&path).unwrap_or_default()));
+            }
+        }
+    }
+    let mut files = Vec::new();
+    for folder in ["src/Carbon", "vendor/symfony", "vendor/psr", "vendor/carbonphp"] {
+        read(&std::path::Path::new("/src/sharp/build/carbon-try").join(folder), &mut files);
+    }
+    let sources: Vec<(&str, &[u8])> = files.iter().map(|(name, text)| (name.as_str(), text.as_slice())).collect();
+    let lowered = mago_native::php::lower(&sources, b"Carbon\\Month", b"int", 1);
+
+    assert_eq!(format!("{} files: {:?}", sources.len(), lowered.map(|_| ()).map_err(|error| error.to_string())), "");
+}
