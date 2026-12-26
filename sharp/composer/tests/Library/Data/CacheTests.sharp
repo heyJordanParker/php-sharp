@@ -1,0 +1,50 @@
+namespace Sharp.Tests.Data;
+
+import Sharp.Data.Cache;
+import Sharp.Data.SystemCache;
+import Sharp.Testing.Expect;
+import Sharp.Testing.FakeCache;
+import Sharp.Testing.Test;
+
+module : Sharp.Tests.Data
+{
+    singleton Cache = new SystemCache(":memory:");
+}
+
+public final class CacheTests
+{
+    public CacheTests(private Cache cache) {}
+
+    [Test]
+    public async void incrementOfAValueThatIsNoNumberThrowsAndKeepsTheValue()
+    {
+        await this.cache.set("name", "ada".toBytes());
+        string refused = "";
+
+        try {
+            await this.cache.increment("name");
+        } catch (FormatException failure) {
+            refused = failure.getMessage();
+        }
+
+        Expect.that(refused == "Cache.increment: the value of \"name\" is no number");
+        Expect.that((await this.cache.get("name"))?.toText() == "ada");
+    }
+
+    [Test]
+    public async void incrementOfAValueThatIsNoNumberThrowsAndKeepsTheValueOnFakeCache()
+    {
+        const cache = new FakeCache();
+        await cache.set("name", "ada".toBytes());
+        string refused = "";
+
+        try {
+            await cache.increment("name");
+        } catch (FormatException failure) {
+            refused = failure.getMessage();
+        }
+
+        Expect.that(refused == "FakeCache.increment: the value of \"name\" is no number");
+        Expect.that((await cache.get("name"))?.toText() == "ada");
+    }
+}
