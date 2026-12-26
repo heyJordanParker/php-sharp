@@ -194,14 +194,18 @@ fn solve(
 
     let mut answers = Vec::new();
     let mut slowest = 0.0_f64;
-    for command in &commands {
+    let mut opened = 0;
+    for (at, command) in commands.iter().enumerate() {
         let before = spent();
+        if command.head() == Some("push") {
+            opened = at;
+        }
         if command.head() == Some("check-sat") {
             let wall = Instant::now();
             let mut answer = builder.check();
             if matches!(answer, build::Answer::Unknown(_)) {
                 for length in [1, 2, 3] {
-                    if let build::Answer::Broken(values) = builder.check_within(length)? {
+                    if let build::Answer::Broken(values) = builder.check_within(&commands[opened + 1..at], length)? {
                         answer = build::Answer::Broken(values);
                         break;
                     }

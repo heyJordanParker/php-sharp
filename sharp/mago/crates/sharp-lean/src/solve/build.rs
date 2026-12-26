@@ -71,6 +71,10 @@ pub(crate) struct Builder {
     pending: Vec<Pending>,
     /// The sorts of the lists.
     lists: HashSet<Ptr>,
+    /// While a case is asked again on short lists, the most elements a list has.
+    within: Option<u32>,
+    /// What holds each list a quantifier counts over to that many elements.
+    limits: Vec<Ptr>,
 }
 
 fn text(pointer: *const c_char) -> String {
@@ -124,6 +128,8 @@ impl Builder {
                 open: HashSet::new(),
                 pending: Vec::new(),
                 lists: HashSet::new(),
+                within: None,
+                limits: Vec::new(),
             }
         }
     }
@@ -468,7 +474,49 @@ impl Builder {
         }
     }
 
+    /// `forall` over the places of lists of `most` elements at most, as the claim at each place.
+    fn counted(&mut self, names: &[&str], lists: &[Term], body: &Term, most: u32) -> Result<Ptr, String> {
+        let mut instances = Vec::new();
+        let digits = c_string(&most.to_string());
+        for chosen in 0..most.pow(names.len() as u32) {
+            let mark = self.bound.len();
+            let mut left = chosen;
+            for name in names {
+                let place = c_string(&(left % most).to_string());
+                left /= most;
+                // SAFETY: a number of this context.
+                let place = unsafe { Z3_mk_numeral(self.c, place.as_ptr(), self.sorts["Int"]) };
+                self.bound.push(((*name).to_owned(), place));
+            }
+            for list in lists {
+                let list = self.term(list)?;
+                // SAFETY: a list of this context, held to a number.
+                let limit = unsafe {
+                    let most = Z3_mk_numeral(self.c, digits.as_ptr(), self.sorts["Int"]);
+                    Z3_mk_le(self.c, Z3_mk_seq_length(self.c, list), most)
+                };
+                self.limits.push(self.made(limit, "a limit")?);
+            }
+            instances.push(self.term(body)?);
+            self.bound.truncate(mark);
+        }
+        // SAFETY: claims of this context.
+        let all = unsafe { Z3_mk_and(self.c, count(&instances), instances.as_ptr()) };
+
+        self.made(all, "a conjunction")
+    }
+
     fn quantified(&mut self, every: bool, rows: &Term, mut body: &Term) -> Result<Ptr, String> {
+        if let Some(most) = self.within
+            && every
+            && let Some((names, lists)) = places(rows, body)
+        {
+            let body = match body.items() {
+                Some([bang, inner, ..]) if bang.name() == Some("!") => inner,
+                _ => body,
+            };
+            return self.counted(&names, &lists, body, most);
+        }
         let mark = self.bound.len();
         let constants = self.bind(rows)?;
         let mut patterns = Vec::new();
@@ -761,8 +809,7 @@ impl Builder {
             // SAFETY: a list of this context, held to a number.
             unsafe {
                 let most = Z3_mk_numeral(self.c, most.as_ptr(), self.sorts["Int"]);
-                let claim = Z3_mk_le(self.c, Z3_mk_seq_length(self.c, term), most);
-                Z3_solver_assert(self.c, self.solver, claim);
+                self.limits.push(Z3_mk_le(self.c, Z3_mk_seq_length(self.c, term), most));
             }
             return Ok(());
         }
@@ -777,17 +824,24 @@ impl Builder {
         Ok(())
     }
 
-    /// Asks the case again with each list it takes held to `length` elements. Only a value it finds counts.
-    pub(crate) fn check_within(&mut self, length: u32) -> Result<Answer, String> {
-        // SAFETY: the solver of this context.
-        unsafe { Z3_solver_push(self.c, self.solver) };
+    /// Asks `case`, a scope's commands, again in a new scope with each list held to `length` elements. Only a value it
+    /// finds counts, and the case's own `pop` closes the scope.
+    pub(crate) fn check_within(&mut self, case: &[Term], length: u32) -> Result<Answer, String> {
+        self.command(&Term::list(vec![Term::atom("pop"), Term::atom("1")]))?;
+        self.command(&Term::list(vec![Term::atom("push"), Term::atom("1")]))?;
+        self.within = Some(length);
+        self.limits.clear();
+        let built = case.iter().try_for_each(|command| self.command(command));
         let constants: Vec<Ptr> = self.scopes.last().into_iter().flatten().map(|(_, constant)| *constant).collect();
         let shortened = constants.into_iter().try_for_each(|constant| self.shorten(constant, length, 2));
-        let answer = shortened.map(|()| self.check());
-        // SAFETY: the scope pushed above.
-        unsafe { Z3_solver_pop(self.c, self.solver, 1) };
+        self.within = None;
+        built.and(shortened)?;
+        for limit in std::mem::take(&mut self.limits) {
+            // SAFETY: a claim of this context.
+            unsafe { Z3_solver_assert(self.c, self.solver, limit) };
+        }
 
-        answer
+        Ok(self.check())
     }
 
     pub(crate) fn check(&mut self) -> Answer {
@@ -841,6 +895,80 @@ fn resolved(term: &Term, names: &HashMap<String, Term>) -> Term {
         Term::Atom(name) => names.get(&**name).cloned().unwrap_or_else(|| term.clone()),
         Term::List(items) => Term::list(items.iter().map(|item| resolved(item, names)).collect()),
     }
+}
+
+/// The names a `forall` binds and the lists their places are in, when its claim holds only where each name is a place
+/// of a list: `0 <= i`, and `i < seq.len list` or `i < j` for a `j` that is one.
+fn places<'term>(rows: &'term Term, body: &'term Term) -> Option<(Vec<&'term str>, Vec<Term>)> {
+    let names: Vec<&str> = rows
+        .items()?
+        .iter()
+        .map(|row| match row.items()? {
+            [name, of] if of.name() == Some("Int") => name.name(),
+            _ => None,
+        })
+        .collect::<Option<_>>()?;
+    let mut body = body;
+    if let Some([bang, inner, ..]) = body.items()
+        && bang.name() == Some("!")
+    {
+        body = inner;
+    }
+    let mut lets: HashMap<&str, &Term> = HashMap::new();
+    while let Some([head, bound, inner]) = body.items()
+        && head.name() == Some("let")
+    {
+        for row in bound.items()? {
+            if let [name, value] = row.items()? {
+                lets.insert(name.name()?, value);
+            }
+        }
+        body = inner;
+    }
+    let [implies, guard, _] = body.items()? else {
+        return None;
+    };
+    if implies.name() != Some("=>") {
+        return None;
+    }
+    let mut claims = vec![guard];
+    let mut orders: Vec<(&Term, &Term, bool)> = Vec::new();
+    while let Some(claim) = claims.pop() {
+        match claim {
+            Term::Atom(name) => claims.extend(lets.get(&**name).copied()),
+            Term::List(items) => match (claim.head(), &items[1..]) {
+                (Some("and"), parts) => claims.extend(parts),
+                (Some("<"), [less, more]) => orders.push((less, more, true)),
+                (Some("<="), [less, more]) => orders.push((less, more, false)),
+                _ => {}
+            },
+        }
+    }
+    let mut lists = Vec::new();
+    let (mut below, mut above): (HashSet<&str>, HashSet<&str>) = (HashSet::new(), HashSet::new());
+    for _ in 0..names.len() {
+        for (less, more, strict) in &orders {
+            if let Some(name) = more.name()
+                && (less.name() == Some("0") || less.name().is_some_and(|less| *strict && below.contains(less)))
+            {
+                below.insert(name);
+            }
+            if let Some(name) = less.name()
+                && *strict
+            {
+                if let Some([length, list]) = more.items()
+                    && length.name() == Some("seq.len")
+                    && above.insert(name)
+                {
+                    lists.push(list.clone());
+                } else if more.name().is_some_and(|more| above.contains(more)) {
+                    above.insert(name);
+                }
+            }
+        }
+    }
+
+    names.iter().all(|name| below.contains(name) && above.contains(name)).then_some((names, lists))
 }
 
 /// Each constructor of a datatype's body, with its fields.
