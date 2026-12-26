@@ -6318,3 +6318,20 @@ echo DateTimeZone::UTC, ' ', DateTimeZone::ALL, '|', DateTime::W3C;
 
     Ok(())
 }
+
+#[test]
+fn zz_bisect() {
+    for text in [
+        "$u = new DateTimeZone('UTC'); $at = DateTime::createFromFormat('d/m/Y H:i', '05/03/2024 13:45', $u); echo 1;",
+        "function show(DateTimeInterface $at) { return 1; } echo show(new DateTime());",
+        "echo (new DateTime())->format(DateTimeInterface::ATOM) !== '';",
+        "echo DateTime::getLastErrors() === false;",
+        "$e = DateTime::createFromFormat('Y', 'x') === false; echo DateTime::getLastErrors()['errors'][0];",
+        "$x = DateTime::createFromMutable(new DateTime()); echo 1;",
+        "echo DateTimeZone::UTC, DateTime::W3C;",
+    ] {
+        let mut output = Vec::new();
+        let ran = mago_native::eval::run(text.as_bytes(), &mut output).map(|_| ()).map_err(|error| error.to_string());
+        println!("{text} => {} {ran:?}", String::from_utf8_lossy(&output));
+    }
+}
