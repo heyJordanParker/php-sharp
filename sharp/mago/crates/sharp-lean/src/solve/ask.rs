@@ -6,6 +6,10 @@ use super::build;
 use super::term;
 use super::term::Term;
 
+fn depth(name: &str, otherwise: usize) -> usize {
+    std::env::var(name).ok().and_then(|depth| depth.parse().ok()).unwrap_or(otherwise)
+}
+
 /// Prints one check's steps and processor seconds, where a measure asks for them.
 fn checked(round: &str, steps: u64, seconds: f64) {
     if std::env::var_os("SHARP_Z3_CHECKS").is_some() {
@@ -149,7 +153,9 @@ pub(crate) fn ask(
     }
 
     let before = spent();
-    let commands = term::unfold(written.clone());
+    let commands = term::unfold(written.clone(), depth("SHARP_Z3_DEPTH", term::DEPTH));
+    let last = term::unfold(written.clone(), depth("SHARP_Z3_LAST_DEPTH", term::LAST_DEPTH));
+    let asked: Vec<usize> = (0..last.len()).filter(|at| last[*at].head() == Some("check-sat")).collect();
     let definitions: Vec<Term> = written
         .iter()
         .filter(|command| matches!(command.head(), Some("define-fun" | "define-fun-rec")))
@@ -217,7 +223,7 @@ pub(crate) fn ask(
                         own = Some(build::Context::new());
                     }
                     builder = build::Builder::new(shared.or(own.as_ref()).ok_or("no context")?);
-                    for command in open_at(&commands[..at]) {
+                    for command in open_at(&last[..asked[answers.len()]]) {
                         builder.command(command)?;
                     }
                     builder.limit(most);

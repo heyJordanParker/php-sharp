@@ -9,7 +9,9 @@ use std::hash::Hasher;
 use std::sync::Arc;
 
 /// How many calls a recursion is unfolded from each call a case names.
-const DEPTH: usize = 4;
+pub(crate) const DEPTH: usize = 4;
+/// And in the last round, where fewer calls leave the solver less to search, as a proof over a joined list needs.
+pub(crate) const LAST_DEPTH: usize = 2;
 
 /// A tree of which each list exists once on its thread, so two equal lists are one pointer, and comparing or hashing
 /// one costs nothing of its size.
@@ -282,13 +284,39 @@ fn mentions(term: &Term, constants: &HashSet<Arc<str>>, seen: &mut HashSet<Term>
     }
 }
 
+/// What a join of two lists holds, which the solver does not find itself: with nothing on the left it is the right one,
+/// and else it starts with the left one's first item, followed by the left one's rest joined to the right one.
+fn joined(join: &Term) -> Option<Term> {
+    let [_, left, right @ ..] = join.items()? else {
+        return None;
+    };
+    let call = |head: &str, arguments: Vec<Term>| Term::list([vec![Term::atom(head)], arguments].concat());
+    let right = match right {
+        [] => return None,
+        [only] => only.clone(),
+        more => call("seq.++", more.to_vec()),
+    };
+    let zero = || Term::atom("0");
+    let rest = |list: &Term| {
+        let length = call("-", vec![call("seq.len", vec![list.clone()]), Term::atom("1")]);
+        call("seq.extract", vec![list.clone(), Term::atom("1"), length])
+    };
+    let first = |list: &Term| call("seq.nth", vec![list.clone(), zero()]);
+    let empty = call("=", vec![call("seq.len", vec![left.clone()]), zero()]);
+    let alone = call("=", vec![join.clone(), right.clone()]);
+    let heads = call("=", vec![first(join), first(left)]);
+    let tails = call("=", vec![rest(join), call("seq.++", vec![rest(left), right])]);
+
+    Some(call("assert", vec![call("ite", vec![empty, alone, call("and", vec![heads, tails])])]))
+}
+
 fn step(name: &str) -> Term {
     Term::atom(&format!("{name}!step"))
 }
 
 /// Unfolds each method that calls itself at each call a case names on a value it does not know, and at the calls that
 /// unfolding names.
-pub(crate) fn unfold(commands: Vec<Term>) -> Vec<Term> {
+pub(crate) fn unfold(commands: Vec<Term>, depth: usize) -> Vec<Term> {
     let mut recursive = Defines::new();
     let mut defines = Defines::new();
     let mut constants: HashSet<Arc<str>> = HashSet::new();
@@ -348,8 +376,7 @@ pub(crate) fn unfold(commands: Vec<Term>) -> Vec<Term> {
         }
         let mut pending: Vec<Term> = found.iter().filter(|call| call.head().is_some_and(is_open)).cloned().collect();
         let mut done: HashSet<Term> = HashSet::new();
-        let depth = std::env::var("SHARP_Z3_DEPTH").ok().and_then(|depth| depth.parse().ok());
-        for _ in 0..depth.unwrap_or(DEPTH) {
+        for _ in 0..depth {
             let (mut deeper, mut seen) = (Vec::new(), HashSet::new());
             for call in &pending {
                 if !done.insert(call.clone()) {
@@ -362,6 +389,7 @@ pub(crate) fn unfold(commands: Vec<Term>) -> Vec<Term> {
                 unfolded.extend_from_slice(&items[1..]);
                 let equal = Term::list(vec![Term::atom("="), call.clone(), Term::list(unfolded)]);
                 out.push(Term::list(vec![Term::atom("assert"), equal]));
+                out.extend(items[1..].iter().filter(|argument| argument.head() == Some("seq.++")).filter_map(joined));
                 if let Some((params, body)) = recursive.get(head) {
                     let scope = params.iter().cloned().zip(items[1..].iter().cloned()).collect();
                     calls(&inline(body, &scope, &defines), &is_open, &mut deeper, &mut seen);

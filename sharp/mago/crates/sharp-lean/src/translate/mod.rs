@@ -937,7 +937,7 @@ impl Translator<'_, '_> {
                 }
                 EnumCaseItem::Backed(item) => {
                     lines.push(format!("  | protected {}", names::identifier(name.value)));
-                    values.push((name.value, body.value(item.value)));
+                    values.push((name.value, body.value_of(item.value)));
                 }
                 EnumCaseItem::Unit(_) => lines.push(format!("  | protected {}", names::identifier(name.value))),
             }
