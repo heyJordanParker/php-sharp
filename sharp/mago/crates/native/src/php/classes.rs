@@ -27,16 +27,22 @@ pub(super) fn is_std_class(name: &[u8]) -> bool {
 }
 
 /// The value of a built-in class's constant.
-pub(super) fn runtime_constant(class: &[u8], constant: &[u8]) -> Option<i64> {
+pub(super) fn runtime_constant(class: &[u8], constant: &[u8]) -> Option<(mir::Expression, Type)> {
     let class = class.strip_prefix(b"\\").unwrap_or(class);
     let of_class = |classes: &[&[u8]]| classes.iter().any(|held| class.eq_ignore_ascii_case(held));
+
+    let texts = class_constants::CLASS_TEXT_CONSTANTS.iter().filter(|(classes, _)| of_class(classes));
+    let text = texts.flat_map(|(_, constants)| constants.iter()).find(|(name, _)| *name == constant);
+    if let Some((_, value)) = text {
+        return Some((mir::Expression::Text(value.as_bytes().to_vec()), Type::Text));
+    }
 
     class_constants::CLASS_CONSTANTS
         .iter()
         .filter(|(classes, _)| of_class(classes))
         .flat_map(|(_, constants)| constants.iter())
         .find(|(name, _)| *name == constant)
-        .map(|(_, value)| *value)
+        .map(|(_, value)| (mir::Expression::Int(*value), Type::Int))
 }
 
 mod class_constants {
@@ -53,6 +59,7 @@ pub(super) fn is_runtime_class(name: &[u8]) -> bool {
         b"DateInterval",
         b"DateTime",
         b"DateTimeImmutable",
+        b"DateTimeInterface",
         b"DateTimeZone",
         b"ArrayIterator",
         b"ArrayObject",
