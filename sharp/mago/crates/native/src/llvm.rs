@@ -136,7 +136,10 @@ fn write(program: &Program, settings: Option<&[u8]>, object: &Path) -> Result<()
     module.set_data_layout(&machine.get_target_data().get_data_layout());
     emit(&context, &module, program, settings).map_err(|failure| failure.0)?;
 
-    module.verify().map_err(|message| message.to_string())?;
+    // The check's time grows faster than the module, so a release build leaves it out, as rustc does.
+    if cfg!(debug_assertions) {
+        module.verify().map_err(|message| message.to_string())?;
+    }
     let passes = PassBuilderOptions::create();
     module.run_passes("default<O2>", &machine, passes).map_err(|message| message.to_string())?;
     machine.write_to_file(&module, FileType::Object, object).map_err(|message| message.to_string())
