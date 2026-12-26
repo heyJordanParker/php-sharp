@@ -60,7 +60,7 @@ pub async fn run(payload: &[u8]) -> Result<Vec<u8>, String> {
             Ok(Vec::new())
         }
         b"batch" => batch(id, rest).await,
-        b"query" | b"first" | b"scalar" | b"execute" | b"upsert" => {
+        b"query" | b"rows" | b"first" | b"scalar" | b"execute" | b"upsert" => {
             statement(operation, id, rest).await
         }
         _ => {
@@ -196,6 +196,18 @@ async fn statement(operation: &[u8], id: u64, mut rest: &[u8]) -> Result<Vec<u8>
     let rows: Vec<Row> = connection.exec(sql, Params::Positional(parameters)).await?;
     let mut out = Vec::new();
     match operation {
+        b"rows" => {
+            let _ = write!(out, "a:{}:{{", rows.len());
+            for (index, row) in rows.iter().enumerate() {
+                let _ = write!(out, "i:{index};a:{}:{{", row.len());
+                for (place, column) in row.columns_ref().iter().enumerate() {
+                    let _ = write!(out, "i:{place};");
+                    serialized_cell(&mut out, column, row.as_ref(place));
+                }
+                out.push(b'}');
+            }
+            out.push(b'}');
+        }
         b"query" => {
             let _ = write!(out, "a:{}:{{", rows.len());
             for (index, row) in rows.iter().enumerate() {
