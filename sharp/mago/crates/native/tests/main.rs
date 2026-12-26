@@ -345,6 +345,47 @@ class Words
 }
 
 #[test]
+fn a_package_s_backtrace_lists_the_calls_it_is_in() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Calls
+{
+    public static function run(int $turns): string
+    {
+        $calls = new Calls();
+        return $calls->outer();
+    }
+
+    public function outer(): string
+    {
+        return self::traced();
+    }
+
+    public static function traced(): string
+    {
+        $out = '';
+        foreach (debug_backtrace(2) as $call) {
+            $out .= $call['line'] . ' ' . ($call['class'] ?? '') . ($call['type'] ?? '') . $call['function'] . ';';
+        }
+        return $out;
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(1)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) = mago_native::php::lower(&[("Calls.php", &source[..])], b"Calls", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    assert_eq!(String::from_utf8(output.stdout)?, "19 debug_backtrace;13 Calls::traced;8 Calls->outer;\n");
+
+    Ok(())
+}
+
+#[test]
 fn a_package_s_calls_through_an_interface_give_php_s_answers() -> Result<(), Box<dyn std::error::Error>> {
     let source = b"<?php
 

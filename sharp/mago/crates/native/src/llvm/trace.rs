@@ -62,7 +62,8 @@ impl<'context> Traces<'context> {
             DWARFEmissionKind::LineTablesOnly,
             0,
             true,
-            false,
+            // Without this a function nothing is inlined into says no name.
+            true,
             "",
             "",
         );
