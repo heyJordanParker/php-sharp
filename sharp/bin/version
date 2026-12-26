@@ -26,18 +26,22 @@ public_version() {
 # Sets `version` to the newest trailer, empty when there is none, and `titles` to the title of each merge after it,
 # newest first.
 read_history() {
-  local parents trailer title
+  local hash parents trailer title
   version=
   titles=()
-  while IFS=$'\x1f' read -r parents trailer title; do
+  while IFS=$'\x1f' read -r hash parents trailer title; do
     if [[ -n $trailer ]]; then
       version=${trailer%% *}
       return
     fi
+    # git log shows a shallow boundary's commit with no parents, which the commit itself still names.
+    if [[ -z $parents ]]; then
+      parents=$(git cat-file commit "$hash" | sed -n '/^$/q;s/^parent //p' | paste -sd ' ' -)
+    fi
     if [[ $parents == *' '* ]]; then
       titles+=("$title")
     fi
-  done < <(git log --first-parent --format='%P%x1f%(trailers:key=Version,valueonly,separator=%x20)%x1f%s' "$commit")
+  done < <(git log --first-parent --format='%H%x1f%P%x1f%(trailers:key=Version,valueonly,separator=%x20)%x1f%s' "$commit")
 }
 
 read_history

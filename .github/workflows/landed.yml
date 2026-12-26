@@ -1,12 +1,11 @@
 name: Landed
 
-# master moves only by a builder's fast-forward push of a land branch's commit whose sharp.yml run passed, as GitLab
-# Flow moves its development branch: sharp/bin/land rebases the builder's commits onto master, adds the release commit
-# that names the landing's version, and pushes the land branch, whose run checks that exact commit. This workflow runs on
-# that push to master. It finds the land run that passed at master's new commit, and then counts what the push cost: the
-# rises the land run's SPEED and request bench counted, and the CPU of the newest landed runs, each a red-master issue,
-# as rustc-perf counts each merged commit and turns a rise into an issue. A push releases nothing: release.yml's header
-# says how a release starts.
+# master moves by sharp/bin/merge, which merges a builder's land branch whose sharp.yml run passed, as Google submits
+# a tested change to its trunk. This workflow runs on that push to master. It finds the land run that passed at the
+# merge's second parent, the builder's branch, and then counts what the merge cost: the rises that run's SPEED and
+# request bench counted, and the CPU of the newest landed runs, each a red-master issue, as rustc-perf counts each
+# merged commit and turns a rise into an issue. master's own sharp.yml run checks the sum. A push releases nothing:
+# release.yml's header says how a release starts.
 on:
   push:
     branches:
@@ -21,54 +20,6 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  # When master moves, the land runs it made stale stop, as GitHub's merge queue and GitLab's merge trains drop and
-  # restart an entry whose base changed: a land run whose base is not master's new tip can never be pushed, and the
-  # one Mac and the hosted runners it holds run it on to its end, 11 and 12 minutes past the move in runs 50732453563
-  # and 50730496319. A run whose base is the new tip is left alone, as is the run that landed.
-  CANCEL_STALE_LANDS:
-    if: github.ref == 'refs/heads/master'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      actions: write
-      contents: read
-    env:
-      GH_TOKEN: ${{ github.token }}
-      GH_REPO: ${{ github.repository }}
-    steps:
-      - name: git checkout
-        id: checkout
-        timeout-minutes: 1 # its longest: 2 s
-        continue-on-error: true
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: &stale-lands-checkout
-          sparse-checkout: |
-            sharp/bin
-          sparse-checkout-cone-mode: false
-      - name: git checkout, again after a failed first attempt
-        if: steps.checkout.outcome == 'failure'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: *stale-lands-checkout
-      # A land head is behind master's new tip when its base is an older master, since the head holds every commit
-      # of its base and the new tip's commits are not among them.
-      - name: Cancel each land run in progress or queued whose base is not master's new tip
-        run: |
-          runs=$(
-            for status in in_progress queued; do
-              sharp/bin/network gh api "repos/$GH_REPO/actions/workflows/sharp.yml/runs?event=push&status=$status&per_page=100" \
-                --jq '.workflow_runs[] | select(.head_branch | startswith("land/")) | [.id, .head_branch, .head_sha] | @tsv'
-            done
-          )
-          while IFS=$'\t' read -r id branch sha; do
-            [[ -n $id ]] || continue
-            behind=$(sharp/bin/network gh api "repos/$GH_REPO/compare/$GITHUB_SHA...$sha" --jq .behind_by)
-            if [[ $behind -eq 0 ]]; then
-              echo "Left run $id on $branch: its base is $GITHUB_SHA."
-            else
-              sharp/bin/network gh api --method POST "repos/$GH_REPO/actions/runs/$id/cancel" > /dev/null
-              echo "Cancelled run $id on $branch: it lacks $behind commits of $GITHUB_SHA."
-            fi
-          done <<< "$runs"
   LAND_RUN:
     if: github.ref == 'refs/heads/master'
     runs-on: ubuntu-24.04
@@ -97,20 +48,24 @@ jobs:
         if: steps.checkout.outcome == 'failure'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: *land-run-checkout
-      # The run of sharp.yml on a push to land/** whose commit is master's new one and which passed. master's ruleset
-      # refuses a push of a commit with none, so a push this finds none for is one that bypassed it.
-      - name: Find the land run that passed at master's commit
+      # The run of sharp.yml on a push to land/** whose commit is the branch master merged, and which passed. master's
+      # ruleset refuses a merge of a commit with none, so a push this finds none for is one that bypassed it.
+      - name: Find the land run that passed at the merged branch
         id: run
         run: |
-          id=$(sharp/bin/network gh api \
-            "repos/$GITHUB_REPOSITORY/actions/workflows/sharp.yml/runs?event=push&head_sha=$GITHUB_SHA&status=success&per_page=100" \
-            --jq '[.workflow_runs[] | select(.head_branch | startswith("land/"))][0].id // empty')
+          merged=$(sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA" --jq '.parents[1].sha // empty')
+          id=
+          if [[ -n $merged ]]; then
+            id=$(sharp/bin/network gh api \
+              "repos/$GITHUB_REPOSITORY/actions/workflows/sharp.yml/runs?event=push&head_sha=$merged&status=success&per_page=100" \
+              --jq '[.workflow_runs[] | select(.head_branch | startswith("land/"))][0].id // empty')
+          fi
           if [[ -z $id ]]; then
-            echo "::error::No sharp.yml run on a land branch passed at $GITHUB_SHA, so master holds a commit no land run checked."
+            echo "::error::$GITHUB_SHA merges no branch a sharp.yml land run passed, so master holds a change no land run checked."
             exit 1
           fi
           echo "id=$id" >> "$GITHUB_OUTPUT"
-          echo "Land run $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$id checked $GITHUB_SHA."
+          echo "Land run $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$id checked $merged, which $GITHUB_SHA merges."
       # As .github/actions/red-master-issue explains.
       - name: Open an issue for a push no land run checked
         if: failure()

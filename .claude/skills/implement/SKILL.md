@@ -54,7 +54,7 @@ Never: a sleep that waits for something to happen, or an assertion on how much w
 
 This section adds to /build's step 3. Before your first check, read [checks.md](references/checks.md): it names the checks you run and the ones CI runs for you.
 
-Never run the full suite or a whole test folder. CI runs it on the exact commit that reaches `master`, and the result of your land run is the full suite's Evidence.
+Never run the full suite or a whole test folder. CI runs it on the exact commit that merges into `master`, and the result of your land run is the full suite's Evidence.
 
 ## Commit and push
 
@@ -63,17 +63,10 @@ This section adds to /build's step 4. Commit each thread's work the moment its D
 1. In your worktree, on your branch, run `git add -- <files only you changed>`, then commit with `git commit -F <message-file>` as a call of its own, the message ending in `Refs <thread id>`.
 2. Check that `git status --short` lists none of your files, and that `git log --oneline origin/master..HEAD` lists only this thread's commits and the chore commits the orchestrator told you to take.
 3. In your worktree, run `git fetch origin master` and `git rebase --force-rebase --no-keep-empty origin/master`. Send the commit to your test host tree, as [test-host.md](references/test-host.md) says, and run `sharp/bin/check pre-land` there. When your commits change `.github/workflows/sharp.yml`, first run each step they change, with the command, the part names and the environment the workflow uses, on Linux and on the Mac.
-4. Run `git fetch "$SHARP_HOST:lanes/<lane>/tree" +refs/notes/review:refs/notes/<thread id>`, then `sharp/bin/land <thread id> <title>` in the foreground. It pushes `land/<thread id>-<version>-<commit>`, the land branch, and prints the lines that watch its run and push it to `master`. The script alone decides whose turn it is and which version the push gets, so send as soon as your commit is ready, also when a post named another turn or version.
+4. Run `git fetch "$SHARP_HOST:lanes/<lane>/tree" +refs/notes/review:refs/notes/<thread id>`, then `sharp/bin/land <thread id> <title>` in the foreground. It pushes `land/<thread id>-<commit>`, the land branch, and prints the lines that watch its run and merge it into `master`. Send as soon as your commit is ready: no builder waits for another.
 5. Keep your claim, and start /board's `gh run watch` line in the background.
-6. Once that run passed, run `git push origin <land branch>:master` at once, since every other builder waits for it. You wait for nobody's approval. When master moved first, repeat from step 3.
+6. Once that run passed, run `sharp/bin/merge <thread id> <title>`. You wait for nobody's approval. When it names a file that conflicts, repeat from step 3.
 7. Then check every Done when line on the `sharp` that run built, and hand the thread over with /build's step 5. When a line fails, fix it from this thread before a release ships it.
-
-When `sharp/bin/land` names a run or a thread ahead of yours, block your thread with
-`cmod board tasks block <thread id> --by-check "<your worktree>/sharp/bin/land-free <thread id>" --every 1m`,
-and go on with your next thread. That exact command holds your place in line: a higher priority goes first, then the longest wait. The block wakes you when you may land. Repeat from step 3 then.
-
-When your run passed and you will not push it, delete its branch with
-`git push origin --delete <land branch>`, so the next builder can start.
 
 Start your next thread while CI runs, its commits on top of the land's: a failed job's fix goes first. A fix is a new commit, never a force-push.
 
