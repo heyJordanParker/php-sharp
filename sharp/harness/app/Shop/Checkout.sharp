@@ -6,7 +6,7 @@ import App.Mail.Mailer;
 public class Checkout
 {
     public Checkout(
-        private Mailer mailer,
+        Mailer mailer,
     ) {}
 
     public void pay(string email) {}
