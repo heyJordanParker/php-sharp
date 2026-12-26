@@ -50,6 +50,7 @@ pub mod normalizer;
 pub mod number;
 pub mod offsets;
 pub mod pack;
+pub mod parallel;
 pub mod parse;
 pub mod pcre;
 pub mod process;

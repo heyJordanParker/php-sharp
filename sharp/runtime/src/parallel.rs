@@ -1,0 +1,148 @@
+//! `List.parallel()`: a list's items, run on every core. The threads read what the caller holds where it is, so while
+//! they run, each counts holders atomically and none collects cycles.
+
+use std::cell::Cell;
+use std::ffi::c_void;
+use std::sync::Mutex;
+use std::sync::PoisonError;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+use std::time::Instant;
+
+use crate::cycles;
+use crate::names::Words;
+use crate::throw::sharp_raise;
+use crate::throw::sharp_thrown;
+use crate::throw::throwing;
+
+/// How long the caller runs items itself before it starts threads, which a short list never pays for.
+const ALONE: Duration = Duration::from_millis(1);
+
+const STACK: usize = 16 << 20;
+
+thread_local! {
+    /// The list of object numbers the threads of a run share, which is the caller's, or null outside a run.
+    static NUMBERS: Cell<*mut c_void> = const { Cell::new(std::ptr::null_mut()) };
+}
+
+unsafe extern "C" {
+    safe fn sharp_handles_here() -> *mut c_void;
+}
+
+/// Whether this thread shares objects with others now.
+pub(crate) fn running() -> bool {
+    !NUMBERS.get().is_null()
+}
+
+/// The list this thread takes object numbers from while it shares objects, or none while it takes them from its own.
+pub(crate) fn numbers() -> Option<*mut c_void> {
+    Some(NUMBERS.get()).filter(|list| !list.is_null())
+}
+
+/// Calls `run` with `context` and each index below `count`, on every core. An item that throws raises its exception
+/// with `sharp_raise`, and the caller takes the first item's with `sharp_thrown`.
+///
+/// # Safety
+///
+/// `run` can be called with `context` on several threads at once, and no call changes what another reads.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_parallel(
+    count: usize,
+    run: unsafe extern "C" fn(*const c_void, usize),
+    context: *const c_void,
+) {
+    let context = context.expose_provenance();
+    let cores = std::thread::available_parallelism().map_or(1, usize::from);
+    each(count, cores, ALONE, &|index| {
+        // SAFETY: the caller's contract above.
+        unsafe { run(std::ptr::with_exposed_provenance(context), index) };
+    });
+}
+
+/// Calls `run` with each index below `count`, on up to `threads` threads, once the caller alone ran for `alone`.
+///
+/// # Panics
+///
+/// When `run` panics.
+pub fn each(count: usize, threads: usize, alone: Duration, run: &(dyn Fn(usize) + Sync)) {
+    let started = Instant::now();
+    let mut taken = 0;
+    // A thread of a run starts none of its own.
+    while taken < count && (running() || threads < 2 || started.elapsed() < alone) {
+        run(taken);
+        taken += 1;
+        if throwing() {
+            return;
+        }
+    }
+    if taken == count {
+        return;
+    }
+
+    let numbers = sharp_handles_here().expose_provenance();
+    let next = AtomicUsize::new(taken);
+    let first: Mutex<Option<(usize, usize)>> = Mutex::new(None);
+    let work = || {
+        NUMBERS.set(std::ptr::with_exposed_provenance_mut(numbers));
+        loop {
+            let index = next.fetch_add(1, Ordering::Relaxed);
+            if index >= count {
+                break;
+            }
+            run(index);
+            if !throwing() {
+                continue;
+            }
+            // No item after this one can be the first, and each one before it was taken already.
+            next.fetch_max(count, Ordering::Relaxed);
+            let mut thrown = (index, sharp_thrown().expose_provenance());
+            let mut first = first.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(kept) = first.as_mut()
+                && kept.0 < thrown.0
+            {
+                release(thrown.1);
+                continue;
+            }
+            if let Some(later) = first.replace(thrown) {
+                thrown = later;
+                release(thrown.1);
+            }
+        }
+    };
+
+    // The caller counts atomically before the first thread reads what it holds.
+    NUMBERS.set(std::ptr::with_exposed_provenance_mut(numbers));
+    let roots = std::thread::scope(|scope| {
+        let spawn = |_| {
+            let worker = std::thread::Builder::new().stack_size(STACK);
+            let worker = worker.spawn_scoped(scope, || {
+                work();
+                NUMBERS.set(std::ptr::null_mut());
+
+                cycles::take_roots()
+            });
+
+            worker.ok()
+        };
+        let workers: Vec<_> = (1..threads.min(count - taken)).filter_map(spawn).collect();
+        work();
+
+        workers
+            .into_iter()
+            .flat_map(|worker| worker.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic)))
+            .collect()
+    });
+    NUMBERS.set(std::ptr::null_mut());
+    cycles::keep_roots(roots);
+
+    if let Some((_, thrown)) = first.into_inner().unwrap_or_else(PoisonError::into_inner) {
+        sharp_raise(std::ptr::with_exposed_provenance(thrown));
+    }
+}
+
+/// Lets go of an exception no code catches, since an earlier item threw one.
+fn release(exception: usize) {
+    // SAFETY: what was raised is a counted object, whose holder came with it.
+    drop(unsafe { Words::object(std::ptr::with_exposed_provenance(exception)).take() });
+}

@@ -1,0 +1,53 @@
+use std::ffi::c_void;
+use std::sync::atomic::AtomicUsize;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+use sharp_runtime::parallel;
+use sharp_runtime::throw::sharp_raise;
+use sharp_runtime::throw::sharp_thrown;
+use sharp_runtime::value::List;
+use sharp_runtime::value::Text;
+
+const ITEMS: usize = 20_000;
+
+fn cores() -> usize {
+    std::thread::available_parallelism().map_or(1, usize::from).max(4)
+}
+
+#[test]
+fn every_core_holds_and_lets_go_of_the_objects_a_list_shares() {
+    let shared = Text::new(b"shared".to_vec());
+    let items = List::new(vec![shared.clone(); ITEMS]);
+    let lengths: Vec<AtomicUsize> = (0..ITEMS).map(|_| AtomicUsize::new(0)).collect();
+
+    parallel::each(ITEMS, cores(), Duration::ZERO, &|index| {
+        let held = items.clone();
+        let item = held[index].clone();
+        let part = item.view(0..index % 7);
+        lengths[index].store(part.len() + shared.clone().len(), Ordering::Relaxed);
+    });
+
+    assert!(lengths.iter().enumerate().all(|(index, length)| length.load(Ordering::Relaxed) == index % 7 + 6));
+    assert_eq!((items.holders(), shared.holders()), (1, 1 + i64::try_from(ITEMS).unwrap_or(0)));
+}
+
+#[test]
+fn the_first_item_that_throws_is_what_the_caller_catches() {
+    let thrown: Vec<Text> = (0..ITEMS).map(|index| Text::new(index.to_string().into_bytes())).collect();
+
+    parallel::each(ITEMS, cores(), Duration::ZERO, &|index| {
+        if index % 1000 == 999 {
+            // SAFETY: a `string` is one pointer to its counted object, whose holder goes with it.
+            sharp_raise(unsafe { std::mem::transmute::<Text, *const c_void>(thrown[index].clone()) });
+        }
+    });
+
+    let caught = sharp_thrown();
+    assert!(!caught.is_null());
+    // SAFETY: what was raised is a `string`, with its holder.
+    let caught = unsafe { std::mem::transmute::<*const c_void, Text>(caught) };
+    assert_eq!(&*caught, b"999");
+    let held: Vec<i64> = thrown.iter().map(Text::holders).collect();
+    assert_eq!(held.iter().sum::<i64>(), i64::try_from(ITEMS).unwrap_or(0) + 1);
+}

@@ -30,6 +30,7 @@ mod normalizer;
 mod number;
 mod output;
 mod pack;
+mod parallel;
 mod parse;
 mod pcre;
 mod process;

@@ -92,6 +92,11 @@ thread_local! {
 /// `object` is a live object whose table can visit what it holds.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sharp_cycle_root(object: NonNull<Header>) {
+    // Other threads read the object while a `parallel()` runs, so nothing is written to it and nothing collects.
+    if parallel::running() {
+        let _ = ROOTS.try_with(|roots| roots.borrow_mut().insert(object));
+        return;
+    }
     // A thread that ends lets go of its arrays after its roots are gone.
     let Ok(roots) = ROOTS.try_with(|roots| {
         let mut roots = roots.borrow_mut();
@@ -119,7 +124,7 @@ pub unsafe extern "C" fn sharp_cycle_root(object: NonNull<Header>) {
 
 /// PHP's `gc_collect_cycles`: how many objects it freed.
 pub fn gc_collect_cycles() -> i64 {
-    if COLLECTING.get() || ROOTS.with_borrow(HashSet::is_empty) {
+    if COLLECTING.get() || parallel::running() || ROOTS.with_borrow(HashSet::is_empty) {
         return 0;
     }
     COLLECTING.set(true);
@@ -181,6 +186,17 @@ pub fn gc_status() -> Array {
     });
 
     status
+}
+
+/// Takes what this thread keeps to look at later, for the thread that waits on it.
+pub(crate) fn take_roots() -> Vec<usize> {
+    ROOTS.take().into_iter().map(|object| object.as_ptr().expose_provenance()).collect()
+}
+
+/// Keeps what `take_roots` took from another thread.
+pub(crate) fn keep_roots(roots: Vec<usize>) {
+    let roots = roots.into_iter().filter_map(|object| NonNull::new(std::ptr::with_exposed_provenance_mut(object)));
+    ROOTS.with_borrow_mut(|kept| kept.extend(roots));
 }
 
 /// Forgets `object`, which is about to be freed.
