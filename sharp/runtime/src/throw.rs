@@ -194,6 +194,21 @@ unsafe fn report(exception: &Exception) -> String {
     format!("{name}: {message}\n  at {file}:{line}")
 }
 
+/// Gives an exception with no place of its own the file and line of a call it left.
+///
+/// # Safety
+///
+/// `exception` is an exception object, and `file` points at `length` bytes the program always holds.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_thrown_at(exception: *mut Exception, file: *const u8, length: usize, line: i64) {
+    // SAFETY: the caller's contract above.
+    let exception = unsafe { &mut *exception };
+    if exception.line == 0 {
+        exception.file = Text { bytes: file, length };
+        exception.line = line;
+    }
+}
+
 /// Ends the process when it has no memory left, which no code catches.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_out_of_memory() -> ! {

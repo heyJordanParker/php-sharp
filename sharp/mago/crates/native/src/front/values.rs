@@ -8,6 +8,7 @@ use super::Concrete;
 use super::Front;
 use super::Instance;
 use super::Kind;
+use super::STARTED;
 use super::Tables;
 use super::Unsupported;
 use super::members::Member;
@@ -122,13 +123,15 @@ impl<'program> Front<'program, '_> {
         let [receiver, rest @ ..] = read else {
             return refuse();
         };
-        let mut values = vec![self.expression_as(body, receiver, None)?, part(class.0), part(name.0)];
+        let mut values = vec![self.expression_as(body, receiver, Some(Type::Object))?, part(class.0), part(name.0)];
         for value in rest {
             values.push(self.expression_as(body, value, Some(Type::Mixed))?);
         }
         let used = self.field_call(tables, values, Some(caller));
 
-        Ok(mir::Expression::Around(vec![mir::Statement::Set(held, object)], Box::new(used), Vec::new()))
+        let used = mir::Expression::Around(vec![mir::Statement::Set(held, object)], Box::new(used), Vec::new());
+
+        Ok(self.at(expression, used))
     }
 
     fn field_call(&self, tables: &Tables, values: Vec<mir::Expression>, caller: Option<&[u8]>) -> mir::Expression {
@@ -163,26 +166,16 @@ impl<'program> Front<'program, '_> {
             let found = members.into_iter().filter(|(_, member)| member.stored).map(|(declaring, member)| {
                 let declaring = Instance { class: declaring.to_vec(), arguments: Vec::new() };
                 let found = class_text(tables, &declaring).and_then(|class| {
-                    if member.is_static {
-                        return None;
-                    }
                     if let Some(caller) = caller
                         && !reaches(&tables.templates, member.visibility, &declaring.class, caller)
                     {
-                        // What an `internal` field refuses with is not compiled yet.
-                        let visibility = match member.visibility {
-                            b"Private" => "private",
-                            b"Protected" => "protected",
-                            _ => return None,
-                        };
-                        let start = format!("Cannot access {visibility} property ");
-                        let message = [start.as_bytes(), &class, b"::$", &member.name].concat();
-
-                        return Some(throws(Exception::Error, message, gives));
+                        return refused_access(tables, member, &declaring, &class, caller, gives);
                     }
                     let kind = member.written.as_ref()?.with(&arguments)?;
                     let reached = Reached { member, declaring, class };
-                    if writes {
+                    if member.is_static {
+                        self.static_used(tables, &reached, &kind, writes)
+                    } else if writes {
                         self.member_write(tables, &reached, &kind, true)
                     } else {
                         self.member_read(tables, &reached, &kind, true)
@@ -201,6 +194,67 @@ impl<'program> Front<'program, '_> {
         let body = vec![mir::Statement::Return(Some(found))];
 
         tables.written(if writes { "writeField" } else { "readField" }, locals.len(), locals, gives, body)
+    }
+
+    /// The read or the write of a static `Field`'s storage, which runs no initial value of its class.
+    fn static_used(
+        &self,
+        tables: &Tables,
+        reached: &Reached,
+        kind: &Concrete,
+        writes: bool,
+    ) -> Option<mir::Expression> {
+        if !is_boxed(tables, kind) {
+            return None;
+        }
+        let info = self.info(tables, &reached.declaring)?;
+        let statics = info.statics.as_ref()?;
+        let (index, held) = statics.fields.get(&reached.member.name).copied()?;
+        let object = || Box::new(mir::Expression::Statics(statics.class));
+        let gives = if writes { Type::Bool } else { Type::Mixed };
+        let used = if writes {
+            let new_value = mir::Expression::Local(VALUE);
+            let (holds, value) = self.assigned(tables, kind, &new_value)?;
+            let set = mir::Expression::SetField(object(), statics.class, index, Box::new(value));
+            let written = mir::Expression::Then(Box::new(set), Box::new(mir::Expression::Bool(true)));
+            let wrong = self.wrong_value(tables, reached, kind)?;
+
+            mir::Expression::Conditional(Box::new(holds), Box::new(written), Box::new(wrong))
+        } else {
+            boxed(held, mir::Expression::Field(object(), statics.class, index))
+        };
+        // Its first use sets the constants up, or throws what its static constructor did.
+        let ready = mir::Expression::Call(statics.function, Vec::new());
+        let used = mir::Expression::Then(Box::new(ready), Box::new(used));
+        if statics.constructor.is_none() {
+            return Some(used);
+        }
+        let (member, verb) = if writes { ("set", "writes") } else { ("get", "reads") };
+        let class = String::from_utf8_lossy(&reached.class).into_owned();
+        let name = String::from_utf8_lossy(&reached.member.name).into_owned();
+        let message = format!(
+            "`{member}` {verb} the storage of {class}::${name}, and the statics of {class} have not run their initial \
+             values yet, which `{member}` never runs"
+        );
+        let started = mir::Expression::Field(object(), statics.class, STARTED);
+        let unstarted = throws(Exception::InvalidOperation, message.into_bytes(), gives);
+
+        Some(mir::Expression::Conditional(Box::new(started), Box::new(used), Box::new(unstarted)))
+    }
+
+    /// The `TypeError` of a value of another type than the member's `kind`.
+    fn wrong_value(&self, tables: &Tables, reached: &Reached, kind: &Concrete) -> Option<mir::Expression> {
+        let property = [reached.class.as_slice(), b"::$", &reached.member.name].concat();
+        let parts = vec![
+            mir::Expression::Text(b"Cannot assign ".to_vec()),
+            self.value_name(tables, &mir::Expression::Local(VALUE)),
+            mir::Expression::Text([b" to property ".as_slice(), &property, b" of type "].concat()),
+            mir::Expression::Text(assigned_type(tables, kind)?),
+        ];
+        let message = Box::new(mir::Expression::Join(parts));
+        let error = Box::new(mir::Expression::Exception(Exception::Type, message));
+
+        Some(mir::Expression::Throw(error, Type::Bool))
     }
 
     fn access_function(&self, tables: &Tables, writes: bool) -> mir::FunctionId {
@@ -271,16 +325,7 @@ impl<'program> Front<'program, '_> {
         } else {
             let class = self.info(tables, &reached.declaring)?;
             let (index, _) = class.fields.get(&member.name)?;
-            let field = mir::Expression::Field(receiver(), class.id, *index);
-            match held {
-                Type::Mixed => field,
-                _ if held.is_maybe() => mir::Expression::Conditional(
-                    Box::new(mir::Expression::IsNull(Box::new(field.clone()))),
-                    Box::new(mir::Expression::Null(Type::Mixed)),
-                    Box::new(mir::Expression::Boxed(present(held), Box::new(mir::Expression::Unwrap(Box::new(field))))),
-                ),
-                _ => mir::Expression::Boxed(held, Box::new(field)),
-            }
+            boxed(held, mir::Expression::Field(receiver(), class.id, *index))
         };
 
         self.received(tables, reached, "get", Type::Mixed, value)
@@ -335,15 +380,7 @@ impl<'program> Front<'program, '_> {
         };
         let done = Box::new(mir::Expression::Bool(true));
         let written = mir::Expression::Then(Box::new(written), done);
-        let parts = vec![
-            mir::Expression::Text(b"Cannot assign ".to_vec()),
-            self.value_name(tables, &given()),
-            mir::Expression::Text([b" to property ".as_slice(), &property, b" of type "].concat()),
-            mir::Expression::Text(assigned_type(tables, kind)?),
-        ];
-        let message = Box::new(mir::Expression::Join(parts));
-        let error = Box::new(mir::Expression::Exception(Exception::Type, message));
-        let wrong = mir::Expression::Throw(error, Type::Bool);
+        let wrong = self.wrong_value(tables, reached, kind)?;
         let checked = mir::Expression::Conditional(Box::new(holds), Box::new(written), Box::new(wrong));
 
         self.received(tables, reached, "set", Type::Bool, checked)
@@ -405,6 +442,43 @@ impl<'program> Front<'program, '_> {
 
         self.taken(tables, kind, value)
     }
+}
+
+/// The value `field` holds, of the type `held`, as a value of any type.
+fn boxed(held: Type, field: mir::Expression) -> mir::Expression {
+    match held {
+        Type::Mixed => field,
+        _ if held.is_maybe() => mir::Expression::Conditional(
+            Box::new(mir::Expression::IsNull(Box::new(field.clone()))),
+            Box::new(mir::Expression::Null(Type::Mixed)),
+            Box::new(mir::Expression::Boxed(present(held), Box::new(mir::Expression::Unwrap(Box::new(field))))),
+        ),
+        _ => mir::Expression::Boxed(held, Box::new(field)),
+    }
+}
+
+/// What a use of `member` of `declaring` by the class `caller`, which its visibility keeps out, throws.
+fn refused_access(
+    tables: &Tables,
+    member: &Member,
+    declaring: &Instance,
+    class: &[u8],
+    caller: &[u8],
+    gives: Type,
+) -> Option<mir::Expression> {
+    let visibility = String::from_utf8_lossy(member.visibility).to_lowercase();
+    let property = [class, b"::$", &member.name].concat();
+    let start = format!("Cannot access {visibility} property ");
+    let mut message = [start.as_bytes(), &property].concat();
+    if member.visibility != b"Internal" {
+        return Some(throws(Exception::Error, message, gives));
+    }
+    let spelled = |key: &[u8]| Some(String::from_utf8_lossy(&tables.templates.get(key)?.name).replace('.', "\\"));
+    let owner = spelled(&declaring.class)?;
+    let namespace = owner.rsplit_once('\\').map_or("", |(namespace, _)| namespace);
+    message.extend(format!(" from {}, outside namespace {namespace}", spelled(caller)?).into_bytes());
+
+    Some(throws(Exception::InvalidOperation, message, gives))
 }
 
 /// Whether a value of the type `kind` is held as a value of any type: a built-in type, an object of a class, or one of

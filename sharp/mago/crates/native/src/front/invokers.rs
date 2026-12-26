@@ -121,7 +121,9 @@ impl<'program> Front<'program, '_> {
         let values = vec![field(read_on.0), field(name.0), field(types.0)];
         let made = self.invoked(body, expression, found, values, Some(caller), spreads)?;
 
-        Ok(mir::Expression::Around(vec![mir::Statement::Set(held, object)], Box::new(made), Vec::new()))
+        let made = mir::Expression::Around(vec![mir::Statement::Set(held, object)], Box::new(made), Vec::new());
+
+        Ok(self.at(expression, made))
     }
 
     /// The class the file being lowered declares, which reaches what a use written here reaches.
