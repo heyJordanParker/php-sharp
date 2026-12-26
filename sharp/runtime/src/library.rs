@@ -2474,6 +2474,11 @@ impl format::Argument for Mixed {
     }
 }
 
+/// The text of an object whose class has `__toString`, which `==` compares with a string.
+pub(crate) fn stringable(value: &Mixed) -> Option<Mixed> {
+    names::has_method(&names::class_of(value, b""), b"__toString").then(|| written(object_text(value)))
+}
+
 /// What an object's `__toString` gives, or PHP's `Error` thrown and nothing.
 pub(crate) fn object_text(value: &Mixed) -> Vec<u8> {
     let class = names::class_of(value, b"");
