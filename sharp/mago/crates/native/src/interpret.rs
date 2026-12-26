@@ -800,6 +800,7 @@ enum By {
     /// The first value as PHP's `(array)` casts it.
     ToArray,
     ToObject,
+    Bind,
     NewOf,
     /// A new `stdClass`.
     StdClass,
@@ -1638,6 +1639,13 @@ fn turns(
                             _ => return Err(Fault::Form),
                         },
                         (By::StdClass, _) => std_class::new(),
+                        (By::Bind, _) => {
+                            let [Mixed::Int(hash)] = given.as_slice() else {
+                                return Err(Fault::Form);
+                            };
+                            names::bind_variant(u64::from_ne_bytes(hash.to_ne_bytes()));
+                            Mixed::Null
+                        }
                         (By::Declare, _) => {
                             let [Mixed::Int(at)] = given.as_slice() else {
                                 return Err(Fault::Form);
