@@ -173,7 +173,7 @@ pub fn ord(text: &[u8]) -> i64 {
 pub fn hex2bin(text: &[u8]) -> Option<Vec<u8>> {
     let digit = |byte: u8| char::from(byte).to_digit(16).and_then(|digit| u8::try_from(digit).ok());
     let pairs = text.chunks(2).map(|pair| match pair {
-        &[high, low] => Some(digit(high)? << 4 | digit(low)?),
+        &[high, low] => Some((digit(high)? << 4) | digit(low)?),
         _ => None,
     });
 
