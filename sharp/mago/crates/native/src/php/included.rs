@@ -1,17 +1,13 @@
 //! `eval`, `include` and `require` in a text, whose code reads and writes the variables of the text that runs it.
 
-use mago_syntax::cst::AssignmentOperator;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::Node;
 use mago_syntax::cst::Statement;
 use mago_syntax::cst::Static;
 use mago_syntax::cst::StaticItem;
-use mago_syntax::cst::UnaryPrefixOperator;
-use mago_syntax::cst::Variable;
 
 use super::Body;
 use super::Front;
-use super::boxed;
 use super::scope;
 use crate::front::Unsupported;
 use crate::mir;
@@ -41,57 +37,7 @@ pub(super) fn declare_assigned(body: &mut Body, statements: &[Statement<'_>]) {
     }
 }
 
-/// Gives each variable that `$one = &$other`, `$one = &$array[$key]`, `$array[$key] = &$other` or `static` names a value
-/// its holders hold together, in a local of its own. No plain local
-/// holds such a variable, so every other use of it that reads none is refused.
-pub(super) fn declare_shared(body: &mut Body, statements: &[Statement<'_>], written: &mut Vec<mir::Statement>) {
-    if statements
-        .iter()
-        .any(|statement| scope::runs_text(Node::Statement(statement)) || lists_variables(Node::Statement(statement)))
-    {
-        return;
-    }
-    let mut names = Vec::new();
-    for statement in statements {
-        referenced(Node::Statement(statement), &mut names);
-    }
-    for name in names {
-        if body.shared.contains_key(name) {
-            continue;
-        }
-        let held = match body.names.remove(name) {
-            Some(parameter) => boxed(body.locals[parameter.0], mir::Expression::Local(parameter)),
-            None => mir::Expression::Null(mir::Type::Mixed),
-        };
-        let holder = body.temporary((mir::Type::Object, None));
-        body.shared.insert(name.to_vec(), holder);
-        let made = mir::Expression::Runtime("sharp_shared_new", mir::Type::Object, vec![held]);
-        written.push(mir::Statement::Set(holder, made));
-    }
-}
-
-fn referenced<'arena>(node: Node<'_, 'arena>, names: &mut Vec<&'arena [u8]>) {
-    if let Node::Assignment(assignment) = node
-        && matches!(assignment.operator, AssignmentOperator::Assign(_))
-        && let Expression::UnaryPrefix(prefix) = assignment.rhs
-        && matches!(prefix.operator, UnaryPrefixOperator::Reference(_))
-    {
-        match (assignment.lhs, prefix.operand) {
-            (Expression::Variable(Variable::Direct(one)), Expression::Variable(Variable::Direct(other))) => {
-                names.extend([one.name, other.name]);
-            }
-            (Expression::Variable(Variable::Direct(one)), Expression::ArrayAccess(_)) => names.push(one.name),
-            (Expression::ArrayAccess(_), Expression::Variable(Variable::Direct(other))) => names.push(other.name),
-            _ => {}
-        }
-    }
-    if let Node::Static(declared) = node {
-        names.extend(declared.items.iter().map(|item| item.variable().name));
-    }
-    node.visit_children(&mut |child| referenced(child, names));
-}
-
-fn lists_variables(node: Node<'_, '_>) -> bool {
+pub(super) fn lists_variables(node: Node<'_, '_>) -> bool {
     let mut found = matches!(node, Node::FunctionCall(call) if matches!(
         call.function,
         Expression::Identifier(name) if name.last_segment().eq_ignore_ascii_case(b"get_defined_vars")

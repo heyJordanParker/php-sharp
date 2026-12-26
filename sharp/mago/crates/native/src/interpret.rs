@@ -20,9 +20,11 @@ use std::sync::atomic::AtomicUsize;
 use sharp_runtime::classes::std_class;
 use sharp_runtime::compiled;
 use sharp_runtime::ending;
+use sharp_runtime::library;
 use sharp_runtime::mixed::Array;
 use sharp_runtime::mixed::Mixed;
 use sharp_runtime::names;
+use sharp_runtime::names::Words;
 use sharp_runtime::shared::Shared;
 use sharp_runtime::statics;
 use sharp_runtime::throw;
@@ -65,6 +67,8 @@ pub struct Prepared {
     main: usize,
     /// The variables of a text's top-level statements, and the register of the values file each is.
     variables: Vec<(Vec<u8>, Register)>,
+    /// Which of the variables the text holds by reference, and the register of each one's shared value.
+    shared: Vec<(usize, Register)>,
 }
 
 impl Prepared {
@@ -74,7 +78,12 @@ impl Prepared {
     ///
     /// Returns the first construct that is not interpreted yet.
     pub fn new(program: &Program) -> Result<Self, String> {
-        Ok(Self { written: Rc::new(write::program(program)?), main: program.main.0, variables: Vec::new() })
+        Ok(Self {
+            written: Rc::new(write::program(program)?),
+            main: program.main.0,
+            variables: Vec::new(),
+            shared: Vec::new(),
+        })
     }
 
     /// Says which classes the `catch`es of a text name.
@@ -86,15 +95,23 @@ impl Prepared {
     }
 
     /// Says which local of the first function each variable of a text is.
-    pub(crate) fn binds(&mut self, program: &Program, variables: Vec<(Vec<u8>, Local)>) -> Result<(), String> {
+    pub(crate) fn binds(
+        &mut self,
+        program: &Program,
+        variables: Vec<(Vec<u8>, Local)>,
+        shared: Vec<(Vec<u8>, Local)>,
+    ) -> Result<(), String> {
         let main = program.functions.get(self.main).ok_or("A program with no first function")?;
         let registers = write::registers(main)?;
-        let bound = variables.into_iter().map(|(name, local)| {
-            let register = registers.get(local.0).copied().ok_or("A variable of no local")?;
-
-            Ok((name, register))
-        });
+        let register = |local: Local| registers.get(local.0).copied().ok_or("A variable of no local");
+        let bound = variables.into_iter().map(|(name, local)| Ok((name, register(local)?)));
         self.variables = bound.collect::<Result<_, String>>()?;
+        let shared = shared.into_iter().map(|(name, holder)| {
+            let at = self.variables.iter().position(|(held, _)| *held == name).ok_or("A shared variable of no name")?;
+
+            Ok((at, register(holder)?))
+        });
+        self.shared = shared.collect::<Result<_, String>>()?;
 
         Ok(())
     }
@@ -131,8 +148,15 @@ impl Prepared {
                 (*register, value.unwrap_or_else(unset))
             })
             .collect();
+        held.extend(self.shared.iter().map(|&(_, register)| (register, Mixed::Null)));
         let returned = execute(&self.written, self.main, Vec::new(), &mut held, (class, &this), output);
         let returned = returned.map_err(Fault::message);
+        for (&(at, _), (_, holder)) in self.shared.iter().zip(held.split_off(self.variables.len())) {
+            // SAFETY: the front makes a shared value in this register. It holds null when the text ended before it.
+            if let (Some(shared), Some((_, value))) = (unsafe { Shared::of_value(&holder) }, held.get_mut(at)) {
+                *value = shared.get();
+            }
+        }
         for ((name, _), (_, value)) in self.variables.iter().zip(held) {
             if name == b"this" {
                 continue;
@@ -756,6 +780,8 @@ const FRAME: usize = 1 << 16;
 /// How `CallNamed` finds what it calls.
 #[derive(Debug, Clone, Copy)]
 enum By {
+    /// The function of a row of the library.
+    Row,
     /// The closure of what `(...)` follows.
     Callable,
     /// The property a value of any type holds under a name.
@@ -1602,11 +1628,22 @@ fn turns(
                             given.iter().for_each(std_class::unpack);
                             Mixed::Null
                         }
+                        (By::Row, [number, ..]) => {
+                            let number = str::from_utf8(number).ok().and_then(|number| number.parse().ok());
+                            let words: Vec<Words> = given.into_iter().map(Words::new).collect();
+                            // SAFETY: the words hold one holder of each argument, which the call takes.
+                            let answered = unsafe {
+                                library::sharp_library_row(number.ok_or(Fault::Form)?, words.as_ptr(), words.len())
+                            };
+
+                            // SAFETY: the call gives one holder of its result.
+                            unsafe { answered.take() }
+                        }
                         (By::Callable, _) => called!(callable::made(given)),
                         (By::Value, _) => {
                             let mut given = given.into_iter();
                             let callee = given.next().unwrap_or(Mixed::Null);
-                            match names::call_value(&callee, given.collect()) {
+                            match names::call_from(&callee, given.collect(), from, from) {
                                 Some(returned) => returned,
                                 None if names::raise(b"Error", "Value not callable") => Mixed::Null,
                                 None => return Err(Fault::Form),
