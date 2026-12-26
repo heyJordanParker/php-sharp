@@ -5,7 +5,6 @@
 use std::rc::Rc;
 
 use mago_syntax::cst::Access;
-use mago_syntax::cst::Call;
 use mago_syntax::cst::ClassLikeMemberSelector;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::MethodBody;
@@ -70,14 +69,7 @@ impl<'program> Front<'program> {
             {
                 return hands_out_this(Node::Expression(assignment.rhs));
             }
-            // The parent's constructor alone is judged where it is called: most keep `$this` to themselves.
-            let above = matches!(statement, Statement::Expression(called)
-            if matches!(called.expression, Expression::Call(Call::StaticMethod(call))
-                if matches!(call.class, Expression::Parent(_))
-                    && !call.argument_list.arguments.iter().any(|argument| {
-                        hands_out_this(Node::Expression(argument.value()))
-                    })));
-            if !above && hands_out_this(Node::Statement(statement)) {
+            if hands_out_this(Node::Statement(statement)) {
                 return true;
             }
         }

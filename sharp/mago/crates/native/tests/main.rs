@@ -3697,3 +3697,62 @@ class Hosts
 
     Ok(())
 }
+
+#[test]
+fn a_package_s_parent_constructors_call_methods_before_a_class_s_properties_are_set()
+-> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Handler
+{
+    protected string $level = '';
+
+    public function __construct(string $level)
+    {
+        $this->setLevel($level);
+    }
+
+    public function setLevel(string $level): void
+    {
+        $this->level = $level;
+    }
+}
+
+class Udp extends Handler
+{
+    private string $ident;
+
+    public function __construct(string $level, string $ident)
+    {
+        parent::__construct($level);
+
+        $this->ident = $ident;
+    }
+
+    public function told(): string
+    {
+        return $this->level . ' ' . $this->ident;
+    }
+}
+
+class Handlers
+{
+    public static function run(int $turns): string
+    {
+        return (new Udp('debug', 'php'))->told();
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(1000)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) = mago_native::php::lower(&[("Handlers.php", &source[..])], b"Handlers", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    assert_eq!(String::from_utf8(output.stdout)?, "debug php\n");
+
+    Ok(())
+}

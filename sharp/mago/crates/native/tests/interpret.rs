@@ -887,6 +887,61 @@ echo Hosts::run(10), PHP_EOL;
 }
 
 #[test]
+fn an_eval_parent_constructors_call_methods_before_a_class_s_properties_are_set()
+-> Result<(), Box<dyn std::error::Error>> {
+    let text = b"
+
+class Handler
+{
+    protected string $level = '';
+
+    public function __construct(string $level)
+    {
+        $this->setLevel($level);
+    }
+
+    public function setLevel(string $level): void
+    {
+        $this->level = $level;
+    }
+}
+
+class Udp extends Handler
+{
+    private string $ident;
+
+    public function __construct(string $level, string $ident)
+    {
+        parent::__construct($level);
+
+        $this->ident = $ident;
+    }
+
+    public function told(): string
+    {
+        return $this->level . ' ' . $this->ident;
+    }
+}
+
+class Handlers
+{
+    public static function run(int $turns): string
+    {
+        return (new Udp('debug', 'php'))->told();
+    }
+}
+
+echo Handlers::run(10), PHP_EOL;
+";
+    let mut output = Vec::new();
+    mago_native::eval::run(text, &mut output)?;
+
+    assert_eq!(String::from_utf8(output)?, "debug php\n");
+
+    Ok(())
+}
+
+#[test]
 fn an_eval_makes_objects_of_the_classes_it_declares() -> Result<(), Box<dyn std::error::Error>> {
     let text = b"
 class Counter
