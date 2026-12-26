@@ -6671,14 +6671,31 @@ $fixed = new Fixed('2024-03-05 10:00', $utc);
 $later = $fixed->add(new DateInterval('P1D'))->setTime(12, 30)->setDate(2025, 1, 2);
 echo $fixed->plain(), ',', $later->plain(), ',', get_class($later), '|';
 echo $later->getTimestamp(), ' ', $later->getTimezone()->getName(), ' ', $later->setTimestamp(0)->plain(), '|';
-echo DateTime::createFromInterface($later)->format('Y');
+echo DateTime::createFromInterface($later)->format('Y'), '|';
+class Zone extends DateTimeZone
+{
+    public function short() { return strtolower($this->getName()); }
+}
+class Span extends DateInterval
+{
+    public $note = 'kept';
+    public function days_left() { return $this->d; }
+}
+$zone = new Zone('Europe/Sofia');
+$there = new DateTime('2024-03-05 10:00', $zone);
+echo $zone->short(), ' ', $there->format('P T'), ' ', $zone instanceof DateTimeZone ? 'y' : 'n', '|';
+$span = new Span('P2D');
+echo $span->days_left(), ' ', $span->format('%a %d'), ' ', $span instanceof DateInterval ? 'y' : 'n';
+$span->d = 5;
+echo ' ', $there->add($span)->format('m-d'), ' ', $span->note, ' ', get_class(Span::createFromDateString('1 day'));
 ";
     let mut output = Vec::new();
     mago_native::eval::run(text, &mut output)?;
 
     let printed = [
         "day 05,day 06,Day|yy|same day 07|-1 >|2024-03-05 10:00,2025-01-02 12:30,Fixed|",
-        "1735821000 UTC 1970-01-01 00:00|2025",
+        "1735821000 UTC 1970-01-01 00:00|2025|",
+        "europe/sofia +02:00 EET y|2 (unknown) 2 y 03-10 kept DateInterval",
     ];
 
     assert_eq!(String::from_utf8(output)?, printed.concat());
