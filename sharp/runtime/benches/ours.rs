@@ -43,6 +43,7 @@ use sharp_runtime::password;
 use sharp_runtime::pcre;
 use sharp_runtime::random;
 use sharp_runtime::scan;
+use sharp_runtime::secret;
 use sharp_runtime::sort;
 use sharp_runtime::stream;
 use sharp_runtime::string;
@@ -176,6 +177,10 @@ fn stream_cases() {
     });
 }
 
+const KEY: &[u8; 32] = b"kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk";
+const NONCE: &[u8; 24] = b"nnnnnnnnnnnnnnnnnnnnnnnn";
+const FIELD: &[u8] = b"App.User.token";
+
 fn main() {
     stream_cases();
     file_cases();
@@ -215,6 +220,19 @@ fn main() {
             size,
             |v| flag(v).to_vec(),
             hash::password_verify(black_box(data), hashed.as_bytes())
+        );
+        let sealed = secret::seal(KEY, NONCE, data, FIELD);
+        answered!(
+            "sodium_crypto_aead_xchacha20poly1305_ietf_encrypt",
+            size,
+            |v| v,
+            secret::seal(KEY, NONCE, black_box(data), FIELD)
+        );
+        answered!(
+            "sodium_crypto_aead_xchacha20poly1305_ietf_decrypt",
+            size,
+            |v| v.unwrap(),
+            secret::open(KEY, NONCE, black_box(&sealed), FIELD)
         );
         answered!("strlen", size, |v| text(v), string::strlen(black_box(data)));
         answered!("substr", size, |v| v.to_vec(), string::substr(black_box(data), 7, length));
