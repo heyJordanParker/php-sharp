@@ -93,6 +93,7 @@ pub use included::REST;
 pub use magic::EVALUATED;
 pub use script::Compiled;
 pub use script::Declaring;
+pub use script::Listed;
 pub use script::Made;
 pub use script::Script;
 use script::Writes;
