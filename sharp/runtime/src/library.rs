@@ -6,6 +6,7 @@ mod hashing;
 mod intl;
 mod multibyte;
 mod program;
+mod signals;
 mod standard;
 mod system;
 mod writers;
@@ -1424,6 +1425,7 @@ impl Row {
 /// alone.
 const READ_CALLER: &[&str] = &[
     "array_all",
+    "pcntl_signal",
     "array_any",
     "array_diff_uassoc",
     "array_diff_ukey",
@@ -1468,6 +1470,7 @@ fn signatures() -> impl Iterator<Item = (&'static str, Run)> {
         .chain(hashing::HASHING)
         .chain(standard::STANDARD)
         .chain(system::SYSTEM)
+        .chain(signals::SIGNALS)
         .chain(dates::DATES)
         .map(|(signature, function)| (*signature, Run::Reads(*function)));
     let writing = writers::WRITERS.iter().map(|(signature, function)| (*signature, Run::Writes(*function)));
