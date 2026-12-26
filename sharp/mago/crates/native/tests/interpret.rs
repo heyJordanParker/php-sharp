@@ -6323,13 +6323,13 @@ echo DateTimeZone::UTC, ' ', DateTimeZone::ALL, '|', DateTime::W3C;
 fn zz_bisect() {
     let mut seen = Vec::new();
     for text in [
-        "$u = new DateTimeZone('UTC'); $at = DateTime::createFromFormat('d/m/Y H:i', '05/03/2024 13:45', $u); echo 1;",
-        "function show(DateTimeInterface $at) { return 1; } echo show(new DateTime());",
-        "echo (new DateTime())->format(DateTimeInterface::ATOM) !== '';",
-        "echo DateTime::getLastErrors() === false;",
-        "$e = DateTime::createFromFormat('Y', 'x') === false; echo DateTime::getLastErrors()['errors'][0];",
-        "$x = DateTimeImmutable::createFromMutable(new DateTime()); echo 1;",
-        "echo DateTimeZone::UTC, DateTime::W3C;",
+        "function show(DateTimeInterface $at) { return $at->format(DateTimeInterface::ATOM); } $u = new DateTimeZone('UTC'); $at = DateTime::createFromFormat('d/m/Y H:i', '05/03/2024 13:45', $u); echo show($at), ' ', $at->format(DateTime::RSS);",
+        "$u = new DateTimeZone('UTC'); $at = DateTime::createFromFormat('d/m/Y H:i', '05/03/2024 13:45', $u); var_dump(DateTime::getLastErrors());",
+        "echo DateTime::createFromFormat('Y-m-d', 'nope') === false ? 'no' : 'yes';",
+        "DateTime::createFromFormat('Y-m-d', 'nope'); $errors = DateTime::getLastErrors(); echo $errors['warning_count'], ' ', $errors['error_count'];",
+        "DateTime::createFromFormat('Y-m-d', '2024-02-31'); $errors = DateTimeImmutable::getLastErrors(); foreach ($errors['warnings'] as $place => $warning) { echo $place, ':', $warning; }",
+        "$u = new DateTimeZone('UTC'); $at = DateTime::createFromFormat('d/m/Y H:i', '05/03/2024 13:45', $u); $copy = DateTimeImmutable::createFromMutable($at); $at->modify('+1 day'); echo $copy->format('c'), DateTime::createFromImmutable($copy)->format('c'), DateTimeImmutable::createFromInterface($at)->format('c');",
+        "echo DateTimeImmutable::createFromFormat('!Y-m', '2024-03', new DateTimeZone('UTC'))->format(DateTimeImmutable::COOKIE);",
     ] {
         let mut output = Vec::new();
         let ran = mago_native::eval::run(text.as_bytes(), &mut output).map(|_| ()).map_err(|error| error.to_string());
