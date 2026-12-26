@@ -25,6 +25,7 @@ use std::sync::Once;
 use std::time::Duration;
 
 use self::writers::Writer;
+use crate::DEPRECATION;
 use crate::Scalar;
 use crate::array;
 use crate::base64;
@@ -972,7 +973,7 @@ const FUNCTIONS: &[(&str, Function)] = &[
     ("tempnam(path $directory, path $prefix)", |a| {
         Ok(or_false(file::tempnam(&bytes(at(a, 0)), &bytes(at(a, 1))).map(written)))
     }),
-    ("strtr(string $string, array|string $from, string $to=)", strtr),
+    ("strtr(string $string, array|string $from, ?string $to=)", strtr),
     ("round(int|float $num, int $precision=, int|RoundingMode $mode=)", |a| {
         let mode = match a.get(2).map_or(1, int) {
             1 => RoundingMode::HalfAwayFromZero,
@@ -1291,7 +1292,7 @@ const FUNCTIONS: &[(&str, Function)] = &[
 
         Ok(Mixed::Array(kept))
     }),
-    ("setlocale(int $category, string|array|null $locales, string ...$rest)", |a| {
+    ("setlocale(int $category, string|array|null $locales, ?string ...$rest)", |a| {
         let mut locales = Vec::new();
         for given in a.iter().skip(1) {
             match given {
@@ -1403,6 +1404,13 @@ impl Row {
                 break;
             };
             let value = std::mem::replace(argument, Mixed::Null);
+            if matches!(value, Mixed::Null) && compiled::reads_null(parameter.mask) {
+                let (position, held, written) = (place + 1, parameter.name, parameter.written);
+                names::warn(&format!(
+                    "{DEPRECATION}{name}(): Passing null to parameter #{position} (${held}) of type {written} is \
+                     deprecated"
+                ));
+            }
             *argument = compiled::argument(value, parameter.mask).map_err(|value| {
                 let (position, held, written) = (place + 1, parameter.name, parameter.written);
                 let given = names::type_name(&value);
