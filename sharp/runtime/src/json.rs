@@ -6,12 +6,12 @@ use std::mem::ManuallyDrop;
 
 use crate::any::boxed;
 use crate::classes::std_class;
-use crate::secret;
-use crate::secret::Refusal;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
 use crate::mixed::key_of;
 use crate::number;
+use crate::secret;
+use crate::secret::Refusal;
 use crate::value::Key;
 use crate::value::Keyed;
 use crate::value::Reference;

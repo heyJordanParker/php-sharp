@@ -4970,14 +4970,10 @@ impl<'program, 'check> Front<'program, 'check> {
                 self.codebase.get_declaring_property(field.declaring, property).is_some()
             })
             .map(|field| {
-                let sealed = if Types::holds_secret(field.r#type) { self.field_name(name, field.name) } else { Vec::new() };
+                let sealed =
+                    if Types::holds_secret(field.r#type) { self.field_name(name, field.name) } else { Vec::new() };
 
-                mir::Member {
-                    key: field.key.to_vec(),
-                    held: field.name.to_vec(),
-                    omits_null: field.omits_null,
-                    sealed,
-                }
+                mir::Member { key: field.key.to_vec(), held: field.name.to_vec(), omits_null: field.omits_null, sealed }
             })
             .collect();
 
