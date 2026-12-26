@@ -151,7 +151,7 @@ impl Front<'_> {
         };
         // With the local its only holder the write copies nothing. A `??=` may not write, so it leaves the entry.
         if !write.lazy {
-            self.empty(body, &taken, &mut ran)?;
+            self.null_taken(body, &taken, &mut ran)?;
         }
         ran.push(match written {
             Some(written) => written,
@@ -184,7 +184,7 @@ impl Front<'_> {
         };
         let mut within = Vec::new();
         let taken = self.take(body, &levels, &mut within, &mut held)?;
-        self.empty(body, &taken, &mut within)?;
+        self.null_taken(body, &taken, &mut within)?;
         let place = self.array_place(body, access.array)?;
         let key = self.value_of(body, key, Type::Mixed)?;
         self.offsets(&[b"offsetunset"]);
@@ -248,7 +248,7 @@ impl Front<'_> {
         let keys = levels.iter().map(|level| level.2).chain(key);
         let mut held = self.held_first(body, keys, written)?;
         let taken = self.take(body, &levels, written, &mut held)?;
-        self.empty(body, &taken, written)?;
+        self.null_taken(body, &taken, written)?;
         let place = self.array_place(body, array)?;
         let key = key.map(|key| self.value_of(body, key, Type::Mixed)).transpose()?;
         written.push(self.entry_written(body, place, key, mir::Expression::Local(local)));
@@ -307,7 +307,7 @@ impl Front<'_> {
     }
 
     /// Puts null where each taken entry was, so its local is the only holder.
-    fn empty(
+    fn null_taken(
         &mut self,
         body: &mut Body,
         taken: &[Taken<'_, '_>],
