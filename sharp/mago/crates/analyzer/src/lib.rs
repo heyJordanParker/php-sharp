@@ -90,10 +90,10 @@ mod utils;
 mod visibility;
 
 pub use crate::statement::class_like::unused_members::UseFindings;
-pub use crate::statement::module::answered_names;
 pub use crate::statement::class_like::unused_members::too_wide_members;
 pub use crate::statement::class_like::unused_members::types_only_their_namespace_uses;
 pub use crate::statement::class_like::unused_members::unused_classes;
+pub use crate::statement::module::answered_names;
 
 pub struct Analyzer<'ctx, 'ast, 'arena> {
     pub arena: &'arena LocalArena,
