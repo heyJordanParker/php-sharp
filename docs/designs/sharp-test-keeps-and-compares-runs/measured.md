@@ -1,6 +1,6 @@
 # What limits a test run, measured
 
-Times are processor time, unless the clock is named.
+Times are processor time.
 
 ## Today, `sharp` 0.24.209
 
@@ -14,23 +14,37 @@ the same with one process                0.7 to 0.9 s
 no edit, so no test                      0.48 to 0.55 s
 ```
 
-## The parts of the new way
+## PHP# tests as native code, in one process
 
-No PHP# test has run as native code yet. These are 10,000 small C tests in 1,000 files, built with LLVM 21:
+Real `[Test]` methods, each with an object, a lambda, `map` and `Expect.that`. The native compiler of `master` compiled them with `sharp debug native --tests`. A small C program that holds PHP#'s runtime loaded the object with LLVM's in-memory linker and called it. Mac Studio, 20 cores, load 8 to 14, three runs of each:
 
 ```text
-running all of them, one thread          1.6 ms on the clock
-linking one edited file in memory        1 ms
-linking all 1,000 files in memory        0.45 to 0.49 s
-linking an executable after an edit      215 to 281 ms
-first start of a new executable          230 to 256 ms on the clock
-one reading of the time                  0.2 microseconds
+                                  10 tests    200 tests    1,000 tests
+optimized                         yes         yes          no
+loading the object, ms            1.2         12.6 to 13.5 96 to 99
+running and reporting them, ms    0.8 to 1.0  8.5 to 9.7   82 to 89
+passed                            10          200          1,000
 ```
 
-An edit that reaches 11 tests should work about 0.2 seconds: 0.14 for the check, from the prototype of the save, 25 to 40 ms to compile the file, and 1 ms to link it.
+- **All 10,001** are ten times the last column: about 1.8 seconds.
+- **The runtime was built for debugging,** with no optimizing, so running costs more here than it will.
+- **Compiling one file of 10 tests with its class** took 1.0 billion instructions, about 0.13 seconds, without optimizing. That is the difference between 21 and 1 files, by twenty. The compiler too was built for debugging. With `-O1` the same difference is 1.2 seconds a file.
+- **The runtime's variables of one thread work,** because the program that loads the tests holds the runtime.
 
-## What could still fail
+## Keeping the runs
 
-- Linking in memory crashed on variables that belong to one thread, which C packages use.
-- A test of a whole web app reaches far more code than one file.
-- A real test does more than a C one.
+A SQLite file with 10,001 tests, 12 steps and 12 files each, on a Mac with 12 cores:
+
+```text
+writing the first run of all tests            584 ms, 11 MB
+writing the run of one edit, 11 tests         1.05 ms
+finding the default branch's run of 200       15 ms
+after 3,500 edits, a week of 500 a day        48 MB
+```
+
+One reading of the time takes 0.2 microseconds, so a step costs about 0.4. The test with 41 queries pays 16 microseconds.
+
+## Not measured
+
+- A web app. The native compiler refuses the web template's tests today, at a `lazy` property of a struct in `HttpRequest`. `php-leaves-the-compiler/design.md` ends that, and this design builds after it.
+- The recorder inside compiled code.
