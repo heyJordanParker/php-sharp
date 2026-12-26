@@ -12654,6 +12654,7 @@ members = ["apps/*", "packages/*"]
 - **`root` names a member's workspace,** as `root = "../.."` under `[workspace]`. It is required in a member. A root with no `sharp.toml` there, or whose `members` doesn't list the folder, is an error. `sharp new` in a workspace writes it.
 - **`library = true`** under `[workspace]` says other projects use this one, so `unused-class` and `too-wide-member` don't run on its public API. A library may hold a `main`.
 - **A command's project is the nearest folder, from the current one up, with a `sharp.toml` or a `composer.json`.** `sharp build`, `sharp test` and `sharp format` run every member at a workspace's root and this member inside one, and `sharp task` runs the tasks of the folder it is in. `sharp restore` locks every member, and installs every member at the root, or this member and those it uses inside one. `sharp update` changes the whole lock. `sharp list package` and `sharp why` read the whole lock at the root and this member's packages inside one. Every other command is an error at the root, which names the members. A service whose `composer.json` lists its packages works as it does outside a workspace: `members` skips it, and the root's commands print its name.
+- **`sharp build` ends by saying how long it takes on an idle computer,** in the table `sharp task` prints, on 8 cores. What only one thread does counts whole on the slowest core, and the rest is dealt over the 8, so the number is the same on every computer.
 
 ### Test runs
 

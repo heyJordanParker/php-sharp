@@ -60,7 +60,7 @@ Sees: `sharp auth logout repo.acme.com` prints "Removed the login for repo.acme.
 Goes to: the shell.
 
 ## Build a project
-Sees: `sharp build` prints INFO lines ending "Compiled 2 PHP# files into .sharp/.", and exits 0. Each mistake it knows of prints the file, the line of code with a mark under each wrong part, and what to write, and exits 1. It prints no warning of its own. A call that doesn't show a method's `when` prints the call and what is still to show, and exits 1. A sharp.toml with an unknown table prints an ERROR line naming the tables it takes, and exits 2.
+Sees: `sharp build` prints INFO lines ending "Compiled 2 PHP# files into .sharp/.", then a table with `all cores`, `slowest core`, `waits` and `time` of the build on 8 cores, and exits 0. A build that fails ends with the table too. Each mistake it knows of prints the file, the line of code with a mark under each wrong part, and what to write, and exits 1. It prints no warning of its own. A call that doesn't show a method's `when` prints the call and what is still to show, and exits 1. A sharp.toml with an unknown table prints an ERROR line naming the tables it takes, and exits 2.
 Goes to: the compiled project in .sharp/.
 
 ### A check that runs code of the app
