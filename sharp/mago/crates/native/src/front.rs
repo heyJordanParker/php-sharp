@@ -660,6 +660,8 @@ pub struct Declared {
     initialized: Vec<Vec<u8>>,
     /// Whether an enum's cases, or a struct, are backed by a value `parse` reads.
     backed: bool,
+    /// The type a backed struct's value is.
+    wraps: Option<Vec<u8>>,
     /// Each field whose type is a union, for `parse`.
     unions: Vec<Union>,
 }
@@ -3791,6 +3793,7 @@ impl<'program, 'check> Front<'program, 'check> {
             constants: Vec::new(),
             initialized: Vec::new(),
             backed: false,
+            wraps: None,
             unions: Vec::new(),
             json: None,
             variant: None,
@@ -4757,8 +4760,16 @@ impl<'program, 'check> Front<'program, 'check> {
             }
         }
         let mut computes_value = false;
+        let mut wraps = None;
         if let Some(backing) = class.backing.filter(|_| backed_struct) {
             let written = self.written(backing, &type_parameters)?;
+            wraps = match written {
+                Written::Value(Type::Int) => Some(b"int".to_vec()),
+                Written::Value(Type::Float) => Some(b"float".to_vec()),
+                Written::Value(Type::Text) => Some(b"string".to_vec()),
+                Written::Value(Type::Bool) => Some(b"bool".to_vec()),
+                _ => None,
+            };
             if holds_value(class) {
                 fields.push((b"value".to_vec(), written.clone()));
                 if !constructs {
@@ -4826,6 +4837,7 @@ impl<'program, 'check> Front<'program, 'check> {
             constants,
             initialized: self.initialized(class),
             backed: class.backing.is_some(),
+            wraps,
             unions: self.unions(class),
             json: self.json_of(class),
             variant: self.variant_of(self.codebase.class_key(word(self.checked.names().get(class.name)))),
@@ -5109,6 +5121,7 @@ impl<'program, 'check> Front<'program, 'check> {
                 constants: Vec::new(),
                 initialized: Vec::new(),
                 backed: false,
+                wraps: None,
                 unions: Vec::new(),
             });
         }
@@ -9122,6 +9135,13 @@ impl<'program, 'check> Front<'program, 'check> {
                 ] = arguments.arguments.as_slice()
             {
                 return self.value_written(body, [receiver.value, class.value, member.value, value.value]);
+            }
+            if self.names_internal(object)
+                && matches!(name.value, b"backingType" | b"variants")
+                && let [Argument::Positional(class)] = arguments.arguments.as_slice()
+                && let Some(fact) = self.class_fact(body, name.value, class.value, None)?
+            {
+                return Ok(fact);
             }
             if self.names_internal(object)
                 && name.value == b"isAssignable"

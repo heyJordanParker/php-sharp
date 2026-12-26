@@ -124,13 +124,11 @@ internal final class EntityModel
             return [];
         }
 
-        return Internal.variants(type).map((Any? variant) => EntityModel.caseOf(variant, prefix));
+        return Internal.variants(type).map((Class<Any?> variant) => EntityModel.caseOf(variant, prefix));
     }
 
-    private static ColumnCase caseOf(Any? variant, string prefix)
+    private static ColumnCase caseOf(Class<Any?> declared, string prefix)
     {
-        const declared = variant as Class<Any?> ?? throw new InvalidOperationException("A variant is no class.");
-
         return new ColumnCase(declared.tag() ?? "", declared, EntityModel.columnsOf(declared, prefix));
     }
 

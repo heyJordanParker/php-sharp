@@ -116,7 +116,9 @@ impl<'program> Front<'_, 'program> {
             b"isStruct" => ("sharp_class_has", Type::Bool, Some(STRUCT)),
             b"isEnum" => ("sharp_class_has", Type::Bool, Some(ENUM)),
             b"baseType" => ("sharp_class_base", Type::Text.maybe(), None),
-            b"enumBackingType" => ("sharp_class_backing", Type::Text.maybe(), None),
+            b"enumBackingType" => ("sharp_class_backing", Type::Text.maybe(), Some(ENUM)),
+            b"backingType" => ("sharp_class_backing", Type::Text.maybe(), Some(STRUCT)),
+            b"variants" => ("sharp_class_variants", Type::List(Element::Counted), None),
             b"tag" => ("sharp_class_tag", Type::Text.maybe(), None),
             b"genericDefinition" => ("sharp_class_definition", Type::Text.maybe(), None),
             b"interfaces" => ("sharp_class_interfaces", Type::List(Element::Counted), None),
@@ -362,10 +364,10 @@ pub(super) fn records<'instance>(
     records.into_values().collect()
 }
 
-/// The type an enum's cases are backed by.
+/// The type an enum's cases, or a struct, are backed by.
 fn backing(template: &Declared) -> Option<Vec<u8>> {
     if template.kind != Kind::Enum {
-        return None;
+        return template.wraps.clone();
     }
     match template.cases.first()?.1.as_ref()? {
         mir::CaseValue::Int(_) => Some(b"int".to_vec()),
