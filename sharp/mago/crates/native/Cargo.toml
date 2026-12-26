@@ -16,7 +16,7 @@ workspace = true
 
 [features]
 # LLVM and lld, which sharp/llvm/build installs and LLVM_SYS_231_PREFIX names. No released binary takes it.
-llvm = ["dep:inkwell", "dep:cc"]
+llvm = ["dep:inkwell", "dep:cc", "dep:addr2line", "dep:object"]
 # The interpreter, which holds PHP's values as sharp/runtime does. No `mago` takes it: the runtime is the native
 # program's own, with an allocator of its own.
 interpret = ["dep:sharp-runtime", "dep:stacker"]
@@ -44,6 +44,9 @@ inkwell = { version = "0.11", default-features = false, features = [
     "target-x86",
     "target-aarch64",
 ], optional = true }
+# The line tables of the object the compiler writes, which a program's trace table is read from.
+addr2line = { version = "0.25", default-features = false, features = ["std"], optional = true }
+object = { version = "0.37", default-features = false, features = ["read", "std"], optional = true }
 mago-allocator = { workspace = true, features = ["rayon"] }
 mago-codex = { workspace = true }
 mago-database = { workspace = true, features = ["default", "loader", "watcher"] }
