@@ -400,6 +400,13 @@ impl Front<'_> {
         Ok(mir::Expression::Runtime("sharp_iterable", Type::Mixed, vec![value, file, line]))
     }
 
+    /// PHP's `(object)`.
+    pub(super) fn object_cast(&mut self, body: &mut Body, operand: &Expression<'_>) -> Result<Value, Unsupported> {
+        let value = self.value_of(body, operand, Type::Mixed)?;
+
+        Ok((mir::Expression::Runtime("sharp_to_object", Type::Mixed, vec![value]), Type::Mixed))
+    }
+
     /// PHP's `(array)` cast.
     pub(super) fn array_cast(&mut self, body: &mut Body, operand: &Expression<'_>) -> Result<Value, Unsupported> {
         let value = self.value_of(body, operand, Type::Mixed)?;

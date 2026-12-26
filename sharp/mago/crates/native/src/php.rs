@@ -3360,6 +3360,8 @@ impl<'program> Front<'program> {
                 }
                 UnaryPrefixOperator::StringCast(..) => self.cast(body, unary.operand, Type::Text),
                 UnaryPrefixOperator::ArrayCast(..) => self.array_cast(body, unary.operand),
+                UnaryPrefixOperator::ObjectCast(..) => self.object_cast(body, unary.operand),
+                UnaryPrefixOperator::BinaryCast(..) => self.cast(body, unary.operand, Type::Text),
                 UnaryPrefixOperator::ErrorControl(_) => self.silenced_value(body, unary.operand),
                 UnaryPrefixOperator::BitwiseNot(_) if !self.script => {
                     let value = self.value(body, unary.operand)?;

@@ -25,6 +25,31 @@ pub fn new() -> Mixed {
     Mixed::Object(Reference::dynamic())
 }
 
+/// PHP's `(object)`: an object is itself, an array gives its entries as properties, null gives no property, and any
+/// other value is the property `scalar`.
+#[must_use]
+pub fn to_object(value: &Mixed) -> Mixed {
+    let object = match value {
+        Mixed::Object(_) => return value.clone(),
+        _ => new(),
+    };
+    match value {
+        Mixed::Null => {}
+        Mixed::Array(array) => {
+            for (key, value) in array.iter() {
+                let name = match &key {
+                    Key::Text(name) => name.clone(),
+                    Key::Word(word) => Text::new(word.to_string().into_bytes()),
+                };
+                set_property(&object, &name, value);
+            }
+        }
+        scalar => set_property(&object, &Text::new(b"scalar".to_vec()), scalar.clone()),
+    }
+
+    object
+}
+
 /// What `$object->name` reads, with PHP's warning at the line of the file where nothing holds the name.
 #[must_use]
 pub fn property(object: &Mixed, name: &Text, kept: &AtomicUsize, file: &[u8], line: impl Fn() -> i64) -> Mixed {
@@ -315,6 +340,15 @@ pub unsafe extern "C" fn sharp_unpack(value: *const Slot) -> names::Words {
     unpack(&value);
 
     names::Words::default()
+}
+
+/// # Safety
+///
+/// `value` points at a value of any type.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_to_object(value: *const Slot) -> names::Words {
+    // SAFETY: the caller's contract above.
+    names::Words::new(to_object(&crate::mixed::borrowed(unsafe { &*value })))
 }
 
 #[unsafe(no_mangle)]

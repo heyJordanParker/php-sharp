@@ -795,6 +795,7 @@ enum By {
     Remove,
     /// The first value as PHP's `(array)` casts it.
     ToArray,
+    ToObject,
     /// A new `stdClass`.
     StdClass,
     /// Declares the class of the number the text writes inside a block or a function.
@@ -1600,7 +1601,7 @@ fn turns(
                             let base = given.next().unwrap_or(Mixed::Null);
                             names::look(base, &given.collect::<Vec<_>>(), from)
                         }
-                        (By::Property | By::Set | By::Isset | By::Remove | By::ToArray | By::Iterable, _) => {
+                        (By::Property | By::Set | By::Isset | By::Remove | By::ToArray | By::ToObject | By::Iterable, _) => {
                             match (by, given.as_slice()) {
                                 (By::Property, [held, Mixed::String(name), Mixed::String(file), Mixed::Int(line)]) => {
                                     std_class::property(held, name, &AtomicUsize::new(0), file, || *line)
@@ -1617,6 +1618,7 @@ fn turns(
                                     Mixed::Null
                                 }
                                 (By::ToArray, [value]) => Mixed::Array(std_class::to_array(value)),
+                                (By::ToObject, [value]) => std_class::to_object(value),
                                 (By::Iterable, [value, Mixed::String(file), Mixed::Int(line)]) => {
                                     std_class::iterable(value, file, *line)
                                 }

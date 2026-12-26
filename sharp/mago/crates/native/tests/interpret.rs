@@ -6831,3 +6831,43 @@ class Made
 
     Ok(())
 }
+
+/// The line PHP 8.5 prints for the same code.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_package_s_object_cast_gives_the_properties_php_gives() -> Result<(), Box<dyn std::error::Error>> {
+    let source: &[u8] = b"<?php
+
+class Cast
+{
+    public static function run(int $turns): string
+    {
+        $made = (object) ['a' => 1, 'b' => 'two'];
+        $same = (object) $made;
+        $same->a = 3;
+        $one = (object) 'word';
+        $none = (object) null;
+        $binary = (binary) $turns;
+
+        return $made->a . $made->b . $one->scalar . count((array) $none) . $binary;
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![Expression::Int(7)]);
+    let main = Function {
+        name: b"App\\Commands::main".to_vec(),
+        parameters: 0,
+        locals: Vec::new(),
+        returns: Some(Type::Int),
+        asynchronous: false,
+        yields: None,
+        body: vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(Expression::Int(0)))],
+    };
+    let (classes, mut functions) = mago_native::php::lower(&[("Cast.php", source)], b"Cast", b"run", 1)?;
+    functions.insert(0, main);
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "3twoword07\n");
+
+    Ok(())
+}
