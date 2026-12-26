@@ -2099,6 +2099,32 @@ pub extern "C" fn sharp_text_undefined_key(index: i64) -> Text {
     Text::new(format!("Undefined array key {index}").into_bytes())
 }
 
+/// `$text[$at] = $byte`.
+///
+/// The first byte of `byte` goes to `at`, counted from the end where `at` is negative. Spaces fill up to a place past
+/// the end, and a place before the start changes nothing.
+///
+/// # Panics
+///
+/// Panics where `byte` is empty.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_text_set_offset(text: ManuallyDrop<Text>, at: i64, byte: ManuallyDrop<Text>) -> Text {
+    let Some(&byte) = byte.first() else {
+        panic!("Cannot assign an empty string to a string offset");
+    };
+    let mut bytes = text.to_vec();
+    let length = i64::try_from(bytes.len()).unwrap_or(i64::MAX);
+    let place = if at < 0 { length.saturating_add(at) } else { at };
+    if let Ok(place) = usize::try_from(place) {
+        if place >= bytes.len() {
+            bytes.resize(place + 1, b' ');
+        }
+        bytes[place] = byte;
+    }
+
+    Text::new(bytes)
+}
+
 /// The function a closure runs, which takes the closure, as a method takes its object, then the argument.
 pub type Code<A, R> = unsafe extern "C" fn(Reference, A) -> R;
 

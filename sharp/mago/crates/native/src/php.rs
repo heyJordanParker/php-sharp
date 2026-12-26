@@ -2179,6 +2179,62 @@ impl<'program> Front<'program> {
         Ok(written)
     }
 
+    /// `unset` of an entry of an array, or of an object that answers `[...]`.
+    fn entry_unset(
+        &mut self,
+        body: &mut Body,
+        value: &Expression<'_>,
+        written: &mut Vec<mir::Statement>,
+    ) -> Result<(), Unsupported> {
+        if let Some(unset) = self.nested_unset(body, value)? {
+            written.push(unset);
+            return Ok(());
+        }
+        let Expression::ArrayAccess(access) = value else {
+            return self.refuse(value, "`unset` of more than a variable or its entry");
+        };
+        let place = if is_this(access.array) {
+            // The object answers the `unset` itself, so a local of its own stands for its place.
+            let object = self.value_of(body, access.array, Type::Mixed)?;
+            let local = body.temporary((Type::Mixed, None));
+            written.push(mir::Statement::Set(local, object));
+            mir::Place::Local(local)
+        } else {
+            self.array_place(body, access.array)?
+        };
+        let key = self.value_of(body, access.index, Type::Mixed)?;
+        self.offsets(&[b"offsetunset"]);
+        let unset = mir::Expression::Mutate("sharp_offset_unset", Box::new(place), vec![key], None);
+        written.push(mir::Statement::Evaluate(unset));
+
+        Ok(())
+    }
+
+    /// `$text[$at] = $byte`, which gives the variable another `string`. None where the variable holds no `string`.
+    fn text_written(
+        &mut self,
+        body: &mut Body,
+        target: &Expression<'_>,
+        value: &Expression<'_>,
+    ) -> Result<Option<mir::Statement>, Unsupported> {
+        let Expression::ArrayAccess(access) = target else {
+            return Ok(None);
+        };
+        let Expression::Variable(Variable::Direct(variable)) = access.array else {
+            return Ok(None);
+        };
+        let held = body.names.get(variable.name).copied().filter(|_| body.set.contains(variable.name));
+        let Some(local) = held.filter(|local| !self.dynamic() && body.locals.get(local.0) == Some(&Type::Text)) else {
+            return Ok(None);
+        };
+        let at = self.value_of(body, access.index, Type::Int)?;
+        let byte = self.text_of(body, value)?;
+        let given = vec![mir::Expression::Local(local), at, byte];
+        let text = mir::Expression::Runtime("sharp_text_set_offset", Type::Text, given);
+
+        Ok(Some(mir::Statement::Set(local, text)))
+    }
+
     fn statement(
         &mut self,
         body: &mut Body,
@@ -2213,18 +2269,12 @@ impl<'program> Front<'program> {
             }
             Statement::Unset(unset) if unset.values.iter().all(|value| matches!(value, Expression::ArrayAccess(_))) => {
                 for value in unset.values.iter() {
-                    if let Some(unset) = self.nested_unset(body, value)? {
-                        written.push(unset);
-                        continue;
+                    match reference::part_of_shared(body, value) {
+                        Some(name) => self.with_shared(body, name, false, written, |front, body, written| {
+                            front.entry_unset(body, value, written)
+                        })?,
+                        None => self.entry_unset(body, value, written)?,
                     }
-                    let Expression::ArrayAccess(access) = value else {
-                        continue;
-                    };
-                    let place = self.array_place(body, access.array)?;
-                    let key = self.value_of(body, access.index, Type::Mixed)?;
-                    self.offsets(&[b"offsetunset"]);
-                    let unset = mir::Expression::Mutate("sharp_offset_unset", Box::new(place), vec![key], None);
-                    written.push(mir::Statement::Evaluate(unset));
                 }
             }
             Statement::Expression(statement) => match statement.expression {
@@ -2923,6 +2973,9 @@ impl<'program> Front<'program> {
                     }
                     if operator.is_some() {
                         return self.refuse(expression, "This assignment to an array's entry");
+                    }
+                    if let Some(written) = self.text_written(body, assignment.lhs, assignment.rhs)? {
+                        return Ok(written);
                     }
                     let value = self.value_of(body, assignment.rhs, Type::Mixed)?;
                     if let Some(written) = self.object_written(body, assignment.lhs, &value)? {

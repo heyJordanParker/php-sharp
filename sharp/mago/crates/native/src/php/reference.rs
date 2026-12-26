@@ -120,10 +120,18 @@ fn referenced<'arena>(node: Node<'_, 'arena>, names: &mut Vec<&'arena [u8]>) {
 
 /// The shared variable the expression writes a part of, as `$one[] = 2` does.
 pub(super) fn written_in_part<'arena>(body: &Body, expression: &Expression<'arena>) -> Option<&'arena [u8]> {
-    let mut held = match expression {
-        Expression::Assignment(assignment) => assignment.lhs,
-        _ => return None,
-    };
+    match expression {
+        Expression::Assignment(assignment) => part_of_shared(body, assignment.lhs),
+        Expression::UnaryPostfix(unary) => part_of_shared(body, unary.operand),
+        Expression::UnaryPrefix(unary) if unary.operator.is_increment_or_decrement() => {
+            part_of_shared(body, unary.operand)
+        }
+        _ => None,
+    }
+}
+
+/// The variable held by reference whose array holds the entry, at any depth.
+pub(super) fn part_of_shared<'arena>(body: &Body, mut held: &Expression<'arena>) -> Option<&'arena [u8]> {
     if matches!(held, Expression::Variable(_)) {
         return None;
     }
@@ -155,6 +163,25 @@ impl Front<'_> {
         expression: &Expression<'_>,
         written: &mut Vec<mir::Statement>,
     ) -> Result<(), Unsupported> {
+        // With the local its only holder the write copies nothing. Code a call runs must still see the value.
+        let alone = !calls(Node::Expression(expression));
+        self.with_shared(body, name, alone, written, |front, body, written| {
+            written.push(front.written_effect(body, expression)?);
+
+            Ok(())
+        })
+    }
+
+    /// Runs `write` while a local of its own holds the shared variable's value, which is set back after. `alone`
+    /// empties the shared value meanwhile.
+    pub(super) fn with_shared(
+        &mut self,
+        body: &mut Body,
+        name: &[u8],
+        alone: bool,
+        written: &mut Vec<mir::Statement>,
+        write: impl FnOnce(&mut Self, &mut Body, &mut Vec<mir::Statement>) -> Result<(), Unsupported>,
+    ) -> Result<(), Unsupported> {
         let Some(holder) = body.shared.remove(name) else {
             return Err(self.unsupported("A write of a part of a variable not held by reference"));
         };
@@ -162,17 +189,16 @@ impl Front<'_> {
         let shared = |symbol, kind, given| mir::Expression::Runtime(symbol, kind, given);
         let local = body.temporary((mir::Type::Mixed, None));
         written.push(mir::Statement::Set(local, shared("sharp_shared_get", mir::Type::Mixed, vec![held()])));
-        // With the local its only holder the write copies nothing. Code a call runs must still see the value.
-        if !calls(Node::Expression(expression)) {
+        if alone {
             let given = vec![held(), mir::Expression::Null(mir::Type::Mixed)];
             written.push(mir::Statement::Evaluate(shared("sharp_shared_set", mir::Type::Bool, given)));
         }
         body.names.insert(name.to_vec(), local);
         body.set.insert(name.to_vec());
-        let write = self.written_effect(body, expression);
+        let ran = write(self, body, written);
         body.names.remove(name);
         body.shared.insert(name.to_vec(), holder);
-        written.push(write?);
+        ran?;
         let given = vec![held(), mir::Expression::Local(local)];
         written.push(mir::Statement::Evaluate(shared("sharp_shared_set", mir::Type::Bool, given)));
 
