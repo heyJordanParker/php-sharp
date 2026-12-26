@@ -6,7 +6,7 @@ The language owner, 12-26:
 
 > I want to time everything in processor seconds, not clock seconds. In all proejcts.
 
-- `sharp test` gives a time for a failed test and for the run, and a limit for each test. None of them reads the clock any more. Each is given in seconds or milliseconds of work, which is the time the processors worked for the test, over all its threads and the programs it started. A wait uses no processor, so it stands beside the work.
+- `sharp test` gives a time for a failed test and for the run, and a limit for each test. Work is the time the processors worked for a test, over all its threads and the programs it started. A wait uses no processor, so it stands beside the work.
 
 > we can STILL use seconds, milliseconds, and all metrics. They're just not CLOCK based.
 >
@@ -18,17 +18,21 @@ The language owner, 12-26:
 
 - The limit stays 60 seconds, and work that threads do side by side counts once. Four threads that each work 20 seconds use 20, as today on an idle machine.
 
+> find precedents for this shit & do it correctly
+
+- Datadog Test Optimization, which `sharp-test-keeps-and-compares-runs/design.md` copies whole for the runs it keeps. .NET's test platform, Go's and Bazel's were compared there.
+
 > Get all agents to see where they time various things in actual seconds (particularly for development feedback) & get them to traige & start threads for approval on how to fix those.
 
-- `sharp test` is what a PHP# developer waits for after each edit.
+- A PHP# developer waits for `sharp test` after each edit.
 
 > (this models rust or whatever)
 
-- Rust judges its compiler's speed by the instructions it ran, as `rustc-perf` says. That is this idea.
+- Rust judges its compiler's speed by the instructions it ran.
 
 > I do NOT want to hear any more excuses that "the mac is overloaded". Shit should be fast & not accumulate.
 
-- Time that a test spends in line for a busy processor counts nowhere, and neither does that of a database it asks on the same computer. So a test over its limit is slow or waits.
+- Time in line for a busy processor counts nowhere, neither the test's nor that of a database on the same computer. So a test over its limit is slow or waits.
 
 ## Related requests
 
@@ -64,7 +68,7 @@ An agent that sees a slow test fixes the test.
 
 ## Solution
 
-A test's time is its work plus its waits, without the time it stood in line for a processor. `sharp test` prints both parts, and ends a test whose sum passes the limit.
+A test's time is what it would take on an idle machine. `sharp test` prints its work, its waiting and its threads, and ends a test whose time passes the limit.
 
 ## User's perspective
 
@@ -89,14 +93,16 @@ A test's time is its work plus its waits, without the time it stood in line for 
 +   Its tests waited 5.3 seconds, 5.1 of them in StockTests.readsTheWarehouse.
 ```
 
-A test's wait below 0.2 seconds is left out of its block. The run's last line stands there once all waits together reach 0.2 seconds, and names a test only when that one waited 0.2 or more. A run of 214 tests with 0.08 each says "Its tests waited 17 seconds." A run that passes prints the same two lines.
+A wait below 0.2 seconds isn't printed, neither a test's nor that of the whole run. A run that passes prints the same last two lines.
 
 3. A test that never ends is ended, whether it loops, waits or asks a dead server again and again:
 
 ```diff title="sharp test"
 - app/Stock.sharp:41: it ran past 60 seconds and was ended.
-+ app/Stock.sharp:41: it was ended after 60 s: 0.2 s of work and 59.8 s waiting.
++ app/Stock.sharp:41: it was ended after 60 s (0.2 s of work, 59.8 s waiting, 1 thread).
 ```
+
+Four threads that loop end as `it was ended after 60 s (240 s of work, 4 threads)`. A query that never ends shows as 60 s waiting.
 
 The words are new to him.
 
@@ -106,7 +112,7 @@ The words are new to him.
 +Sees: "Test run with 3 tests passed. 41 ms of work on 1 of 12 cores.", and how long its tests waited in all, from 0.2 seconds up, with the one that waited longest
  ## Have an endless test stopped
 -Sees: "it ran past 60 seconds and was ended."
-+Sees: "it was ended after 60 s: 0.2 s of work and 59.8 s waiting."
++Sees: "it was ended after 60 s (0.2 s of work, 59.8 s waiting, 1 thread)."
  ## Run every test
 -Sees: "Test run with 10,001 tests passed after 0.482 seconds."
 +Sees: "Test run with 10,001 tests passed. 482 ms of work on 8 of 12 cores."
@@ -114,27 +120,27 @@ The words are new to him.
 
 ## Architecture
 
+`sharp test` looks at each running test about 40 times a second, as a sampling profiler does. The time since the last look counts by the first line that fits:
+
 ```text
-a test process, and the programs it started      one test at a time runs in each
-  |
-  |  work      what the processors did for all of them, which the system counts
-  |  waiting   the moments in which neither they nor a server they ask could run
-  |  in line   one could run, and every processor was taken       -> counted nowhere
-  v
-sharp test:  prints work, waiting and threads, and ends a test at 60 seconds of both
+the test can run               its work since then, divided by the threads that could run
+a server it asks can run       that server's work since then, at most the clock
+nothing can run                the clock
 ```
 
-- **Work is the system's own count.** It holds every thread and every program, also one that ended.
-- **A wait is seen by looking, about 40 times a second, from the start of the run to its end,** as a sampling profiler does. `sharp test` asks the system which threads of the test and its programs can run. One that works and one that stands in line both can. When none can, the test waits. macOS gives it for each process, and Linux for each thread.
-- **A server on the same computer is looked at too.** The system names the program at the other end of a test's connection. While that program can run, it works for the test or stands in line, and the test isn't waiting. On a Mac, a database in a container is seen as the container's machine.
-- **Threads side by side count once toward the limit.** Between two looks, the work done is divided by the number of threads that could run, up to the machine's cores.
+One time comes out of it, and the limit of 60 seconds counts that. It is never more than the clock, so no test ends earlier than today.
+
+- **Work is the system's own count,** over every thread of the test and every program it started. It prints as `work`.
+- **Waiting is the other two lines.** So a slow query prints as waiting, and one that never ends fills the limit.
+- **"Can run" holds what works and what stands in line.** The system tells it for each process on macOS, and for each thread on Linux. In line, no work is done, so nothing counts.
+- **A server is the program at the other end of a test's connection,** which the system names. PostgreSQL has one for each connection. On another computer, or in a container on a Mac, it can't be named, so the clock counts, as today.
 - **So a program that ended leaves nothing behind,** and several that work at once hide no wait.
-- **One limit covers each way a test never ends.** A loop works for 60 seconds, a dead socket waits for 60, and a test that asks a dead server ten times a second does both.
-It was tried on a Mac and on Linux with every processor busy. A single wait came out within 0.1 seconds, a run of short ones within a sixth, and work was never taken for a wait. [looks.md](looks.md) has every number.
+
+It was tried on a Mac and on Linux with every processor busy. A server that works 2 seconds and sleeps 2 counted 3.8 to 4.3, where the clock said up to 31. [looks.md](looks.md) has every number.
 
 The five questions:
 
-1. .NET's test platform, with one deviation.
+1. Yes, Datadog's.
 2. Yes.
 3. The system keeps both facts: a process's work, and whether it can run.
 4. Yes.
@@ -256,8 +262,9 @@ No decision is added.
 ### Precedent
 
 ```diff
-  - How tests run and report: .NET's test platform, behind `dotnet test`, as it prints for an agent.
-+   - Deviation: its times and its limit are work plus waits, not the clock <- a busy machine doesn't change the work of a test.
+- - How tests run and report: .NET's test platform, behind `dotnet test`, as it prints for an agent.
++ - How tests are recorded, skipped and compared: Datadog Test Optimization, where a test is a trace and each call in it a span.
++   - Deviation: a test's time is what an idle machine would take <- Datadog reads a clock, so a busy machine makes a test slow.
 ```
 
 ### API
@@ -268,11 +275,11 @@ No decision is added.
   - .sharp/, the compiled project the runtime reads.
 ```
 
-`sharp test --test-timeout <seconds>` keeps its name, and counts work plus waits.
+`sharp test --test-timeout <seconds>` keeps its name, and counts that time.
 
 ```diff title="docs/spec.md, section 35"
 -- **Every test has 60 seconds,** or the seconds `--test-timeout` gives. A test that runs longer is ended and fails, with the line it was on.
-+- **Every test has 60 seconds of work and waiting,** or the seconds `--test-timeout` gives. Time in line for a busy processor counts nowhere. A test that takes longer is ended and fails, with the line it was on.
++- **Every test has 60 seconds on an idle machine,** or the seconds `--test-timeout` gives. Threads that work side by side count once, and time in line for a busy processor counts nowhere. A test that takes longer is ended and fails, with the line it was on.
 ```
 
 ### Depends on
@@ -298,7 +305,7 @@ None.
 - A test that starts 20 programs, one after another, reports their work and no waiting, beside four busy programs on every processor.
 - 216 tests that wait 0.08 seconds each on a real PostgreSQL's `pg_sleep` print 17.28 seconds of waiting within 10%, alone and beside four busy programs on every processor.
 - A test with four threads that work and then a wait of a second reports both. Four threads that work 0.6 seconds each pass the limit of 1.
-- A test whose PostgreSQL works 0.5 seconds passes that limit beside four busy programs on every processor.
+- A test whose PostgreSQL works 0.5 seconds passes that limit beside four busy programs on every processor, and prints 0.5 s waiting. A recursive query with no end is ended.
 - One run of the same tests, alone and beside three programs on every processor, gives the same work within 10%, and no waiting for a test that only calculates.
 
 ## Done when
@@ -308,6 +315,7 @@ None.
 
 ## Revisions
 
+- 7: a server's work counts as the test's waiting, so a slow query shows and an endless one ends. One rule gives the time everywhere. The Precedent is Datadog's, as in the design beside it.
 - 6: times print in ms and s, with threads and cores. A database that stands in line no longer counts as waiting. Threads side by side count once, so the limit isn't stricter.
 - 5: a database outside the test can still make it wait longer on a busy machine.
 - 4: the looks cover the whole run, so many short waits add up to the right sum.

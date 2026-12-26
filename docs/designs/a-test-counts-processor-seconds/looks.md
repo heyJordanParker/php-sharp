@@ -121,14 +121,14 @@ int main(int argc,char**argv){int W=8,T=atoi(argv[1]);double work=atof(argv[2]);
  printf("%5d tests, each %.3f of work and %.3f waiting: clock %6.2f  work %6.2f  waiting %6.2f, really %6.2f  (%d looks, %.1f ms)\n",W*T,work,ms/1000.,n-start,u,w,W*T*ms/1000.,looks,c*1000);}
 ```
 
-The third program asks a server on the same computer that works 1 second twice, then sleeps for 2. The server and the test each stand in line, with 80 busy programs on the Mac's 20 processors and 128 on Linux's 8. The test starts with a sleep of 0.5 seconds, part of which passes before the looks begin, so 2.0 to 2.5 is right:
+The third program asks a server on the same computer that works 1 second twice, then sleeps for 2. The server and the test each stand in line, with 80 busy programs on the Mac's 20 processors and 128 on Linux's 8. The server's work counts at most by the clock, and its sleep by the clock. An idle machine takes 4.0 to 4.5:
 
 ```text title="Seconds"
-                                  clock   the test alone   with its server
-macOS, idle                        4.01             4.01              2.12
-macOS, busy                       11.70            11.70              2.09
-Linux, idle                        4.51             4.51              2.52
-Linux, busy                       32.87            32.85              2.01
+                     clock    counted
+macOS, idle           3.99       3.91
+macOS, busy          15.46       3.79
+Linux, idle           4.51       4.33
+Linux, busy          31.27       4.06
 ```
 
 The fourth starts four workers of 2 seconds each side by side, then works 1 second alone. An idle machine takes 3.0:
