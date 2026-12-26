@@ -578,4 +578,7 @@ run('posix_geteuid', 'short', <<<'PHP'
 run('array_first', 'short', <<<'PHP'
     array_first([1])
     PHP);
-
+run('sscanf', 'short', <<<'PHP'
+    sscanf('age: 42 name: ada', 'age: %d name: %s')
+    PHP, [], static fn(array $read) => implode(',', $read));
+run('sscanf', 'long', 'sscanf($text, $format)', ['text' => str_repeat('123 abc ', 20), 'format' => str_repeat('%d %s ', 20)], static fn(array $read) => implode(',', $read));

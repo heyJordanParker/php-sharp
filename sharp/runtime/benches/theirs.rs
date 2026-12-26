@@ -872,6 +872,17 @@ fn main() {
         answered!("decbin", size, |v| v, format!("{:b}", black_box(value)).into_bytes());
         answered!("decoct", size, |v| v, format!("{:o}", black_box(value)).into_bytes());
     }
+    for (size, times) in [("short", 1), ("long", 20)] {
+        let text = "123 abc ".repeat(times);
+        answered!("sscanf", size, |v| v, {
+            let mut words = black_box(&text).split_ascii_whitespace();
+            let mut read = Vec::with_capacity(2 * times);
+            while let (Some(number), Some(word)) = (words.next(), words.next()) {
+                read.push((number.parse::<i64>().unwrap_or_default(), word.to_owned()));
+            }
+            read.iter().map(|(number, word)| format!("{number},{word}")).collect::<Vec<_>>().join(",").into_bytes()
+        });
+    }
     for (size, value) in [("short", "ff"), ("long", "7fffffffffffff")] {
         answered!("hexdec", size, |v| text(v), i64::from_str_radix(black_box(value), 16).unwrap_or_default());
         answered!("base_convert", size, |v| v, {
