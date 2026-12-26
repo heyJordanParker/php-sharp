@@ -5,6 +5,9 @@
 - **The end of a program:** macOS reads 0 bytes, and Linux gives `EIO`. Both are `null`.
 - **Resize:** `TIOCSWINSZ`. The system tells the program with `SIGWINCH`.
 - **Hand over:** `sendmsg` with `SCM_RIGHTS`. A message is its length in 4 bytes, then its text.
+- **Signal and kill:** `TIOCGPGRP` on the terminal names the programs in its foreground, and `killpg` reaches them, so a second holder needs no process id.
+- **A port at once:** `SO_REUSEADDR`.
+- **`exec`:** `execve`, with every open file but the three standard ones closed.
 - **Raw mode:** `tcsetattr`. `SIGWINCH` wakes `resized`.
 - **Listen on a path:** the socket is bound under a name of its own with mode 0600, then renamed over the path.
 
@@ -16,5 +19,9 @@ Two agents ran these steps in other languages, on a Mac and in a Linux container
 - 100 idle terminals on a Mac woke nothing, and all 100 woke when they printed.
 - A program started the macOS way had the terminal as its own, and none of its starter's open files.
 - A prototype in plain PHP kept a real Claude Code running through `kill -9`.
+
+- After a crash, `SIGCONT` sent this way on a Mac made Claude Code draw its whole screen. A resize gave 29 of 30 lines.
+
+- On Linux a second process sent `SIGCONT` through `TIOCGPGRP` to a program that ignores `SIGHUP`, read its answer, and ended it.
 
 Not tried: `close_range` in the start on Linux.

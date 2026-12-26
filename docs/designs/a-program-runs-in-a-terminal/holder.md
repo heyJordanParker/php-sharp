@@ -43,3 +43,32 @@ public class Holder
 ```
 
 `Agents` is the app's own: `show` reads a terminal until its program ends, and writes each output to its viewers. `join` reads which agent a viewer wants, and passes on what it types.
+
+When the builder ended instead, the next one asks for all, and `Agents` sends each terminal it holds.
+
+## Its test
+
+```sharp title="tests/HolderTests.sharp"
+module : App { scoped Process = FakeProcess; scoped Sockets = FakeSockets; }
+
+public final class HolderTests
+{
+    public HolderTests(private Holder holder, private FakeSockets sockets) {}
+
+    [Test]
+    public async void aStartedTerminalReachesTheBuilder()
+    {
+        await Async.parallel(this.holder.run("/tmp/holder", 7000), this.startsAnAgent());
+    }
+
+    private async void startsAnAgent()
+    {
+        using builder = await this.sockets.connectLocal("/tmp/holder");
+        await builder.send(Json.encode(new Ask("a1", "claude", new TerminalSize(100, 30))));
+
+        using answer = await builder.receive();
+        Expect.that(answer?.terminal is not null);
+        this.sockets.close();
+    }
+}
+```

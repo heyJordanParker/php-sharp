@@ -9,7 +9,7 @@ The language owner, 12-26, quoting the proposal of a program that keeps agents r
 > Submit this to the php# board & get it triaged, shaped, modeled.
 
 - "own a terminal": a PHP# program starts Claude Code in one, reads it, writes to it and resizes it.
-- "version 1 waits": every step that program takes has a call here, and none is left for later.
+- "version 1 waits": every step that program takes has a call here. Its builder compared them with its working prototype.
 
 His words on 12-25: "also submit the request to php# as we plan this".
 
@@ -58,7 +58,7 @@ A `Terminal` beside `ChildProcess`, raw input on `Console`, and sockets in `Shar
 
 ## User's perspective
 
-- **They can** run any program that needs a terminal, show it in their own, serve it to others, and hand it to another process.
+- **They can** run any program that needs a terminal, show it in their own, serve it to others, hand it to another process, and test the code that does so.
 - **Stays:** `Process.run`, `Process.start` and all of `ChildProcess`.
 - **They give up** nothing.
 
@@ -97,9 +97,11 @@ while (await screen.read() is Bytes typed) {
 }
 ```
 
+The next holder asks the program to draw its screen again with `terminal.signal(PosixSignal.SIGCONT)`, and ends one that doesn't stop with `terminal.kill()`.
+
 What doesn't compile: a terminal sent over a network connection, one that nobody closes, and keys read outside raw mode.
 
-What fails when it runs, each as an `IOException` that names it: a program that isn't there, a port or a path in use, and `openRaw` where the input is no terminal.
+What fails when it runs, each as an `IOException` that names it: a program that isn't there, and a port or a path in use. The port of a program that was just ended is free at once.
 
 ## Architecture
 
@@ -109,9 +111,11 @@ What fails when it runs, each as an `IOException` that names it: a program that 
 +   Terminal            a program in a terminal of its own
   Sharp.IO
     Console             lines of text
-+   RawConsole          each key, and the size of the window
++   RawConsole          bytes as they come, and the size of the window
   Sharp.Net
 +   Sockets             listens and connects, on the network and on this computer
+  Sharp.Testing
++   FakeTerminal, FakeRawConsole, FakeSockets
 ```
 
 ### Who owns what
@@ -144,6 +148,8 @@ No decision is added.
 ```diff
 +- A PHP# developer can run a program in a terminal of its own. (not built)
 +- A PHP# developer can wait for many programs at once. (not built)
++- A PHP# developer can send a program in a terminal a signal, and end it. (not built)
++- A PHP# developer can turn the running program into another one, in the same terminal. (not built)
 ```
 
 ### Precedent
@@ -151,6 +157,8 @@ No decision is added.
 ```diff
 + - A program in a terminal: Bun, `Bun.spawn` with `terminal`.
 +   - Deviation: `read` in place of a `data` callback <- a process that only keeps a copy must not read.
++   - Deviation: `kill` is on the terminal <- a second holder has the terminal, and not the process.
++ - Turning into another program: Node's `process.execve`.
 ```
 
 ### API
@@ -165,24 +173,26 @@ public effect abstract class Process
         string? directory = null,
         Map<string, string> environment = [:],
     );
+
+    public abstract never exec(string program, List<string> arguments = []);
 }
 
-public class Terminal : Disposable
+public abstract class Terminal : Disposable
 {
-    public async Bytes? read();             // null once the program ended
-    public async void write(Bytes input);
-    public void resize(TerminalSize size);
-    public void dispose();
+    public abstract async Bytes? read();             // null once the program ended
+    public abstract async void write(Bytes input);
+    public abstract void resize(TerminalSize size);
+    public abstract void signal(PosixSignal signal);
+    public abstract void kill();
+    public abstract void dispose();
 }
-
-public struct TerminalSize(int columns, int rows);
 ```
 
-`environment` adds to the program's own.
+`environment` adds to the program's own. `signal` and `kill` reach every program that runs in the terminal's foreground, and `PosixSignal` gains `SIGCONT`.
 
 ### Depends on
 
-`sharp/runtime`.
+`Sharp.IO`, as today, now for `TerminalSize` too.
 
 ## Sharp.IO, `sharp/composer/library/Sharp/IO`
 
@@ -190,12 +200,13 @@ public struct TerminalSize(int columns, int rows);
 
 ```diff
 +- A PHP# developer can read each key as it is typed, and follow the size of the window. (not built)
++- A PHP# developer can read and write bytes on a program's standard input and output, also through a pipe. (not built)
 ```
 
 ### Precedent
 
 ```diff
-+ - Raw input: Bun, `process.stdin.setRawMode`, `columns` and `resize`.
++ - Raw input: Bun, `process.stdin` with `setRawMode`, `columns` and `resize`.
 +   - Deviation: `using` gives the terminal back as it was <- a crash would leave the developer's shell without echo.
 ```
 
@@ -207,19 +218,23 @@ public effect abstract class Console
     public abstract RawConsole openRaw();
 }
 
-public class RawConsole : Disposable
+public abstract class RawConsole : Disposable
 {
-    public async Bytes? read();
-    public async void write(Bytes output);
-    public TerminalSize size();
-    public async TerminalSize resized(TerminalSize known);   // returns once the size differs from `known`
-    public void dispose();
+    public abstract async Bytes? read();
+    public abstract async void write(Bytes output);
+    public abstract TerminalSize? size();                              // null where no window is
+    public abstract async TerminalSize resized(TerminalSize? known);   // returns once the size differs from `known`
+    public abstract void dispose();
 }
+
+public struct TerminalSize(int columns, int rows);
 ```
+
+On a pipe, `openRaw` reads and writes the same bytes and changes no mode.
 
 ### Depends on
 
-`Sharp.System`, for `TerminalSize`.
+None changes.
 
 ## Sharp.Net, `sharp/composer/library/Sharp/Net`
 
@@ -294,24 +309,24 @@ public effect abstract class Sockets
     public abstract async LocalConnection connectLocal(string path);
 }
 
-public class Listener<T> : Disposable
+public abstract class Listener<T> : Disposable
 {
-    public async void serve(Function<Async<void>(T)> each);
-    public void dispose();
+    public abstract async void serve(Function<Async<void>(T)> each);
+    public abstract void dispose();
 }
 
-public class Connection : Disposable
+public abstract class Connection : Disposable
 {
-    public async Bytes? read();
-    public async void write(Bytes data);
-    public void dispose();
+    public abstract async Bytes? read();
+    public abstract async void write(Bytes data);
+    public abstract void dispose();
 }
 
-public class LocalConnection : Disposable
+public abstract class LocalConnection : Disposable
 {
-    public async void send(string text, Terminal? terminal = null);
-    public async Message? receive();
-    public void dispose();
+    public abstract async void send(string text, Terminal? terminal = null);
+    public abstract async Message? receive();
+    public abstract void dispose();
 }
 
 public class Message : Disposable
@@ -327,6 +342,50 @@ public class Message : Disposable
 ### Depends on
 
 `Sharp.System`, for `Terminal`.
+
+## Sharp.Testing, `sharp/composer/library/Sharp/Testing`
+
+### Capabilities
+
+```diff
++- A PHP# developer can test a program that uses a terminal or a socket, with no process and no port. (not built)
+```
+
+### Precedent
+
+None changes: a fake for each effect, as `FakeProcess` is.
+
+### API
+
+```sharp
+public class FakeTerminal : Terminal
+{
+    public FakeTerminal(List<string> output = []);
+    public string written { get; }
+    public List<TerminalSize> sizes { get; }
+    public List<PosixSignal> signals { get; }
+    public bool isKilled { get; }
+}
+
+public class FakeRawConsole : RawConsole
+{
+    public FakeRawConsole(List<string> input = [], List<TerminalSize> sizes = []);
+    public string written { get; }
+}
+
+public class FakeSockets : Sockets
+{
+    public void close();   // each `serve` ends, as when its listener is disposed
+}
+```
+
+- `FakeProcess` takes `terminals`, and `startInTerminal` gives the next. `ran` holds each program, also one that `exec` turned into.
+- `FakeConsole` takes `raw`, and `openRaw` gives it.
+- `FakeSockets` joins a `connect` of the test with its `listen`, in memory. A message carries a `FakeTerminal` along.
+
+### Depends on
+
+None changes.
 
 ## Related work
 
@@ -344,6 +403,9 @@ On macOS and Linux, in the native build:
 - The holder of [holder.md](holder.md) keeps 100 terminals. While they print nothing, it works 0 seconds in a minute.
 - The program it starts lists its open files, and finds the terminal alone.
 - A viewer that is ended with an exception leaves the shell with echo.
+- A program that ignores `SIGHUP` ends on `kill` from the second holder.
+- The test in [holder.md](holder.md) runs with fakes alone.
+- A binary frame comes through a pipe unchanged, while a socket is waited for.
 
 ## Done when
 
@@ -355,3 +417,4 @@ On macOS and Linux, in the native build:
 ## Revisions
 
 1. The first.
+2. A terminal takes signals and an end, `openRaw` works on a pipe, `exec` is added, and each new type has a fake. `TerminalSize` moved to `Sharp.IO`, so no two parts use each other.
