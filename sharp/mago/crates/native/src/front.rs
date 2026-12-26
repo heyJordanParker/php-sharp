@@ -2701,32 +2701,6 @@ impl Tables {
         Some(number)
     }
 
-    /// or -1.
-    fn index_of(&self, element: &Concrete) -> Option<mir::FunctionId> {
-        let [list, value, index] = [0, 1, 2].map(mir::Local);
-        let read = |local| Box::new(mir::Expression::Local(local));
-        let int = |value| Box::new(mir::Expression::Int(value));
-        let count = Box::new(mir::Expression::Count(read(list)));
-        let at = mir::Expression::Index(read(list), read(index), element.kind());
-        let equal = self.equal(element, at, mir::Expression::Local(value))?;
-        let found = mir::Statement::If {
-            condition: equal,
-            then: vec![mir::Statement::Return(Some(mir::Expression::Local(index)))],
-            otherwise: Vec::new(),
-        };
-        let next = mir::Expression::Binary(mir::Binary::Add, Type::Int, read(index), int(1));
-        let each = mir::Statement::Loop {
-            condition: mir::Expression::Binary(mir::Binary::Less, Type::Int, read(index), count),
-            body: vec![found],
-            step: vec![mir::Statement::Set(index, next)],
-            test_first: true,
-        };
-        let body = vec![mir::Statement::Set(index, *int(0)), each, mir::Statement::Return(Some(*int(-1)))];
-        let locals = vec![Type::List(element.kind().element()), element.kind(), Type::Int];
-
-        Some(self.written("indexOf", 2, locals, Type::Int, body))
-    }
-
     /// The function that says whether two `List`s hold equal values in the same order.
     fn list_equality(&self, kind: Type, element: &Concrete) -> Option<mir::FunctionId> {
         let [left, right, index] = [0, 1, 2].map(mir::Local);
