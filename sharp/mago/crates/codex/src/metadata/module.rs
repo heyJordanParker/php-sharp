@@ -39,16 +39,14 @@ pub struct ModuleMetadata {
 }
 
 impl ModuleMetadata {
-    /// Whether `other` says what this module says, wherever either of them stands: the same namespace and kind, the
-    /// same imports, and bindings written alike that name the same classes.
+    /// Whether `other` has this module's header, wherever either of them stands: the same file, namespace, kind and
+    /// imports, whatever each binds.
     #[must_use]
-    pub fn says_what(&self, other: &Self) -> bool {
+    pub fn has_the_header_of(&self, other: &Self) -> bool {
         self.file == other.file
             && self.namespace == other.namespace
             && self.kind == other.kind
             && self.imports.iter().map(|(name, _)| name).eq(other.imports.iter().map(|(name, _)| name))
-            && self.bindings.len() == other.bindings.len()
-            && self.bindings.iter().zip(&other.bindings).all(|(binding, other)| binding.says_what(other))
     }
 }
 
@@ -218,7 +216,10 @@ pub fn dispatcher(codebase: &CodebaseMetadata) -> Option<Word> {
 }
 
 impl BindingMetadata {
-    fn says_what(&self, other: &Self) -> bool {
+    /// Whether `other` says what this binding says, wherever either of them stands: written alike, and naming the same
+    /// classes.
+    #[must_use]
+    pub fn says_what(&self, other: &Self) -> bool {
         let classes = |value: &BindingValueMetadata| match value {
             BindingValueMetadata::Class(name, _) => vec![*name],
             BindingValueMetadata::Classes(classes) => classes.iter().map(|(name, _)| *name).collect(),

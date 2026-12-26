@@ -49,6 +49,7 @@ use mago_syntax::cst::TokenSeparatedSequence;
 use mago_syntax::dialect::Dialect;
 use mago_word::Word;
 use mago_word::empty_word;
+use mago_word::ascii_lowercase_word;
 use mago_word::word;
 
 use crate::artifacts::AnalysisArtifacts;
@@ -724,6 +725,7 @@ impl<'ctx> Services<'ctx> {
             (!namespace.is_empty()).then(|| &namespace[..above])
         })
         .chain([STANDARD_LIBRARY_NAMESPACE.as_bytes()]);
+        ask(service);
         let tested = self.tested.get(&service);
         let reached =
             namespaces.map(|namespace| self.serving.get(namespace).and_then(|services| services.get(&service)));
@@ -1135,6 +1137,7 @@ pub(crate) fn check_tenants_run(context: &mut Context<'_, '_>, tenant: &TUnion, 
     let Some(TAtomic::Object(TObject::Named(named))) = tenant.types.first() else {
         return;
     };
+    ask(named.name);
     let served = context.codebase.modules.iter().any(|module| {
         module.bindings.iter().any(|binding| {
             !is_made_tenant(module, binding)
@@ -1263,7 +1266,11 @@ pub(crate) fn report_bound_from_plain_php(
     let Some((class, module)) = returned
         .chain(narrowed.iter().copied())
         .filter(|class| !adapted(class))
-        .find_map(|class| Some((class, bound_module(codebase, class.as_bytes())?)))
+        .find_map(|class| {
+            ask(class);
+
+            Some((class, bound_module(codebase, class.as_bytes())?))
+        })
     else {
         return;
     };
@@ -1280,6 +1287,49 @@ pub(crate) fn report_bound_from_plain_php(
         .with_annotation(Annotation::secondary(module.span).with_message("Bound here."))
         .with_help(format!("Take `{class}` as a constructor or method parameter, and the container passes it.")),
     );
+}
+
+thread_local! {
+    /// The names the file this thread analyzes asked the modules about, in lowercase.
+    static ASKED: RefCell<HashSet<Word>> = RefCell::default();
+}
+
+/// Records that the file under analysis asks what the modules say of `name`, a service, a class or a tenant.
+fn ask(name: Word) {
+    ASKED.with_borrow_mut(|asked| asked.extend(names_in(name.as_bytes())));
+}
+
+/// The names asked about since the last take on this thread.
+pub(crate) fn take_asked() -> HashSet<Word> {
+    ASKED.take()
+}
+
+/// Each name `written`, a type or a class name, mentions, in lowercase: `TenantStore<Desk>` mentions the store and
+/// `Desk`.
+fn names_in(written: &[u8]) -> impl Iterator<Item = Word> + '_ {
+    written
+        .split(|byte| !(byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'\\')))
+        .filter(|name| !name.is_empty())
+        .map(ascii_lowercase_word)
+}
+
+/// The names `binding` answers for, in lowercase: each its service and its classes mention.
+///
+/// An edit of the binding can change what a file that asked about one of them reports. A binding no population has read
+/// names them as written.
+#[must_use]
+pub fn answered_names(binding: &BindingMetadata) -> Vec<Word> {
+    let service = binding.service.type_union.clone().without_readonly().get_id();
+    let classes = match &binding.value {
+        BindingValueMetadata::Class(class, _) => vec![*class],
+        BindingValueMetadata::Classes(classes) => classes.iter().map(|(class, _)| *class).collect(),
+        BindingValueMetadata::Expression(_) => Vec::new(),
+    };
+
+    std::iter::once(service)
+        .chain(classes)
+        .flat_map(|name| names_in(name.as_bytes()).collect::<Vec<_>>())
+        .collect()
 }
 
 /// The base or environment module that binds the class named `class`, spec section 32.

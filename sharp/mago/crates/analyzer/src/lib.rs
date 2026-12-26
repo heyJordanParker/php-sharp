@@ -90,6 +90,7 @@ mod utils;
 mod visibility;
 
 pub use crate::statement::class_like::unused_members::UseFindings;
+pub use crate::statement::module::answered_names;
 pub use crate::statement::class_like::unused_members::too_wide_members;
 pub use crate::statement::class_like::unused_members::types_only_their_namespace_uses;
 pub use crate::statement::class_like::unused_members::unused_classes;
@@ -216,6 +217,8 @@ impl<'ctx, 'ast, 'arena> Analyzer<'ctx, 'ast, 'arena> {
         );
         let mut artifacts =
             AnalysisArtifacts::new().with_variable_definedness_targets(self.variable_definedness_targets.clone());
+        // An analysis that failed on this thread leaves what it asked.
+        drop(statement::module::take_asked());
         artifacts.record_variable_definedness(Node::Program(program), &block_context);
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(start) = setup_start {
@@ -283,6 +286,7 @@ impl<'ctx, 'ast, 'arena> Analyzer<'ctx, 'ast, 'arena> {
         let finish_start = trace_enabled.then(std::time::Instant::now);
         analysis_result.symbol_references.extend(std::mem::take(&mut artifacts.symbol_references));
         analysis_result.symbol_references.add_member_reads(mago_codex::member_reads::take());
+        artifacts.asked_bindings = statement::module::take_asked();
         context.finish_collector(analysis_result);
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(start) = finish_start {
