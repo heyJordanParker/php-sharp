@@ -546,6 +546,30 @@ mod text {
         parts.ok().map(texts)
     }
 
+    thread_local! {
+        /// How many matches the thread's last `sharp_preg_replace_counted` replaced.
+        static REPLACED: Cell<i64> = const { Cell::new(0) };
+    }
+
+    /// The text with each match replaced, or null where PHP gives `null`.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_preg_replace_counted(
+        pattern: Taken,
+        replacement: Taken,
+        subject: Taken,
+        limit: i64,
+    ) -> Option<Text> {
+        let replaced = quietly(|warn| pcre::preg_replace(&pattern, &replacement, &subject, limit, warn)).ok();
+        REPLACED.set(replaced.as_ref().map_or(0, |(_, count)| *count));
+
+        replaced.map(|(text, _)| Text::new(text))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_preg_replaced() -> i64 {
+        REPLACED.get()
+    }
+
     /// A record's fields. The caller has checked that it is one, so no field is null.
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_str_getcsv(text: Taken, delimiter: Taken, enclosure: Taken, escape: Taken) -> List<Text> {

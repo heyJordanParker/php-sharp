@@ -116,6 +116,8 @@ fn text(name: &[u8], arguments: usize) -> Option<Builtin> {
         b"str_replace" => ("sharp_str_replace", &[TEXT, TEXT, TEXT], TEXT, false),
         b"strpbrk" => ("sharp_strpbrk", &[TEXT, TEXT], TEXT, false),
         b"preg_match" if arguments == 2 => ("sharp_preg_match", &[TEXT, TEXT], INT, true),
+        // The last argument takes how many matches were replaced, which the call writes after it.
+        b"preg_replace" if arguments == 5 => ("sharp_preg_replace_counted", &[TEXT, TEXT, TEXT, INT, INT], TEXT, false),
         b"preg_split" if arguments == 2 => ("sharp_preg_split", &[TEXT, TEXT], TEXTS, false),
         b"json_encode" if arguments == 2 => ("sharp_json_encode_flags", &[Type::Mixed, INT], TEXT, false),
         b"trim" if arguments == 1 => ("sharp_trim_text", &[TEXT], TEXT, false),
