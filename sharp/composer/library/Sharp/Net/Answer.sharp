@@ -1,0 +1,7 @@
+namespace Sharp.Net;
+
+/// A value that says how a route sends it.
+internal interface Answer
+{
+    HttpResponse response();
+}

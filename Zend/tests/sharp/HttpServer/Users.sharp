@@ -8,6 +8,8 @@ import Sharp.Net.Routes;
 // php-http's front controller for route structs read from the path, the query and the body, in sapi/http/tests.
 public class Users
 {
+    public Users(private HttpContext context) {}
+
     public void main(HttpContext context)
     {
         new Routes(context)
@@ -17,11 +19,11 @@ public class Users
             .post(Paths.users, this.create);
     }
 
-    public HttpResponse page(HttpContext context, HealthRoute route) =>
+    public HttpResponse page(HealthRoute route) =>
         HttpResponse.text(
-            `<form method="post" action="${Paths.users.path()}">${Antiforgery.tokens(context).field()}</form>`,
+            `<form method="post" action="${Paths.users.path()}">${Antiforgery.tokens(this.context).field()}</form>`,
         );
 
-    public HttpResponse create(HttpContext context, CreateUser route) =>
+    public HttpResponse create(CreateUser route) =>
         HttpResponse.text(`${route.email} ${route.age}`);
 }

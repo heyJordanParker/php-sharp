@@ -26,11 +26,11 @@ public class Web
     public void main(HttpContext context)
     {
         new Routes(context)
-            .get(new RoutePath<OrderRoute>("/orders/{id}"), (HttpContext c, OrderRoute route) => HttpResponse.text(`order ${route.id}`))
-            .get(new RoutePath<DocsRoute>("/docs/{**path}"), (HttpContext c, DocsRoute route) => HttpResponse.text(`docs [${route.path}]`))
-            .get(new RoutePath<PostsRoute>("/posts/{page?}"), (HttpContext c, PostsRoute route) => HttpResponse.text(`posts ${route.page ?? 0}`))
-            .get(new RoutePath<TagRoute>("/tags/{slug:regex(^[a-z]+$)}"), (HttpContext c, TagRoute route) => HttpResponse.text(`tag ${route.slug}`))
-            .map([HttpMethod.Get, HttpMethod.Head], new RoutePath<PingRoute>("/ping"), (HttpContext c, PingRoute route) => HttpResponse.text("ping"))
+            .get(new RoutePath<OrderRoute>("/orders/{id}"), (OrderRoute route) => HttpResponse.text(`order ${route.id}`))
+            .get(new RoutePath<DocsRoute>("/docs/{**path}"), (DocsRoute route) => HttpResponse.text(`docs [${route.path}]`))
+            .get(new RoutePath<PostsRoute>("/posts/{page?}"), (PostsRoute route) => HttpResponse.text(`posts ${route.page ?? 0}`))
+            .get(new RoutePath<TagRoute>("/tags/{slug:regex(^[a-z]+$)}"), (TagRoute route) => HttpResponse.text(`tag ${route.slug}`))
+            .map([HttpMethod.Get, HttpMethod.Head], new RoutePath<PingRoute>("/ping"), (PingRoute route) => HttpResponse.text("ping"))
             .fallback((HttpContext c) => HttpResponse.text("fallback", 404));
     }
 }
