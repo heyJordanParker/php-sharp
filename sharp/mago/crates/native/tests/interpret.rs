@@ -4941,6 +4941,86 @@ class Refs
 /// PHP 8.5 prints this line.
 #[cfg(feature = "llvm")]
 #[test]
+fn a_call_names_its_arguments_and_spreads_an_array_into_a_variadic_parameter() -> Result<(), Box<dyn std::error::Error>>
+{
+    let source = br#"<?php
+
+function joined(string $first = "a", bool $second = false, string $third = "c"): string
+{
+    return $first . ($second ? "1" : "0") . $third;
+}
+
+class Part
+{
+    public function __construct(public string $name)
+    {
+    }
+}
+
+class Sums
+{
+    private static function mixedOnes(mixed ...$values): int
+    {
+        return count($values);
+    }
+
+    private static function added(int ...$numbers): int
+    {
+        $sum = 0;
+        foreach ($numbers as $number) {
+            $sum += $number;
+        }
+
+        return $sum;
+    }
+
+    private static function names(Part ...$parts): string
+    {
+        $said = "";
+        foreach ($parts as $part) {
+            $said .= $part->name;
+        }
+
+        return $said;
+    }
+
+    private static function padded(int $width = 2, string $with = "-"): string
+    {
+        return $width . $with;
+    }
+
+    public static function said(): string
+    {
+        $numbers = [1, 2];
+        $parts = [new Part("x"), new Part("y")];
+        $said = self::mixedOnes(...$numbers) . " " . self::added(10, ...$numbers) . " " . self::names(...$parts);
+        $said = $said . " " . self::padded(with: "+") . " " . self::padded(with: "*", width: 5);
+
+        return $said . " " . joined(third: "z") . " " . joined("q", third: "r") . " " . joined(second: true, first: "w");
+    }
+
+    public static function start(string $text): int
+    {
+        eval($text);
+
+        return 0;
+    }
+}
+"#;
+    let text = r#"echo Sums::said(), "\n";"#;
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(text.as_bytes().to_vec())]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Sums.php", source)], b"Sums", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "2 13 xy 2+ 5* a0z q0r w1c\n0\n");
+
+    Ok(())
+}
+
+/// PHP 8.5 prints this line.
+#[cfg(feature = "llvm")]
+#[test]
 fn a_property_with_no_type_is_null_until_it_is_set() -> Result<(), Box<dyn std::error::Error>> {
     let source = b"<?php
 

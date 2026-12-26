@@ -125,21 +125,19 @@ impl Front<'_> {
         let fixed = kinds.len() - usize::from(variadic.is_some());
         let written = call.argument_list.arguments.as_slice();
         let (first, rest) = written.split_at(if variadic.is_some() { written.len().min(fixed) } else { written.len() });
-        let arguments = self.arguments(first)?;
-        if arguments.len() > fixed {
-            return self.refuse(expression, "A call with more arguments than parameters");
-        }
-        let given = arguments.len();
+        let arguments = self.placed(expression, Some(&function.parameter_list), fixed, first)?;
         let mut passed = Vec::with_capacity(kinds.len());
         let from = body.back.len();
         for (position, (argument, parameter)) in arguments.into_iter().zip(parameters.iter()).enumerate() {
-            let told = told_argument(full, parameter, position);
-            passed.push(match parameter.ampersand {
-                Some(_) => self.referenced_argument(body, parameter, argument, &told)?,
-                None => self.value_as(body, argument, kinds[position], &told)?,
-            });
-        }
-        for (parameter, kind) in parameters.iter().zip(&kinds).take(fixed).skip(given) {
+            let kind = kinds[position];
+            if let Some(argument) = argument {
+                let told = told_argument(full, parameter, position);
+                passed.push(match parameter.ampersand {
+                    Some(_) => self.referenced_argument(body, parameter, argument, &told)?,
+                    None => self.value_as(body, argument, kind, &told)?,
+                });
+                continue;
+            }
             let Some(default) = &parameter.default_value else {
                 return self.refuse(expression, "A call with fewer arguments than parameters");
             };
@@ -150,12 +148,11 @@ impl Front<'_> {
                     let value = self.value_as(&mut Body::default(), default.value, element, UNTOLD)?;
                     Ok(Self::referenced_default(value, element.0))
                 }),
-                None => self.value_as(&mut Body::default(), default.value, *kind, UNTOLD),
+                None => self.value_as(&mut Body::default(), default.value, kind, UNTOLD),
             };
             self.enter(outer);
             passed.push(value?);
         }
-
         if let Some(last) = variadic {
             // The parameter's type reads names as the function's own file does.
             let outer = self.enter((class, class));

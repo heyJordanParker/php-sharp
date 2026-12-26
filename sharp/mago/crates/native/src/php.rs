@@ -3497,42 +3497,31 @@ impl<'program> Front<'program> {
 
             return Ok(values);
         }
-        let arguments = self.arguments(arguments)?;
-        if arguments.len() > parameters.len() {
-            return self.refuse(node, "A call with more arguments than parameters");
-        }
-        let given = arguments.len();
-        let mut values = arguments
-            .into_iter()
-            .zip(parameters)
-            .enumerate()
-            .map(|(position, (argument, kind))| {
-                let told = method.and_then(|(class, method)| {
-                    let parameter = method.parameter_list.parameters.iter().nth(position)?;
-                    Some(told_argument(&self.method_written(class, method), parameter, position))
+        let declared = method.map(|(_, method)| &method.parameter_list);
+        let arguments = self.placed(node, declared, parameters.len(), arguments)?;
+        let mut values = Vec::with_capacity(parameters.len());
+        for (position, (argument, kind)) in arguments.into_iter().zip(parameters).enumerate() {
+            let parameter = method.and_then(|(_, method)| method.parameter_list.parameters.iter().nth(position));
+            let referenced = parameter.filter(|parameter| parameter.ampersand.is_some());
+            if let Some(argument) = argument {
+                let told = method.zip(parameter).map(|((class, method), parameter)| {
+                    told_argument(&self.method_written(class, method), parameter, position)
                 });
                 let told = told.as_deref().unwrap_or(UNTOLD);
-                let parameter = method.and_then(|(_, method)| method.parameter_list.parameters.iter().nth(position));
-                match parameter.filter(|parameter| parameter.ampersand.is_some()) {
-                    Some(parameter) => self.referenced_argument(body, parameter, argument, told),
-                    None => self.value_as(body, argument, *kind, told),
-                }
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        for (position, kind) in parameters.iter().enumerate().skip(given) {
-            let found = method.and_then(|(class, method)| {
-                let parameter = method.parameter_list.parameters.iter().nth(position)?;
-                Some((class, parameter.default_value.as_ref()?.value))
-            });
-            let Some((class, default)) = found else {
+                values.push(match referenced {
+                    Some(parameter) => self.referenced_argument(body, parameter, argument, told)?,
+                    None => self.value_as(body, argument, *kind, told)?,
+                });
+                continue;
+            }
+            let default = parameter.and_then(|parameter| Some(parameter.default_value.as_ref()?.value));
+            let (Some((class, method)), Some(default)) = (method, default) else {
                 return self.refuse(node, "A call with fewer arguments than parameters");
             };
             // The default reads the names of the method's own class.
-            let name = method.map_or(&[][..], |(_, method)| method.name.value);
-            let text = self.declaring(class, name).map_or(class, |(text, _)| text);
+            let text = self.declaring(class, method.name.value).map_or(class, |(text, _)| text);
             let outer = self.enter((class, text));
-            let parameter = method.and_then(|(_, method)| method.parameter_list.parameters.iter().nth(position));
-            let value = match parameter.filter(|parameter| parameter.ampersand.is_some()) {
+            let value = match referenced {
                 Some(parameter) => self.kind(parameter, parameter.hint.as_ref()).and_then(|element| {
                     let value = self.value_as(&mut Body::default(), default, element, UNTOLD)?;
                     Ok(Self::referenced_default(value, element.0))

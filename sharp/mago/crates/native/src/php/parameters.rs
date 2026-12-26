@@ -3,6 +3,7 @@
 use mago_syntax::cst::Argument;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::FunctionLikeParameter;
+use mago_syntax::cst::FunctionLikeParameterList;
 use mago_syntax::cst::Variable;
 
 use super::Body;
@@ -103,6 +104,83 @@ impl Front<'_> {
         mir::Expression::Around(Vec::new(), Box::new(call), body.back.split_off(from))
     }
 
+    /// The array a call spreads into a variadic parameter, each of its values checked against the parameter's type.
+    fn spread(
+        &mut self,
+        body: &mut Body,
+        parameter: &FunctionLikeParameter<'_>,
+        source: &Expression<'_>,
+        told: &[u8],
+    ) -> Result<mir::Expression, Unsupported> {
+        let source = self.value_of(body, source, Type::Mixed)?;
+        let Some(mask) = self.check_of(parameter.hint.as_ref()) else {
+            return Ok(source);
+        };
+        let array = body.temporary((Type::Array, None));
+        let checked = body.temporary((Type::Array, None));
+        let key = body.temporary((Type::Mixed, None));
+        let value = body.temporary((Type::Mixed, None));
+        let mut check = self.check(mask, mir::Expression::Local(value), told);
+        if let mir::Expression::Checked(.., classes) = &mut check {
+            *classes = self.script_classes(parameter.hint.as_ref())?;
+        }
+        let kept = mir::Statement::ArraySet(mir::Place::Local(checked), mir::Expression::Local(key), check);
+        let walk = vec![
+            mir::Statement::Set(array, mir::Expression::Cast(Type::Array, Box::new(source))),
+            mir::Statement::Set(checked, mir::Expression::ArrayOf(Vec::new())),
+            mir::Statement::ForEach { array, site: None, key: Some(key), value, body: vec![kept] },
+        ];
+        let left = boxed(Type::Array, mir::Expression::Local(checked));
+
+        Ok(mir::Expression::Around(walk, Box::new(left), Vec::new()))
+    }
+
+    /// The expression a call gives each of the parameters, in their order, or none where it leaves one to its default.
+    /// An argument written out of order is taken only where its value is what it was at any other moment of the call.
+    pub(super) fn placed<'argument>(
+        &self,
+        node: &Expression<'_>,
+        parameters: Option<&FunctionLikeParameterList<'_>>,
+        count: usize,
+        arguments: &'argument [Argument<'argument>],
+    ) -> Result<Vec<Option<&'argument Expression<'argument>>>, Unsupported> {
+        let mut placed = vec![None; count];
+        let mut last = 0;
+        let mut ordered = true;
+        for (written, argument) in arguments.iter().enumerate() {
+            let (position, value) = match argument {
+                Argument::Positional(one) if one.ellipsis.is_none() => (written, one.value),
+                Argument::Named(one) => {
+                    let named = parameters.and_then(|list| {
+                        let is_it = |parameter: &FunctionLikeParameter<'_>| {
+                            parameter.variable.name.strip_prefix(b"$") == Some(one.name.value)
+                        };
+                        list.parameters.iter().position(is_it)
+                    });
+                    let Some(position) = named else {
+                        return self.refuse(argument, "A named argument of no parameter");
+                    };
+                    (position, one.value)
+                }
+                Argument::Positional(_) => return self.refuse(argument, "A spread argument of no variadic parameter"),
+            };
+            let Some(place) = placed.get_mut(position) else {
+                return self.refuse(node, "A call with more arguments than parameters");
+            };
+            ordered &= position >= last;
+            last = position;
+            *place = Some(value);
+        }
+        let steady = |value: Option<&Expression<'_>>| {
+            value.is_none_or(|value| matches!(value, Expression::Literal(_) | Expression::Variable(_)))
+        };
+        if !ordered && !placed.iter().all(|value| steady(*value)) {
+            return self.refuse(node, "A named argument out of order whose value runs code");
+        }
+
+        Ok(placed)
+    }
+
     /// The array a variadic parameter takes: each argument left over as the parameter's type, and each array the call
     /// spreads where the parameter declares none. `told` is what a `TypeError` says of the argument at a place.
     pub(super) fn variadic(
@@ -120,10 +198,10 @@ impl Front<'_> {
                     let value = self.value_as(body, one.value, element, &told(position))?;
                     mir::Item::Next(boxed(element.0, value))
                 }
-                Argument::Positional(one) if parameter.hint.is_none() => {
-                    mir::Item::Spread(self.value_of(body, one.value, Type::Mixed)?)
+                Argument::Positional(one) => {
+                    mir::Item::Spread(self.spread(body, parameter, one.value, &told(position))?)
                 }
-                _ => return self.refuse(argument, "A named or a spread argument"),
+                Argument::Named(_) => return self.refuse(argument, "A named argument of a variadic parameter"),
             });
         }
 
