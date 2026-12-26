@@ -80,6 +80,7 @@ mod lambda;
 mod library;
 mod magic;
 mod matching;
+mod nested;
 pub(crate) mod operators;
 mod parameters;
 mod reference;
@@ -2227,7 +2228,7 @@ impl<'program> Front<'program> {
                 expression if let Some(name) = reference::written_in_part(body, expression) => {
                     self.write_shared_part(body, name, expression, written)?;
                 }
-                expression => written.push(self.effect(body, expression)?),
+                expression => written.push(self.written_effect(body, expression)?),
             },
             Statement::Try(attempt) => written.push(self.attempt(body, attempt)?),
             Statement::Return(r#return) => {
@@ -2665,6 +2666,9 @@ impl<'program> Front<'program> {
 
     /// An array that a write changes: a local's, or a property's.
     fn array_place(&mut self, body: &mut Body, array: &Expression<'_>) -> Result<mir::Place, Unsupported> {
+        if let Some(&(local, _)) = body.held.get(&assign::place_of(array)) {
+            return Ok(mir::Place::Local(local));
+        }
         match array {
             Expression::Variable(Variable::Direct(variable)) => {
                 // A script's variable holds a value of any type, and a write makes one that is not there.
