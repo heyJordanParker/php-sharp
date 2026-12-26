@@ -144,6 +144,18 @@ struct Job {
     firsts: Vec<u32>,
 }
 
+/// The constructors and fields a data type's declaration makes. The sorts of its fields are names it only uses.
+fn made_by<'command>(datatype: &'command Term, made: &mut HashSet<&'command str>) {
+    for constructor in datatype.items().and_then(|items| items.get(2)?.items()).into_iter().flatten() {
+        let Some([name, rows @ ..]) = constructor.items() else {
+            made.extend(constructor.name());
+            continue;
+        };
+        made.extend(name.name());
+        made.extend(rows.iter().filter_map(|row| row.items()?.first()?.name()));
+    }
+}
+
 /// The commands that ask the questions of a job: the prelude, each declaration they reach after those it uses, and
 /// each law's cases.
 fn assemble(declarations: &Declarations<'_>, job: &Job) -> Result<Vec<Term>, String> {
@@ -162,7 +174,7 @@ fn assemble(declarations: &Declarations<'_>, job: &Job) -> Result<Vec<Term>, Str
             defined.insert(name);
         }
         if command.head() == Some("declare-datatype") {
-            command.atoms(&mut defined);
+            made_by(command, &mut defined);
         }
     }
     for command in declared.iter().chain(&cases) {
