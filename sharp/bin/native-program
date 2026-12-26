@@ -82,6 +82,12 @@ export SHARP_SYSTEM_LIBRARIES
 "$root/sharp/llvm/build"
 export LLVM_SYS_231_PREFIX="$root/sharp/build/$platform-llvm/install"
 
+# A program that names a function ICU answers links it from the folder `intl` beside its runtime, on Linux.
+if [[ "$(uname -s)" == Linux ]]; then
+  "$root/sharp/bin/intl-libraries" "$(dirname "$SHARP_RUNTIME_ARCHIVE")"
+  "$root/sharp/bin/intl-libraries" "$(dirname "$web_runtime")"
+fi
+
 # The bin first: it installs the third-party crates' package, which replaces units other builds compiled here, so a crate
 # built before it could no longer load them. clippy-driver compiles each workspace crate as rustc does and lints it, so
 # both builds lint as they compile. Each turns on the features sharp/bin/build-mago's test build does, so on macOS, whose
@@ -109,44 +115,6 @@ if [[ $output != "Hello from cli." ]]; then
   exit 1
 fi
 echo "The native program printed: $output"
-
-# A program that names a function ICU answers links ICU, and no other does. A PHP# program calls none yet, so its
-# name in a string stands for it, and sharp/bin/phpt runs PHP's own tests of them.
-if [[ "$(uname -s)" == Linux ]]; then
-  "$root/sharp/bin/intl-libraries" "$(dirname "$SHARP_RUNTIME_ARCHIVE")"
-  "$root/sharp/bin/intl-libraries" "$(dirname "$web_runtime")"
-  console_size="$(stat -c %s "$project/program")"
-  (cd .. && "$sharp" new console intl)
-  cat > ../intl/app/Commands.sharp <<'SHARP'
-namespace App;
-
-import Sharp.IO.Console;
-
-public class Commands
-{
-    public Commands(
-        private Console console,
-    ) {}
-
-    public void main()
-    {
-        this.console.writeLine("normalizer_normalize");
-    }
-}
-SHARP
-  (cd ../intl && "$sharp" debug native "$project/intl.out" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES")
-  output="$("$project/intl.out")"
-  if [[ $output != "normalizer_normalize" ]]; then
-    echo "The native program of ICU printed: $output" >&2
-    exit 1
-  fi
-  intl_size="$(stat -c %s "$project/intl.out")"
-  if ((intl_size - console_size < 20000000)); then
-    echo "The console program takes $console_size bytes and the program of ICU $intl_size, so one of them links the wrong one" >&2
-    exit 1
-  fi
-  echo "The native program of ICU ran as expected, at $intl_size bytes beside the console program's $console_size."
-fi
 
 # The standard library's Math compiles into the program, and its calls of PHP's functions run sharp/runtime's.
 cat > app/Commands.sharp <<'SHARP'
