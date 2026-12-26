@@ -2730,7 +2730,8 @@ public class Commands
         this.console.writeLine(`${total}`);
         Map<string, Any?> payload = ["customer": 3];
         this.console.writeLine(`${Renewal.parse(payload).unwrap().customer}`);
-        this.console.writeLine(Renewal.parse(5).ok() == null ? "none" : "some");
+        Map<string, Any?> wrong = ["customer": "x"];
+        this.console.writeLine(Renewal.parse(wrong).ok() == null ? "none" : "some");
     }
 }
 SHARP
