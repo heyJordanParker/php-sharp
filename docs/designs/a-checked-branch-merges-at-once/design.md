@@ -71,7 +71,7 @@ Two agents each worked out a way from this list alone, and both came to the firs
 - **They can** send finished work at any moment, and merge it when its own run passes.
 - **They no longer** ask for a turn, or check again because somebody else pushed.
 - **Stays:** every check on the builder's own commits. A builder withdraws a land by not merging it.
-- **Changes:** `master` can hold a sum no run has checked yet, for about 30 minutes.
+- **Changes:** `master` can hold a sum no run has checked yet, for about 35 minutes on a busy day.
 - **They give up** nothing.
 
 ## UX
@@ -95,7 +95,7 @@ land/th_data-d0fddaf conflicts with master's 91ab27c in sharp/runtime/src/rows.r
 Rebase onto origin/master, and run sharp/bin/land again.
 ```
 
-5. When the two break together, `master`'s run fails, and an issue names the merges since the last pass. The bugs lane fixes it first, and the others go on landing.
+5. When the two break together, `master`'s run fails, and an issue names the merges since the last pass. The bugs lane takes the later of the two back, as Google's trunk does, and the others go on landing.
 
 UX.md: none.
 
@@ -111,7 +111,7 @@ UX.md: none.
   completes.yml         on land/**, as today
   landed.yml            counts what each merge cost, from the run of the merge's second parent
 -   CANCEL_STALE_LANDS
-+   opens the red-master issue when master's run fails
++   opens the red-master issue when master's run fails. It asks for the take-back, no longer for a fix forward
   sharp/bin/release, release.yml
 -   take a land run
 +   take a passed run of master
@@ -122,7 +122,7 @@ UX.md: none.
 
 **The rule:** a check belongs to the commit it ran on. A builder answers for its own commits, and `master`'s run answers for the sum. The ruleset 'master merge gate' already asks for just that, so it stays.
 
-[parts.md](parts.md) holds each part whole: where a builder starts, the version and `SPEED`. [counts.md](counts.md) replays our own lands on the one Mac: on the four busiest days, half reach `master` within 44 minutes, and the slowest within 141.
+[parts.md](parts.md) holds each part whole: where a builder starts, a failed sum, the version and `SPEED`. [counts.md](counts.md) replays our own lands on the one Mac: on the four busiest days, half reach `master` within 54 minutes, and nine in ten within 128, with every second run after a conflict counted.
 
 The five questions:
 
@@ -180,7 +180,7 @@ git, and GitHub's API for the runs and the merge.
 
 Decisions: none on landing.
 Designs: `one-ci-run-at-a-time` brought `land-free` and `refs/land/next`, and this deletes both.
-Other projects: the rule that lets a builder push to `master` only for a thread at build reads `git push`. It has to read `sharp/bin/merge` too. The dotfiles orchestrator owns it.
+Other projects: every project lands one way: check your work once, add it to what the others landed, push, and check it no second time. A project names its commands in its own `CLAUDE.md`. Elsewhere they are `git pull --rebase` and `git push`. Here it is `sharp/bin/merge`, because PHP#'s checks run on GitHub, for three platforms no one computer has, and GitHub knows a passed commit by its id. A rebase changes that id, and a merge keeps it. The shared text stays as it is. The rule that lets a builder land only for a thread at build reads `git push`, and has to read `sharp/bin/merge` too. The context engineer owns it.
 
 ## Overlaps
 
@@ -194,9 +194,10 @@ none
 
 - Two lands sent within a minute both reach `master` with one run each, shown by the two run ids.
 - A release ships a commit that `master`'s own run checked, and its archive prints the version `sharp/bin/version` gives.
-- A sum broken on purpose on a scratch branch opens the issue, with both merges named.
+- A sum broken on purpose on a scratch branch opens the issue, with both merges named. Taking the later one back makes the next run pass.
 - `git grep -E 'land-free|refs/land'` finds nothing outside `docs/designs`.
 
 ## Revisions
 
 - 1 and 2: the first. A design before it, `a-land-builds-on-the-land-ahead`, stacked each land on the one ahead, which is the merge queue he refused.
+- 3: a failed sum is taken back, the replay counts the second runs, and one way to land for every project.
