@@ -1,5 +1,6 @@
 //! A test of a named constant isn't flagged in a PHP# file, wherever it stands. What a law claims is the law's proof's
-//! to judge, so a law keeps only the checks that are errors by themselves, as a pattern that never matches.
+//! to judge, so a law drops only the checks that say a test has one result, and keeps one of them that is an error by
+//! itself, as a pattern that never matches.
 
 use mago_reporting::Issue;
 use mago_reporting::IssueCollection;
