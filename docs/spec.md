@@ -183,6 +183,26 @@ const Plan plan = …;        // type written, cannot be reassigned
 
 ### `using` and disposable values
 
+Write `using name = value;` for a value that must be released when you are done with it, such as a lock. Its block releases it, so you write no `finally`.
+
+<!-- example guide-using -->
+```csharp
+public class Ticket : Disposable
+{
+    public void dispose() { }
+}
+
+public class Desk
+{
+    public int serve()
+    {
+        using ticket = new Ticket();
+
+        return 1;                     // `ticket` is disposed here
+    }
+}
+```
+
 **A `using` local releases what its value holds when its block ends.** `using name = value;` declares a local that cannot be reassigned, whose value is a `Disposable`: the standard library's interface with one member, `void dispose();`. When the block ends, by a `return`, by reaching its end or by a throw, the block calls `dispose()` on the value. Several `using` locals in one block are disposed newest first. A `dispose()` may have any effect, and the method that declares a `using` local has the effects of its value's `dispose()` (section 29).
 
 <!-- example using-locals -->
@@ -246,6 +266,19 @@ public class Agent
 ```
 
 ### Parameters never change
+
+Never assign to a parameter. Declare a local for the new value with `let`, and return it.
+
+<!-- example guide-parameters: members -->
+```csharp
+private static int next(int n)
+{
+    let changed = n;
+    changed = changed + 1;
+
+    return changed;
+}
+```
 
 **A parameter never changes,** as a `const` local never does. A method that should change its caller's collection is a `ref` extension (section 26), and one that computes a new value returns it.
 
@@ -333,6 +366,17 @@ Return;                         // compile error: no name Return exists; did you
 ```
 
 ### Constants
+
+Write `const` for a value that is known before the code runs. A constant is built from literals and other constants.
+
+<!-- example guide-constants -->
+```csharp
+public class Limits
+{
+    public const int PAGE = 50;
+    public const int PAGES = Limits.PAGE * 4;
+}
+```
 
 - In a class, `const` declares a constant. It is never reassigned, and its value is known before the code runs.
 - These are removed:
@@ -480,6 +524,25 @@ Checkout.maximum;
 
 ## 5. Access modifiers
 
+Write `private` for a member only its class uses, `internal` for one its namespace uses, and `public` for one used outside it.
+
+<!-- example guide-access -->
+```csharp
+public class Till
+{
+    private int total = 0;
+
+    public int add(int cents)
+    {
+        this.total = this.doubled(cents);
+
+        return this.total;
+    }
+
+    private int doubled(int cents) => this.total + cents * 2;
+}
+```
+
 | Modifier | Who can reach it |
 |---|---|
 | `private` | this class. This is the default for members outside an interface. |
@@ -491,6 +554,18 @@ Checkout.maximum;
 - **A member is never more visible than its class.**
 
 ### Members too wide or too narrow
+
+Start every member as `private`, and widen it only when code outside reaches it. A member wider than its uses is a compile error, as a narrower one is.
+
+<!-- example guide-narrowest -->
+```csharp
+public class Cart
+{
+    public int total(int cents) => this.rounded(cents);
+
+    private int rounded(int cents) => cents - cents % 5;
+}
+```
 
 - **Visibility is checked both ways.**
   - Too narrow is a compile error at the caller.
@@ -504,6 +579,21 @@ Checkout.maximum;
   - **`internal` on a class or a member a reach the checker can't see reaches is too narrow, a compile error at its declaration,** since that reach comes from outside any namespace, where the engine would throw when it runs. A class with no access modifier is `internal`, so a test class with no `public` is refused, and so is `[Route("/offers")] internal string list()`: "`CartOffer.offer` is internal, and the framework that `Model` declares reaches it from outside `App.Tenant.Store.Entities`, so it throws when it runs." with "Declare it public." The error names who reaches: "its test runner", "the framework that reads `Route`", "the framework that `Model` declares", "plain PHP's call of its `[Export]` function" or "the engine that runs the program". A member of an `internal` class reaches no further than its class, so the class is refused. A private method of a marked base class's subclass that no code uses is one the framework calls from the base class's code, as Eloquent calls an accessor, so it is refused with "Declare it protected." The engine's check at run time stays.
 
 ### `internal` at run time and unused classes
+
+Use every class you write: create it, name it as a type, or bind it in a module. A class of an application that nothing uses is a compile error.
+
+<!-- example guide-used-class -->
+```csharp
+public class Stamp
+{
+    public string mark() => "paid";
+}
+
+public class Receipts
+{
+    public string next() => new Stamp().mark();
+}
+```
 
 - **The engine holds `internal` when the code runs.** Code reaches an `internal` member from the member's namespace and each namespace below it, as the class or function it runs in names that namespace, plain PHP and PHP# alike. A method's class names it, a function's own name does when it runs in no class, and a file's top-level code and a closure outside any class count as the global namespace, so a plain PHP script or a test's top-level code reaches only `public` members. A member is `internal` when it is written so, and so is a `public` member of an `internal` class, unless it replaces a member of a parent class or an interface that reaches further, since code reaches it through that member, as the checker allows. So a call, a property read or write, a constant, and a callable string or array that `call_user_func` or `Closure::fromCallable` resolves, made from anywhere else, throw `Error` that names the member and its namespace, as a private one's does: "Call to internal method App\Billing\Ledger::total() from App\Shop\Checkout, outside namespace App\Billing". So does `new` of an `internal` class: "Cannot instantiate internal class App\Billing\Ledger from App\Shop\Checkout, outside namespace App\Billing". The engine checks where it checks `private` and keeps the outcome where it keeps that one's, so a use it already allowed costs nothing more. An `internal set` holds each write to the namespace the same way, where PHP checks `protected(set)`: "Cannot modify internal(set) property App\Billing\Ledger::$views from App\Shop\Checkout, outside namespace App\Billing". `get_object_vars`, `var_export` and an array cast that plain PHP makes leave out an `internal` property its code doesn't reach, while `Json.encode` writes every one, by the standard library's own rules.
 - **A class of an application that nothing uses is a compile error,** as a plugin nothing wires in never runs: "Nothing uses `Ghost`, so it never runs." A class is used when code outside it creates it, binds it in a module, names it as a type, extends or implements it, or names it in `typeof` or an attribute, and a use from plain PHP counts. It runs in a project, as the too-wide error does, so a library's classes are exempt. A class each reach the checker can't see covers counts as used, as does a class with a listener, a method written with `on` (section 15), which runs when its event is emitted with nothing wired by hand. A class a framework finds by scanning folders does not: the application binds it or names it. A module and an enum's case are exempt.
@@ -846,6 +936,23 @@ public class Page
 
 #### `get` bodies and accessor effects
 
+Write a `get` body that only reads and computes. Put anything with an effect, such as a query or a log line, in a method.
+
+<!-- example guide-get-body -->
+```csharp
+public class Basket
+{
+    private int cents = 0;
+
+    public int total => this.cents + this.cents / 5;
+
+    public void add(int price)
+    {
+        this.cents = this.cents + price;
+    }
+}
+```
+
 **A `get` body reaches no effect and never writes `this`.** Reading data never has an effect, so a read never queries the database or reads the clock (below). Writing a field of `this`, or calling a method on `this` that writes one, is a compile error that names the write. A `lazy` property still keeps its computed value (section 6.5), because that write is the language's, not the body's.
 
 A getter promises less than a method marked `readonly` (section 13): it may call a plain PHP method, and a PHP# method not marked `readonly` that writes nothing of `this`.
@@ -882,6 +989,20 @@ internal final class Ledger
 ```
 
 #### Overriding a plain PHP property
+
+Write `override`, the type and the parent's access level or a wider one, as `protected override string? table { get; set; } = "orders";`.
+
+<!-- example guide-property-override -->
+```csharp
+import Illuminate.Database.Eloquent.Model;
+
+public class Order : Model
+{
+    protected override string? table { get; set; } = "orders";
+
+    public override bool timestamps { get; set; } = false;
+}
+```
 
 **A class overrides a plain PHP parent's property with a property** marked `override`, and it writes the type like every PHP# property. Eloquent's `$table`, `$fillable` and `$timestamps` are overridden this way:
 
@@ -959,6 +1080,18 @@ public int count { get; didSet => this.touch(); } = 0;            // compile err
 ```
 
 ### 6.3 Typed property references
+
+Write `nameof(Order.total)` where code needs a member's name as a string. A misspelled or removed member is then a compile error.
+
+<!-- example guide-nameof -->
+```csharp
+public class Order
+{
+    public int total { get; set; } = 0;
+
+    public string column() => nameof(Order.total);
+}
+```
 
 `nameof(Order.total)` names a property, a field or a method that `Order` declares or inherits, instance or static, readable where `nameof` is written, and gives its name as a string. It names a case of an enum the same way, as `nameof(Audience.Owner)` is `"Owner"`. The reference is typed, and the checker rejects a misspelled or removed member wherever it is used. It sits beside `typeof(Order)` (section 25).
 
@@ -1142,6 +1275,27 @@ public void grant(Page page) { … }                    // compile error: grant 
 
 ### Unreachable code and `never`
 
+Write no statement after a `return`, `throw`, `break` or `continue` in the same block. Declare a method that never returns as `never`.
+
+<!-- example guide-reachable -->
+```csharp
+public class Totals
+{
+    public int of(List<int> prices)
+    {
+        int sum = 0;
+        for (const price of prices) {
+            if (price < 0) {
+                continue;
+            }
+            sum += price;
+        }
+
+        return sum;
+    }
+}
+```
+
 **A statement that can never run is a compile error.** A statement after `return`, `throw`, `break`, `continue` or a call that never returns in the same block never runs, and neither does one after an `if` whose every branch ends the block, or after a loop that never ends, such as a `do` whose body ends the block. A loop's condition alone never ends it only when it is the constant `true`, as in `while (true)` and `for (let i = 0; true; i++)`, judged from what it says and not from what a pass narrows it to, so a `do … while (again)` on a `bool` local ends once `again` is false. The error names the line that ends the block, and says to delete the statement or move it above that line. The block of an `if` or a `for … of` whose condition never finishes, as `if (throw new ArgumentException("empty"))`, never runs either, and the error says to write the condition as its own statement in place of the `if` or the `for`.
 
 <!-- example unreachable-statements: members -->
@@ -1224,6 +1378,25 @@ Tickets.take();     // 2
 
 ### `when` conditions
 
+Write `when` after the parameters to state what a method takes, and test that condition before each call.
+
+<!-- example guide-when -->
+```csharp
+public class Seats
+{
+    public string book(int guests) when guests >= 1 => "booked";
+
+    public string any(int guests)
+    {
+        if (guests < 1) {
+            return "no seats";
+        }
+
+        return this.book(guests);
+    }
+}
+```
+
 **A method or a constructor states what it takes with `when`,** after its parameters. `when` takes any `bool` test with no effect over the parameters, `this` and constants, and a test that calls what has an effect, or names a member a caller can't reach, is a compile error. The test is checked as the body's first statement, for every caller, plain PHP included, and throws `ArgumentException` naming the condition and the values, as `` `Room.book` takes adults <= this.capacity, and got adults = 3. `` `sharp build` also refuses each call that doesn't show it meets the condition, and prints what is still to show.
 
 <!-- example method-conditions -->
@@ -1298,6 +1471,18 @@ public class Saving
 ```
 
 ## 8. Functions
+
+Write no top-level function, and call no PHP function. Call a method of the value, as `name.trim()`, or a static method of the standard library, as `Math.max(a, b)`.
+
+<!-- example guide-functions -->
+```csharp
+public class Price
+{
+    public string label(string name) => name.trim();
+
+    public int larger(int a, int b) => Math.max(a, b);
+}
+```
 
 There are no top-level functions. Shared code lives in static methods on a class.
 
@@ -1741,6 +1926,21 @@ A static field names its type arguments: `Counter<Order>.count`. A bare `Counter
 
 ### Writing type arguments
 
+Name a generic type's arguments, as `List<int>`, where you declare it. A generic method call takes them from its arguments.
+
+<!-- example guide-type-arguments -->
+```csharp
+public class Shelf
+{
+    public int count()
+    {
+        const List<int> sizes = [3, 5];
+
+        return sizes.count();
+    }
+}
+```
+
 **Writing type arguments:**
 
 - **`new` names them, or takes them as a generic method call does,** from its arguments or from the declared type its object goes into: `new PaginatedList<Order>(…)`, `PaginatedList<Order> page = new PaginatedList(rows)` and `new Box(5)`, a `Box<int>`, all compile, and a `new` that nothing fixes a type argument of is a compile error that says to write them. A class value that carries them gives them too, as in `new (pages)()` (section 25). `new Self(…)` names none, because `Self` is the class with its own type parameters.
@@ -1836,6 +2036,29 @@ A collection's elements are still checked where it enters from plain PHP (sectio
 **`serialize` keeps a collection,** so a queued job or a cached value may hold one. `unserialize` gives a `Map` back as a `Map` and a `Set` as a `Set`, with the same entries in the same order, alone or inside a `List`, a struct or a class, in the same process or a fresh one, and whatever classes it allows, as it gives back an array. A collection's type arguments are the types of its elements, so the copy is a `Map<string, int>` exactly when the original is, and a field whose read-back collection holds a wrong entry throws a `ArgumentException` that lists the problems its struct's or class's `parse` gives (section 10).
 
 ### Declaring type parameters
+
+Name a type parameter with a capital `T`, as `TItem`, and write its bound after `:`. A type argument must be within the bound.
+
+<!-- example guide-bounds -->
+```csharp
+public interface Priced
+{
+    int cents { get; }
+}
+
+public class Basket<TItem : Priced>
+{
+    public int total(List<TItem> items)
+    {
+        int sum = 0;
+        for (const item of items) {
+            sum += item.cents;
+        }
+
+        return sum;
+    }
+}
+```
 
 **Declaring type parameters:**
 
@@ -2103,6 +2326,16 @@ public List<int|string> values() => [];                            // compiles
 ```
 
 ### 11.1 Variance
+
+Write `out TItem` for a type parameter a type only gives back, and `in TItem` for one it only takes.
+
+<!-- example guide-variance -->
+```csharp
+public interface Source<out TItem>
+{
+    TItem next();
+}
+```
 
 Variance is declared on the type parameter. Classes, interfaces and enums declare it. A case's payload builds the enum's value, so an `out` parameter may appear in it, as in a constructor.
 
@@ -2411,6 +2644,18 @@ image.resize(...options);                                 // compile error: only
 
 ### Indexing collections
 
+Read a `List` with `list[i]`, which throws when the index is missing, and a `Map` with `map[key]`, which gives `null` when the key is missing.
+
+<!-- example guide-indexing -->
+```csharp
+public class Stock
+{
+    public int first(List<int> counts) => counts[0];
+
+    public int count(Map<string, int> stock, string sku) => stock[sku] ?? 0;
+}
+```
+
 **Indexing:**
 
 - A `List` read, `x[i]`, throws `ArgumentOutOfRangeException` when the index is missing, whatever follows it. `x.getOrNull(i)` is the safe read, so `x[i] ?? fallback` is a compile error that names `getOrNull`.
@@ -2717,6 +2962,16 @@ List<int> counts = shelves.flatMap(shelf => shelf);   // compile error: the entr
 
 ### Joining, CSV and sorted collections
 
+Join a `List<string>` with `join`, and map a list of anything else to strings first.
+
+<!-- example guide-join -->
+```csharp
+public class Line
+{
+    public string of(List<int> sizes) => sizes.map((int size) => `${size}`).join(", ");
+}
+```
+
 **`join` puts a separator between the strings of a `List<string>`.** Only a list of strings has it, so a list of anything else maps its elements to text first:
 
 <!-- example list-join: statements
@@ -2771,6 +3026,24 @@ tasks.count();                              // 1
 The complete method list is specified with the standard library.
 
 ### `Iterable<T>`
+
+Take `Iterable<T>` where a method only loops over its input, so a `List` and a `Set` both go in.
+
+<!-- example guide-iterable -->
+```csharp
+public class Sum
+{
+    public int of(Iterable<int> prices)
+    {
+        int sum = 0;
+        for (const price of prices) {
+            sum += price;
+        }
+
+        return sum;
+    }
+}
+```
 
 **`Iterable<T>` is anything a loop can read,** and it compiles to PHP's `iterable`. `List<T>` and `Set<T>` are `Iterable<T>`. A `Map<TKey, TValue>` is an `Iterable<[TKey, TValue]>` of its entries, and `values()` gives its values (section 17):
 
@@ -3419,6 +3692,36 @@ public class Auction : Gallery
 ```
 
 #### Stored properties and held functions
+
+Under a plain PHP parent with `__get` and `__set`, such as an Eloquent model, write `extern` on a property the parent stores, and `private` on a field the class keeps.
+
+<!-- example guide-stored-property -->
+```php
+abstract class Cabinet
+{
+    private array $stored = [];
+
+    public function __get(string $name): mixed { return $this->stored[$name] ?? ''; }
+
+    public function __set(string $name, mixed $value): void { $this->stored[$name] = $value; }
+}
+```
+<!-- example guide-stored-property -->
+```csharp
+public class Invoice : Cabinet
+{
+    public extern string reference { get; set; }
+
+    private int printed = 0;
+
+    public int print()
+    {
+        this.printed = this.printed + 1;
+
+        return this.printed;
+    }
+}
+```
 
 **A property a class keeps in memory where its plain PHP parent stores every other one is a compile error,** unless it is private. On a class whose parent defines `__get` and `__set`, as an Eloquent model's does, a property that isn't `extern` holds its value in the object and never reaches the parent's storage, so it would never be saved. The error names both fixes: "`Invoice`'s parent `Ledger` stores properties through `__get` and `__set`, so a public `number` would never be saved." A property the parent declares itself, as Eloquent's `table`, stays the parent's.
 
@@ -4354,6 +4657,21 @@ Ip.toBinary("::1").length();               // 16
 PHP's backtick shell execution is removed, and so is `shell_exec()`. A program runs through `Process.run(program, arguments)` (section 29), which takes its arguments as a list, so no shell reads them.
 
 ## 19. Equality, comparison and operators
+
+Compare strings, numbers, enums, structs and collections with `==`. A class has `==` only when it or a parent declares `operator ==` with `hash()`.
+
+<!-- example guide-equality -->
+```csharp
+public struct Square
+{
+    public Square(public int row { get; }, public int column { get; }) {}
+}
+
+public class Grid
+{
+    public bool same(Square first, Square second) => first == second;
+}
+```
 
 **`==` exists only where the type has it:**
 
@@ -5564,6 +5882,23 @@ public override string label() => super.label() + " (page)";
 
 ### Interface default bodies
 
+Write a method or a computed property with a body in an interface to give each class that implements it that body.
+
+<!-- example guide-default-body -->
+```csharp
+public interface Named
+{
+    string name { get; }
+
+    string title() => `The ${this.name}`;
+}
+
+public class Bakery : Named
+{
+    public string name { get; } = "bakery";
+}
+```
+
 **An interface can give a method or a computed property a default body.** PHP# declares no traits:
 
 <!-- example interface-defaults -->
@@ -6310,6 +6645,19 @@ search.tags(["a", "b", "a"]);        // ["a", "b"]
 
 ### Exports and plain PHP constants
 
+Write `[Export("name")]` on a static method when plain PHP must call it as the function `name`.
+
+<!-- example guide-export -->
+```csharp
+import Sharp.Interop.Export;
+
+public class Totals
+{
+    [Export("cart_total")]
+    public static int total(int cents, int count = 1) => cents * count;
+}
+```
+
 **`[Export("name")]` on a static method makes PHP see the global function `name`, which calls the method.** `import Sharp.Interop.Export;` names the attribute. The function passes its arguments, named ones included, to the method, whose PHP# types check each one, and returns the method's result. Every exported function is declared when Composer's autoloader loads PHP#'s package, before the app's code and before a library that requires PHP#, so a library that declares its own only when none exists, as WordPress's pluggable functions do, finds the project's first and skips its own. PHP# code still calls the method by its own name. `[Export]` on an instance method is a compile error, and so is a second export of one name in the project, which names both methods:
 
 <!-- example exported-function -->
@@ -6399,6 +6747,16 @@ public class Release
 ```
 
 ### Exception types
+
+Throw and catch PHP#'s own exception types, such as `ArgumentException`, which a file names with no import.
+
+<!-- example guide-exceptions -->
+```csharp
+public class Prices
+{
+    public int first(List<int> values) => values.count() > 0 ? values[0] : throw new ArgumentException("empty");
+}
+```
 
 **PHP# throws its own exception types, which `Sharp` declares and a file names with no import.** The standard library and the engine throw them, and each extends the PHP class it takes the place of, so plain PHP that catches that class catches it:
 
@@ -6567,6 +6925,18 @@ this.TotalIn("EUR");        // compile error: no member TotalIn; did you mean to
 **A plain PHP class below a PHP# class overrides one twin by its exact name, and can't declare the other.** It is written in PHP, where two method names that differ only in case are one name. So a plain subclass of a class with `total()` and `Total()` may declare `Total()`, which overrides `Total()` alone, and declaring both is PHP's "Cannot redeclare". A plain class that implements a PHP# interface and uses its `Defaults` trait takes both twins from the trait, as two methods.
 
 ### Nullable and union types
+
+Write `?` on every type that may hold `null`, as `string?`. A value of such a type is checked before use.
+
+<!-- example guide-nullable -->
+```csharp
+public class Guest
+{
+    private string? nickname = null;
+
+    public string name(string given) => this.nickname ?? given;
+}
+```
 
 **A type holds null only when it is written with `?`,** for parameters, return types, properties and locals alike: `Customer?` may hold null, and `Customer` never does. Section 14.4 lists the compile errors for a `?` or a null check that cannot matter.
 
@@ -6931,6 +7301,23 @@ Json.encode(listed);                              // {"counts":[]}: an empty Lis
 
 ### `Any`
 
+Write `Any?` for a value whose type you do not know, and check it with `is`, `as` or `match` before you use it.
+
+<!-- example guide-any -->
+```csharp
+public class Reader
+{
+    internal string text(Any? value)
+    {
+        if (value is string) {
+            return value;
+        }
+
+        return "";
+    }
+}
+```
+
 **`Any` holds a value of any type except null. `Any?` also allows null.** A value of type `Any` must be checked with `is`, `as` or `match` before it can be used:
 
 <!-- example any-checks: statements
@@ -7117,6 +7504,21 @@ if (tags.contains(tag)) { }               compiles: a search for a string from d
 ```
 
 ### `Map` keys, names and `Object`
+
+Write a struct for data with fixed field names, and a `Map` for keys that are data, such as ids.
+
+<!-- example guide-keys -->
+```csharp
+public struct Row
+{
+    public Row(public string plan { get; }) {}
+}
+
+public class Plans
+{
+    public string of(Map<string, Row> rows, string id) => rows[id]?.plan ?? "free";
+}
+```
 
 **A `Map` key is data.** A `literal-string` used as a `Map` key, read or written, as in `row["plan"]`, `row["plan"] = "pro"`, `row.get("plan")` or `row.set("plan", "pro")`, names a field of a fixed shape, which a struct declares (section 10), so it is a compile error in every project, a library's included: "`"plan"` is a string fixed at compile time, so it names a field of a fixed shape, not a key of a `Map`." `Settings.parse(row).plan` reads the field. A key from data, as in `counts[tag]`, is a `Map`'s own.
 
@@ -7819,6 +8221,21 @@ make.makeGenericMethod([typeof(InputElement)]).createInvoker<Function<Element(Ob
 ```
 
 ### Creating from a class value
+
+Write `new (type)(…)` to create an object from a `Class<T>`, whose class marks its constructor `required`.
+
+<!-- example guide-class-value -->
+```csharp
+public class Ticket
+{
+    public required Ticket(public string number { get; }) {}
+}
+
+public class Printer
+{
+    public Ticket print(Class<Ticket> type) => new (type)("A1");
+}
+```
 
 - **`new (type)(…)`** creates an object from a class value. The parentheses around `type` mark it as an expression, not a class name. It needs a `required` constructor, as `new Self(…)` does. For a plain PHP class, such as `Class<Model>`, the checker checks the call against that class's own constructor.
 - **A class value reflects, and reaches no static.** A static is reached through its class's name, `Element.defaultTag()`, or through a type parameter, `TModel.find(id)` (section 11). The static of a class known only while the code runs is reached through `methods()` and `createInvoker`. `type.defaultTag()` is a compile error.
@@ -9581,6 +9998,28 @@ public class FileFormatter : Formatter
 
 ### Effects in tests
 
+To replace an effect in a test, declare an `effect abstract class`, give it a real `effect class` and a fake class without `effect`, and take the abstract class in the constructor.
+
+<!-- example guide-fake-effect -->
+```csharp
+import Illuminate.Support.Facades.Redis;
+
+public effect abstract class SessionStore
+{
+    public abstract string? get(string key);
+}
+
+public effect class RedisStore : SessionStore
+{
+    public override string? get(string key) => Redis.get(key);
+}
+
+public class FakeStore : SessionStore
+{
+    public override string? get(string key) => "cart";
+}
+```
+
 **An effect is an `effect abstract` class, which turns the effect into an object** that code holds and passes on. It is optional. It declares the members every object of the effect gives, and code that holds one has that effect by the type it holds, whatever object is behind it, which `uses` can declare by the class's name:
 
 - **The real implementation is an `effect class` that extends it.** Its methods call plain PHP, like any other code, and only a module binding creates it (section 32). An `effect class` that isn't abstract extends an `effect abstract` class, so every effect has a boundary a test can fake.
@@ -10912,7 +11351,29 @@ public async string name()
 }
 ```
 
-### Time limits, `parallel` and `synchronized`
+### Time limits
+
+Await work inside a `try` in an `async` method, so its `finally` runs after the work ends.
+
+<!-- example guide-time-limits -->
+```csharp
+public synchronized class Ledger
+{
+    private int open = 0;
+
+    public async void record()
+    {
+        this.open = this.open + 1;
+        try {
+            await this.write();
+        } finally {
+            this.open = this.open - 1;
+        }
+    }
+
+    private async void write() { }
+}
+```
 
 **A sync method can't run async work inside a `try` whose `finally` would run first.** A call that gives a method which isn't `async` a function returning an `Async`, for a parameter the method calls inside a `try` that has a `finally`, is a compile error, since the `finally` would run before the work does. The error names the async wrapper that awaits the work inside the `try`.
 
@@ -10973,6 +11434,29 @@ public synchronized class Recorder
 ```
 
 **When a program's time limit passes while it awaits a call,** the call stops at its `await`. Its `finally` blocks and its `dispose()` run, as for any other exit, and its `catch` blocks don't, so no code of the program answers the limit. An `await` in that cleanup runs to its end, and the request then ends with the time-limit error.
+
+### `Async.parallel` and `synchronized`
+
+Run calls at once with `Async.parallel(a, b)`, and mark a class `synchronized` when its `async` calls must not overlap.
+
+<!-- example guide-parallel -->
+```csharp
+public synchronized class Counter
+{
+    private int count = 0;
+
+    public async void add()
+    {
+        this.count = this.count + 1;
+    }
+
+    public async void addTwice()
+    {
+        await this.add();
+        await this.add();
+    }
+}
+```
 
 **`Async.parallel(a, b, c)` runs the calls it is given at once,** each as a call chain of its own, and `await` gives a tuple of their results, each typed as its own call, as `await Async.parallel(this.profile(id), this.orders(id))` is `[Profile, List<Order>]`. A spread list of calls, `Async.parallel(...calls)`, gives the `List` of their results, in the calls' order. Calls written one by one beside a spread list are a compile error: "`Async.parallel` takes calls written one by one, or one spread list, not both. Write the list's calls into the same list, or await them in a second `Async.parallel`." `Async.parallelAtMost(n, ...calls)` runs at most `n` of the calls together and starts the next as one ends, and an `n` below 1 throws `ArgumentException`. When a call throws, the calls beside it stop at their next `await`, their `finally` blocks and `dispose()` run, their `catch` blocks don't, an `await` in that cleanup runs to its end, and `parallel` throws the error once the cleanup ends.
 
