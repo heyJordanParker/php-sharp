@@ -76,6 +76,10 @@ fn walked(excluded: &ExcludedFolders, path: &Path) -> bool {
 /// What starts the next build: a change to a path the last build read, or a new source file.
 pub(crate) struct Changes {
     root: PathBuf,
+    /// The command line of the build or the test run each save starts.
+    command: Vec<OsString>,
+    /// Sets the project's settings as that command sets them, so the watch reads the record it writes.
+    set_up: fn(&mut Configuration),
     also: Vec<PathBuf>,
     configuration: Configuration,
     settings: Vec<(PathBuf, Option<Vec<u8>>)>,
@@ -109,8 +113,17 @@ pub(crate) struct Changes {
 }
 
 impl Changes {
-    /// Watches the project at `root`, and `also`, the folders the caller serves.
-    pub(crate) fn of(configuration: &Configuration, also: &[&str]) -> Result<Self, Error> {
+    /// Watches the project for `command`, which builds or tests it under the settings `set_up` leaves, and `also`, the
+    /// folders the caller serves.
+    pub(crate) fn of(
+        configuration: &Configuration,
+        set_up: fn(&mut Configuration),
+        command: Vec<OsString>,
+        also: &[&str],
+    ) -> Result<Self, Error> {
+        let mut configuration = configuration.clone();
+        set_up(&mut configuration);
+        let configuration = &configuration;
         let workspace = &configuration.source.workspace;
         let root =
             workspace.canonicalize().map_err(|error| DatabaseError::io(IOAction::ResolvePath, workspace, error))?;
@@ -148,6 +161,8 @@ impl Changes {
         exit_successfully_on_stop();
 
         Ok(Self {
+            command,
+            set_up,
             also,
             excluded,
             shared,
@@ -176,16 +191,10 @@ impl Changes {
 
     pub(crate) fn build(&mut self) -> Result<bool, Error> {
         self.started = now(&self.root);
-        let arguments: Vec<OsString> = std::env::args_os().skip(1).collect();
-        let command_at = arguments.iter().position(|argument| argument == "build" || argument == "watch");
-        let (options, rest) = arguments.split_at(command_at.unwrap_or(arguments.len()));
         let sharp = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("sharp"));
         let run = |error| DatabaseError::io(IOAction::ReadFile, &sharp, error);
         let mut command = Command::new(&sharp);
-        command.args(options).arg("build");
-        if rest.first().is_some_and(|command| command == "build") {
-            command.args(rest.iter().skip(1).filter(|argument| *argument != "--watch"));
-        }
+        command.args(&self.command);
         let status = ForegroundProcess::spawn(&mut command).map_err(run)?.wait();
 
         Ok(status.map_err(run)?.success())
@@ -324,7 +333,11 @@ impl Changes {
         self.settings = settings;
         let (overrides, environment) = (&self.configuration.cli_overrides, &self.configuration.environment);
         let loaded = Configuration::load(overrides.clone(), environment.clone())
-            .and_then(|configuration| Ok((sources(&configuration, &self.root)?, configuration)));
+            .and_then(|mut configuration| {
+                (self.set_up)(&mut configuration);
+
+                Ok((sources(&configuration, &self.root)?, configuration))
+            });
         // The build reports settings it can't read, and the watch keeps the last ones it could.
         if let Ok((sources, configuration)) = loaded {
             self.sources = sources;
