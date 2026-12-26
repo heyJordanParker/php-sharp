@@ -995,6 +995,68 @@ fn a_files_code_is_the_same_whether_an_extension_host_runs_in_the_compile_or_non
     assert_eq!(hosted, alone);
 }
 
+/// The number of files each analysis with the extension hosts of `sharp <arguments>` in `root` checked, after
+/// `app/Word.sharp` changed to give `word<edit>`.
+fn checked_after_an_edit(root: &Path, edit: &mut usize, arguments: &[&str]) -> Vec<usize> {
+    *edit += 1;
+    write(root, "app/Word.sharp", &word_giving(&format!("word{edit}")));
+    let output = process::output(
+        Command::new(env!("CARGO_BIN_EXE_sharp"))
+            .args(["--no-version-check", "--colors", "never"])
+            .args(arguments)
+            .env("MAGO_LOG", "debug")
+            .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
+            .current_dir(root),
+    )
+    .unwrap();
+    assert!(output.status.success(), "{}", printed(&output));
+
+    String::from_utf8_lossy(&output.stderr)
+        .lines()
+        .filter(|line| line.contains(" files with the extension hosts."))
+        .filter_map(|line| line.split("Analyzed ").nth(1)?.split(' ').next()?.parse().ok())
+        .collect()
+}
+
+/// `app/Word.sharp` whose `text` gives `text`.
+fn word_giving(text: &str) -> String {
+    format!("namespace App;\n\npublic class Word\n{{\n    public static string text() => \"{text}\";\n}}\n")
+}
+
+/// `sharp format` and `sharp test` read the tests and `sharp build` leaves them out, so each keeps a stored analysis of
+/// its own, as `cargo build` and `cargo test` keep a fingerprint each: a command after another one checks the files it
+/// checks when it runs again alone.
+#[test]
+fn a_command_after_another_checks_what_it_checks_repeated_alone() {
+    common::require_php_sdk(Path::new(env!("CARGO_MANIFEST_DIR")));
+    let directory = project_with_a_host_counting_word_methods(&word_giving("word0"));
+    let root = directory.path();
+    write(
+        root,
+        "tests/WordTests.sharp",
+        "namespace Tests;\n\nimport App.Word;\nimport Sharp.Testing.Expect;\nimport Sharp.Testing.Test;\n\n\
+         public class WordTests\n{\n    [Test]\n    public void says()\n    {\n        int n = 1;\n        \
+         while (n < 100) {\n            n = n * (Word.text().length() + 2);\n        }\n        \
+         Expect.that(n > 0);\n    }\n}\n",
+    );
+    let edit = &mut 0;
+    let build: &[&str] = &["build"];
+
+    for other in [&["format"][..], &["test", "--no-run"]] {
+        checked_after_an_edit(root, edit, build);
+        let build_alone = checked_after_an_edit(root, edit, build);
+        assert_eq!(build_alone, [1], "a build after a build");
+        checked_after_an_edit(root, edit, other);
+        let other_alone = checked_after_an_edit(root, edit, other);
+
+        for _ in 0..2 {
+            checked_after_an_edit(root, edit, build);
+            assert_eq!(checked_after_an_edit(root, edit, other), other_alone, "{other:?} after build");
+            assert_eq!(checked_after_an_edit(root, edit, build), build_alone, "build after {other:?}");
+        }
+    }
+}
+
 /// `sharp build` in `root` with `MAGO_LOG=debug`: its issue lines, and the files each analysis with the extension hosts
 /// analyzed, as `(n, m)` for each `Analyzed <n> of <m> files with the extension hosts.` line.
 fn analyze_counting_hosted(root: &Path) -> (Vec<String>, Vec<(usize, usize)>) {
@@ -2204,7 +2266,7 @@ fn a_host_starts_on_the_first_analyze_after_composer_lock_changes() {
 
     write(root, "composer.lock", "{\"packages\": [], \"packages-dev\": []}\n");
     let upgraded = analyze_with_cache(root, cache.path());
-    let recorded = || std::fs::metadata(root.join(".sharp/inputs.json")).unwrap().modified().unwrap();
+    let recorded = || std::fs::metadata(kept_folder(root).join("inputs.json")).unwrap().modified().unwrap();
     let written = recorded();
     let unchanged = analyze_with_cache(root, cache.path());
 
@@ -4676,10 +4738,8 @@ fn compile_deletes_the_compiled_file_of_a_renamed_or_removed_source() {
     assert_eq!(
         sharp_folder_files(root),
         [
-            Path::new("analysis"),
             Path::new("autoload.php"),
             Path::new("classes.php"),
-            Path::new("compiled.bin"),
             Path::new("exports.php"),
             Path::new("generations/extension-scan"),
             Path::new("generations/extensions.json"),
@@ -4687,7 +4747,9 @@ fn compile_deletes_the_compiled_file_of_a_renamed_or_removed_source() {
             Path::new("generations/registry.json"),
             Path::new("generations/server.json"),
             Path::new("generations/vendor/acme/money/src/Money.sharpc"),
-            Path::new("inputs.json"),
+            Path::new("sources/*/analysis"),
+            Path::new("sources/*/compiled.bin"),
+            Path::new("sources/*/inputs.json"),
             Path::new("write.lock")
         ]
     );
@@ -4735,10 +4797,8 @@ fn compile_reports_a_link_to_a_file_outside_the_project_and_writes_no_compiled_f
     assert_eq!(
         sharp_folder_files(root),
         [
-            Path::new("analysis"),
             Path::new("autoload.php"),
             Path::new("classes.php"),
-            Path::new("compiled.bin"),
             Path::new("exports.php"),
             Path::new("generations/app/Order.sharpc"),
             Path::new("generations/extension-scan"),
@@ -4746,10 +4806,20 @@ fn compile_reports_a_link_to_a_file_outside_the_project_and_writes_no_compiled_f
             Path::new("generations/generation.inputs"),
             Path::new("generations/registry.json"),
             Path::new("generations/server.json"),
-            Path::new("inputs.json"),
+            Path::new("sources/*/analysis"),
+            Path::new("sources/*/compiled.bin"),
+            Path::new("sources/*/inputs.json"),
             Path::new("write.lock")
         ]
     );
+}
+
+/// The folder of `root`'s `.sharp` folder where its one list of sources keeps its record.
+fn kept_folder(root: &Path) -> PathBuf {
+    let mut folders = std::fs::read_dir(root.join(".sharp/sources")).unwrap().map(|entry| entry.unwrap().path());
+    let folder = folders.next().unwrap();
+    assert_eq!(folders.next(), None, "one command compiled one list of sources");
+    folder
 }
 
 /// The stamp the newest generation lists for each input the compiled file of `name` names.
@@ -5531,7 +5601,7 @@ fn compiles_of_one_tree_write_the_same_record_on_any_number_of_threads() {
         .unwrap();
         assert!(output.status.success(), "{}", printed(&output));
 
-        let record = std::fs::read(root.join(".sharp/compiled.bin")).unwrap();
+        let record = std::fs::read(kept_folder(root).join("compiled.bin")).unwrap();
         std::fs::remove_dir_all(root.join(".sharp")).unwrap();
 
         record
@@ -5831,7 +5901,7 @@ fn compile_runs_again_after_another_build_of_the_checker_compiled() {
     let directory = project(ORDER, MONEY);
     let root = directory.path();
     compile_succeeds(root);
-    let record = root.join(".sharp/inputs.json");
+    let record = kept_folder(root).join("inputs.json");
     let inputs = || serde_json::from_slice::<serde_json::Value>(&std::fs::read(&record).unwrap()).unwrap();
     let mut written = inputs();
     let build = written["build"].clone();
@@ -5966,7 +6036,7 @@ fn a_compile_after_a_failed_one_with_nothing_changed_prints_each_error_again() {
 
     assert_eq!(again.status.code(), Some(1), "{}", printed(&again));
     assert_eq!(logged(&again), logged(&failed));
-    assert!(root.join(".sharp/inputs.json").exists(), "the compile kept the record");
+    assert!(kept_folder(root).join("inputs.json").exists(), "the compile kept the record");
 }
 
 /// The engine holds the lock of `.sharp/compile.lock` while it compiles on demand, so the compile keeps that file, as
@@ -6026,7 +6096,7 @@ fn compile_warns_again_until_the_cause_of_its_warning_is_gone() {
     assert_eq!(logged(&second), logged(&first));
     std::fs::remove_file(root.join("app/Loop")).unwrap();
     compile_succeeds(root);
-    assert!(root.join(".sharp/inputs.json").exists(), "a compile with no warning keeps its record");
+    assert!(kept_folder(root).join("inputs.json").exists(), "a compile with no warning keeps its record");
 }
 
 /// `app/OrderNotices.sharp`, whose two listeners run in their place in the class, not in name order.
@@ -7422,7 +7492,7 @@ fn assert_a_compile_after_an_edit_matches_a_full_compile(between: impl Fn(&Path)
     let seeded = project(ORDER, MONEY);
     write(seeded.path(), "app/Cart.sharp", CART);
     compile_succeeds(seeded.path());
-    assert!(seeded.path().join(".sharp/analysis").is_file());
+    assert!(kept_folder(seeded.path()).join("analysis").is_file());
     between(seeded.path());
     edit(seeded.path());
 

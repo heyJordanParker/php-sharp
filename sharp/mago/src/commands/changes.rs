@@ -143,7 +143,7 @@ impl Changes {
     /// paths watched.
     pub(crate) fn follow_the_last_build(&mut self) {
         self.follow_the_settings();
-        let Some(last) = read_by_the_last_build(&self.root) else {
+        let Some(last) = read_by_the_last_build(&self.configuration, &self.root) else {
             return;
         };
         self.hosts_read = last.hosts.iter().map(|path| real(path)).collect();
