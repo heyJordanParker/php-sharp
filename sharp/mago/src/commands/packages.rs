@@ -25,6 +25,9 @@ use mago_database::workspace::relative;
 use mago_packages::install::Store;
 use mago_packages::lock::Lock;
 use mago_packages::login::Logins;
+use mago_packages::npm;
+use mago_packages::npm::BunRelease;
+use mago_packages::npm::Npm;
 use mago_packages::restore::LOCK;
 use mago_packages::restore::Mode;
 use mago_packages::restore::Project;
@@ -260,6 +263,107 @@ pub fn add(workspace: &Path, name: &str, range: Option<&str>, feature: Option<&s
     report(&restored);
 
     Ok(())
+}
+
+/// Lists the npm package `name` in `sharp.toml`, in `feature`'s table when one is named, and installs it. With no
+/// range asked, the one written is the newest version's.
+///
+/// # Errors
+///
+/// As [`add`].
+pub fn add_npm(workspace: &Path, name: &str, range: Option<&str>, feature: Option<&str>) -> Result<(), String> {
+    added_npm(workspace, name, range, feature, None)
+}
+
+/// [`add_npm`], for a package that is added because it draws the components of `draws`.
+fn added_npm(
+    workspace: &Path,
+    name: &str,
+    range: Option<&str>,
+    feature: Option<&str>,
+    draws: Option<&str>,
+) -> Result<(), String> {
+    refuse_at_the_root(workspace)?;
+    if matches!(scope(workspace)?, Scope::Alone(_)) && is_composers(workspace)? {
+        return Err("sharp.toml lists a project's npm packages. Run `sharp init` first.".to_owned());
+    }
+    let taking = |range: &str| -> Result<Packages, String> {
+        let mut listed = listed(workspace)?;
+        listed.dependencies.retain(|one| one.name != name || one.feature.as_deref() != feature);
+        listed.dependencies.push(PackageDependency {
+            name: name.to_owned(),
+            feature: feature.map(str::to_owned),
+            from: Origin::Npm(range.to_owned()),
+        });
+
+        Ok(listed)
+    };
+    let asked = range.unwrap_or("latest");
+    let mut restored_as_asked = restored(workspace, &taking(asked)?, Mode::Update, Update::Nothing, false)?;
+    let installed = installed_npm(workspace, name)?;
+    let range = match range {
+        Some(range) => range.to_owned(),
+        None => {
+            let range = major_caret(&installed);
+            restored_as_asked = restored(workspace, &taking(&range)?, Mode::Update, Update::Nothing, false)?;
+
+            range
+        }
+    };
+    let file = edit(workspace, feature, |document| {
+        let table = match feature {
+            None => table(document.as_table_mut(), "dependencies")?,
+            Some(feature) => table(table(table(document.as_table_mut(), "feature")?, feature)?, "dependencies")?,
+        };
+        let mut entry = toml_edit::InlineTable::new();
+        entry.insert("npm", range.as_str().into());
+        table.insert(name, toml_edit::value(entry));
+
+        Ok(())
+    })?;
+    match draws {
+        None => println!("Added {name} {range} to {file}."),
+        Some(drawn) => println!("Added {name} {range} to {file}, which draws {drawn}."),
+    }
+    report(&restored_as_asked);
+    if let Some(style) = stylesheet(name, &npm::manifest(workspace, name).map_err(|error| error.to_string())?) {
+        println!("Its stylesheet goes in app/Web.css: @import \"{style}\";");
+    }
+    let listed = listed(workspace)?;
+    let bun = npm(&listed, &cache()?);
+    for integration in bun.integrations(workspace, name).map_err(|error| error.to_string())? {
+        if !bun.dependencies.contains_key(&integration) {
+            added_npm(workspace, &integration, None, feature, Some(name))?;
+        }
+    }
+
+    Ok(())
+}
+
+/// The stylesheet the npm package `name` exports, as an `@import` names it: the shortest of its names for one.
+fn stylesheet(name: &str, manifest: &Value) -> Option<String> {
+    let exported = manifest.get("exports").and_then(Value::as_object).into_iter().flatten();
+
+    exported
+        .filter_map(|(path, _)| path.strip_prefix("./"))
+        .filter(|path| path.ends_with(".css") && !path.ends_with(".module.css"))
+        .min_by_key(|path| (path.len(), *path))
+        .map(|path| format!("{name}/{path}"))
+}
+
+/// The version of the npm package `name` that the project in `workspace` holds.
+fn installed_npm(workspace: &Path, name: &str) -> Result<String, String> {
+    let manifest = npm::manifest(workspace, name).map_err(|error| error.to_string())?;
+
+    Ok(manifest.get("version").and_then(Value::as_str).unwrap_or_default().to_owned())
+}
+
+/// The range that takes `version` and each later one of its major, as npm numbers them: `^9` of `9.4.1`.
+fn major_caret(version: &str) -> String {
+    match version.split_once('.') {
+        Some((major, _)) if major != "0" && major.parse::<u64>().is_ok() => format!("^{major}"),
+        _ => format!("^{version}"),
+    }
 }
 
 /// Takes the package `name` out of `sharp.toml`, from `feature`'s table when one is named, and out of the project.
@@ -701,6 +805,7 @@ fn restored(
         neighbors: Vec::new(),
         update,
         production,
+        npm: npm(packages, &cache),
     };
     project
         .restore(mode, &Store::new(cache.join("files")).logged_in(logins.clone()), || open(channels, &cache, &logins))
@@ -708,10 +813,24 @@ fn restored(
         .map_err(|error| error.to_string())
 }
 
+/// What the project takes from npm.
+fn npm(packages: &Packages, cache: &Path) -> Npm {
+    let dependencies = packages
+        .dependencies
+        .iter()
+        .filter_map(|dependency| match &dependency.from {
+            Origin::Npm(range) => Some((dependency.name.clone(), range.clone())),
+            _ => None,
+        })
+        .collect();
+
+    Npm { dependencies, bun: BunRelease::pinned(), cache: cache.to_path_buf() }
+}
+
 /// The source of a package the project takes from git, a folder or an archive.
 fn source(dependency: &PackageDependency) -> Option<Source> {
     let (address, folder) = match &dependency.from {
-        Origin::Channel { .. } => return None,
+        Origin::Channel { .. } | Origin::Npm(_) => return None,
         Origin::Git(address) | Origin::Archive(address) => (address.clone(), None),
         Origin::Folder { path, editable } => (path.clone(), Some(*editable)),
     };
@@ -844,6 +963,7 @@ fn restored_workspace(
                 neighbors,
                 update,
                 production,
+                npm: npm(&packages, &cache),
             },
         });
     }
@@ -874,6 +994,7 @@ fn request(project: &str, packages: &Packages, platform: Vec<(String, Version)>)
     let requires = packages
         .dependencies
         .iter()
+        .filter(|dependency| !matches!(dependency.from, Origin::Npm(_)))
         .map(|dependency| {
             let (range, channel) = match &dependency.from {
                 Origin::Channel { range, channel } => (range.clone(), channel.clone()),
@@ -1007,6 +1128,22 @@ mod tests {
             ("dev-main", "dev-main"),
         ] {
             assert_eq!(caret(version), range);
+        }
+    }
+
+    #[test]
+    fn the_stylesheet_a_package_exports_is_named_once() {
+        let manifest = serde_json::json!({"exports": {
+            ".": "./a.js", "./src/style.css": "./s.css", "./style.css": "./s.css", "./a.module.css": "./m",
+        }});
+
+        assert_eq!(stylesheet("react-day-picker", &manifest).as_deref(), Some("react-day-picker/style.css"));
+    }
+
+    #[test]
+    fn an_added_npm_package_is_written_with_the_range_of_its_newest_major() {
+        for (version, range) in [("9.4.1", "^9"), ("0.34.2", "^0.34.2"), ("19.0.0-rc.1", "^19")] {
+            assert_eq!(major_caret(version), range);
         }
     }
 

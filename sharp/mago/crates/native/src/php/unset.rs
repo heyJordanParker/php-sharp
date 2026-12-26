@@ -1,5 +1,6 @@
 //! A typed property the constructor may leave unset, which holds nothing until its first write, as PHP's does. An
-//! object or a `string` property says so itself: it is a null pointer.
+//! object or a `string` property says so itself: it is a null pointer. An `int`, `float`, `bool` or `array` property
+//! has no such word, so it is held as a value of any type, whose null is nothing.
 
 use std::rc::Rc;
 
@@ -13,6 +14,7 @@ use super::Body;
 use super::CONSTRUCTOR;
 use super::Field;
 use super::Front;
+use super::boxed;
 use super::is_this;
 use crate::front::Unsupported;
 use crate::mir;
@@ -35,9 +37,10 @@ fn of_this<'node>(expression: &'node Expression<'node>) -> Option<&'node [u8]> {
 
 impl<'program> Front<'program> {
     /// Whether the property may hold nothing: it has no default, its class's constructor writes it in no statement of
-    /// its own, and its type leaves a null pointer to say so.
+    /// its own, and null is no value of its type.
     pub(super) fn may_be_unset(&self, field: &Field<'_>) -> bool {
-        if field.default.is_some() || !matches!(field.kind.0, Type::Text | Type::Object) {
+        // No property has an empty name: such a field is the compiler's own, which it sets itself.
+        if field.name.is_empty() || field.default.is_some() || field.kind.0 == Type::Mixed {
             return false;
         }
         let Some(class) = self.class_named(field.declared_by) else {
@@ -63,9 +66,25 @@ impl<'program> Front<'program> {
         })
     }
 
-    /// What a read of each such property throws, by its place.
+    /// Whether such a property is held as a value of any type.
+    pub(super) fn boxed_unset(&self, field: &Field<'_>) -> bool {
+        !matches!(field.kind.0, Type::Text | Type::Object) && self.may_be_unset(field)
+    }
+
+    /// The type of the property's place in an object.
+    pub(super) fn storage(&self, field: &Field<'_>) -> Type {
+        if self.boxed_unset(field) { Type::Mixed } else { field.kind.0 }
+    }
+
+    /// The value of the property's type as its place holds it.
+    pub(super) fn stored(&self, field: &Field<'_>, value: mir::Expression) -> mir::Expression {
+        if self.boxed_unset(field) { boxed(field.kind.0, value) } else { value }
+    }
+
+    /// What a read of each property that is a null pointer while unset throws, by its place.
     pub(super) fn unset_places(&self, fields: &[Rc<Field<'program>>]) -> Vec<(usize, String)> {
-        let unset = fields.iter().enumerate().filter(|(_, field)| self.may_be_unset(field));
+        let held = |field: &Field<'_>| self.may_be_unset(field) && !self.boxed_unset(field);
+        let unset = fields.iter().enumerate().filter(|(_, field)| held(field));
         unset
             .map(|(index, field)| {
                 let name = String::from_utf8_lossy(&named(field)).into_owned();
@@ -95,15 +114,21 @@ impl<'program> Front<'program> {
         let local = mir::Expression::Local(held);
         let thrown = vec![mir::Expression::Text(named(field))];
         let thrown = mir::Expression::Call(self.function_of(thrower, b"of"), thrown);
-        let written = mir::Expression::IsWritten(Box::new(local.clone()), class, index);
-        let check = mir::Statement::If {
-            condition: written,
-            then: Vec::new(),
-            otherwise: vec![mir::Statement::Evaluate(thrown)],
+        let thrown = vec![mir::Statement::Evaluate(thrown)];
+        let (check, value) = if self.boxed_unset(field) {
+            let empty = mir::Expression::IsNull(Box::new(read(local.clone())));
+            let check = mir::Statement::If { condition: empty, then: thrown, otherwise: Vec::new() };
+
+            (check, mir::Expression::Cast(field.kind.0, Box::new(read(local))))
+        } else {
+            let written = mir::Expression::IsWritten(Box::new(local.clone()), class, index);
+            let check = mir::Statement::If { condition: written, then: Vec::new(), otherwise: thrown };
+
+            (check, read(local))
         };
         let before = vec![mir::Statement::Set(held, object), check];
 
-        Ok(mir::Expression::Around(before, Box::new(read(local)), Vec::new()))
+        Ok(mir::Expression::Around(before, Box::new(value), Vec::new()))
     }
 
     /// `unset($this->name)` of such a property, which holds nothing after it.
@@ -123,7 +148,7 @@ impl<'program> Front<'program> {
         let Some(index) = found.filter(|index| self.may_be_unset(&self.used[id.0].properties[*index])) else {
             return Ok(None);
         };
-        let kind = self.used[id.0].properties[index].kind.0;
+        let kind = self.storage(&self.used[id.0].properties[index]);
         let this = Box::new(mir::Expression::Local(body.this()));
         let unset = mir::Expression::SetField(this, id, index, Box::new(mir::Expression::Null(kind)));
 

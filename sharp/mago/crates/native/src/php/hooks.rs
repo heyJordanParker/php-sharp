@@ -100,7 +100,11 @@ impl<'program> Front<'program> {
 
                 mir::Statement::Evaluate(mir::Expression::Call(function, vec![object, value]))
             }
-            None => mir::Statement::Evaluate(mir::Expression::SetField(Box::new(object), id, index, Box::new(value))),
+            None => {
+                let value = Box::new(self.stored(property, value));
+
+                mir::Statement::Evaluate(mir::Expression::SetField(Box::new(object), id, index, value))
+            }
         }
     }
 
@@ -148,7 +152,7 @@ impl<'program> Front<'program> {
             PropertyHookConcreteBody::Expression(short) => {
                 let value = self.value_as(&mut body, short.expression, property.kind, UNTOLD)?;
                 let object = Box::new(mir::Expression::Local(this));
-                let value = mir::Expression::SetField(object, id, index, Box::new(value));
+                let value = mir::Expression::SetField(object, id, index, Box::new(self.stored(&property, value)));
                 statements.push(mir::Statement::Evaluate(value));
             }
         }
