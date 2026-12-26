@@ -213,6 +213,9 @@ fn solve(
     let ended = cases
         .iter()
         .map(|count| {
+            if *count == 0 {
+                return Ended::Unknown("no case to ask".to_owned(), 0.0);
+            }
             let mut ended = Ended::Proven;
             for (answer, took) in next.by_ref().take(*count) {
                 ended = match (ended, answer) {
