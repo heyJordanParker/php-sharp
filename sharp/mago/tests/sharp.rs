@@ -1990,7 +1990,7 @@ fn move_moves_a_class_that_declares_an_equality_operator() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
     write_moved_project(root);
-    let price = "namespace App.Shop;\n\npublic final class Price\n{\n    public static bool operator ==(Price a, Price b) => true;\n}\n";
+    let price = "namespace App.Shop;\n\npublic final class Price\n{\n    public static bool operator ==(Price a, Price b) => true;\n\n    public int hash() => 0;\n}\n";
     std::fs::write(root.join("src/App/Shop/Price.sharp"), price).unwrap();
     analyzes_clean(root);
 
