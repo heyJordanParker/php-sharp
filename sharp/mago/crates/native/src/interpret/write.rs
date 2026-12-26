@@ -396,6 +396,7 @@ impl Writer<'_> {
                 | "sharp_silence"
                 | "sharp_unsilence"
                 | "sharp_call_value"
+                | "sharp_new_of"
                 | "sharp_yield"
                 | "sharp_yield_from"
                 | operators::NOT,
@@ -1343,6 +1344,7 @@ impl Writer<'_> {
                 | "sharp_unset_path"
                 | "sharp_sited"
                 | "sharp_call_value"
+                | "sharp_new_of"
                 | "sharp_callable"
                 | "sharp_exit"
                 | "sharp_silence"
@@ -1377,6 +1379,7 @@ impl Writer<'_> {
                     "sharp_exit" => By::Exit,
                     "sharp_unsilence" => By::Unsilence,
                     "sharp_call_value" => By::Value,
+                    "sharp_new_of" => By::NewOf,
                     "sharp_callable" => By::Callable,
                     _ => By::Function,
                 };
@@ -1395,6 +1398,7 @@ impl Writer<'_> {
                     | By::Unset
                     | By::Sited
                     | By::Value
+                    | By::NewOf
                     | By::Silence
                     | By::Exit
                     | By::Unsilence
