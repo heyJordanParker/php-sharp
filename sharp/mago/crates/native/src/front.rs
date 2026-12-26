@@ -35,6 +35,7 @@ use mago_syntax::cst::ArgumentList;
 use mago_syntax::cst::Array;
 use mago_syntax::cst::ArrayAccess;
 use mago_syntax::cst::ArrayElement;
+use mago_syntax::cst::ArrowFunction;
 use mago_syntax::cst::AssignmentOperator;
 use mago_syntax::cst::AttributeList;
 use mago_syntax::cst::Binary;
@@ -159,6 +160,9 @@ impl std::fmt::Display for Unsupported {
 /// The file whose class's `main` method the program runs.
 pub const PROGRAM: &str = "app/Commands.sharp";
 
+/// The class a query's lambda becomes, `Sharp.Data.Expression`, in lowercase.
+const EXPRESSION: &[u8] = b"sharp\\data\\expression";
+
 /// The attribute that marks a method `sharp test` runs.
 const TEST: &[u8] = b"Sharp\\Testing\\Test";
 
@@ -251,12 +255,28 @@ fn is_empty(list: mir::Expression) -> mir::Expression {
     mir::Expression::Binary(mir::Binary::Equal, Type::Int, count, Box::new(mir::Expression::Int(0)))
 }
 
+/// What a lambda's function runs.
+enum Lambda<'code, 'program> {
+    Value(&'code Expression<'program>),
+    Block(&'code Block<'program>),
+    /// Gives the values as a `List`, which a query's lambda captures, with null where the list's item has none.
+    Listed(&'code [Option<&'code Expression<'program>>]),
+}
+
 /// What throws where a `List` with no value is asked for one of the `kind`.
 fn empty_list(kind: Type) -> mir::Expression {
     let message = Box::new(mir::Expression::Text(b"The list is empty.".to_vec()));
     let exception = mir::Expression::Exception(mir::Exception::InvalidOperation, message);
 
     mir::Expression::Throw(Box::new(exception), kind)
+}
+
+/// The throw of a library's code that is not compiled yet, `construct` in the function named `name`.
+fn throw_uncompiled(construct: &str, name: &[u8]) -> mir::Statement {
+    let message = [construct.as_bytes(), b" is not compiled yet, in ", name, b"."].concat();
+    let message = Box::new(mir::Expression::Text(message));
+
+    mir::Statement::Throw(mir::Expression::Exception(mir::Exception::InvalidOperation, message))
 }
 
 /// Keeps `index` in `held`, and says whether it is below 0, or `past` the count of `list`.
@@ -847,9 +867,11 @@ fn unset_fields(
             let Some(index) = template.fields.iter().position(|(field, _)| field == name) else {
                 continue;
             };
+            let flag = written_flag(name);
             let name = String::from_utf8_lossy(name);
-            // A field with no value is a null pointer, which no number can be.
-            if !fields.get(index).is_some_and(|kind| kind.is_counted()) {
+            // A field with no value is a null pointer, or a number whose flag is false.
+            let flagged = template.fields.get(index + 1).is_some_and(|(next, _)| *next == flag);
+            if !flagged && !fields.get(index).is_some_and(|kind| kind.is_counted()) {
                 return Err(format!("`late` of the type of `{dotted}.{name}` is not compiled yet."));
             }
             late.push((index, format!("{dotted}.{name} is read before its first write.")));
@@ -2103,8 +2125,19 @@ impl Tables {
     pub fn program(&self, mut functions: Vec<(mir::FunctionId, mir::Function)>) -> mir::Program {
         functions.extend(self.equality_functions.iter().cloned());
         let added = self.added.lock().unwrap_or_else(PoisonError::into_inner);
-        let lambdas = added.functions.iter().enumerate().filter_map(|(index, function)| {
-            Some((mir::FunctionId(self.first_added_function + index), function.clone()?))
+        // A body refused part way leaves the lambdas it numbered unwritten, which nothing calls.
+        let lambdas = added.functions.iter().enumerate().map(|(index, function)| {
+            let unwritten = || mir::Function {
+                name: b"unwritten".to_vec(),
+                parameters: 0,
+                locals: Vec::new(),
+                returns: None,
+                asynchronous: false,
+                yields: None,
+                body: vec![throw_uncompiled("A lambda", b"a refused method")],
+            };
+
+            (mir::FunctionId(self.first_added_function + index), function.clone().unwrap_or_else(unwritten))
         });
         functions.extend(lambdas);
         functions.sort_by_key(|(id, _)| id.0);
@@ -3378,7 +3411,11 @@ pub fn lower(
                     continue;
                 }
                 for method in methods_of(class).filter(|method| method.is_named(name)) {
-                    functions.push(front.method(tables, class.name.value, instance, signature, method)?);
+                    let owner = class.name.value;
+                    let written = front.method(tables, owner, instance, signature, method);
+                    functions.push(written.or_else(|unsupported| {
+                        front.refused(tables, [owner, b"::", method.name].concat(), instance, signature, unsupported)
+                    })?);
                 }
             }
         }
@@ -4293,6 +4330,8 @@ impl<'program, 'check> Front<'program, 'check> {
                 .map(|parameter| self.concrete(parameter, arguments))
                 .collect::<Option<Vec<_>>>()?;
             let class = object.name.as_bytes().to_ascii_lowercase();
+            // No member of `Expression<F>` names its `F`, so each one is the one class.
+            let types = if class == EXPRESSION { Vec::new() } else { types };
 
             return Some(Concrete::Object(Instance { class, arguments: types }));
         }
@@ -4419,6 +4458,28 @@ impl<'program, 'check> Front<'program, 'check> {
         }
 
         Some(Arc::new(signature))
+    }
+
+    /// What a parameter of the type takes when a call leaves out an argument of `fallback`.
+    fn filled_default(&self, tables: &Tables, fallback: &Fallback, kind: Type) -> Option<mir::Expression> {
+        let Fallback::Made(class, arguments) = fallback else {
+            return fallback.value(kind, &tables.classes);
+        };
+        if kind != Type::Object {
+            return None;
+        }
+        let instance = Instance { class: class.clone(), arguments: Vec::new() };
+        let constructor = self.method_of(tables, &instance, CONSTRUCTOR, Vec::new())?;
+        if constructor.parameters.len() != arguments.len() {
+            return None;
+        }
+        let arguments = arguments
+            .iter()
+            .zip(&constructor.parameters)
+            .map(|(argument, kind)| self.filled_default(tables, argument, *kind))
+            .collect::<Option<_>>()?;
+
+        Some(mir::Expression::New(self.info(tables, &instance)?.id, constructor.id, arguments))
     }
 
     /// The case `access` names, when it names one.
@@ -4652,7 +4713,7 @@ impl<'program, 'check> Front<'program, 'check> {
         if class.kind == Kind::Enum && !union {
             fields.push((b"name".to_vec(), Written::Value(Type::Text)));
         }
-        let type_parameters = names_of(class.type_parameters);
+        let type_parameters = if self.key(class) == EXPRESSION { Vec::new() } else { names_of(class.type_parameters) };
         let mut constructor = DeclaredMethod {
             type_parameters: Vec::new(),
             bounds: Vec::new(),
@@ -4768,7 +4829,12 @@ impl<'program, 'check> Front<'program, 'check> {
                     if is_static_property(property) {
                         statics.push(field);
                     } else {
+                        // A number has no null to say it was never written, so a flag follows a `late` one.
+                        let flagged = property.modifiers().contains_late()
+                            && matches!(field.1, Written::Value(Type::Int | Type::Float | Type::Bool));
+                        let flag = flagged.then(|| (written_flag(&field.0), Written::Value(Type::Bool)));
                         fields.push(field);
+                        fields.extend(flag);
                     }
                 }
                 ClassLikeMember::Method(method) if method.name.value == class.name.value && is_static(method) => {
@@ -5341,6 +5407,56 @@ impl<'program, 'check> Front<'program, 'check> {
         }
     }
 
+    /// The value `default` writes, the default of `parameter`.
+    fn written_default(
+        &self,
+        parameter: &FunctionLikeParameter<'_>,
+        default: &Expression<'_>,
+    ) -> Result<Fallback, Unsupported> {
+        let written = |name: &mago_syntax::cst::Identifier<'_>| self.checked.names().get(name).to_ascii_lowercase();
+
+        Ok(match default {
+            Expression::Literal(Literal::Null(_)) => Fallback::Null,
+            Expression::Literal(Literal::True(_)) => Fallback::Bool(true),
+            Expression::Literal(Literal::False(_)) => Fallback::Bool(false),
+            Expression::Literal(Literal::Integer(integer)) => match integer.value.map(i64::try_from) {
+                Some(Ok(value)) => Fallback::Int(value),
+                _ => return self.refuse(parameter, "A default value past `int`'s range"),
+            },
+            Expression::Literal(Literal::Float(float)) => Fallback::Float(float.value.into_inner()),
+            Expression::Literal(Literal::String(text)) => match text.value {
+                Some(value) => Fallback::Text(value.to_vec()),
+                None => return self.refuse(parameter, "This default value"),
+            },
+            Expression::Array(array) if array.elements.is_empty() => Fallback::EmptyList,
+            Expression::Access(Access::Property(access)) => match (access.object, &access.property) {
+                (Expression::ConstantAccess(name), ClassLikeMemberSelector::Identifier(case))
+                    if matches!(self.checked.names().binding(&name.name), Some(Binding::Class)) =>
+                {
+                    Fallback::Case(written(&name.name), case.value.to_vec())
+                }
+                _ => return self.refuse(parameter, "A default value other than a written one"),
+            },
+            Expression::Instantiation(made) => {
+                let name = match made.class {
+                    Expression::ConstantAccess(name) => &name.name,
+                    Expression::Identifier(name) => name,
+                    _ => return self.refuse(parameter, "A default value other than a written one"),
+                };
+                let mut arguments = Vec::new();
+                for argument in made.argument_list.iter().flat_map(|list| list.arguments.iter()) {
+                    let Argument::Positional(argument) = argument else {
+                        return self.refuse(parameter, "A named argument");
+                    };
+                    arguments.push(self.written_default(parameter, argument.value)?);
+                }
+
+                Fallback::Made(written(name), arguments)
+            }
+            _ => return self.refuse(parameter, "A default value other than a written one"),
+        })
+    }
+
     /// The value of each parameter of `method` that has one.
     fn optional(&self, method: &Method<'_>) -> Result<Vec<Fallback>, Unsupported> {
         let mut optional = Vec::new();
@@ -5351,31 +5467,7 @@ impl<'program, 'check> Front<'program, 'check> {
                 }
                 continue;
             };
-            optional.push(match default.value {
-                Expression::Literal(Literal::Null(_)) => Fallback::Null,
-                Expression::Literal(Literal::True(_)) => Fallback::Bool(true),
-                Expression::Literal(Literal::False(_)) => Fallback::Bool(false),
-                Expression::Literal(Literal::Integer(integer)) => match integer.value.map(i64::try_from) {
-                    Some(Ok(value)) => Fallback::Int(value),
-                    _ => return self.refuse(parameter, "A default value past `int`'s range"),
-                },
-                Expression::Literal(Literal::Float(float)) => Fallback::Float(float.value.into_inner()),
-                Expression::Literal(Literal::String(text)) => match text.value {
-                    Some(value) => Fallback::Text(value.to_vec()),
-                    None => return self.refuse(parameter, "This default value"),
-                },
-                Expression::Array(array) if array.elements.is_empty() => Fallback::EmptyList,
-                Expression::Access(Access::Property(access)) => match (access.object, &access.property) {
-                    (Expression::ConstantAccess(name), ClassLikeMemberSelector::Identifier(case))
-                        if matches!(self.checked.names().binding(&name.name), Some(Binding::Class)) =>
-                    {
-                        let class = self.checked.names().get(&name.name).to_ascii_lowercase();
-                        Fallback::Case(class, case.value.to_vec())
-                    }
-                    _ => return self.refuse(parameter, "A default value other than a written one"),
-                },
-                _ => return self.refuse(parameter, "A default value other than a written one"),
-            });
+            optional.push(self.written_default(parameter, default.value)?);
         }
 
         Ok(optional)
@@ -5500,7 +5592,10 @@ impl<'program, 'check> Front<'program, 'check> {
                     .map(|argument| self.written(argument, scope))
                     .collect::<Result<Vec<_>, _>>()?;
 
-                Written::Class(self.checked.names().get(&generic.name).to_ascii_lowercase(), arguments)
+                let class = self.checked.names().get(&generic.name).to_ascii_lowercase();
+                let arguments = if class == EXPRESSION { Vec::new() } else { arguments };
+
+                Written::Class(class, arguments)
             }
             Hint::Object(_) => Written::Value(Type::Object),
             _ => return self.refuse(hint, "A type other than `int`, `float`, `bool`, `string` and a class"),
@@ -5708,6 +5803,8 @@ impl<'program, 'check> Front<'program, 'check> {
         };
         let mut initial = vec![write(STARTED, mir::Expression::Bool(true))];
         let mut constructor = None;
+        // Whether the first values may throw, which the class keeps for each later use.
+        let mut fails = false;
         for member in class.members {
             match member {
                 ClassLikeMember::Property(property) if is_static_property(property) && !runs_on_read(property) => {
@@ -5717,11 +5814,25 @@ impl<'program, 'check> Front<'program, 'check> {
                     };
                     // A static constructor's class keeps the failure. Without one, only a value that can't throw is
                     // compiled.
+                    let library = self.checked.file().is_standard_library;
                     if statics.constructor.is_none() && !cannot_throw(value) {
-                        return self
-                            .refuse(value, "A static's first value that runs code, with no static constructor,");
+                        if !library {
+                            return self
+                                .refuse(value, "A static's first value that runs code, with no static constructor,");
+                        }
+                        fails = true;
                     }
-                    initial.push(write(index, self.expression_as(&mut body, value, Some(kind))?));
+                    initial.push(match self.expression_as(&mut body, value, Some(kind)) {
+                        Ok(value) => write(index, value),
+                        // A library class declares more than any one program uses, so a first value that is not
+                        // compiled yet fails where the statics are first used.
+                        Err(unsupported) if library => {
+                            fails = true;
+
+                            throw_uncompiled(unsupported.construct, self.checked.names().get(class.name))
+                        }
+                        Err(unsupported) => return Err(unsupported),
+                    });
                 }
                 ClassLikeMember::Method(method) if method.name.value == class.name.value && is_static(method) => {
                     constructor = Some(method);
@@ -5731,8 +5842,11 @@ impl<'program, 'check> Front<'program, 'check> {
         }
         let name = |part: &[u8]| [class.name.value, b"::", part].concat();
         let mut functions = Vec::new();
-        if let (Some(method), Some(id)) = (constructor, statics.constructor) {
+        if let Some(id) = statics.constructor {
             initial.push(mir::Statement::Evaluate(mir::Expression::Call(id, Vec::new())));
+            fails = true;
+        }
+        if fails {
             let thrown = body.temporary(Type::Object);
             let caught = || Box::new(mir::Expression::Local(thrown));
             let start = [
@@ -5753,7 +5867,8 @@ impl<'program, 'check> Front<'program, 'check> {
                 body: vec![write(FAILURE, failure), mir::Statement::Throw(mir::Expression::Local(thrown))],
             };
             initial = vec![mir::Statement::Try { body: initial, catches: vec![kept], finally: Vec::new() }];
-
+        }
+        if let (Some(method), Some(id)) = (constructor, statics.constructor) {
             let mut ran = Body {
                 tables,
                 this: None,
@@ -5861,6 +5976,36 @@ impl<'program, 'check> Front<'program, 'check> {
         }
 
         body
+    }
+
+    /// A library class declares more than any one program uses, and a method of its that is not compiled yet
+    /// throws where the program calls it.
+    fn refused(
+        &self,
+        tables: &Tables,
+        name: Vec<u8>,
+        instance: &Instance,
+        signature: &Signature,
+        unsupported: Unsupported,
+    ) -> Result<(mir::FunctionId, mir::Function), Unsupported> {
+        if !self.checked.file().is_standard_library {
+            return Err(unsupported);
+        }
+        let mut body = Self::start(tables, instance, signature);
+        for kind in &signature.parameters {
+            body.temporary(*kind);
+        }
+        let function = mir::Function {
+            parameters: body.locals.len(),
+            returns: body.returns,
+            asynchronous: signature.gives.is_some(),
+            yields: signature.yields,
+            body: vec![throw_uncompiled(unsupported.construct, &name)],
+            locals: body.locals,
+            name,
+        };
+
+        Ok((signature.id, function))
     }
 
     fn method(
@@ -6361,8 +6506,20 @@ impl<'program, 'check> Front<'program, 'check> {
     ) -> Result<Vec<mir::Statement>, Unsupported> {
         body.scopes.push(HashMap::default());
         let mut written = Vec::new();
+        let (scopes, loops) = (body.scopes.len(), body.loops.len());
         for statement in statements {
-            self.statement(body, statement, &mut written)?;
+            match self.statement(body, statement, &mut written) {
+                Ok(()) => {}
+                // A library's statement that is not compiled yet throws where the program reaches it.
+                Err(unsupported) if self.checked.file().is_standard_library => {
+                    body.scopes.truncate(scopes);
+                    body.loops.truncate(loops);
+                    let file = unsupported.file.rsplit('/').next().unwrap_or_default();
+                    written.push(throw_uncompiled(unsupported.construct, file.as_bytes()));
+                    break;
+                }
+                Err(unsupported) => return Err(unsupported),
+            }
         }
         body.scopes.pop();
 
@@ -7156,11 +7313,9 @@ impl<'program, 'check> Front<'program, 'check> {
     }
 
     fn thrown(&self, body: &mut Body<'_>, expression: &Expression<'_>) -> Result<mir::Expression, Unsupported> {
-        if matches!(expression.unparenthesized(), Expression::ConstantAccess(_)) {
-            return self.expression(body, expression);
-        }
+        // What is no `new` here is an exception already, which the checker makes sure of.
         let Expression::Instantiation(instantiation) = expression.unparenthesized() else {
-            return self.refuse(expression, "A `throw` of other than a new exception or a caught one");
+            return self.expression(body, expression);
         };
         let Some(instance) = self.class_of(body, expression) else {
             return self.refuse(expression, "A `throw` of other than a class");
@@ -8341,6 +8496,28 @@ impl<'program, 'check> Front<'program, 'check> {
         let Pattern::Type(TypePattern { hint, fields: None, properties: None, variable }) = inner else {
             return self.refuse(expression, "An `is` of other than an `Any`");
         };
+        // A class value is its class's name, and `is Class<Object>` asks whether it names a class of the program.
+        if kind == Type::Text
+            && let Hint::Generic(generic) = hint
+            && generic.name.value.eq_ignore_ascii_case(b"Class")
+        {
+            let held = body.temporary(kind);
+            let assigned = mir::Expression::Assign(held, Box::new(self.expression(body, value)?));
+            let mut classes: Vec<_> =
+                body.tables.facts.iter().map(|facts| (facts.value.clone(), mir::Expression::Bool(true))).collect();
+            classes.sort_by(|(one, _), (other, _)| one.cmp(other));
+            let mut found = reflect::halved(classes, held, &mir::Expression::Bool(false));
+            if let Some(variable) = variable
+                && let Some(scope) = body.scopes.last_mut()
+            {
+                scope.insert(variable.value.to_vec(), held);
+            }
+            if negated {
+                found = mir::Expression::Unary(mir::Unary::Not, Box::new(found));
+            }
+
+            return Ok(mir::Expression::Then(Box::new(assigned), Box::new(found)));
+        }
         // A test of a `T?` for `T` is a test that it holds a value.
         let scope: Vec<Vec<u8>> = body.arguments.iter().map(|(name, _)| name.clone()).collect();
         let found = self.concrete(self.checked.types().expression_type(value), body.arguments);
@@ -8353,6 +8530,31 @@ impl<'program, 'check> Front<'program, 'check> {
             || matches!(hint, Hint::Integer(_) | Hint::String(_))
             || matches!(found, Some(Concrete::Nullable(held))
                 if self.written(hint, &scope)?.with(body.arguments).as_ref() == Some(&*held));
+        // Any other class is asked of the object itself.
+        if !names_it
+            && kind == Type::Object
+            && let Some(Concrete::Object(instance)) = self.written(hint, &scope)?.with(body.arguments)
+            && !body.tables.interfaces.contains_key(&instance.class)
+        {
+            let classes = self.classes_of(body, hint, &instance.class)?;
+            let held = body.temporary(kind);
+            let assigned = mir::Expression::Assign(held, Box::new(self.expression(body, value)?));
+            let read = || mir::Expression::Local(held);
+            let present = mir::Expression::Unary(mir::Unary::Not, Box::new(mir::Expression::IsNull(Box::new(read()))));
+            let of_it =
+                mir::Expression::IsOf(classes, Box::new(mir::Expression::Boxed(Type::Object, Box::new(read()))));
+            let mut found = mir::Expression::And(Box::new(present), Box::new(of_it));
+            if let Some(variable) = variable
+                && let Some(scope) = body.scopes.last_mut()
+            {
+                scope.insert(variable.value.to_vec(), held);
+            }
+            if negated {
+                found = mir::Expression::Unary(mir::Unary::Not, Box::new(found));
+            }
+
+            return Ok(mir::Expression::Then(Box::new(assigned), Box::new(found)));
+        }
         if !names_it {
             return self.refuse(expression, "An `is` of other than an `Any`");
         }
@@ -9228,6 +9430,13 @@ impl<'program, 'check> Front<'program, 'check> {
                 return self.created(body, expression, of.value, values.value);
             }
             if self.names_internal(object)
+                && name.value == b"readProperty"
+                && let [Argument::Positional(receiver), Argument::Positional(class), Argument::Positional(member)] =
+                    arguments.arguments.as_slice()
+            {
+                return self.property_read(body, [receiver.value, class.value, member.value]);
+            }
+            if self.names_internal(object)
                 && name.value == b"read"
                 && let [Argument::Positional(receiver), Argument::Positional(class), Argument::Positional(member)] =
                     arguments.arguments.as_slice()
@@ -9235,7 +9444,7 @@ impl<'program, 'check> Front<'program, 'check> {
                 return self.value_read(body, [receiver.value, class.value, member.value]);
             }
             if self.names_internal(object)
-                && name.value == b"write"
+                && matches!(name.value, b"write" | b"fill")
                 && let [
                     Argument::Positional(receiver),
                     Argument::Positional(class),
@@ -9243,7 +9452,13 @@ impl<'program, 'check> Front<'program, 'check> {
                     Argument::Positional(value),
                 ] = arguments.arguments.as_slice()
             {
-                return self.value_written(body, [receiver.value, class.value, member.value, value.value]);
+                let given = [receiver.value, class.value, member.value, value.value];
+
+                return if name.value == b"fill" {
+                    self.value_filled(body, given)
+                } else {
+                    self.value_written(body, given)
+                };
             }
             if self.names_internal(object) && matches!(name.value, b"readField" | b"writeField") {
                 let read: Vec<_> = arguments
@@ -9281,6 +9496,12 @@ impl<'program, 'check> Front<'program, 'check> {
             {
                 return self.generic_type(body, of.value, given.value);
             }
+            if self.names_internal(object)
+                && name.value == b"storedValue"
+                && let [Argument::Positional(value)] = arguments.arguments.as_slice()
+            {
+                return self.stored_scalar(body, value.value);
+            }
             if self.names_internal(object) && name.value == b"parseAs" {
                 return self.parsed_as(body, expression, arguments);
             }
@@ -9297,6 +9518,12 @@ impl<'program, 'check> Front<'program, 'check> {
                 && self.type_of(body, first.value)? == Type::Int
             {
                 builtin = builtins::INT_ABS;
+            }
+            if builtin.symbol == "sharp_intval"
+                && let Some(Argument::Positional(first)) = arguments.arguments.first()
+                && self.type_of(body, first.value)? != Type::Text
+            {
+                return self.refuse(expression, "`intval` of other than a `string`");
             }
             let mut variadic = matches!(builtin.symbol, "sharp_sprintf_values" | "sharp_pack").then_some(Type::Mixed);
             // `pack` of a spread `List<int>` takes the list as it is.
@@ -10625,6 +10852,10 @@ impl<'program, 'check> Front<'program, 'check> {
             Expression::Closure(lambda) => (&lambda.parameter_list, Err(&lambda.body), lambda.r#async.is_some()),
             _ => return self.refuse(expression, "This lambda"),
         };
+        let code = match code {
+            Ok(value) => Lambda::Value(value),
+            Err(block) => Lambda::Block(block),
+        };
         let kind = match expected {
             Some(kind) => kind,
             None => self.type_of(body, expression)?,
@@ -10648,7 +10879,21 @@ impl<'program, 'check> Front<'program, 'check> {
         } else {
             returns
         };
+        let parameters: Vec<_> = parameter_list.parameters.iter().zip(taken).collect();
 
+        self.closed(body, expression, &parameters, returns, is_async, code)
+    }
+
+    /// The function value of a lambda written at `expression`, which holds the locals that code captures.
+    fn closed(
+        &self,
+        body: &Body<'_>,
+        expression: &Expression<'_>,
+        taken: &[(&FunctionLikeParameter<'_>, Type)],
+        returns: Option<Type>,
+        is_async: bool,
+        code: Lambda<'_, '_>,
+    ) -> Result<mir::Expression, Unsupported> {
         let mut captured = Vec::new();
         for (name, local) in self.checked.names().captures(&expression.span()) {
             let name = variable_name(name);
@@ -10695,7 +10940,7 @@ impl<'program, 'check> Front<'program, 'check> {
         };
         let object = inner.temporary(Type::Object);
         let mut declared = Vec::new();
-        for (parameter, kind) in parameter_list.parameters.iter().zip(&taken) {
+        for (parameter, kind) in taken {
             let name = variable_name(parameter.variable.name);
             let local = inner.declare(&name, *kind);
             declared.push((name, parameter.variable.span.start.offset, local));
@@ -10717,12 +10962,25 @@ impl<'program, 'check> Front<'program, 'check> {
         }
         statements.append(&mut self.shared_parameters(&mut inner, &declared));
         match code {
-            Ok(value) if returns.is_some() => {
+            Lambda::Value(value) if returns.is_some() => {
                 let value = self.expression_as(&mut inner, value, returns)?;
                 statements.push(mir::Statement::Return(Some(value)));
             }
-            Ok(value) => statements.push(self.effect(&mut inner, value)?),
-            Err(block) => statements.append(&mut self.statements(&mut inner, block.statements.as_slice())?),
+            Lambda::Value(value) => statements.push(self.effect(&mut inner, value)?),
+            Lambda::Block(block) => {
+                statements.append(&mut self.statements(&mut inner, block.statements.as_slice())?);
+            }
+            Lambda::Listed(values) => {
+                let mut listed = Vec::with_capacity(values.len());
+                for value in values {
+                    listed.push(match value {
+                        Some(value) => self.expression_as(&mut inner, value, Some(Type::Mixed))?,
+                        None => mir::Expression::Null(Type::Mixed),
+                    });
+                }
+                let listed = mir::Expression::List(mir::Element::Mixed, listed);
+                statements.push(mir::Statement::Return(Some(listed)));
+            }
         }
         body.tables.write_function(
             number,
@@ -10745,6 +11003,81 @@ impl<'program, 'check> Front<'program, 'check> {
         let allocated = mir::Expression::Allocate(class);
 
         Ok(mir::Expression::Initialize(Box::new(allocated), class, values))
+    }
+
+    /// The `Expression` that a parameter typed `Expression<F>` takes for the lambda `arrow`, argument `position` of
+    /// `call`: its SQL for SQLite, MySQL and PostgreSQL, the values it captures, which are read when the query runs,
+    /// and the `Decimal` columns it compares or orders.
+    fn query(
+        &self,
+        body: &Body<'_>,
+        call: &Expression<'_>,
+        lambda: &Expression<'_>,
+        arrow: &ArrowFunction<'_>,
+        position: usize,
+    ) -> Result<mir::Expression, Unsupported> {
+        let Expression::Call(Call::Method(method)) = call.unparenthesized() else {
+            return self.refuse(call, "A query's lambda outside a method call");
+        };
+        let ClassLikeMemberSelector::Identifier(method) = &method.method else {
+            return self.refuse(call, "A computed member name");
+        };
+        let method = String::from_utf8_lossy(method.value);
+        // Only `set` takes two lambdas, which its parameters' names tell apart.
+        let parameter = match position {
+            0 if method == "set" => "property",
+            _ if method == "set" => "value",
+            _ => "predicate",
+        };
+        let Some(translation) = self.checked.types().query_lambda(arrow, &method, parameter) else {
+            return self.refuse(call, "This query's lambda");
+        };
+        let instance = Instance { class: EXPRESSION.to_vec(), arguments: Vec::new() };
+        let tables = body.tables;
+        let constructor = self.method_of(tables, &instance, CONSTRUCTOR, Vec::new());
+        let (Some(class), Some(constructor)) = (self.info(tables, &instance), constructor) else {
+            return self.refuse(call, "A query's lambda");
+        };
+        let Some(Type::List(mir::Element::Counted)) = constructor.parameters.last().copied() else {
+            return self.refuse(call, "A query's lambda");
+        };
+        let text = |sql: String| mir::Expression::Text(sql.into_bytes());
+        let values = self.closed(
+            body,
+            lambda,
+            &[],
+            Some(Type::List(mir::Element::Mixed)),
+            false,
+            Lambda::Listed(&translation.captures),
+        )?;
+        let decimals = translation.decimals.into_iter().map(text).collect();
+        let arguments = vec![
+            text(translation.sqlite),
+            text(translation.mysql),
+            text(translation.postgres),
+            values,
+            mir::Expression::List(mir::Element::Counted, decimals),
+        ];
+
+        Ok(mir::Expression::New(class.id, constructor.id, arguments))
+    }
+
+    /// The stored form of a value: null and each scalar is its own, and that of an object is not compiled yet.
+    fn stored_scalar(&self, body: &mut Body<'_>, value: &Expression<'_>) -> Result<mir::Expression, Unsupported> {
+        let held = body.temporary(Type::Mixed);
+        let assigned = mir::Expression::Assign(held, Box::new(self.expression_as(body, value, Some(Type::Mixed))?));
+        let read = || Box::new(mir::Expression::Local(held));
+        let scalar = [Type::Bool, Type::Int, Type::Float, Type::Text]
+            .into_iter()
+            .fold(mir::Expression::IsNull(read()), |test, kind| {
+                mir::Expression::Or(Box::new(test), Box::new(mir::Expression::IsKind(kind, read())))
+            });
+        let message = Box::new(mir::Expression::Text(b"The stored form of an object is not compiled yet.".to_vec()));
+        let refused = mir::Expression::Exception(mir::Exception::InvalidOperation, message);
+        let refused = mir::Expression::Throw(Box::new(refused), Type::Mixed);
+        let stored = mir::Expression::Conditional(Box::new(scalar), read(), Box::new(refused));
+
+        Ok(mir::Expression::Then(Box::new(assigned), Box::new(stored)))
     }
 
     /// The interfaces `instance`, a class or an interface, is or implements.
@@ -10833,7 +11166,7 @@ impl<'program, 'check> Front<'program, 'check> {
                 for index in (positional..parameters.len()).filter(|index| !named.contains(index)) {
                     let fallback = index.checked_sub(required).and_then(|at| optional.get(at));
                     let Some(value) =
-                        fallback.and_then(|fallback| fallback.value(parameters[index], &body.tables.classes))
+                        fallback.and_then(|fallback| self.filled_default(body.tables, fallback, parameters[index]))
                     else {
                         return self.refuse(expression, "A call that leaves out an argument of this default value");
                     };
@@ -10890,7 +11223,13 @@ impl<'program, 'check> Front<'program, 'check> {
         let mut before = Vec::new();
         for (parameter, value) in given.into_iter().map(|(_, value)| value).enumerate().chain(named) {
             let kind = parameters[parameter];
-            let value = self.expression_as(body, value, Some(kind))?;
+            let value = match value {
+                // Only an `Expression<F>` takes a lambda as an object.
+                Expression::ArrowFunction(arrow) if kind == Type::Object => {
+                    self.query(body, expression, value, arrow, parameter)?
+                }
+                value => self.expression_as(body, value, Some(kind))?,
+            };
             filled[parameter] = Some(if ordered {
                 value
             } else {
@@ -10905,7 +11244,7 @@ impl<'program, 'check> Front<'program, 'check> {
             let fallback = || {
                 let fallback = optional.get(index.checked_sub(required)?)?;
 
-                fallback.value(parameters[index], &tables.classes)
+                self.filled_default(tables, fallback, parameters[index])
             };
             let Some(value) = value.or_else(fallback) else {
                 return self.refuse(expression, "A call that leaves out an argument of this default value");
@@ -11089,6 +11428,8 @@ enum Fallback {
     EmptyList,
     /// The case of the enum, a lowercase name.
     Case(Vec<u8>, Vec<u8>),
+    /// A `new` of the class, a lowercase name, with written arguments.
+    Made(Vec<u8>, Vec<Fallback>),
 }
 
 impl Fallback {
@@ -11117,11 +11458,14 @@ impl Fallback {
 
                 json
             }
-            Fallback::Null | Fallback::Float(_) | Fallback::EmptyList | Fallback::Case(..) => "null".to_owned(),
+            Fallback::Null | Fallback::Float(_) | Fallback::EmptyList | Fallback::Case(..) | Fallback::Made(..) => {
+                "null".to_owned()
+            }
         }
     }
 
-    /// The value in a parameter of the type, or none for one it does not stand in as written.
+    /// The value in a parameter of the type, or none for one it does not stand in as written. A `new` is made by
+    /// [`Front::filled_default`].
     fn value(&self, kind: Type, classes: &HashMap<Instance, Arc<ClassInfo>>) -> Option<mir::Expression> {
         let written = match (self, kind) {
             (Fallback::Case(class, case), Type::Object) => {
@@ -11320,6 +11664,11 @@ fn is_lazy(property: &ComputedProperty<'_>) -> bool {
 }
 
 /// The field that says whether the `lazy` property `name` was computed.
+/// The field that says whether the `late` number `name` was written.
+fn written_flag(name: &[u8]) -> Vec<u8> {
+    [name, b" written"].concat()
+}
+
 fn lazy_flag(name: &[u8]) -> Vec<u8> {
     [name, LAZY].concat()
 }
