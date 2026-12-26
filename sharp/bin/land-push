@@ -32,7 +32,7 @@ sharp/bin/network git push origin "origin/$branch:master"
 head=$(git rev-parse --short=11 "origin/$branch")
 count=$(wc -l <<< "$rises" | tr -d ' ')
 cat <<END
-This push raised $count counts past their bars. File them as one thread:
+This push raised counts past their bars. File them as one thread:
 
 cmod board tasks create php-sharp "\$(cat <<'THREAD'
 SPEED counted $count rises in $base..$head
