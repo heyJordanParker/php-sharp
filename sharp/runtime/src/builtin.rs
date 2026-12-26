@@ -413,6 +413,23 @@ mod text {
     }
 
     #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_ltrim(text: Taken, characters: Taken) -> Text {
+        Text::new(quietly(|warn| string::ltrim(&text, Some(&characters), warn).to_vec()))
+    }
+
+    /// PHP's `str_split`: each byte of the text.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_str_split(text: Taken) -> List<Text> {
+        texts(text.chunks(1))
+    }
+
+    /// PHP's `intval` of a text written in `base`.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_intval_base(text: Taken, base: i64) -> i64 {
+        number::intval(&text, base)
+    }
+
+    #[unsafe(no_mangle)]
     pub extern "C" fn sharp_rtrim(text: Taken, characters: Taken) -> Text {
         Text::new(quietly(|warn| string::rtrim(&text, Some(&characters), warn).to_vec()))
     }
