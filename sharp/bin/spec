@@ -1494,15 +1494,29 @@ function native_entry(array $file, array $claims): ?array
     $contents = preg_replace('~\bOutcome\.ran\(\d+\);~', '', $contents);
     // A program has no lambdas yet, so a claim of a throw catches the class it names around its statement, and records
     // the message.
+    $imports = [];
     $contents = preg_replace_callback(
         '~\bOutcome\.attempt\((\d+), \(\) => \{ (.*) \}\);~',
-        static function (array $m) use ($claims): string {
+        static function (array $m) use ($claims, &$imports): string {
             $class = $claims[(int) $m[1]]['class'] ?? 'Throwable';
+            // PHP# code names neither of these, and catches each as a Throwable.
+            if (in_array($class, ['Error', 'ArithmeticError'], true)) {
+                $class = 'Throwable';
+            }
+            // PHP# code names each of these through its import.
+            if (in_array($class, ['TypeError', 'ArgumentCountError'], true)) {
+                $imports[$class] = "import $class;";
+            }
 
             return "try { $m[2] } catch ($class failure) { Outcome.value($m[1], failure.getMessage()); }";
         },
         $contents,
     );
+    foreach ($imports as $class => $import) {
+        if (!str_contains($contents, $import)) {
+            $contents = str_replace('import Sharp.IO.Console;', "import Sharp.IO.Console; $import", $contents);
+        }
+    }
 
     return ['path' => 'app/Commands.sharp', 'contents' => $contents, 'names' => ['App\\Commands']] + $file;
 }
