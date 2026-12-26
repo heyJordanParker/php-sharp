@@ -1,5 +1,6 @@
 //! PHP's functions as a text calls them: by name, with values of any type.
 
+mod arguments;
 mod contexts;
 mod dates;
 mod filtering;
