@@ -9,8 +9,8 @@ public class Holder
 
     public async void run(string path, int port)
     {
-        using builders = this.sockets.listenLocal(path);
-        using viewers = this.sockets.listen("127.0.0.1", port);
+        using builders = this.sockets.listenUnix(path);
+        using viewers = this.sockets.listenTcp("127.0.0.1", port);
 
         await Async.parallel(
             builders.serve(builder => this.hold(builder)),
@@ -18,7 +18,7 @@ public class Holder
         );
     }
 
-    private async void hold(LocalConnection builder)
+    private async void hold(UnixConnection builder)
     {
         using message = await builder.receive();
         if (message is null) {
@@ -30,12 +30,13 @@ public class Holder
             return;
         }
 
-        using terminal = this.process.startInTerminal(ask.program, ask.size, ask.arguments, ask.directory);
-        await builder.send(ask.id, terminal);
+        using terminal = this.process.openTerminal(ask.size);
+        const started = this.process.startInTerminal(terminal, ask.program, ask.arguments, ask.directory);
+        await builder.send(Json.encode(new Started(ask.id, started.id)), terminal);
         await this.agents.show(ask.id, terminal);
     }
 
-    private async void view(Connection viewer)
+    private async void view(Stream viewer)
     {
         await this.agents.join(viewer);
     }
@@ -45,6 +46,19 @@ public class Holder
 `Agents` is the app's own: `show` reads a terminal until its program ends, and writes each output to its viewers. `join` reads which agent a viewer wants, and passes on what it types.
 
 When the builder ended instead, the next one asks for all, and `Agents` sends each terminal it holds.
+
+## A viewer
+
+A viewer shows it in the developer's own terminal:
+
+```sharp
+using screen = this.console.openRaw();
+while (await screen.read() is Bytes typed) {
+    await holder.write(typed);
+}
+```
+
+It follows the window with `await this.process.waitForSignal(PosixSignal.SIGWINCH)` and `this.console.windowSize()`.
 
 ## Its test
 
@@ -63,7 +77,7 @@ public final class HolderTests
 
     private async void startsAnAgent()
     {
-        using builder = await this.sockets.connectLocal("/tmp/holder");
+        using builder = await this.sockets.connectUnix("/tmp/holder");
         await builder.send(Json.encode(new Ask("a1", "claude", new TerminalSize(100, 30))));
 
         using answer = await builder.receive();
