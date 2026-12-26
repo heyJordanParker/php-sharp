@@ -1,9 +1,9 @@
 //! PostgreSQL on the thread that asks.
 //!
-//! A call starts on the thread's own event loop, and the code that started it asks `sharp_database_over` between
-//! pauses. The loop runs only while every paused call waits, in [`wait`].
+//! A call starts on the thread's event loop, and the code that started it asks `sharp_database_over` between pauses.
+//! A console program has no loop of its own, so [`wait`] runs one while every paused call waits. A server's request
+//! waits on its worker's loop with [`waited`].
 
-#![expect(clippy::future_not_send, reason = "each connection stays on its thread's own loop")]
 #![expect(clippy::big_endian_bytes, reason = "PostgreSQL's binary format is big-endian")]
 
 use std::cell::RefCell;
@@ -13,13 +13,16 @@ use std::fmt::Write as _;
 use std::future::poll_fn;
 use std::mem::ManuallyDrop;
 use std::pin::pin;
-use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::MutexGuard;
+use std::sync::PoisonError;
 use std::time::Duration;
 
 use bytes::BytesMut;
+use tokio::runtime::Handle;
 use tokio::runtime::Runtime;
 use tokio::sync::Notify;
-use tokio::task::LocalSet;
 use tokio_postgres::AsyncMessage;
 use tokio_postgres::Client;
 use tokio_postgres::NoTls;
@@ -46,7 +49,7 @@ const KEPT: usize = 100;
 struct Connection {
     client: Client,
     /// The statements kept prepared, the one used last at the end.
-    kept: RefCell<Vec<(String, Statement)>>,
+    kept: Mutex<Vec<(String, Statement)>>,
 }
 
 struct Failure {
@@ -64,78 +67,98 @@ enum Answer {
 #[derive(Default)]
 struct Calls {
     last: i64,
-    connections: HashMap<i64, Rc<Connection>>,
+    connections: HashMap<i64, Arc<Connection>>,
     answers: HashMap<i64, Result<Answer, Failure>>,
     running: usize,
 }
 
-struct Loop {
-    runtime: Runtime,
-    tasks: LocalSet,
-    ended: Rc<Notify>,
-    calls: Rc<RefCell<Calls>>,
+/// The calls of one thread, which the tasks that run them write their answers to.
+#[derive(Default)]
+struct Here {
+    calls: Mutex<Calls>,
+    ended: Notify,
 }
 
 thread_local! {
-    static LOOP: RefCell<Option<Rc<Loop>>> = const { RefCell::new(None) };
+    static HERE: Arc<Here> = Arc::default();
+    /// The loop of a program whose thread has none, as a console program's.
+    static OWN: RefCell<Option<Runtime>> = const { RefCell::new(None) };
 }
 
-fn here() -> Rc<Loop> {
-    LOOP.with_borrow_mut(|held| {
-        Rc::clone(held.get_or_insert_with(|| {
-            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build();
-            let Ok(runtime) = runtime else {
-                crate::console::end("error: the database driver cannot start its event loop");
-            };
+fn here() -> Arc<Here> {
+    HERE.with(Arc::clone)
+}
 
-            Rc::new(Loop { runtime, tasks: LocalSet::new(), ended: Rc::default(), calls: Rc::default() })
-        }))
+fn lock<T>(held: &Mutex<T>) -> MutexGuard<'_, T> {
+    held.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The loop the thread runs in, or else its own.
+fn event_loop() -> Handle {
+    Handle::try_current().unwrap_or_else(|_| {
+        OWN.with_borrow_mut(|own| {
+            own.get_or_insert_with(|| {
+                let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build();
+                let Ok(runtime) = runtime else {
+                    crate::console::end("error: the database driver cannot start its event loop");
+                };
+
+                runtime
+            })
+            .handle()
+            .clone()
+        })
     })
 }
 
 /// Starts `work`, and gives the number its answer is kept under.
-fn start(work: impl Future<Output = Result<Answer, Failure>> + 'static) -> i64 {
-    // A web program's request runs inside the server's own loop, which this one cannot run within.
-    if tokio::runtime::Handle::try_current().is_ok() {
-        crate::console::end("error: a native web program does not query a database yet");
-    }
+fn start(work: impl Future<Output = Result<Answer, Failure>> + Send + 'static) -> i64 {
     let here = here();
     let number = {
-        let mut calls = here.calls.borrow_mut();
+        let mut calls = lock(&here.calls);
         calls.last += 1;
         calls.running += 1;
 
         calls.last
     };
-    let (calls, ended) = (Rc::clone(&here.calls), Rc::clone(&here.ended));
-    here.tasks.spawn_local(async move {
+    event_loop().spawn(async move {
         let answer = work.await;
-        let mut calls = calls.borrow_mut();
+        let mut calls = lock(&here.calls);
         calls.running -= 1;
         calls.answers.insert(number, answer);
-        ended.notify_one();
+        drop(calls);
+        here.ended.notify_waiters();
     });
 
     number
 }
 
-/// Runs the thread's calls until one ends or `longest` passes. Gives false, having waited for nothing, when none runs.
+/// Waits until a call of this thread ends or `longest` passes.
+pub async fn waited(longest: Option<Duration>) {
+    let here = here();
+    // Made before the loop runs a call again, so no end goes unheard.
+    let ended = here.ended.notified();
+    let running = lock(&here.calls).running > 0;
+    match (running, longest) {
+        (true, Some(longest)) => drop(tokio::time::timeout(longest, ended).await),
+        (true, None) => ended.await,
+        (false, Some(longest)) => tokio::time::sleep(longest).await,
+        (false, None) => tokio::task::yield_now().await,
+    }
+}
+
+/// Runs the thread's own loop until a call ends or `longest` passes. Gives false, having waited for nothing, when no
+/// call runs.
 pub(crate) fn wait(longest: Option<Duration>) -> bool {
-    let Some(here) = LOOP.with_borrow(|held| held.as_ref().map(Rc::clone)) else {
-        return false;
-    };
-    if here.calls.borrow().running == 0 {
+    if lock(&here().calls).running == 0 {
         return false;
     }
-    let ended = Rc::clone(&here.ended);
-    here.tasks.block_on(&here.runtime, async move {
-        match longest {
-            Some(longest) => drop(tokio::time::timeout(longest, ended.notified()).await),
-            None => ended.notified().await,
-        }
-    });
+    OWN.with_borrow(|own| {
+        let Some(own) = own else { return false };
+        own.block_on(waited(longest));
 
-    true
+        true
+    })
 }
 
 impl From<tokio_postgres::Error> for Failure {
@@ -162,8 +185,8 @@ fn refused(message: &str) -> Failure {
     Failure { state: "HY000".to_owned(), code: 0, message: message.to_owned() }
 }
 
-fn connection(number: i64) -> Result<Rc<Connection>, Failure> {
-    here().calls.borrow().connections.get(&number).cloned().ok_or_else(|| refused("the connection is closed"))
+fn connection(here: &Here, number: i64) -> Result<Arc<Connection>, Failure> {
+    lock(&here.calls).connections.get(&number).cloned().ok_or_else(|| refused("the connection is closed"))
 }
 
 fn text(value: &Text) -> String {
@@ -194,12 +217,13 @@ pub extern "C" fn sharp_database_open(
         }
     }
 
+    let here = here();
     start(async move {
         if driver != "postgres" {
             return Err(refused("a native program reads PostgreSQL only"));
         }
         let (client, mut messages) = tokio_postgres::connect(config.trim(), NoTls).await?;
-        tokio::task::spawn_local(async move {
+        tokio::spawn(async move {
             while let Some(Ok(message)) = poll_fn(|context| messages.poll_message(context)).await {
                 // Nothing listens yet.
                 if !matches!(message, AsyncMessage::Notice(_) | AsyncMessage::Notification(_)) {
@@ -207,11 +231,10 @@ pub extern "C" fn sharp_database_open(
                 }
             }
         });
-        let here = here();
-        let mut calls = here.calls.borrow_mut();
+        let mut calls = lock(&here.calls);
         calls.last += 1;
         let number = calls.last;
-        calls.connections.insert(number, Rc::new(Connection { client, kept: RefCell::default() }));
+        calls.connections.insert(number, Arc::new(Connection { client, kept: Mutex::default() }));
 
         Ok(Answer::Opened(number))
     })
@@ -303,7 +326,7 @@ impl Connection {
     /// The statement of `sql`, prepared once while the connection keeps it.
     async fn prepared(&self, sql: &str) -> Result<Statement, Failure> {
         let kept = {
-            let mut kept = self.kept.borrow_mut();
+            let mut kept = lock(&self.kept);
             let found = kept.iter().rposition(|(held, _)| held == sql);
             found.map(|at| {
                 let entry = kept.remove(at);
@@ -317,7 +340,7 @@ impl Connection {
             return Ok(statement);
         }
         let statement = self.client.prepare(&numbered(sql)).await?;
-        let mut kept = self.kept.borrow_mut();
+        let mut kept = lock(&self.kept);
         if kept.len() == KEPT {
             kept.remove(0);
         }
@@ -328,7 +351,7 @@ impl Connection {
 
     async fn run(&self, sql: &str, parameters: &[Parameter]) -> Result<Answer, Failure> {
         let statement = self.prepared(sql).await?;
-        let parameters = parameters.iter().map(|parameter| parameter as &dyn ToSql);
+        let parameters = parameters.iter().map(|parameter| parameter as &(dyn ToSql + Sync));
         let mut stream = pin!(self.client.query_raw(&statement, parameters).await?);
         let mut rows = Vec::new();
         while let Some(row) = poll_fn(|context| futures_core::Stream::poll_next(stream.as_mut(), context)).await {
@@ -349,7 +372,8 @@ pub extern "C" fn sharp_database_query(
     let sql = text(&sql);
     let parameters: Vec<Parameter> = parameters.iter().map(parameter).collect();
 
-    start(async move { connection(number)?.run(&sql, &parameters).await })
+    let here = here();
+    start(async move { connection(&here, number)?.run(&sql, &parameters).await })
 }
 
 /// Starts statements with no parameters, run as one, as `BEGIN`.
@@ -357,8 +381,9 @@ pub extern "C" fn sharp_database_query(
 pub extern "C" fn sharp_database_batch(number: i64, sql: ManuallyDrop<Text>) -> i64 {
     let sql = text(&sql);
 
+    let here = here();
     start(async move {
-        connection(number)?.client.batch_execute(&sql).await?;
+        connection(&here, number)?.client.batch_execute(&sql).await?;
 
         Ok(Answer::Done)
     })
@@ -366,13 +391,13 @@ pub extern "C" fn sharp_database_batch(number: i64, sql: ManuallyDrop<Text>) -> 
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_database_close(number: i64) {
-    here().calls.borrow_mut().connections.remove(&number);
+    lock(&here().calls).connections.remove(&number);
 }
 
 /// Whether the call has ended.
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_database_over(call: i64) -> bool {
-    here().calls.borrow().answers.contains_key(&call)
+    lock(&here().calls).answers.contains_key(&call)
 }
 
 /// The SQLSTATE, the driver's code and the message of an ended call that failed, which is then forgotten, and nothing of
@@ -380,7 +405,7 @@ pub extern "C" fn sharp_database_over(call: i64) -> bool {
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_database_failure(call: i64) -> List<Held> {
     let here = here();
-    let mut calls = here.calls.borrow_mut();
+    let mut calls = lock(&here.calls);
     if !matches!(calls.answers.get(&call), Some(Err(_))) {
         return List::new(Vec::new());
     }
@@ -396,7 +421,7 @@ pub extern "C" fn sharp_database_failure(call: i64) -> List<Held> {
 }
 
 fn taken(call: i64) -> Option<Answer> {
-    here().calls.borrow_mut().answers.remove(&call).and_then(Result::ok)
+    lock(&here().calls).answers.remove(&call).and_then(Result::ok)
 }
 
 fn rows_of(call: i64) -> Vec<Row> {

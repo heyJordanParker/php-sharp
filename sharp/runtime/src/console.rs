@@ -65,6 +65,22 @@ pub fn take_page() -> Vec<u8> {
     PAGE.take().unwrap_or_default()
 }
 
+/// What PHP has written for one request: its response and its open output buffers.
+#[derive(Default)]
+pub struct Output(Option<Vec<u8>>, Vec<Vec<u8>>);
+
+/// Takes the running request's output off the thread.
+#[must_use]
+pub fn take_output() -> Output {
+    Output(PAGE.take(), BUFFERS.take())
+}
+
+/// Gives the thread the output of the request that runs again.
+pub fn put_output(output: Output) {
+    PAGE.set(output.0);
+    BUFFERS.set(output.1);
+}
+
 /// Writes what PHP writes: to the innermost output buffer, else to the response of the request this thread answers,
 /// else to standard output.
 pub fn write(written: impl FnOnce(&mut dyn Write) -> std::io::Result<()>) {
