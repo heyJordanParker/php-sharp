@@ -13,7 +13,7 @@ use mago_packages::restore::Restored;
 use mago_packages::restore::Update;
 use mago_packages::solve::Request;
 use mago_packages::vendor::Root;
-use serde_json::Value;
+use serde_json::json;
 use sha2::Digest;
 use sha2::Sha256;
 use zip::ZipWriter;
@@ -23,17 +23,8 @@ use super::serve::cache;
 use super::serve::serve_bytes;
 
 /// Stands for Bun: it writes down how it was called, and locks what `package.json` asks.
-const BUN: &str = r#"#!/bin/sh
-case "$1" in
-  build) grep -q '"pg"' entry.js || exit 0
-         echo 'error: Browser build cannot require() Node.js builtin: "util/types".' >&2
-         echo 'error: Browser polyfill for module "node:dns" doesn'"'"'t have a matching export' >&2
-         exit 1 ;;
-  info) case "$2" in @astrojs/react) echo '{ "react": "^19" }' ;; *) exit 1 ;; esac ;;
-  *) echo "$*" >> calls
-     case "$*" in *--frozen-lockfile*) ;; *) cp package.json bun.lock ;; esac ;;
-esac
-"#;
+const BUN: &str =
+    "#!/bin/sh\necho \"$*\" >> calls\ncase \"$*\" in *--frozen-lockfile*) ;; *) cp package.json bun.lock ;; esac\n";
 
 fn release(name: &str) -> BunRelease {
     let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
@@ -46,28 +37,20 @@ fn release(name: &str) -> BunRelease {
     BunRelease { url: format!("{}/{name}.zip", served.url), sha256 }
 }
 
-fn npm_project<'project>(folder: &'project Path, taken: &[(&str, &str)], bun: &BunRelease) -> Project<'project> {
-    static AUTOLOAD: Value = Value::Null;
-    let dependencies = taken.iter().map(|(name, range)| ((*name).to_owned(), (*range).to_owned())).collect();
-
-    Project {
+fn restore(folder: &Path, range: Option<&str>, bun: &BunRelease, mode: Mode) -> Result<Restored, String> {
+    let dependencies = range.map(|range| ("zod".to_owned(), range.to_owned())).into_iter().collect::<BTreeMap<_, _>>();
+    let project = Project {
         folder,
-        root: Root { name: "acme/shop", version: "1.0.0", autoload: &AUTOLOAD },
+        root: Root { name: "acme/shop", version: "1.0.0", autoload: &json!({}) },
         request: Request { project: "acme/shop".to_owned(), ..Request::default() },
         sources: Vec::new(),
         neighbors: Vec::new(),
         update: Update::Nothing,
         production: false,
         npm: Npm { dependencies, bun: Some(bun.clone()), cache: folder.join("cache") },
-    }
-}
+    };
 
-fn restore(folder: &Path, range: Option<&str>, bun: &BunRelease, mode: Mode) -> Result<Restored, String> {
-    let taken: Vec<(&str, &str)> = range.map(|range| ("zod", range)).into_iter().collect();
-
-    npm_project(folder, &taken, bun)
-        .restore(mode, &Store::new(cache("npm-store")), || Ok(Vec::new()))
-        .map_err(|error| error.to_string())
+    project.restore(mode, &Store::new(cache("npm-store")), || Ok(Vec::new())).map_err(|error| error.to_string())
 }
 
 #[test]
@@ -111,31 +94,4 @@ fn a_bun_that_is_not_the_pinned_one_is_refused() {
 
     assert_eq!(refused, format!("{} is not the Bun this sharp was built with.", bun.url));
     assert!(!folder.join("sharp.lock").exists());
-}
-
-#[test]
-#[cfg(unix)]
-fn a_package_that_needs_a_part_of_node_is_refused_and_not_locked() {
-    let folder = cache("npm-node");
-    fs::create_dir_all(&folder).unwrap();
-    let project = npm_project(&folder, &[("pg", "^8")], &release("bun-node"));
-
-    let refused = project.restore(Mode::Update, &Store::new(cache("npm-store")), || Ok(Vec::new())).unwrap_err();
-
-    assert_eq!(refused.to_string(), "`pg` needs Node's `dns`, and JavaScript runs in the browser only.");
-    assert!(!folder.join("sharp.lock").exists());
-}
-
-#[test]
-#[cfg(unix)]
-fn a_peer_brings_the_integration_of_its_name_that_draws_it() {
-    let folder = cache("npm-peers");
-    let package = folder.join("vendor/.npm/node_modules/react-day-picker");
-    fs::create_dir_all(&package).unwrap();
-    let peers = r#"{"peerDependencies": {"react": ">=16", "@types/react": "*", "date-fns": "^4", "vue": "^3"},
-        "peerDependenciesMeta": {"vue": {"optional": true}}}"#;
-    fs::write(package.join("package.json"), peers).unwrap();
-    let npm = Npm { dependencies: BTreeMap::new(), bun: Some(release("bun-peers")), cache: folder.join("cache") };
-
-    assert_eq!(npm.integrations(&folder, "react-day-picker").unwrap(), ["@astrojs/react"]);
 }

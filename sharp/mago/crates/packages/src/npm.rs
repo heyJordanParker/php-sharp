@@ -2,13 +2,11 @@
 //! `sharp.lock`.
 
 use std::collections::BTreeMap;
-use std::collections::BTreeSet;
 use std::fs;
 use std::io;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
-use std::process::Output;
 
 use sha2::Digest;
 use sha2::Sha256;
@@ -99,13 +97,17 @@ impl Npm {
             None => written(&lock, removed(fs::remove_file(&lock)))?,
         }
 
-        let arguments: Vec<&str> = match install {
-            Install::Newest(names) => std::iter::once("update").chain(names.iter().map(String::as_str)).collect(),
-            Install::Frozen => vec!["install", "--frozen-lockfile"],
-            Install::Keep => vec!["install"],
+        let bun = self.program()?;
+        let mut command = Command::new(&bun);
+        match install {
+            Install::Newest(names) => command.arg("update").args(names),
+            Install::Frozen => command.args(["install", "--frozen-lockfile"]),
+            Install::Keep => command.arg("install"),
         };
         // A package's install scripts are its author's code, which runs nowhere but in the app.
-        let ran = self.run(project, &[arguments.as_slice(), &["--ignore-scripts"]].concat())?;
+        command.arg("--ignore-scripts").current_dir(&folder).env("BUN_INSTALL_CACHE_DIR", self.cache.join("npm"));
+        let ran = mago_database::process::output(&mut command)
+            .map_err(|error| RestoreError::Npm(format!("sharp can't run {}: {error}.", bun.display())))?;
         if !ran.status.success() {
             let said = String::from_utf8_lossy(&ran.stderr).trim().to_owned();
 
@@ -113,61 +115,6 @@ impl Npm {
         }
 
         fs::read_to_string(&lock).map_err(|cause| RestoreError::File { path: lock, cause })
-    }
-
-    /// The part of Node that keeps the installed package `name` out of a browser, as packing it for one names it.
-    pub(crate) fn needs_node(&self, project: &Path, name: &str) -> Result<Option<String>, RestoreError> {
-        let folder = project.join(FOLDER);
-        let entry = folder.join("entry.js");
-        let imported = serde_json::Value::from(name);
-        written(&entry, fs::write(&entry, format!("import * as all from {imported};\nconsole.log(all);\n")))?;
-        let ran = self.run(project, &["build", "entry.js", "--target=browser", "--outfile=packed.js"])?;
-        for file in [entry, folder.join("packed.js")] {
-            written(&file, removed(fs::remove_file(&file)))?;
-        }
-
-        Ok(node_parts(&String::from_utf8_lossy(&ran.stderr)).into_iter().next())
-    }
-
-    /// The packages that draw the components of the installed package `name`: for each peer it needs, Astro's
-    /// integration of that name, when it names the same peer.
-    ///
-    /// # Errors
-    ///
-    /// When the package's `package.json` can't be read, or Bun can't run.
-    pub fn integrations(&self, project: &Path, name: &str) -> Result<Vec<String>, RestoreError> {
-        let manifest = manifest(project, name)?;
-        let optional = |peer: &str| {
-            let said = manifest.get("peerDependenciesMeta").and_then(|meta| meta.get(peer));
-
-            said.and_then(|peer| peer.get("optional")).and_then(serde_json::Value::as_bool) == Some(true)
-        };
-        let mut integrations = Vec::new();
-        for peer in manifest.get("peerDependencies").and_then(serde_json::Value::as_object).into_iter().flatten() {
-            let peer = peer.0.as_str();
-            // A scoped peer, as `@types/react`, is no framework.
-            if peer.starts_with('@') || optional(peer) {
-                continue;
-            }
-            let integration = format!("@astrojs/{peer}");
-            let ran = self.run(project, &["info", &integration, "peerDependencies", "--json"])?;
-            let peers = serde_json::from_slice::<serde_json::Value>(&ran.stdout).ok();
-            if integration != name && ran.status.success() && peers.is_some_and(|peers| peers.get(peer).is_some()) {
-                integrations.push(integration);
-            }
-        }
-
-        Ok(integrations)
-    }
-
-    /// Runs Bun in the project's npm folder.
-    fn run(&self, project: &Path, arguments: &[&str]) -> Result<Output, RestoreError> {
-        let bun = self.program()?;
-        let mut command = Command::new(&bun);
-        command.args(arguments).current_dir(project.join(FOLDER)).env("BUN_INSTALL_CACHE_DIR", self.cache.join("npm"));
-
-        mago_database::process::output(&mut command)
-            .map_err(|error| RestoreError::Npm(format!("sharp can't run {}: {error}.", bun.display())))
     }
 
     /// The pinned Bun, downloaded on its first use.
@@ -204,29 +151,6 @@ impl Npm {
 
         Ok(program)
     }
-}
-
-/// The `package.json` of the npm package `name` that the project in `project` holds.
-///
-/// # Errors
-///
-/// When it can't be read or parsed.
-pub fn manifest(project: &Path, name: &str) -> Result<serde_json::Value, RestoreError> {
-    let file = project.join(FOLDER).join("node_modules").join(name).join("package.json");
-    let text = fs::read(&file).map_err(|error| RestoreError::Npm(format!("sharp can't read {name}: {error}.")))?;
-
-    serde_json::from_slice(&text)
-        .map_err(|error| RestoreError::Npm(format!("Failed to parse {name}'s package.json: {error}")))
-}
-
-/// Each part of Node that Bun says a browser build lacks, in name order.
-fn node_parts(said: &str) -> BTreeSet<String> {
-    ["Node.js builtin: \"", "polyfill for module \""]
-        .iter()
-        .flat_map(|before| said.split(before).skip(1))
-        .filter_map(|after| after.split('"').next())
-        .map(|part| part.trim_start_matches("node:").to_owned())
-        .collect()
 }
 
 fn written(path: &Path, done: io::Result<()>) -> Result<(), RestoreError> {

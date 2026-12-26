@@ -234,14 +234,6 @@ impl Project<'_> {
             }
         };
         let bun = self.npm.install(self.folder, dependencies, locked.map(String::as_str), install)?;
-        let held = |name: &str| before.and_then(|before| before.dependencies.get(name));
-        for (name, _) in dependencies.iter().filter(|(name, range)| held(name) != Some(*range)) {
-            if let Some(part) = self.npm.needs_node(self.folder, name)? {
-                return Err(RestoreError::Npm(format!(
-                    "`{name}` needs Node's `{part}`, and JavaScript runs in the browser only."
-                )));
-            }
-        }
 
         Ok(Some(lock::Npm { dependencies: dependencies.clone(), bun }))
     }
