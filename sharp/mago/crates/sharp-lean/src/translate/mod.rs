@@ -954,6 +954,7 @@ impl Translator<'_, '_> {
             })
             .collect();
         lines = vec![format!("(declare-datatype {lean} ({}))", constructors.join(" "))];
+        lines.extend(cases.iter().map(|case| format!("(define-sort {case} () {lean})")));
         let coercions = self.coercions(&mut body, &lean, self.own_parents(full, r#enum.inheritance.as_ref()));
         self.declare_type(body, (lean.clone(), Role::Inductive), r#enum.name.span, lines, coercions);
         self.class_values(full, &lean, &short, r#enum.name.span);
