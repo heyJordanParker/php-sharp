@@ -98,6 +98,7 @@ use mago_syntax::cst::TypeParameterList;
 use mago_syntax::cst::TypePattern;
 use mago_syntax::cst::UnaryPostfixOperator;
 use mago_syntax::cst::UnaryPrefixOperator;
+use mago_syntax::cst::WhenCondition;
 use mago_syntax::cst::Yield;
 use mago_syntax::cst::YieldValue;
 use mago_word::word;
@@ -111,6 +112,7 @@ mod any;
 mod assignable;
 mod attributes;
 mod awaits;
+mod conditions;
 mod constants;
 mod create;
 mod cycles;
@@ -5472,6 +5474,19 @@ impl<'program, 'check> Front<'program, 'check> {
                 Box::new(mir::Expression::Local(local)),
             )));
         }
+        if let Some(method) = declared {
+            let parameters = method.parameter_list.parameters.iter();
+            let checks = self.condition_checks(
+                tables,
+                &mut body,
+                instance,
+                CONSTRUCTOR,
+                class.name.span,
+                method.condition,
+                parameters,
+            )?;
+            statements.extend(checks);
+        }
         let thrown = tables.templates.get(&instance.class).is_some_and(|template| template.exception.is_some());
         let initializer = declared.and_then(|method| method.initializer.as_ref());
         match initializer {
@@ -5733,6 +5748,19 @@ impl<'program, 'check> Front<'program, 'check> {
         body.field = method.field.map(|gets| storage(method.name, gets));
         let parameters = body.locals.len();
         let mut shared = self.shared_parameters(&mut body, &declared);
+        if matches!(method.body, Code::Body(_)) {
+            let parameters = method.parameters.into_iter().flat_map(|list| list.parameters.iter());
+            let checks = self.condition_checks(
+                tables,
+                &mut body,
+                instance,
+                method.name,
+                method.name_span,
+                method.condition,
+                parameters,
+            )?;
+            shared.extend(checks);
+        }
         let (returns, asynchronous, yields) = (body.returns, signature.gives.is_some(), signature.yields);
         let statements = match method.body {
             Code::Body(code) => match code {
@@ -10856,6 +10884,8 @@ struct Runs<'program> {
     receiver: Option<&'program FunctionLikeParameter<'program>>,
     parameters: Option<&'program FunctionLikeParameterList<'program>>,
     body: Code<'program>,
+    /// What a method takes, which its body checks first.
+    condition: Option<&'program WhenCondition<'program>>,
     /// Where a `set` is written, which takes the value it writes as `value` after its parameters.
     assigned: Option<u32>,
     /// In a property's accessor, whether the property's `get` has a body, which names its field.
@@ -11138,6 +11168,7 @@ fn runs_of<'program>(
                         receiver,
                         parameters: Some(&method.parameter_list),
                         body: Code::Body(&method.body),
+                        condition: None,
                         assigned: None,
                         field: None,
                         suffix: b"",
@@ -11153,6 +11184,7 @@ fn runs_of<'program>(
                     receiver: None,
                     parameters: Some(&indexer.parameter_list),
                     body: Code::Body(&accessor.body),
+                    condition: None,
                     assigned,
                     field: None,
                     suffix: b"",
@@ -11179,6 +11211,7 @@ fn runs<'program>(member: &'program ClassLikeMember<'program>, owner: &'program 
             receiver: None,
             parameters: Some(&method.parameter_list),
             body: Code::Body(&method.body),
+            condition: method.condition,
             assigned: None,
             field: None,
             suffix: b"",
@@ -11191,6 +11224,7 @@ fn runs<'program>(member: &'program ClassLikeMember<'program>, owner: &'program 
             receiver: None,
             parameters: Some(&operator.parameter_list),
             body: Code::Body(&operator.body),
+            condition: None,
             assigned: None,
             field: None,
             suffix: b"",
@@ -11202,6 +11236,7 @@ fn runs<'program>(member: &'program ClassLikeMember<'program>, owner: &'program 
             name: property.variable.name.strip_prefix(b"$").unwrap_or(property.variable.name),
             receiver: None,
             parameters: None,
+            condition: None,
             body: if is_lazy(property) {
                 Code::Lazy(property.body.expression)
             } else {
@@ -11250,6 +11285,7 @@ fn accessor_runs<'program>(property: &'program HookedProperty<'program>) -> Vec<
                 name,
                 receiver: None,
                 parameters: None,
+                condition: None,
                 body,
                 assigned: takes.then_some(hook.name.span.start.offset),
                 field: Some(gets),
