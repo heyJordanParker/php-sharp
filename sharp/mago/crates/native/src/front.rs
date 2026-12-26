@@ -2668,6 +2668,33 @@ impl Tables {
         Some(number)
     }
 
+    /// The function that gives the index of the first of a `List`'s values of the type that equals the one it takes,
+    /// or -1.
+    fn index_of(&self, element: &Concrete) -> Option<mir::FunctionId> {
+        let [list, value, index] = [0, 1, 2].map(mir::Local);
+        let read = |local| Box::new(mir::Expression::Local(local));
+        let int = |value| Box::new(mir::Expression::Int(value));
+        let count = Box::new(mir::Expression::Count(read(list)));
+        let at = mir::Expression::Index(read(list), read(index), element.kind());
+        let equal = self.equal(element, at, mir::Expression::Local(value))?;
+        let found = mir::Statement::If {
+            condition: equal,
+            then: vec![mir::Statement::Return(Some(mir::Expression::Local(index)))],
+            otherwise: Vec::new(),
+        };
+        let next = mir::Expression::Binary(mir::Binary::Add, Type::Int, read(index), int(1));
+        let each = mir::Statement::Loop {
+            condition: mir::Expression::Binary(mir::Binary::Less, Type::Int, read(index), count),
+            body: vec![found],
+            step: vec![mir::Statement::Set(index, next)],
+            test_first: true,
+        };
+        let body = vec![mir::Statement::Set(index, *int(0)), each, mir::Statement::Return(Some(*int(-1)))];
+        let locals = vec![Type::List(element.kind().element()), element.kind(), Type::Int];
+
+        Some(self.written("indexOf", 2, locals, Type::Int, body))
+    }
+
     /// The function that says whether two `List`s hold equal values in the same order.
     fn list_equality(&self, kind: Type, element: &Concrete) -> Option<mir::FunctionId> {
         let [left, right, index] = [0, 1, 2].map(mir::Local);
@@ -9560,6 +9587,34 @@ impl<'program, 'check> Front<'program, 'check> {
                     )
                 }
                 (b"remove", Some(value), None) => {
+                    // An object is found by its `==`, which the runtime runs no code for.
+                    let held = self.concrete(self.checked.types().expression_type(value.value), body.arguments);
+                    if element == Type::Object
+                        && let Some(held @ Concrete::Object(_)) = held
+                    {
+                        let Some(function) = body.tables.index_of(&held) else {
+                            return self.refuse(expression, "`remove` of a `List` of these values");
+                        };
+                        let place = self.changed(body, expression, object, null_safe)?;
+                        let value = self.expression_as(body, value.value, Some(element))?;
+                        let at = body.temporary(Type::Int);
+                        let find = mir::Expression::Call(function, vec![*list, value]);
+                        let missing = mir::Expression::Binary(
+                            mir::Binary::Less,
+                            Type::Int,
+                            Box::new(mir::Expression::Assign(at, Box::new(find))),
+                            Box::new(mir::Expression::Int(0)),
+                        );
+                        let symbol = "sharp_list_drop_reference";
+                        let at = vec![mir::Expression::Local(at)];
+                        let removed = mir::Expression::Mutate(symbol, place, at, Some(Type::Bool));
+
+                        return Ok(mir::Expression::Conditional(
+                            Box::new(missing),
+                            Box::new(mir::Expression::Bool(false)),
+                            Box::new(removed),
+                        ));
+                    }
                     let symbol = match element {
                         Type::Int => "sharp_list_remove_int",
                         Type::Float => "sharp_list_remove_float",
