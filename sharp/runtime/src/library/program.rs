@@ -92,6 +92,43 @@ pub(super) const PROGRAM: &[(&str, Function)] = &[
     }),
     ("bcdiv(string $num1, string $num2, ?int $scale=)", |a| divided(a, bcmath::bcdiv)),
     ("bcmod(string $num1, string $num2, ?int $scale=)", |a| divided(a, bcmath::bcmod)),
+    ("bcadd(string $num1, string $num2, ?int $scale=)", |a| divided(a, bcmath::bcadd)),
+    ("bcsub(string $num1, string $num2, ?int $scale=)", |a| divided(a, bcmath::bcsub)),
+    ("bcmul(string $num1, string $num2, ?int $scale=)", |a| divided(a, bcmath::bcmul)),
+    ("bcpow(string $num, string $exponent, ?int $scale=)", |a| divided(a, bcmath::bcpow)),
+    ("bcpowmod(string $num, string $exponent, string $modulus, ?int $scale=)", |a| {
+        let (base, exponent, modulus) = (bytes(at(a, 0)), bytes(at(a, 1)), bytes(at(a, 2)));
+        let answer = bcmath::bcpowmod(&base, &exponent, &modulus, scaled(a, 3));
+
+        answer.map(written).map_err(uncounted)
+    }),
+    ("bcdivmod(string $num1, string $num2, ?int $scale=)", |a| {
+        let answer = bcmath::bcdivmod(&bytes(at(a, 0)), &bytes(at(a, 1)), scaled(a, 2));
+        let pair = answer.map(|pair| Mixed::Array(Array::list(pair.map(written))));
+
+        pair.map_err(uncounted)
+    }),
+    ("bcsqrt(string $num, ?int $scale=)", |a| {
+        bcmath::bcsqrt(&bytes(at(a, 0)), scaled(a, 1)).map(written).map_err(uncounted)
+    }),
+    ("bcfloor(string $num)", |a| bcmath::bcfloor_or_ceil(&bytes(at(a, 0)), false).map(written).map_err(uncounted)),
+    ("bcceil(string $num)", |a| bcmath::bcfloor_or_ceil(&bytes(at(a, 0)), true).map(written).map_err(uncounted)),
+    ("bcround(string $num, int $precision=)", |a| {
+        bcmath::bcround(&bytes(at(a, 0)), a.get(1).map_or(0, int)).map(written).map_err(uncounted)
+    }),
+    ("bcscale(?int $scale=)", |a| {
+        let old = set_scale();
+        if let Some(scale) = super::given(a, 0).map(int) {
+            if i32::try_from(scale).map_or(true, |scale| scale < 0) {
+                let why = "bcscale(): Argument #1 ($scale) must be between 0 and 2147483647";
+
+                return Err(value_refused(why.to_owned()));
+            }
+            let _ = ini::ini_set(b"bcmath.scale", scale.to_string().as_bytes());
+        }
+
+        Ok(Mixed::Int(old))
+    }),
     ("is_a(mixed $object_or_class, string $class, bool $allow_string=)", |a| instance(a, true, false)),
     ("is_subclass_of(mixed $object_or_class, string $class, bool $allow_string=)", |a| instance(a, false, true)),
     ("class_implements(mixed $object_or_class, bool $autoload=)", |a| {
@@ -303,11 +340,22 @@ fn value_refused(why: String) -> Refusal {
 type Divided = fn(&[u8], &[u8], i64) -> Result<Vec<u8>, bcmath::Refused>;
 
 fn divided(a: &[Mixed], by: Divided) -> Given {
-    let scale =
-        super::given(a, 2).map_or_else(|| number::intval(&ini::ini_get(b"bcmath.scale").unwrap_or_default(), 10), int);
-    match by(&bytes(at(a, 0)), &bytes(at(a, 1)), scale) {
-        Ok(text) => Ok(written(text)),
-        Err(bcmath::Refused::Value(why)) => Err(value_refused(why)),
-        Err(bcmath::Refused::ByZero(why)) => Err((b"DivisionByZeroError", why.to_owned())),
+    by(&bytes(at(a, 0)), &bytes(at(a, 1)), scaled(a, 2)).map(written).map_err(uncounted)
+}
+
+/// The `bcmath.scale` in effect.
+fn set_scale() -> i64 {
+    number::intval(&ini::ini_get(b"bcmath.scale").unwrap_or_default(), 10)
+}
+
+/// The scale the call gives at the place, or the one in effect.
+fn scaled(a: &[Mixed], place: usize) -> i64 {
+    super::given(a, place).map_or_else(set_scale, int)
+}
+
+fn uncounted(refused: bcmath::Refused) -> Refusal {
+    match refused {
+        bcmath::Refused::Value(why) => value_refused(why),
+        bcmath::Refused::ByZero(why) => (b"DivisionByZeroError", why.to_owned()),
     }
 }

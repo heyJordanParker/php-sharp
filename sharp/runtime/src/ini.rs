@@ -17,7 +17,7 @@ const USER: u8 = 1;
 const COMPLETE_EXTENSIONS: [&[u8]; 1] = [b"ctype"];
 
 /// Each setting's name, value and access, in PHP's order: by name, whatever its case.
-const DEFAULTS: [(&str, Option<&str>, u8); 245] = [
+const DEFAULTS: [(&str, Option<&str>, u8); 246] = [
     ("allow_url_fopen", Some("1"), 4),
     ("allow_url_include", Some("0"), 4),
     ("arg_separator.input", Some("&"), 6),
@@ -31,6 +31,7 @@ const DEFAULTS: [(&str, Option<&str>, u8); 245] = [
     ("auto_detect_line_endings", Some("0"), 7),
     ("auto_globals_jit", Some("1"), 6),
     ("auto_prepend_file", None, 6),
+    ("bcmath.scale", Some("0"), 7),
     ("browscap", None, 4),
     ("cli.pager", Some(""), 7),
     ("cli.prompt", Some("\\b \\> "), 7),
