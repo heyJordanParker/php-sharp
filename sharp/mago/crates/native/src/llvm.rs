@@ -335,15 +335,15 @@ fn emit<'context>(
     let facts = facts::write(context, module, literal, &program.facts);
     let mut described = Vec::with_capacity(program.classes.len());
     // Where each description names the one `Json.encode` reads while a `parallel()` runs, and its class.
-    let mut copied = Vec::new();
+    let mut descriptions = Vec::new();
     for (index, (class, layout)) in program.classes.iter().zip(&mut classes).enumerate() {
         let json = match (&class.json, class.writes) {
             (None, None) => pointer.const_null(),
             (json, writes) => {
-                let copy = module.add_global(pointer, None, "json.copy").as_pointer_value();
+                let other = module.add_global(pointer, None, "json.shared").as_pointer_value();
                 let plain = |id: FunctionId| functions[id.0];
-                let held = any::described(context, module, layout, json.as_ref(), writes, &plain, copy)?;
-                copied.push((index, copy, held));
+                let held = any::described(context, module, layout, json.as_ref(), writes, &plain, other)?;
+                descriptions.push((index, other, held));
                 held
             }
         };
@@ -572,16 +572,16 @@ fn emit<'context>(
     let width = program.classes.iter().map(|class| class.methods.len()).max().unwrap_or_default();
     // What `Json.encode` calls on a thread of a run is a copy too.
     let shares = copies.written.iter().any(|copy| copy.get().is_some());
-    for (index, copy, held) in copied {
+    for (index, other, held) in descriptions {
         let read = if shares {
             let (class, layout) = (&program.classes[index], &classes[index]);
-            let copied = |id: FunctionId| copies.function(id);
-            any::described(context, module, layout, class.json.as_ref(), class.writes, &copied, copy)?
+            let atomically = |id: FunctionId| copies.function(id);
+            any::described(context, module, layout, class.json.as_ref(), class.writes, &atomically, other)?
         } else {
             held
         };
         // Nothing reads the placeholder after this.
-        copy.replace_all_uses_with(read);
+        other.replace_all_uses_with(read);
     }
     loop {
         while let Some(id) = copies.next() {
