@@ -378,3 +378,4 @@ Each beside four busy programs on every core, and alone:
 - 1 to 10: from `sharp test` alone to the approved table, for every command and program.
 - 11: `waits` are those of the slowest core, which is counted for a started program and a build too.
 - 13 and 14: a limit is enforced.
+- 16: no limit rises.

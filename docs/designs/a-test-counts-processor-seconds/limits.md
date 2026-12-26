@@ -26,7 +26,7 @@ A wait for a server that doesn't tell its own work is counted by the clock, and 
 
 ## A step that is already too slow
 
-It gets the time it takes now as its limit, so it can't get slower, and its speed work lowers that. Two steps of the project that times its steps by hand are past their limits today, and it moves to this table that way. Its releases go on, and both steps stand beside a limit.
+No limit rises. A project moves to this table once each of its steps fits its limit. The project that times its steps by hand has two that don't: reading production's rows, and loading the homepages. Its own table shows both against their limits until their speed work is done, and its releases go on.
 
 ## The checks
 
