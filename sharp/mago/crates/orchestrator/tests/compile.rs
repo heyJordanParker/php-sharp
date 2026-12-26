@@ -4852,8 +4852,11 @@ fn an_edit_that_references_what_it_did_merges_no_reference_graph() {
     let store = tempfile::tempdir().unwrap();
     let objects = mago_objects::Objects::at(store.path());
 
-    let edits =
-        [("\n        return this.rate();\n", 0), ("\n        return this.rate() + 1;\n", 0), ("        return 3;\n", 1)];
+    let edits = [
+        ("\n        return this.rate();\n", 0),
+        ("\n        return this.rate() + 1;\n", 0),
+        ("        return 3;\n", 1),
+    ];
     for (body, merges) in edits {
         let edited = files(body);
         let mut later = restored(&earlier, &objects, &edited);

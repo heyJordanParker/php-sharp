@@ -259,7 +259,11 @@ impl AnalysisService {
             project_result.issues = issues.clone();
             let reported = self.plugin_registry.run_external_after_analysis_hooks(
                 &project_result,
-                SymbolReferenceParts::new(&project_result.symbol_references, &SymbolReferences::new(), &SymbolReferences::new()),
+                SymbolReferenceParts::new(
+                    &project_result.symbol_references,
+                    &SymbolReferences::new(),
+                    &SymbolReferences::new(),
+                ),
                 &[snapshot],
                 &self.codebase,
                 external_session.as_ref(),

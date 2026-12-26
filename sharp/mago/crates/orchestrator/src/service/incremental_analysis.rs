@@ -5815,8 +5815,7 @@ impl IncrementalAnalysisService {
             late_symbol_references.extend(references.clone());
         }
 
-        let native_symbol_references =
-            fold(std::mem::take(&mut aggregated_result.symbol_references), same_references);
+        let native_symbol_references = fold(std::mem::take(&mut aggregated_result.symbol_references), same_references);
         let references =
             SymbolReferenceParts::new(&native_symbol_references, &external_symbol_references, &late_symbol_references);
 

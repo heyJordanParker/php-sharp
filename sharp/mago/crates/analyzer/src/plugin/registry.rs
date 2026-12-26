@@ -407,9 +407,8 @@ impl PluginRegistry {
             .as_deref()
             .zip(session)
             .map(|(analyzer, session)| {
-                analyzer.with(|analyzer| {
-                    analyzer.run_after_analysis_hooks(result, references, files, codebase, session)
-                })
+                analyzer
+                    .with(|analyzer| analyzer.run_after_analysis_hooks(result, references, files, codebase, session))
             })
             .transpose()
             .map(Option::unwrap_or_default)
