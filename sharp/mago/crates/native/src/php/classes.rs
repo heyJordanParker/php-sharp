@@ -2,10 +2,12 @@
 
 use mago_syntax::cst::Access;
 use mago_syntax::cst::Argument;
+use mago_syntax::cst::Call;
 use mago_syntax::cst::ClassLikeMemberSelector;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::Instantiation;
 use mago_syntax::cst::PropertyAccess;
+use mago_syntax::cst::StaticMethodCall;
 use mago_syntax::cst::Variable;
 
 use super::Body;
@@ -21,7 +23,86 @@ pub(super) fn is_std_class(name: &[u8]) -> bool {
     name.strip_prefix(b"\\").unwrap_or(name).eq_ignore_ascii_case(b"stdClass")
 }
 
+/// The value of a constant of a built-in class sharp/runtime writes.
+pub(super) fn runtime_constant(class: &[u8], constant: &[u8]) -> Option<i64> {
+    let class = class.strip_prefix(b"\\").unwrap_or(class);
+    let lists = [b"SplDoublyLinkedList".as_slice(), b"SplQueue", b"SplStack"];
+    if !lists.iter().any(|list| class.eq_ignore_ascii_case(list)) {
+        return None;
+    }
+
+    match constant {
+        b"IT_MODE_LIFO" => Some(2),
+        b"IT_MODE_DELETE" => Some(1),
+        b"IT_MODE_FIFO" | b"IT_MODE_KEEP" => Some(0),
+        _ => None,
+    }
+}
+
+/// Whether a declared type or a `new` names a built-in class sharp/runtime writes, whose objects the program uses by
+/// name, as values of any type.
+pub(super) fn is_runtime_class(name: &[u8]) -> bool {
+    let name = name.strip_prefix(b"\\").unwrap_or(name);
+
+    [
+        b"ArrayIterator".as_slice(),
+        b"ArrayObject",
+        b"Fiber",
+        b"ReflectionClass",
+        b"ReflectionFunction",
+        b"ReflectionMethod",
+        b"ReflectionProperty",
+        b"SplDoublyLinkedList",
+        b"SplObjectStorage",
+        b"SplQueue",
+        b"SplStack",
+        b"WeakMap",
+        b"WeakReference",
+    ]
+    .iter()
+    .any(|class| name.eq_ignore_ascii_case(class))
+}
+
+/// Whether the argument is one value, written in its place.
+fn is_plain(argument: &Argument<'_>) -> bool {
+    matches!(argument, Argument::Positional(one) if one.ellipsis.is_none())
+}
+
 impl Front<'_> {
+    /// A static method of a built-in class, where no file declares the class in its place, which a call by name runs.
+    pub(super) fn built_in_static(
+        &mut self,
+        body: &mut Body,
+        call: &StaticMethodCall<'_>,
+    ) -> Result<Option<mir::Expression>, Unsupported> {
+        let (Expression::Identifier(class), ClassLikeMemberSelector::Identifier(method)) = (call.class, &call.method)
+        else {
+            return Ok(None);
+        };
+        let Some(unit) = self.classes.get(self.text).and_then(|declared| self.names.get(declared.unit)) else {
+            return Ok(None);
+        };
+        let named = full_name(unit, class);
+        if self.script || !is_runtime_class(named) || self.class_at(class).is_some() {
+            return Ok(None);
+        }
+        let written = call.argument_list.arguments.as_slice();
+        if !written.iter().all(is_plain) {
+            return Err(self.unsupported("A spread or named argument of a built-in class"));
+        }
+        // It calls by name, and throws the program's exception classes.
+        (self.runs_text, self.raises) = (true, true);
+        let mut name = named.strip_prefix(b"\\").unwrap_or(named).to_vec();
+        name.extend_from_slice(b"::");
+        name.extend_from_slice(method.value);
+        let mut passed = vec![super::boxed(Type::Text, mir::Expression::Text(name))];
+        for argument in written {
+            passed.push(self.value_of(body, argument.value(), Type::Mixed)?);
+        }
+
+        Ok(Some(mir::Expression::Runtime("sharp_call_value", Type::Mixed, passed)))
+    }
+
     /// `new` of a built-in class that no file declares in its place.
     pub(super) fn built_in_new(
         &mut self,
@@ -35,10 +116,26 @@ impl Front<'_> {
             return Ok(None);
         };
         let full = full_name(unit, name);
-        if !is_std_class(full) || self.class_at(name).is_some() {
+        let runtime = is_runtime_class(full);
+        if !(runtime || is_std_class(full)) || self.class_at(name).is_some() {
             return Ok(None);
         }
         let written = new.argument_list.as_ref().map_or(&[][..], |list| list.arguments.as_slice());
+        // A text makes it as it makes any class it does not declare.
+        if runtime && self.script {
+            return Ok(None);
+        }
+        if runtime {
+            if !written.iter().all(is_plain) {
+                return Err(self.unsupported("A spread or named argument of a built-in class"));
+            }
+            // It names any class, calls its methods by name, and throws the program's exception classes.
+            (self.runs_text, self.raises, self.reflects) = (true, true, true);
+            let arguments: Vec<_> = written.iter().map(|argument| argument.value()).collect();
+            let (made, _) = self.named_call(body, "sharp_new_built_in", &[full], &arguments)?;
+
+            return Ok(Some((made, Type::Mixed)));
+        }
         // PHP runs each argument in the order written and reads none.
         let mut arguments = Vec::with_capacity(written.len());
         for argument in written {
@@ -68,6 +165,7 @@ impl Front<'_> {
                 variable.name != b"$this" && (self.dynamic() || held == Some(&Type::Mixed))
             }
             Expression::Access(Access::Property(access)) => self.loose(body, access.object),
+            Expression::Call(Call::Method(call)) => self.loose(body, call.object),
             Expression::ArrayAccess(_) => true,
             _ => false,
         }

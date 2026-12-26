@@ -419,6 +419,15 @@ fn emit<'context>(
         "sharp_include",
         "sharp_require",
         "sharp_call_method",
+        "sharp_new_built_in",
+        "sharp_offset_get",
+        "sharp_offset_isset",
+        "sharp_offset_set",
+        "sharp_object_offset_set",
+        "sharp_iterator",
+        "sharp_offset_push",
+        "sharp_offset_unset",
+        "sharp_offset_count",
         "sharp_call_value",
         "sharp_property_set",
         "sharp_unpack",
@@ -525,7 +534,22 @@ fn emit<'context>(
                 builder.build_call(declare_method, &arguments, "")?;
             }
         }
+        let three_pointers = [pointer.into(); 3];
+        let declare_function = nothing.fn_type(&three_pointers, false);
+        let declare_function = module.add_function("sharp_declare_free_function", declare_function, None);
+        let declare_signature = nothing.fn_type(&three_pointers, false);
+        let declare_signature = module.add_function("sharp_declare_signature", declare_signature, None);
         for (wrapper, called) in methods {
+            if let Some(signature) = &wrapper.signature {
+                let parts = [wrapper.class.as_slice(), &wrapper.method, signature];
+                builder.build_call(declare_signature, &parts.map(|part| names.literal(part).into()), "")?;
+            }
+            if wrapper.class.is_empty() {
+                let name = names.literal(&wrapper.method);
+                let arguments = [name.into(), called.into(), pointer.const_null().into()];
+                builder.build_call(declare_function, &arguments, "")?;
+                continue;
+            }
             let (class, method) = (names.literal(&wrapper.class), names.literal(&wrapper.method));
             let arguments = [
                 class.into(),
@@ -968,8 +992,9 @@ impl<'context, 'module> Counting<'context, 'module> {
         held: PointerValue<'context>,
     ) -> Result<(), Failure> {
         let slot = builder.build_struct_gep(object, held, NUMBER, "")?;
-        let number = builder.build_load(self.context.i32_type(), slot, "")?;
-        builder.build_call(self.give, &[number.into()], "")?;
+        // The number, then the flags.
+        let word = builder.build_load(self.context.i64_type(), slot, "")?;
+        builder.build_call(self.give, &[word.into()], "")?;
 
         Ok(())
     }
@@ -1103,17 +1128,30 @@ fn numbers<'context>(
     let taken = builder.build_load(number, slot, "")?;
     builder.build_return(Some(&taken))?;
 
-    let signature = context.void_type().fn_type(&[number.into()], false);
+    let word = context.i64_type();
+    let signature = context.void_type().fn_type(&[word.into()], false);
     let give = module.add_function("give_number", signature, Some(Linkage::Internal));
+    let freed = context.void_type().fn_type(&[number.into()], false);
+    let freed = module.add_function("sharp_weak_freed", freed, None);
     let entry = context.append_basic_block(give, "entry");
+    let watched = context.append_basic_block(give, "watched");
+    let listed = context.append_basic_block(give, "listed");
     let holds = context.append_basic_block(give, "holds");
     let grows = context.append_basic_block(give, "grows");
     let room_for = context.append_basic_block(give, "room_for");
     let done = context.append_basic_block(give, "done");
     builder.position_at_end(entry);
-    let value = give.get_nth_param(0).ok_or(Failure::new("a number is missing"))?.into_int_value();
+    let both = give.get_nth_param(0).ok_or(Failure::new("a number is missing"))?.into_int_value();
+    let value = builder.build_int_truncate(both, number, "")?;
     let none = builder.build_int_compare(IntPredicate::EQ, value, number.const_zero(), "")?;
-    builder.build_conditional_branch(none, done, holds)?;
+    builder.build_conditional_branch(none, done, listed)?;
+    builder.position_at_end(listed);
+    let flags = builder.build_right_shift(both, word.const_int(32, false), false, "")?;
+    let unwatched = builder.build_int_compare(IntPredicate::EQ, flags, word.const_zero(), "")?;
+    builder.build_conditional_branch(unwatched, holds, watched)?;
+    builder.position_at_end(watched);
+    builder.build_call(freed, &[value.into()], "")?;
+    builder.build_unconditional_branch(holds)?;
     builder.position_at_end(holds);
     let count = builder.build_struct_gep(layout, list, 1, "")?;
     let room = builder.build_struct_gep(layout, list, 2, "")?;
@@ -2779,6 +2817,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 return Ok(call.try_as_basic_value().basic());
             }
             Expression::Runtime("sharp_call_value", _, arguments) => self.value_called(arguments)?,
+            Expression::Runtime("sharp_new_built_in", _, arguments) => self.made_by_name(arguments)?,
             Expression::Runtime(symbol, returns, arguments) => {
                 // A read of a property runs none of the program's code until it warns, so it reads a local where it is:
                 // the local stays the one holder, and the cycle collector hears of no holder lost.
@@ -2829,7 +2868,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                     self.release(argument)?;
                 }
                 // These throw, and their result has no place for what they threw.
-                if matches!(*symbol, "sharp_property_set" | "sharp_unpack" | "sharp_constant" | "sharp_define") {
+                if matches!(*symbol, "sharp_property_set" | "sharp_unpack" | "sharp_constant" | "sharp_define")
+                    || symbol.starts_with("sharp_offset_")
+                {
                     self.crossed()?;
                 }
                 return Ok(call.try_as_basic_value().basic());
@@ -2861,6 +2902,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 }
                 if let Some(object) = object {
                     self.release(object)?;
+                }
+                if symbol.starts_with("sharp_offset_") {
+                    self.crossed()?;
                 }
                 return Ok(call.try_as_basic_value().basic());
             }
@@ -2962,6 +3006,21 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let values = self.values(arguments)?;
         self.kept.truncate(mark);
         let result = self.called_by_name("sharp_call_method", Some(name), values)?;
+        self.release(name)?;
+        self.crossed()?;
+
+        Ok(result)
+    }
+
+    /// `new` of a class the runtime writes, by its name, the first argument, with the others as one run of values.
+    fn made_by_name(&mut self, arguments: &'body [Expression]) -> Result<BasicValueEnum<'context>, Failure> {
+        let (name, arguments) = arguments.split_first().ok_or(Failure::new("a `new` names no class"))?;
+        let mark = self.kept.len();
+        let name = self.value(name)?;
+        self.keep(name);
+        let values = self.values(arguments)?;
+        self.kept.truncate(mark);
+        let result = self.called_by_name("sharp_new_built_in", Some(name), values)?;
         self.release(name)?;
         self.crossed()?;
 

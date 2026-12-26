@@ -1,0 +1,18 @@
+namespace Sharp.Data;
+
+public final class UpsertBuilder<T : Object>
+{
+    internal UpsertUpdateBuilder<T>? update {
+        get;
+        private set;
+    } = null;
+
+    internal UpsertBuilder() {}
+
+    public UpsertBuilder<T> whenMatched(Function<UpsertUpdateBuilder<T>(UpsertUpdateBuilder<T>)> buildAction)
+    {
+        this.update = buildAction(new UpsertUpdateBuilder<T>());
+
+        return this;
+    }
+}

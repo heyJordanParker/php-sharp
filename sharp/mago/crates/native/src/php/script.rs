@@ -219,11 +219,13 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
         closures: HashMap::default(),
         named: HashSet::default(),
         runs_text: false,
+        reflects: false,
         raises: false,
         writes: compiled.writes,
         foreign,
         caught: Vec::new(),
         lambdas: Vec::new(),
+        free: Vec::new(),
     };
     let mut body = Body { returns: Some((mir::Type::Mixed, None)), ..Body::default() };
     let mut written = Vec::new();

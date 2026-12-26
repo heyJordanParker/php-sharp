@@ -556,6 +556,7 @@ pub(crate) fn analyze_function_like_when<'ctx, 'ast, 'arena>(
     body: FunctionLikeBody<'ast, 'arena>,
     inferred_parameter_types: Option<HashMap<usize, TUnion>>,
 ) -> Result<AnalysisArtifacts, AnalysisError> {
+    let _reader = mago_codex::member_reads::read_as(block_context.scope.get_reference_origin());
     let mut previous_type_resolution_context = std::mem::replace(
         &mut context.type_resolution_context,
         function_like_metadata.type_resolution_context.as_deref().cloned().unwrap_or_default(),

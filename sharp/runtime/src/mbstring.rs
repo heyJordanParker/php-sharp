@@ -11,6 +11,7 @@ use std::ffi::c_int;
 use std::ffi::c_uint;
 use std::ffi::c_void;
 
+use memchr::memchr_iter;
 use memchr::memmem;
 
 use crate::Warn;
@@ -139,8 +140,34 @@ fn utf8() -> &'static Encoding {
     unsafe { &mbfl_encoding_utf8 }
 }
 
+/// A name `lookup` was given, with how long it is, and the encoding it names.
+type Named = ([u8; 24], usize, Option<&'static Encoding>);
+
+thread_local! {
+    static LAST_NAMED: Cell<Named> = const { Cell::new(([0; 24], 0, None)) };
+}
+
 /// libmbfl's encoding of a name, which C reads to its first NUL.
 fn lookup(name: &[u8]) -> Option<&'static Encoding> {
+    if name == b"UTF-8" {
+        return Some(utf8());
+    }
+    // libmbfl reads its names one by one, and a program names the same encoding call after call.
+    let (last, length, found) = LAST_NAMED.get();
+    if found.is_some() && name == &last[..length] {
+        return found;
+    }
+    let found = searched(name);
+    if let Some(named) = last.get(..name.len()).map(|_| name).filter(|_| found.is_some()) {
+        let mut last = [0; 24];
+        last[..named.len()].copy_from_slice(named);
+        LAST_NAMED.set((last, named.len(), found));
+    }
+
+    found
+}
+
+fn searched(name: &[u8]) -> Option<&'static Encoding> {
     let mut ended = [0; 64];
     let name = &name[..memchr::memchr(0, name).unwrap_or(name.len())];
     // No encoding's name is as long as this.
@@ -223,16 +250,30 @@ impl Output {
 
 /// The bytes of a `zend_string` of libmbfl, which it frees.
 fn taken(string: *mut ZendString) -> Vec<u8> {
-    // SAFETY: libmbfl gives a string it allocated, holding `length` bytes.
-    let string_bytes = unsafe { &raw const (*string).bytes };
-    // SAFETY: as above.
-    let length = unsafe { (*string).length };
-    // SAFETY: as above.
-    let bytes = unsafe { std::slice::from_raw_parts(string_bytes.cast::<u8>(), length) }.to_vec();
-    // SAFETY: the string came from `malloc`, and nothing else holds it.
-    unsafe { libc::free(string.cast()) };
+    Made(string).to_vec()
+}
 
-    bytes
+/// A string libmbfl allocated, which is freed once it is read.
+struct Made(*mut ZendString);
+
+impl std::ops::Deref for Made {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        // SAFETY: libmbfl gives a string it allocated, holding `length` bytes.
+        let string_bytes = unsafe { &raw const (*self.0).bytes };
+        // SAFETY: as above.
+        let length = unsafe { (*self.0).length };
+        // SAFETY: as above.
+        unsafe { std::slice::from_raw_parts(string_bytes.cast::<u8>(), length) }
+    }
+}
+
+impl Drop for Made {
+    fn drop(&mut self) {
+        // SAFETY: the string came from `malloc`, and nothing else holds it.
+        unsafe { libc::free(self.0.cast()) };
+    }
 }
 
 fn convert(text: &[u8], from: &Encoding, to: &Encoding, mode: c_uint, substitute: u32) -> (Vec<u8>, u32) {
@@ -244,6 +285,10 @@ fn convert(text: &[u8], from: &Encoding, to: &Encoding, mode: c_uint, substitute
 }
 
 fn change_case(mode: i64, text: &[u8], from: &Encoding, to: &Encoding, substitution: (c_uint, u32)) -> Vec<u8> {
+    changed_case(mode, text, from, to, substitution).to_vec()
+}
+
+fn changed_case(mode: i64, text: &[u8], from: &Encoding, to: &Encoding, substitution: (c_uint, u32)) -> Made {
     // SAFETY: the converter reads the text and gives a new string.
     let changed = unsafe {
         php_unicode_convert_case(
@@ -257,7 +302,7 @@ fn change_case(mode: i64, text: &[u8], from: &Encoding, to: &Encoding, substitut
         )
     };
 
-    taken(changed)
+    Made(changed)
 }
 
 /// A name as PHP prints it, which C reads to its first NUL.
@@ -583,7 +628,7 @@ fn find(haystack: &[u8], needle: &[u8], encoding: &Encoding, offset: i64, revers
 
 /// `php_mb_stripos`: [`find`] over both texts with their case folded.
 fn find_folded(haystack: &[u8], needle: &[u8], encoding: &Encoding, offset: i64, reverse: bool) -> Found {
-    let fold = |text| change_case(MB_CASE_FOLD_SIMPLE, text, encoding, utf8(), (SUBSTITUTE_BAD_UTF8, 0));
+    let fold = |text| changed_case(MB_CASE_FOLD_SIMPLE, text, encoding, utf8(), (SUBSTITUTE_BAD_UTF8, 0));
 
     find(&fold(haystack), &fold(needle), utf8(), offset, reverse)
 }
@@ -631,23 +676,46 @@ position_functions! {
 }
 
 macro_rules! part_functions {
-    ($($name:ident: $search:ident, $reverse:literal;)+) => {$(
+    ($($name:ident: $search:ident, $reverse:literal, $folded:literal;)+) => {$(
         #[doc = concat!("PHP's `", stringify!($name), "`, `None` where it returns false.")]
         ///
         /// # Errors
         ///
         /// Returns PHP's `ValueError` for an encoding PHP does not know.
-        pub fn $name(
-            haystack: &[u8],
+        pub fn $name<T>(
+            chars: &T,
             needle: &[u8],
             before_needle: bool,
             encoding: Option<&[u8]>,
             warn: &mut Warn<'_>,
-        ) -> Result<Option<Vec<u8>>, ValueError> {
+        ) -> Result<Option<Vec<u8>>, ValueError>
+        where
+            T: Chars + ?Sized,
+        {
             let encoding = encoding_of(encoding, stringify!($name), 4, warn)?;
+            let haystack = chars.chars_bytes();
+            let valid = as_utf8(chars, encoding);
+            // A UTF-8 needle starts a character of a UTF-8 haystack wherever it is in it, so no character is counted.
+            if !$folded && valid.is_some() && std::str::from_utf8(needle).is_ok() {
+                let found = if $reverse {
+                    memmem::rfind(haystack, needle)
+                } else {
+                    crate::string::find(haystack, needle)
+                };
+
+                return Ok(found.map(|at| {
+                    if before_needle { haystack[..at].to_vec() } else { haystack[at..].to_vec() }
+                }));
+            }
             let Found::At(at) = $search(haystack, needle, encoding, 0, $reverse) else {
                 return Ok(None);
             };
+            // A string keeps whether it is UTF-8, so its part is cut with no second check.
+            if let Some(valid) = valid {
+                let (from, count) = if before_needle { (0, at) } else { (at, usize::MAX) };
+
+                return Ok(Some(cut(valid, from, count).as_bytes().to_vec()));
+            }
 
             Ok(Some(if before_needle {
                 substring(haystack, 0, at, encoding)
@@ -659,10 +727,10 @@ macro_rules! part_functions {
 }
 
 part_functions! {
-    mb_strstr: find, false;
-    mb_strrchr: find, true;
-    mb_stristr: find_folded, false;
-    mb_strrichr: find_folded, true;
+    mb_strstr: find, false, false;
+    mb_strrchr: find, true, false;
+    mb_stristr: find_folded, false, true;
+    mb_strrichr: find_folded, true, true;
 }
 
 /// PHP's `mb_substr_count`.
@@ -696,7 +764,13 @@ where
         return Err(empty());
     }
 
-    Ok(memmem::find_iter(&haystack, &needle).count() as i64)
+    // memchr counts one byte's places many at a time.
+    let count = match *needle {
+        [byte] => memchr_iter(byte, &haystack).count(),
+        _ => memmem::find_iter(&haystack, &needle).count(),
+    };
+
+    Ok(count as i64)
 }
 
 /// PHP's `mb_str_split`.
@@ -957,6 +1031,7 @@ fn trim_each(text: &[u8], trimmed: impl Fn(u32) -> bool, mut start: bool, end: b
 }
 
 /// [`trim_each`] of valid UTF-8, which reads only what it takes off.
+#[inline(always)]
 fn trim_valid(text: &str, trimmed: impl Fn(char) -> bool, start: bool, end: bool) -> Vec<u8> {
     let text = if start { text.trim_start_matches(&trimmed) } else { text };
     let text = if end { text.trim_end_matches(&trimmed) } else { text };
@@ -964,7 +1039,7 @@ fn trim_valid(text: &str, trimmed: impl Fn(char) -> bool, start: bool, end: bool
     text.as_bytes().to_vec()
 }
 
-#[inline]
+#[inline(always)]
 fn trim<T>(chars: &T, characters: Option<&[u8]>, start: bool, end: bool, encoding: &Encoding) -> Vec<u8>
 where
     T: Chars + ?Sized,
@@ -1357,6 +1432,12 @@ where
 #[allow(clippy::big_endian_bytes, reason = "UCS-4BE writes the largest byte first")]
 pub fn mb_chr(code: i64, encoding: Option<&[u8]>, warn: &mut Warn<'_>) -> Result<Option<Vec<u8>>, ValueError> {
     let encoding = encoding_of(encoding, "mb_chr", 2, warn)?;
+    // UTF-8, which every call but a few names, needs no question to libmbfl.
+    if std::ptr::eq(encoding, utf8()) {
+        let code = u32::try_from(code).ok().and_then(char::from_u32);
+
+        return Ok(code.map(|character| character.encode_utf8(&mut [0; 4]).as_bytes().to_vec()));
+    }
     if encoding.kind() & NO_CODE_POINTS != 0 {
         return Err(ValueError(format!(
             "mb_chr() does not support the \"{}\" encoding",
@@ -1383,18 +1464,22 @@ pub fn mb_chr(code: i64, encoding: Option<&[u8]>, warn: &mut Warn<'_>) -> Result
 /// # Errors
 ///
 /// Returns PHP's `ValueError` for an encoding PHP does not know.
-pub fn mb_scrub<T>(chars: &T, encoding: Option<&[u8]>, warn: &mut Warn<'_>) -> Result<Vec<u8>, ValueError>
+pub fn mb_scrub<'text, T>(
+    chars: &'text T,
+    encoding: Option<&[u8]>,
+    warn: &mut Warn<'_>,
+) -> Result<Cow<'text, [u8]>, ValueError>
 where
     T: Chars + ?Sized,
 {
     let encoding = encoding_of(encoding, "mb_scrub", 2, warn)?;
     let text = chars.chars_bytes();
     if as_utf8(chars, encoding).is_some() {
-        return Ok(text.to_vec());
+        return Ok(Cow::Borrowed(text));
     }
     let settings = settings();
 
-    Ok(convert(text, encoding, encoding, settings.mode, settings.substitute).0)
+    Ok(Cow::Owned(convert(text, encoding, encoding, settings.mode, settings.substitute).0))
 }
 
 fn valid<T>(chars: &T, encoding: &Encoding) -> bool
@@ -1816,24 +1901,36 @@ pub fn mb_convert_encoding(
     warn: &mut Warn<'_>,
 ) -> Result<Option<Mixed>, ValueError> {
     let to = named(to_encoding, "mb_convert_encoding", 2, "to_encoding", warn)?;
-    let mut from = match from_encoding {
-        None | Some(Mixed::Null) => vec![settings().internal.unwrap_or_else(utf8)],
-        Some(list) => encodings_of(list, "mb_convert_encoding", 3, "from_encoding", warn)?,
+    // One encoding's name, which nearly every call passes, needs no list made of it.
+    let one = match from_encoding {
+        None | Some(Mixed::Null) => Some(settings().internal.unwrap_or_else(utf8)),
+        Some(Mixed::String(name)) if !name.contains(&0) => lookup(name),
+        Some(_) => None,
     };
-    if from.len() > 1 {
-        from.retain(|encoding| encoding.number > LAST_OF_BYTES);
-    }
-    if from.is_empty() {
-        return Err(ValueError(
-            "mb_convert_encoding(): Argument #3 ($from_encoding) must specify at least one encoding".to_owned(),
-        ));
-    }
+    let several;
+    let from: &[&Encoding] = if let Some(one) = &one {
+        std::slice::from_ref(one)
+    } else {
+        let list = from_encoding.unwrap_or(&Mixed::Null);
+        let mut listed = encodings_of(list, "mb_convert_encoding", 3, "from_encoding", warn)?;
+        if listed.len() > 1 {
+            listed.retain(|encoding| encoding.number > LAST_OF_BYTES);
+        }
+        if listed.is_empty() {
+            return Err(ValueError(
+                "mb_convert_encoding(): Argument #3 ($from_encoding) must specify at least one encoding".to_owned(),
+            ));
+        }
+        several = listed;
+        &several
+    };
 
     Ok(match input {
-        Mixed::Array(array) => Some(Mixed::Array(converted_all(array, to, &from, warn))),
+        Mixed::Array(array) => Some(Mixed::Array(converted_all(array, to, from, warn))),
+        Mixed::String(text) => converted(text, to, from, warn).map(|text| Mixed::String(Text::new(text))),
         value => {
             let text = text_of(value, warn);
-            converted(&text, to, &from, warn).map(|text| Mixed::String(Text::new(text)))
+            converted(&text, to, from, warn).map(|text| Mixed::String(Text::new(text)))
         }
     })
 }

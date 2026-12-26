@@ -24,6 +24,9 @@ $root = container_project('database-transaction', [
             public void reserved(Reserved e) on Reserved
             {
                 Hears.hear(`heard ${e.sku}`);
+                if (e.sku.startsWith("cake")) {
+                    throw new IOException("the listener failed");
+                }
             }
         }
         SHARP,
@@ -122,6 +125,9 @@ heard('a body that returns', fn () => Sharp\Internal\drive($stock->reserve('tea'
 echo 'count: ', $count(), "\n";
 heard('a body that throws', fn () => Sharp\Internal\drive($stock->reserve('tea', true)));
 echo 'count: ', $count(), "\n";
+Sharp\Internal\drive($database->execute("INSERT INTO stock (sku, count) VALUES ('cake', 10)"));
+heard('a listener that throws after the commit', fn () => Sharp\Internal\drive($stock->reserve('cake', false)));
+echo 'cakes: ', Sharp\Internal\drive($database->scalar("SELECT count FROM stock WHERE sku = 'cake'")), "\n";
 heard('a transaction inside a body', fn () => Sharp\Internal\drive($stock->reserveTwice('tea')));
 echo 'count: ', $count(), "\n";
 
@@ -169,6 +175,8 @@ a body that returns: 1; body tea, heard tea
 count: 9
 a body that throws: Sharp\IOException: no courier for tea; body tea
 count: 9
+a listener that throws after the commit: Sharp\IOException: the listener failed; body cake, heard cake
+cakes: 9
 a transaction inside a body: 2; body tea, body tea, heard tea, heard tea
 count: 7
 a body a conflict refused once: 2; heard try 2

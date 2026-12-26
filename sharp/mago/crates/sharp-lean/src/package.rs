@@ -108,7 +108,21 @@ impl<'program> Program<'program> {
                 continue;
             }
             let methods = part.iter().all(|key| declarations[key].1.role == Role::Definition);
+            // A method that assigns a list's rest is why its recursion does not get smaller, so the error names it.
+            let reassigned = part.iter().find_map(|key| Some((*key, declarations[key].1.reassigned_rest.clone()?)));
             for key in part {
+                if let Some((assigns, (span, reason))) = &reassigned {
+                    recursive.insert(
+                        key,
+                        Unmodeled {
+                            span: *span,
+                            what: "a recursion that does not get smaller".to_owned(),
+                            place: place_of(assigns),
+                            reason: reason.clone().into(),
+                        },
+                    );
+                    continue;
+                }
                 recursive.insert(
                     key,
                     Unmodeled {

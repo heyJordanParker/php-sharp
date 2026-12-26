@@ -1,0 +1,20 @@
+namespace Sharp.Data;
+
+public final class UpsertMatchBuilder<T : Object>
+{
+    internal List<QueryText> targets {
+        get;
+        private set;
+    } = [];
+
+    internal UpsertMatchBuilder() {}
+
+    public UpsertMatchBuilder<T> match<TValue>(
+        Expression<Function<TValue(T)>> target,
+        Expression<Function<TValue(T)>> source,
+    ) {
+        this.targets.add(target.text());
+
+        return this;
+    }
+}

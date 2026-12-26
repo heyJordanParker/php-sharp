@@ -25,6 +25,9 @@ use mago_analyzer::artifacts::LoweringInput;
 use mago_analyzer::code::IssueCode;
 use mago_analyzer::effects::EffectSummary;
 use mago_analyzer::effects::Effects;
+use mago_analyzer::effects::LibrarySummaries;
+use mago_analyzer::effects::groups::SolvedGroups;
+use mago_analyzer::effects::groups::SummaryName;
 use mago_analyzer::external::ExternalAnalysisSession;
 use mago_analyzer::external::Listing;
 use mago_codex::graph::strongly_connected_parts;
@@ -78,6 +81,7 @@ use mago_sharp_bridge::unit::encode;
 use mago_sharp_bridge::unit::key;
 use mago_sharp_bridge::unit::source_hash;
 use mago_sharp_bridge::unit::with_inputs;
+use mago_sharp_lean::KeptTranslation;
 use mago_sharp_lean::Reach;
 use mago_sharp_lean::Translation;
 use mago_sharp_lean::translate;
@@ -340,6 +344,32 @@ pub struct CompiledFiles {
     library: Library,
     /// The inputs every file's key reads beside its own, as the compile that wrote these computed the keys against.
     key_inputs: KeyInputs,
+    /// The text of each file of `files` for the law checker, by its name, so the next compile gives the checker that of
+    /// a file whose compiled code it keeps without analyzing the file again.
+    translations: BTreeMap<Vec<u8>, StoredTranslation>,
+}
+
+/// A file's [`KeptTranslation`], encoded, which holds while the file's key does and the answers to what its translation
+/// asked, as [`Reach::answers`] hashes them.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct StoredTranslation {
+    key: [u8; 16],
+    answers: [u8; 32],
+    bytes: Vec<u8>,
+}
+
+impl StoredTranslation {
+    fn read(&self) -> Option<Translation> {
+        bincode::serde::decode_from_slice::<KeptTranslation, _>(&self.bytes, bincode::config::standard())
+            .ok()
+            .map(|(kept, _)| kept.into())
+    }
+}
+
+/// The text for the law checker a compile translated of each file, with the hash of the answers its translation read.
+#[derive(Default)]
+struct Translated {
+    files: HashMap<FileId, (Arc<Translation>, [u8; 32])>,
 }
 
 /// How [`CompiledFiles`] records a [`Library`].
@@ -1583,6 +1613,7 @@ impl IncrementalAnalysisService {
         lowering.end();
 
         let forms_ahead = check.is_none().then(|| fingerprints.own.clone());
+        let mut translated = Translated::default();
         let refused = match check {
             Some(check) => self.check_laws(
                 check,
@@ -1598,6 +1629,7 @@ impl IncrementalAnalysisService {
                 &lowered_again,
                 &rechecked,
                 &mut lowerings,
+                &mut translated,
             )?,
             None => HashMap::default(),
         };
@@ -1719,6 +1751,7 @@ impl IncrementalAnalysisService {
             &stamps,
             &first_recorded,
             standard_library,
+            &translated,
         )?;
         write.end();
         if let Some((errors, lowered, forms)) = made_ahead {
@@ -1750,10 +1783,32 @@ impl IncrementalAnalysisService {
         lowered_again: &HashSet<FileId>,
         rechecked: &HashSet<FileId>,
         lowerings: &mut [Lowering],
+        made: &mut Translated,
     ) -> Result<HashMap<FileId, IssueCollection>, OrchestratorError> {
         let laws = Phase::start("laws");
-        let translated_only: Vec<&Arc<File>> =
-            files.iter().filter(|file| rechecked.contains(&file.id) && first.kept.contains_key(&file.id)).collect();
+        let mut stored = Vec::new();
+        let translated_only: Vec<&Arc<File>> = files
+            .iter()
+            .filter(|file| {
+                let Some((_, record)) = first.kept.get(&file.id).filter(|_| rechecked.contains(&file.id)) else {
+                    return false;
+                };
+                let held = first
+                    .folder
+                    .last
+                    .translations
+                    .get(file.name.as_ref())
+                    .filter(|held| held.key == record.key)
+                    .and_then(|held| {
+                        let translation = held.read()?;
+                        (reach.answers(translation.asked(), &self.codebase) == held.answers).then_some(translation)
+                    });
+                let translate = held.is_none();
+                stored.extend(held);
+
+                translate
+            })
+            .collect();
         let refusals = &first.errors;
         let effects = self.effects_over(declarations);
         let translation = Phase::start("translation");
@@ -1794,14 +1849,24 @@ impl IncrementalAnalysisService {
             }),
             "lowering read the codebase where the analysis it follows did not"
         );
-        let mut translations: Vec<Arc<Translation>> = library
-            .iter()
-            .chain(rest)
-            .filter_map(|file| first.lowered.get(&file.id))
-            .filter_map(|lowering| lowerings[*lowering].1.take())
-            .map(Arc::new)
-            .collect();
-        translations.extend(translated.into_iter().filter_map(Result::ok).map(Arc::new));
+        let mut translations: Vec<Arc<Translation>> = Vec::new();
+        for file in library.iter().chain(rest) {
+            if let Some(translation) = first.lowered.get(&file.id).and_then(|lowering| lowerings[*lowering].1.take()) {
+                let translation = Arc::new(translation);
+                let answers = reach.answers(translation.asked(), &self.codebase);
+                made.files.insert(file.id, (Arc::clone(&translation), answers));
+                translations.push(translation);
+            }
+        }
+        for (file, translation) in translated_only.iter().zip(translated) {
+            if let Ok(translation) = translation {
+                let translation = Arc::new(translation);
+                let answers = reach.answers(translation.asked(), &self.codebase);
+                made.files.insert(file.id, (Arc::clone(&translation), answers));
+                translations.push(translation);
+            }
+        }
+        translations.extend(stored.into_iter().map(Arc::new));
         // The codex's translations are the library's declarations a law takes, so only a law checked again reads them.
         if !rechecked.is_empty() {
             translations.extend(self.codex_translations()?);
@@ -2192,6 +2257,7 @@ impl IncrementalAnalysisService {
         stamps: &HashMap<PathId, Input>,
         recorded: &[Option<PathId>],
         standard_library: &Library,
+        translated: &Translated,
     ) -> Result<Compiled<Written>, OrchestratorError>
     where
         Written: Send,
@@ -2371,6 +2437,19 @@ impl IncrementalAnalysisService {
             let (file, compilation, record) = made?;
             match record {
                 Some(Record::Accepted(record)) => {
+                    let translation =
+                        match translated.files.get(&file.id) {
+                            Some((translation, answers)) => bincode::serde::encode_to_vec(
+                                KeptTranslation::from(translation.as_ref()),
+                                bincode::config::standard(),
+                            )
+                            .ok()
+                            .map(|bytes| StoredTranslation { key: record.key, answers: *answers, bytes }),
+                            None => {
+                                last.translations.get(file.name.as_ref()).filter(|held| held.key == record.key).cloned()
+                            }
+                        };
+                    next.translations.extend(translation.map(|translation| (file.name.to_vec(), translation)));
                     next.files.insert(file.name.to_vec(), record);
                 }
                 Some(Record::Refused(refusal)) => {
@@ -2571,19 +2650,25 @@ impl IncrementalAnalysisService {
         let from_body = self.declared_returns.keys().filter(|key| {
             self.codebase
                 .function_likes
-                .get(*key)
+                .get(key)
                 .is_some_and(|method| method.return_from_body.is_some() && method.return_type_metadata.is_some())
         });
-        for method in from_body {
-            let Some((_, method_file, _)) = self.declared(&declarations, *method) else {
+        let from_body: HashSet<_> = from_body.copied().collect();
+        let read = self
+            .native_symbol_references
+            .member_reads_of(&from_body)
+            .map(|(reader, method)| (method, ReferenceOrigin::Symbol(reader)));
+        let referenced = from_body
+            .iter()
+            .flat_map(|method| self.native_symbol_references.referrers_of(method).map(move |origin| (*method, origin)));
+        for (method, origin) in referenced.chain(read) {
+            let Some((_, method_file, _)) = self.declared(&declarations, method) else {
                 continue;
             };
-            for origin in self.native_symbol_references.referrers_of(method) {
-                if let Some(origin) = origin_file(self, &declarations, origin)
-                    && origin != method_file
-                {
-                    bodies.entry(origin).or_default().insert(method_file);
-                }
+            if let Some(origin) = origin_file(self, &declarations, origin)
+                && origin != method_file
+            {
+                bodies.entry(origin).or_default().insert(method_file);
             }
         }
         for (file_id, callee_files) in effects.callee_files(&self.codebase) {
@@ -2928,12 +3013,38 @@ impl IncrementalAnalysisService {
                 self.count(|work| work.summaries_read += unread);
                 let read: Vec<&Arc<[EffectSummary]>> =
                     states.par_iter().map(|(_, state)| state.effect_summaries.read(objects)).collect();
+                let names: Vec<SummaryName> = states
+                    .iter()
+                    .zip(&read)
+                    .flat_map(|((_, state), summaries)| {
+                        let file = *state.effect_summaries.id.as_bytes();
+                        (0..).take(summaries.len()).map(move |at| (file, at))
+                    })
+                    .collect();
                 let summaries: Vec<&EffectSummary> = read.into_iter().flat_map(|summaries| summaries.iter()).collect();
-                self.count(|work| work.solves += 1);
-                let effects = match self.library.as_deref() {
-                    Some(library) => Effects::solve_reaching(&self.codebase, &summaries, library),
-                    None => Effects::solve(&self.codebase, &summaries),
-                };
+                let mut held = self.solved_groups.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                let stored = held.take().or_else(|| {
+                    let store = store.as_ref()?;
+
+                    store.objects.read_blob(store.effect_groups?).ok().map(Arc::from)
+                });
+                // An answer that doesn't read is solved again.
+                let previous: SolvedGroups = stored
+                    .and_then(|bytes| bincode::serde::decode_from_slice(&bytes, bincode::config::standard()).ok())
+                    .map_or_else(SolvedGroups::default, |(groups, _)| groups);
+                let (effects, next, solved) = Effects::solve_changed(
+                    &self.codebase,
+                    &summaries,
+                    &names,
+                    self.library.as_deref().map(|library| -> &dyn LibrarySummaries { library }),
+                    previous,
+                );
+                // Held as the bytes the store writes, a tenth of what the answers take decoded.
+                *held = super::encode(&next).ok().map(Arc::from);
+                self.count(|work| {
+                    work.solves += 1;
+                    work.groups_solved += solved;
+                });
                 (name, effects)
             })
             .1
@@ -2972,7 +3083,7 @@ impl IncrementalAnalysisService {
         let mut forms = self.lowered_library_forms(refusing)?;
         forms.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
         let mut metadata = self.library_scan()?;
-        for (key, method) in &mut metadata.function_likes {
+        for (key, method) in metadata.function_likes.iter_mut() {
             if method.return_from_body.is_some()
                 && let Some(analyzed) = self.codebase.function_likes.get(key)
             {

@@ -901,16 +901,23 @@ fn declaring(context: &Context<'_, '_>, class: Word, method: Word) -> Option<Met
         .then_some(identifier)
 }
 
-/// What a call passes, in the order of the parameters of `method`: a named argument in its parameter's place, and a
-/// parameter left out as its default, when that is a plain value.
+/// What a call passes, in the order of the parameters of `method`: the value an extension member is called on first,
+/// then a named argument in its parameter's place, and a parameter left out as its default, when that is a plain value.
 fn passed<'ast, 'arena>(
     method: &FunctionLikeMetadata,
+    object: Option<&'ast Expression<'arena>>,
     arguments: &'ast [Argument<'arena>],
 ) -> Vec<Option<&'ast Expression<'arena>>> {
     let mut passed: Vec<Option<&Expression<'_>>> = vec![None; method.parameters.len().max(arguments.len())];
+    let receiver = object.filter(|_| method.flags.is_extension_method());
+    if let (Some(receiver), Some(slot)) = (receiver, passed.first_mut()) {
+        *slot = Some(receiver);
+    }
     for (place, argument) in arguments.iter().enumerate() {
         let place = match argument {
-            Argument::Positional(argument) if argument.ellipsis.is_none() => Some(place),
+            Argument::Positional(argument) if argument.ellipsis.is_none() => {
+                Some(place + usize::from(receiver.is_some()))
+            }
             Argument::Positional(_) => break,
             Argument::Named(argument) => {
                 method.parameters.iter().position(|parameter| bare(parameter.name.0).as_bytes() == argument.name.value)

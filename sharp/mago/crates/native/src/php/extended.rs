@@ -1,0 +1,126 @@
+//! The classes a program writes when one of its own extends a built-in class that sharp/runtime writes: PHP code that
+//! keeps the built-in object and passes each call on to it.
+
+use mago_syntax::cst::Expression;
+use mago_syntax::cst::Variable;
+
+use super::Body;
+use super::Declared;
+use super::Front;
+use super::boxed;
+use crate::front::Unsupported;
+use crate::mir;
+use crate::mir::Type;
+
+const ARRAY_OBJECT: &[u8] = include_bytes!("extended/array_object.php");
+const OBJECT_STORAGE: &[u8] = include_bytes!("extended/object_storage.php");
+const LISTS: &[u8] = include_bytes!("extended/lists.php");
+
+/// The name of each class written, in the order `WRITTEN` names the built-ins.
+const NAMED: [&[u8]; 5] =
+    [b"SharpArrayObject", b"SharpSplObjectStorage", b"SharpSplDoublyLinkedList", b"SharpSplStack", b"SharpSplQueue"];
+
+const WRITTEN: [(&[&[u8]], &[u8]); 3] = [
+    (&[b"ArrayObject"], ARRAY_OBJECT),
+    (&[b"SplObjectStorage"], OBJECT_STORAGE),
+    (&[b"SplDoublyLinkedList", b"SplStack", b"SplQueue"], LISTS),
+];
+
+fn is(name: &[u8], wanted: &[u8]) -> bool {
+    name.strip_prefix(b"\\").unwrap_or(name).eq_ignore_ascii_case(wanted)
+}
+
+/// The file of each built-in class that one of these classes extends.
+pub(super) fn sources(classes: &[Declared<'_>]) -> Vec<&'static [u8]> {
+    let extended = |names: &[&[u8]]| {
+        names.iter().any(|name| classes.iter().any(|class| class.parent.is_some_and(|parent| is(parent, name))))
+    };
+
+    WRITTEN.iter().filter(|(names, _)| extended(names)).map(|(_, source)| *source).collect()
+}
+
+/// Has each class that extends a built-in class extend the one written in its place, which is named `Sharp` before
+/// the built-in's name, so the built-in keeps its own.
+pub(super) fn adopt(classes: &mut [Declared<'_>]) {
+    for class in classes {
+        let Some(parent) = class.parent else {
+            continue;
+        };
+        let written = WRITTEN.iter().flat_map(|(names, _)| names.iter());
+        if let Some((_, named)) = written.zip(NAMED).find(|(name, _)| is(parent, name)) {
+            class.parent = Some(named);
+        }
+    }
+}
+
+/// The built-in's name, where the class is the one written in its place.
+pub(super) fn built_in_of(class: &[u8]) -> Option<&'static [u8]> {
+    let written = WRITTEN.iter().flat_map(|(names, _)| names.iter().copied());
+
+    written.zip(NAMED).find(|(_, named)| class == *named).map(|(name, _)| name)
+}
+
+impl Front<'_> {
+    /// `$object[$key] = $value` and `$object[] = $value` on a variable that holds an object, whose `offsetSet` takes
+    /// them, or none for any other target.
+    pub(super) fn object_written(
+        &mut self,
+        body: &mut Body,
+        target: &Expression<'_>,
+        value: &mir::Expression,
+    ) -> Result<Option<mir::Statement>, Unsupported> {
+        let (array, index) = match target {
+            Expression::ArrayAccess(access) => (access.array, Some(access.index)),
+            Expression::ArrayAppend(append) => (append.array, None),
+            _ => return Ok(None),
+        };
+        let Expression::Variable(Variable::Direct(variable)) = array else {
+            return Ok(None);
+        };
+        let held = body.names.get(variable.name).and_then(|local| body.locals.get(local.0));
+        if held != Some(&Type::Object) || !self.asks_entries() {
+            return Ok(None);
+        }
+        let (object, kind) = self.value(body, array)?;
+        let key = match index {
+            Some(index) => self.value_of(body, index, Type::Mixed)?,
+            None => mir::Expression::Null(Type::Mixed),
+        };
+        self.offsets(&[b"offsetset"]);
+        let passed = vec![boxed(kind, object), key, value.clone()];
+        let written = mir::Expression::Runtime("sharp_object_offset_set", Type::Mixed, passed);
+
+        Ok(Some(mir::Statement::Evaluate(written)))
+    }
+
+    /// Whether a `foreach` runs over an object whose class is PHP's `Iterator` or `IteratorAggregate`.
+    pub(super) fn iterated(&self, body: &Body, expression: &Expression<'_>) -> bool {
+        let Expression::Variable(Variable::Direct(variable)) = expression else {
+            return false;
+        };
+        let class = if variable.name == b"$this" {
+            Some(self.class)
+        } else {
+            body.names.get(variable.name).and_then(|local| body.classes.get(local.0).copied().flatten())
+        };
+
+        !self.script
+            && self.asks_entries()
+            && class.is_some_and(|class| {
+                let above = self.above(class);
+
+                above.iter().any(|name| {
+                    name.eq_ignore_ascii_case(b"Iterator") || name.eq_ignore_ascii_case(b"IteratorAggregate")
+                })
+            })
+    }
+
+    /// What the loop walks in place of the object.
+    pub(super) fn iterator_of(&mut self, object: mir::Expression) -> mir::Expression {
+        let methods: [&[u8]; 6] = [b"getiterator", b"rewind", b"valid", b"current", b"key", b"next"];
+        self.named.extend(methods.iter().map(|method| method.to_vec()));
+        self.raises = true;
+
+        mir::Expression::Runtime("sharp_iterator", Type::Mixed, vec![object])
+    }
+}

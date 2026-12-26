@@ -270,7 +270,7 @@ pub struct CodebaseMetadata {
     /// Map from a function/method identifier tuple `(scope_id, function_id)` to its metadata (`FunctionLikeMetadata`).
     /// `scope_id` is the FQCN for methods or often `Word::empty()` for global functions. Each copy of the codebase
     /// shares an entry until it changes it.
-    pub function_likes: StableMap<(Word, Word), Shared<FunctionLikeMetadata>>,
+    pub function_likes: crate::member_reads::FunctionLikes,
     /// Stores the kind (Class, Interface, etc.) for every known symbol FQCN.
     pub symbols: Symbols,
     /// Map from global constant FQN (`Word`) to its metadata (`ConstantMetadata`).
@@ -378,7 +378,7 @@ pub struct CodebaseMetadata {
 pub struct CodebaseEntries {
     class_likes: WordMap<Shared<ClassLikeMetadata>>,
     scanned_class_likes: WordMap<Shared<ClassLikeMetadata>>,
-    function_likes: StableMap<(Word, Word), Shared<FunctionLikeMetadata>>,
+    function_likes: crate::member_reads::FunctionLikes,
 }
 
 impl CodebaseEntries {
@@ -2087,6 +2087,27 @@ impl CodebaseMetadata {
         }
     }
 
+    /// The texts of the list an attribute's argument at `position`, or the one `name` names, writes, as
+    /// `additionalProperties: ["day"]` of `Index`. Empty for an argument the attribute leaves out.
+    #[must_use]
+    pub fn attribute_texts(&self, attribute: &AttributeMetadata, position: usize, name: &[u8]) -> Vec<String> {
+        let Some(ConstantExpression::Array(elements)) = attribute.argument(position, name) else {
+            return Vec::new();
+        };
+
+        elements
+            .iter()
+            .filter_map(|(_, element)| match element {
+                ConstantExpression::String(text) => Some(text.to_string()),
+                ConstantExpression::MemberRead(class, member, span) => self
+                    .member_value(*class, *member, *span)?
+                    .get_literal_string_value()
+                    .map(|text| String::from_utf8_lossy(text).into_owned()),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// Whether the attribute's argument at `position`, or the one `name` names, is `true`: the literal, or a class
     /// constant or a namespace's constant whose value it is, as `omitNull` of `Key(omitNull: true)` and of
     /// `Key(omitNull: Order.OMIT)` where `Order.OMIT` is `true`, spec sections 1 and 10.
@@ -3468,7 +3489,7 @@ impl CodebaseMetadata {
         let function_like_keys = self
             .function_likes
             .iter()
-            .filter(|(key, meta)| merged.function_likes.get(*key).is_some_and(|m| m.span == meta.span))
+            .filter(|(key, meta)| merged.function_likes.get(key).is_some_and(|m| m.span == meta.span))
             .map(|(key, _)| *key)
             .collect();
 
@@ -3587,7 +3608,7 @@ impl CodebaseMetadata {
         let empty = || CodebaseEntries {
             class_likes: WordMap::default(),
             scanned_class_likes: WordMap::default(),
-            function_likes: StableMap::default(),
+            function_likes: crate::member_reads::FunctionLikes::default(),
         };
         let mut named: HashSet<Word> = HashSet::default();
         let mut named_functions: HashSet<(Word, Word)> = HashSet::default();

@@ -57,6 +57,22 @@ fn round_keeps_the_places_it_is_asked_for_as_php_does() {
 }
 
 #[test]
+fn round_near_a_half_or_a_whole_number_checks_as_php_does() {
+    // PHP 8.5's own answers.
+    let cases: [(f64, i64, f64); 6] = [
+        (0.015, 2, 0.02),
+        (0.014_999_999_999_98, 2, 0.01),
+        (-0.001, 2, -0.0),
+        (1.999_999_999_999_999, 0, 2.0),
+        (-1.4, 0, -1.0),
+        (7.236_4, 2, 7.24),
+    ];
+    for (value, places, expected) in cases {
+        assert_eq!(round(value, places, RoundingMode::HalfAwayFromZero).to_bits(), expected.to_bits(), "{value}");
+    }
+}
+
+#[test]
 fn round_follows_each_mode() {
     let modes = [
         (RoundingMode::HalfAwayFromZero, 3.0, -3.0),

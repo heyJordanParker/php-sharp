@@ -11,13 +11,9 @@ import Sharp.Time.Date;
 import Sharp.Time.Instant;
 import Throwable;
 
-// A unit of work over a `Database`, as Entity Framework Core's `DbContext`: an app's context declares a property for each
-// of its tables, `public DbSet<User> users => this.set<User>();`, and a module binds it `scoped`. It tracks the entities
-// its sets add and read, and `saveChanges` writes what changed in one transaction.
 public class DbContext
 {
     private Map<string, EntityModel> models = [:];
-    // The tracked entities by their object id, in the order they were tracked.
     private Map<int, TrackedEntry> tracked = [:];
     private Map<string, Object> identity = [:];
     private ModelBuilder? built = null;
@@ -28,15 +24,11 @@ public class DbContext
         private List<Interceptor> interceptors = [],
     ) {}
 
-    // Declares what the attributes of the entity classes can't say, as query filters. It runs once, before the context's
-    // first statement.
     protected virtual void onModelCreating(ModelBuilder model) {}
 
-    // The set of the entities of class `T`, which names its table with `[Table]`.
     [EntityType]
     public DbSet<T> set<T : Object>() => new DbSet<T>(this, typeof(T));
 
-    // The tracked entities of class `T` that `saveChanges` will write.
     public List<EntityEntry<T>> entries<T : Object>()
     {
         this.detectChanges();
@@ -50,9 +42,6 @@ public class DbContext
     internal static List<EntityEntry<T>> entriesOf<T : Object>(List<TrackedEntry> entries, DbContext context) =>
         entries.filter(entry => entry.entity is T).map(entry => new EntityEntry<T>(entry, context));
 
-    // Writes every added, changed and removed entity in one transaction, one statement per row, and gives how many rows
-    // it wrote. It fills each key and foreign key. A refused row rolls everything back, and the context keeps its unsaved
-    // changes.
     public async int saveChanges()
     {
         if (Internal.scopeValue(this.interceptingKey()) != null) {
@@ -74,7 +63,6 @@ public class DbContext
         return await this.database.transaction(() => this.write());
     }
 
-    // `saveChanges` inside the transaction, where an interceptor or a rollback can see it.
     private async int write()
     {
         this.participate();
@@ -96,7 +84,6 @@ public class DbContext
         return written;
     }
 
-    // Runs each `DbTransactionInterceptor` before the commit, with what the transaction changed.
     internal async void committing(List<TrackedEntry> changes)
     {
         for (const interceptor of this.interceptors) {
@@ -112,14 +99,11 @@ public class DbContext
         this.open = null;
     }
 
-    // The key of the value that marks the calls an interceptor of this context makes.
     private string interceptingKey() => `intercepting.${global.spl_object_id(this)}`;
 
-    // The value a stored property of an entity holds.
     internal static Any? read(Property property, Object entity) =>
         Internal.readColumn(entity, property.declaringClass, property.name);
 
-    // Joins the open transaction, which puts back what the context held before it when the transaction rolls back.
     private void participate()
     {
         if (!this.database.inTransaction()) {
@@ -219,8 +203,6 @@ public class DbContext
         return loaded;
     }
 
-    // The rows of the query with the relations it includes, from one statement: each row holds a parent and one row of
-    // each included relation, and the rows of one parent become one entity whose list holds each of them.
     private async List<T> loadIncluding<T : Object>(Class<T> type, Query query)
     {
         const model = this.modelOf(type);
@@ -234,8 +216,6 @@ public class DbContext
         return this.included(model, type, joins, await this.database.query(sql, writer.values()), writer.dialect);
     }
 
-    // The entities `rows` hold, each with the relations of `joins` filled. A method of its own, as `Internal.fill` reads
-    // the code that calls it from the frame below its caller, which an awaiting method's is not.
     private List<T> included<T : Object>(
         EntityModel model,
         Class<T> type,
@@ -286,7 +266,6 @@ public class DbContext
         return loaded;
     }
 
-    // The join that loads the relation `name` of `model`, as the `position`th of its query.
     private IncludeJoin joinOf(EntityModel model, string name, int position)
     {
         const prefix = `i${position}_`;
@@ -321,7 +300,6 @@ public class DbContext
         );
     }
 
-    // The relation of `target` that the list `list` of `model` names.
     internal EntityRelation inverseOf(EntityModel model, EntityList list, EntityModel target) =>
         target.relations.firstOrNull(
             candidate => candidate.property.name == list.inverse,
@@ -329,7 +307,6 @@ public class DbContext
             `${DbContext.shortName(model.type)}.${list.property.name}: [InverseProperty] names ${DbContext.shortName(target.type)}.${list.inverse}, which is no relation.`,
         );
 
-    // The entity `row` holds, which the context tracks: the one it tracks already when it has read the key before.
     private T entityOf<T : Object>(EntityModel model, Class<T> type, Map<string, Any?> row, Dialect dialect)
     {
         const key = DbContext.identityKey(model, model.keys.map(column => this.readColumn(column, row, dialect)));
@@ -366,12 +343,28 @@ public class DbContext
         return !(await this.database.query(sql, writer.values())).isEmpty();
     }
 
-    // Writes each of `values` into the column its target names, in every row of the query, with one `UPDATE`.
     internal async int executeUpdate(Class<Object> type, Query query, List<QueryText> targets, List<QueryText> values)
     {
         query.checkWritable("executeUpdate");
         const model = this.modelOf(type);
         const writer = this.writer(query);
+        const written = this.assignments("executeUpdate", model, writer, targets, values);
+        List<string> assignments = [];
+        for (const name of written.keys()) {
+            assignments.add(`${name} = ${written.get(name)?.sql ?? ""}`);
+        }
+        const sql = `UPDATE ${model.table} SET ${assignments.join(", ")}${query.matching(model, writer)}`;
+
+        return await this.database.execute(sql, writer.values());
+    }
+
+    private Map<string, Clause> assignments(
+        string call,
+        EntityModel model,
+        QueryWriter writer,
+        List<QueryText> targets,
+        List<QueryText> values,
+    ) {
         List<string> columns = [];
         Map<string, List<int>> sets = [:];
         List<List<string>> paths = [];
@@ -383,10 +376,11 @@ public class DbContext
             }
             sets.set(path[0], [...(sets.get(path[0]) ?? []), index]);
         }
-        List<string> assignments = [];
+        Map<string, Clause> assignments = [:];
         for (const name of columns) {
+            const before = writer.values().count();
             const column = model.columns.firstOrNull(candidate => candidate.name == name);
-            string expression = name;
+            string expression = call == "executeUpsert" ? `${model.table}.${name}` : name;
             for (const index of sets.get(name) ?? []) {
                 const path = paths[index];
                 const value = values[index];
@@ -394,25 +388,193 @@ public class DbContext
                     expression = this.jsonSet(expression, path.slice(1), value, model, writer);
                 } else if (column != null && column.columnNames().count() > 1) {
                     const names = column.columnNames();
-                    const cells = this.cellsOfColumn(column, DbContext.captured(value, writer), writer.dialect);
+                    const cells = this.cellsOfColumn(column, DbContext.captured(call, value, writer), writer.dialect);
                     for (let position = 0; position < names.count(); position++) {
-                        assignments.add(`${names[position]} = ${writer.mark(cells[position])}`);
+                        const bound = writer.values().count();
+                        const mark = writer.mark(cells[position]);
+                        assignments.set(names[position], new Clause(mark, writer.values().slice(bound)));
                     }
                     expression = "";
                 } else if (column != null && column.isJson && DbContext.isCapture(value, writer)) {
-                    const cells = this.cellsOfColumn(column, DbContext.captured(value, writer), writer.dialect);
+                    const cells = this.cellsOfColumn(column, DbContext.captured(call, value, writer), writer.dialect);
                     expression = writer.mark(cells[0]);
                 } else {
                     expression = writer.write(value, model, model.table);
                 }
             }
             if (expression != "") {
-                assignments.add(`${name} = ${expression}`);
+                const bound = writer.values().slice(before);
+                assignments.set(name, new Clause(expression, bound));
             }
         }
-        const sql = `UPDATE ${model.table} SET ${assignments.join(", ")}${query.matching(model, writer)}`;
 
-        return await this.database.execute(sql, writer.values());
+        return assignments;
+    }
+
+    internal async int executeUpsert(
+        Class<Object> type,
+        Query query,
+        List<Object> rows,
+        List<QueryText> matched,
+        List<QueryText> targets,
+        List<QueryText> values,
+        bool isDoNothing,
+    ) {
+        query.checkUntouched("executeUpsert");
+        if (rows.isEmpty()) {
+            return 0;
+        }
+        this.participate();
+        const model = this.modelOf(type);
+        const dialect = this.dialect();
+        Map<string, List<string>> columns = [:];
+        Map<string, List<List<Any?>>> cells = [:];
+        for (const row of rows) {
+            List<string> names = [];
+            List<Any?> given = [];
+            const stored = this.cellsOf(model, row, dialect);
+            for (let position = 0; position < model.columns.count(); position++) {
+                const column = model.columns[position];
+                if (model.generated && column.isKey && (stored[position][0] == null || stored[position][0] == 0)) {
+                    continue;
+                }
+                names = [...names, ...column.columnNames()];
+                given = [...given, ...stored[position]];
+            }
+            const shape = names.join(", ");
+            columns.set(shape, names);
+            cells.set(shape, [...(cells.get(shape) ?? []), given]);
+        }
+        List<Upsert> statements = [];
+        const limit = dialect == Dialect.Sqlite ? 32766 : 65535;
+        for (const shape of columns.keys()) {
+            const names = columns.get(shape) ?? [];
+            const given = cells.get(shape) ?? [];
+            const writer = this.writer(query, qualifyRows: true);
+            const conflict = this.conflict(query, model, writer, names, matched, targets, values, isDoNothing);
+            const tail = conflict.clause;
+            const counted = dialect == Dialect.MySql && conflict.changes;
+            const keys = this.upsertKeys(model, dialect, matched);
+            const size = counted && conflict.moves ? 1 : global.intdiv(limit - tail.values.count(), names.count());
+            for (let first = 0; first < given.count(); first += size) {
+                const part = given.slice(first, global.min(first + size, given.count()));
+                const marks = `(${names.map(name => "?").join(", ")})`;
+                const insert = `INSERT INTO ${model.table} (${shape}) VALUES ${part.map(row => marks).join(", ")}`;
+                const statement = new Clause(`${insert}${tail.sql}`, [...part.flatMap(row => row), ...tail.values]);
+                const hidden = counted ? DbContext.hidden(model.table, names, keys, part, conflict.shown) : null;
+                statements.add(new Upsert(statement, counted ? part.count() : null, hidden));
+            }
+        }
+        if (statements.count() == 1 && statements[0].hidden == null) {
+            return await statements[0].run(this.database);
+        }
+
+        return await this.database.transaction(() => DbContext.upsertEach(this.database, statements));
+    }
+
+    private static async int upsertEach(Database database, List<Upsert> statements)
+    {
+        int written = 0;
+        for (const statement of statements) {
+            written += await statement.run(database);
+        }
+
+        return written;
+    }
+
+    private List<string> upsertKeys(EntityModel model, Dialect dialect, List<QueryText> matched) =>
+        matched.isEmpty()
+            ? model.keys.flatMap(column => column.columnNames())
+            : matched.map(target => target.template(dialect));
+
+    private static Clause? hidden(
+        string table,
+        List<string> names,
+        List<string> keys,
+        List<List<Any?>> rows,
+        Clause shown,
+    ) {
+        if (shown.sql == "" || !keys.all(key => names.contains(key))) {
+            return null;
+        }
+        List<string> selects = [];
+        List<Any?> bound = [];
+        for (const row of rows) {
+            const columns = selects.isEmpty() ? keys.map(key => `? AS ${key}`) : keys.map(key => "?");
+            selects.add(`SELECT ${columns.join(", ")}`);
+            bound = [...bound, ...keys.map(key => row[names.indexOf(key) ?? 0])];
+        }
+        const same = keys.map(key => `${table}.${key} = given.${key}`).join(" AND ");
+        const sql = `SELECT COUNT(*) FROM (${selects.join(" UNION ALL ")}) AS given JOIN ${table} ON ${same}`;
+
+        return new Clause(`${sql} WHERE (${shown.sql}) IS NOT TRUE FOR SHARE`, [...bound, ...shown.values]);
+    }
+
+    private Conflict conflict(
+        Query query,
+        EntityModel model,
+        QueryWriter writer,
+        List<string> names,
+        List<QueryText> matched,
+        List<QueryText> targets,
+        List<QueryText> values,
+        bool isDoNothing,
+    ) {
+        const keys = this.upsertKeys(model, writer.dialect, matched);
+        const isMySql = writer.dialect == Dialect.MySql;
+        Map<string, Clause> assignments = [:];
+        if (!isDoNothing && !targets.isEmpty()) {
+            assignments = this.assignments("executeUpsert", model, writer, targets, values);
+        } else if (!isDoNothing) {
+            const primary = model.keys.flatMap(column => column.columnNames());
+            for (const name of names) {
+                if (!keys.contains(name) && !primary.contains(name)) {
+                    assignments.set(name, new Clause(`excluded.${name}`));
+                }
+            }
+        }
+        const filtered = this.writer(query, qualifyRows: true);
+        const condition = filtered.filters(model, model.table).join(" AND ");
+        const columns = assignments.keys();
+        List<string> written = [];
+        List<Any?> bound = [];
+        if (!isMySql) {
+            const on = ` ON CONFLICT (${keys.join(", ")})`;
+            if (assignments.isEmpty()) {
+                return new Conflict(new Clause(`${on} DO NOTHING`));
+            }
+            for (const name of columns) {
+                const value = assignments.get(name) ?? new Clause(name);
+                written.add(`${name} = ${value.sql}`);
+                bound = [...bound, ...value.values];
+            }
+
+            const where = condition == "" ? "" : ` WHERE ${condition}`;
+
+            return new Conflict(
+                new Clause(`${on} DO UPDATE SET ${written.join(", ")}${where}`, [...bound, ...filtered.values()]),
+            );
+        }
+        const same = keys.map(name => `${model.table}.${name} <=> excluded.${name}`).join(" AND ");
+        written.add(`${keys[0]} = IF(${same}, ${model.table}.${keys[0]}, (SELECT 1 UNION SELECT 2))`);
+        const read = columns.filter(name => global.str_contains(condition, `${model.table}.${name}`));
+        for (const name of [...columns.filter(name => !read.contains(name)), ...read]) {
+            const value = assignments.get(name) ?? new Clause(name);
+            if (condition == "") {
+                written.add(`${name} = ${value.sql}`);
+                bound = [...bound, ...value.values];
+                continue;
+            }
+            written.add(`${name} = IF(${condition}, ${value.sql}, ${model.table}.${name})`);
+            bound = [...bound, ...filtered.values(), ...value.values];
+        }
+
+        return new Conflict(
+            new Clause(` AS excluded ON DUPLICATE KEY UPDATE ${written.join(", ")}`, bound),
+            changes: !assignments.isEmpty(),
+            shown: new Clause(condition, filtered.values()),
+            moves: !read.isEmpty(),
+        );
     }
 
     internal async int executeDelete(Class<Object> type, Query query)
@@ -425,12 +587,10 @@ public class DbContext
         return await this.database.execute(sql, writer.values());
     }
 
-    // Whether `value` is one captured value and nothing computed from it.
     private static bool isCapture(QueryText value, QueryWriter writer) =>
         global.preg_match("/^\\x01v\\d+;$/", value.template(writer.dialect)) == 1;
 
-    // The captured value a `set` writes into several columns, which the database can't compute there.
-    private static Any? captured(QueryText value, QueryWriter writer)
+    private static Any? captured(string call, QueryText value, QueryWriter writer)
     {
         const template = value.template(writer.dialect);
         if (template == "NULL") {
@@ -438,20 +598,19 @@ public class DbContext
         }
         if (!DbContext.isCapture(value, writer)) {
             throw new ArgumentException(
-                "DbSet.executeUpdate: a column stored in several columns takes a value computed before the query.",
+                `DbSet.${call}: a column stored in several columns takes a value computed before the query.`,
             );
         }
 
         return value.values[global.intval(global.substr(template, 2, -1))];
     }
 
-    // `column` with the field at `path` inside its JSON set to `value`.
     private string jsonSet(string column, List<string> path, QueryText value, EntityModel model, QueryWriter writer)
     {
         const isCapture = DbContext.isCapture(value, writer);
         string written = "";
         if (isCapture) {
-            written = writer.json(DbContext.captured(value, writer));
+            written = writer.json(DbContext.captured("executeUpdate", value, writer));
         } else {
             written = writer.write(value, model, model.table);
         }
@@ -469,9 +628,9 @@ public class DbContext
         return `json_set(${column}, '$.${path.join(".")}', ${isCapture ? `json(${written})` : written})`;
     }
 
-    private QueryWriter writer(Query query) => new QueryWriter(this.dialect(), this, query.ignored);
+    private QueryWriter writer(Query query, bool qualifyRows = false) =>
+        new QueryWriter(this.dialect(), this, query.ignored, qualifyRows);
 
-    // The query filters of the entity class `type`, without the ones `ignored` names, with their values as they are now.
     internal List<QueryText> filtersOf(Class<Any?> type, List<Object> ignored)
     {
         const filters = this.model().filters.get(type.name()) ?? [];
@@ -506,7 +665,6 @@ public class DbContext
         return model;
     }
 
-    // The model of the entity class `name`, which a relation of `from`, or of an entity it reaches, points at.
     internal EntityModel modelNamed(string name, EntityModel from)
     {
         List<EntityModel> reached = [from];
@@ -532,7 +690,6 @@ public class DbContext
             ? Dialect.MySql
             : this.database is PostgresDatabase ? Dialect.Postgres : Dialect.Sqlite;
 
-    // Marks each read or saved entity whose columns differ from what they held then as modified.
     private void detectChanges()
     {
         const dialect = this.dialect();
@@ -546,7 +703,6 @@ public class DbContext
         }
     }
 
-    // Whether a relation of `entry` points at an entity no row holds yet, whose key the save gives.
     private bool pointsAtNew(TrackedEntry entry)
     {
         for (const relation of entry.model.relations) {
@@ -559,7 +715,6 @@ public class DbContext
         return false;
     }
 
-    // The cells of each column of the entity, a foreign key as the entity its relation holds gives it.
     private List<List<Any?>> cellsOf(EntityModel model, Object entity, Dialect dialect)
     {
         List<List<Any?>> cells = [];
@@ -575,7 +730,6 @@ public class DbContext
         return cells;
     }
 
-    // The statements of the changes, each insert after the inserts of the entities it points at.
     private List<Step> plan(Dialect dialect)
     {
         const entries = this.tracked.values();
@@ -627,6 +781,7 @@ public class DbContext
                         `DELETE FROM ${entry.model.table} WHERE ${DbContext.keyTest(entry.model)}`,
                         this.readKey(entry, dialect),
                         [],
+                        [],
                     ),
                 );
             }
@@ -635,7 +790,6 @@ public class DbContext
         return plan.steps;
     }
 
-    // Plans the insert of `entry` after those of the new entities it points at.
     private void insert(TrackedEntry entry, SavePlan plan, Dialect dialect)
     {
         if (plan.inserts.has(entry.id)) {
@@ -680,8 +834,6 @@ public class DbContext
         plan.steps.add(step);
     }
 
-    // The step of `entry`, whose values are the cells of the columns at `positions`, where the key of an entity that an
-    // earlier insert saves is read when the step runs.
     private Step step(
         TrackedEntry entry,
         StepKind kind,
@@ -707,10 +859,9 @@ public class DbContext
             }
         }
 
-        return new Step(entry, kind, sql, values, binds);
+        return new Step(entry, kind, sql, values, binds, cells);
     }
 
-    // Runs the statements in order, where only the database is reachable.
     private static async int run(Database database, List<Step> steps, Dialect dialect)
     {
         int written = 0;
@@ -746,7 +897,6 @@ public class DbContext
         return written;
     }
 
-    // Gives each inserted entity its key, and each entity its foreign keys.
     private void fill(List<Step> steps)
     {
         for (const step of steps) {
@@ -775,13 +925,11 @@ public class DbContext
 
     private static int asInt(Any? value) => value is int number ? number : global.intval(value);
 
-    // The entity `relation` of `entity` points at, or null when it points at none.
     private Object? relatedOf(Object entity, EntityRelation relation) =>
         relation.property.isInitialized(entity) && DbContext.read(relation.property, entity) is Object related
             ? related
             : null;
 
-    // Takes each saved entity into the state a read one is in, and forgets each deleted one.
     private void settle(List<Step> steps)
     {
         const dialect = this.dialect();
@@ -798,7 +946,9 @@ public class DbContext
                 continue;
             }
             entry.state = EntityState.Unchanged;
-            entry.original = this.cellsOf(entry.model, entry.entity, dialect);
+            entry.original = step.kind == StepKind.Update && step.binds.isEmpty()
+                ? step.cells
+                : this.cellsOf(entry.model, entry.entity, dialect);
             this.identity.set(key, entry.entity);
         }
     }
@@ -806,7 +956,6 @@ public class DbContext
     private static string identityKey(EntityModel model, List<Any?> key) =>
         model.table + "#" + (global.json_encode(key) as string ?? "");
 
-    // The key of the entity `relation` of `entity` points at, or else its foreign key property.
     private Any? keyOf(Object entity, EntityRelation relation)
     {
         const related = this.relatedOf(entity, relation);
@@ -821,7 +970,6 @@ public class DbContext
             : null;
     }
 
-    // The cells of the entity's key columns, in the order of the key's column names.
     private List<Any?> readKey(TrackedEntry entry, Dialect dialect) =>
         entry.model.keys.flatMap(column => this.cellsOfColumn(
             column,
@@ -829,7 +977,6 @@ public class DbContext
             dialect,
         ));
 
-    // The condition that picks the row of a key, as `a = ? AND b = ?`.
     private static string keyTest(EntityModel model) =>
         model
             .keys
@@ -837,8 +984,6 @@ public class DbContext
             .map(name => `${name} = ?`)
             .join(" AND ");
 
-    // The cells a column holds `value` as: one, one for each field of a struct, or the case's key and one for each field
-    // of a family.
     private List<Any?> cellsOfColumn(EntityColumn column, Any? value, Dialect dialect)
     {
         if (column.isJson) {
@@ -927,7 +1072,6 @@ public class DbContext
         return entity;
     }
 
-    // The value of the column the entry's property `property` is stored in, as `cells` hold it.
     internal Any? valueOf(EntityModel model, int position, List<List<Any?>> cells)
     {
         const column = model.columns[position];
@@ -943,7 +1087,6 @@ public class DbContext
     internal List<List<Any?>> currentCells(TrackedEntry entry) =>
         this.cellsOf(entry.model, entry.entity, this.dialect());
 
-    // The value of `column` in `row`, as the property's type holds it.
     private Any? readColumn(EntityColumn column, Map<string, Any?> row, Dialect dialect)
     {
         const bare = column.type.isNullable() ? column.type.nonNullable() : column.type;
@@ -1010,8 +1153,6 @@ public class DbContext
         return type.parse(cell).unwrap();
     }
 
-    // An `Instant` as a column holds it: fixed-width ISO 8601 text in UTC, and for MySQL's DATETIME(6) the same without
-    // the `T` and `Z`.
     internal static string instantText(Instant instant, Dialect dialect)
     {
         const iso = global.substr(instant.toString(), 0, 19);
@@ -1022,8 +1163,6 @@ public class DbContext
             : `${iso}.${micros}Z`;
     }
 
-    // The ISO 8601 text of a column's `Instant` as MySQL ("2026-10-22 18:30:00.000000") and PostgreSQL
-    // ("2026-10-22 18:30:00+00") give it, which `Instant.parse` reads.
     private static string isoOf(string text)
     {
         const spaced = global.preg_replace("/^(\\d{4}-\\d{2}-\\d{2}) /", "$1T", text) as string ?? text;
@@ -1037,7 +1176,6 @@ public class DbContext
     private static string columnOf(EntityModel model, string property) =>
         model.columns.firstOrNull(column => column.property.name == property)?.name ?? property;
 
-    // The class name without its namespace, as the messages write it.
     internal static string shortName(Class<Any?> type)
     {
         const name = type.name();
@@ -1045,7 +1183,6 @@ public class DbContext
         return global.substr(name, (global.strrpos(name, ".") as int ?? -1) + 1);
     }
 
-    // The error for a row the database refused, which names the entity and the constraint it broke.
     private static SaveChangesError refusal(EntityModel model, Throwable failure)
     {
         const name = DbContext.shortName(model.type);

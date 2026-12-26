@@ -33,6 +33,7 @@ mod pack;
 mod parse;
 mod pcre;
 mod process;
+mod random;
 mod resource;
 mod scope;
 mod shared;
