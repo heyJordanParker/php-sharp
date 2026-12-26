@@ -23,6 +23,7 @@ const PRIORITY_QUEUE: &[u8] = include_bytes!("extended/priority_queue.php");
 const DATE_TIME: &[u8] = include_bytes!("extended/date_time.php");
 const DATE_ZONE: &[u8] = include_bytes!("extended/date_zone.php");
 const DATE_INTERVAL: &[u8] = include_bytes!("extended/date_interval.php");
+const DATE_PERIOD: &[u8] = include_bytes!("extended/date_period.php");
 
 /// The name of each class written, in the order `WRITTEN` names the built-ins.
 const NAMED: [&[u8]; 17] = [
@@ -63,13 +64,18 @@ fn is(name: &[u8], wanted: &[u8]) -> bool {
     name.strip_prefix(b"\\").unwrap_or(name).eq_ignore_ascii_case(wanted)
 }
 
-/// The file of each built-in class that one of these classes extends.
-pub(super) fn sources(classes: &[Declared<'_>]) -> Vec<&'static [u8]> {
+/// The file of each built-in class that one of these classes extends, and of `DatePeriod`, which is PHP code whole,
+/// where one of the program's files names it.
+pub(super) fn sources(classes: &[Declared<'_>], written: &[(&str, &[u8])]) -> Vec<&'static [u8]> {
     let extended = |names: &[&[u8]]| {
         names.iter().any(|name| classes.iter().any(|class| class.parent.is_some_and(|parent| is(parent, name))))
     };
 
-    WRITTEN.iter().filter(|(names, _)| extended(names)).map(|(_, source)| *source).collect()
+    let period =
+        written.iter().any(|(_, source)| source.windows(10).any(|word| word.eq_ignore_ascii_case(b"DatePeriod")));
+    let extended = WRITTEN.iter().filter(|(names, _)| extended(names)).map(|(_, source)| *source);
+
+    extended.chain(period.then_some(DATE_PERIOD)).collect()
 }
 
 /// Has each class that extends a built-in class extend the one written in its place, which is named `Sharp` before
@@ -91,6 +97,11 @@ pub(super) fn built_in_of(class: &[u8]) -> Option<&'static [u8]> {
     let written = WRITTEN.iter().flat_map(|(names, _)| names.iter().copied());
 
     written.zip(NAMED).find(|(_, named)| class == *named).map(|(name, _)| name)
+}
+
+/// Whether the class is PHP code that stands for a built-in class, which a text declares where no program compiled it.
+pub(super) fn stands_for_built_in(class: &[u8]) -> bool {
+    built_in_of(class).is_some() || matches!(class, b"DatePeriod" | b"SharpDatePeriodIterator")
 }
 
 impl Front<'_> {

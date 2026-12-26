@@ -3802,3 +3802,120 @@ final class Shop extends \App\Days\Week
 
     Ok(())
 }
+
+/// The line PHP 8.5 prints for the same code.
+#[test]
+fn a_compiled_package_walks_the_dates_of_a_period_and_catches_its_errors() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br#"<?php
+namespace App;
+
+final class Periods
+{
+    public static function run(int $turns): string
+    {
+        $utc = new \DateTimeZone('UTC');
+        $start = new \DateTime('2024-01-30 10:00', $utc);
+        $day = new \DateInterval('P1D');
+        $seen = '';
+        $walk = new \DatePeriod($start, $day, 2);
+        foreach ($walk as $date) {
+            $seen .= $date->format('m-d') . ',';
+        }
+        $end = new \DateTimeImmutable('2024-02-02 10:00', $utc);
+        $first = new \DateTimeImmutable('2024-01-30 10:00', $utc);
+        $between = new \DatePeriod($first, $day, $end, \DatePeriod::EXCLUDE_START_DATE);
+        foreach ($between as $date) {
+            $seen .= $date->format('d') . ',';
+        }
+        try {
+            new \DatePeriod($start, $day, 0);
+        } catch (\Exception $e) {
+            $seen .= $e->getMessage() . '|';
+        }
+        try {
+            \DatePeriod::createFromISO8601String('nonsense');
+        } catch (\Exception $e) {
+            $seen .= $e->getMessage() . '|';
+        }
+        try {
+            \DatePeriod::createFromISO8601String('2012-07-01T00:00:00Z/P7D');
+        } catch (\Exception $e) {
+            $seen .= $e->getMessage() . '|';
+        }
+        try {
+            \DatePeriod::createFromISO8601String('R2/P7D');
+        } catch (\Exception $e) {
+            $seen .= $e->getMessage() . '|';
+        }
+
+        return $seen;
+    }
+}
+"#;
+    let text = Expression::Call(FunctionId(1), vec![int(1)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) =
+        mago_native::php::lower(&[("Periods.php", &source[..])], b"App\\Periods", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    assert_eq!(
+        String::from_utf8(output.stdout)?,
+        "01-30,01-31,02-01,31,01,DatePeriod::__construct(): Recurrence count must be greater or equal to 1 and lower than 2147483640|Unknown or bad format (nonsense)|DatePeriod::createFromISO8601String(): ISO interval must contain an end date or a recurrence count, \"2012-07-01T00:00:00Z/P7D\" given|DatePeriod::createFromISO8601String(): ISO interval must contain a start date, \"R2/P7D\" given|\n"
+    );
+
+    Ok(())
+}
+
+/// The line PHP 8.5 prints for the same code.
+#[test]
+fn a_compiled_package_extends_the_date_classes() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br"<?php
+namespace App;
+
+final class Day extends \DateTime
+{
+    public function tomorrow(): string { $next = clone $this; $next->modify('+1 day'); return $next->format('d'); }
+}
+final class Fixed extends \DateTimeImmutable
+{
+}
+final class Zone extends \DateTimeZone
+{
+}
+final class Span extends \DateInterval
+{
+}
+final class Days
+{
+    public static function run(int $turns): string
+    {
+        $zone = new Zone('Europe/Sofia');
+        $day = new Day('2024-03-05 10:00', $zone);
+        $fixed = new Fixed('2024-03-05 10:00', $zone);
+        $span = new Span('P2D');
+        $seen = $day->format('d T') . ' ' . $day->tomorrow() . ' ' . $day->format('d') . ' ';
+        $day->add($span);
+        $seen .= $day->format('d') . ' ' . $fixed->add($span)->format('d') . ' ' . $fixed->format('d') . ' ';
+        $seen .= $zone->getName() . ' ' . $span->format('%a');
+
+        return $seen;
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(1)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) = mago_native::php::lower(&[("Days.php", &source[..])], b"App\\Days", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    assert_eq!(String::from_utf8(output.stdout)?, "05 EET 06 05 07 07 05 Europe/Sofia (unknown)\n");
+
+    Ok(())
+}

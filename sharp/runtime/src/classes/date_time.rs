@@ -20,6 +20,7 @@ use crate::mixed::Mixed;
 use crate::names;
 use crate::names::BuiltIn;
 use crate::names::Words;
+use crate::shared;
 use crate::value::Key;
 use crate::value::Reference;
 use crate::value::Table;
@@ -333,6 +334,22 @@ fn read(time: *mut c_void) -> Read {
 
 fn zone_object(zone: *mut c_void) -> Mixed {
     Mixed::Object(Reference::built_in(&ZONE_TABLE, Moment::new(zone)))
+}
+
+/// `clone` of a date or an interval that a built-in class written in PHP holds, as compiled code calls it.
+///
+/// # Safety
+///
+/// `value` points at the words of a value, which the call borrows.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_date_copy(value: *const Words) -> Words {
+    // SAFETY: the caller's contract above.
+    let value = unsafe { shared::read(value) };
+    let Mixed::Object(object) = &value else {
+        return Words::new(value);
+    };
+
+    Words::new(cloned(object).unwrap_or(value))
 }
 
 /// timelib's zone of a value that is a `DateTimeZone`, which lives as long as the value does.

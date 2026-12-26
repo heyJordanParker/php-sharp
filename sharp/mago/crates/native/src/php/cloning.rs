@@ -3,6 +3,7 @@
 use mago_syntax::cst::Clone;
 use mago_syntax::cst::Expression;
 
+use super::BUILT_IN;
 use super::Body;
 use super::Front;
 use super::Value;
@@ -26,8 +27,14 @@ impl Front<'_> {
     /// A copy of the object, on which the class's `__clone` then runs. Where other classes extend the object's, or it is
     /// an interface, the copy is of the class the object has when the program runs.
     pub(super) fn copied(&mut self, body: &mut Body, object: &Expression<'_>) -> Result<Value, Unsupported> {
-        let (value, _) = self.value(body, object)?;
+        let (value, kind) = self.value(body, object)?;
         let Some(class) = self.class_of(body, &value) else {
+            // A built-in class written in PHP copies the date or the interval it holds, which the runtime does.
+            if self.classes[self.class].file == BUILT_IN {
+                let held = vec![boxed(kind, value)];
+
+                return Ok((mir::Expression::Runtime("sharp_date_copy", Type::Mixed, held), Type::Mixed));
+            }
             return self.refuse(object, "A `clone` of a value of no known class");
         };
         let mut classes: Vec<usize> = (0..self.classes.len())
