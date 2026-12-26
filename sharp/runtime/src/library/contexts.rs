@@ -138,14 +138,24 @@ fn set_options(
 fn set_params(held: &mut Context, params: &Array, function: &str) -> Result<(), (&'static [u8], String)> {
     if let Some(callback) = params.get(&key(b"notification")) {
         if !names::is_callable(&callback) {
+            let text = |held: &Mixed| String::from_utf8_lossy(&bytes(held)).into_owned();
             let why = match &callback {
                 Mixed::String(name) => {
                     format!("function \"{}\" not found or invalid function name", String::from_utf8_lossy(name))
                 }
+                Mixed::Array(pair) => match pair.get(&Key::Word(0)) {
+                    Some(Mixed::String(class)) if !names::is_class(&class) => {
+                        format!("class \"{}\" not found", text(&Mixed::String(class)))
+                    }
+                    _ => "array callback is not valid".to_owned(),
+                },
                 _ => "no array or string was given".to_owned(),
             };
-            let why =
-                format!("{function}(): Argument #1 ($options) must be an array with valid callbacks as values, {why}");
+            // PHP names the first parameter of the function that was called.
+            let parameter = if function.ends_with("create") { "options" } else { "context" };
+            let why = format!(
+                "{function}(): Argument #1 (${parameter}) must be an array with valid callbacks as values, {why}"
+            );
 
             return Err((b"TypeError", why));
         }
