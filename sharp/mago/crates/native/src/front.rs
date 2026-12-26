@@ -7595,6 +7595,9 @@ impl<'program, 'check> Front<'program, 'check> {
                 if let Some(value) = self.computed(body, expression, access)? {
                     return Ok(value);
                 }
+                if let Some(value) = self.contains_value(body, access)? {
+                    return Ok(value);
+                }
                 let value = self.case(body, expression, access).or_else(|| match self.static_field(body, access) {
                     // The checker may know what a static holds here, which another write can change.
                     Some(_) => None,
@@ -10455,6 +10458,50 @@ impl<'program, 'check> Front<'program, 'check> {
         let allocated = mir::Expression::Allocate(class);
 
         Ok(mir::Expression::Initialize(Box::new(allocated), class, values))
+    }
+
+    /// `list.contains` as a value, which tests the `List` as it is when the value is made, or none for another member.
+    fn contains_value(
+        &self,
+        body: &mut Body<'_>,
+        access: &PropertyAccess<'_>,
+    ) -> Result<Option<mir::Expression>, Unsupported> {
+        let ClassLikeMemberSelector::Identifier(name) = &access.property else {
+            return Ok(None);
+        };
+        if name.value != b"contains" || !self.is_list(body, access.object) {
+            return Ok(None);
+        }
+        let element = self.element_of(body, access.object)?;
+        let symbol = match element {
+            Type::Int => "sharp_list_has_int",
+            Type::Float => "sharp_list_has_float",
+            Type::Bool => "sharp_list_has_bool",
+            Type::Text => "sharp_list_has_text",
+            _ => return Ok(None),
+        };
+        let list = Type::List(element.element());
+        let kind = function_type((vec![element], Some(Type::Bool)));
+        let number = body.tables.number_function();
+        let class = body.tables.add_class(b"lambda", vec![list], Some(number));
+        let [object, sought] = [0, 1].map(mir::Local);
+        let held = mir::Expression::Field(Box::new(mir::Expression::Local(object)), class, 0);
+        let found = mir::Expression::Runtime(symbol, Type::Bool, vec![held, mir::Expression::Local(sought)]);
+        body.tables.write_function(
+            number,
+            mir::Function {
+                name: b"lambda".to_vec(),
+                parameters: 2,
+                locals: vec![kind, element],
+                returns: Some(Type::Bool),
+                asynchronous: false,
+                yields: None,
+                body: vec![mir::Statement::Return(Some(found))],
+            },
+        );
+        let values = vec![(0, self.expression(body, access.object)?)];
+
+        Ok(Some(mir::Expression::Initialize(Box::new(mir::Expression::Allocate(class)), class, values)))
     }
 
     /// The interfaces `instance`, a class or an interface, is or implements.
