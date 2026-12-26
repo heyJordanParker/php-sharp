@@ -193,7 +193,9 @@ fn entity_problems(context: &Context<'_, '_>, class: &ClassLikeMetadata) -> Vec<
             class.properties.iter().find(|(candidate, _)| property_name(candidate).as_bytes() == column).and_then(
                 |(_, candidate)| candidate.type_metadata.as_ref().map(|metadata| (&metadata.type_union, candidate)),
             );
-        let key_type = target
+        let key_type = codebase
+            .table_class(target)
+            .unwrap_or(target)
             .properties
             .iter()
             .find(|(_, candidate)| !candidate.flags.is_static() && candidate.has_attribute(codebase, word(ENTITY_KEY)))

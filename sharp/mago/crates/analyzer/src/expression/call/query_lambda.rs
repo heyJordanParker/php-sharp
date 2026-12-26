@@ -1336,7 +1336,7 @@ impl<'codebase, 'arena> Translator<'codebase, '_, 'arena> {
         let codebase = self.codebase;
         let table_class = codebase.table_class(class).unwrap_or(class);
         let name = self.class_attribute_text(table_class, ENTITY_PRIMARY_KEY).or_else(|| {
-            class
+            table_class
                 .properties
                 .iter()
                 .find(|(_, property)| property.has_attribute(codebase, word(ENTITY_KEY)))
