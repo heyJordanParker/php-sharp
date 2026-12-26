@@ -237,7 +237,7 @@ jobs:
             /sharp/docker/Dockerfile
             /sharp/docker/tools/Dockerfile
             /sharp/docker/runtime/configure-options
-            /sharp/engine-deps/curl-8.11.1.tar.xz
+            /sharp/engine-deps/curl-8.24.0.tar.xz
             /sharp/engine-deps/libzip-1.11.2.tar.xz
             /sharp/engine-deps/onig-6.9.10.tar.gz
             /sharp/engine-deps/postgresql-17.12.tar.bz2
@@ -523,7 +523,7 @@ jobs:
             /rust-toolchain.toml
             /sharp/bin/
             /sharp/docker/runtime/configure-options
-            /sharp/engine-deps/curl-8.11.1.tar.xz
+            /sharp/engine-deps/curl-8.24.0.tar.xz
             /sharp/engine-deps/libzip-1.11.2.tar.xz
             /sharp/engine-deps/onig-6.9.10.tar.gz
             /sharp/engine-deps/postgresql-17.12.tar.bz2
