@@ -936,7 +936,7 @@ impl Translator<'_, '_> {
                 }
                 EnumCaseItem::Backed(item) => {
                     lines.push(format!("  | protected {}", names::identifier(name.value)));
-                    values.push((names::identifier(name.value), body.value(item.value)));
+                    values.push((names::identifier(name.value), String::new()));
                 }
                 EnumCaseItem::Unit(_) => lines.push(format!("  | protected {}", names::identifier(name.value))),
             }
@@ -1168,7 +1168,24 @@ impl Translator<'_, '_> {
         let mut body = Body::new(self.checked, self.reach, full, short.clone());
         let implementers = self.reach.implementers(full).unwrap_or_default();
         let lines = if implementers.is_empty() {
-            vec![format!("protected abbrev {lean} : Type := Interface \"{lean}\"")]
+            let mut properties: Vec<(String, String)> = interface
+                .members
+                .iter()
+                .filter_map(|member| {
+                    let ClassLikeMember::Property(property) = member else {
+                        return None;
+                    };
+                    let name = String::from_utf8_lossy(property.first_variable().name).trim_start_matches('$').to_owned();
+                    let r#type = body.r#type(property.hint()?);
+                    Some((name, r#type))
+                })
+                .collect();
+            properties.sort();
+            let selectors: String = properties
+                .iter()
+                .map(|(name, r#type)| format!(" ({} {type})", names::member(&lean, name.as_bytes())))
+                .collect();
+            vec![format!("(declare-datatype {lean} ((«mk».{lean}{selectors})))")]
         } else {
             let mut constructors = vec![format!("protected inductive {lean} where")];
             for implementer in implementers {
@@ -1239,10 +1256,7 @@ impl Translator<'_, '_> {
             }
 
             let interface = body.class_type(span, parent);
-            coercions.push(format!(
-                "protected instance {lean}.«$coe{}» : Coe {lean} {interface} := ⟨upcast⟩",
-                coerced.len()
-            ));
+            coercions.push(format!(";as {lean} {interface}"));
             coerced.push(parent);
         }
 
