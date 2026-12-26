@@ -9,9 +9,9 @@ The language owner, 12-26, quoting the proposal of a program that keeps agents r
 > Submit this to the php# board & get it triaged, shaped, modeled.
 
 - "own a terminal": a PHP# program starts Claude Code in one, reads it, writes to it and resizes it.
-- "version 1 waits": every step that program takes has a call here. Its builder compared them with its working prototype.
+- "version 1 waits": every step of that program has a call here, as its builder checked.
 
-His words on 12-25: "also submit the request to php# as we plan this".
+On 12-25: "also submit the request to php# as we plan this".
 
 ## Related requests
 
@@ -47,15 +47,15 @@ Agents keep working when the program around them crashes.
 
 ## Solution
 
-Three things, each .NET's or Rust's: a terminal that a program opens and starts another one in, the bytes of the program's own console, and sockets whose local kind carries a terminal along.
+A terminal that a program opens and starts another one in, the bytes of its own console, and sockets whose local kind carries a terminal along.
 
 ## Ways
 
-A terminal and the program in it are two things, as in .NET. [ways.md](ways.md) holds Bun's shape, which made them one, and C's.
+[ways.md](ways.md) compares .NET's shape, which is chosen, with Bun's and C's.
 
 ## User's perspective
 
-- **They can** run any program that needs a terminal, show it in their own, serve it to others, hand it to another process, and test the code that does so.
+- **They can** run any program that needs a terminal, show it in their own, hand it to another process, and test the code that does so.
 - **Stays:** `Process.run`, `Process.start` and all of `ChildProcess`.
 - **They give up** nothing.
 
@@ -64,11 +64,11 @@ A terminal and the program in it are two things, as in .NET. [ways.md](ways.md) 
 A holder starts agents and keeps them. [holder.md](holder.md) has it whole.
 
 ```sharp
-private async void start(UnixConnection builder, Ask ask)
+private async void start(UnixStream builder, Ask ask)
 {
     using terminal = this.process.openTerminal(new TerminalSize(100, 30));
     const claude = this.process.startInTerminal(terminal, "claude", directory: ask.directory);
-    await builder.send(`${claude.id}`, terminal);
+    await builder.send(`${claude.id}\n`.toBytes(), terminal);
 
     while (await terminal.read() is Bytes output) {
         await this.show(ask.id, output);
@@ -79,16 +79,14 @@ private async void start(UnixConnection builder, Ask ask)
 The builder keeps the copy it got. When the holder crashes, it sends that copy to the next one, which reads on. It asks Claude Code to draw its screen again:
 
 ```sharp
-using message = await builder.receive();
-if (message?.terminal is Terminal terminal) {
-    this.process.open(message.text.toInt()).signal(PosixSignal.SIGCONT);
-    await terminal.write("continue\r".toBytes());
-}
+const kept = await this.keptBy(builder);
+this.process.open(kept.id).signal(PosixSignal.SIGCONT);
+await kept.terminal.write("continue\r".toBytes());
 ```
 
 A viewer shows it in the developer's own terminal with `openRaw`, and follows the size of the window.
 
-What doesn't compile: a terminal sent over a network connection, one that nobody closes, a program in a terminal asked for its pipes, and keys read outside raw mode.
+What doesn't compile: a terminal sent over a network connection, one that nobody closes, and a program in a terminal asked for its pipes.
 
 ## Architecture
 
@@ -99,8 +97,8 @@ What doesn't compile: a terminal sent over a network connection, one that nobody
 +   Stream              bytes in and out, and a close
 +   Terminal            a Stream with a size
   Sharp.System
-    ChildProcess        a program on pipes
-+   ProcessHandle       any program, by its id
+    ChildProcess        a program on pipes, now a ProcessHandle with pipes
++   ProcessHandle       a program: its id, its signals and its end
   Sharp.Net
 +   Sockets             listens and connects, on the network and on this computer
   Sharp.Testing
@@ -126,7 +124,7 @@ Each wait is the runtime's loop on kqueue or epoll, so 100 idle terminals work 0
 The five questions:
 
 1. The library's one Precedent: .NET's base library, and Rust's standard library where .NET has no type.
-2. Yes. Each part below names its type there. Two have none in either, raw mode and a message that keeps its borders, and each says so.
+2. Yes. Each part below names its type there. Raw mode alone has none in either, and says so.
 3. The three things above.
 4. Yes, once the native build runs async methods side by side.
 5. Yes. Pipes and terminals are two needs.
@@ -149,7 +147,7 @@ No decision is added. The library's Precedent stood in a list outside the reposi
 ```diff
 + - The library: .NET's base library, and Rust's standard library where .NET has no type.
 + - A program in a terminal: .NET's draft for version 12, `PseudoTerminal` and `Process.StartInPseudoTerminal`.
-+ - A program by its id: .NET 11's `SafeProcessHandle`, with `Open`, `ProcessId`, `Signal` and `Kill`.
++ - A program by its id: .NET 11's `SafeProcessHandle`, with `Open`, `ProcessId`, `Signal`, `Kill` and `WaitForExit`.
 + - Turning into another program: Rust's `CommandExt::exec`.
 ```
 
@@ -176,12 +174,15 @@ public effect abstract class Process
 public abstract class ProcessHandle
 {
     public abstract int id { get; }
-    public abstract void signal(PosixSignal signal);
-    public abstract void kill();
+    public abstract async void signal(PosixSignal signal);
+    public abstract async void kill();
+    public abstract async int? wait(Duration? timeout = null);   // its exit code
 }
+
+public synchronized class ChildProcess : ProcessHandle   // the rest as today
 ```
 
-`environment` adds to the program's own. `PosixSignal` gains `SIGCONT` and `SIGWINCH`, as .NET's has them. A signal that came since the last `waitForSignal` ends the next one at once.
+`wait` gives null for a program that another one started, because the system tells its exit code to the parent alone. `environment` adds to the program's own. `PosixSignal` gains `SIGCONT` and `SIGWINCH`, as .NET's has them. A signal that came since the last `waitForSignal` ends the next one at once.
 
 ### Depends on
 
@@ -286,7 +287,7 @@ None changes.
 +
 +## Sockets
 +- A PHP# developer can listen on a port, and connect to one. (not built)
-+- A PHP# developer can send messages between two programs on one computer. (not built)
++- A PHP# developer can connect to a program on the same computer by a path, and listen on one. (not built)
 +- A PHP# developer can hand an open terminal to another program. (not built)
 ```
 
@@ -298,7 +299,6 @@ None changes.
 + - Connections: .NET's `TcpListener` and `TcpClient`, whose bytes are a `Stream`.
 + - Serving each connection: Kestrel's `ConnectionHandler`. The connection closes when its function ends.
 + - Handing over a terminal: Rust's `UnixListener` and `UnixStream`, with `SocketAncillary`. .NET has no such call on macOS and Linux.
-+   - Deviation: a message keeps its borders <- a stream can cut a text in two, and nobody knows which half the terminal came with.
 ```
 
 ### API
@@ -308,8 +308,8 @@ public effect abstract class Sockets
 {
     public abstract Listener<Stream> listenTcp(string host, int port);
     public abstract async Stream connectTcp(string host, int port);
-    public abstract Listener<UnixConnection> listenUnix(string path);
-    public abstract async UnixConnection connectUnix(string path);
+    public abstract Listener<UnixStream> listenUnix(string path);
+    public abstract async UnixStream connectUnix(string path);
 }
 
 public abstract class Listener<T> : Disposable
@@ -318,22 +318,21 @@ public abstract class Listener<T> : Disposable
     public abstract void dispose();
 }
 
-public abstract class UnixConnection : Disposable
+public abstract class UnixStream : Stream
 {
-    public abstract async void send(string text, Terminal? terminal = null);
-    public abstract async Message? receive();
-    public abstract void dispose();
+    public abstract async void send(Bytes data, Terminal terminal);
+    public abstract async Received? receive();
 }
 
-public class Message : Disposable
+public class Received : Disposable
 {
-    public string text { get; }
+    public Bytes data { get; }
     public Terminal? terminal { get; }
     public void dispose();
 }
 ```
 
-`listenUnix` lets the user's own programs in alone, and takes over the path of a listener that is gone.
+`receive` gives the next bytes, and the terminal that came with them. Nothing of PHP#'s own stands in the bytes, so `connectUnix` also reaches Docker or an ssh agent. `listenUnix` lets the user's own programs in alone, and takes over the path of a listener that is gone.
 
 ### Depends on
 
@@ -375,7 +374,7 @@ public class FakeSockets : Sockets
 
 - `FakeProcess` takes `terminals`, and `openTerminal` gives the next. `ran` holds each program, also one that `exec` turned into. `signals` and `killed` hold what a `ProcessHandle` was told, by id.
 - `FakeConsole` takes `raw` and `sizes`, for `openRaw` and `windowSize`.
-- `FakeSockets` joins a `connect` of the test with its `listen`, in memory. A message carries a `FakeTerminal` along.
+- `FakeSockets` joins a `connect` of the test with its `listen`, in memory. `send` carries a `FakeTerminal` along.
 
 ### Depends on
 
@@ -396,7 +395,8 @@ On macOS and Linux, in the native build:
 - A test for each call, with a shell as the program.
 - The holder of [holder.md](holder.md) keeps 100 terminals. While they print nothing, it works 0 seconds in a minute.
 - The program it starts lists its open files, and finds the terminal alone.
-- After `read` gave `null`, `open` on the program's id fails.
+- After `wait` gave the exit code, `open` on the program's id fails. `wait` also ends while a program that was started inside holds the terminal.
+- `connectUnix` asks a running ssh agent for its keys.
 - A viewer that is ended with an exception leaves the shell with echo.
 - A program that ignores `SIGHUP` ends on `kill` from the second holder, and so does a shell while a command runs in it.
 - The test in [holder.md](holder.md) runs with fakes alone.
@@ -415,3 +415,5 @@ On macOS and Linux, in the native build:
 2. A terminal takes signals and an end, `openRaw` works on a pipe, `exec` is added, and each new type has a fake. `TerminalSize` moved to `Sharp.IO`, so no two parts use each other.
 3. The wording of `signal` and `kill`.
 4. The library's own Precedent, .NET and then Rust, in place of Bun's. A terminal and the program in it are two things, all bytes go through one `Stream`, and `RawConsole`, `Connection` and `resized` are gone.
+5. A program that ended leaves the system's list.
+6. Each program is a `ProcessHandle`, with its end. `ChildProcess` is one with pipes. A local connection is a plain `Stream` that can take a terminal along, so `Message` is gone.

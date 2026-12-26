@@ -18,22 +18,23 @@ public class Holder
         );
     }
 
-    private async void hold(UnixConnection builder)
+    private async void hold(UnixStream builder)
     {
-        using message = await builder.receive();
-        if (message is null) {
+        using lines = new Lines(builder);
+        const line = await lines.next();
+        if (line is null) {
             return;
         }
-        if (message.terminal is Terminal kept) {
-            await this.agents.show(Json.parse<Started>(message.text).unwrap(), kept);
+        if (lines.terminal is Terminal kept) {
+            await this.agents.show(Json.parse<Started>(line).unwrap(), kept);
             return;
         }
-        const ask = Json.parse<Ask>(message.text).unwrap();
+        const ask = Json.parse<Ask>(line).unwrap();
 
         using terminal = this.process.openTerminal(ask.size);
         const program = this.process.startInTerminal(terminal, ask.program, ask.arguments, ask.directory);
         const started = new Started(ask.id, program.id);
-        await builder.send(Json.encode(started), terminal);
+        await builder.send(`${Json.encode(started)}\n`.toBytes(), terminal);
         await this.agents.show(started, terminal);
     }
 
@@ -44,7 +45,7 @@ public class Holder
 }
 ```
 
-`Started` holds the agent's name and its program's id, so each holder can signal it. `Agents` is the app's own: `show` reads a terminal until its program ends, and writes each output to its viewers. `join` reads which agent a viewer wants, and passes on what it types.
+`Lines` is the app's own too: it calls `receive` until a line is whole, and keeps the terminal that came with it. `Started` holds the agent's name and its program's id, so each holder can signal it. `Agents` is the app's own: `show` reads a terminal until its program ends, and writes each output to its viewers. `join` reads which agent a viewer wants, and passes on what it types.
 
 When the builder ended instead, the next one asks for all, and `Agents` sends each terminal it holds.
 
@@ -79,7 +80,7 @@ public final class HolderTests
     private async void startsAnAgent()
     {
         using builder = await this.sockets.connectUnix("/tmp/holder");
-        await builder.send(Json.encode(new Ask("a1", "claude", new TerminalSize(100, 30))));
+        await builder.write(`${Json.encode(new Ask("a1", "claude", new TerminalSize(100, 30)))}\n`.toBytes());
 
         using answer = await builder.receive();
         Expect.that(answer?.terminal is not null);

@@ -4,9 +4,9 @@
 - **Start on Linux:** `openpty`, `fork`, `login_tty`, `close_range`, `exec`.
 - **The end of a program:** macOS reads 0 bytes, and Linux gives `EIO`. Both are `null`.
 - **Resize:** `TIOCSWINSZ`. The system tells the program with `SIGWINCH`.
-- **Hand over:** `sendmsg` with `SCM_RIGHTS`. A message is its length in 4 bytes, then its text.
+- **Hand over:** `sendmsg` with `SCM_RIGHTS`. The system never joins bytes that came with a terminal to the ones before them.
 - **Signal and kill:** `kill` with the program's id. `open` first asks whether it is there.
-- **A program that ended:** the runtime waits for each program it started, so none stays in the system's list, and `open` on its id fails.
+- **A program that ended:** the runtime waits for each program it started, also when nobody calls `wait`, so none stays in the system's list, and `open` on its id fails.
 - **A port at once:** `SO_REUSEADDR`.
 - **`exec`:** `execve`, with every open file but the three standard ones closed.
 - **Raw mode:** `tcsetattr`. `SIGWINCH` ends a `waitForSignal`.
