@@ -17,6 +17,7 @@ use mago_word::word;
 use crate::issues;
 use crate::translate::body::Body;
 use crate::translate::body::Branch;
+use crate::smt;
 use crate::translate::names;
 
 /// Which branch runs, as Lean writes it: `if`s, `match`es that bind a pattern's locals, and `let`s.
@@ -42,24 +43,19 @@ impl Test {
     /// The test that `subject`, of a type that takes `null` when `nullable`, is a value of the case whose Lean pattern
     /// is `case`, whatever fields the case holds, among `constructors`, the pattern of each value of the subject's type.
     pub(super) fn case(subject: &str, case: String, constructors: Vec<String>, nullable: bool) -> Test {
-        let destructure = Destructure::constructor(subject, None, case.clone(), vec![case], constructors);
+        let destructure = Destructure::constructor(subject, case.clone(), vec![case], constructors);
 
         Test { matches: vec![if nullable { destructure.some() } else { destructure }], ..Test::default() }
     }
 
-    /// The test of a pattern that names no value as one condition: each of its matches, outermost first, false for a
-    /// value its pattern leaves out, with its conditions inside.
+    /// The test of a pattern that names no value as one condition: each of its matches and each of its conditions.
     pub(super) fn condition(self) -> String {
         assert!(self.lets.is_empty(), "a pattern that names no value binds no local");
-        let mut condition = if self.conditions.is_empty() { "true".to_owned() } else { self.conditions.join(" && ") };
-        for Destructure { term, pattern, others, .. } in self.matches.into_iter().rev() {
-            let arms: Vec<String> = std::iter::once(format!("| {pattern} => {condition}"))
-                .chain(others.iter().map(|other| format!("| {other} => false")))
-                .collect();
-            condition = format!("(match {term} with {})", arms.join(" "));
-        }
+        let mut parts: Vec<String> =
+            self.matches.iter().map(|destructure| smt::is(&destructure.term, &destructure.pattern)).collect();
+        parts.extend(self.conditions);
 
-        condition
+        smt::all(&parts)
     }
 }
 
@@ -75,32 +71,12 @@ struct Destructure {
 
 impl Destructure {
     /// The match of `term` against `pattern`, a pattern of a class-like's constructor that holds for every value
-    /// `covers` holds, which names the whole value `name` when a name is given. It leaves out each of `constructors`,
-    /// the pattern of each value of the term's type, that `covers` does not hold.
-    fn constructor(
-        term: &str,
-        name: Option<&str>,
-        pattern: String,
-        covers: Vec<String>,
-        constructors: Vec<String>,
-    ) -> Destructure {
+    /// `covers` holds. It leaves out each of `constructors`, the pattern of each value of the term's type, that
+    /// `covers` does not hold.
+    fn constructor(term: &str, pattern: String, covers: Vec<String>, constructors: Vec<String>) -> Destructure {
         let others = constructors.into_iter().filter(|constructor| !covers.contains(constructor)).collect();
 
-        Destructure { term: term.to_owned(), pattern: named(name, pattern), covers, others }
-    }
-
-    /// The match of `term` against `pattern`, a list pattern of `leading` elements, before a rest when `rest`. One with
-    /// a rest leaves out each shorter list, and one without leaves out each longer one too.
-    fn list(term: &str, pattern: String, leading: usize, rest: bool) -> Destructure {
-        let exactly = |count: usize| format!("[{}]", vec!["_"; count].join(", "));
-        let at_least = |count: usize| vec!["_"; count + 1].join(" :: ");
-        let mut others: Vec<String> = (0..leading).map(exactly).collect();
-        if !rest {
-            others.push(at_least(leading + 1));
-        }
-        let covers = if rest { at_least(leading) } else { exactly(leading) };
-
-        Destructure { term: term.to_owned(), pattern, covers: vec![covers], others }
+        Destructure { term: term.to_owned(), pattern, covers, others }
     }
 
     /// This match of a value that takes `null`: `some` of its pattern, which leaves out `none` too.
@@ -155,45 +131,52 @@ impl Body<'_, '_> {
         };
 
         let name = pattern.variable.map(|variable| names::identifier(variable.value));
+        let held = if r#type.is_nullable() { format!("(val {subject})") } else { subject.to_owned() };
         let mut parts = Test::default();
-        let constructor = if pattern.properties.is_some() {
+        let (constructor, value) = if pattern.properties.is_some() {
             return self.untested(pattern, atomic);
         } else if pattern.fields.is_none() && self.names_type(&pattern.hint, atomic) {
-            None
+            (None, held)
         } else if pattern.fields.is_none()
             && let Some((implementer, constructor)) = self.implementer(&pattern.hint, atomic)
         {
             let covers = self.values(implementer, Some(&constructor));
             let constructors = self.type_constructors(atomic);
-            Some(Destructure::constructor(subject, name.as_deref(), format!("({constructor} _)"), covers, constructors))
-        } else if let Some((held, case)) = self.case(&pattern.hint, atomic) {
-            let arguments = self.fields(pattern, &mut parts)?;
-            let (tested, covers) = (format!("({case} {arguments})"), format!("({case} ..)"));
-            let (tested, covers) = match held {
-                Some(constructor) => (format!("({constructor} {tested})"), format!("({constructor} {covers})")),
-                None => (tested, covers),
+            let tested = format!("({constructor} _)");
+            let value = format!("({constructor}.value {held})");
+            (Some(Destructure::constructor(subject, tested, covers, constructors)), value)
+        } else if let Some((interface, case)) = self.case(&pattern.hint, atomic) {
+            let value = match &interface {
+                Some(constructor) => format!("({constructor}.value {held})"),
+                None => held,
+            };
+            self.fields(pattern, &case, &value, &mut parts)?;
+            let covers = format!("({case} ..)");
+            let covers = match interface {
+                Some(constructor) => format!("({constructor} {covers})"),
+                None => covers,
             };
             let constructors = self.type_constructors(atomic);
-            Some(Destructure::constructor(subject, name.as_deref(), tested, vec![covers], constructors))
+            (Some(Destructure::constructor(subject, covers.clone(), vec![covers], constructors)), value)
         } else {
             return self.untested(pattern, atomic);
         };
 
         let mut test = Test::default();
-        match (constructor, name) {
-            (whole, name) if r#type.is_nullable() => {
+        match constructor {
+            whole if r#type.is_nullable() => {
                 let whole = whole.unwrap_or_else(|| Destructure {
                     term: subject.to_owned(),
-                    pattern: name.unwrap_or_else(|| "_".to_owned()),
+                    pattern: "_".to_owned(),
                     covers: vec!["_".to_owned()],
                     others: Vec::new(),
                 });
                 test.matches.push(whole.some());
             }
-            (Some(constructor), _) => test.matches.push(constructor),
-            (None, Some(name)) => test.lets.push((name, subject.to_owned())),
-            (None, None) => {}
+            Some(constructor) => test.matches.push(constructor),
+            None => {}
         }
+        test.lets.extend(name.map(|name| (name, value)));
         test.matches.extend(parts.matches);
         test.lets.extend(parts.lets);
         test.conditions.extend(parts.conditions);
@@ -210,22 +193,23 @@ impl Body<'_, '_> {
         }
     }
 
-    /// The arguments of the Lean pattern of the case `pattern` names: `..` when it tests no field, and else each field's
-    /// pattern as [`Self::bound`] gives it, whose test `parts` takes.
-    fn fields(&mut self, pattern: &TypePattern, parts: &mut Test) -> Option<String> {
+    /// The test of each field the case `pattern` names, of the case `case` that `value` is, as [`Self::bound`] gives
+    /// it, which `parts` takes.
+    fn fields(&mut self, pattern: &TypePattern, case: &str, value: &str, parts: &mut Test) -> Option<()> {
         let (Some(fields), Hint::Identifier(identifier)) = (pattern.fields, &pattern.hint) else {
-            return Some("..".to_owned());
+            return Some(());
         };
-        let field_types = self.checked.types().constructor_parameters(word(self.checked.names().get(identifier)));
-        let mut arguments = Vec::new();
-        for (field, field_type) in fields.fields.iter().zip(field_types) {
-            let Some(field_type) = field_type.get_type_metadata().map(|metadata| &metadata.type_union) else {
+        let parameters = self.checked.types().constructor_parameters(word(self.checked.names().get(identifier)));
+        for (field, parameter) in fields.fields.iter().zip(parameters) {
+            let Some(field_type) = parameter.get_type_metadata().map(|metadata| &metadata.type_union) else {
                 unreachable!("a field of a case has a type, at {:?}", field.span());
             };
-            arguments.push(self.bound(field_type, field, "_".to_owned(), parts)?);
+            let name = parameter.get_name().0.as_bytes();
+            let name = name.strip_prefix(b"$").unwrap_or(name);
+            self.bound(field_type, field, &format!("({} {value})", names::member(case, name)), parts)?;
         }
 
-        Some(arguments.join(" "))
+        Some(())
     }
 
     /// Records why Lean cannot test `pattern` on a value of `atomic`: an interface that is not sealed has implementers
@@ -241,8 +225,8 @@ impl Body<'_, '_> {
         None
     }
 
-    /// A list pattern is Lean's `::` pattern of the elements before its rest. The elements after the rest are the last
-    /// ones of the list those leave, once it holds them all, and the rest is what comes before them.
+    /// A list pattern holds for a list that has its leading elements, then, after a rest, its last ones. The rest is
+    /// what comes between them.
     fn list_test(&mut self, subject: &str, written: Option<&str>, r#type: &TUnion, list: &ListPattern) -> Option<Test> {
         let atomics: Vec<&TAtomic> = r#type.types.iter().filter(|atomic| !atomic.is_null()).collect();
         let [TAtomic::Array(TArray::List(list_type))] = atomics.as_slice() else {
@@ -260,66 +244,39 @@ impl Body<'_, '_> {
             ListPatternElement::Pattern(_) => None,
         });
 
-        let mut parts = Test::default();
-        let mut leading = Vec::new();
-        for (place, pattern) in before.iter().enumerate() {
-            let unnamed = written.map_or_else(|| "_".to_owned(), |written| format!("«{written}[{place}]»"));
-            leading.push(self.element(element, pattern, unnamed, &mut parts)?);
-        }
-        let name = rest.and_then(|rest| rest.variable.map(|variable| names::identifier(variable.value)));
-
-        let some = |destructure: Destructure| if r#type.is_nullable() { destructure.some() } else { destructure };
         let mut test = Test::default();
-        if after.is_empty() && !r#type.is_nullable() {
-            let count = leading.len();
-            let length = format!("(seq.len {subject})");
-            test.conditions.push(match rest {
-                None => format!("(= {length} {count})"),
-                Some(_) => format!("(>= {length} {count})"),
+        let mut held = subject.to_owned();
+        if r#type.is_nullable() {
+            test.matches.push(Destructure {
+                term: subject.to_owned(),
+                pattern: "some (_)".to_owned(),
+                covers: vec!["some (_)".to_owned()],
+                others: vec!["none".to_owned()],
             });
-            for (place, bound) in leading.into_iter().enumerate() {
-                if bound != "_" && !bound.starts_with("«_") {
-                    test.lets.push((bound, format!("(seq.nth {subject} {place})")));
-                }
-            }
-            if let Some(name) = name {
-                test.lets.push((name, format!("(seq.extract {subject} {count} (- {length} {count}))")));
-            }
-        } else if after.is_empty() {
-            let destructure = match rest {
-                None => Destructure::list(subject, format!("[{}]", leading.join(", ")), leading.len(), false),
-                Some(_) => {
-                    let count = leading.len();
-                    leading.push(name.unwrap_or_else(|| "_".to_owned()));
-                    Destructure::list(subject, leading.join(" :: "), count, true)
-                }
-            };
-            test.matches.push(some(destructure));
+            held = format!("(val {subject})");
+        }
+
+        let mut parts = Test::default();
+        let length = format!("(seq.len {held})");
+        let count = before.len() + after.len();
+        parts.conditions.push(if list.elements.len() == count {
+            format!("(= {length} {count})")
         } else {
-            // The elements after the rest are the last ones of the list after the leading ones, read by their place
-            // once the list holds them all.
-            let mut tail = subject.to_owned();
-            if !leading.is_empty() || r#type.is_nullable() {
-                tail = self.fresh();
-                let count = leading.len();
-                leading.push(tail.clone());
-                test.matches.push(some(Destructure::list(subject, leading.join(" :: "), count, true)));
+            format!("(>= {length} {count})")
+        });
+        for (place, pattern) in before.iter().enumerate() {
+            let term = format!("(seq.nth {held} {place})");
+            if let Some(written) = written {
+                parts.lets.push((format!("«{written}[{place}]»"), term.clone()));
             }
-            let count = after.len();
-            for (place, pattern) in after.iter().enumerate() {
-                let ListPatternElement::Pattern(pattern) = pattern else {
-                    unreachable!("a list pattern has at most one rest");
-                };
-                let term = format!("({tail}[List.length {tail} - {}]!)", count - place);
-                let tested = self.test(&term, None, element, pattern)?;
-                parts.matches.extend(tested.matches);
-                parts.lets.extend(tested.lets);
-                parts.conditions.extend(tested.conditions);
-            }
-            test.conditions.push(format!("(decide ({count} ≤ List.length {tail}))"));
-            if let Some(name) = name {
-                test.lets.push((name, format!("(List.take (List.length {tail} - {count}) {tail})")));
-            }
+            self.element(element, pattern, &term, &mut parts)?;
+        }
+        for (place, pattern) in after.iter().enumerate() {
+            let term = format!("(seq.nth {held} (- {length} {}))", after.len() - place);
+            self.element(element, pattern, &term, &mut parts)?;
+        }
+        if let Some(name) = rest.and_then(|rest| rest.variable.map(|variable| names::identifier(variable.value))) {
+            parts.lets.push((name, format!("(seq.extract {held} {} (- {length} {count}))", before.len())));
         }
         test.matches.extend(parts.matches);
         test.lets.extend(parts.lets);
@@ -328,47 +285,40 @@ impl Body<'_, '_> {
         Some(test)
     }
 
-    /// The Lean pattern of one element of a list pattern, whose elements are of `r#type`, as [`Self::bound`] gives it.
+    /// The test of one element of a list pattern, whose elements are of `r#type`, of the element `term`, as
+    /// [`Self::bound`] gives it.
     fn element(
         &mut self,
         r#type: &TUnion,
         pattern: &ListPatternElement,
-        unnamed: String,
+        term: &str,
         parts: &mut Test,
-    ) -> Option<String> {
+    ) -> Option<()> {
         let ListPatternElement::Pattern(pattern) = pattern else {
             unreachable!("a list pattern has at most one rest");
         };
 
-        self.bound(r#type, pattern, unnamed, parts)
+        self.bound(r#type, pattern, term, parts)
     }
 
-    /// The Lean pattern that binds a part of a value, of `r#type`, which `pattern` tests: the part's name, or
-    /// `unnamed`, when the pattern holds for every value of the type, else a fresh name whose test `parts` takes.
-    fn bound(&mut self, r#type: &TUnion, pattern: &Pattern, unnamed: String, parts: &mut Test) -> Option<String> {
+    /// The test of a part of a value, `term`, of `r#type`, which `pattern` tests: `parts` takes the name it binds, when
+    /// it holds for every value of the type, and else its whole test.
+    fn bound(&mut self, r#type: &TUnion, pattern: &Pattern, term: &str, parts: &mut Test) -> Option<()> {
         if let Pattern::Type(TypePattern { hint, fields: None, properties: None, variable }) = pattern
             && !r#type.is_nullable()
             && let [atomic] = r#type.types.as_ref()
             && self.names_type(hint, atomic)
         {
-            return Some(variable.map_or(unnamed, |variable| names::identifier(variable.value)));
+            parts.lets.extend(variable.map(|variable| (names::identifier(variable.value), term.to_owned())));
+            return Some(());
         }
 
-        let name = self.fresh();
-        let test = self.test(&name, None, r#type, pattern)?;
+        let test = self.test(term, None, r#type, pattern)?;
         parts.matches.extend(test.matches);
         parts.lets.extend(test.lets);
         parts.conditions.extend(test.conditions);
 
-        Some(name)
-    }
-}
-
-/// The Lean pattern `pattern`, which also names the whole value `name` when a name is given.
-fn named(name: Option<&str>, pattern: String) -> String {
-    match name {
-        Some(name) => format!("{name}@{pattern}"),
-        None => pattern,
+        Some(())
     }
 }
 
@@ -381,7 +331,7 @@ pub(super) fn choice(arms: Vec<(Test, Branch)>, otherwise: Branch) -> Choice {
         let simple = test.matches.len() == 1 && test.lets.is_empty() && test.conditions.is_empty();
         let mut inner = Choice::Branch(branch);
         if !test.conditions.is_empty() {
-            inner = Choice::If(test.conditions.join(" && "), Box::new(inner), Box::new(next.clone()));
+            inner = Choice::If(smt::all(&test.conditions), Box::new(inner), Box::new(next.clone()));
         }
         for (name, value) in test.lets.into_iter().rev() {
             inner = Choice::Let(name, value, Box::new(inner));
