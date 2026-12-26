@@ -131,9 +131,13 @@ impl Front<'_> {
         }
         let given = arguments.len();
         let mut passed = Vec::with_capacity(kinds.len());
+        let from = body.back.len();
         for (position, (argument, parameter)) in arguments.into_iter().zip(parameters.iter()).enumerate() {
             let told = told_argument(full, parameter, position);
-            passed.push(self.value_as(body, argument, kinds[position], &told)?);
+            passed.push(match parameter.ampersand {
+                Some(_) => self.referenced_argument(body, parameter, argument, &told)?,
+                None => self.value_as(body, argument, kinds[position], &told)?,
+            });
         }
         for (parameter, kind) in parameters.iter().zip(&kinds).take(fixed).skip(given) {
             let Some(default) = &parameter.default_value else {
@@ -141,7 +145,13 @@ impl Front<'_> {
             };
             // The default reads names as the function's own file does.
             let outer = self.enter((class, class));
-            let value = self.value_as(&mut Body::default(), default.value, *kind, UNTOLD);
+            let value = match parameter.ampersand {
+                Some(_) => self.kind(parameter, parameter.hint.as_ref()).and_then(|element| {
+                    let value = self.value_as(&mut Body::default(), default.value, element, UNTOLD)?;
+                    Ok(Self::referenced_default(value, element.0))
+                }),
+                None => self.value_as(&mut Body::default(), default.value, *kind, UNTOLD),
+            };
             self.enter(outer);
             passed.push(value?);
         }
@@ -154,7 +164,9 @@ impl Front<'_> {
             passed.push(rest?);
         }
 
-        Ok(Some((mir::Expression::Call(self.function_of(class, full), passed), returns)))
+        let call = mir::Expression::Call(self.function_of(class, full), passed);
+
+        Ok(Some((Self::written_back(body, from, call), returns)))
     }
 
     /// The parameter types and the return type of the function, none for `void`.
@@ -191,6 +203,7 @@ impl Front<'_> {
         let parameters = function.parameter_list.parameters.iter().zip(&kinds);
         for (position, (parameter, kind)) in parameters.enumerate() {
             let local = self.store(&mut body, parameter, parameter.variable.name, *kind)?;
+            Self::referenced_parameter(&mut body, parameter, local);
             if let Some(mask) = self.parameter_check(parameter) {
                 let told = told_argument(full, parameter, position);
                 let checked = self.check(mask, mir::Expression::Local(local), &told);

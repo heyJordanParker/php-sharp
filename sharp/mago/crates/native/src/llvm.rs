@@ -2823,14 +2823,17 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Expression::Address(local) => self.locals[local.0].into(),
             Expression::Around(before, value, after) => {
                 self.statements(before)?;
-                let value = self.value(value)?;
+                // A `void` call, whose variables are written back after it, has no value.
+                let value = self.expression(value)?;
                 let mark = self.kept.len();
-                self.keep(value);
+                if let Some(value) = value {
+                    self.keep(value);
+                }
                 self.statements(after)?;
                 self.kept.truncate(mark);
                 // After the text's variables are read back, what it threw goes on from here.
                 self.crossed()?;
-                value
+                return Ok(value);
             }
             Expression::Leave(statement, kind) => {
                 // What the statement so far kept is released here, as a throw releases it.

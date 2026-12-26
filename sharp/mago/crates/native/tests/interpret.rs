@@ -4873,6 +4873,74 @@ class Path
 /// PHP 8.5 prints this line.
 #[cfg(feature = "llvm")]
 #[test]
+fn a_parameter_by_reference_writes_the_variable_it_is_given() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br#"<?php
+
+function filled(array &$out, string $word): void
+{
+    $out[] = $word;
+}
+
+class Refs
+{
+    private static function bumped(int &$number, int $by = 1): int
+    {
+        $number += $by;
+        $number++;
+
+        return $by;
+    }
+
+    private static function named(?string &$name = null): void
+    {
+        $name = "set";
+    }
+
+    private function walk(int $depth, array &$seen): void
+    {
+        $seen[] = $depth;
+        if ($depth > 0) {
+            $this->walk($depth - 1, $seen);
+        }
+    }
+
+    public static function said(): string
+    {
+        $list = [];
+        filled($list, "a");
+        filled($list, "b");
+        $count = 1;
+        $sum = self::bumped($count) + self::bumped($count, 3);
+        self::named($missing);
+        self::named();
+        $seen = [];
+        (new Refs())->walk(2, $seen);
+
+        return implode(",", $list) . " " . $count . " " . $sum . " " . $missing . " " . implode(",", $seen);
+    }
+
+    public static function start(string $text): int
+    {
+        eval($text);
+
+        return 0;
+    }
+}
+"#;
+    let text = r#"echo Refs::said(), "\n";"#;
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(text.as_bytes().to_vec())]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Refs.php", source)], b"Refs", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "a,b 7 4 set 2,1,0\n0\n");
+
+    Ok(())
+}
+
+/// PHP 8.5 prints this line.
+#[cfg(feature = "llvm")]
+#[test]
 fn a_property_with_no_type_is_null_until_it_is_set() -> Result<(), Box<dyn std::error::Error>> {
     let source = b"<?php
 

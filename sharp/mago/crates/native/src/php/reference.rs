@@ -8,6 +8,8 @@ use mago_syntax::cst::UnaryPrefixOperator;
 use mago_syntax::cst::Variable;
 
 use super::Body;
+use super::Front;
+use super::Unsupported;
 use super::boxed;
 use super::included::lists_variables;
 use super::scope;
@@ -111,4 +113,66 @@ fn referenced<'arena>(node: Node<'_, 'arena>, names: &mut Vec<&'arena [u8]>) {
         }
     }
     node.visit_children(&mut |child| referenced(child, names));
+}
+
+/// The shared variable the expression writes a part of, as `$one[] = 2` does.
+pub(super) fn written_in_part<'arena>(body: &Body, expression: &Expression<'arena>) -> Option<&'arena [u8]> {
+    let mut held = match expression {
+        Expression::Assignment(assignment) => assignment.lhs,
+        _ => return None,
+    };
+    if matches!(held, Expression::Variable(_)) {
+        return None;
+    }
+    loop {
+        held = match held {
+            Expression::ArrayAccess(access) => access.array,
+            Expression::ArrayAppend(append) => append.array,
+            Expression::Variable(Variable::Direct(one)) => {
+                return body.shared.contains_key(one.name).then_some(one.name);
+            }
+            _ => return None,
+        };
+    }
+}
+
+fn calls(node: Node<'_, '_>) -> bool {
+    let mut found = matches!(node, Node::Call(_) | Node::Instantiation(_));
+    node.visit_children(&mut |child| found = found || calls(child));
+
+    found
+}
+
+impl Front<'_> {
+    /// A write of a part of a shared variable, which a local of its own takes, holds the write and gives back.
+    pub(super) fn write_shared_part(
+        &mut self,
+        body: &mut Body,
+        name: &[u8],
+        expression: &Expression<'_>,
+        written: &mut Vec<mir::Statement>,
+    ) -> Result<(), Unsupported> {
+        let Some(holder) = body.shared.remove(name) else {
+            return Err(self.unsupported("A write of a part of a variable not held by reference"));
+        };
+        let held = || mir::Expression::Local(holder);
+        let shared = |symbol, kind, given| mir::Expression::Runtime(symbol, kind, given);
+        let local = body.temporary((mir::Type::Mixed, None));
+        written.push(mir::Statement::Set(local, shared("sharp_shared_get", mir::Type::Mixed, vec![held()])));
+        // With the local its only holder the write copies nothing. Code a call runs must still see the value.
+        if !calls(Node::Expression(expression)) {
+            let given = vec![held(), mir::Expression::Null(mir::Type::Mixed)];
+            written.push(mir::Statement::Evaluate(shared("sharp_shared_set", mir::Type::Bool, given)));
+        }
+        body.names.insert(name.to_vec(), local);
+        body.set.insert(name.to_vec());
+        let write = self.effect(body, expression);
+        body.names.remove(name);
+        body.shared.insert(name.to_vec(), holder);
+        written.push(write?);
+        let given = vec![held(), mir::Expression::Local(local)];
+        written.push(mir::Statement::Evaluate(shared("sharp_shared_set", mir::Type::Bool, given)));
+
+        Ok(())
+    }
 }
