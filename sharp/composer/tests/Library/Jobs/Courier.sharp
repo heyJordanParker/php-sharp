@@ -1,0 +1,37 @@
+namespace Sharp.Tests.Jobs;
+
+// What the listeners of these tests' jobs do. A test sets `whenRun`, which each job calls as it runs.
+public class Courier
+{
+    public static List<int> booked { get; set; } = [];
+
+    public static Function<void()>? whenRun { get; set; } = null;
+
+    public void book(Stop e) on Stop
+    {
+        Courier.booked.add(e.orderId);
+        Courier.ran();
+    }
+
+    public void refuseOnce(Once e) on Once
+    {
+        Courier.ran();
+
+        throw new IOException("no courier");
+    }
+
+    public void refuseInvoice(InvoiceDue e) on InvoiceDue
+    {
+        Courier.ran();
+
+        throw new IOException(`no courier for ${e.orderId}`);
+    }
+
+    private static void ran()
+    {
+        const run = Courier.whenRun;
+        if (run != null) {
+            run();
+        }
+    }
+}
