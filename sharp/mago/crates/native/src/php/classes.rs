@@ -26,6 +26,21 @@ pub(super) fn is_std_class(name: &[u8]) -> bool {
 /// The value of a constant of a built-in class sharp/runtime writes.
 pub(super) fn runtime_constant(class: &[u8], constant: &[u8]) -> Option<i64> {
     let class = class.strip_prefix(b"\\").unwrap_or(class);
+    if class.eq_ignore_ascii_case(b"FilesystemIterator") || class.eq_ignore_ascii_case(b"RecursiveDirectoryIterator") {
+        return match constant {
+            b"CURRENT_AS_FILEINFO" | b"KEY_AS_PATHNAME" => Some(0),
+            b"CURRENT_AS_SELF" => Some(16),
+            b"CURRENT_AS_PATHNAME" => Some(32),
+            b"CURRENT_MODE_MASK" => Some(240),
+            b"KEY_AS_FILENAME" => Some(256),
+            b"NEW_CURRENT_AND_KEY" => Some(256),
+            b"KEY_MODE_MASK" => Some(3840),
+            b"SKIP_DOTS" => Some(4096),
+            b"UNIX_PATHS" => Some(8192),
+            b"FOLLOW_SYMLINKS" => Some(0x4000),
+            _ => None,
+        };
+    }
     if class.eq_ignore_ascii_case(b"RecursiveIteratorIterator") {
         return match constant {
             b"LEAVES_ONLY" => Some(0),
@@ -64,13 +79,16 @@ pub(super) fn is_runtime_class(name: &[u8]) -> bool {
         b"ArrayIterator".as_slice(),
         b"ArrayObject",
         b"CallbackFilterIterator",
+        b"DirectoryIterator",
         b"EmptyIterator",
         b"Fiber",
+        b"FilesystemIterator",
         b"InfiniteIterator",
         b"IteratorIterator",
         b"LimitIterator",
         b"NoRewindIterator",
         b"RecursiveArrayIterator",
+        b"RecursiveDirectoryIterator",
         b"RecursiveIteratorIterator",
         b"ReflectionClass",
         b"ReflectionFunction",
@@ -79,6 +97,7 @@ pub(super) fn is_runtime_class(name: &[u8]) -> bool {
         b"ReflectionProperty",
         b"SensitiveParameterValue",
         b"SplDoublyLinkedList",
+        b"SplFileInfo",
         b"SplFixedArray",
         b"SplHeap",
         b"SplMaxHeap",
@@ -216,6 +235,10 @@ impl Front<'_> {
             Expression::Access(Access::Property(access)) => self.loose(body, access.object),
             Expression::Call(Call::Method(call)) => self.loose(body, call.object),
             Expression::ArrayAccess(_) => true,
+            // A built-in object made where it is walked is a value of any type.
+            Expression::Instantiation(new) => {
+                matches!(new.class, Expression::Identifier(name) if is_runtime_class(name.value()))
+            }
             _ => false,
         }
     }

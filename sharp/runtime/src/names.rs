@@ -13,6 +13,7 @@ use std::sync::PoisonError;
 use std::sync::RwLock;
 
 use crate::classes::array_object;
+use crate::classes::directory;
 use crate::classes::dual_iterator;
 use crate::classes::fiber;
 use crate::classes::fixed_array;
@@ -331,6 +332,38 @@ static NAMES: LazyLock<RwLock<Names>> = LazyLock::new(|| {
     names.declare_built_in(&recursive_iterator::CLASS);
     let above = names.listed(&[b"Iterator".to_vec(), b"Traversable".to_vec()]);
     names.classes.entry(folded(recursive_iterator::CLASS.name)).or_default().above = above;
+    let files = [
+        &directory::INFO_CLASS,
+        &directory::DIRECTORY_CLASS,
+        &directory::FILESYSTEM_CLASS,
+        &directory::RECURSIVE_CLASS,
+    ];
+    for (place, class) in files.into_iter().enumerate() {
+        names.declare_built_in(class);
+        // Each has the methods of the ones before it.
+        let methods = [
+            directory::INFO_METHODS.as_slice(),
+            &directory::WALK_METHODS,
+            &directory::FILESYSTEM_METHODS,
+            &directory::RECURSIVE_METHODS,
+        ];
+        for (name, call) in methods[..=place].concat() {
+            names.declare_built_in_method(class.name, name, call, true);
+        }
+        let mut above = vec![b"Stringable".to_vec()];
+        if place > 0 {
+            above.extend([b"Iterator".to_vec(), b"Traversable".to_vec(), b"SeekableIterator".to_vec()]);
+        }
+        if place == 3 {
+            above.push(b"RecursiveIterator".to_vec());
+        }
+        let above = names.listed(&above);
+        let held = names.classes.entry(folded(class.name)).or_default();
+        held.above = above;
+        if place > 0 {
+            held.parent = folded(files[place - 1].name);
+        }
+    }
     for (name, call) in heap::QUEUE_METHODS {
         names.declare_built_in_method(heap::QUEUE_CLASS.name, name, call, true);
     }
