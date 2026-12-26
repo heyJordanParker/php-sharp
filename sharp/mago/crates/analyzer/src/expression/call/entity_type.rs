@@ -21,11 +21,12 @@ const TO_JSON: &str = "Sharp\\Data\\ToJson";
 const NOT_MAPPED: &str = "Sharp\\Data\\NotMapped";
 
 /// The attributes of `Sharp.Data` that describe the column or relation a property is.
-const PROPERTY_ATTRIBUTES: [&str; 8] = [
+const PROPERTY_ATTRIBUTES: [&str; 9] = [
     ENTITY_KEY,
     ENTITY_FOREIGN_KEY,
     TO_JSON,
     "Sharp\\Data\\Column",
+    "Sharp\\Data\\ComputedColumnSql",
     "Sharp\\Data\\InverseProperty",
     "Sharp\\Data\\MaxLength",
     NOT_MAPPED,
