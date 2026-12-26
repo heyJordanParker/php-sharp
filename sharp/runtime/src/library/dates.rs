@@ -36,7 +36,7 @@ pub(super) const DATES: &[(&str, Function)] = &[
     ("gmmktime(int $hour, ?int $minute=, ?int $second=, ?int $month=, ?int $day=, ?int $year=)", |a| {
         Ok(date::mktime(fields(a), true).map_or_else(|| too_far("gmmktime"), Mixed::Int))
     }),
-    ("date_default_timezone_get()", |_| Ok(written(date::default_zone().into_bytes()))),
+    ("date_default_timezone_get()", |_| Ok(Mixed::String(date::default_zone()))),
     ("date_default_timezone_set(string $timezoneId)", |a| {
         let zone = bytes(at(a, 0));
         let set = date::set_default_zone(&zone);
