@@ -5,6 +5,8 @@ use std::ffi::CString;
 use std::ffi::c_void;
 use std::io::Write as _;
 
+use crate::value::Text;
+
 include!(concat!(env!("OUT_DIR"), "/timezones.rs"));
 
 /// PHP's `timezone_identifiers_list`, of `DateTimeZone::ALL`, or of `ALL_WITH_BC` with `old_names`.
@@ -105,7 +107,9 @@ struct Zone {
 
 thread_local! {
     /// The zone `date_default_timezone_set` named.
-    static SET: RefCell<Option<String>> = const { RefCell::new(None) };
+    static SET: RefCell<Option<Text>> = const { RefCell::new(None) };
+    /// The zone `date.timezone` names, or else UTC, kept once checked until the setting changes.
+    static SETTING: RefCell<Option<Text>> = const { RefCell::new(None) };
 }
 
 /// src/engine/date.c, over ext/date/lib.
@@ -145,14 +149,20 @@ mod timelib {
 
 /// PHP's `date_default_timezone_get`: the zone the program set, or else `date.timezone`, or else UTC.
 #[must_use]
-pub fn default_zone() -> String {
-    let named = SET.with_borrow(Clone::clone).or_else(|| {
-        let setting = crate::ini::ini_get(b"date.timezone")?;
+pub fn default_zone() -> Text {
+    SET.with_borrow(Clone::clone)
+        .unwrap_or_else(|| SETTING.with_borrow_mut(|kept| kept.get_or_insert_with(setting_zone).clone()))
+}
 
-        String::from_utf8(setting).ok().filter(|name| valid(name.as_bytes()))
-    });
+fn setting_zone() -> Text {
+    let setting = crate::ini::ini_get(b"date.timezone").filter(|name| std::str::from_utf8(name).is_ok() && valid(name));
 
-    named.unwrap_or_else(|| "UTC".to_owned())
+    Text::new(setting.unwrap_or_else(|| b"UTC".to_vec()))
+}
+
+/// Drops the zone kept of `date.timezone`, which changed.
+pub(crate) fn forget_setting_zone() {
+    SETTING.set(None);
 }
 
 fn valid(name: &[u8]) -> bool {
@@ -166,7 +176,7 @@ fn valid(name: &[u8]) -> bool {
 pub fn set_default_zone(name: &[u8]) -> bool {
     let known = valid(name);
     if known {
-        SET.set(Some(String::from_utf8_lossy(name).into_owned()));
+        SET.set(Some(Text::new(name.to_vec())));
     }
 
     known
@@ -175,11 +185,11 @@ pub fn set_default_zone(name: &[u8]) -> bool {
 /// The default zone as timelib holds it.
 fn held() -> (*mut c_void, String) {
     let name = default_zone();
-    let ended = CString::new(name.as_str()).unwrap_or_default();
+    let ended = CString::new(&*name).unwrap_or_default();
     // SAFETY: the name ends in a NUL.
     let zone = unsafe { timelib::sharp_date_zone(ended.as_ptr()) };
 
-    (zone, name)
+    (zone, String::from_utf8_lossy(&name).into_owned())
 }
 
 fn zone_at(timestamp: i64) -> Zone {
