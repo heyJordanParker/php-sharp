@@ -27,7 +27,7 @@ pub(super) const CONTEXTS: &[(&str, Function)] = &[
 
         Ok(Mixed::Resource(Resource::context(held)))
     }),
-    ("stream_context_get_options($context)", |a| {
+    ("stream_context_get_options($stream_or_context)", |a| {
         with(a, "stream_context_get_options", |held| Ok(Mixed::Array(held.options.clone())))
     }),
     ("stream_context_get_params($context)", |a| {
@@ -162,7 +162,8 @@ fn set_params(held: &mut Context, params: &Array, function: &str) -> Result<(), 
 fn with(arguments: &[Mixed], function: &str, used: impl FnOnce(&mut Context) -> Given) -> Given {
     let Mixed::Resource(resource) = at(arguments, 0) else {
         let given = names::type_name(at(arguments, 0));
-        let why = format!("{function}(): Argument #1 ($context) must be of type resource, {given} given");
+        let parameter = if function.ends_with("get_options") { "stream_or_context" } else { "context" };
+        let why = format!("{function}(): Argument #1 (${parameter}) must be of type resource, {given} given");
 
         return Err((b"TypeError", why));
     };
