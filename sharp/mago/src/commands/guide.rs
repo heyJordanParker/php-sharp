@@ -20,6 +20,7 @@ const NAMED: usize = 3;
 /// The topic of each error code of a language rule. A type error that any rule can give, such as `invalid-argument`, has
 /// none.
 const CODE_TOPICS: &[(&str, &str)] = &[
+    ("imprecise-type", "a-public-member-names-its-types"),
     ("ambiguous-inherited-member", "interface-default-bodies"),
     ("ambiguous-object-property-access", "map-keys-names-and-object"),
     ("async-escapes-finally", "time-limits"),
