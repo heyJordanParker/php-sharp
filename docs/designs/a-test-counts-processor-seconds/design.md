@@ -32,7 +32,7 @@ The language owner, 12-26:
 
 > I do NOT want to hear any more excuses that "the mac is overloaded". Shit should be fast & not accumulate.
 
-- Time in line for a busy processor counts nowhere, neither the test's nor that of a database on the same computer. So a test over its limit is slow or waits.
+- Time in line for a busy processor counts nowhere, neither the test's nor that of a database the system can name. So a test over its limit is slow or waits.
 
 ## Related requests
 
