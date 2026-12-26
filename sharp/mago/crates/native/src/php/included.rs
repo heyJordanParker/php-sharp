@@ -3,6 +3,8 @@
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::Node;
 use mago_syntax::cst::Statement;
+use mago_syntax::cst::Static;
+use mago_syntax::cst::StaticItem;
 
 use super::Body;
 use super::Front;

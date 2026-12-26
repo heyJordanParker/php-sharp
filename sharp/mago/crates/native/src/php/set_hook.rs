@@ -32,7 +32,7 @@ fn item_name<'program>(item: &PropertyItem<'program>) -> &'program [u8] {
 
 impl<'program> Front<'program> {
     /// The declaration of the property, where it has hooks.
-    fn declared_hooks(&self, property: &Field<'program>) -> Option<&'program HookedProperty<'program>> {
+    pub(super) fn declared_hooks(&self, property: &Field<'program>) -> Option<&'program HookedProperty<'program>> {
         let declared = self.classes.iter().position(|held| held.full == property.declared_by)?;
 
         self.members_of(declared).into_iter().find_map(|(_, member)| match member {

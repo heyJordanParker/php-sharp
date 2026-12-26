@@ -751,7 +751,7 @@ impl<'program> Front<'program> {
             }
         };
         let mut held = self.used.iter().flat_map(|used| &used.properties);
-        if (self.runs_text || self.reflects) && held.any(|property| self.hooked(property).is_some()) {
+        if (self.runs_text || self.reflects) && held.any(|property| self.declared_hooks(property).is_some()) {
             return Err(self.unsupported("A property with hooks in a program that writes properties by name"));
         }
         let mut classes: Vec<mir::Class> = self
@@ -2663,7 +2663,7 @@ impl<'program> Front<'program> {
             }
             Expression::Access(access) => {
                 let (object, class, index, property) = self.property(body, access)?;
-                if self.hooked(&property).is_some() {
+                if self.declared_hooks(&property).is_some() {
                     return self.refuse(array, "A write into an array that a property with hooks holds");
                 }
                 if !matches!(property.kind.0, Type::Array | Type::Mixed) || body.unset.contains(&index) {
@@ -3762,7 +3762,6 @@ impl<'program> Front<'program> {
             Some((held, method)) => self.signature(held, method)?.0,
             None => Vec::new(),
         };
-        let written = new.argument_list.as_ref().map_or(&[][..], |list| list.arguments.as_slice());
         let from = body.back.len();
         let arguments = self.passed(body, expression, written, &parameters, method)?;
         self.made.insert(class);
