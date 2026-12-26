@@ -1,3 +1,5 @@
+use std::ffi::c_void;
+
 use sharp_runtime::console;
 use sharp_runtime::ini;
 use sharp_runtime::mixed::Mixed;
@@ -36,4 +38,22 @@ fn a_value_read_from_its_words_keeps_the_holders_it_had() {
     drop(object.field(0));
 
     assert_eq!((object.holders(), held.holders()), (1, 2));
+}
+
+/// A call reads a name from the root and in any case, and keeps no copy of one of 64 bytes or fewer.
+#[test]
+fn a_function_is_called_by_its_name_in_any_case_and_from_the_root() {
+    unsafe extern "C" fn count(_: *const c_void, _: *const Words, count: usize) -> Words {
+        Words::new(Mixed::Int(count as i64))
+    }
+    for length in [1, 63, 64, 65, 200] {
+        let name = "a".repeat(length);
+        names::declare_function(name.as_bytes(), count, std::ptr::null());
+        let written = format!("\\{}", name.to_uppercase());
+
+        let answered = names::call_function(written.as_bytes(), &[Words::new(Mixed::Null)]);
+
+        // SAFETY: the function gave one holder.
+        assert!(matches!(unsafe { answered.take() }, Mixed::Int(1)));
+    }
 }
