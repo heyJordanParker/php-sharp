@@ -311,6 +311,16 @@ unsafe extern "C" fn new_instance_without_constructor(
             return abstract_class(class);
         }
         if names::has_method(class, names::BARE) {
+            if let Some(property) = names::unchecked_property(class) {
+                let (class, property) = (String::from_utf8_lossy(class), String::from_utf8_lossy(&property));
+                let message = format!(
+                    "ReflectionClass::newInstanceWithoutConstructor() is not answered yet for {class}, whose \
+                     property ${property} only its constructor writes"
+                );
+                assert!(names::raise(b"error", &message), "{message}");
+
+                return Words::default();
+            }
             return Words::new(names::invoke_static(class, names::BARE, Vec::new(), class));
         }
         if class.eq_ignore_ascii_case(b"stdClass") {

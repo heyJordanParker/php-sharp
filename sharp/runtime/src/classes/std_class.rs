@@ -284,6 +284,33 @@ pub unsafe extern "C" fn sharp_property_set(
     names::Words::default()
 }
 
+/// `$object->name = $value` as compiled code writes it, which says what class it stands in.
+///
+/// # Safety
+///
+/// `object` and `value` each point at one value.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_property_write(
+    object: *const Slot,
+    name: ManuallyDrop<Text>,
+    value: *const Slot,
+    from: ManuallyDrop<Text>,
+) -> names::Words {
+    // SAFETY: the caller's contract above.
+    let object = borrowed(unsafe { &*object });
+    // SAFETY: as above.
+    let value = Mixed::clone(&borrowed(unsafe { &*value }));
+    let value = match &*object {
+        Mixed::Object(held) => names::write_field(held, &name, value, &from),
+        _ => Some(value),
+    };
+    if let Some(value) = value {
+        set_property(&object, &name, value);
+    }
+
+    names::Words::default()
+}
+
 /// # Safety
 ///
 /// `object` points at one value.
