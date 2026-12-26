@@ -5561,6 +5561,15 @@ function filled(array &$out, string $word): void
 
 class Refs
 {
+    public int $held = 5;
+
+    private static function renamed(string $word): string
+    {
+        self::named($word);
+
+        return $word;
+    }
+
     private static function bumped(int &$number, int $by = 1): int
     {
         $number += $by;
@@ -5594,7 +5603,13 @@ class Refs
         $seen = [];
         (new Refs())->walk(2, $seen);
 
-        return implode(",", $list) . " " . $count . " " . $sum . " " . $missing . " " . implode(",", $seen);
+        $box = new Refs();
+        $rows = ["a" => 1];
+        self::bumped($box->held);
+        self::bumped($rows["a"]);
+        $parts = $box->held . " " . $rows["a"] . " " . self::renamed("old");
+
+        return implode(",", $list) . " " . $count . " " . $sum . " " . $missing . " " . implode(",", $seen) . " " . $parts;
     }
 
     public static function start(string $text): int
@@ -5611,7 +5626,7 @@ class Refs
     functions.insert(0, printing(call));
 
     let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
-    assert_eq!(compiled(&program)?, "a,b 7 4 set 2,1,0\n0\n");
+    assert_eq!(compiled(&program)?, "a,b 7 4 set 2,1,0 7 3 set\n0\n");
 
     Ok(())
 }

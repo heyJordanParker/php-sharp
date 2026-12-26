@@ -1,5 +1,6 @@
 //! Parameters that take more than one argument.
 
+use mago_syntax::cst::Access;
 use mago_syntax::cst::Argument;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::FunctionLikeParameter;
@@ -7,6 +8,7 @@ use mago_syntax::cst::FunctionLikeParameterList;
 use mago_syntax::cst::Variable;
 
 use super::Body;
+use super::assign;
 use super::Front;
 use super::Kind;
 use super::Unsupported;
@@ -60,7 +62,7 @@ impl Front<'_> {
         told: &[u8],
     ) -> Result<mir::Expression, Unsupported> {
         let Expression::Variable(Variable::Direct(variable)) = argument else {
-            return self.refuse(argument, "A value passed by reference that is not a variable");
+            return self.referenced_part(body, parameter, argument, told);
         };
         if let Some(&holder) = body.shared.get(variable.name) {
             body.set.insert(variable.name.to_vec());
@@ -72,7 +74,8 @@ impl Front<'_> {
         let (value, local) = match body.names.get(variable.name).copied().filter(|_| set) {
             Some(local) => {
                 if body.locals[local.0] != Type::Mixed && body.locals[local.0] != element.0 {
-                    return self.refuse(argument, "A variable passed by reference to a parameter of another type");
+                    self.widened.insert(variable.name.to_vec());
+                    return self.refuse(argument, assign::CHANGES);
                 }
                 (boxed(element.0, self.value_as(body, argument, element, told)?), local)
             }
@@ -90,6 +93,39 @@ impl Front<'_> {
         };
         body.back.push(mir::Statement::Set(local, left));
         body.set.insert(variable.name.to_vec());
+        let made = mir::Expression::Runtime("sharp_shared_new", Type::Object, vec![value]);
+
+        Ok(mir::Expression::Assign(holder, Box::new(made)))
+    }
+
+    /// An entry or a property passed by reference, which the call's shared value starts as and is written back to.
+    fn referenced_part(
+        &mut self,
+        body: &mut Body,
+        parameter: &FunctionLikeParameter<'_>,
+        argument: &Expression<'_>,
+        told: &[u8],
+    ) -> Result<mir::Expression, Unsupported> {
+        // The place is read and then written, so nothing that names it may run code.
+        let value = match steady(argument) {
+            true if self.script => self.look(body, argument)?,
+            true => self.quiet_read(body, argument)?,
+            false => None,
+        };
+        let Some(mut value) = value else {
+            return self.refuse(argument, "A value passed by reference that is not a variable");
+        };
+        if let Some(mask) = self.check_of(parameter.hint.as_ref()) {
+            value = self.check(mask, value, told);
+            if let mir::Expression::Checked(.., classes) = &mut value {
+                *classes = self.script_classes(parameter.hint.as_ref())?;
+            }
+        }
+        let holder = body.temporary((Type::Object, None));
+        let left = mir::Expression::Runtime("sharp_shared_get", Type::Mixed, vec![mir::Expression::Local(holder)]);
+        let mut back = Vec::new();
+        self.written_to(body, argument, left, &mut back)?;
+        body.back.append(&mut back);
         let made = mir::Expression::Runtime("sharp_shared_new", Type::Object, vec![value]);
 
         Ok(mir::Expression::Assign(holder, Box::new(made)))
@@ -211,5 +247,15 @@ impl Front<'_> {
         }
 
         Ok(mir::Expression::ArrayOf(items))
+    }
+}
+
+/// Whether naming the place runs no code, whenever it is named.
+fn steady(place: &Expression<'_>) -> bool {
+    match place {
+        Expression::Variable(Variable::Direct(_)) | Expression::Literal(_) => true,
+        Expression::ArrayAccess(access) => steady(access.array) && steady(access.index),
+        Expression::Access(Access::Property(access)) => steady(access.object),
+        _ => false,
     }
 }
