@@ -163,6 +163,9 @@ semicolon_inside_block = "allow"
 inline_modules = "allow"
 
 [workspace.dependencies]
+chacha20 = { version = "0.10", default-features = false, features = ["xchacha"] }
+chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc"] }
+ring = { version = "0.17", default-features = false, features = ["alloc"] }
 argon2 = { version = "0.6", default-features = false, features = ["alloc", "password-hash"] }
 deno_task_shell = "0.33.3"
 # mimalloc 3.3.2, the v3 that libmimalloc-sys 0.1.49 builds, leaves a thread's heap NULL until its first malloc on macOS,

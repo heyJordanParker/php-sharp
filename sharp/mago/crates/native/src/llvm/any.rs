@@ -173,7 +173,7 @@ pub(super) fn described<'context>(
         [global.as_pointer_value().into(), integer.const_int(bytes.len() as u64, false).into()]
     };
     let call = |function: mir::FunctionId| read_into(context, module, functions[function.0]);
-    let field = |key: &[u8], held: &mir::JsonRead, omits_null: bool| -> Result<_, Failure> {
+    let field = |key: &[u8], held: &mir::JsonRead, omits_null: bool, sealed: &[u8]| -> Result<_, Failure> {
         let (offset, shape, read) = match held {
             mir::JsonRead::Slot(slot, shape) => {
                 let index =
@@ -190,26 +190,38 @@ pub(super) fn described<'context>(
         let [shape, shape_length]: [BasicValueEnum<'context>; 2] = words(shape);
         let omits_null = integer.const_int(u64::from(omits_null), false);
 
-        let parts = [key, key_length, shape, shape_length, offset.into(), omits_null.into(), read.into()];
+        let [sealed, sealed_length]: [BasicValueEnum<'context>; 2] = words(sealed);
+        let parts = [
+            key,
+            key_length,
+            shape,
+            shape_length,
+            offset.into(),
+            omits_null.into(),
+            read.into(),
+            sealed,
+            sealed_length,
+        ];
 
         Ok(context.const_struct(&parts, false))
     };
     let (value, tag, fields) = match json {
         // A class that only writes itself has no field to fall back on.
         None => (1, None, Vec::new()),
-        Some(mir::Json::Value(held)) => (1, None, vec![field(b"", held, false)?]),
+        Some(mir::Json::Value(held)) => (1, None, vec![field(b"", held, false, b"")?]),
+        Some(mir::Json::Secret(held)) => (2, None, vec![field(b"", held, false, b"")?]),
         Some(mir::Json::Object { tag, fields }) => (
             0,
             tag.as_ref(),
             fields
                 .iter()
-                .map(|(key, held, omits_null)| field(key, held, *omits_null))
+                .map(|member| field(&member.key, &member.held, member.omits_null, &member.sealed))
                 .collect::<Result<Vec<_>, _>>()?,
         ),
     };
     let empty: (&[u8], &[u8]) = (b"", b"");
     let (tag_key, tag) = tag.map_or(empty, |(key, name)| (key.as_slice(), name.as_slice()));
-    let kinds: [BasicTypeEnum<'context>; 7] = [
+    let kinds: [BasicTypeEnum<'context>; 9] = [
         pointer.into(),
         integer.into(),
         pointer.into(),
@@ -217,6 +229,8 @@ pub(super) fn described<'context>(
         integer.into(),
         integer.into(),
         pointer.into(),
+        pointer.into(),
+        integer.into(),
     ];
     let each = context.struct_type(&kinds, false);
     let held = each.const_array(&fields);

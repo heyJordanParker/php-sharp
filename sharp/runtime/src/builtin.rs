@@ -154,6 +154,7 @@ mod text {
     use crate::format;
     use crate::hash;
     use crate::json;
+    use crate::json::JsonError;
     use crate::mbstring;
     use crate::mixed::Mixed;
     use crate::names::Words;
@@ -162,6 +163,8 @@ mod text {
     use crate::number;
     use crate::pack;
     use crate::pcre;
+    use crate::secret;
+    use crate::secret::Refusal;
     use crate::string;
     use crate::value::List;
     use crate::value::Slot;
@@ -171,7 +174,7 @@ mod text {
 
     thread_local! {
         /// Why the last `sharp_json_encode` or `sharp_json_decode` of the thread gave nothing.
-        static JSON_FAILURE: Cell<&'static str> = const { Cell::new("") };
+        static JSON_FAILURE: Cell<Option<JsonError>> = const { Cell::new(None) };
     }
 
     /// The text `Json.encode` writes for `value`, or none when JSON can't hold it.
@@ -203,7 +206,7 @@ mod text {
         match json::json_written(&value, flags, usize::try_from(indent).unwrap_or_default()) {
             Ok(text) => Some(Text::new(text)),
             Err(error) => {
-                JSON_FAILURE.set(error.message());
+                JSON_FAILURE.set(Some(error));
 
                 None
             }
@@ -282,7 +285,7 @@ mod text {
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_json_decode(json: Taken) -> Words {
         let read = json::json_read(&json);
-        JSON_FAILURE.set(read.as_ref().err().map_or("", |error| error.message()));
+        JSON_FAILURE.set(read.as_ref().err().copied());
 
         Words::new(read.unwrap_or(Mixed::Null))
     }
@@ -290,13 +293,44 @@ mod text {
     /// Whether the thread's last `sharp_json_decode` read no JSON.
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_json_failed() -> bool {
-        !JSON_FAILURE.get().is_empty()
+        JSON_FAILURE.get().is_some()
     }
 
     /// Why `sharp_json_encode` gave none, or `sharp_json_decode` read no JSON.
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_json_error() -> Text {
-        Text::new(JSON_FAILURE.get().as_bytes().to_vec())
+        let message = match JSON_FAILURE.get() {
+            Some(JsonError::Secret(refusal)) => refusal.message(),
+            failure => failure.map_or("", JsonError::message).to_owned(),
+        };
+
+        Text::new(message.into_bytes())
+    }
+
+    /// Whether the thread's last failure is one the engine throws as an `InvalidOperationException`.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_json_refused() -> bool {
+        matches!(JSON_FAILURE.get(), Some(JsonError::Secret(Refusal::Unset | Refusal::Outside)))
+    }
+
+    /// The value a `Secret`'s stored text holds in the field `field`, or null where no key decrypts it, which
+    /// [`sharp_json_failed`] then says.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_secret_open(stored: Taken, field: Taken) -> Words {
+        let opened = secret::decrypt(&stored, &field).map_err(JsonError::Secret);
+        let read = opened.and_then(|text| json::json_read(&text));
+        JSON_FAILURE.set(read.as_ref().err().copied());
+
+        Words::new(read.unwrap_or(Mixed::Null))
+    }
+
+    /// Whether the thread's last `sharp_secret_open` failed because no key decrypts the text for the field.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_secret_unreadable() -> bool {
+        !matches!(
+            JSON_FAILURE.get(),
+            Some(JsonError::Secret(Refusal::Unset | Refusal::Malformed(_) | Refusal::Outside))
+        )
     }
 
     /// Runs `function`, and drops what it would warn of.
