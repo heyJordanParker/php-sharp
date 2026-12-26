@@ -5,6 +5,7 @@ use std::cell::Cell;
 use std::mem::ManuallyDrop;
 
 use crate::any::boxed;
+use crate::classes::date_time;
 use crate::classes::std_class;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
@@ -84,7 +85,7 @@ pub(crate) fn json_written(value: &Mixed, flags: u32, indent: usize) -> Result<V
 /// Whether `value` is an object, or holds one. Compiled code gives no class's properties to write it by yet.
 pub(crate) fn holds_object(value: &Mixed) -> bool {
     match value {
-        Mixed::Object(object) => match std_class::properties(object) {
+        Mixed::Object(object) => match std_class::properties(object).or_else(|| date_time::array(object)) {
             Some(properties) => properties.iter().any(|(_, held)| holds_object(&held)),
             None => object.described().is_none(),
         },
@@ -382,7 +383,7 @@ impl Encoder {
                 let entries = table.iter().map(|(key, slot)| (key.clone(), Mixed::of_slot(slot)));
                 self.entries(self.flags & FORCE_OBJECT == 0, table.len(), entries)?;
             }
-            Mixed::Object(held) => match std_class::properties(held) {
+            Mixed::Object(held) => match std_class::properties(held).or_else(|| date_time::array(held)) {
                 Some(properties) => self.entries(false, properties.len(), properties.iter())?,
                 None => self.object_of(held)?,
             },
