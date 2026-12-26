@@ -944,7 +944,7 @@ export RUN_RESOURCE_HEAVY_TESTS=1
 # the seconds on the clock after which a test that waits is ended: run-tests.php's --set-timeout for a .phpt test, and
 # run_programs' alarm for a program.
 test_timeout=120
-wait_timeout=900
+wait_timeout=600
 
 # The modes the tests run in, each a name and run-tests' options for it.
 modes=()
