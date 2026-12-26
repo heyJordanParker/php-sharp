@@ -8,5 +8,5 @@ public class Ledger
 
     public virtual int total() => 3;
 
-    public virtual int Total() => 4;
+    public virtual int toTal() => 4;
 }

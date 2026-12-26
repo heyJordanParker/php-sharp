@@ -338,6 +338,7 @@ fn find_constant_in_class<'ctx>(
         check_internal_reach(context, &block_context.scope, metadata, Some(Member::Constant(const_name)), const_span);
 
         let const_type = read_type(context.codebase, metadata, constant_metadata);
+        context.constant_reads.push(const_span);
 
         return Some(ResolvedConstant { const_type });
     }
