@@ -1,0 +1,46 @@
+//! The waits of paused `Async` calls. A call that waits for a time pauses its caller, and so on up to the code that
+//! runs them, which sleeps until the soonest of the times once every call is paused.
+
+use std::cell::Cell;
+use std::time::Duration;
+
+use crate::clock::hrtime;
+use crate::value::Text;
+
+thread_local! {
+    /// The soonest time a paused call asked for since the last sleep.
+    static SOONEST: Cell<Option<i64>> = const { Cell::new(None) };
+}
+
+/// The time `nanoseconds` from now.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_wait_until(nanoseconds: i64) -> i64 {
+    hrtime().saturating_add(nanoseconds)
+}
+
+/// Whether the time has come, and otherwise keeps it, for the next sleep to end by it.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_wait_over(time: i64) -> bool {
+    let over = hrtime() >= time;
+    if !over {
+        SOONEST.set(Some(SOONEST.get().map_or(time, |soonest| soonest.min(time))));
+    }
+
+    over
+}
+
+/// Sleeps until the soonest time a paused call asked for.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_wait() {
+    if let Some(soonest) = SOONEST.take() {
+        std::thread::sleep(Duration::from_nanos(soonest.saturating_sub(hrtime()).max(0).unsigned_abs()));
+    }
+}
+
+/// Why `Async.parallelAtMost` can't run `at_once` calls together, or nothing where it can.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_at_once_refusal(at_once: i64) -> Text {
+    let why = format!("Async.parallelAtMost: atOnce is {at_once}, and it must be 1 or more");
+
+    Text::new(if at_once < 1 { why.into_bytes() } else { Vec::new() })
+}
