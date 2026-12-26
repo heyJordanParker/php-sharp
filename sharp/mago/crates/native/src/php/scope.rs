@@ -31,6 +31,7 @@ pub(super) fn started(declared_by: &[u8]) -> Rc<Field<'_>> {
         name: b"",
         kind: (Type::Bool, None),
         default: None,
+        text: 0,
         public: false,
         private: true,
         declared_by,
