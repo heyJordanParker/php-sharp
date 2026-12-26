@@ -28,18 +28,19 @@ fi
 
 cd "$root/sharp/mago"
 
-# Builds one library a native program links: the runtime, the interpreter with the runtime, which a program that evals
-# links in the runtime's place, or sharp/runtime/web, which holds the HTTP server of a web program. They share one target
-# folder, so each crate two of them hold compiles once.
+# Builds one library a native program links into $2: the runtime, the interpreter with the runtime, which a program that
+# evals links in the runtime's place, or sharp/runtime/web, which holds the HTTP server of a web program.
 build_library() {
-  local target="$build/native-library" archive
+  local target=$2 archive
   case $1 in
     runtime)
-      cargo rustc -p sharp-runtime --lib --crate-type staticlib --target-dir "$target" ${runtime_target[@]+"${runtime_target[@]}"}
+      cargo rustc --locked --manifest-path "$root/sharp/mago/Cargo.toml" -p sharp-runtime --lib \
+        --crate-type staticlib --target-dir "$target" ${runtime_target[@]+"${runtime_target[@]}"}
       archive=libsharp_runtime.a
       ;;
     interpreter)
-      cargo rustc -p mago-native --features interpret --lib --crate-type staticlib --target-dir "$target" ${runtime_target[@]+"${runtime_target[@]}"}
+      cargo rustc --locked --manifest-path "$root/sharp/mago/Cargo.toml" -p mago-native --features interpret \
+        --lib --crate-type staticlib --target-dir "$target" ${runtime_target[@]+"${runtime_target[@]}"}
       archive=libmago_native.a
       ;;
     web)
@@ -57,17 +58,11 @@ build_library() {
 }
 
 if [[ ${1:-} == --library ]]; then
-  build_library "$2"
+  build_library "$2" "$build/native-library"
   exit
 fi
 
-libraries=${SHARP_NATIVE_LIBRARIES:-}
-if [[ -z $libraries ]]; then
-  for library in runtime interpreter web; do
-    build_library "$library"
-  done
-  libraries=$build/native-libraries
-fi
+libraries=${SHARP_NATIVE_LIBRARIES:-$build/native-libraries}
 export SHARP_RUNTIME_ARCHIVE="$libraries/libsharp_runtime.a"
 export SHARP_EVAL_ARCHIVE="$libraries/libmago_native.a"
 export SHARP_WEB_ARCHIVE="$libraries/libsharp_web.a"
@@ -89,6 +84,14 @@ export LLVM_SYS_231_PREFIX="$root/sharp/build/$platform-llvm/install"
 # package over that build's there. Neither build then compiles a workspace crate again but those the interpreter changes.
 lint=(env "RUSTC_WORKSPACE_WRAPPER=$(cd "$root/ext/sharp" && rustup which clippy-driver)" CARGO_BUILD_WARNINGS=deny)
 (cd "$root" && "${lint[@]}" sharp/bin/build-mago --bin --features mago/native)
+# The runtime and the interpreter build into the compiler's folder, from the same place and for the same macOS as the
+# bin, so each crate the bin's build holds compiles once. sharp/runtime/web is a workspace of its own, with its own flags.
+if [[ -z ${SHARP_NATIVE_LIBRARIES:-} ]]; then
+  for library in runtime interpreter; do
+    (cd "$root" && export "${lint[1]}" MACOSX_DEPLOYMENT_TARGET=12.0 && build_library "$library" "$build/mago-native")
+  done
+  build_library web "$build/native-library"
+fi
 "${lint[@]}" "$root/sharp/bin/build-mago" --crate mago-native \
   --features mago-native/llvm,mago-native/interpret,mago-allocator/rayon \
   --test interpret --example phpt_host
