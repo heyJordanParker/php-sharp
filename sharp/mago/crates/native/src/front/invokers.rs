@@ -1,5 +1,6 @@
-//! `Method.createInvoker<TFunction>()`: a function value that calls the method with a `List` of values of any type,
-//! spec section 25. What it refuses, it says as the engine says it.
+//! `Method.createDelegate<TFunction>()`, a function value that calls the method, and `createInvoker<TFunction>()`, one
+//! that takes its arguments as one `List` of values of any type, spec section 25. What they refuse, they say as the
+//! engine says it.
 
 use mago_syntax::cst::Expression;
 use mago_word::word;
@@ -27,8 +28,10 @@ use crate::mir::Type;
 
 const METHOD: &[u8] = b"sharp\\method";
 
-/// The function type `createInvoker` was asked for.
+/// The function type `createDelegate` or `createInvoker` was asked for.
 struct Wanted {
+    /// Whether it takes the method's arguments as one list, as `createInvoker` does.
+    spreads: bool,
     kind: Type,
     returns: Option<Concrete>,
     parameters: Vec<Concrete>,
@@ -58,9 +61,16 @@ fn when(test: mir::Expression, then: mir::Expression, otherwise: mir::Expression
     mir::Expression::Conditional(Box::new(test), Box::new(then), Box::new(otherwise))
 }
 
+impl Wanted {
+    /// The call that asks for it, as a message names it.
+    fn member(&self) -> &'static str {
+        if self.spreads { "createInvoker" } else { "createDelegate" }
+    }
+}
+
 impl<'program> Front<'program, '_> {
-    /// What `Internal.createInvoker` gives for the method `name` of the class value `read_on`, with the type
-    /// arguments `types`.
+    /// What `Internal.createDelegate`, or `createInvoker` when it `spreads`, gives for the method `name` of the class
+    /// value `read_on`, with the type arguments `types`.
     pub(super) fn invoker(
         &self,
         body: &mut Body<'_>,
@@ -68,21 +78,23 @@ impl<'program> Front<'program, '_> {
         read_on: &Expression<'program>,
         name: &Expression<'program>,
         types: &Expression<'program>,
+        spreads: bool,
     ) -> Result<mir::Expression, Unsupported> {
         let found = body.arguments.iter().find(|(parameter, _)| parameter == b"TFunction").map(|(_, found)| found);
         let found = found.cloned();
         let values = vec![self.expression(body, read_on)?, self.expression(body, name)?, self.expression(body, types)?];
 
-        self.invoked(body, expression, found, values, None)
+        self.invoked(body, expression, found, values, None, spreads)
     }
 
-    /// `method.createInvoker<TFunction>()` written in the app, whose class reaches the methods a call of its own would:
-    /// what `Method.createInvoker` gives of the fields of `method`, to the class the file declares.
+    /// `method.createDelegate<TFunction>()` or `createInvoker` written in the app, whose class reaches the methods a call
+    /// of its own would: what the `Method` gives of the fields of `method`, to the class the file declares.
     pub(super) fn invoker_of_app(
         &self,
         body: &mut Body<'_>,
         expression: &Expression<'program>,
         method: &Expression<'program>,
+        spreads: bool,
     ) -> Result<mir::Expression, Unsupported> {
         let found = self
             .checked
@@ -92,20 +104,12 @@ impl<'program> Front<'program, '_> {
             .and_then(|found| self.concrete(found, body.arguments));
         let tables = body.tables;
         let instance = Instance { class: METHOD.to_vec(), arguments: Vec::new() };
-        let file = self.checked.file().name.as_ref();
-        let caller = tables
-            .templates
-            .values()
-            .chain(tables.interfaces.values())
-            .filter(|class| class.file.as_slice() == file)
-            .map(|class| &class.key)
-            .min_by_key(|key| key.len());
-        let (Some(info), Some(caller)) = (self.info(tables, &instance), caller) else {
-            return self.refuse(expression, "This `createInvoker`");
+        let (Some(info), Some(caller)) = (self.info(tables, &instance), self.declared_here(tables)) else {
+            return self.refuse(expression, "This call through a `Method`");
         };
         let fields = [b"readOn".as_slice(), b"name", b"typeArguments"].map(|field| info.fields.get(field).copied());
         let [Some(read_on), Some(name), Some(types)] = fields else {
-            return self.refuse(expression, "This `createInvoker`");
+            return self.refuse(expression, "This call through a `Method`");
         };
         let held = body.temporary(Type::Object);
         let object = self.expression(body, method)?;
@@ -115,9 +119,22 @@ impl<'program> Front<'program, '_> {
             mir::Expression::Field(held, info.id, index)
         };
         let values = vec![field(read_on.0), field(name.0), field(types.0)];
-        let made = self.invoked(body, expression, found, values, Some(caller))?;
+        let made = self.invoked(body, expression, found, values, Some(caller), spreads)?;
 
         Ok(mir::Expression::Around(vec![mir::Statement::Set(held, object)], Box::new(made), Vec::new()))
+    }
+
+    /// The class the file being lowered declares, which reaches what a use written here reaches.
+    pub(super) fn declared_here<'tables>(&self, tables: &'tables Tables) -> Option<&'tables Vec<u8>> {
+        let file = self.checked.file().name.as_ref();
+
+        tables
+            .templates
+            .values()
+            .chain(tables.interfaces.values())
+            .filter(|class| class.file.as_slice() == file)
+            .map(|class| &class.key)
+            .min_by_key(|key| key.len())
     }
 
     /// The invoker of the function type `found` for the method `values` name by the class value it is read on, its name
@@ -129,6 +146,7 @@ impl<'program> Front<'program, '_> {
         found: Option<Concrete>,
         values: Vec<mir::Expression>,
         caller: Option<&[u8]>,
+        spreads: bool,
     ) -> Result<mir::Expression, Unsupported> {
         let tables = body.tables;
         let wanted = found.as_ref().and_then(|found| {
@@ -137,6 +155,7 @@ impl<'program> Front<'program, '_> {
             };
 
             Some(Wanted {
+                spreads,
                 kind: found.kind(),
                 returns: returns.as_deref().cloned(),
                 parameters: parameters.clone(),
@@ -145,9 +164,10 @@ impl<'program> Front<'program, '_> {
             })
         });
         let Some(wanted) = wanted else {
-            return self.refuse(expression, "A `createInvoker` of this type");
+            return self.refuse(expression, "A function value of a method of this type");
         };
-        let what = format!("createInvoker {} {}", wanted.text, String::from_utf8_lossy(caller.unwrap_or_default()));
+        let member = wanted.member();
+        let what = format!("{member} {} {}", wanted.text, String::from_utf8_lossy(caller.unwrap_or_default()));
         let function = match tables.reflection(&what) {
             Some(function) => function,
             None => self.invokers(tables, what, &wanted, caller),
@@ -160,7 +180,8 @@ impl<'program> Front<'program, '_> {
     /// and the count of its type arguments.
     fn invokers(&self, tables: &Tables, what: String, wanted: &Wanted, caller: Option<&[u8]>) -> mir::FunctionId {
         let [held, name, types, key] = [0, 1, 2, 3].map(mir::Local);
-        let unread = || thrown("`createInvoker` of this method is not compiled yet.", wanted.kind);
+        let message = format!("`{}` of this method is not compiled yet.", wanted.member());
+        let unread = || thrown(&message, wanted.kind);
         let mut arms = Vec::new();
         for (instance, text) in classes(tables) {
             let Some(methods) = listed(tables, &instance) else {
@@ -181,7 +202,7 @@ impl<'program> Front<'program, '_> {
             mir::Statement::Set(key, mir::Expression::Runtime("sharp_implode", Type::Text, joined)),
             mir::Statement::Return(Some(found)),
         ];
-        let function = tables.written("createInvoker", 3, locals, wanted.kind, body);
+        let function = tables.written(wanted.member(), 3, locals, wanted.kind, body);
         tables.keep_reflection(what, function);
 
         function
@@ -234,7 +255,8 @@ impl<'program> Front<'program, '_> {
             let count = Box::new(mir::Expression::Count(list));
             let zero = Box::new(mir::Expression::Int(0));
             let empty = mir::Expression::Binary(mir::Binary::Equal, Type::Int, count, zero);
-            let unread = thrown("`createInvoker` of a generic method is not compiled yet.", wanted.kind);
+            let message = format!("`{}` of a generic method is not compiled yet.", wanted.member());
+            let unread = thrown(&message, wanted.kind);
             let mut arms = Vec::new();
             for types in self.type_arguments(tables, declared) {
                 let texts = types.iter().map(|found| type_text(&tables.templates, &tables.interfaces, found));
@@ -295,10 +317,47 @@ impl<'program> Front<'program, '_> {
             }
             passed = rest;
         }
-        if !matches!(passed, [list] if text(list).is_some_and(|list| list == b"List<Any?>")) {
-            let after = if declared.is_static { "" } else { " after its receiver" };
+        if wanted.spreads {
+            if !matches!(passed, [list] if text(list).is_some_and(|list| list == b"List<Any?>")) {
+                let after = if declared.is_static { "" } else { " after its receiver" };
 
-            return refuse(format!("takes its arguments as one `List<Any?>`{after}, and `{}` doesn't.", wanted.text));
+                return refuse(format!(
+                    "takes its arguments as one `List<Any?>`{after}, and `{}` doesn't.",
+                    wanted.text
+                ));
+            }
+        } else {
+            let optional = method.parameters.iter().rev().take_while(|held| held.default.is_some()).count();
+            let variadic = usize::from(declared.variadic);
+            let required = method.parameters.len().saturating_sub(optional + variadic);
+            if passed.len() < required {
+                let plural = if required == 1 { "" } else { "s" };
+                let count = passed.len();
+
+                return refuse(format!("takes {required} argument{plural}, and `{}` passes {count}.", wanted.text));
+            }
+            for (position, given) in passed.iter().enumerate() {
+                let at = position.min(declared.parameters.len().saturating_sub(1));
+                if position >= declared.parameters.len() && !declared.variadic {
+                    break;
+                }
+                let mut taken = declared.parameters.get(at)?.with(&type_arguments)?;
+                if declared.variadic && at + 1 == declared.parameters.len() {
+                    let Concrete::List(element) = taken else {
+                        return None;
+                    };
+                    taken = *element;
+                }
+                if !within(tables, given, &taken)? {
+                    return refuse(format!(
+                        "takes `{}` as `{}`, and `{}` passes `{}`.",
+                        dotted(&text(&taken)?),
+                        String::from_utf8_lossy(&method.parameters.get(at)?.name),
+                        wanted.text,
+                        dotted(&text(given)?),
+                    ));
+                }
+            }
         }
 
         let returns = match &declared.returns {
@@ -311,7 +370,7 @@ impl<'program> Front<'program, '_> {
                 inheritance::is_a(&tables.templates, &own.class, &taken.class)
             }
             (Some(own), Some(taken)) => own == taken || is_any(taken),
-            (None, Some(_)) => false,
+            (None, Some(taken)) => is_any(taken),
         };
         if !fits {
             let built_in = |found: Option<&Concrete>| {
@@ -379,6 +438,9 @@ impl<'program> Front<'program, '_> {
         // A `void` invoker's refusals are thrown where an `Any?` is written, which its statement drops.
         let kind = gives.unwrap_or(Type::Mixed);
         let receiver = (!declared.is_static).then_some(mir::Local(1));
+        if !wanted.spreads {
+            return self.delegate_function(tables, instance, method, wanted, types, before);
+        }
         let list_local = mir::Local(1 + usize::from(receiver.is_some()));
         let count = || mir::Expression::Count(Box::new(mir::Expression::Local(list_local)));
         let int = |value: usize| mir::Expression::Int(i64::try_from(value).unwrap_or(i64::MAX));
@@ -473,14 +535,7 @@ impl<'program> Front<'program, '_> {
 
         let mut checks = Vec::new();
         if let Some(receiver) = receiver {
-            let held = mir::Expression::Boxed(Type::Object, Box::new(mir::Expression::Local(receiver)));
-            let own = self.classes_extending(tables, &instance.class)?;
-            let is = mir::Expression::IsOf(own, Box::new(held.clone()));
-            let start = format!(
-                "{name} takes a receiver of `{}`, and was given ",
-                backslashed(&tables.templates.get(&instance.class)?.name),
-            );
-            checks.push((negated(is), Exception::Type, vec![said(start), self.value_name(tables, &held), said(".")]));
+            checks.push(self.receiver_check(tables, instance, &name, receiver)?);
         }
         let most = method.parameters.len();
         let plural = if most == 1 { "" } else { "s" };
@@ -502,35 +557,122 @@ impl<'program> Front<'program, '_> {
         }));
         statements.extend(gathered);
 
-        let signature = self.method_of(tables, instance, &method.name, types.to_vec())?;
         let taken = receiver.map(mir::Expression::Local).into_iter().chain(values).collect();
+        statements.push(self.calls(tables, instance, method, wanted, types, taken)?);
+
+        Some(written_invoker(tables, taken_by_function, locals, gives, statements))
+    }
+
+    /// The function a delegate runs: it takes the receiver, where the method has one, and each value the function type
+    /// passes, and calls the method of the receiver's class with them.
+    fn delegate_function(
+        &self,
+        tables: &Tables,
+        instance: &Instance,
+        method: &Method,
+        wanted: &Wanted,
+        types: &[Concrete],
+        before: Vec<mir::Statement>,
+    ) -> Option<mir::FunctionId> {
+        let (class, declared) = declared_in(tables, instance, &method.name)?;
+        let type_arguments = bound(&declared.type_parameters, types)?;
+        let gives = wanted.returns.as_ref().map(Concrete::kind);
+        let receiver = (!declared.is_static).then_some(mir::Local(1));
+        let passed = wanted.parameters.get(usize::from(receiver.is_some())..)?;
+        let mut locals = vec![Type::Object];
+        locals.extend(receiver.map(|_| Type::Object));
+        let first = locals.len();
+        locals.extend(passed.iter().map(Concrete::kind));
+        let taken_by_function = locals.len();
+        let argument = |position: usize, taken: &Concrete| {
+            let found = passed.get(position)?;
+
+            Some(converted(found, taken, mir::Expression::Local(mir::Local(first + position))))
+        };
+
+        let mut values = Vec::new();
+        for (position, (written, parameter)) in declared.parameters.iter().zip(&method.parameters).enumerate() {
+            let taken = written.with(&type_arguments)?;
+            if declared.variadic && position + 1 == declared.parameters.len() {
+                let (Concrete::List(element), Type::List(held)) = (&taken, taken.kind()) else {
+                    return None;
+                };
+                let rest = (position..passed.len()).map(|position| argument(position, element));
+                values.push(mir::Expression::List(held, rest.collect::<Option<Vec<_>>>()?));
+            } else if position < passed.len() {
+                values.push(argument(position, &taken)?);
+            } else {
+                let Some(Some(default)) = &parameter.default else {
+                    return None;
+                };
+                values.push(self.defaulted(tables, default, &taken)?);
+            }
+        }
+
+        let mut statements = before;
+        if let Some(receiver) = receiver {
+            let name = named(class, &method.name);
+            let (condition, exception, message) = self.receiver_check(tables, instance, &name, receiver)?;
+            let then = vec![mir::Statement::Evaluate(refused(exception, message, gives.unwrap_or(Type::Mixed)))];
+            statements.push(mir::Statement::If { condition, then, otherwise: Vec::new() });
+        }
+        let taken = receiver.map(mir::Expression::Local).into_iter().chain(values).collect();
+        statements.push(self.calls(tables, instance, method, wanted, types, taken)?);
+
+        Some(written_invoker(tables, taken_by_function, locals, gives, statements))
+    }
+
+    /// The test a receiver of another class fails, with what it then throws.
+    fn receiver_check(
+        &self,
+        tables: &Tables,
+        instance: &Instance,
+        name: &str,
+        receiver: mir::Local,
+    ) -> Option<(mir::Expression, Exception, Vec<mir::Expression>)> {
+        let held = mir::Expression::Boxed(Type::Object, Box::new(mir::Expression::Local(receiver)));
+        let own = self.classes_extending(tables, &instance.class)?;
+        let is = mir::Expression::IsOf(own, Box::new(held.clone()));
+        let start = format!(
+            "{name} takes a receiver of `{}`, and was given ",
+            backslashed(&tables.templates.get(&instance.class)?.name),
+        );
+        let message = vec![said(start), self.value_name(tables, &held), said(".")];
+
+        Some((mir::Expression::Unary(mir::Unary::Not, Box::new(is)), Exception::Type, message))
+    }
+
+    /// The call of `method` with the values `taken`, whose result the function type gives.
+    fn calls(
+        &self,
+        tables: &Tables,
+        instance: &Instance,
+        method: &Method,
+        wanted: &Wanted,
+        types: &[Concrete],
+        taken: Vec<mir::Expression>,
+    ) -> Option<mir::Statement> {
+        let (_, declared) = declared_in(tables, instance, &method.name)?;
+        let type_arguments = bound(&declared.type_parameters, types)?;
+        let signature = self.method_of(tables, instance, &method.name, types.to_vec())?;
         let made = mir::Expression::Call(signature.id, taken);
         let own = match &declared.returns {
             Some(written) => Some(written.with(&type_arguments)?.kind()),
             None => None,
         };
-        statements.push(match (gives, own) {
+
+        Some(match (wanted.returns.as_ref().map(Concrete::kind), own) {
             (None, _) => mir::Statement::Evaluate(made),
             (Some(gives), Some(own)) if gives == own => mir::Statement::Return(Some(made)),
             (Some(Type::Mixed), Some(own)) => mir::Statement::Return(Some(mir::Expression::Boxed(own, Box::new(made)))),
+            // A `void` method gives null where the type takes any value.
+            (Some(Type::Mixed), None) => {
+                let null = Box::new(mir::Expression::Null(Type::Mixed));
+
+                mir::Statement::Return(Some(mir::Expression::Then(Box::new(made), null)))
+            }
             _ => return None,
-        });
-
-        let number = tables.number_function();
-        tables.write_function(
-            number,
-            mir::Function {
-                name: format!("invoker${}", number.0).into_bytes(),
-                parameters: taken_by_function,
-                locals,
-                returns: gives,
-                asynchronous: false,
-                yields: None,
-                body: statements,
-            },
-        );
-
-        Some(number)
+        })
     }
 
     /// What the invoker of `method` of the class of `instance` does first: it goes to the override of the receiver's
@@ -578,7 +720,9 @@ impl<'program> Front<'program, '_> {
                 }
                 None => {
                     let function = self.invoker_function(tables, &own, held, wanted, types, Vec::new())?;
-                    let passed = (0..3).map(|local| mir::Expression::Local(mir::Local(local))).collect();
+                    // The closure, the receiver, and the list or each value the type passes.
+                    let count = if wanted.spreads { 3 } else { 1 + wanted.parameters.len() };
+                    let passed = (0..count).map(|local| mir::Expression::Local(mir::Local(local))).collect();
                     let call = mir::Expression::Call(function, passed);
                     if gives.is_some() {
                         vec![mir::Statement::Return(Some(call))]
@@ -594,6 +738,52 @@ impl<'program> Front<'program, '_> {
 
         Some(statements)
     }
+}
+
+/// Whether each value of the type `passed` is one of the type `taken`, or none where the answer is not compiled.
+fn within(tables: &Tables, passed: &Concrete, taken: &Concrete) -> Option<bool> {
+    let built_in =
+        |found: &Concrete| matches!(found, Concrete::Value(Type::Int | Type::Float | Type::Bool | Type::Text));
+
+    Some(match (passed, taken) {
+        _ if passed == taken || is_any(taken) => true,
+        (Concrete::Object(passed), Concrete::Object(taken))
+            if passed.arguments.is_empty() && taken.arguments.is_empty() =>
+        {
+            inheritance::is_a(&tables.templates, &passed.class, &taken.class)
+        }
+        (Concrete::Nullable(passed), Concrete::Nullable(taken)) => within(tables, passed, taken)?,
+        (passed, Concrete::Nullable(taken)) => within(tables, passed, taken)?,
+        (passed, taken) if built_in(passed) && built_in(taken) => false,
+        _ => return None,
+    })
+}
+
+/// `value`, of the type `passed`, as a place of the type `taken`, which it is within, holds it.
+fn converted(passed: &Concrete, taken: &Concrete, value: mir::Expression) -> mir::Expression {
+    if passed.kind() == taken.kind() {
+        return value;
+    }
+    match taken.kind() {
+        Type::Mixed => mir::Expression::Boxed(passed.kind(), Box::new(value)),
+        _ => mir::Expression::Some(Box::new(value)),
+    }
+}
+
+/// Writes the function of an invoker or a delegate.
+fn written_invoker(
+    tables: &Tables,
+    parameters: usize,
+    locals: Vec<Type>,
+    returns: Option<Type>,
+    body: Vec<mir::Statement>,
+) -> mir::FunctionId {
+    let number = tables.number_function();
+    let name = format!("invoker${}", number.0).into_bytes();
+    let function = mir::Function { name, parameters, locals, returns, asynchronous: false, yields: None, body };
+    tables.write_function(number, function);
+
+    number
 }
 
 /// `Class.method`, as a message names it.
