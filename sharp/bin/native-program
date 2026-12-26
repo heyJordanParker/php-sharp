@@ -7313,7 +7313,8 @@ public class Commands
         this.console.writeLine(`${anyPair is int|[int, string]} ${anyTriple is int|[int, string]} ${anyRead != null ? anyRead[1] : "none"}`);
         Valued price = new Parcel(500);
         this.console.writeLine(`${price == new Parcel(500)} ${price != new Parcel(500)} ${price == new Parcel(7)}`);
-        this.console.writeLine(`${Words.distance("cart", "carts")} ${String.join(",", Words.unique(["a", "b", "a"]))}`);
+        const words = Words.unique(["a", "b", "a"]);
+        this.console.writeLine(`${Words.distance("cart", "carts")} ${words.count()} ${words[1]}`);
         Weighed weight = new Parcel(500);
         this.console.writeLine(`${weight == new Parcel(500, 900)}`);
         this.console.writeLine(`${has(5)} ${has(3)} ${kept.count()} ${kept[1]}`);
@@ -7342,7 +7343,7 @@ true false 2 2
 true true true
 true false a
 true false false
-1 a,b
+1 2 b
 false
 false true 2 5
 -2 258
