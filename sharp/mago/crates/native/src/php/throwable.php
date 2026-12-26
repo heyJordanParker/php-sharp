@@ -147,3 +147,12 @@ class ArgumentCountError extends TypeError {}
 class ReflectionException extends Exception {}
 
 final class FiberError extends Error {}
+
+// What a read of a typed property nothing was written to runs.
+final class SharpUninitialized
+{
+    public static function of(string $property): void
+    {
+        throw new Error('Typed property ' . $property . ' must not be accessed before initialization');
+    }
+}
