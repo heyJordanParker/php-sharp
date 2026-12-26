@@ -1,6 +1,8 @@
 //! The rows of ext/standard's and ext/posix's smaller functions.
 
+use std::net::IpAddr;
 use std::net::Ipv4Addr;
+use std::net::ToSocketAddrs;
 
 use super::Function;
 use super::Given;
@@ -10,17 +12,20 @@ use super::at;
 use super::bytes;
 use super::int;
 use super::or_false;
+use super::streamed;
 use super::written;
 use crate::compiled::key_value;
 use crate::console;
 use crate::date;
 use crate::file;
+use crate::ini;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
 use crate::names;
 use crate::process;
 use crate::string;
 use crate::value::Key;
+use crate::value::Text;
 
 /// `DateTimeZone::ALL` and `DateTimeZone::ALL_WITH_BC`.
 const ALL_ZONES: i64 = 0x7ff;
@@ -69,6 +74,58 @@ pub(super) const STANDARD: &[(&str, Function)] = &[
     ("posix_geteuid()", |_| Ok(Mixed::Int(process::geteuid()))),
     ("posix_getgid()", |_| Ok(Mixed::Int(process::getgid()))),
     ("posix_getegid()", |_| Ok(Mixed::Int(process::getegid()))),
+    ("posix_getpwuid(int $user_id)", |a| {
+        Ok(or_false(process::getpwuid(int(at(a, 0))).map(|account| {
+            let fields = [
+                ("name", written(account.name)),
+                ("passwd", written(account.password)),
+                ("uid", Mixed::Int(account.uid)),
+                ("gid", Mixed::Int(account.gid)),
+                ("gecos", written(account.comment)),
+                ("dir", written(account.folder)),
+                ("shell", written(account.shell)),
+            ];
+            let mut array = Array::new();
+            for (name, value) in fields {
+                array.insert(Key::Text(Text::new(name.as_bytes().to_vec())), value);
+            }
+
+            Mixed::Array(array)
+        })))
+    }),
+    ("sys_getloadavg()", |_| {
+        Ok(or_false(process::getloadavg().map(|loads| Mixed::Array(Array::list(loads.map(Mixed::Float))))))
+    }),
+    ("gethostbynamel(string $hostname)", |a| Ok(gethostbynamel(&bytes(at(a, 0))))),
+    ("get_include_path()", |_| {
+        Ok(or_false(ini::ini_get(b"include_path").filter(|path| !path.is_empty()).map(written)))
+    }),
+    ("ignore_user_abort(?bool $enable=)", |a| {
+        let before = ini::ini_get(b"ignore_user_abort").unwrap_or_default();
+        if let Some(enable) = a.first().filter(|enable| !matches!(enable, Mixed::Null)) {
+            // It takes any text, so there is no refusal to tell.
+            let _ = ini::ini_set(b"ignore_user_abort", if enable.to_bool() { b"1" } else { b"0" });
+        }
+
+        Ok(Mixed::Int(i64::from(before == b"1")))
+    }),
+    // A program run from a command line has no connection to lose, and reads no php.ini.
+    ("connection_aborted()", |_| Ok(Mixed::Int(0))),
+    ("connection_status()", |_| Ok(Mixed::Int(0))),
+    ("php_ini_loaded_file()", |_| Ok(Mixed::Bool(false))),
+    ("php_ini_scanned_files()", |_| Ok(Mixed::Bool(false))),
+    ("stream_get_line($stream, int $length, string $ending=)", |a| {
+        let Ok(length) = usize::try_from(int(at(a, 1))) else {
+            let why = "stream_get_line(): Argument #2 ($length) must be greater than or equal to 0";
+
+            return Err((b"ValueError", why.to_owned()));
+        };
+        let ending = a.get(2).map(bytes).unwrap_or_default();
+        let most = if length == 0 { 8192 } else { length };
+        let line = streamed(a, "stream_get_line", |open| open.stream_get_line(most, &ending))?;
+
+        Ok(or_false(line.map(written)))
+    }),
     ("umask(?int $mask=)", |a| {
         let mask = a.first().filter(|mask| !matches!(mask, Mixed::Null)).map(int);
 
@@ -133,4 +190,27 @@ fn pointed(a: &[Mixed], function: &str) -> Result<Option<(Key, Mixed)>, Refusal>
     };
 
     Ok(array.current())
+}
+
+/// PHP's `gethostbynamel`: the IPv4 addresses of the host, in the order the system gives them.
+fn gethostbynamel(host: &[u8]) -> Mixed {
+    if host.len() > 255 {
+        names::warn("gethostbynamel(): Host name cannot be longer than 255 characters");
+
+        return Mixed::Bool(false);
+    }
+    let found = std::str::from_utf8(host).ok().and_then(|host| (host, 0).to_socket_addrs().ok());
+    let Some(found) = found else {
+        return Mixed::Bool(false);
+    };
+    let mut addresses: Vec<Ipv4Addr> = Vec::new();
+    for address in found {
+        if let IpAddr::V4(address) = address.ip()
+            && !addresses.contains(&address)
+        {
+            addresses.push(address);
+        }
+    }
+
+    Mixed::Array(Array::list(addresses.into_iter().map(|address| written(address.to_string().into_bytes()))))
 }
