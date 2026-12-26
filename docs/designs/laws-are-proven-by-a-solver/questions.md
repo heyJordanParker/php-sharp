@@ -1,5 +1,12 @@
 # How a law is asked, and what each answer leads to
 
+## The rules
+
+- **A case is one question:** each `if`, each `match` arm and each `return` of a law's body. It asks for values that break the claim, so "no such value" means proven. The laws the body calls are facts in it.
+- **A method that calls itself** is unfolded once for each call the case names, as Dafny does. A call of the law itself on a smaller value is what proves a claim about it.
+- **"A smaller value" is checked before any question,** in one place, the analyzer. Only Lean caught the one hole known in it, which 0.24.202 closes.
+- **The limit is a count of the solver's steps, never a time,** so a law ends the same way on every machine. A law that stays open takes 0.13 s at most, so an agent that breaks a law reads so well inside his 0.3 s.
+
 ## Before the question
 
 - **"A smaller value"** is checked in one place, `crates/analyzer/src/smaller.rs`, for laws and for methods. The half that stands in `sharp-lean/src/package.rs` moves there. Only Lean caught the one hole known in it, a list's `rest` that the code assigns. 0.24.202 closes it.
@@ -28,8 +35,7 @@ The claim of `Money.addKeepsCurrency`, turned round. "No such value" means prove
 ## The answer
 
 - **"Yes, with values"** makes the law false. The checker asks once more with those values fixed and every method defined in full. The answer decides whether `fails for` is printed. Values that rest on something the question doesn't define, such as plain PHP, are never printed.
-- **Unknown:** the checker tries today's small values the same way, then prints today's text.
+- **Unknown:** the build prints today's text. Two searches for values start with the question, each on a core of its own, so nobody waits for one after the other: cvc5's search by models, and today's small values. The first found values for 14 of the 33 false laws that stayed open, in 0.09 s at most.
 - **"Still to show"** is the claim with each method replaced by the branch the case decides. The solver says which branch that is.
 - **A machine's rule that breaks** prints its moves, as today. The question then holds an entry point and up to three moves, today's limit.
-- **A solver that stops** is started again, and its law is asked once more, alone. A second stop is an error that names the law and says that the checker failed.
-- **The limit** is 100,000 of the solver's steps. The most any of the 817 laws needs is 31,772.
+- **The limit** is 40,000 of the solver's steps. The most any of the 817 laws needs is 31,772, and half of them need under 923. At 100,000 one more false law of 817 shows its values, and the longest answer takes five times as long.

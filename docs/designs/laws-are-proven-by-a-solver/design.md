@@ -6,11 +6,18 @@
 
 > 3s max
 
-- **"3s max":** proving the laws is 24.2 s of a first build. It becomes 0.4 s. The rest of the build has a design of its own.
+- **"3s max":** the laws are 24.2 s of a first build, and become 0.3 s. The rest has a design of its own.
+
+12-26:
+
+> I want to time everything in processor seconds, not clock seconds. In all proejcts.
+
+- The laws use 4 processor seconds in place of 192. That is over his 3 alone, so the 4 is what a later cut has to lower.
 
 ## Related requests
 
 - **11-30:** "how do we solve this though? working against lean seems dodgy; is that their direction? does it make sense to stick to the old format? how hacky is the new format?" and "loop me in". So he decides this before any of it is built.
+- **11-20,** on Lean: "should those be separate processes?" The solver runs in `sharp`'s own.
 - **11-20:** "THE GOAL IS RAW FUCKING SPEED. We want INSTANT compilation." and "Not by skipping shit. Not by cahcing shit. By being fucking fast."
 - **10-21:** laws and their proofs are written in PHP#, and nobody reads Lean. That stays.
 - **12-24:** "Build it.", to a build that prints the value that breaks a false law.
@@ -23,11 +30,11 @@ An agent builds a fresh checkout of a large project. It takes 34.5 s, 24.2 s of 
 
 1. The agent waited 24.2 s for the laws. The build's own log says so, on 0.24.154.
 2. Lean searched for proofs in nearly all of that time. Loading Lean took 0.5 s, and checking the finished proofs 3.8 s of one core.
-3. Lean is a proof assistant: a person writes its proofs. PHP# gives it only the same fixed steps for every law. In the longest law those steps read every fact again 37 times.
+3. Lean is a proof assistant: a person writes its proofs. PHP# gives it the same fixed steps for every law.
 
 **Root cause:** decision 057 proves laws with Lean, "Lean stays underneath". The Module's Precedent is Dafny, which gives each law to a solver, a program made to find such answers alone.
 **Also causes:** the build holds 1,360 MB while it waits. Lean's files are 129 MB of the download. A true law stays unproven. Searched: every design here and the Board, for "Lean".
-**Proof:** 817 of the same laws, given to the solver cvc5: 0.25 to 0.29 s on Linux, 0.33 to 0.40 s on the Mac, all proven. Given to Lean: 24.2 s. The other 13 were each proven by cvc5 too, in an earlier wording of their queries.
+**Proof:** 817 of the same laws, given to the solver cvc5: 0.20 to 0.22 s on Linux, 0.23 to 0.28 s on the Mac, all proven. Given to Lean: 24.2 s..
 **Decided by:** the language owner.
 
 ## Why
@@ -48,14 +55,16 @@ A fresh checkout, a CI run and a save answer at once, so agents write laws witho
 
 ## User's perspective
 
-- **They get** a large project's laws proven in 0.4 s, and the value that breaks a false law, also where the build finds none today.
-- **They download** 121 MB less.
-- **Stays:** every law and proof body as it is written, every law that is proven today, and every error's text.
-- **They give up** one check. Today a second program, Lean's kernel, checks each proof that Lean's search finds. The solver's answer is final, as in Dafny, so a fault in it could pass a false law. None of the 817 answers was wrong: a separate checker, Ethos, read a proof of each. In the build it would cost 29 s of processor time in place of 5.
+- **They get** a large project's laws proven in 0.3 s, and the value that breaks a false law, also where the build finds none today.
+- **They need** 130 MB of memory for it, in place of 1,360.
+- **They download** about 120 MB less.
+- **Stays:** every law and proof body as it is written, and every error's text. 
+- **Every law ends as it does today,** in all that was tried. A prototype wrote the questions from PHP#'s own code for the 24 laws of the spec's examples, and each ended as the spec says. All 830 laws of the large project are proven, 13 of them that Lean leaves unproven or slow, with questions taken from Lean's text. Each of the 13 is refused once its claim is turned false. Not tried from the code yet: a law over a `Map`, a lambda or a loop that filters, and a value of an interface whose method a class replaces. The build ends each of them as today, or this design comes back to him.
+- **They give up** one check. Today a second program, Lean's kernel, checks each proof that Lean's search finds. The solver's answer is final, as in Dafny, so a fault in it could pass a false law. A second program, Ethos, read a proof of each of the 817 answers, and none was wrong. That says nothing of the laws agents write next. Kept in the build, it adds 29 processor seconds to a first build and 0.06 to a save of one law.
 
 ## UX
 
-1. An agent builds a fresh checkout. The laws take 0.4 s, and the build prints what it prints today.
+1. An agent builds a fresh checkout. The laws take 0.3 s, and the build prints what it prints today.
 2. It writes a law that is false:
 
 ```diff title="sharp build"
@@ -81,40 +90,29 @@ He approved the line `fails for` on 12-24. Otherwise today's text stays. UX.md: 
 -     check the proof with Lean's kernel
 +     refuse a law or a method that calls itself on a value that isn't smaller
 +     translate each case of a law to one question
-+     ask libexec/sharp/cvc5, one per core, law after law
++     ask cvc5, a library inside sharp, on every core
 +     no: proven.  yes, with values: false.  unknown: not proven
     refuse the files whose law isn't proven       <- as today
     keep each outcome in .sharp/proofs.json       <- as today
 ```
 
-**The fault today.** A law needs a yes or a no. Lean helps a person who writes a proof.
-
-**The boundary.** `sharp-laws` turns PHP# into questions and answers into errors. cvc5 only answers, over its standard input and output, in SMT-LIB, the language every solver reads. 
+**The boundary.** `sharp-laws` turns PHP# into questions and answers into errors. cvc5 only answers. It is linked into `sharp` and reads each question from memory, in SMT-LIB, the language every solver reads.
 
 ### One question for each case of a law
 
-`questions.md`, beside this file, holds how each part of PHP# is written as a question, and what each answer leads to. Its rules:
-
-- **A case is one question:** each `if`, each `match` arm and each `return` of a law's body. It asks for values that break the claim, so "no such value" means proven. The laws the body calls are facts in it.
-- **A method that calls itself** is unfolded once for each call the case names, as Dafny does. A call of the law itself on a smaller value is what proves a claim about it.
-- **"A smaller value" is checked before any question,** in one place, the analyzer. Only Lean caught the one hole known in it, which 0.24.202 closes.
-- **The limit is a count of the solver's steps, never a time,** so a law ends the same way on every machine. A law that stays open takes 0.05 s, and 0.35 s at most.
+A question holds one case of a law, and asks for values that break its claim. "No such value" means proven. A method that calls itself is unfolded once for each call the case names, as Dafny does, and the analyzer first checks that each such call takes a smaller value. The limit counts the solver's steps, so a law ends the same way on every machine. `questions.md` holds these rules whole, and how each part of PHP# is written as a question.
 
 ### What goes, and what comes
 
-`how-it-is-built.md`, beside this file, lists each file, job and spec section that goes with Lean, and where cvc5 comes from. The archive gains cvc5, 7.9 MB compressed under a BSD licence, and loses Lean's 129 MB.
+`how-it-is-built.md`, beside this file, lists each file, job and spec section that goes with Lean, and where cvc5 comes from. The archive gains cvc5, 11 MB compressed, and loses Lean's 129 MB.
 
 ### Time and load
 
-The Mac had a load of 11 for Lean and of 24 for cvc5. The processor works 4 to 5 s in place of 192 s for Lean's search alone. One solver holds 65 MB at most.
-
-A save that proves one law starts one solver, which takes 2 ms on Linux.
-
-A prototype wrote the questions, so these times leave that out. Today's translation for Lean takes 0.2 s of one core.
+A first build spends 4 processor seconds on its laws in place of 192 for Lean's search alone, and 130 MB in all. `how-it-is-built.md` holds each run.
 
 ### The five questions
 
-1. **One Precedent?** Dafny, whole: questions in SMT-LIB, a solver beside the compiler, one unfolding, a count of steps as the limit, values for a false law. The one deviation is cvc5.
+1. **One Precedent?** Dafny, whole, with two deviations: the solver is cvc5, and it runs inside `sharp`.
 2. **For the whole Module?** Yes. `Precedent.md` names Dafny, and Lean was the deviation.
 3. **What does the work need?** The code a law reaches, and its claim.
 4. **Does today's Architecture support it?** No. Its translation writes for Lean, so it is rewritten.
@@ -124,7 +122,7 @@ A prototype wrote the questions, so these times leave that out. Today's translat
 
 `docs/decisions/116-a-solver-proves-the-laws.md` replaces 109, whose file goes, and the parts of 057 on Lean:
 
-> A law is a claim over every value, and nobody writes its proof but in PHP#. So a solver proves it, as in Dafny, and its answer is final. Lean was refused, because it is made for a person who writes proofs, and took 24 s where the solver takes 0.4. A second program that checks each proof was refused, because it costs six times the solving and found no fault.
+> A law is a claim over every value, and nobody writes its proof but in PHP#. So a solver proves it, as in Dafny, and its answer is final. Lean was refused, because it is made for a person who writes proofs, and took 24 s where the solver takes 0.3. A second program that checks each proof was refused, because it adds 29 processor seconds to a first build.
 
 ## sharp, `sharp/mago`
 
@@ -239,8 +237,9 @@ A prototype wrote the questions, so these times leave that out. Today's translat
 ```diff
 - - Laws: Dafny. The verifier runs inside the compiler on every build.
 - - How the law checker starts: Lean's compacted regions. Its loaded library is one file, mapped into memory.
-+ - Laws: Dafny. The verifier runs inside the compiler on every build, and asks a solver that ships beside it.
++ - Laws: Dafny. The verifier runs inside the compiler on every build, and asks a solver.
 +   - Deviation: the solver is cvc5 <- a law about a `Map` is proven.
++   - Deviation: it runs inside sharp <- 130 MB in all, and nothing to start.
 ```
 
 ### API
@@ -258,7 +257,7 @@ A prototype wrote the questions, so these times leave that out. Today's translat
   - The standard library, sharp/composer/library, which ships beside sharp.
   - Composer, libexec/sharp/composer.phar, which resolves and installs packages.
 - - Lean, which PHP#'s build puts into sharp, and which proves a project's laws on every build.
-+ - cvc5, libexec/sharp/cvc5, which says for each law whether any value breaks it.
++ - cvc5, a library linked into sharp, which says for each law whether any value breaks it.
 ```
 
 ## Related work
@@ -268,7 +267,7 @@ Decisions: `docs/decisions/057-laws-and-lean-files.md` keeps what a law is and h
 Designs:
 
 - `the-law-checker-starts-ready/design.md` is replaced.
-- `a-false-law-shows-its-value/design.md` runs a law's own code on values, once the interpreter is in `sharp`. It then takes the place of the small values here, and tries the solver's values first.
+- `a-false-law-shows-its-value/design.md` runs a law's own code on values, once the interpreter is in `sharp`. It then replaces the small values here.
 - `a-save-reads-what-the-edit-reaches/design.md` cuts the rest of a save, and keeps `proofs.json`.
 
 Other projects: none.
@@ -279,23 +278,19 @@ Other projects: none.
 
 ## Verification
 
-1. Every law of the spec, the library, PHP#'s own tests and the frozen project ends as before: `sharp/bin/spec`, the tests of `sharp/mago/tests/laws.rs`, and the frozen project's build. A law that Lean leaves open may be proven.
-2. Every error of a law reads as before, but for `fails for`.
-3. Each law of those tests has a false twin, which is refused.
-4. The ways to call itself on a value that isn't smaller, about 60, are each refused: a test for each.
-5. The facts of every question, without its claim, have a value that meets them, so no law is proven from a contradiction.
-6. Ethos reads a proof of each of those laws once, before this ships.
-7. A clean machine with the install alone proves a law, on each platform: CI's `ARCHIVE`.
+`verification.md` lists each check: every law of the spec, the library, PHP#'s tests and the frozen project ends as before, each has a false twin that is refused, and a second program reads a proof of each once before this ships.
 
 ## Done when
 
 On the `sharp` that CI built, on the Mac test host:
 
-1. A first build of the frozen project gives its laws at most 0.6 s, the median of 3, with the load beside it. Today: 24.2 s.
-2. A save that proves one law spends at most 0.03 s on it, by the build's log.
-3. `git grep -lwE 'Lean|elan|olean' -- sharp .github docs/spec.md` prints nothing.
-4. The archive is at least 110 MB smaller than 0.24.201's.
+1. A first build of the frozen project spends at most 5 processor seconds on its laws, the median of 3. Today: 192 on Lean's search alone.
+2. A save that proves one law spends at most 0.03 processor seconds on it, and one that breaks a law at most 0.2, by the build's log.
+3. The laws of that first build add at most 200 MB to its peak memory. `ps` shows no process of a solver.
+4. `git grep -lwE 'Lean|elan|olean' -- sharp .github docs/spec.md` prints nothing.
+5. The archive is at least 110 MB smaller than 0.24.201's.
 
 ## Revisions
 
-1. First version.
+- 2: the solver runs inside `sharp`, on 130 MB. A broken law answers in 0.13 s. The second check has its price in builds and saves. Questions written from PHP#'s own code ended all 24 laws of the spec as it says.
+- 1: the first.
