@@ -18,7 +18,8 @@ import Sharp.Time.Instant;
 module : Sharp.Tests.Jobs
 {
     singleton Database = new SystemSqliteDatabase(":memory:");
-    singleton Clock = new FakeClock(new Instant(1_000_000));
+    singleton FakeClock = new FakeClock(new Instant(1_000_000));
+    singleton Clock(FakeClock clock) = clock;
 }
 
 public synchronized final class JobsTests
