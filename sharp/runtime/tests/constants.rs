@@ -1,6 +1,7 @@
 use std::ffi::c_void;
 
 use sharp_runtime::defined;
+use sharp_runtime::library;
 use sharp_runtime::mixed::Mixed;
 use sharp_runtime::names;
 use sharp_runtime::names::Visibility;
@@ -69,4 +70,27 @@ fn an_interface_and_a_trait_are_no_classes() {
     assert!(names::is_trait(b"Kinds\\Counts"));
     assert!(!names::is_class(b"Kinds\\Sized"));
     assert!(!names::is_class(b"Kinds\\Counts"));
+}
+
+/// What the function of a row's number gives.
+fn by_row(number: u32, arguments: Vec<Mixed>) -> Mixed {
+    let words: Vec<Words> = arguments.into_iter().map(Words::new).collect();
+    // SAFETY: the words hold one holder of each argument.
+    let returned = unsafe { library::sharp_library_row(number, words.as_ptr(), words.len()) };
+    // SAFETY: the entry gave these words, whose holder nothing took.
+    unsafe { returned.take() }
+}
+
+#[test]
+fn a_function_runs_by_the_number_of_its_row() {
+    let number = |name: &[u8]| library::row(name).unwrap_or(u32::MAX);
+
+    assert!(matches!(by_row(number(b"STRLEN"), vec![Mixed::text(b"sharp")]), Mixed::Int(5)));
+    let replaced = vec![Mixed::text(b"a"), Mixed::text(b"b"), Mixed::text(b"aa"), Mixed::Null];
+    let Mixed::Array(left) = by_row(number(b"&str_replace"), replaced) else {
+        unreachable!("a writing row gives a list");
+    };
+    assert_eq!(left.len(), 5);
+    assert_eq!(library::row(b"&strlen"), None);
+    assert_eq!(library::row(b"no_such_function"), None);
 }
