@@ -530,6 +530,97 @@ class Zoo
 }
 
 #[test]
+fn a_package_s_calls_by_a_computed_name_and_of_a_child_s_method_give_php_s_answers()
+-> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+interface Node
+{
+    public function type(): string;
+}
+
+abstract class Leaf implements Node {}
+
+
+final class Number extends Leaf
+{
+    public string $unit = 'm';
+
+    public function __construct(private int $value) {}
+
+    public function type(): string
+    {
+        return 'Number';
+    }
+
+    public function value(): int
+    {
+        return $this->value;
+    }
+}
+
+abstract class Printer
+{
+    public function print(Node $node): string
+    {
+        $method = 'print' . $node->type();
+
+        return $this->{'print' . $node->type()}($node) . ' ' . $this->{$method}($node) . ' ' . $this->suffix();
+    }
+
+    protected function printNumber(Number $node): string
+    {
+        return 'number ' . $node->value();
+    }
+}
+
+final class Loud extends Printer
+{
+    protected function suffix(): string
+    {
+        return 'loudly';
+    }
+}
+
+class Printing
+{
+    private static function read(Node $node): int
+    {
+        return $node->value();
+    }
+
+    private static function unit(Node $node, Leaf $leaf): string
+    {
+        return $node->unit . $leaf->unit;
+    }
+
+    public static function run(int $turns): string
+    {
+        $out = '';
+        for ($i = 0; $i < $turns; $i++) {
+            $number = new Number($i);
+            $out = (new Loud())->print($number) . ' ' . self::read($number) . self::unit($number, $number);
+        }
+
+        return $out;
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(1000)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) = mago_native::php::lower(&[("Printing.php", &source[..])], b"Printing", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    assert_eq!(String::from_utf8(output.stdout)?, "number 999 number 999 loudly 999mm\n");
+
+    Ok(())
+}
+
+#[test]
 fn a_package_s_objects_take_php_s_numbers() -> Result<(), Box<dyn std::error::Error>> {
     let source = br"<?php
 
@@ -3076,6 +3167,97 @@ class Swap
     let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
 
     assert_eq!(String::from_utf8(output.stdout)?, "4447\n");
+    assert!(output.status.success());
+
+    Ok(())
+}
+
+#[test]
+fn a_package_s_unset_numbers_and_retyped_values_give_php_s_answers() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br"<?php
+
+class Tally
+{
+    private int $count;
+    private float $rate;
+    private bool $open;
+    private array $items;
+    public int $total = 0;
+
+    public function start(int $n): void
+    {
+        $this->count = $n;
+        $this->rate = 1.5;
+        $this->open = true;
+        $this->items = [1, 2];
+    }
+
+    public function add(array $more): int
+    {
+        foreach ($more as $value) {
+            $this->total += $value;
+            $this->count += $value;
+        }
+        $this->items[] = $this->count;
+        $this->rate += 2;
+
+        return $this->total;
+    }
+
+    public function read(): int
+    {
+        return $this->open ? $this->count + (int) $this->rate + \count($this->items) : 0;
+    }
+
+    public function close(): void
+    {
+        unset($this->count);
+    }
+
+    private function refused(): int
+    {
+        try {
+            $this->read();
+        } catch (\Error $error) {
+            return 1;
+        }
+
+        return 0;
+    }
+
+    public static function run(int $n): int
+    {
+        $tally = new Tally();
+        $answer = $tally->refused();
+        $tally->start($n);
+        $tally->add([10, 20]);
+        $answer = $answer * 1000 + $tally->read();
+        $tally->close();
+        $relabel = \array_map(function (int $id) {
+            $id = 'v' . $id;
+
+            return $id;
+        }, [7, 8]);
+
+        return $answer * 100 + $tally->refused() * 10 + \strlen($relabel[1]) + Tally::label(5);
+    }
+
+    private static function label(int $code): int
+    {
+        $code = 'c' . $code;
+
+        return \strlen($code);
+    }
+}
+";
+    let count = Expression::Call(FunctionId(1), vec![int(4)]);
+    let main = main_of(vec![Statement::WriteLine(vec![Part::Int(count)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) = mago_native::php::lower(&[("Tally.php", &source[..])], b"Tally", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
+
+    assert_eq!(String::from_utf8(output.stdout)?, "104014\n");
     assert!(output.status.success());
 
     Ok(())

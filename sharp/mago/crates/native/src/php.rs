@@ -75,6 +75,7 @@ mod interpolation;
 mod lambda;
 mod library;
 mod magic;
+mod operators;
 mod parameters;
 mod reference;
 mod scope;
@@ -155,6 +156,7 @@ pub fn lower(
         closures: HashMap::default(),
         named: HashSet::default(),
         runs_text: false,
+        computed: false,
         reflects: false,
         writes: |_| (0, 0),
         raises: false,
@@ -440,6 +442,8 @@ struct Front<'program> {
     named: HashSet<Vec<u8>>,
     /// Whether the program runs text, which calls any method by name.
     runs_text: bool,
+    /// Whether a call's method is named while the program runs, so it may be any method of an object.
+    computed: bool,
     /// Whether the program describes classes by name, so every class it declares can be named and made.
     reflects: bool,
     /// Which arguments PHP's functions write, which a text asks the program it runs in.
@@ -726,7 +730,7 @@ impl<'program> Front<'program> {
             .iter()
             .zip(tables)
             .map(|(used, methods)| {
-                let fields: Vec<Type> = used.properties.iter().map(|property| property.kind.0).collect();
+                let fields: Vec<Type> = used.properties.iter().map(|property| self.storage(property)).collect();
                 let mut name = self.classes[used.declared].full.to_vec();
                 if let Some(starts) = &used.statics {
                     name.extend_from_slice(b"::");
@@ -841,7 +845,7 @@ impl<'program> Front<'program> {
     /// What each method of each used class takes of a call by name, in a program that calls by name.
     fn signatures(&mut self) -> Result<Signatures, Unsupported> {
         let mut signatures = HashMap::default();
-        if self.script || (self.named.is_empty() && !self.runs_text && !self.raises) {
+        if self.script || (self.named.is_empty() && !self.computed && !self.runs_text && !self.raises) {
             return Ok(signatures);
         }
         for place in 0..self.used.len() {
@@ -882,7 +886,8 @@ impl<'program> Front<'program> {
         let (kinds, _) = self.signature(class, method)?;
         let text = self.declaring(class, method.name.value).map_or(class, |(text, _)| text);
         let outer = self.enter((class, text));
-        let taken = self.taken_of(method.parameter_list.parameters.iter().zip(kinds));
+        let written = self.method_written(class, method);
+        let taken = self.taken_of(&written, method.parameter_list.parameters.iter().zip(kinds));
         self.enter(outer);
 
         taken
@@ -891,17 +896,23 @@ impl<'program> Front<'program> {
     /// What a call by name gives each parameter, read where the parameters are written.
     fn taken_of<'parameter>(
         &mut self,
+        of: &[u8],
         parameters: impl Iterator<Item = (&'parameter FunctionLikeParameter<'parameter>, Kind)>,
     ) -> Result<Vec<mir::Taken>, Unsupported> {
         parameters
-            .map(|(parameter, kind)| {
+            .enumerate()
+            .map(|(position, (parameter, kind))| {
+                let object = match kind {
+                    (Type::Object, Some(wanted)) => self.class_check(of, parameter, position, wanted)?,
+                    _ => None,
+                };
                 let hint = parameter.hint.as_ref();
                 // A call by name passes each value as it is, so none passes a parameter by reference, and none is gathered
                 // into a variadic one.
                 if parameter.ampersand.is_some() || parameter.ellipsis.is_some() {
                     let name = parameter.variable.name.to_vec();
                     let written = hint.map_or_else(Vec::new, type_written);
-                    return Ok(mir::Taken { name, written, mask: Some(0), default: None });
+                    return Ok(mir::Taken { name, written, mask: Some(0), default: None, object: None });
                 }
                 let default = match &parameter.default_value {
                     Some(default) => Some(self.value_as(&mut Body::default(), default.value, kind, UNTOLD)?),
@@ -913,6 +924,7 @@ impl<'program> Front<'program> {
                     written: hint.map_or_else(Vec::new, type_written),
                     mask: hint.and_then(mask),
                     default,
+                    object,
                 })
             })
             .collect()
@@ -921,7 +933,7 @@ impl<'program> Front<'program> {
     /// Has every method a call by name can reach written, of each class that is used.
     fn reach_by_name(&mut self) -> Result<(), Unsupported> {
         self.reach_functions_by_name();
-        if self.script || (self.named.is_empty() && !self.runs_text && !self.raises) {
+        if self.script || (self.named.is_empty() && !self.computed && !self.runs_text && !self.raises) {
             return Ok(());
         }
         // A text or the runtime makes PHP's exceptions from the program's own classes, so a `catch` of the program takes them.
@@ -982,7 +994,8 @@ impl<'program> Front<'program> {
                 let private = method.modifiers.iter().any(|m| matches!(m, Modifier::Private(_)));
                 let abstracted = method.is_abstract() || matches!(method.body, MethodBody::Abstract(_));
                 // Text runs in the scope of the method that runs it, so it may call that class's private methods.
-                let called = self.runs_text || (!private && self.named.contains(&name.to_ascii_lowercase()));
+                let called =
+                    self.runs_text || self.computed || (!private && self.named.contains(&name.to_ascii_lowercase()));
                 if !abstracted && called {
                     let function = self.function_of(held, name);
                     let inherited = &mut self.used[place].inherited;
@@ -1220,14 +1233,7 @@ impl<'program> Front<'program> {
 
     /// The value of any type as an object of the class, which PHP checks while the program runs.
     fn instance(&mut self, wanted: usize, value: mir::Expression, told: &[u8]) -> Result<mir::Expression, Unsupported> {
-        let mut ids = Vec::new();
-        for declared in 0..self.classes.len() {
-            let made = !self.is_interface(declared) && self.classes[declared].enumeration.is_none();
-            if made && self.closure(declared).contains(&wanted) {
-                ids.push(self.use_class(declared)?);
-            }
-        }
-
+        let ids = self.made_of(wanted)?;
         self.raises = true;
         let name = self.classes[wanted].full.to_vec();
 
@@ -1835,7 +1841,6 @@ impl<'program> Front<'program> {
         let mut statements = Vec::new();
         for (position, (parameter, kind)) in method.parameter_list.parameters.iter().zip(&kinds).enumerate() {
             let local = self.store(&mut body, parameter, parameter.variable.name, *kind)?;
-            self.widen(&mut body, parameter.variable.name, &mut statements);
             Self::referenced_parameter(&mut body, parameter, local);
             if let Some(mask) = self.parameter_check(parameter) {
                 let of = self.method_written(class, method);
@@ -1846,6 +1851,7 @@ impl<'program> Front<'program> {
                 }
                 statements.push(mir::Statement::Set(local, checked));
             }
+            self.widen(&mut body, parameter.variable.name, &mut statements);
         }
         body.checked = self.check_of(method.return_type_hint.as_ref().map(|hint| &hint.hint));
         if let Some(hint) = &method.return_type_hint {
@@ -2449,17 +2455,11 @@ impl<'program> Front<'program> {
         selector: &ClassLikeMemberSelector<'_>,
         list: &ArgumentList<'_>,
     ) -> Result<(mir::Expression, Option<Kind>), Unsupported> {
-        let ClassLikeMemberSelector::Identifier(name) = selector else {
-            return self.refuse(selector, "A call of a computed method");
-        };
         let mut passed = vec![object];
         for argument in self.arguments(list.arguments.as_slice())? {
             passed.push(self.value_of(body, argument, Type::Mixed)?);
         }
-        self.named.insert(name.value.to_ascii_lowercase());
-        let name = Box::new(mir::Expression::Text(name.value.to_vec()));
-
-        Ok((mir::Expression::Named(name, passed), Some((Type::Mixed, None))))
+        Ok((self.called_on(body, selector, passed)?, Some((Type::Mixed, None))))
     }
 
     /// The class of the object an expression gives.
@@ -2607,7 +2607,8 @@ impl<'program> Front<'program> {
         let kind = match place {
             mir::Place::Local(local) => body.locals.get(local.0).copied(),
             mir::Place::Field(_, class, index) => {
-                self.used.get(class.0).and_then(|used| used.properties.get(*index)).map(|field| field.kind.0)
+                let field = self.used.get(class.0).and_then(|used| used.properties.get(*index));
+                field.map(|field| self.storage(field))
             }
         };
 
@@ -2783,7 +2784,11 @@ impl<'program> Front<'program> {
                     AssignmentOperator::Multiplication(_) => Some(Some(mir::Binary::Multiply)),
                     AssignmentOperator::Modulo(_) => Some(Some(mir::Binary::Remainder)),
                     AssignmentOperator::Concat(_) => Some(None),
-                    _ => return self.refuse(expression, "This assignment"),
+                    AssignmentOperator::Exponentiation(_) => Some(Some(mir::Binary::Power)),
+                    _ => match operators::bitwise_assignment(&assignment.operator) {
+                        Some(operator) => Some(Some(operator)),
+                        None => return self.refuse(expression, "This assignment"),
+                    },
                 };
                 if matches!(assignment.lhs, Expression::ArrayAccess(_) | Expression::ArrayAppend(_)) {
                     if let Some(operator) = operator
@@ -2885,11 +2890,8 @@ impl<'program> Front<'program> {
                             Some(value) => self.value(body, value)?,
                             None => one,
                         };
-                        match self.combined(expression, operator, (read, property.kind.0), operand)? {
-                            (value, kind) if kind == property.kind.0 => value,
-                            (value, kind) if property.kind.0 == Type::Mixed => boxed(kind, value),
-                            _ => return self.refuse(expression, "A property that changes its type"),
-                        }
+                        let combined = self.combined(expression, operator, (read, property.kind.0), operand)?;
+                        self.coerced(expression, combined, property.kind.0, &told)?
                     }
                     (None, None) => return self.refuse(expression, "This assignment"),
                 };
@@ -2937,7 +2939,19 @@ impl<'program> Front<'program> {
         kind: Type,
         told: &[u8],
     ) -> Result<mir::Expression, Unsupported> {
-        match self.value(body, expression)? {
+        let value = self.value(body, expression)?;
+        self.coerced(expression, value, kind, told)
+    }
+
+    /// The value, of the type it was found with, as one of the type.
+    fn coerced(
+        &mut self,
+        expression: &impl HasSpan,
+        value: Value,
+        kind: Type,
+        told: &[u8],
+    ) -> Result<mir::Expression, Unsupported> {
+        match value {
             (value, found) if found == kind => Ok(value),
             (value, Type::Int) if kind == Type::Float => Ok(mir::Expression::IntToFloat(Box::new(value))),
             (value, found) if kind == Type::Mixed => Ok(boxed(found, value)),
@@ -3024,6 +3038,12 @@ impl<'program> Front<'program> {
         lhs: Value,
         rhs: Value,
     ) -> Result<Value, Unsupported> {
+        if !matches!(
+            operator,
+            mir::Binary::Add | mir::Binary::Subtract | mir::Binary::Multiply | mir::Binary::Remainder
+        ) {
+            return self.bitwise(node, operator, lhs, rhs);
+        }
         let number = |kind| matches!(kind, Type::Int | Type::Float);
         let both = number(lhs.1) && number(rhs.1);
         if both && !(operator == mir::Binary::Remainder && (lhs.1 == Type::Float || rhs.1 == Type::Float)) {
@@ -3205,6 +3225,10 @@ impl<'program> Front<'program> {
                 }
                 UnaryPrefixOperator::StringCast(..) => self.cast(body, unary.operand, Type::Text),
                 UnaryPrefixOperator::ArrayCast(..) => self.array_cast(body, unary.operand),
+                UnaryPrefixOperator::BitwiseNot(_) => {
+                    let value = self.value(body, unary.operand)?;
+                    self.bitwise_not(expression, value)
+                }
                 UnaryPrefixOperator::FloatCast(..) | UnaryPrefixOperator::DoubleCast(..) => {
                     self.cast(body, unary.operand, Type::Float)
                 }
@@ -3263,6 +3287,9 @@ impl<'program> Front<'program> {
                 if let Some(read) = self.case_read(body, access)? {
                     return Ok(read);
                 }
+                if let Some(read) = self.child_property_read(body, access)? {
+                    return Ok(read);
+                }
                 let (object, class, index, property) = self.property(body, access)?;
                 if body.unset.contains(&index) {
                     return self.refuse(expression, "A property read before it is set");
@@ -3316,7 +3343,10 @@ impl<'program> Front<'program> {
             _ => return self.refuse(expression, "This call"),
         };
         let ClassLikeMemberSelector::Identifier(name) = selector else {
-            return self.refuse(expression, "A call of a computed method");
+            return match receiver {
+                Some(object) => self.named(body, boxed(Type::Object, object), selector, list),
+                None => self.refuse(expression, "A call of a computed method"),
+            };
         };
         if receiver.is_none() && name.value.eq_ignore_ascii_case(b"cases") && !self.cases_of(class).is_empty() {
             let id = self.use_class(class)?;
@@ -3344,7 +3374,12 @@ impl<'program> Front<'program> {
             None => self.method_of(class, name.value),
         };
         let Some((mut held, mut method)) = found else {
-            return self.refuse(expression, "A call of a method the class does not declare");
+            return match receiver {
+                Some(object) if self.declared_below(body, &object, class, name.value) => {
+                    self.named(body, boxed(Type::Object, object), selector, list)
+                }
+                _ => self.refuse(expression, "A call of a method the class does not declare"),
+            };
         };
         let is_private = |method: &Method<'_>| method.modifiers.iter().any(|m| matches!(m, Modifier::Private(_)));
         // A private method of the class being written is the one its own methods call.
@@ -3881,8 +3916,9 @@ impl<'program> Front<'program> {
     }
 
     fn binary(&mut self, body: &mut Body, binary: &Binary<'_>) -> Result<Value, Unsupported> {
-        if self.script && binary.operator.is_null_coalesce() {
-            let left = match self.look(body, binary.lhs)? {
+        if binary.operator.is_null_coalesce() {
+            let read = if self.script { self.look(body, binary.lhs)? } else { self.quiet_read(body, binary.lhs)? };
+            let left = match read {
                 Some(left) => left,
                 None => self.value_of(body, binary.lhs, mir::Type::Mixed)?,
             };
@@ -3901,15 +3937,18 @@ impl<'program> Front<'program> {
             return self.instance_of(body, binary);
         }
         let operator = match binary.operator {
-            BinaryOperator::And(_) | BinaryOperator::Or(_) => {
+            BinaryOperator::And(_) | BinaryOperator::Or(_) | BinaryOperator::LowAnd(_) | BinaryOperator::LowOr(_) => {
                 let lhs = Box::new(self.truth(body, binary.lhs)?);
                 let rhs = Box::new(self.truth(body, binary.rhs)?);
-                let joined = if matches!(binary.operator, BinaryOperator::And(_)) {
+                let joined = if matches!(binary.operator, BinaryOperator::And(_) | BinaryOperator::LowAnd(_)) {
                     mir::Expression::And(lhs, rhs)
                 } else {
                     mir::Expression::Or(lhs, rhs)
                 };
                 return Ok((joined, Type::Bool));
+            }
+            BinaryOperator::Spaceship(_) | BinaryOperator::Exponentiation(_) | BinaryOperator::LowXor(_) => {
+                return self.other_operator(body, binary);
             }
             BinaryOperator::StringConcat(_) => {
                 let lhs = self.text_of(body, binary.lhs)?;
@@ -3927,10 +3966,16 @@ impl<'program> Front<'program> {
             BinaryOperator::LessThanOrEqual(_) => mir::Binary::LessOrEqual,
             BinaryOperator::GreaterThan(_) => mir::Binary::Greater,
             BinaryOperator::GreaterThanOrEqual(_) => mir::Binary::GreaterOrEqual,
-            _ => return self.refuse(binary, "This operator"),
+            _ => match operators::bitwise_operator(&binary.operator) {
+                Some(operator) => operator,
+                None => return self.refuse(binary, "This operator"),
+            },
         };
         let lhs = self.value(body, binary.lhs)?;
         let rhs = self.value(body, binary.rhs)?;
+        if operators::bitwise_operator(&binary.operator).is_some() {
+            return self.bitwise(binary, operator, lhs, rhs);
+        }
         if matches!(operator, mir::Binary::Add | mir::Binary::Subtract | mir::Binary::Multiply | mir::Binary::Remainder)
         {
             return self.arithmetic(binary, operator, lhs, rhs);

@@ -206,6 +206,7 @@ impl Front<'_> {
                 let checked = self.check(mask, mir::Expression::Local(local), &told);
                 statements.push(mir::Statement::Set(local, checked));
             }
+            self.widen(&mut body, parameter.variable.name, &mut statements);
         }
         let hint = function.return_type_hint.as_ref().map(|hint| &hint.hint);
         body.checked = self.check_of(hint);
@@ -247,7 +248,8 @@ impl Front<'_> {
             };
             let (kinds, _) = self.function_signature(class, function)?;
             let outer = self.enter((class, class));
-            let taken = self.taken_of(function.parameter_list.parameters.iter().zip(kinds));
+            let written = self.classes[class].full.to_vec();
+            let taken = self.taken_of(&written, function.parameter_list.parameters.iter().zip(kinds));
             self.enter(outer);
             signatures.push((mir::FunctionId(self.first + held), taken?));
         }

@@ -258,6 +258,91 @@ return $last * 2;
     Ok(())
 }
 
+#[test]
+fn an_eval_calls_by_a_computed_name_and_a_child_s_method() -> Result<(), Box<dyn std::error::Error>> {
+    let text = b"
+
+interface Node
+{
+    public function type(): string;
+}
+
+abstract class Leaf implements Node {}
+
+
+final class Number extends Leaf
+{
+    public string $unit = 'm';
+
+    public function __construct(private int $value) {}
+
+    public function type(): string
+    {
+        return 'Number';
+    }
+
+    public function value(): int
+    {
+        return $this->value;
+    }
+}
+
+abstract class Printer
+{
+    public function print(Node $node): string
+    {
+        $method = 'print' . $node->type();
+
+        return $this->{'print' . $node->type()}($node) . ' ' . $this->{$method}($node) . ' ' . $this->suffix();
+    }
+
+    protected function printNumber(Number $node): string
+    {
+        return 'number ' . $node->value();
+    }
+}
+
+final class Loud extends Printer
+{
+    protected function suffix(): string
+    {
+        return 'loudly';
+    }
+}
+
+class Printing
+{
+    private static function read(Node $node): int
+    {
+        return $node->value();
+    }
+
+    private static function unit(Node $node, Leaf $leaf): string
+    {
+        return $node->unit . $leaf->unit;
+    }
+
+    public static function run(int $turns): string
+    {
+        $out = '';
+        for ($i = 0; $i < $turns; $i++) {
+            $number = new Number($i);
+            $out = (new Loud())->print($number) . ' ' . self::read($number) . self::unit($number, $number);
+        }
+
+        return $out;
+    }
+}
+echo Printing::run(10), PHP_EOL;
+";
+    let mut output = Vec::new();
+    mago_native::eval::run(text, &mut output)?;
+
+    assert_eq!(String::from_utf8(output)?, "number 9 number 9 loudly 9mm\n");
+
+    Ok(())
+}
+
 /// A `main` that writes the number the call gives.
 #[cfg(feature = "llvm")]
 fn printing(call: Expression) -> Function {
@@ -5366,6 +5451,105 @@ class More extends Base
     assert!(refused.is_err_and(|error| error.to_string().contains("`static` in a class that another extends")));
 }
 
+#[cfg(feature = "llvm")]
+#[test]
+fn a_text_s_unset_numbers_and_retyped_values_give_php_s_answers() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Made
+{
+    public static function run(string $code): int
+    {
+        eval($code);
+        return 0;
+    }
+}
+";
+    let text = br"class Tally
+{
+    private int $count;
+    private float $rate;
+    private bool $open;
+    private array $items;
+    public int $total = 0;
+
+    public function start(int $n): void
+    {
+        $this->count = $n;
+        $this->rate = 1.5;
+        $this->open = true;
+        $this->items = [1, 2];
+    }
+
+    public function add(array $more): int
+    {
+        foreach ($more as $value) {
+            $this->total += $value;
+            $this->count += $value;
+        }
+        $this->items = [1, 2, $this->count];
+        $this->rate += 2;
+
+        return $this->total;
+    }
+
+    public function read(): int
+    {
+        return $this->open ? $this->count + (int) $this->rate + \count($this->items) : 0;
+    }
+
+    public function close(): void
+    {
+        unset($this->count);
+    }
+
+    private function refused(): int
+    {
+        try {
+            $this->read();
+        } catch (\Error $error) {
+            return 1;
+        }
+
+        return 0;
+    }
+
+    public static function run(int $n): int
+    {
+        $tally = new Tally();
+        $answer = $tally->refused();
+        $tally->start($n);
+        $tally->add([10, 20]);
+        $answer = $answer * 1000 + $tally->read();
+        $tally->close();
+        $relabel = \array_map(function (int $id) {
+            $id = 'v' . $id;
+
+            return $id;
+        }, [7, 8]);
+
+        return $answer * 100 + $tally->refused() * 10 + \strlen($relabel[1]) + Tally::label(5);
+    }
+
+    private static function label(int $code): int
+    {
+        $code = 'c' . $code;
+
+        return \strlen($code);
+    }
+}
+echo Tally::run(4);
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(text.to_vec())]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"run", 1)?;
+    functions.insert(0, printing(call));
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+
+    assert_eq!(compiled(&program)?, "1040140\n");
+
+    Ok(())
+}
+
 /// The line PHP 8.5 prints for the same code.
 #[cfg(feature = "llvm")]
 #[test]
@@ -5414,6 +5598,144 @@ class Bag
 
     let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
     assert_eq!(compiled(&program)?, "none0 ada!?! 2 8\n");
+
+    Ok(())
+}
+
+#[test]
+fn a_text_runs_the_bitwise_operators_as_php_does() -> Result<(), Box<dyn std::error::Error>> {
+    let file = std::env::temp_dir().join("sharp-interpret-bitwise.php");
+    let text = "<?php $a = 6; $b = '3'; echo $a | 1, ',', $a & 3, ',', $a ^ 5, ',', $a << 2, ',', $a >> 1, ',', ~$a, ',', \
+        $b | 4, ',', 'AB' | '  ', ',', 1 << 70, ','; $a |= 9; $a &= 13; $a ^= 1; $a <<= 3; $a >>= 1; echo $a;";
+    std::fs::write(&file, text)?;
+    let mut output = Vec::new();
+    mago_native::eval::include(&file, false, &mut output)?;
+    assert_eq!(String::from_utf8(output)?, "7,2,3,24,3,-7,7,ab,0,48");
+
+    Ok(())
+}
+
+/// The line PHP 8.5 prints for the same code.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_package_s_bitwise_operators_give_php_s_answers() -> Result<(), Box<dyn std::error::Error>> {
+    let source: &[u8] = b"<?php
+
+class Bits
+{
+    public static function run(int $a): string
+    {
+        $b = '3';
+        $line = ($a | 1) . ',' . ($a & 3) . ',' . ($a ^ 5) . ',' . ($a << 2) . ',' . ($a >> 1) . ',' . ~$a;
+        $line .= ',' . ($b | 4) . ',' . ('AB' | '  ') . ',' . (1 << 70) . ',';
+        $a |= 9;
+        $a &= 13;
+        $a ^= 1;
+        $a <<= 3;
+        $a >>= 1;
+
+        return $line . $a;
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![Expression::Int(6)]);
+    let main = Function {
+        name: b"App\\Commands::main".to_vec(),
+        parameters: 0,
+        locals: Vec::new(),
+        returns: Some(Type::Int),
+        asynchronous: false,
+        yields: None,
+        body: vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(Expression::Int(0)))],
+    };
+    let (classes, mut functions) = mago_native::php::lower(&[("Bits.php", source)], b"Bits", b"run", 1)?;
+    functions.insert(0, main);
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "7,2,3,24,3,-7,7,ab,0,48\n");
+
+    Ok(())
+}
+
+/// The line PHP 8.5 prints for the same code.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_package_s_null_coalesce_takes_the_right_side_where_there_is_no_value() -> Result<(), Box<dyn std::error::Error>> {
+    let source: &[u8] = b"<?php
+
+class Box
+{
+    public ?string $word = null;
+    private static array $held = ['a' => 1];
+
+    public static function name(?string $name): string
+    {
+        return $name ?? 'none';
+    }
+
+    public static function run(int $turns): string
+    {
+        $box = new Box();
+        $list = ['x' => [1 => 'one']];
+
+        return Box::name(null) . Box::name('ada') . ($box->word ?? 'w') . ($list['x'][1] ?? 'no')
+            . ($list['y'][1] ?? 'no') . (self::$held['a'] ?? 2) . (self::$held['b'] ?? 2);
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![Expression::Int(1)]);
+    let main = Function {
+        name: b"App\\Commands::main".to_vec(),
+        parameters: 0,
+        locals: Vec::new(),
+        returns: Some(Type::Int),
+        asynchronous: false,
+        yields: None,
+        body: vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(Expression::Int(0)))],
+    };
+    let (classes, mut functions) = mago_native::php::lower(&[("Box.php", source)], b"Box", b"run", 1)?;
+    functions.insert(0, main);
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "noneadawoneno12\n");
+
+    Ok(())
+}
+
+/// The line PHP 8.5 prints for the same code.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_package_s_compare_power_and_word_operators_give_php_s_answers() -> Result<(), Box<dyn std::error::Error>> {
+    let source: &[u8] = b"<?php
+
+class Sum
+{
+    public static function run(int $a): string
+    {
+        $word = 'b';
+        $line = ($a <=> 2) . ',' . ($word <=> 'c') . ',' . $a ** 2 . ',' . 2 ** -1 . ',' . 2 ** 64 . ',';
+        $line .= (int) ($a > 1 and $a < 3) . (int) ($a > 9 or $a > 1) . (int) ($a > 1 xor $a > 2) . ',';
+        $a **= 3;
+
+        return $line . $a;
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![Expression::Int(6)]);
+    let main = Function {
+        name: b"App\\Commands::main".to_vec(),
+        parameters: 0,
+        locals: Vec::new(),
+        returns: Some(Type::Int),
+        asynchronous: false,
+        yields: None,
+        body: vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(Expression::Int(0)))],
+    };
+    let (classes, mut functions) = mago_native::php::lower(&[("Sum.php", source)], b"Sum", b"run", 1)?;
+    functions.insert(0, main);
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "1,-1,36,0.5,1.844674407371E+19,010,216\n");
 
     Ok(())
 }

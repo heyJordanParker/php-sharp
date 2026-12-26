@@ -1,0 +1,123 @@
+//! PHP's `&`, `|`, `^`, `<<`, `>>` and `~` on values of any type.
+
+use mago_span::HasSpan;
+use mago_syntax::cst::Access;
+use mago_syntax::cst::AssignmentOperator;
+use mago_syntax::cst::Binary;
+use mago_syntax::cst::BinaryOperator;
+use mago_syntax::cst::ClassLikeMemberSelector;
+use mago_syntax::cst::Expression;
+
+use super::Body;
+use super::Front;
+use super::Value;
+use crate::front::Unsupported;
+use crate::mir;
+use crate::mir::MixedOperator;
+use crate::mir::Type;
+
+/// The operator of `&`, `|`, `^`, `<<` or `>>`, or none for another.
+pub(super) const fn bitwise_operator(operator: &BinaryOperator<'_>) -> Option<mir::Binary> {
+    Some(match operator {
+        BinaryOperator::BitwiseAnd(_) => mir::Binary::BitwiseAnd,
+        BinaryOperator::BitwiseOr(_) => mir::Binary::BitwiseOr,
+        BinaryOperator::BitwiseXor(_) => mir::Binary::BitwiseXor,
+        BinaryOperator::LeftShift(_) => mir::Binary::ShiftLeft,
+        BinaryOperator::RightShift(_) => mir::Binary::ShiftRight,
+        _ => return None,
+    })
+}
+
+/// The operator of `&=`, `|=`, `^=`, `<<=` or `>>=`, or none for another.
+pub(super) const fn bitwise_assignment(operator: &AssignmentOperator) -> Option<mir::Binary> {
+    Some(match operator {
+        AssignmentOperator::BitwiseAnd(_) => mir::Binary::BitwiseAnd,
+        AssignmentOperator::BitwiseOr(_) => mir::Binary::BitwiseOr,
+        AssignmentOperator::BitwiseXor(_) => mir::Binary::BitwiseXor,
+        AssignmentOperator::LeftShift(_) => mir::Binary::ShiftLeft,
+        AssignmentOperator::RightShift(_) => mir::Binary::ShiftRight,
+        _ => return None,
+    })
+}
+
+impl Front<'_> {
+    /// Two `int`s take `&`, `|` and `^` as they are. Any other pair, and each shift, runs as PHP runs it.
+    pub(super) fn bitwise(
+        &self,
+        node: &impl HasSpan,
+        operator: mir::Binary,
+        lhs: Value,
+        rhs: Value,
+    ) -> Result<Value, Unsupported> {
+        let mixed = match operator {
+            mir::Binary::BitwiseAnd => MixedOperator::BitwiseAnd,
+            mir::Binary::BitwiseOr => MixedOperator::BitwiseOr,
+            mir::Binary::BitwiseXor => MixedOperator::BitwiseXor,
+            mir::Binary::ShiftLeft => MixedOperator::ShiftLeft,
+            mir::Binary::ShiftRight => MixedOperator::ShiftRight,
+            mir::Binary::Power => return self.mixed(node, MixedOperator::Power, lhs, rhs),
+            _ => return self.refuse(node, "This operator"),
+        };
+        let shift = matches!(operator, mir::Binary::ShiftLeft | mir::Binary::ShiftRight);
+        if !shift && lhs.1 == Type::Int && rhs.1 == Type::Int {
+            return Ok((mir::Expression::Binary(operator, Type::Int, Box::new(lhs.0), Box::new(rhs.0)), Type::Int));
+        }
+
+        self.mixed(node, mixed, lhs, rhs)
+    }
+
+    /// What a chain of entries and properties of compiled code holds, or null where a step is not there, as `??` reads
+    /// one. None for what is no such chain.
+    pub(super) fn quiet_read(
+        &mut self,
+        body: &mut Body,
+        expression: &Expression<'_>,
+    ) -> Result<Option<mir::Expression>, Unsupported> {
+        let (held, property) = match expression {
+            Expression::ArrayAccess(access) => (access.array, None),
+            Expression::Access(Access::Property(access)) => match &access.property {
+                ClassLikeMemberSelector::Identifier(name) => (access.object, Some(name.value)),
+                _ => return Ok(None),
+            },
+            _ => return Ok(None),
+        };
+        let held = match self.quiet_read(body, held)? {
+            Some(read) => read,
+            None => self.value_of(body, held, Type::Mixed)?,
+        };
+        let key = match (property, expression) {
+            (None, Expression::ArrayAccess(access)) => self.value_of(body, access.index, Type::Mixed)?,
+            (name, _) => super::boxed(Type::Text, mir::Expression::Text(name.unwrap_or_default().to_vec())),
+        };
+        let from = mir::Expression::Text(self.classes[self.class].name.to_vec());
+        let passed = vec![held, mir::Expression::Bool(property.is_some()), key, from];
+
+        Ok(Some(mir::Expression::Runtime("sharp_look_step", Type::Mixed, passed)))
+    }
+
+    /// `<=>`, `**` and `xor`.
+    pub(super) fn other_operator(&mut self, body: &mut Body, binary: &Binary<'_>) -> Result<Value, Unsupported> {
+        if matches!(binary.operator, BinaryOperator::LowXor(_)) {
+            let lhs = Box::new(self.truth(body, binary.lhs)?);
+            let rhs = Box::new(self.truth(body, binary.rhs)?);
+
+            return Ok((mir::Expression::Binary(mir::Binary::NotEqual, Type::Bool, lhs, rhs), Type::Bool));
+        }
+        let operator = match binary.operator {
+            BinaryOperator::Spaceship(_) => MixedOperator::Compare,
+            _ => MixedOperator::Power,
+        };
+        let lhs = self.value(body, binary.lhs)?;
+        let rhs = self.value(body, binary.rhs)?;
+
+        self.mixed(binary, operator, lhs, rhs)
+    }
+
+    pub(super) fn bitwise_not(&self, node: &impl HasSpan, value: Value) -> Result<Value, Unsupported> {
+        if value.1 == Type::Int {
+            return Ok((mir::Expression::Unary(mir::Unary::BitwiseNot, Box::new(value.0)), Type::Int));
+        }
+
+        self.mixed(node, MixedOperator::BitwiseNot, value, (mir::Expression::Int(0), Type::Int))
+    }
+}

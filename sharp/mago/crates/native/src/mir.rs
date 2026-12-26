@@ -135,6 +135,16 @@ pub struct Taken {
     /// The types a value of it may have, as `sharp/runtime`'s check numbers them, or none where any passes.
     pub mask: Option<u64>,
     pub default: Option<Expression>,
+    /// The class an object of it must be of, checked while the program runs.
+    pub object: Option<ClassCheck>,
+}
+
+/// What [`Expression::Instance`] checks a value against.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClassCheck {
+    pub classes: Vec<ClassId>,
+    pub name: Vec<u8>,
+    pub told: Vec<u8>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -670,4 +680,13 @@ pub enum MixedOperator {
     LessOrEqual,
     Greater,
     GreaterOrEqual,
+    BitwiseAnd,
+    BitwiseOr,
+    BitwiseXor,
+    ShiftLeft,
+    ShiftRight,
+    /// `~` of the first value. The second is not read.
+    BitwiseNot,
+    Compare,
+    Power,
 }
