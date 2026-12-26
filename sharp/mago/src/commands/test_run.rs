@@ -350,7 +350,7 @@ impl Run<'_> {
                 Due::Ask => {
                     limit.asked = Some(now);
                     // A process that already ended is read to its end either way.
-                    let _ = group.terminate();
+                    let _ = group.ask();
                     wait = wait.min(SILENCE);
                 }
                 Due::Kill => {
@@ -624,10 +624,17 @@ fn block_lines(root: &Path, failure: &str, printed: &[String]) -> Vec<String> {
 }
 
 fn how_it_ended(status: Option<ExitStatus>) -> String {
-    match status.and_then(|status| status.code()) {
-        Some(code) => format!("with exit code {code}"),
-        None => "by a signal".to_owned(),
+    if let Some(code) = status.and_then(|status| status.code()) {
+        return format!("with exit code {code}");
     }
+    #[cfg(unix)]
+    match status.and_then(|status| std::os::unix::process::ExitStatusExt::signal(&status)) {
+        Some(libc::SIGTERM) => return "by SIGTERM".to_owned(),
+        Some(signal) => return format!("by signal {signal}"),
+        None => {}
+    }
+
+    "by a signal".to_owned()
 }
 
 /// `number` with its thousands apart, as `9,998`.

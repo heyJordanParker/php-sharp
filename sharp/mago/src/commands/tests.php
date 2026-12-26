@@ -45,7 +45,8 @@ function test_cases(): array
 
 // What a test that ran past its limit was doing: the places in the project's own code, the innermost first.
 pcntl_async_signals(true);
-pcntl_signal(SIGTERM, function () use (&$running) {
+// Sent by `sharp test` alone, at a test's limit, so a test and its program keep SIGTERM for themselves.
+pcntl_signal(SIGUSR2, function () use (&$running) {
     $stack = array_values(array_filter((new Exception())->getTrace(), fn ($step) => isset($step['file']) && $step['file'] !== __FILE__));
     echo "\x1e", json_encode(['at' => $running, 'stuck' => array_map(fn ($step) => $step['file'] . ':' . $step['line'], $stack)]), "\n";
     exit(1);
