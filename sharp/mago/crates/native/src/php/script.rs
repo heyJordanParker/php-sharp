@@ -507,7 +507,11 @@ impl<'program> Front<'program> {
             _ => None,
         };
         let values: Option<Vec<_>> = cases.iter().map(|case| value(case)).collect();
-        let property = |name: &[u8]| (name.to_vec(), 0, self.classes[declared].full.to_vec());
+        let property = |name: &[u8]| {
+            let declared_by = self.classes[declared].full.to_vec();
+
+            mir::Property { name: name.to_vec(), visibility: 0, declared_by, written: Vec::new() }
+        };
         let mut fields = vec![mir::Type::Text];
         let mut properties = vec![property(b"name")];
         if let Some((kind, _)) = values.as_ref().and_then(|values| values.first()) {
@@ -1252,7 +1256,7 @@ pub(super) fn scripted(
 }
 
 /// What the objects of an enum's cases are laid out as, their values and their properties.
-type CaseFields = (Vec<mir::Type>, Vec<Vec<mir::CaseValue>>, Vec<(Vec<u8>, u8, Vec<u8>)>);
+type CaseFields = (Vec<mir::Type>, Vec<Vec<mir::CaseValue>>, Vec<mir::Property>);
 
 /// Adds the classes the type names, and gives whether it takes no other object.
 fn named_classes<'program>(

@@ -215,6 +215,14 @@ pub(super) fn readers(program: &Program, class: usize) -> Vec<(usize, Function)>
         .map(|(at, kind)| {
             let object = Expression::Local(Local(0));
             let field = Expression::Field(Box::new(object), ClassId(class), at);
+            let mut value = boxed(*kind, field);
+            // A `string` or an object property that holds nothing yet is a null pointer, which says so here.
+            if held.late.iter().any(|(late, _)| *late == at) {
+                let object = Box::new(Expression::Local(Local(0)));
+                let set = Expression::IsWritten(object, ClassId(class), at);
+                let nothing = Expression::Runtime("sharp_unwritten", Type::Mixed, Vec::new());
+                value = Expression::Conditional(Box::new(set), Box::new(value), Box::new(nothing));
+            }
             let function = Function {
                 yields: None,
                 name: [b"read.", held.name.as_slice(), at.to_string().as_bytes()].concat(),
@@ -222,7 +230,7 @@ pub(super) fn readers(program: &Program, class: usize) -> Vec<(usize, Function)>
                 locals: vec![Type::Object],
                 returns: Some(Type::Mixed),
                 asynchronous: false,
-                body: vec![Statement::Return(Some(boxed(*kind, field)))],
+                body: vec![Statement::Return(Some(value))],
             };
 
             (at, function)

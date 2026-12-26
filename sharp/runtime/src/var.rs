@@ -371,8 +371,16 @@ fn store_entries(array: &Array, once: bool, stored: &mut Stored, written: &mut V
 }
 
 /// The object's class and properties, none for one PHP writes in a form of its own, which this has no more of.
-fn shape(object: &Reference) -> Option<Shape> {
-    let mut shape = names::shape(object).filter(|shape| !has_form_of_its_own(&shape.class))?;
+pub(crate) fn shape(object: &Reference) -> Option<Shape> {
+    let mut shape = slots(object)?;
+    shape.properties.retain(|property| property.unwritten.is_none());
+
+    Some(shape)
+}
+
+/// As `shape`, with each property that holds nothing yet, which `var_dump` names.
+fn slots(object: &Reference) -> Option<Shape> {
+    let mut shape = names::slots(object).filter(|shape| !has_form_of_its_own(&shape.class))?;
     // An object of a class that extends a date class keeps the date, whose properties are written as the object's own.
     let kept = shape.properties.iter().position(|property| property.name == b"sharpHeld");
     if let Some(at) = kept
@@ -449,7 +457,7 @@ fn dump_object(value: &Mixed, object: &Reference, indent: usize, open: &mut Vec<
         written.extend_from_slice(b"*RECURSION*");
         return;
     }
-    let (Some(shape), Some(handle)) = (shape(object), object.handle()) else {
+    let (Some(shape), Some(handle)) = (slots(object), object.handle()) else {
         let _ = names::raise(b"Error", "var_dump() of this object is not answered yet");
         return;
     };
@@ -480,6 +488,13 @@ fn dump_object(value: &Mixed, object: &Reference, indent: usize, open: &mut Vec<
                 }
             }
             written.extend_from_slice(b"]=>\n");
+            if let Some(kind) = &property.unwritten {
+                spaces(written, indent + 2);
+                written.extend_from_slice(b"uninitialized(");
+                written.extend_from_slice(kind);
+                written.extend_from_slice(b")\n");
+                continue;
+            }
             dump(&property.value, indent + 2, open, written);
         }
     }

@@ -182,6 +182,7 @@ pub struct Field {
     declared_by: Text,
     visibility: Visibility,
     read: Read,
+    written: Text,
 }
 
 /// An object's class and properties, in PHP's order.
@@ -195,6 +196,8 @@ pub struct Property {
     pub visibility: Visibility,
     pub declared_by: Vec<u8>,
     pub value: Mixed,
+    /// The type a property that holds nothing yet was declared with, as PHP writes it.
+    pub unwritten: Option<Vec<u8>>,
 }
 
 struct Declaration {
@@ -202,6 +205,8 @@ struct Declaration {
     declared_by: Vec<u8>,
     visibility: Visibility,
     read: Read,
+    /// The type of a property that may hold nothing, as PHP writes it, and empty for any other.
+    written: Vec<u8>,
 }
 
 /// A method as it was declared, and who may call it.
@@ -588,6 +593,7 @@ pub fn declare_fields(class: &[u8], fields: &[Field]) {
         declared_by: field.declared_by.to_vec(),
         visibility: field.visibility,
         read: field.read,
+        written: field.written.to_vec(),
     });
     let mut names = NAMES.write().unwrap_or_else(PoisonError::into_inner);
     names.classes.entry(folded(class)).or_default().fields = declarations.collect();
@@ -775,6 +781,14 @@ pub fn form(declared: u32) -> Option<Form> {
 /// The class and the properties of an object of a declared class, none for any other.
 #[must_use]
 pub fn shape(object: &Reference) -> Option<Shape> {
+    let mut shape = slots(object)?;
+    shape.properties.retain(|property| property.unwritten.is_none());
+
+    Some(shape)
+}
+
+/// As `shape`, with each property that holds nothing yet, which keeps its place.
+pub(crate) fn slots(object: &Reference) -> Option<Shape> {
     if let Some(properties) = std_class::properties(object) {
         return Some(dynamic_shape(&properties));
     }
@@ -784,6 +798,7 @@ pub fn shape(object: &Reference) -> Option<Shape> {
             visibility: Visibility::Public,
             declared_by: Vec::new(),
             value,
+            unwritten: None,
         });
 
         return Some(Shape { class: class.to_vec(), properties: properties.collect() });
@@ -796,6 +811,7 @@ pub fn shape(object: &Reference) -> Option<Shape> {
                 visibility: slot.visibility,
                 declared_by: slot.declared_by.clone(),
                 value: object.field(at)?,
+                unwritten: None,
             })
         });
 
@@ -803,11 +819,20 @@ pub fn shape(object: &Reference) -> Option<Shape> {
     }
     let object = object.object();
     let class = names.classes.get(names.tables.get(&table(object))?)?;
-    let properties = class.fields.iter().map(|field| Property {
-        name: field.name.clone(),
-        visibility: field.visibility,
-        declared_by: field.declared_by.clone(),
-        value: read(field.read, object),
+    let properties = class.fields.iter().map(|field| {
+        // SAFETY: the field was declared for objects of this class.
+        let words = unsafe { (field.read)(object) };
+        let unwritten = (!words.is_written()).then(|| field.written.clone());
+        // SAFETY: reading a property gives one holder of its value.
+        let value = unsafe { words.take() };
+
+        Property {
+            name: field.name.clone(),
+            visibility: field.visibility,
+            declared_by: field.declared_by.clone(),
+            value,
+            unwritten,
+        }
     });
 
     Some(Shape { class: class.name.clone(), properties: properties.collect() })
@@ -972,6 +997,7 @@ fn dynamic_shape(properties: &Array) -> Shape {
         visibility: Visibility::Public,
         declared_by: Vec::new(),
         value,
+        unwritten: None,
     });
 
     Shape { class: std_class::NAME.to_vec(), properties: properties.collect() }

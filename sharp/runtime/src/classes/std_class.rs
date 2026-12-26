@@ -12,11 +12,13 @@ use crate::mixed::Mixed;
 use crate::mixed::borrowed;
 use crate::mixed::key_of;
 use crate::names;
+use crate::names::Visibility;
 use crate::value::Key;
 use crate::value::Reference;
 use crate::value::Slot;
 use crate::value::Text;
 use crate::value::name_key;
+use crate::var;
 
 pub const NAME: &[u8] = b"stdClass";
 
@@ -120,11 +122,23 @@ pub fn unset(object: &Mixed, name: &Text) {
     assert!(removed, "a property of a declared class is unset on a value of any type");
 }
 
+/// The properties of a declared class's object under the names PHP gives them in an array, which say who reads each.
+pub(crate) fn mangled(shape: names::Shape) -> Array {
+    let mut array = Array::new();
+    for property in shape.properties {
+        let name = match property.visibility {
+            Visibility::Public => property.name,
+            Visibility::Protected => [b"\0*\0".as_slice(), &property.name].concat(),
+            Visibility::Private => [b"\0", property.declared_by.as_slice(), b"\0", &property.name].concat(),
+        };
+        array.insert(key_of(&Text::new(name)), property.value);
+    }
+
+    array
+}
+
 /// PHP's `(array)` cast of a value.
 ///
-/// # Panics
-///
-/// Panics for an object whose class declares its properties.
 #[must_use]
 pub fn to_array(value: &Mixed) -> Array {
     match value {
@@ -134,7 +148,10 @@ pub fn to_array(value: &Mixed) -> Array {
             if let Some(array) = date_time::array(held) {
                 return array;
             }
-            let held = held.properties().unwrap_or_else(|| panic!("an array of a declared class's object"));
+            let Some(held) = held.properties() else {
+                // A closure has no property to read, so it stands alone, as any other value does.
+                return var::shape(held).map_or_else(|| Array::list([value.clone()]), mangled);
+            };
             let mut array = Array::new();
             for (key, value) in held.iter() {
                 let key = match &key {
@@ -189,10 +206,10 @@ pub fn walk(
 
 /// The entry of a `foreach` over an object's declared properties, at the place `from` or after it.
 fn declared(object: &Reference, from: usize, keyed: bool, scope: &[u8]) -> Option<(usize, Option<Key>, Mixed)> {
-    let properties = names::shape(object)?.properties.into_iter().enumerate().skip(from);
-    let (at, property) = properties
-        .into_iter()
-        .find(|(_, property)| names::reaches(property.visibility, &property.declared_by, scope))?;
+    let mut properties = names::slots(object)?.properties.into_iter().enumerate().skip(from);
+    let (at, property) = properties.find(|(_, property)| {
+        property.unwritten.is_none() && names::reaches(property.visibility, &property.declared_by, scope)
+    })?;
 
     Some((at + 1, keyed.then(|| key_of(&Text::new(property.name))), property.value))
 }
