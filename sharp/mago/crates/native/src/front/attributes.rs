@@ -469,6 +469,7 @@ fn fallback(default: &Fallback) -> Value {
         Fallback::Float(value) => Value::Float(*value),
         Fallback::Text(value) => Value::Text(value.clone()),
         Fallback::EmptyList => Value::List(Vec::new()),
+        Fallback::Case(class, case) => Value::Member(class.clone(), case.clone()),
     }
 }
 

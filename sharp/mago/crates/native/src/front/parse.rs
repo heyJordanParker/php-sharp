@@ -664,7 +664,9 @@ impl Front<'_, '_> {
                     None => matches!(kind, Concrete::Nullable(_) | Concrete::Value(Type::Mixed)),
                 };
             let otherwise = match default {
-                Some(default) => vec![mir::Statement::Set(held, default.value(kind.kind()).ok_or(UNREAD)?)],
+                Some(default) => {
+                    vec![mir::Statement::Set(held, default.value(kind.kind(), &tables.classes).ok_or(UNREAD)?)]
+                }
                 None if position.is_none() && template.initialized.contains(name) => Vec::new(),
                 None if nullable => {
                     let null = mir::Statement::Set(held, mir::Expression::Null(kind.kind()));
