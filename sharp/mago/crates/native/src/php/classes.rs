@@ -7,12 +7,14 @@ use mago_syntax::cst::ClassLikeMemberSelector;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::FunctionLikeParameter;
 use mago_syntax::cst::Instantiation;
+use mago_syntax::cst::Modifier;
 use mago_syntax::cst::PropertyAccess;
 use mago_syntax::cst::StaticMethodCall;
 use mago_syntax::cst::Variable;
 
 use super::Body;
 use super::Front;
+use super::Kind;
 use super::Value;
 use super::boxed;
 use super::full_name;
@@ -172,6 +174,37 @@ impl Front<'_> {
         let told = told_argument(of, parameter, position);
 
         Ok((!classes.is_empty()).then_some(mir::ClassCheck { classes, name, told }))
+    }
+
+    /// What a method gives, as the method it overrides gives it where the two are held differently, so that one call
+    /// takes either.
+    pub(super) fn returned_as_above(
+        &mut self,
+        class: usize,
+        name: &[u8],
+        returns: Option<Kind>,
+    ) -> Result<Option<Kind>, Unsupported> {
+        let Some(given) = returns else {
+            return Ok(None);
+        };
+        for above in self.closure(class) {
+            if above == class {
+                continue;
+            }
+            let Some(method) = self.find_method(above, name) else {
+                continue;
+            };
+            if method.modifiers.iter().any(|modifier| matches!(modifier, Modifier::Private(_))) {
+                continue;
+            }
+            if let (_, Some(wanted)) = self.signature(above, method)?
+                && wanted.0 != given.0
+            {
+                return Ok(Some(wanted));
+            }
+        }
+
+        Ok(returns)
     }
 
     /// Whether an object of the class `found` may also be of the class `wanted`.
