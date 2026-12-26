@@ -3,6 +3,7 @@
 
 use std::ffi::c_void;
 
+use super::reflection_attribute;
 use super::reflection_method;
 use super::reflection_property;
 use crate::mixed::Array;
@@ -38,6 +39,7 @@ const METHODS: &[(&[u8], names::Call)] = &[
     (b"isSubclassOf", is_subclass_of),
     (b"newInstance", new_instance),
     (b"newInstanceArgs", new_instance_args),
+    (b"getAttributes", get_attributes),
 ];
 
 pub(crate) static CLASS: BuiltIn =
@@ -288,5 +290,12 @@ unsafe extern "C" fn new_instance_args(_: *const c_void, arguments: *const Words
         };
 
         instance(class, &passed)
+    })
+}
+
+unsafe extern "C" fn get_attributes(_: *const c_void, arguments: *const Words, count: usize) -> Words {
+    // SAFETY: a method's call passes its arguments so.
+    method(unsafe { passed(arguments, count) }, |class, values| {
+        reflection_attribute::listed(class, b"class", b"", &values)
     })
 }
