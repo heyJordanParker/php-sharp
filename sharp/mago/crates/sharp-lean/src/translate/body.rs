@@ -2435,11 +2435,10 @@ impl<'body, 'program> Body<'body, 'program> {
         };
         let next = |test: &str, rest: &str| match keys {
             _ if name == "map" => format!("(seq.++ (seq.unit {test}) {rest})"),
-            Some((keys, key)) => format!(
+            Some((keys, _)) => format!(
                 "(ite {test} (Map.mk (seq.++ (seq.unit (seq.nth {keys} {at})) (Map.keys {rest})) \
                  (seq.++ (seq.unit {parameter}) (Map.values {rest}))) {rest})"
-            )
-            .replace("«$key»", key),
+            ),
             None => format!("(ite {test} (seq.++ (seq.unit {parameter}) {rest}) {rest})"),
         };
         let mut binders = vec![format!("(«$list» (Seq {element}))")];
@@ -2472,12 +2471,10 @@ impl<'body, 'program> Body<'body, 'program> {
                     next("«$test»", "«$rest»")
                 )
             };
-            let step = step
-                .replace(&format!("(seq.nth {list} {at})"), &format!("(seq.nth «$list» {at})"))
-                .replace(
-                    &keys.map_or_else(String::new, |(keys, _)| format!("(seq.nth {keys} {at})")),
-                    &format!("(seq.nth «$keys» {at})"),
-                );
+            let mut step = step.replace(&format!("(seq.nth {list} {at})"), &format!("(seq.nth «$list» {at})"));
+            if let Some((keys, _)) = keys {
+                step = step.replace(&format!("(seq.nth {keys} {at})"), &format!("(seq.nth «$keys» {at})"));
+            }
             let done = if pure { nil.clone() } else { format!("(ok {nil})") };
 
             format!(
