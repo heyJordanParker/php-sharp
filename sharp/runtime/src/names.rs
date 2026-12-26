@@ -39,6 +39,7 @@ use crate::classes::weak_map;
 use crate::classes::weak_reference;
 use crate::compiled::with_key;
 use crate::handlers;
+use crate::library::curl;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
 use crate::mixed::text_of;
@@ -350,6 +351,7 @@ static NAMES: LazyLock<RwLock<Names>> = LazyLock::new(|| {
         folded(reflection_class::CLASS.name);
     names.declare_built_in(&sensitive_parameter_value::CLASS);
     names.declare_built_in(&hash_context::CLASS);
+    names.declare_built_in(&curl::CLASS);
     names.declare_built_in(&reflection_function::CLASS);
     names.declare_built_in(&reflection_property::CLASS);
     let walked: [(&BuiltIn, &[u8]); 2] =
@@ -1279,7 +1281,9 @@ pub fn copied(value: &Mixed) -> Option<Mixed> {
     let Mixed::Object(object) = value else {
         return None;
     };
-    if let Some(copy) = date_time::cloned(object).or_else(|| hash_context::cloned(value)) {
+    if let Some(copy) =
+        date_time::cloned(object).or_else(|| hash_context::cloned(value)).or_else(|| curl::cloned(value))
+    {
         return Some(copy);
     }
     if let Some(properties) = object.properties() {
