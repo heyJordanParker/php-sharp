@@ -33,6 +33,7 @@ use mago_syntax::cst::Variable;
 use mago_syntax::error::ParseError;
 use mago_syntax::parser::parse_file_content;
 
+use super::Attribute;
 use super::BUILT_IN;
 use super::Body;
 use super::CONSTRUCTOR;
@@ -136,6 +137,8 @@ pub struct Script {
     pub shared: Vec<(Vec<u8>, mir::Local)>,
     /// The classes each `catch` names, which its types count.
     pub caught: Vec<Vec<u8>>,
+    /// The attributes it writes, which reflection reads.
+    pub attributes: Vec<Attribute>,
     /// The classes written inside a block or a function, each declared as its statement runs.
     pub later: Vec<mir::ClassId>,
     /// The functions written there, by name, each declared the same way. Their numbers follow the classes'.
@@ -359,10 +362,13 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
     script.parameters = 0;
     let top_functions = front.functions.len() - front.later_functions.len();
     let declared = front.functions.clone().into_iter().take(top_functions);
-    let declared = declared.map(|held| (held.name.value.to_vec(), front.function_of(top, held.name.value))).collect();
+    let declared: Vec<_> =
+        declared.map(|held| (held.name.value.to_vec(), front.function_of(top, held.name.value))).collect();
     let later_functions = front.later_functions.clone().into_iter();
     let later_functions =
         later_functions.map(|held| (held.name.value.to_vec(), front.function_of(top, held.name.value))).collect();
+    let (attributes, built) = front.written_attributes(statements, top)?;
+    let declared: Vec<_> = declared.into_iter().chain(built).collect();
     // Code outside the text calls its classes by name, so each method is written whether or not the text calls it.
     let (mut made, mut methods) = (Vec::new(), Vec::new());
     for class in (0..front.classes.len()).filter(|&class| class != top) {
@@ -407,6 +413,7 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
         variables,
         shared,
         caught,
+        attributes,
         later,
         later_functions,
     })
