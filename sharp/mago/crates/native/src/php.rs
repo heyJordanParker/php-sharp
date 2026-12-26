@@ -2064,6 +2064,9 @@ impl<'program> Front<'program> {
             body.set.insert(b"$this".to_vec());
         }
         let mut statements = Vec::new();
+        if instance {
+            statements.push(mir::Statement::Instance);
+        }
         for (position, (parameter, kind)) in method.parameter_list.parameters.iter().zip(&kinds).enumerate() {
             let local = self.store(&mut body, parameter, parameter.variable.name, *kind)?;
             Self::referenced_parameter(&mut body, parameter, local);
@@ -2390,9 +2393,7 @@ impl<'program> Front<'program> {
         statement: &Statement<'_>,
         written: &mut Vec<mir::Statement>,
     ) -> Result<(), Unsupported> {
-        if self.script {
-            written.push(mir::Statement::Line(mir::Site { file: self.file.to_owned(), line: self.line_of(statement) }));
-        }
+        written.push(mir::Statement::Line(mir::Site { file: self.file.to_owned(), line: self.line_of(statement) }));
         match statement {
             Statement::Static(declared) if self.script => self.declare_static(body, declared, written)?,
             Statement::Block(block) => written.append(&mut self.statements(body, block.statements.as_slice())?),
