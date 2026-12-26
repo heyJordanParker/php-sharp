@@ -110,19 +110,10 @@ impl Package {
     }
 }
 
-/// What one environment takes from npm: what was asked, and Bun's own lock of it.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Npm {
-    pub dependencies: Links,
-    pub bun: String,
-}
-
 /// The packages of one environment, each by the key and name its entry has.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Environment {
     pub packages: Vec<BTreeMap<String, String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub npm: Option<Npm>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -138,8 +129,7 @@ impl Lock {
     pub fn new(mut packages: Vec<Package>) -> Self {
         packages.sort_by(|a, b| a.name.cmp(&b.name));
         let names = packages.iter().map(|package| BTreeMap::from([("composer".to_owned(), package.name.clone())]));
-        let environment = Environment { packages: names.collect(), npm: None };
-        let environments = BTreeMap::from([(DEFAULT.to_owned(), environment)]);
+        let environments = BTreeMap::from([(DEFAULT.to_owned(), Environment { packages: names.collect() })]);
 
         Self { version: FORM, environments, packages }
     }
@@ -172,11 +162,7 @@ impl Lock {
         };
         let environments = projects
             .iter()
-            .map(|(name, lock)| {
-                let packages = lock.packages.iter().map(entry).collect();
-
-                (name.clone(), Environment { packages, npm: lock.npm().cloned() })
-            })
+            .map(|(name, lock)| (name.clone(), Environment { packages: lock.packages.iter().map(entry).collect() }))
             .collect();
 
         Self { version: FORM, environments, packages }
@@ -186,8 +172,7 @@ impl Lock {
     /// such environment.
     #[must_use]
     pub fn environment(&self, name: &str) -> Option<Self> {
-        let environment = self.environments.get(name)?;
-        let packages = environment.packages.iter().filter_map(|entry| {
+        let packages = self.environments.get(name)?.packages.iter().filter_map(|entry| {
             let is = |key: &str, value: &str| entry.get(key).is_none_or(|written| written == value);
             let package = self.packages.iter().find(|package| {
                 entry.get("composer") == Some(&package.name)
@@ -199,23 +184,7 @@ impl Lock {
             Some(Package { features: features.unwrap_or_default(), ..package.clone() })
         });
 
-        Some(Self::new(packages.collect()).with_npm(environment.npm.clone()))
-    }
-
-    /// What a project's own lock takes from npm.
-    #[must_use]
-    pub fn npm(&self) -> Option<&Npm> {
-        self.environments.get(DEFAULT).and_then(|environment| environment.npm.as_ref())
-    }
-
-    /// This lock of one project, taking `npm` from npm.
-    #[must_use]
-    pub fn with_npm(mut self, npm: Option<Npm>) -> Self {
-        if let Some(environment) = self.environments.get_mut(DEFAULT) {
-            environment.npm = npm;
-        }
-
-        self
+        Some(Self::new(packages.collect()))
     }
 
     /// Reads the text of a `sharp.lock`.

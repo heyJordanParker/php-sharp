@@ -2,7 +2,6 @@ use std::fs;
 use std::path::Path;
 
 use mago_packages::install::Store;
-use mago_packages::npm::Npm;
 use mago_packages::restore::Member;
 use mago_packages::restore::Mode;
 use mago_packages::restore::Project;
@@ -37,7 +36,6 @@ fn restore(folder: &Path, shared: &str, range: &str, mode: Mode) -> Result<Resto
         neighbors: Vec::new(),
         update: Update::Nothing,
         production: false,
-        npm: Npm::default(),
     };
 
     project.restore(mode, &Store::new(cache("restore-store")), || Ok(Vec::new())).map_err(|error| error.to_string())
@@ -123,7 +121,6 @@ fn a_production_restore_leaves_out_what_only_a_feature_lists() {
             neighbors: Vec::new(),
             update: Update::Nothing,
             production,
-            npm: Npm::default(),
         };
 
         project.restore(mode, &Store::new(cache("restore-store")), || Ok(Vec::new())).unwrap().installed
@@ -172,7 +169,6 @@ fn a_workspace_has_one_lock_and_reads_each_neighbor_as_it_is_now() {
                 request: Request { project: path.to_owned(), requires, ..Request::default() },
                 update: Update::Nothing,
                 production: false,
-                npm: Npm::default(),
             },
         };
         let members = [member("services/api", vec![listed()]), member("services/billing", Vec::new())];

@@ -1,7 +1,6 @@
 mod install;
 mod lock;
 mod login;
-mod npm;
 mod registry;
 mod restore;
 mod serve;

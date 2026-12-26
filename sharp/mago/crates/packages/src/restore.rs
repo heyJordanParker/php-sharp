@@ -15,11 +15,8 @@ use rayon::prelude::*;
 
 use crate::install::InstallError;
 use crate::install::Store;
-use crate::lock;
 use crate::lock::Lock;
 use crate::lock::Package;
-use crate::npm;
-use crate::npm::Npm;
 use crate::solve::Channel;
 use crate::solve::Chosen;
 use crate::solve::READS;
@@ -85,7 +82,6 @@ pub enum RestoreError {
     Solve(SolveError),
     Threads(String),
     Install(InstallError),
-    Npm(String),
 }
 
 impl fmt::Display for RestoreError {
@@ -96,7 +92,7 @@ impl fmt::Display for RestoreError {
                 f,
                 "sharp.toml's dependencies changed since {LOCK} was written. Run `sharp restore`, and commit {LOCK}."
             ),
-            Self::Lock(message) | Self::Npm(message) => f.write_str(message),
+            Self::Lock(message) => f.write_str(message),
             Self::File { path, cause } => write!(f, "can't write {}: {cause}.", path.display()),
             Self::Solve(error) => error.fmt(f),
             Self::Threads(cause) => write!(f, "sharp can't start its download threads: {cause}."),
@@ -154,8 +150,6 @@ pub struct Project<'project> {
     pub update: Update,
     /// Whether to leave out the packages only a feature lists, as `sharp publish` does.
     pub production: bool,
-    /// What it takes from npm.
-    pub npm: Npm,
 }
 
 impl Project<'_> {
@@ -181,61 +175,17 @@ impl Project<'_> {
             Some(lock) => (lock, false),
             None => (self.resolve(before.as_ref(), &[], store, &channels()?)?, true),
         };
-        let npm = self.restore_npm(mode, before.as_ref().and_then(Lock::npm))?;
-        let changed = changed || mode == Mode::Update && before.as_ref().and_then(Lock::npm) != npm.as_ref();
-        let taken = npm.as_ref().map_or(0, |npm| npm.dependencies.len());
-        let lock = lock.with_npm(npm);
         let locked = if changed {
             let text = lock.text().map_err(RestoreError::Lock)?;
             fs::write(&path, text).map_err(|cause| RestoreError::File { path, cause })?;
 
-            Some(lock.packages.len() + taken)
+            Some(lock.packages.len())
         } else {
             None
         };
-        let installed = self.install(&lock, store)? + taken;
+        let installed = self.install(&lock, store)?;
 
         Ok(Restored { locked, installed })
-    }
-
-    /// Installs what the project takes from npm, and returns what `sharp.lock` holds of it from now on. `before` is
-    /// what it held.
-    fn restore_npm(&self, mode: Mode, before: Option<&lock::Npm>) -> Result<Option<lock::Npm>, RestoreError> {
-        // A published app holds no package of npm but what its pages were built with.
-        if self.production {
-            return Ok(before.cloned());
-        }
-
-        let listed = &self.npm.dependencies;
-        let newest: Vec<String> = match &self.update {
-            Update::Only(names) => names.iter().filter(|name| listed.contains_key(*name)).cloned().collect(),
-            Update::Nothing | Update::Everything => Vec::new(),
-        };
-        let answers = before.is_some_and(|before| before.dependencies == *listed)
-            && newest.is_empty()
-            && self.update != Update::Everything;
-        let (dependencies, locked, install) = match (mode, before) {
-            (Mode::Frozen, Some(before)) => (&before.dependencies, Some(&before.bun), npm::Install::Frozen),
-            (_, Some(before)) if answers => (listed, Some(&before.bun), npm::Install::Frozen),
-            (Mode::Locked | Mode::Frozen, _) if listed.is_empty() && before.is_none() => return Ok(None),
-            (Mode::Locked | Mode::Frozen, _) => return Err(RestoreError::Behind),
-            (Mode::Update, _) if listed.is_empty() => {
-                let folder = self.folder.join(npm::FOLDER);
-                npm::removed(fs::remove_dir_all(&folder))
-                    .map_err(|cause| RestoreError::File { path: folder, cause })?;
-
-                return Ok(None);
-            }
-            (Mode::Update, before) => {
-                let kept = before.filter(|_| self.update != Update::Everything).map(|before| &before.bun);
-                let install = if newest.is_empty() { npm::Install::Keep } else { npm::Install::Newest(&newest) };
-
-                (listed, kept, install)
-            }
-        };
-        let bun = self.npm.install(self.folder, dependencies, locked.map(String::as_str), install)?;
-
-        Ok(Some(lock::Npm { dependencies: dependencies.clone(), bun }))
     }
 
     /// The lock `before` when this restore installs it as it is, or `None` when it must resolve.
@@ -478,13 +428,7 @@ pub fn restore_workspace(
         }
     }
 
-    let mut locks: Vec<Lock> = locks.into_iter().flatten().collect();
-    for ((member, before), lock) in members.iter().zip(&before).zip(&mut locks) {
-        if mode == Mode::Update || member.installs {
-            let npm = member.project.restore_npm(mode, before.as_ref().and_then(Lock::npm))?;
-            *lock = lock.clone().with_npm(npm);
-        }
-    }
+    let locks: Vec<Lock> = locks.into_iter().flatten().collect();
     let by_path: BTreeMap<String, Lock> =
         members.iter().map(|member| member.path.clone()).zip(locks.iter().cloned()).collect();
     let new = Lock::joined(&by_path);
@@ -503,8 +447,7 @@ pub fn restore_workspace(
 
     let mut installed = Vec::new();
     for (member, lock) in members.iter().zip(&locks).filter(|(member, _)| member.installs) {
-        let taken = lock.npm().map_or(0, |npm| npm.dependencies.len());
-        installed.push((member.path.clone(), member.project.install(lock, store)? + taken));
+        installed.push((member.path.clone(), member.project.install(lock, store)?));
     }
 
     let projects = members.len();

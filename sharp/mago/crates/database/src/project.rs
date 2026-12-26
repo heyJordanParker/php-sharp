@@ -139,8 +139,6 @@ pub enum From {
         editable: bool,
     },
     Archive(String),
-    /// A range of versions of a package from npm.
-    Npm(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -328,17 +326,16 @@ fn from(name: &str, entry: &toml::Value) -> Result<From, String> {
     let entry = entry.as_table().ok_or_else(|| format!("\"{name}\" is a version range or a table."))?;
 
     let sources: Vec<&str> =
-        ["version", "git", "path", "url", "npm"].into_iter().filter(|key| entry.contains_key(*key)).collect();
+        ["version", "git", "path", "url"].into_iter().filter(|key| entry.contains_key(*key)).collect();
     let source = match sources.as_slice() {
         [one] => *one,
         [one, two, ..] => return Err(format!("\"{name}\" names both {one} and {two}. A package has one source.")),
-        [] => return Err(format!("\"{name}\" needs a version, git, path, url or npm.")),
+        [] => return Err(format!("\"{name}\" needs a version, git, path or url.")),
     };
     let takes: &[&str] = match source {
         "git" => &["git", "branch", "tag", "rev", "subdirectory"],
         "path" => &["path", "editable"],
         "url" => &["url"],
-        "npm" => &["npm"],
         _ => &["version", "channel"],
     };
     if let Some(key) = entry.keys().find(|key| !takes.contains(&key.as_str())) {
@@ -377,7 +374,6 @@ fn from(name: &str, entry: &toml::Value) -> Result<From, String> {
             From::Folder { path: named, editable }
         }
         "url" => From::Archive(named),
-        "npm" => From::Npm(named),
         _ => From::Channel { range: named, channel: text("channel")? },
     })
 }
@@ -808,7 +804,6 @@ mod tests {
              \"a/pinned\" = {{ version = \"^2\", channel = \"https://repo.acme.test\" }}\n\
              \"a/git\" = {{ git = \"https://acme.test/g\", tag = \"v1\", subdirectory = \"php\" }}\n\
              \"a/path\" = {{ path = \"../p\", editable = true }}\n\"a/url\" = {{ url = \"https://acme.test/a.zip\" }}\n\
-             \"a/npm\" = {{ npm = \"^9\" }}\n\
              [feature.test.dependencies]\n\"a/test\" = \"*\"\n[constraints]\n\"a/c\" = \">=1\"\n\
              [dependency-overrides]\n\"a/o\" = \"3.0.2\"\n[advisories]\nignore = [\"CVE-1\"]\n"
         );
@@ -829,7 +824,6 @@ mod tests {
         assert_eq!(of("a/git").from, From::Git("git+https://acme.test/g?tag=v1&subdirectory=php".to_owned()));
         assert_eq!(of("a/path").from, From::Folder { path: "../p".to_owned(), editable: true });
         assert_eq!(of("a/url").from, From::Archive("https://acme.test/a.zip".to_owned()));
-        assert_eq!(of("a/npm").from, From::Npm("^9".to_owned()));
         assert_eq!(of("a/test").feature.as_deref(), Some("test"));
         assert_eq!(read.constraints, [("a/c".to_owned(), ">=1".to_owned())]);
         assert_eq!(read.overrides, [("a/o".to_owned(), "3.0.2".to_owned())]);

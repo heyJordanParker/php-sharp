@@ -25,9 +25,6 @@ use mago_database::workspace::relative;
 use mago_packages::install::Store;
 use mago_packages::lock::Lock;
 use mago_packages::login::Logins;
-use mago_packages::npm::BunRelease;
-use mago_packages::npm::FOLDER;
-use mago_packages::npm::Npm;
 use mago_packages::restore::LOCK;
 use mago_packages::restore::Mode;
 use mago_packages::restore::Project;
@@ -263,75 +260,6 @@ pub fn add(workspace: &Path, name: &str, range: Option<&str>, feature: Option<&s
     report(&restored);
 
     Ok(())
-}
-
-/// Lists the npm package `name` in `sharp.toml`, in `feature`'s table when one is named, and installs it. With no
-/// range asked, the one written is the newest version's.
-///
-/// # Errors
-///
-/// As [`add`].
-pub fn add_npm(workspace: &Path, name: &str, range: Option<&str>, feature: Option<&str>) -> Result<(), String> {
-    refuse_at_the_root(workspace)?;
-    if matches!(scope(workspace)?, Scope::Alone(_)) && is_composers(workspace)? {
-        return Err("sharp.toml lists a project's npm packages. Run `sharp init` first.".to_owned());
-    }
-    let taking = |range: &str| -> Result<Packages, String> {
-        let mut listed = listed(workspace)?;
-        listed.dependencies.retain(|one| one.name != name || one.feature.as_deref() != feature);
-        listed.dependencies.push(PackageDependency {
-            name: name.to_owned(),
-            feature: feature.map(str::to_owned),
-            from: Origin::Npm(range.to_owned()),
-        });
-
-        Ok(listed)
-    };
-    let asked = range.unwrap_or("latest");
-    let mut restored_as_asked = restored(workspace, &taking(asked)?, Mode::Update, Update::Nothing, false)?;
-    let installed = installed_npm(workspace, name)?;
-    let range = match range {
-        Some(range) => range.to_owned(),
-        None => {
-            let range = major_caret(&installed);
-            restored_as_asked = restored(workspace, &taking(&range)?, Mode::Update, Update::Nothing, false)?;
-
-            range
-        }
-    };
-    let file = edit(workspace, feature, |document| {
-        let table = match feature {
-            None => table(document.as_table_mut(), "dependencies")?,
-            Some(feature) => table(table(table(document.as_table_mut(), "feature")?, feature)?, "dependencies")?,
-        };
-        let mut entry = toml_edit::InlineTable::new();
-        entry.insert("npm", range.as_str().into());
-        table.insert(name, toml_edit::value(entry));
-
-        Ok(())
-    })?;
-    println!("Added {name} {range} to {file}.");
-    report(&restored_as_asked);
-
-    Ok(())
-}
-
-/// The version of the npm package `name` that the project in `workspace` holds.
-fn installed_npm(workspace: &Path, name: &str) -> Result<String, String> {
-    let manifest = workspace.join(FOLDER).join("node_modules").join(name).join("package.json");
-    let text = std::fs::read(&manifest).map_err(|error| format!("sharp can't read {name}'s package.json: {error}."))?;
-    let manifest: Value =
-        serde_json::from_slice(&text).map_err(|error| format!("Failed to parse {name}'s package.json: {error}"))?;
-
-    Ok(manifest.get("version").and_then(Value::as_str).unwrap_or_default().to_owned())
-}
-
-/// The range that takes `version` and each later one of its major, as npm numbers them: `^9` of `9.4.1`.
-fn major_caret(version: &str) -> String {
-    match version.split_once('.') {
-        Some((major, _)) if major != "0" && major.parse::<u64>().is_ok() => format!("^{major}"),
-        _ => format!("^{version}"),
-    }
 }
 
 /// Takes the package `name` out of `sharp.toml`, from `feature`'s table when one is named, and out of the project.
@@ -773,7 +701,6 @@ fn restored(
         neighbors: Vec::new(),
         update,
         production,
-        npm: npm(packages, &cache),
     };
     project
         .restore(mode, &Store::new(cache.join("files")).logged_in(logins.clone()), || open(channels, &cache, &logins))
@@ -781,24 +708,10 @@ fn restored(
         .map_err(|error| error.to_string())
 }
 
-/// What the project takes from npm.
-fn npm(packages: &Packages, cache: &Path) -> Npm {
-    let dependencies = packages
-        .dependencies
-        .iter()
-        .filter_map(|dependency| match &dependency.from {
-            Origin::Npm(range) => Some((dependency.name.clone(), range.clone())),
-            _ => None,
-        })
-        .collect();
-
-    Npm { dependencies, bun: BunRelease::pinned(), cache: cache.to_path_buf() }
-}
-
 /// The source of a package the project takes from git, a folder or an archive.
 fn source(dependency: &PackageDependency) -> Option<Source> {
     let (address, folder) = match &dependency.from {
-        Origin::Channel { .. } | Origin::Npm(_) => return None,
+        Origin::Channel { .. } => return None,
         Origin::Git(address) | Origin::Archive(address) => (address.clone(), None),
         Origin::Folder { path, editable } => (path.clone(), Some(*editable)),
     };
@@ -931,7 +844,6 @@ fn restored_workspace(
                 neighbors,
                 update,
                 production,
-                npm: npm(&packages, &cache),
             },
         });
     }
@@ -962,7 +874,6 @@ fn request(project: &str, packages: &Packages, platform: Vec<(String, Version)>)
     let requires = packages
         .dependencies
         .iter()
-        .filter(|dependency| !matches!(dependency.from, Origin::Npm(_)))
         .map(|dependency| {
             let (range, channel) = match &dependency.from {
                 Origin::Channel { range, channel } => (range.clone(), channel.clone()),
@@ -1096,13 +1007,6 @@ mod tests {
             ("dev-main", "dev-main"),
         ] {
             assert_eq!(caret(version), range);
-        }
-    }
-
-    #[test]
-    fn an_added_npm_package_is_written_with_the_range_of_its_newest_major() {
-        for (version, range) in [("9.4.1", "^9"), ("0.34.2", "^0.34.2"), ("19.0.0-rc.1", "^19")] {
-            assert_eq!(major_caret(version), range);
         }
     }
 
