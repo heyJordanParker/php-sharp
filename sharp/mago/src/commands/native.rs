@@ -21,6 +21,7 @@ use mago_names::resolver::ExternNamespaces;
 use mago_names::resolver::NameResolver;
 use mago_names::resolver::NamespaceClasses;
 use mago_native::front;
+use mago_native::link::Library;
 use mago_native::link::System;
 use mago_reporting::IssueCollection;
 use mago_server::Server;
@@ -39,9 +40,6 @@ use crate::commands::analyze::server_settings;
 use crate::config::Configuration;
 use crate::error::Error;
 use crate::utils::create_orchestrator;
-
-/// The functions PHP answers from ICU. A program that names one links ICU, and no other does.
-const INTL: &str = include_str!("../../../runtime/intl/names.txt");
 
 /// How many sets of type arguments a program may use before its generics are taken to grow without end.
 const SPECIALIZATIONS: usize = 10_000;
@@ -78,8 +76,11 @@ impl NativeCommand {
         let orchestrator = create_orchestrator(&configuration, color_choice, false, false);
         let mut database = orchestrator.load_database(&configuration.source.workspace, true, None, None)?;
         compile_library(&mut database, self.tests);
-        // Only a musl program links ICU yet, so elsewhere these functions are as PHP's without `intl`.
-        let intl = (cfg!(target_os = "linux") && names_intl(&database)).then(|| self.runtime.with_file_name("intl"));
+        // Only a musl program links these libraries yet, so elsewhere their functions are as PHP's without them.
+        let libraries: Vec<Library> = Library::ALL
+            .into_iter()
+            .filter(|library| cfg!(target_os = "linux") && names_one_of(&database, library.functions()))
+            .collect();
         let mut server = Server::new(database.into_static(), decode_prelude, server_settings(&orchestrator));
         server.analyze_changed()?;
         let sources =
@@ -145,15 +146,15 @@ impl NativeCommand {
             mago_native::llvm::write_object(&program, &object)
         };
         let linked = written
-            .and_then(|()| mago_native::link::link(&object, &self.runtime, intl.as_deref(), &system, &self.executable));
+            .and_then(|()| mago_native::link::link(&object, &self.runtime, &libraries, &system, &self.executable));
 
         Ok(linked.map_or_else(|message| refuse(&message), |()| ExitCode::SUCCESS))
     }
 }
 
-/// Whether a file of the project or of its packages names a function of [`INTL`], as code or in a string.
-fn names_intl(database: &Database<'_>) -> bool {
-    let names: Vec<&[u8]> = INTL.lines().map(str::as_bytes).collect();
+/// Whether a file of the project or of its packages names one of `functions`, as code or in a string.
+fn names_one_of(database: &Database<'_>, functions: &str) -> bool {
+    let names: Vec<&[u8]> = functions.lines().map(str::as_bytes).collect();
 
     database.files().filter(|file| !file.is_standard_library && file.file_type != FileType::Builtin).any(|file| {
         let mut words = file.contents().split(|byte| !byte.is_ascii_alphanumeric() && *byte != b'_');
