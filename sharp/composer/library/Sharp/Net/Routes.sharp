@@ -4,6 +4,7 @@ import Sharp.Encoding.Json;
 import Sharp.Encoding.JsonValue;
 import Sharp.Async;
 import Sharp.Internal;
+import Sharp.Text.Component;
 
 extern Internal.endpoint uses none;
 extern Internal.openGroup uses none;
@@ -29,44 +30,44 @@ public final class Routes
         this.requestSegments = this.requestPath.split("/");
     }
 
-    public Routes get<TRoute : Object>(
+    public Routes get<TRoute : Object, TAnswer>(
         RoutePath<TRoute> path,
-        Function<HttpResponse|Async<HttpResponse>(HttpContext, TRoute)> handler,
+        Function<TAnswer|Async<TAnswer>(TRoute)> handler,
         Map<string, Any?> defaults = [:],
     ) => this.route([HttpMethod.Get], path, handler, defaults);
 
-    public Routes post<TRoute : Object>(
+    public Routes post<TRoute : Object, TAnswer>(
         RoutePath<TRoute> path,
-        Function<HttpResponse|Async<HttpResponse>(HttpContext, TRoute)> handler,
+        Function<TAnswer|Async<TAnswer>(TRoute)> handler,
         Map<string, Any?> defaults = [:],
         bool disableAntiforgery = false,
     ) => this.route([HttpMethod.Post], path, handler, defaults, disableAntiforgery);
 
-    public Routes put<TRoute : Object>(
+    public Routes put<TRoute : Object, TAnswer>(
         RoutePath<TRoute> path,
-        Function<HttpResponse|Async<HttpResponse>(HttpContext, TRoute)> handler,
+        Function<TAnswer|Async<TAnswer>(TRoute)> handler,
         Map<string, Any?> defaults = [:],
         bool disableAntiforgery = false,
     ) => this.route([HttpMethod.Put], path, handler, defaults, disableAntiforgery);
 
-    public Routes patch<TRoute : Object>(
+    public Routes patch<TRoute : Object, TAnswer>(
         RoutePath<TRoute> path,
-        Function<HttpResponse|Async<HttpResponse>(HttpContext, TRoute)> handler,
+        Function<TAnswer|Async<TAnswer>(TRoute)> handler,
         Map<string, Any?> defaults = [:],
         bool disableAntiforgery = false,
     ) => this.route([HttpMethod.Patch], path, handler, defaults, disableAntiforgery);
 
-    public Routes delete<TRoute : Object>(
+    public Routes delete<TRoute : Object, TAnswer>(
         RoutePath<TRoute> path,
-        Function<HttpResponse|Async<HttpResponse>(HttpContext, TRoute)> handler,
+        Function<TAnswer|Async<TAnswer>(TRoute)> handler,
         Map<string, Any?> defaults = [:],
         bool disableAntiforgery = false,
     ) => this.route([HttpMethod.Delete], path, handler, defaults, disableAntiforgery);
 
-    public Routes map<TRoute : Object>(
+    public Routes map<TRoute : Object, TAnswer>(
         List<HttpMethod> methods,
         RoutePath<TRoute> path,
-        Function<HttpResponse|Async<HttpResponse>(HttpContext, TRoute)> handler,
+        Function<TAnswer|Async<TAnswer>(TRoute)> handler,
         Map<string, Any?> defaults = [:],
         bool disableAntiforgery = false,
     ) => this.route(methods, path, handler, defaults, disableAntiforgery);
@@ -116,10 +117,10 @@ public final class Routes
         return this;
     }
 
-    private Routes route<TRoute : Object>(
+    private Routes route<TRoute : Object, TAnswer>(
         List<HttpMethod> methods,
         RoutePath<TRoute> path,
-        Function<HttpResponse|Async<HttpResponse>(HttpContext, TRoute)> handler,
+        Function<TAnswer|Async<TAnswer>(TRoute)> handler,
         Map<string, Any?> defaults,
         bool disableAntiforgery = false,
     ) {
@@ -148,7 +149,7 @@ public final class Routes
         this.answered = true;
         this.context.endpoint = path;
         if (!disableAntiforgery && !this.antiforgeryDisabled && this.forged()) {
-            Internal.endpoint(null, Routes.problem("The antiforgery token is missing or invalid.", null));
+            Internal.endpoint(null, Routes.problem(400, "The antiforgery token is missing or invalid.", null));
 
             return this;
         }
@@ -160,7 +161,7 @@ public final class Routes
         if (route is Result.Ok(TRoute value)) {
             Internal.endpoint(handler, value);
         } else if (route is Result.Err(ParseError error)) {
-            Internal.endpoint(null, Routes.problem("One or more validation errors occurred.", error.fields));
+            Internal.endpoint(null, Routes.problem(400, "One or more validation errors occurred.", error.fields));
         }
 
         return this;
@@ -181,12 +182,50 @@ public final class Routes
     }
 
     private static async HttpResponse layer(HttpContext context, int depth) =>
-        await Internal.callEndpoint(context, depth, (HttpContext next) => Routes.layer(next, depth + 1));
+        Routes.answer(await Internal.callEndpoint(context, depth, (HttpContext next) => Routes.layer(next, depth + 1)));
 
-    internal static async HttpResponse ready(HttpResponse response) => response;
+    internal static async Any? ready(Any? given) => given;
 
-    private async HttpResponse answerMcp(HttpContext context, Object route) =>
-        await Mcp.answer(context, this.tools ?? throw new InvalidOperationException("No MCP tools are mapped"));
+    /// The response that carries what a handler or a filter gave.
+    private static HttpResponse answer(Any? given)
+    {
+        if (given is HttpResponse response) {
+            return response;
+        }
+        if (given == null) {
+            return HttpResponse.statusCode(204);
+        }
+        if (given is Component view) {
+            return HttpResponse.html(view);
+        }
+        if (given is Created<Any?> created) {
+            return new HttpResponse(
+                201,
+                ["content-type" : ["application/json"], "location" : [created.location]],
+                Json.encode(created.value).toBytes(),
+            );
+        }
+        if (given is FileContent file) {
+            Map<string, List<string>> headers = ["content-type" : [file.contentType]];
+            if (file.downloadName is string name) {
+                headers["content-disposition"] = [`attachment; filename="${name}"`];
+            }
+
+            return new HttpResponse(200, headers, file.bytes);
+        }
+        if (given is Result<Any?, Error> result) {
+            if (result is Result.Err(Error error)) {
+                return Routes.problem(error is StatusError stated ? stated.status : 400, error.message, null);
+            }
+
+            return Routes.answer(result.ok());
+        }
+
+        return HttpResponse.json(given);
+    }
+
+    private async HttpResponse answerMcp(Object route) =>
+        await Mcp.answer(this.context, this.tools ?? throw new InvalidOperationException("No MCP tools are mapped"));
 
     private void write(HttpResponse response)
     {
@@ -267,13 +306,13 @@ public final class Routes
         );
     }
 
-    private static HttpResponse problem(string title, Map<string, string>? errors)
+    private static HttpResponse problem(int status, string title, Map<string, string>? errors)
     {
         Map<string, Any?> details =
             [
                 "type": "https://tools.ietf.org/html/rfc9110#section-15.5.1",
                 "title": title,
-                "status": 400,
+                "status": status,
             ];
         if (errors != null) {
             Map<string, List<string>> listed = [:];
@@ -284,7 +323,7 @@ public final class Routes
         }
 
         return new HttpResponse(
-            400,
+            status,
             ["content-type" : ["application/problem+json"]],
             Json.encode(details, escapeHtml: false).toBytes(),
         );

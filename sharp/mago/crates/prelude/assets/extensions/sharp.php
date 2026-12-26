@@ -1203,7 +1203,7 @@ function reportException(\Throwable $thrown): void {}
  * response the match answered. It keeps no closure. `Commands` records its command by it too, which `runCommand`
  * runs.
  *
- * @param (\Closure(never, never=): (object|\Sharp\Async<mixed>|null))|null $handler
+ * @param (\Closure(never, never=): mixed)|null $handler
  */
 function endpoint(?\Closure $handler, mixed $argument): void {}
 
