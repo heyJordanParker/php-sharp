@@ -16,10 +16,26 @@ use crate::mixed::Array;
 use crate::mixed::Mixed;
 use crate::names;
 use crate::resource::Resource;
+use crate::syslog;
 use crate::value::Key;
 use crate::value::Text;
 
 pub(super) const SYSTEM: &[(&str, Function)] = &[
+    ("openlog(string $prefix, int $flags, int $facility)", |a| {
+        syslog::openlog(&bytes(at(a, 0)), int(at(a, 1)), int(at(a, 2)));
+
+        Ok(Mixed::Bool(true))
+    }),
+    ("syslog(int $priority, string $message)", |a| {
+        syslog::syslog(int(at(a, 0)), &bytes(at(a, 1)));
+
+        Ok(Mixed::Bool(true))
+    }),
+    ("closelog()", |_| {
+        syslog::closelog();
+
+        Ok(Mixed::Bool(true))
+    }),
     ("error_get_last()", |_| Ok(handlers::error_get_last().map_or(Mixed::Null, last_error))),
     ("error_clear_last()", |_| {
         handlers::error_clear_last();
