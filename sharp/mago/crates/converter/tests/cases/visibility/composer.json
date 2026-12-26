@@ -1,4 +1,0 @@
-{
-    "description": "A library, whose public members stay public, since its callers are in the projects that install it.",
-    "type": "library"
-}

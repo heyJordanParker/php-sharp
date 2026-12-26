@@ -1,6 +1,0 @@
-namespace Sharp;
-
-public class DeadlockError : InvalidOperationException
-{
-    public DeadlockError(string description) : super(description) {}
-}

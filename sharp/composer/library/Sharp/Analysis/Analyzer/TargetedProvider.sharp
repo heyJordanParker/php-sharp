@@ -1,6 +1,0 @@
-namespace Sharp.Analysis.Analyzer;
-
-public interface TargetedProvider<out TTarget>
-{
-    List<TTarget> targets { get; }
-}
