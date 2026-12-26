@@ -277,6 +277,26 @@ fn cases_of(commands: &[Term]) -> Vec<&[Term]> {
     found
 }
 
+/// The commands of `commands` but those of the scopes it closed again.
+fn open_at(commands: &[Term]) -> Vec<&Term> {
+    let mut kept = Vec::new();
+    let mut opened = Vec::new();
+    for command in commands {
+        match command.head() {
+            Some("push") => opened.push(kept.len()),
+            Some("pop") => {
+                kept.truncate(opened.pop().unwrap_or(0));
+                continue;
+            }
+            Some("check-sat") => continue,
+            _ => {}
+        }
+        kept.push(command);
+    }
+
+    kept
+}
+
 /// Asks a job's laws, each with its cases, of one solver of `context`.
 fn solve(declarations: &Declarations<'_>, job: &Job, shared: Option<&build::Context>) -> Result<Solved, String> {
     let (wall, started) = (Instant::now(), spent());
@@ -301,7 +321,7 @@ fn solve(declarations: &Declarations<'_>, job: &Job, shared: Option<&build::Cont
     parts.unfold += spent() - before;
 
     let before = spent();
-    let own = shared.is_none().then(build::Context::new);
+    let mut own = shared.is_none().then(build::Context::new);
     let context = shared.or(own.as_ref()).ok_or("no context")?;
     let mut builder = build::Builder::new(context);
     // Few steps first; then the short lists, where a false law over lists shows; then as many steps as a proof takes.
@@ -342,8 +362,17 @@ fn solve(declarations: &Declarations<'_>, job: &Job, shared: Option<&build::Cont
                 took.short = spent() - clock;
                 if matches!(answer, build::Answer::Unknown(_)) {
                     let clock = spent();
+                    // A solver that has seen the short lists counts other steps, so the last round asks a new one.
+                    drop(builder);
+                    if shared.is_none() {
+                        own = Some(build::Context::new());
+                    }
+                    builder = build::Builder::new(shared.or(own.as_ref()).ok_or("no context")?);
+                    for command in open_at(&commands[..at]) {
+                        builder.command(command)?;
+                    }
                     builder.limit(most);
-                    answer = builder.check_again(case)?;
+                    answer = builder.check();
                     took.full = spent() - clock;
                 }
             }

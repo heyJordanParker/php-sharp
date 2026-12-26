@@ -904,17 +904,6 @@ impl Builder {
         Ok(self.check())
     }
 
-    /// Asks `case` again in a new scope, as written.
-    pub(crate) fn check_again(&mut self, case: &[Term]) -> Result<Answer, String> {
-        self.command(&Term::list(vec![Term::atom("pop"), Term::atom("1")]))?;
-        self.command(&Term::list(vec![Term::atom("push"), Term::atom("1")]))?;
-        for command in case {
-            self.command(command)?;
-        }
-
-        Ok(self.check())
-    }
-
     /// Whether the last broken case's values still break it where each method is written out in full for them: its
     /// constants are fixed to those values, and `definitions` are built again as written, so a method that calls itself
     /// is its own definition and not a few calls of it. `case` is the case's commands as written.
