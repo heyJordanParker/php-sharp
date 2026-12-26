@@ -2949,8 +2949,10 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                     self.release(argument)?;
                 }
                 // These throw, and their result has no place for what they threw.
-                if matches!(*symbol, "sharp_property_set" | "sharp_unpack" | "sharp_constant" | "sharp_define")
-                    || symbol.starts_with("sharp_offset_")
+                if matches!(
+                    *symbol,
+                    "sharp_property_set" | "sharp_unpack" | "sharp_constant" | "sharp_define" | "sharp_debug_backtrace"
+                ) || symbol.starts_with("sharp_offset_")
                 {
                     self.crossed()?;
                 }
