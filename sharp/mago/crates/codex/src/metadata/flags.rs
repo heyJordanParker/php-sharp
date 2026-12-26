@@ -102,9 +102,9 @@ impl MetadataFlags {
     /// A PHP# property whose `set` or `init` is `internal`, spec section 5: code outside its class's namespace and the
     /// namespaces below it can't write it.
     pub const INTERNAL_SET: MetadataFlags = MetadataFlags(1 << 57);
-    /// A PHP# class-like of a project: a file whose nearest `composer.json` says `"type": "project"`, so no other
-    /// package uses it, and spec section 5's too-wide warning runs on it.
-    pub const PROJECT: MetadataFlags = MetadataFlags(1 << 58);
+    /// A PHP# class-like of an application: a file whose nearest `composer.json` does not say `"type": "library"`, so
+    /// no other package uses it, and spec section 5's too-wide warning runs on it.
+    pub const APPLICATION: MetadataFlags = MetadataFlags(1 << 58);
     /// A PHP# declaration or member written `internal`, spec section 5: it reaches its namespace and every namespace
     /// below it. `INTERNAL` stays PHPDoc's `@internal`.
     pub const INTERNAL_REACH: MetadataFlags = MetadataFlags(1 << 59);
@@ -322,8 +322,8 @@ impl MetadataFlags {
 
     #[inline]
     #[must_use]
-    pub const fn is_project(self) -> bool {
-        self.contains(Self::PROJECT)
+    pub const fn is_application(self) -> bool {
+        self.contains(Self::APPLICATION)
     }
 
     #[inline]
