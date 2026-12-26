@@ -1,25 +1,28 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# sharp/bin/release <run id of master>: starts release.yml for the commit of master that run checked. Only master's own
+# run passes a sum of what builders merged, so only its commit is released. release.yml refuses a commit no branch holds
+# at its tip, so this pushes release/<run id> first.
 if (($# != 1)); then
-  echo "usage: sharp/bin/release <land run id>" >&2
+  echo "usage: sharp/bin/release <run id of master>" >&2
   exit 2
 fi
-land=$1
+run=$1
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$root"
 
-commit=$(sharp/bin/network gh api "repos/{owner}/{repo}/actions/runs/$land" --jq 'select(
-  .path == ".github/workflows/sharp.yml" and .conclusion == "success" and (.head_branch | startswith("land/")))
+commit=$(sharp/bin/network gh api "repos/{owner}/{repo}/actions/runs/$run" --jq 'select(
+  .path == ".github/workflows/sharp.yml" and .event == "push" and .conclusion == "success" and .head_branch == "master")
   | .head_sha')
 if [[ -z $commit ]]; then
-  echo "Run $land is not a passed land run of sharp.yml, so there is nothing to release." >&2
+  echo "Run $run is not a passed run of master, so there is nothing to release." >&2
   exit 1
 fi
 sharp/bin/network git fetch --quiet --no-tags origin master "$commit"
 if ! git merge-base --is-ancestor "$commit" refs/remotes/origin/master; then
-  echo "Run $land checked $commit, which master doesn't hold." >&2
+  echo "Run $run checked $commit, which master doesn't hold." >&2
   exit 1
 fi
-sharp/bin/network git push --quiet origin "$commit:refs/heads/release/$land"
-gh workflow run release.yml --ref master -f "land=$land"
+sharp/bin/network git push --quiet origin "$commit:refs/heads/release/$run"
+gh workflow run release.yml --ref master -f "run=$run"

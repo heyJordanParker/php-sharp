@@ -1,12 +1,13 @@
 name: PHP#
 on:
-  # A builder's land/<thread id>-<version>-<commit> branch holds master's tip with the builder's commits rebased onto it, and sharp/bin/land's
-  # `release: <version>` commit on top, the tree that lands: its run runs every check, the Mac's among them, on that exact
-  # commit, and the builder then pushes it to master as a fast-forward. master's own push
-  # starts no run here, since its commit is one a land run already tested.
+  # A builder's land/<thread id>-<commit> branch, which sharp/bin/land pushes, runs every check on the builder's own
+  # commits, the Mac's among them, and sharp/bin/merge then merges it into whatever master is by then, as Google tests a
+  # change and submits it to the trunk. master's own run checks the sum, and sharp/bin/release releases only a commit
+  # whose run passed.
   push:
     branches:
       - land/**
+      - master
   pull_request:
     branches:
       - master
@@ -18,21 +19,18 @@ permissions:
 # Each pull request's run is in a group of its own, as GitHub's documented per-pull-request concurrency is, where a
 # push to the pull request cancels its run in progress, so no push to one pull request cancels another's run: one group
 # for every lane cancelled the pending runs of PRs #792 and #864, which then had no CI_PASSED (#872). A pull request's
-# run uses no Mac, since MAC_TESTS runs only in a land run, so runs at once cost only hosted runners. The land runs of one
-# thread on one master share a group, named by their release commit's message, so a second land cancels the first one's
-# run, running or queued: that head is replaced, and 12 such runs held the one Mac for 106 of the 320 minutes after 12-19
-# 00:00Z while 4 changes landed (#2427). landed.yml cancels the runs that a moved master makes stale. A failed job cancels nothing: every run runs each
-# job to its end, a matrix's too, and skips only a job that needs a failed one, so one run reports every failure, where
-# PR #972's cancelled runs reported one failed test each (#983). Each other push and each dispatch runs in a group of
-# its own.
+# run uses no Mac, since MAC_TESTS runs only on a push, so runs at once cost only hosted runners. master's runs share
+# one group, where GitHub lets one run and keeps the newest one waiting, since each run checks everything merged before
+# it. sharp/bin/land cancels the runs of the land branches it replaces. A failed job cancels nothing: every run runs
+# each job to its end, a matrix's too, and skips only a job that needs a failed one, so one run reports every failure,
+# where PR #972's cancelled runs reported one failed test each (#983). Each other push and each dispatch runs in a group
+# of its own.
 concurrency:
   group: >-
     ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.event.pull_request.url
-    || github.event_name == 'push' && startsWith(github.ref, 'refs/heads/land/') && github.event.head_commit.message
+    || github.event_name == 'push' && github.ref == 'refs/heads/master' && 'master'
     || github.run_id }}
-  cancel-in-progress: >-
-    ${{ github.event_name == 'pull_request'
-    || github.event_name == 'push' && startsWith(github.ref, 'refs/heads/land/') }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   # CI_PASSED is this workflow's one required check. Every pull request's push runs every Linux suite, whatever it
   # changed, each job on 4 cores. A land run runs every check, the Mac's and the runtime images' among them, on the
@@ -42,7 +40,7 @@ jobs:
   #
   # Every run builds and tests everything from source, with no cache and no result of an earlier run, so its length is
   # what building and testing PHP# costs (#721). No run of this workflow publishes a release: release.yml's run, when one is
-  # started, packages and publishes a land run's commit, with the sharp and php-http that run built. A red land run leaves
+  # started, packages and publishes a commit of master, with the sharp and php-http its run built. A red land run leaves
   # master where it was, and its builder fixes the branch and lands it again.
   CHANGES:
     if: &checked ${{ github.event_name == 'push' || github.event_name == 'pull_request' }}
@@ -62,6 +60,7 @@ jobs:
       base: ${{ steps.base.outputs.sha }}
       rust: ${{ steps.rust.outputs.version }}
       lean: ${{ steps.lean.outputs.changed }}
+      version: ${{ steps.version.outputs.version }}
     steps:
       # Each job fetches the commit's trees and only the blobs of the files it reads, which its list names as patterns:
       # a full checkout fetched all 36,443 files, 306.8 MB, in every job, 2.2 to 9.2 s of each checkout on staging run
@@ -112,17 +111,22 @@ jobs:
             exit 1
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
-      # A land push's changes start at master's tip: sharp/bin/land rebases the builder's commits onto it, and the
-      # builder moves master to this commit once this run passed.
-      - name: Find master's tip, which the land branch is rebased onto
+      # A land push's changes start at the commit of master its branch started from, and a push to master's at the
+      # commit it moved master from.
+      - name: Find the commit this push's changes start at
         id: base
         if: &land ${{ github.event_name == 'push' }}
         env:
           GH_TOKEN: ${{ github.token }}
+          BEFORE: ${{ github.event.before }}
         run: |
           # GitHub's API answered a list of runs with HTTP 502 once and failed the push run (44132260911), so the read
           # runs through sharp/bin/network, which reads again on a server error.
-          sha=$(sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/commits/master" --jq .sha)
+          if [[ $GITHUB_REF == refs/heads/master ]]; then
+            sha=$BEFORE
+          else
+            sha=$(sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/compare/master...$GITHUB_SHA" --jq '.merge_base_commit.sha')
+          fi
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           echo "This push's changes start at $sha."
       # A land that changes what Sharp/Lean/Imports.lean is made from writes it again in MAC_TESTS: Lean's version,
@@ -140,18 +144,22 @@ jobs:
           made_from="^sharp/mago/crates/sharp-lean/($library|$translator)\$"
           if grep -qE "$made_from" <<< "$files"; then changed=true; else changed=false; fi
           echo "changed=$changed" >> "$GITHUB_OUTPUT"
-      # A landing releases at the version of its tip's Version trailer, which sharp/bin/land's `release: <version>`
-      # commit writes and BUILD_MAGO_ENGINE, BUILD_RELEASE and IMAGE build at, as semantic-release's release commit names
-      # its version. A land push whose tip holds none fails here, before any build.
-      - name: The land branch's tip names its version
+      # A commit of master builds at the version its release takes, which sharp/bin/version works out from its history,
+      # and BUILD_MAGO_ENGINE, BUILD_RELEASE, PLAIN_PHP and IMAGE build at it, so PUBLISH tags the images this run built.
+      # A land's own build is never released, so it carries a number no release uses.
+      - name: Name the version the run builds at
+        id: version
         if: *land
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          version=$(git log -1 --format='%(trailers:key=Version,valueonly)' HEAD)
-          if [[ -z $version ]]; then
-            echo "::error::$GITHUB_SHA holds no Version trailer. Push the land branch with sharp/bin/land, which adds its release: <version> commit."
-            exit 1
+          if [[ $GITHUB_REF == refs/heads/master ]]; then
+            version=$(sharp/bin/version "$GITHUB_SHA")
+          else
+            version=0.0.$GITHUB_RUN_NUMBER
           fi
-          echo "This landing releases at $version."
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "This run builds $version."
       # Every job needs CHANGES, so a renamed test that sharp/baseline/seconds still lists fails the run here, from the
       # tree, before any build or Mac job starts, as sharp/bin/check seconds explains.
       - name: Every test sharp/baseline/seconds lists exists
@@ -545,10 +553,10 @@ jobs:
         uses: ./.github/actions/usage
       - name: Install what the PHP# engine builds with
         uses: ./.github/actions/engine-packages
-      # The engine reports the version of the commit's Version trailer, as the image's php did when the image built it.
+      # The engine reports the run's version, as the image's php did when the image built it.
       # A commit with none, as a pull request's own head, reports the tree's 0.0.0.
       - name: Name the release the engine reports
-        run: echo "MAGO_RELEASE=$(git log -1 --format='%(trailers:key=Version,valueonly)' "$GITHUB_SHA")" >> "$GITHUB_ENV"
+        run: echo "MAGO_RELEASE=${{ needs.CHANGES.outputs.version }}" >> "$GITHUB_ENV"
       # The engine compiles with build-mago's flags, the image's -O2 among them, without autoconf's -g, since no job
       # reads the debug info of sharp's engine. Each library installs from its package, and a land run publishes the
       # package of each one it built, as MAC_TESTS's engine step does (#1568).
@@ -580,7 +588,7 @@ jobs:
   # and the engine loads the library's code from library-code beside its own executable. sharp/bin/build-mago --release
   # builds the sharp and the mago, and writes the code with that mago, as it does for every engine it links. The sharp is
   # stripped here, once, and travels in the tar with its code: ARCHIVE lays the archive out from it, the runtime image
-  # copies it as it is, and release.yml's archive takes it from this land run, kept as long as a release can read it,
+  # copies it as it is, and release.yml's archive takes it from master's run, kept as long as a release can read it,
   # so the three hold one binary (#2825). Every run builds the x86_64 one, which MAGO_CHECKS' analyses, PLAIN_PHP and
   # a land run's SPEED run, so a pull request's run builds no aarch64 sharp.
   BUILD_RELEASE:
@@ -638,11 +646,11 @@ jobs:
         with:
           php-version: "8.3"
           tools: "composer:v2"
-      # The sharp this job builds reports the version of the commit's Version trailer, as BUILD_MAGO_ENGINE's engine does,
-      # since the runtime images hold it and a project pinned to the release refuses one that reports another. A commit
-      # with none, as a pull request's own head, reports the tree's 0.0.0 (#2813).
+      # The sharp this job builds reports the run's version, as BUILD_MAGO_ENGINE's engine does, since the runtime images
+      # hold it and a project pinned to the release refuses one that reports another. A pull request's run has none, and
+      # reports the tree's 0.0.0 (#2813).
       - name: Name the release the sharp reports
-        run: echo "MAGO_RELEASE=$(git log -1 --format='%(trailers:key=Version,valueonly)' "$GITHUB_SHA")" >> "$GITHUB_ENV"
+        run: echo "MAGO_RELEASE=${{ needs.CHANGES.outputs.version }}" >> "$GITHUB_ENV"
       - name: Download the engine mago links
         env:
           GH_TOKEN: ${{ github.token }}
@@ -868,7 +876,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: sharp/bin/download-artifact "sharp-$RUNNER_OS" "$RUNNER_TEMP/target/release"
       - name: Name the release the sharp reports
-        run: echo "MAGO_RELEASE=$(git log -1 --format='%(trailers:key=Version,valueonly)' "$GITHUB_SHA")" >> "$GITHUB_ENV"
+        run: echo "MAGO_RELEASE=${{ needs.CHANGES.outputs.version }}" >> "$GITHUB_ENV"
       # sharp/bin/check plain-php runs sharp from Composer on plain PHP, as it does on a machine.
       - name: Run mago from Composer on plain PHP
         env:
@@ -950,6 +958,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: sharp/bin/check --speed-baseline sharp/build/speed/baseline "${{ github.sha }}"
       - name: Count what proving and compiling cost, against master's
+        # On master a rise opens an issue below instead: two merges that each stay under a bar can pass it together.
+        continue-on-error: ${{ github.ref == 'refs/heads/master' }}
         env:
           COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
@@ -959,8 +969,19 @@ jobs:
       # benchmark/speed.php prints each count that rose past its bar and writes the lines as `rises`. It fails the step
       # above on a rise past its failing bar that no commit's message names as wanted, as its header explains.
       - name: Write each rise the count printed
+        id: rises
         if: '!cancelled()'
-        run: jq -r '.rises[] | "- " + .' sharp/build/speed/speed.json >> "$GITHUB_STEP_SUMMARY"
+        run: |
+          jq -r '.rises[] | "- " + .' sharp/build/speed/speed.json | tee -a "$GITHUB_STEP_SUMMARY" > "$RUNNER_TEMP/rises"
+          echo "count=$(jq '.rises | length' sharp/build/speed/speed.json)" >> "$GITHUB_OUTPUT"
+          { echo "lines<<RISES"; cat "$RUNNER_TEMP/rises"; echo RISES; } >> "$GITHUB_OUTPUT"
+      - name: Open an issue for the rises master's sum counted
+        if: github.ref == 'refs/heads/master' && steps.rises.outputs.count != '0'
+        uses: ./.github/actions/red-master-issue
+        with:
+          title: SPEED counted ${{ steps.rises.outputs.count }} rises on master's sum at ${{ github.sha }}
+          details: ${{ steps.rises.outputs.lines }}
+          range: ${{ format('{0}..{1}', github.event.before, github.sha) }}
       - name: Upload what the run counted, a push run's the baseline of the changes after it
         if: always()
         uses: ./.github/actions/upload-artifact
@@ -1357,7 +1378,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           base="$(sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/compare/master...$GITHUB_SHA" --jq '.merge_base_commit.sha')"
-          found="$(sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/commits?sha=$base&per_page=100" --jq '.[].sha' \
+          found="$(sharp/bin/network gh api "repos/$GITHUB_REPOSITORY/commits?sha=$base&per_page=100" \
+              --jq '.[] | "\(.sha) \(.parents[0].sha)"' \
+            | awk -v at="$base" '{ parent[$1] = $2 } END { while (at in parent) { print at; at = parent[at] } }' \
             | awk 'FILENAME == ARGV[1] { green[$1] = 1; next }
                    FILENAME == ARGV[2] { if (($2 in green) && !($1 in counted)) counted[$1] = $2; next }
                    $1 in counted { print $1, counted[$1]; exit }' \
@@ -1508,7 +1531,7 @@ jobs:
       - *write-usage
 
   # php-http of each Linux platform, built against the engine mago links, as soon as that engine is built. The runtime
-  # image copies the php-http as it is, and release.yml's archive takes it from the land run, kept as long as a
+  # image copies the php-http as it is, and release.yml's archive takes it from master's run, kept as long as a
   # release can read it, so the two hold one binary, as they hold one sharp (#2825). IMAGE and ARCHIVE download it,
   # so neither waits on the other's job.
   PHP_HTTP:
@@ -2207,18 +2230,48 @@ jobs:
         with:
           allowed-skips: ${{ github.event_name == 'pull_request' && 'BUILD_LINUX_PACKAGES, MAC_TESTS, NATIVE_LIBRARY, NATIVE, ARCHIVE, IMAGE, BOOT_IMAGE, UPSTREAM_AND_HOSTS, SPEED' || 'BUILD_LINUX_PACKAGES' }}
           jobs: ${{ toJSON(needs) }}
+      # master's run checks the sum of what builders merged, so a failure there names each merge since the last pass, and
+      # the later of the two that broke it is taken back, as on Google's trunk.
+      - name: Name the merges since master's last passed run
+        id: merges
+        if: failure() && github.ref == 'refs/heads/master'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          passed=$(sharp/bin/network gh api \
+            "repos/$GH_REPO/actions/workflows/sharp.yml/runs?branch=master&event=push&status=success&per_page=1" \
+            --jq '.workflow_runs[0].head_sha // empty')
+          {
+            echo "range=${passed:+$passed..$GITHUB_SHA}"
+            echo "lines<<MERGES"
+            echo "Take the later of the merges that broke it back with git revert -m 1 <merge>, and land that."
+            if [[ -n $passed ]]; then
+              sharp/bin/network gh api "repos/$GH_REPO/compare/$passed...$GITHUB_SHA" \
+                --jq '.commits[] | select(.parents | length == 2) | "- \(.sha[:11]) \(.commit.message | split("\n")[0])"'
+            fi
+            echo MERGES
+          } >> "$GITHUB_OUTPUT"
+      - name: Open an issue for master's failed run
+        if: failure() && github.ref == 'refs/heads/master'
+        uses: ./.github/actions/red-master-issue
+        with:
+          title: A push to master failed PHP# CI
+          range: ${{ steps.merges.outputs.range }}
+          details: ${{ steps.merges.outputs.lines }}
       - name: Write the job's CPU-seconds and peak memory
         if: always()
         uses: ./.github/actions/usage
         with:
           end: true
   # The runtime image's check on the tree that lands, as image.yml explains: it builds every extension the image ships
-  # and calls into each one, at the version of the commit's Version trailer, and release.yml's PUBLISH tags the images
-  # it built.
+  # and calls into each one, at the run's version, and release.yml's PUBLISH tags the images master's run built.
   IMAGE:
     needs: [CHANGES, BUILD_MAGO_ENGINE, BUILD_RELEASE, PHP_HTTP]
     if: *land
     uses: ./.github/workflows/image.yml
+    with:
+      version: ${{ needs.CHANGES.outputs.version }}
     permissions:
       actions: write
       contents: read
