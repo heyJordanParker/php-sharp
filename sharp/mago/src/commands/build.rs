@@ -80,13 +80,19 @@ impl BuildCommand {
             return self.execute(configuration, color_choice).map(|outcome| outcome.exit_code);
         }
         let (outcome, counted) = activity::of(activity::CORES, || self.execute(configuration, color_choice));
+        // The table ends the build's output, so what stopped it prints first, as `sharp` prints it.
+        let exit_code = outcome.map(|outcome| outcome.exit_code).unwrap_or_else(|error| {
+            tracing::error!("{error}");
+
+            ExitCode::from(crate::EXIT_CODE_ERROR)
+        });
         let name = "sharp build";
         let step = activity::Step { name: name.to_owned(), cores: activity::CORES, counted, limit: None, ended: false };
         if let Some(table) = activity::table(name, &[step]) {
             eprint!("{table}");
         }
 
-        outcome.map(|outcome| outcome.exit_code)
+        Ok(exit_code)
     }
 
     pub fn execute(self, configuration: Configuration, color_choice: ColorChoice) -> Result<CommandOutcome, Error> {

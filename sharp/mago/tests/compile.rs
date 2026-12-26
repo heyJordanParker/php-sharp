@@ -6010,7 +6010,7 @@ fn a_compile_after_one_refused_in_a_library_file_prints_the_same_refusal() {
             .env("MAGO_REPORTING_FORMAT", "rich")
             .env("XDG_CACHE_HOME", Path::new(env!("CARGO_TARGET_TMPDIR")).join("cache"))
             .current_dir(root);
-        process::output(&mut command).unwrap()
+        without_build_table(process::output(&mut command).unwrap())
     };
     let refused = rich();
     assert_eq!(refused.status.code(), Some(1), "{}", printed(&refused));
