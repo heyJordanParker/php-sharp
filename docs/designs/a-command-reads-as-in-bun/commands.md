@@ -58,9 +58,11 @@
 + sharp debug outline [<path>...] [--json] [--stdin-filepath <path>]
   sharp debug machine <name>
   sharp debug effects <report>
-  sharp debug list-files [--zero-terminate]
-  sharp debug extension list [--json]
-  sharp debug extension validate
+- sharp debug list-files [--zero-terminate]
++ sharp debug files [--zero-terminate]
+- sharp debug extension list [--json]
+- sharp debug extension validate
++ sharp debug extensions [--check] [--json]
   sharp completions <shell>
   sharp help [<command>]
 
@@ -75,6 +77,7 @@
 - **An option stands before or after its command,** as in Bun: `sharp --watch run` is `sharp run --watch`.
 - **`sharp init`** does what it does today: it writes `sharp.toml` from the `composer.json` in the folder. Where there is none, its error names `sharp create`.
 - **`sharp migrate`** applies each pending migration, and `--to` goes to one of them, as `database update <migration>` does today.
+- **`sharp debug files` and `sharp debug extensions`** name what they print, as `debug outline` does. `--check` validates the extensions, as `extension validate` does today.
 - **`sharp check`** takes the whole project when no path is given.
 - **`--frozen-lockfile`** is today's `--locked`: it stops when `sharp.lock` no longer fits `sharp.toml`. **`--skip-lockfile-check`** is today's `--frozen`: it installs the lock as it stands.
 - **`--port` and `--hostname`** are the two parts of `--urls`, with the same defaults.
