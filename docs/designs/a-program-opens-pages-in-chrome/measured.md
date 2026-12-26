@@ -171,3 +171,19 @@ A real visit reads another text at 4 s than at 25 s. allbirds.com also gives rea
 ## Copies of a running browser
 
 Their authors give 186 ms for a new browser from a snapshot of a small virtual machine, and 400 to 750 ms for a copy of a running one ([Baton](https://github.com/vedantxn/chromebox), [PandaStack](https://www.pandastack.ai/blog/microvm-linux-desktop-gui-agent-session-isolation/)). A new visitor here takes 33 ms.
+
+## Other engines
+
+The same page, one page of one engine, 100 tests:
+
+```text
+Chrome 159           9.2 ms a test, 100 of 100 pass
+Moli 1.1.36          24 to 38 ms a test
+Blood Browser 0.1.1  about 28 ms a test, 0 of 100 pass: "the search has no result", and a limit of 63 frames
+```
+
+Both are lighter to start than Chrome. Neither is faster at a page that searches, clicks and lays out.
+
+## One press
+
+A fill and a press take 61 ms together on a Mac with Chrome's feature `DeferRendererTasksAfterInput` on, and 1.56 ms with it off.

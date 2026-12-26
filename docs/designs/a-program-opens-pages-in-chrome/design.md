@@ -24,15 +24,15 @@ The same day, on that Proposal:
 
 - `## Architecture`, its cost and its Decision.
 
-> I want to have absurdly fast E2E tests. This thing needs to literally FLY.
->
-> We also need the screen validation from the tweet I sent earlier.
->
-> separate work goes in separate threads
+12-26, on revision 9:
 
-> why aren't the 3 other tasks defined?
+> I need this to be absurdly fast
+>
+> the [millisecond-browser-testing-report.md] research needs to happen first & I want to build the most performant browser engine possible
 
-- The three tasks have their designs, under `## Related work`.
+- **The research** is done. On a page that searches, clicks and lays out, Chrome was the fastest of the three engines that ran, in [measured.md](measured.md).
+- **The engine** stays Chrome, driven anew. A press takes 1.6 ms now, and took 61.
+- **One written by us** would do layout, style and scripts again. Moli does that, and takes two to four times Chrome's time.
 
 > also I want a deeper exploration of this. A slightly better playwright can't be the only thing that we can improve & innovate with in 2026.
 
@@ -40,12 +40,12 @@ The same day, on that Proposal:
 
 ## Related requests
 
-- **12-24, on npm packages:** "The point is I dind't expect to RUN a bun process." Only Chrome runs beside the app.
-- **12-24:** "we'd implement a second package system??" Chrome is a dependency as any other.
+- **12-26, on Blood Browser:** "add this to our exploration for faster web browsing." It is in the Decision.
+- **12-24:** "The point is I dind't expect to RUN a bun process." Only Chrome runs beside the app.
 
 ## Problem
 
-A server program has to save a page as a visitor sees it, or print an invoice as a PDF. PHP# can't hold a conversation with a browser. So one PHP# library keeps 3,141 lines of TypeScript under Bun, only to save web pages.
+A server program has to save a page as a visitor sees it, or print an invoice as a PDF. PHP# can't hold a conversation with a browser. So one PHP# library keeps 3,141 lines of TypeScript under Bun for it.
 
 ## Why
 
@@ -61,7 +61,7 @@ The build checks the code that drives a browser, as it checks the rest of the ap
 
 ## Solution
 
-`Sharp.Browser` opens pages in a headless Chrome, which its package brings. Each page is a visitor of its own, and lives on the app's own `Clock` and `Random`. In a running app that is real time, and the calls wait as Playwright's do. In a test the clock is a `FakeClock`, and Chrome skips the time in which the page only waits.
+`Sharp.Browser` opens pages in a headless Chrome, which its package brings. Each page is a visitor of its own, on the app's own `Clock` and `Random`. In a running app that is real time, as in Playwright. In a test the clock is a `FakeClock`, and Chrome skips the time in which the page only waits.
 
 ## User's perspective
 
@@ -87,14 +87,6 @@ public async Bytes invoice(Order order)
 }
 ```
 
-A page that loads its parts late:
-
-```csharp
-await page.goto(address);                               // ends when the page has loaded
-await page.waitForLoadState(LoadState.NetworkIdle);     // no request for half a second
-return await page.screenshot(new ScreenshotOptions(fullPage: true));
-```
-
 A page may be a stranger's, so Chrome's sandbox keeps it from the app's files and keys. A container that runs as root, or with Docker's own profile, refuses the sandbox. There the first page throws:
 
 ```text
@@ -113,15 +105,15 @@ UX.md: none.
 + Sharp.Browser      Page, Locator, Route: what to do, when to wait. PHP# alone
 +   Process            starts Chrome, and holds its pipe
 +   ClientWebSocket    one connection for each of the app's threads
-+     Chrome           draws. The first starts with the app's first page
++     Chrome           draws.
 ```
 
-- **A new visitor goes to the first Chrome with fewer than four.** When each has four, the library starts another, up to a quarter of the machine's processors, because one Chrome hands out all its work in one process. A Chrome after the first ends with its last visitor.
-- **The app's threads share them.** Each Chrome writes its address and its count of visitors into a numbered folder that one thread can create. The address answers this machine alone.
-- **It never outlives the app.** Each ends when the pipe of `Process.start` closes, also after `kill -9`. The open pages of one that dies throw `BrowserClosedException`, and the next page starts it again.
-- **Each `newContext` is a visitor of its own** and starts from nothing. `newPage` on the browser makes both, and disposing the page ends both. No tab is used twice.
-- **The app's `Clock` decides the page's time.** `### API` says how.
-- **A new network of the machine loses no page.** Chrome then drops its open requests, as when a container starts. `goto` opens the address again.
+- **The app's threads share the Chromes.** A new visitor goes to the first with fewer than four. When each has four, the library starts another, up to a quarter of the machine's processors. One after the first ends with its last visitor. Each writes its address, which answers this machine alone, into a numbered folder.
+- **Chrome never outlives the app.** It ends when the pipe of `Process.start` closes, also after `kill -9`. When one dies its pages throw `BrowserClosedException`, and the next page starts another.
+- **Each `newContext` is a visitor of its own** and starts from nothing. `newPage` on the browser makes both, and disposing the page ends both.
+- **Each call is one message,** where Playwright sends one for each step. A script of the library lives in each frame, in a world the page can't see. For a `click` it finds the element, waits until it is ready, and gives its place. Chrome presses there, and the script answers once the press arrived.
+- **A press waits for no frame.** The library starts Chrome with its feature `DeferRendererTasksAfterInput` off, which holds a page back after each input until a frame is drawn.
+- **With `reuse` a visitor takes the page of one before.** The library empties the document, the cookies and the storage. The page's own JavaScript objects stay, so it is for pages the app wrote.
 - **Its cost.** A new visitor takes 33 ms, and 83 ms in Playwright. 1,000 who open a page, type, click and read the answer take 3.1 s, and 6.8 s with Playwright's 32 workers.
 
 [measured.md](measured.md) holds every run, and why a copy of a running browser gains nothing.
@@ -130,7 +122,7 @@ The five questions:
 
 1. Yes, Playwright.
 2. Yes. No other Module changes.
-3. Chrome keeps its address and visitors, the library each message's page, and the app's `Clock` the time.
+3. Chrome keeps its address and visitors, and the app's `Clock` the time.
 4. Yes, once a native program holds a WebSocket.
 5. Yes.
 
@@ -141,7 +133,7 @@ Decision, new:
 +
 +A PHP# program on the server opens web pages as a visitor sees them. PHP# drives Chrome in its own process, sandboxed, by the DevTools protocol, modelled on Playwright.
 +
-+Rejected: Servo, which passed 68% of the web platform tests on 12-25. Lightpanda draws nothing. WebKit's WPE runs on Linux alone. Playwright's own package runs a Node program beside the app.
++Rejected: Servo, which passed 68% of the web platform tests on 12-25. Lightpanda draws nothing. WebKit's WPE runs on Linux alone. Moli took 24 to 38 ms for a page where Chrome took 9, and Blood Browser finished none of 100. Playwright's own package runs a Node program beside the app.
 ```
 
 ## Sharp.Browser, `packages/browser`
@@ -174,8 +166,9 @@ Playwright's library, with the names of its .NET version.
 Deviations:
 
 - PHP# speaks to Chrome itself, where a Node program does there. Only Chrome is driven, and its sandbox is on.
-- `Browser` stands for as many Chromes as the pages need. There the app calls `launch` for each.
+- `Browser` stands for as many Chromes as the pages need, with no `launch`.
 - A page is acted on through a `Locator` alone, as its docs advise. `evaluate<T>` checks the answer against `T`.
+- `reuse` stands on the context, where Playwright has `reuseContext` as an option of its test runner.
 - A page reads the app's `Clock` and `Random`, where Playwright has `page.clock` beside the app's. That one reaches neither animations nor workers.
 - Left out: its test runner, traces, videos and visible windows.
 
@@ -187,7 +180,7 @@ Deviations:
 +BrowserContext    Disposable: newPage, pages, cookies, addCookies, clearCookies, storageState,
 +                  addInitScript, route, routeFromHar, request, setOffline, onPage, newCdpSession
 +ContextOptions    device, viewport, scale, userAgent, locale, timezone, colorScheme, headers, proxy,
-+                  storageState, serviceWorkers, javaScript, recordHar
++                  storageState, serviceWorkers, javaScript, recordHar, reuse (off)
 +Page              Disposable: goto, setContent, reload, goBack, goForward, url, title, content
 +                  screenshot, pdf, setViewportSize, frames, context, keyboard, mouse
 +                  evaluate<T>, addInitScript, exposeFunction, route
@@ -219,7 +212,7 @@ Deviations:
 - **Nothing on it changed for a second of its time,** with no request open.
 - **30 seconds of its time have passed** for `goto`, and 5 for any other call.
 
-A timer that comes back, a drawing loop and a live stream hold no call, as Angular's `flush` leaves periodic timers alone. The app answers each request, so one without an answer after 30 real seconds throws a `TimeoutException` that names it. Chrome starts with its feature `DeferRendererTasksAfterInput` off, because it holds an answer back until the page's time moves.
+A timer that comes back, a drawing loop and a live stream hold no call, as Angular's `flush` leaves periodic timers alone. The app answers each request, so one without an answer after 30 real seconds throws a `TimeoutException` that names it.
 
 **On a `FakeRandom` a page's random numbers and ids come from it,** in workers too. On `SystemRandom` Chrome's own stay, since a stranger's page may make a key of them.
 
@@ -244,10 +237,9 @@ Decisions: `056-modules.md`. `106-the-browser-runs-webassembly.md` is about a vi
 
 Designs:
 
-- `tests-that-click/design.md` and `a-page-fits-every-screen/design.md`: tests on this browser.
-- `packages-for-one-platform/design.md`: how `sharp/browser` lists a Chrome for each system. It comes first.
-- `packages-in-other-languages/design.md`: a `[dependencies]` line and conda-forge.
-- The design of live connections brings `ClientWebSocket`, first too.
+- `tests-that-click/design.md` and `a-page-fits-every-screen/design.md` test on this browser.
+- First come `packages-for-one-platform/design.md`, for a Chrome for each system, and the design of live connections, for `ClientWebSocket`.
+- `packages-in-other-languages/design.md` has conda-forge.
 
 ## Overlaps
 
@@ -256,22 +248,22 @@ Designs:
 ## Verification
 
 - **Library:** each call has a test on a page the test serves itself, in `sharp/bin/native-program`.
-- **Chrome:** `kill -9` of the app leaves no Chrome 2 seconds later. A page that crashes throws, and another answers. On 32 processors 32 pages run eight Chromes, and one is left after they close.
-- **Visitors:** the cookies, storage, cached files and permissions of one are not there for the next.
-- **Time:** a page with a timer, an animation, a worker, an event stream and a socket, moved 30 days on a `FakeClock`: each shows that time, in under 2 seconds.
-- **Chance:** a page that shows the time and random ids, opened 100 times on one seed: one text and one photograph.
+- **Chrome:** `kill -9` of the app leaves no Chrome 2 seconds later. A page that crashes throws, and another answers. After 32 pages at once, one Chrome is left.
+- **Visitors:** the cookies, storage, cached files and permissions of one are not there for the next. One with `reuse` also finds no text or scroll position.
+- **A press:** 1,000 on an open page take under 3 ms each at the median.
+- **Time and chance:** a page with a timer, an animation, a worker, an event stream and a socket, moved 30 days on a `FakeClock`, shows that time in each. Opened 100 times on one seed, a page gives one text and one photograph.
 
 ## Done when
 
 - On Linux and macOS, the invoice of `## UX` is a PDF of one A4 page with the order's number, and the program under `### API` gives the prices and a full-page PNG.
 - An image from `sharp publish --container` prints the same PDF, with no Node or Bun in it. As root it throws the exception of `## UX`.
-- 1,000 visitors who open a page, type, click and read the answer take at most half of the time of Playwright's 32 workers, starts included. The program sets nothing.
-- `goto` and `screenshot` give each of the ten pages of [measured.md](measured.md), ten times, while containers start on the machine. A page with a request that never ends is given too.
+- 1,000 visitors who open a page, type, click and read the answer take at most half of the time of Playwright's 32 workers, starts included.
+- `goto` and `screenshot` give each of the ten pages of [measured.md](measured.md), ten times, while containers start on the machine.
 - On a `FakeClock`, 2,000 visits with a search and a click all read the app's answer, with 20 at once for each processor.
-- Every browser call of those 3,141 lines has its call in `Sharp.Browser`, shown as a list of both.
+- Every browser call of those 3,141 lines has its call in `Sharp.Browser`.
 
 ## Revisions
 
-- 9: shaped again. A page lives in real time in an app, by Playwright's rules, and on a test's clock its time is moved. The lost answer has its cause and its fix.
-- 6 to 8: a page lives on the app's clock and chance. Refused: moving the time of a stranger's page.
-- 1 to 5: Chrome as a dependency of a package, sandboxed, started by the library. Refused in 3: a closed tab for the next visitor.
+- 10: a call is one message, a press waits for no frame, and `reuse` is new.
+- 6 to 9: a page lives in real time in an app, and on a test's clock its time is moved. Refused: moving the time of a stranger's page.
+- 1 to 5: Chrome as a dependency of a package, sandboxed.
