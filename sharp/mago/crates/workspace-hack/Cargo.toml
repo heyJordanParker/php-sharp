@@ -21,6 +21,7 @@ test = false
 [dependencies]
 aho-corasick = { version = "1" }
 allocator-api2 = { version = "0.2", features = ["serde"] }
+chacha20 = { version = "0.10", default-features = false, features = ["rng", "xchacha"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 clap = { version = "4", features = ["cargo", "derive", "unicode", "wrap_help"] }
 clap_builder = { version = "4", default-features = false, features = ["cargo", "color", "std", "suggestions", "unicode", "usage", "wrap_help"] }
@@ -59,6 +60,7 @@ rand_chacha = { version = "0.9", default-features = false, features = ["std"] }
 rand_core = { version = "0.6", default-features = false, features = ["std"] }
 regex-automata = { version = "0.4", default-features = false, features = ["dfa-build", "dfa-onepass", "hybrid", "meta", "nfa", "perf", "std", "unicode"] }
 regex-syntax = { version = "0.8" }
+ring = { version = "0.17" }
 rustls = { version = "0.23", default-features = false, features = ["logging", "ring", "std", "tls12"] }
 serde = { version = "1", features = ["alloc", "derive", "rc"] }
 serde_core = { version = "1", features = ["alloc", "rc"] }
@@ -81,6 +83,7 @@ zeroize = { version = "1", features = ["derive"] }
 aho-corasick = { version = "1" }
 allocator-api2 = { version = "0.2", features = ["serde"] }
 cc = { version = "1", default-features = false, features = ["parallel"] }
+chacha20 = { version = "0.10", default-features = false, features = ["rng", "xchacha"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 clap = { version = "4", features = ["cargo", "derive", "unicode", "wrap_help"] }
 clap_builder = { version = "4", default-features = false, features = ["cargo", "color", "std", "suggestions", "unicode", "usage", "wrap_help"] }
@@ -121,6 +124,7 @@ rand_chacha = { version = "0.9", default-features = false, features = ["std"] }
 rand_core = { version = "0.6", default-features = false, features = ["std"] }
 regex-automata = { version = "0.4", default-features = false, features = ["dfa-build", "dfa-onepass", "hybrid", "meta", "nfa", "perf", "std", "unicode"] }
 regex-syntax = { version = "0.8" }
+ring = { version = "0.17" }
 rustls = { version = "0.23", default-features = false, features = ["logging", "ring", "std", "tls12"] }
 serde = { version = "1", features = ["alloc", "derive", "rc"] }
 serde_core = { version = "1", features = ["alloc", "rc"] }
@@ -157,8 +161,10 @@ rustix = { version = "1", features = ["fs", "termios"] }
 
 [target.x86_64-unknown-linux-gnu.dependencies]
 bitflags = { version = "2", default-features = false, features = ["std"] }
+cipher = { version = "0.5", default-features = false, features = ["alloc", "block-padding", "stream-wrapper"] }
 event-listener-strategy = { version = "0.5" }
 futures-io = { version = "0.3" }
+inout = { version = "0.2", default-features = false, features = ["block-padding"] }
 linux-raw-sys = { version = "0.12", default-features = false, features = ["auxvec", "elf", "errno", "general", "if_ether", "ioctl", "net", "netlink", "no_std", "prctl", "xdp"] }
 mio = { version = "1", features = ["net", "os-ext"] }
 num-bigint = { version = "0.4" }
@@ -172,8 +178,10 @@ winnow-dff4ba8e3ae991db = { package = "winnow", version = "1" }
 
 [target.x86_64-unknown-linux-gnu.build-dependencies]
 bitflags = { version = "2", default-features = false, features = ["std"] }
+cipher = { version = "0.5", default-features = false, features = ["alloc", "block-padding", "stream-wrapper"] }
 event-listener-strategy = { version = "0.5" }
 futures-io = { version = "0.3" }
+inout = { version = "0.2", default-features = false, features = ["block-padding"] }
 linux-raw-sys = { version = "0.12", default-features = false, features = ["auxvec", "elf", "errno", "general", "if_ether", "ioctl", "net", "netlink", "no_std", "prctl", "xdp"] }
 mio = { version = "1", features = ["net", "os-ext"] }
 num-bigint = { version = "0.4" }
@@ -185,8 +193,10 @@ winnow-dff4ba8e3ae991db = { package = "winnow", version = "1" }
 
 [target.aarch64-unknown-linux-gnu.dependencies]
 bitflags = { version = "2", default-features = false, features = ["std"] }
+cipher = { version = "0.5", default-features = false, features = ["alloc", "block-padding", "stream-wrapper"] }
 event-listener-strategy = { version = "0.5" }
 futures-io = { version = "0.3" }
+inout = { version = "0.2", default-features = false, features = ["block-padding"] }
 linux-raw-sys = { version = "0.12", default-features = false, features = ["auxvec", "elf", "errno", "general", "if_ether", "ioctl", "net", "netlink", "no_std", "prctl", "xdp"] }
 mio = { version = "1", features = ["net", "os-ext"] }
 num-bigint = { version = "0.4" }
@@ -200,8 +210,10 @@ winnow-dff4ba8e3ae991db = { package = "winnow", version = "1" }
 
 [target.aarch64-unknown-linux-gnu.build-dependencies]
 bitflags = { version = "2", default-features = false, features = ["std"] }
+cipher = { version = "0.5", default-features = false, features = ["alloc", "block-padding", "stream-wrapper"] }
 event-listener-strategy = { version = "0.5" }
 futures-io = { version = "0.3" }
+inout = { version = "0.2", default-features = false, features = ["block-padding"] }
 linux-raw-sys = { version = "0.12", default-features = false, features = ["auxvec", "elf", "errno", "general", "if_ether", "ioctl", "net", "netlink", "no_std", "prctl", "xdp"] }
 mio = { version = "1", features = ["net", "os-ext"] }
 num-bigint = { version = "0.4" }
