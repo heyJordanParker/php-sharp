@@ -360,7 +360,7 @@ class Forms
     let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
     let (classes, mut functions) = mago_native::php::lower(&[("Forms.php", source)], b"Forms", b"run", 1)?;
     functions.insert(0, printing(call));
-    let program = Program { classes, functions, main: FunctionId(0) };
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
 
     assert_eq!(compiled(&program)?, "c3a9 0\n0\n");
 
