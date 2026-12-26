@@ -5369,18 +5369,30 @@ fn a_widely_used_attribute_constructor_edit_prints_what_a_clean_compile_does() {
         "    public function send(Parcel $parcel): void { $parcel->weigh('one'); $parcel->missing(); echo $parcel->lost; }\n",
         "}\n",
     );
+    let worker = "namespace App;\n\npublic interface Worker\n{\n    async int run();\n}\n";
+    let waits = concat!(
+        "namespace App;\n\nimport Label;\n\n",
+        "[Label(\"c\")]\npublic class Waits : Worker\n{\n",
+        "    public int run() => 1;\n",
+        "    public void go(Worker worker) { worker.run(); }\n",
+        "}\n",
+    );
     let label_id = FileId::new(b"src/Label.php");
     let mut db = make_database(vec![
         ("src/Label.php", label("public string $text").as_str()),
         ("src/Contract.php", contract),
         ("src/Unimplemented.php", unimplemented),
         ("src/Calls.php", calls),
+        ("src/Worker.sharp", worker),
+        ("src/Waits.sharp", waits),
     ]);
 
     let mut service = make_watch_service(&db);
     let initial = service.analyze().expect("Initial analysis failed.");
     let codes: std::collections::BTreeSet<&str> = initial.issues.iter().filter_map(|issue| issue.code.as_deref()).collect();
     for code in [
+        "async-not-awaited",
+        "incompatible-async-modifier",
         "invalid-argument",
         "invalid-override-attribute",
         "invalid-return-statement",
