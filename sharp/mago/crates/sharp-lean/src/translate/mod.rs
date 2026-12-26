@@ -941,7 +941,19 @@ impl Translator<'_, '_> {
                 EnumCaseItem::Unit(_) => lines.push(format!("  | protected {}", names::identifier(name.value))),
             }
         }
-        lines.extend(equality(&mut body, r#enum.name.span, &lean, &held));
+        let _ = (equality(&mut body, r#enum.name.span, &lean, &held), &lines);
+        let constructors: Vec<String> = cases
+            .iter()
+            .map(|case| {
+                let selectors: String = fields
+                    .iter()
+                    .filter(|(name, ..)| names::member(&lean, name) == *case)
+                    .map(|(_, field, _, _, r#type)| format!(" ({} {type})", names::member(case, field)))
+                    .collect();
+                format!("({case}{selectors})")
+            })
+            .collect();
+        lines = vec![format!("(declare-datatype {lean} ({}))", constructors.join(" "))];
         let coercions = self.coercions(&mut body, &lean, self.own_parents(full, r#enum.inheritance.as_ref()));
         self.declare_type(body, (lean.clone(), Role::Inductive), r#enum.name.span, lines, coercions);
         self.class_values(full, &lean, &short, r#enum.name.span);
