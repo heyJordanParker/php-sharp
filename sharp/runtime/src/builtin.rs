@@ -434,7 +434,7 @@ mod text {
     /// The bytes, or null where PHP gives `false`.
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_hex2bin(text: Taken) -> Option<Text> {
-        string::hex2bin(&text).map(Text::new)
+        string::hex2bin(&text).ok().map(Text::new)
     }
 
     /// The normalized text, or null where PHP gives `false`.
