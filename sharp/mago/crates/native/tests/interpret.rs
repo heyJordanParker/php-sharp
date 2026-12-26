@@ -5729,3 +5729,50 @@ class Pick
 
     Ok(())
 }
+
+/// The line PHP 8.5 prints for the same code.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_package_s_clone_copies_an_object_and_runs_its_clone() -> Result<(), Box<dyn std::error::Error>> {
+    let source: &[u8] = b"<?php
+
+class Tag
+{
+    public int $copies = 0;
+    public array $words = [];
+
+    public function __clone()
+    {
+        $this->copies += 1;
+    }
+
+    public static function run(int $turns): string
+    {
+        $first = new Tag();
+        $first->words[] = 'a';
+        $second = clone $first;
+        $second->words[] = 'b';
+        $third = clone $second;
+
+        return $first->copies . count($first->words) . $second->copies . count($second->words) . $third->copies;
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![Expression::Int(1)]);
+    let main = Function {
+        name: b"App\\Commands::main".to_vec(),
+        parameters: 0,
+        locals: Vec::new(),
+        returns: Some(Type::Int),
+        asynchronous: false,
+        yields: None,
+        body: vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(Expression::Int(0)))],
+    };
+    let (classes, mut functions) = mago_native::php::lower(&[("Tag.php", source)], b"Tag", b"run", 1)?;
+    functions.insert(0, main);
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "01122\n");
+
+    Ok(())
+}
