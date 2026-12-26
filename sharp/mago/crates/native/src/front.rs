@@ -159,6 +159,9 @@ const EXPECTATIONS: &[u8] = b"sharp\\internal\\expectations";
 /// The name of the method `operator ==` runs as.
 const EQUALITY: &[u8] = b"op_Equality";
 
+/// The name of the method `operator <=>` runs as.
+const COMPARISON: &[u8] = b"op_Comparison";
+
 /// The field of an object of an enum with data that holds which case it is, its place in the enum.
 const TAG: usize = 0;
 
@@ -2086,7 +2089,13 @@ impl Tables {
     /// The function of a member of a `List` that reads each `element` in turn, such as `map` or `indexOf`. It takes the
     /// list, then the member's argument of type `kind`, where the member has one. `given` is what a function argument
     /// gives, and the element's own type for a value argument.
-    fn walk(&self, name: &[u8], element: Type, argument: Option<(Type, Type)>) -> Option<mir::FunctionId> {
+    fn walk(
+        &self,
+        name: &[u8],
+        element: Type,
+        argument: Option<(Type, Type)>,
+        order: Option<mir::FunctionId>,
+    ) -> Option<mir::FunctionId> {
         if name == ELEMENTS {
             return Some(self.elements_walk(element));
         }
@@ -2110,7 +2119,7 @@ impl Tables {
             Type::Text => Some(true),
             _ => None,
         };
-        let ordered = matches!(given, Type::Int | Type::Float | Type::Text);
+        let ordered = matches!(given, Type::Int | Type::Float | Type::Text) || order.is_some();
         let nothing = || mir::Expression::List(element.element(), Vec::new());
         let table = |key: Type| mir::Expression::Table { key, values: element.element(), entries: Vec::new() };
         let put = |key: mir::Expression, value: Option<mir::Expression>, kind| {
@@ -2201,7 +2210,14 @@ impl Tables {
             (b"minBy" | b"maxBy", true) if ordered => {
                 let beats = if name == b"minBy" { mir::Binary::Less } else { mir::Binary::Greater };
                 let first = mir::Expression::Binary(mir::Binary::Equal, Type::Int, read(index), int(0));
-                let better = mir::Expression::Binary(beats, given, read(key), read(best));
+                let better = match order {
+                    Some(order) => {
+                        let compared = mir::Expression::Call(order, vec![*read(key), *read(best)]);
+
+                        mir::Expression::Binary(beats, Type::Int, Box::new(compared), int(0))
+                    }
+                    None => mir::Expression::Binary(beats, given, read(key), read(best)),
+                };
                 let kept = mir::Statement::If {
                     condition: mir::Expression::Or(Box::new(first), Box::new(better)),
                     then: vec![mir::Statement::Set(best, *read(key)), mir::Statement::Set(result, *read(held))],
@@ -2654,7 +2670,13 @@ impl Tables {
 
     /// Below 0 when `left` sorts before `right`, 0 when neither does, and above 0 otherwise. Null sorts first, and a
     /// tuple element by element.
-    fn order(&self, kind: &Concrete, left: mir::Expression, right: mir::Expression) -> Option<mir::Expression> {
+    fn order(
+        &self,
+        kind: &Concrete,
+        left: mir::Expression,
+        right: mir::Expression,
+        operator: &dyn Fn(&Instance) -> Option<mir::FunctionId>,
+    ) -> Option<mir::Expression> {
         let int = |value| Box::new(mir::Expression::Int(value));
         let pick = |condition, then, otherwise| mir::Expression::Conditional(Box::new(condition), then, otherwise);
         let compare = |operator, kind, left: &mir::Expression, right: &mir::Expression| {
@@ -2673,14 +2695,17 @@ impl Tables {
 
                 pick(same, int(0), Box::new(pick(left, int(1), int(-1))))
             }
-            Concrete::Tuple(elements) => mir::Expression::Call(self.tuple_order(elements)?, vec![left, right]),
+            Concrete::Tuple(elements) => {
+                mir::Expression::Call(self.tuple_order(elements, operator)?, vec![left, right])
+            }
+            Concrete::Object(instance) => mir::Expression::Call(operator(instance)?, vec![left, right]),
             Concrete::Nullable(held) => {
                 let is_null = |side: &mir::Expression| mir::Expression::IsNull(Box::new(side.clone()));
                 let (left_null, right_null) = (is_null(&left), is_null(&right));
                 let value = |side: mir::Expression| {
                     if held.kind().maybe().is_maybe() { mir::Expression::Unwrap(Box::new(side)) } else { side }
                 };
-                let present = self.order(held, value(left), value(right))?;
+                let present = self.order(held, value(left), value(right), operator)?;
                 let first = pick(right_null.clone(), int(0), int(-1));
                 let second = pick(right_null, int(1), Box::new(present));
 
@@ -2691,7 +2716,11 @@ impl Tables {
     }
 
     /// The function that orders two tuples of the elements.
-    fn tuple_order(&self, elements: &[Concrete]) -> Option<mir::FunctionId> {
+    fn tuple_order(
+        &self,
+        elements: &[Concrete],
+        operator: &dyn Fn(&Instance) -> Option<mir::FunctionId>,
+    ) -> Option<mir::FunctionId> {
         let kinds: Vec<Type> = elements.iter().map(Concrete::kind).collect();
         let class = self.add_class(b"tuple", kinds.clone(), None);
         let order = mir::Local(2);
@@ -2700,7 +2729,8 @@ impl Tables {
             |local, index| mir::Expression::Field(Box::new(mir::Expression::Local(mir::Local(local))), class, index);
         let mut body = Vec::new();
         for (index, element) in elements.iter().enumerate() {
-            body.push(mir::Statement::Set(order, self.order(element, field(0, index), field(1, index))?));
+            let compared = self.order(element, field(0, index), field(1, index), operator)?;
+            body.push(mir::Statement::Set(order, compared));
             let zero = Box::new(mir::Expression::Int(0));
             body.push(mir::Statement::If {
                 condition: mir::Expression::Binary(mir::Binary::NotEqual, Type::Int, Box::new(read()), zero),
@@ -2714,13 +2744,18 @@ impl Tables {
         Some(self.written("order", 2, vec![tuple, tuple, Type::Int], Type::Int, body))
     }
 
-    /// The function of a `sortedBy` whose key is a tuple: it takes the list and the function, pairs each value with its
-    /// key, sorts the pairs by their keys and gives the values.
-    fn sort_by_tuple(&self, element: Type, kind: Type, key: &[Concrete], descending: bool) -> Option<mir::FunctionId> {
-        let held = tuple_type(key.iter().map(Concrete::kind).collect());
+    /// The function of a `sortedBy` whose keys `order` orders: it takes the list and the function, pairs each value with
+    /// its key, sorts the pairs by their keys and gives the values.
+    fn sort_by_order(
+        &self,
+        element: Type,
+        kind: Type,
+        held: Type,
+        order: mir::FunctionId,
+        descending: bool,
+    ) -> mir::FunctionId {
         let pair = tuple_type(vec![held, element]);
         let class = self.add_class(b"tuple", vec![held, element], None);
-        let order = self.tuple_order(key)?;
         let part = |tuple: mir::Expression, index| mir::Expression::Field(Box::new(tuple), class, index);
         let sort = self.merged(pair, Type::Int, |left, right| {
             let (left, right) = if descending { (right, left) } else { (left, right) };
@@ -2766,7 +2801,7 @@ impl Tables {
         body.extend(each(pairs, taking));
         body.push(mir::Statement::Return(Some(*read(result))));
 
-        Some(self.written("sortedBy", 2, locals, whole, body))
+        self.written("sortedBy", 2, locals, whole, body)
     }
 
     /// The function that gives what `operation` makes of the value so far and each element in turn, from the first
@@ -6618,6 +6653,25 @@ impl<'program, 'check> Front<'program, 'check> {
         matches!(held, Some(Concrete::Map(_, value)) if matches!(*value, Concrete::Nullable(_)))
     }
 
+    /// The key the function of a `sortedBy` gives, when an order of its own orders it: a tuple, or an object, which its
+    /// class's `operator <=>` orders, either of which may be null.
+    fn ordered_key(&self, body: &Body<'_>, function: &Expression<'_>) -> Option<Concrete> {
+        if let Some(elements) = self.tuple_key(body, function) {
+            return Some(Concrete::Tuple(elements));
+        }
+        let found = self.checked.types().expression_type(function);
+        let [TAtomic::Callable(TCallable::Signature(signature))] = found.types.as_ref() else {
+            return None;
+        };
+        let key = self.concrete(signature.get_return_type()?, body.arguments)?;
+        let object = match &key {
+            Concrete::Nullable(held) => held.as_ref(),
+            key => key,
+        };
+
+        matches!(object, Concrete::Object(_)).then_some(key)
+    }
+
     /// The elements of the tuple the key function of a `sortedBy` gives, when it gives one. A literal it gives is a
     /// tuple, since no other `List` has an order.
     fn tuple_key(&self, body: &Body<'_>, function: &Expression<'_>) -> Option<Vec<Concrete>> {
@@ -7260,7 +7314,7 @@ impl<'program, 'check> Front<'program, 'check> {
         if kind == Some(Type::Async) && !self.calls_native(expression, b"headerEntries") {
             match self.value_of(body, expression) {
                 Some(Concrete::List(element)) => {
-                    let Some(walk) = body.tables.walk(ELEMENTS, element.kind(), None) else {
+                    let Some(walk) = body.tables.walk(ELEMENTS, element.kind(), None, None) else {
                         return self.refuse(expression, "A `List` of these values read as an `Iterable`");
                     };
                     let list = self.expression(body, expression)?;
@@ -9245,7 +9299,7 @@ impl<'program, 'check> Front<'program, 'check> {
                     // A union adds the other set's values to this one. Each other member walks this set's values.
                     let (source, taken) =
                         if name.value == b"union" { (keys(other), *table) } else { (keys(*table), other) };
-                    let Some(walk) = body.tables.walk(name.value, key, Some((set, key))) else {
+                    let Some(walk) = body.tables.walk(name.value, key, Some((set, key)), None) else {
                         return self.refuse(expression, "This method of a `Set` of these values");
                     };
                     mir::Expression::Call(walk, vec![source, taken])
@@ -9745,7 +9799,7 @@ impl<'program, 'check> Front<'program, 'check> {
                 mir::Expression::Call(fold, vec![list, operation, initial])
             }
             (b"array_unique", _, _) if matches!(element, Type::Int | Type::Text) => {
-                let Some(walk) = body.tables.walk(b"toSet", element, None) else {
+                let Some(walk) = body.tables.walk(b"toSet", element, None, None) else {
                     return self.refuse(expression, "`distinct` of a `List` of these values");
                 };
 
@@ -10024,18 +10078,36 @@ impl<'program, 'check> Front<'program, 'check> {
                 Some((element, element))
             }
             Some(argument)
-                if matches!(name, b"sortedBy" | b"sortedByDescending") && self.tuple_key(body, argument).is_some() =>
+                if matches!(name, b"sortedBy" | b"sortedByDescending" | b"minBy" | b"maxBy")
+                    && self.ordered_key(body, argument).is_some() =>
             {
-                let key = self.tuple_key(body, argument).unwrap_or_default();
-                let held = tuple_type(key.iter().map(Concrete::kind).collect());
-                let kind = function_type((vec![element], Some(held)));
-                values.push(self.expression_as(body, argument, Some(kind))?);
-                let descending = name == b"sortedByDescending";
-                let Some(sort) = body.tables.sort_by_tuple(element, kind, &key, descending) else {
+                let key = self.ordered_key(body, argument);
+                let operator = |instance: &Instance| {
+                    self.method_of(body.tables, instance, COMPARISON, Vec::new()).map(|signature| signature.id)
+                };
+                let [left, right] = [0, 1].map(|local| mir::Expression::Local(mir::Local(local)));
+                let ordering = key.as_ref().and_then(|key| {
+                    let held = key.kind();
+                    let compared = body.tables.order(key, left, right, &operator)?;
+                    let body_of_order = vec![mir::Statement::Return(Some(compared))];
+                    let order = body.tables.written("order", 2, vec![held, held], Type::Int, body_of_order);
+
+                    Some((held, order))
+                });
+                let Some((held, order)) = ordering else {
                     return self.refuse(expression, "A key of these values");
                 };
+                let kind = function_type((vec![element], Some(held)));
+                values.push(self.expression_as(body, argument, Some(kind))?);
+                let walk = match name {
+                    b"minBy" | b"maxBy" => body.tables.walk(name, element, Some((kind, held)), Some(order)),
+                    _ => Some(body.tables.sort_by_order(element, kind, held, order, name == b"sortedByDescending")),
+                };
+                let Some(walk) = walk else {
+                    return self.refuse(expression, "This method of a collection of these values");
+                };
 
-                return Ok(mir::Expression::Call(sort, values));
+                return Ok(mir::Expression::Call(walk, values));
             }
             Some(argument) if name == b"sortedWith" => {
                 let kind = self.type_of(body, argument)?;
@@ -10061,7 +10133,7 @@ impl<'program, 'check> Front<'program, 'check> {
         };
         let walk = match argument {
             Some((kind, given)) if name == b"groupBy" => body.tables.group(element, kind, given),
-            _ => body.tables.walk(name, element, argument),
+            _ => body.tables.walk(name, element, argument, None),
         };
         let Some(walk) = walk else {
             return self.refuse(expression, "This method of a collection of these values");
