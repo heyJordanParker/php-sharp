@@ -626,11 +626,11 @@ build_engine() {
       -DSQLITE_ENABLE_UNLOCK_NOTIFY=1 -DSQLITE_MAX_VARIABLE_NUMBER=250000 -DSQLITE_USE_URI=1' \
       ./configure --prefix='$deps/install' --disable-shared --enable-static --enable-session --disable-readline \
       --disable-editline && make -j\$jobs && make install"
-  # From https://curl.se/download/curl-8.11.1.tar.xz. Only libcurl builds, as static-php-cli builds it: curl's CMake
+  # From https://curl.se/download/curl-8.24.0.tar.xz. Only libcurl builds, as static-php-cli builds it: curl's CMake
   # build skips the curl tool with BUILD_CURL_EXE=OFF, where its autotools build compiled the tool's 44 C files and
   # linked it beside libcurl's 170, though the engine links libcurl alone (#999).
-  static_library curl 8.11.1 curl-8.11.1.tar.xz \
-    c7ca7db48b0909743eaef34250da02c19bc61d4f1dcedd6603f109409536ab56 \
+  static_library curl 8.24.0 curl-8.24.0.tar.xz \
+    fc2186817a3966cc99567da5d7284bcd5ed0538d654a634f666ebeeeebe4b174 \
     sh -c "cmake -S . -B build -DCMAKE_INSTALL_PREFIX='$deps/install' -DCMAKE_INSTALL_LIBDIR=lib -DBUILD_SHARED_LIBS=OFF \
       -DBUILD_STATIC_LIBS=ON -DCMAKE_POSITION_INDEPENDENT_CODE=ON -DBUILD_CURL_EXE=OFF -DBUILD_LIBCURL_DOCS=OFF \
       -DBUILD_MISC_DOCS=OFF -DENABLE_CURL_MANUAL=OFF -DBUILD_TESTING=OFF -DBUILD_EXAMPLES=OFF -DCURL_USE_OPENSSL=ON \
