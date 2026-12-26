@@ -2970,16 +2970,16 @@ impl<'program> Front<'program> {
             Expression::AnonymousClass(node) if self.script => {
                 return Ok(mir::Statement::Evaluate(self.anonymous_object(body, expression, node)?.0));
             }
-            Expression::Clone(clone) if self.script => {
+            Expression::Clone(clone) => {
                 return Ok(mir::Statement::Evaluate(self.cloned(body, expression, clone)?));
             }
-            Expression::Match(matched) if self.script => {
+            Expression::Match(matched) => {
                 return Ok(mir::Statement::Evaluate(self.matched(body, matched)?));
             }
-            Expression::Yield(yielded) if self.script => {
+            Expression::Yield(yielded) => {
                 return Ok(mir::Statement::Evaluate(self.yielded(body, yielded)?.0));
             }
-            Expression::Construct(Construct::Print(print)) if self.script => {
+            Expression::Construct(Construct::Print(print)) => {
                 let text = self.text_of(body, print.value)?;
                 return Ok(echoed(text));
             }
@@ -3417,7 +3417,7 @@ impl<'program> Front<'program> {
             Expression::Construct(Construct::RequireOnce(require)) => {
                 self.included(body, expression, require.value, "sharp_require", true)
             }
-            Expression::Construct(Construct::Empty(empty)) if self.script => {
+            Expression::Construct(Construct::Empty(empty)) => {
                 Ok((self.script_empty(body, empty.value)?, Type::Bool))
             }
             Expression::Construct(Construct::Isset(isset)) => {
@@ -3534,10 +3534,10 @@ impl<'program> Front<'program> {
             Expression::Instantiation(new) => self.instantiation(body, expression, new),
             Expression::PartialApplication(partial) if self.script => self.callable(body, expression, partial),
             Expression::AnonymousClass(node) if self.script => self.anonymous_object(body, expression, node),
-            Expression::Clone(clone) if self.script => Ok((self.cloned(body, expression, clone)?, Type::Mixed)),
-            Expression::Match(matched) if self.script => Ok((self.matched(body, matched)?, Type::Mixed)),
+            Expression::Clone(clone) => Ok((self.cloned(body, expression, clone)?, Type::Mixed)),
+            Expression::Match(matched) => Ok((self.matched(body, matched)?, Type::Mixed)),
             Expression::CompositeString(string) => self.interpolated(body, expression, string),
-            Expression::Yield(yielded) if self.script => self.yielded(body, yielded),
+            Expression::Yield(yielded) => self.yielded(body, yielded),
             // The key of `$a[k]` inside a string, where a name stands for its own text.
             Expression::Identifier(name) => Ok((mir::Expression::Text(name.value().to_vec()), Type::Text)),
             Expression::Closure(_) | Expression::ArrowFunction(_) => self.lambda_value(body, expression),
