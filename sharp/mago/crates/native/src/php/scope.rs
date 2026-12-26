@@ -1,8 +1,11 @@
-//! What text a method runs shares with it. `eval` and `include` run in the method's scope: they read and write its
-//! variables, and reach `$this` and what its class may use.
+//! What a method shares with the code around it: a class's static properties, and the scope of the text it runs.
+//! `eval` and `include` run in the method's scope: they read and write its variables, and reach `$this` and what its
+//! class may use.
 //!
 //! Such a method holds each variable as a value of any type, and an array of them by name. A call that runs text fills
 //! the array, hands it over in a slot, and reads each variable back from the array the text leaves there.
+
+use std::rc::Rc;
 
 use mago_syntax::cst::Construct;
 use mago_syntax::cst::Expression;
@@ -10,12 +13,32 @@ use mago_syntax::cst::Node;
 
 use super::ARRAY;
 use super::Body;
+use super::Field;
 use super::Front;
 use super::Unsupported;
 use super::Value;
 use super::boxed;
 use crate::mir;
 use crate::mir::Type;
+
+/// The function that gives the object of a class's static properties, setting their first values before the first read.
+/// No method has the name.
+pub(super) const STATICS: &[u8] = b"static properties";
+
+/// The field of that object that says whether the first values are set. No property has the name.
+pub(super) fn started(declared_by: &[u8]) -> Rc<Field<'_>> {
+    Rc::new(Field {
+        name: b"",
+        kind: (Type::Bool, None),
+        default: None,
+        public: false,
+        private: true,
+        declared_by,
+        check: None,
+        written: Vec::new(),
+        classes: Vec::new(),
+    })
+}
 
 /// The locals a method that runs text holds its scope in.
 #[derive(Clone, Copy)]
@@ -127,6 +150,37 @@ fn forget(body: &mut Body) {
 }
 
 impl Front<'_> {
+    /// The object of the class's static properties, as an access reads it.
+    pub(super) fn statics(&mut self, class: usize, id: mir::ClassId) -> mir::Expression {
+        if self.used[id.0].first_values.is_empty() {
+            return mir::Expression::Statics(id);
+        }
+
+        mir::Expression::Call(self.function_of(class, STATICS), Vec::new())
+    }
+
+    /// The function `STATICS` names.
+    pub(super) fn statics_start(&mut self, class: usize) -> Result<mir::Function, Unsupported> {
+        let id = self.use_statics(class)?;
+        let started = self.used[id.0].properties.len() - 1;
+        let object = || Box::new(mir::Expression::Statics(id));
+        let set =
+            |index, value| mir::Statement::Evaluate(mir::Expression::SetField(object(), id, index, Box::new(value)));
+        // Set before the values, so a value that reads another of them finds the object.
+        let mut first = vec![set(started, mir::Expression::Bool(true))];
+        first.extend(self.used[id.0].first_values.iter().map(|(index, value)| set(*index, value.clone())));
+        let body = vec![
+            mir::Statement::If {
+                condition: mir::Expression::Field(object(), id, started),
+                then: Vec::new(),
+                otherwise: first,
+            },
+            mir::Statement::Return(Some(mir::Expression::Statics(id))),
+        ];
+
+        Ok(self.written(class, STATICS, 0, Body::default(), Some((Type::Object, None)), body))
+    }
+
     /// A call of the runtime that runs text, with what it runs first, then the scope, `$this`, the class the code is
     /// written in, and the class `static` names, which is `$this`'s where it is empty.
     pub(super) fn in_scope(
