@@ -3144,7 +3144,7 @@ class Made
 
     public static function start(int $n): int
     {
-        $refused = self::said('goto there; there:');
+        $refused = self::said('goto nowhere;');
         $stopped = self::said('$a = [1]; $b = $a + 1;');
         $all = $refused . ' ' . $stopped;
         eval('echo $all, PHP_EOL;');
@@ -5230,6 +5230,21 @@ fn a_text_drops_the_arguments_no_parameter_takes() -> Result<(), Box<dyn std::er
     let mut output = Vec::new();
     mago_native::eval::include(&file, false, &mut output)?;
     assert_eq!(String::from_utf8(output)?, "123");
+
+    Ok(())
+}
+
+#[test]
+fn a_text_jumps_to_a_label_and_out_of_two_loops() -> Result<(), Box<dyn std::error::Error>> {
+    let file = std::env::temp_dir().join("sharp-interpret-jumps.php");
+    let text = "<?php function count_up() { $i = 0; again: $i++; if ($i < 3) goto again; return $i; } \
+        for ($i = 0; $i < 3; $i++) { while (true) { if ($i == 1) continue 2; if ($i == 2) break 2; echo $i; break; } } \
+        echo '|', count_up(), '|'; $n = 0; top: switch (++$n) { case 1: goto top; case 2: break; } echo $n; \
+        goto end; echo 'skipped'; end: echo '.';";
+    std::fs::write(&file, text)?;
+    let mut output = Vec::new();
+    mago_native::eval::include(&file, false, &mut output)?;
+    assert_eq!(String::from_utf8(output)?, "0|3|2.");
 
     Ok(())
 }

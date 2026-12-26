@@ -133,6 +133,10 @@ struct Writer<'program> {
     /// The open `try`s, each with the `finally` leaving it runs, and how many are open around each loop.
     guards: Vec<Vec<Statement>>,
     around: Vec<usize>,
+    /// Each label's name, its place and how many `try`s are open around it.
+    labels: Vec<(Vec<u8>, u32, usize)>,
+    /// The jump of each `goto`, the label it names and how many `try`s are open around it.
+    gotos: Vec<(usize, Vec<u8>, usize)>,
 }
 
 fn code(
@@ -155,8 +159,11 @@ fn code(
         loops: Vec::new(),
         guards: Vec::new(),
         around: Vec::new(),
+        labels: Vec::new(),
+        gotos: Vec::new(),
     };
     writer.statements(&function.body)?;
+    writer.go_to()?;
     // A `void` function's last statement is no `return`.
     let nothing = writer.take(File::Word)?;
     writer.instructions.push(Instruction::Constant { to: nothing, word: 0 });
@@ -562,6 +569,21 @@ impl Writer<'_> {
         }
     }
 
+    /// Gives each `goto` the place of its label.
+    fn go_to(&mut self) -> Result<(), String> {
+        for (jump, name, open) in std::mem::take(&mut self.gotos) {
+            let Some(&(_, place, held)) = self.labels.iter().find(|label| label.0 == name) else {
+                return Err(format!("'goto' to undefined label '{}'", String::from_utf8_lossy(&name)));
+            };
+            if held != open {
+                return Err("A `goto` into or out of a `try` is not interpreted yet".to_owned());
+            }
+            self.land(&[jump], place);
+        }
+
+        Ok(())
+    }
+
     fn jump(&mut self, instruction: Instruction) -> usize {
         self.instructions.push(instruction);
 
@@ -681,6 +703,11 @@ impl Writer<'_> {
                 }
                 // Before the first of them the frame has none, as at its start.
                 self.instructions.push(Instruction::Load);
+            }
+            Statement::Label(name) => self.labels.push((name.clone(), self.here(), self.guards.len())),
+            Statement::Goto(name) => {
+                let jump = self.jump(Instruction::Jump { to: 0 });
+                self.gotos.push((jump, name.clone(), self.guards.len()));
             }
             Statement::Line(site) => {
                 let file = self.text(site.file.as_bytes());
