@@ -1,5 +1,6 @@
-//! The `redis` driver: Redis through redis-rs on the I/O thread, so a command never blocks a request thread. Each
-//! `RedisConnection` has one connection, multiplexed, so the commands of every fiber share it. Once its socket ends,
+//! The `redis` driver: Redis through redis-rs on the I/O thread, so a command never blocks a request thread. A process
+//! keeps one multiplexed connection for each URL and its timeouts, which every `RedisConnection` with those shares, and
+//! so the commands of every fiber and request. Once its socket ends,
 //! the next command opens another, and a command already handed to a connection is never sent again.
 //! Replies come back in PHP's `serialize` format: a bulk or simple string as a string, an integer as an int, nil as
 //! null, and an array, a set or a map as a list.
@@ -12,7 +13,6 @@ use std::io::Write as _;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
-use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
@@ -28,13 +28,17 @@ use tokio::io::AsyncRead;
 use tokio::io::AsyncWrite;
 use tokio::net::TcpStream;
 
-/// The open connections, by number, of the process that opened them: a child `pcntl_fork` makes opens its own, and
-/// keeps each map its parents opened, which it never drops.
-static CONNECTIONS: Mutex<(Option<Opened>, Vec<Opened>)> = Mutex::new((None, Vec::new()));
+use crate::driver::PerProcess;
+use crate::driver::number;
 
-/// The process that opened the connections, and each one by its number.
-type Opened = (u32, HashMap<u64, Arc<Server>>);
-static NEXT: AtomicU64 = AtomicU64::new(1);
+/// The connections of this process: each one by its number, and the number of each `open` call's input.
+#[derive(Default)]
+struct Shared {
+    servers: HashMap<u64, Arc<Server>>,
+    numbers: HashMap<Vec<u8>, u64>,
+}
+
+static CONNECTIONS: PerProcess<Shared> = PerProcess::new();
 
 /// What a `RedisConnection` opens its connections from, and the one it has open.
 struct Server {
@@ -52,24 +56,10 @@ struct Live {
     lost: Arc<AtomicBool>,
 }
 
-fn connections<T>(change: impl FnOnce(&mut HashMap<u64, Arc<Server>>) -> T) -> T {
-    let process = std::process::id();
-    let mut held = CONNECTIONS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let (current, inherited) = &mut *held;
-    if current.as_ref().is_none_or(|(owner, _)| *owner != process) {
-        // The parent's connections wake the parent's I/O thread when they drop, which a child doesn't have, so a child
-        // keeps them, never dropped.
-        inherited.extend(current.replace((process, HashMap::new())));
-    }
-
-    change(&mut current.get_or_insert_with(|| (process, HashMap::new())).1)
-}
-
 /// The connection to send one command on: the open one, or a new one when its socket has ended.
 async fn connection(id: u64) -> Result<MultiplexedConnection, Failure> {
-    let server = connections(|open| open.get(&id).cloned())
+    let server = CONNECTIONS
+        .with(|shared| shared.servers.get(&id).cloned())
         .ok_or_else(|| Failure::from("the connection is not open".to_owned()))?;
     if let Some(connection) = server.open_connection() {
         return Ok(connection);
@@ -241,10 +231,6 @@ pub async fn run(payload: &[u8]) -> Result<Vec<u8>, String> {
     let answer = match operation {
         // Boxed for the same reason as `reopened`: it happens once a connection.
         b"open" => Box::pin(open(rest)).await,
-        b"close" => {
-            connections(|open| open.remove(&id));
-            Ok(Vec::new())
-        }
         b"command" => command(id, rest).await,
         b"transaction" => transaction(id, rest).await,
         _ => {
@@ -325,6 +311,10 @@ fn milliseconds(rest: &mut &[u8]) -> Result<Duration, String> {
 /// `open`: the URL, `redis://` or `rediss://`, with its password and database number, then the milliseconds a command
 /// waits for its reply and the milliseconds the connection waits to open.
 async fn open(mut rest: &[u8]) -> Result<Vec<u8>, Failure> {
+    let input = rest.to_vec();
+    if let Some(id) = CONNECTIONS.with(|shared| shared.numbers.get(&input).copied()) {
+        return Ok(id.to_string().into_bytes());
+    }
     let url = String::from_utf8_lossy(field(&mut rest)?).into_owned();
     let response_timeout = milliseconds(&mut rest)?;
     let connection_timeout = milliseconds(&mut rest)?;
@@ -337,8 +327,15 @@ async fn open(mut rest: &[u8]) -> Result<Vec<u8>, Failure> {
         opening: tokio::sync::Mutex::new(()),
     };
     server.replace(server.open().await?);
-    let id = NEXT.fetch_add(1, Ordering::Relaxed);
-    connections(|open| open.insert(id, Arc::new(server)));
+    // Another call with this input may have opened its connection meanwhile, which every caller then shares.
+    let id = CONNECTIONS.with(|shared| {
+        *shared.numbers.entry(input).or_insert_with(|| {
+            let id = number();
+            shared.servers.insert(id, Arc::new(server));
+
+            id
+        })
+    });
 
     Ok(id.to_string().into_bytes())
 }

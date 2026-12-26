@@ -3,6 +3,7 @@
 
 mod common;
 mod compile;
+mod connection_pool;
 mod convert;
 mod cst;
 mod external_analyzer_entry_points;

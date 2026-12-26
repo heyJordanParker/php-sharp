@@ -1,5 +1,5 @@
 //! The `mysql` driver: MySQL through mysql_async on the I/O thread, so a statement never blocks a request thread. A
-//! connection opens once per `SystemMySqlDatabase` and stays open. Rows come back in PHP's `serialize` format, each cell
+//! `SystemMySqlDatabase` borrows a connection from the process's pool until it is disposed. Rows come back in PHP's `serialize` format, each cell
 //! as PDO's mysql driver gives it: an integer or a float column as a number, and every other column as text.
 
 use std::fmt::Write as _;
@@ -15,15 +15,36 @@ use mysql_async::consts::ColumnType;
 use mysql_async::prelude::Queryable;
 use tokio::sync::Mutex as AsyncMutex;
 
-use crate::driver::Connections;
 use crate::driver::Failure;
+use crate::driver::Pool;
+use crate::driver::Pooled;
 use crate::driver::field;
 use crate::driver::line;
 use crate::driver::serialized_float;
 use crate::driver::serialized_string;
 use crate::driver::settings;
 
-static CONNECTIONS: Connections<AsyncMutex<Conn>> = Connections::new();
+static CONNECTIONS: Pool<AsyncMutex<Conn>> = Pool::new();
+
+impl Pooled for AsyncMutex<Conn> {
+    async fn reusable(&self) -> bool {
+        self.lock().await.ping().await.is_ok()
+    }
+
+    /// MySQL refuses `SET TRANSACTION` inside a transaction, so a connection that comes back in one is closed.
+    async fn reset(&self) -> bool {
+        let mut connection = self.lock().await;
+        if connection
+            .query_drop("SET TRANSACTION READ WRITE")
+            .await
+            .is_err()
+        {
+            return false;
+        }
+
+        connection.reset().await.unwrap_or(false)
+    }
+}
 
 /// Runs the call `payload` holds.
 pub async fn run(payload: &[u8]) -> Result<Vec<u8>, String> {
@@ -35,7 +56,7 @@ pub async fn run(payload: &[u8]) -> Result<Vec<u8>, String> {
     let answer = match operation {
         b"open" => open(rest).await,
         b"close" => {
-            CONNECTIONS.close(id);
+            CONNECTIONS.close(id).await;
             Ok(Vec::new())
         }
         b"batch" => batch(id, rest).await,
@@ -74,7 +95,13 @@ impl From<mysql_async::Error> for Failure {
 }
 
 /// `open`: PDO's settings, as "host=db;port=3306;dbname=shop", the user and the password, each a field.
-async fn open(mut rest: &[u8]) -> Result<Vec<u8>, Failure> {
+async fn open(rest: &[u8]) -> Result<Vec<u8>, Failure> {
+    let id = CONNECTIONS.open(rest, connect(rest)).await?;
+
+    Ok(id.to_string().into_bytes())
+}
+
+async fn connect(mut rest: &[u8]) -> Result<AsyncMutex<Conn>, Failure> {
     let dsn = String::from_utf8_lossy(field(&mut rest)?).into_owned();
     let user = String::from_utf8_lossy(field(&mut rest)?).into_owned();
     let password = String::from_utf8_lossy(field(&mut rest)?).into_owned();
@@ -95,12 +122,7 @@ async fn open(mut rest: &[u8]) -> Result<Vec<u8>, Failure> {
             _ => options,
         };
     }
-    let connection = Conn::new(options).await?;
-
-    Ok(CONNECTIONS
-        .open(AsyncMutex::new(connection))
-        .to_string()
-        .into_bytes())
+    Ok(AsyncMutex::new(Conn::new(options).await?))
 }
 
 /// `batch`: statements with no parameters, as `START TRANSACTION`.
