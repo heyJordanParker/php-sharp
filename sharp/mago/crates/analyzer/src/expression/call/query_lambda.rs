@@ -1268,6 +1268,16 @@ impl<'codebase, 'arena> Translator<'codebase, '_, 'arena> {
                     alias,
                 };
             }
+            if let Some(backing) = class.struct_backing_type.clone()
+                && ![INSTANT, DATE, DECIMAL_CLASS].iter().any(|held| same_class(codebase, class.name, held))
+            {
+                return Member::Column(ColumnRead {
+                    sql,
+                    property: name.to_owned(),
+                    nullable,
+                    scalar: self.scalar_of(&TUnion::from_atomic(backing)),
+                });
+            }
             if class.flags.is_struct()
                 && ![INSTANT, DATE, DECIMAL_CLASS].iter().any(|held| same_class(codebase, class.name, held))
             {
