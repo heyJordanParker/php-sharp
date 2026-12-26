@@ -1400,44 +1400,51 @@ pub(crate) fn is_binding_value(codebase: &CodebaseMetadata, function_like: &Func
         )
 }
 
-/// The real implementation `class` is, as `SystemHttp` is `Http`'s: the class itself or the first of its parents that is
-/// an `effect` class and not abstract, declared outside `Sharp.Testing` and the project's tests.
+/// The effects `class` is, spec section 29: the class itself and each of its parents that is an `effect` class,
+/// abstract or not.
+fn effects_of<'ctx>(
+    codebase: &'ctx CodebaseMetadata,
+    class: &'ctx ClassLikeMetadata,
+) -> impl Iterator<Item = &'ctx ClassLikeMetadata> {
+    std::iter::once(class)
+        .chain(class.all_parent_classes.iter().filter_map(|parent| codebase.get_class_like(*parent)))
+        .filter(|candidate| candidate.flags.is_effect_class())
+}
+
+/// Whether `class` is declared by the app or a library it runs on, and not by the project's tests or `Sharp.Testing`.
+fn is_outside_tests(codebase: &CodebaseMetadata, class: &ClassLikeMetadata) -> bool {
+    !codebase.is_test_file(class.span.file_id) && !class.name.as_bytes().starts_with(b"sharp\\testing\\")
+}
+
+/// The real implementation `class` is, as `SystemHttp` is `Http`'s: the first of its effects that is not abstract,
+/// declared outside `Sharp.Testing` and the project's tests.
 pub(crate) fn real_effect<'ctx>(
     codebase: &'ctx CodebaseMetadata,
     class: &'ctx ClassLikeMetadata,
 ) -> Option<&'ctx ClassLikeMetadata> {
-    std::iter::once(class)
-        .chain(class.all_parent_classes.iter().filter_map(|parent| codebase.get_class_like(*parent)))
-        .find(|candidate| {
-            candidate.flags.is_effect_class()
-                && !candidate.flags.is_abstract()
-                && !codebase.is_test_file(candidate.span.file_id)
-                && !candidate.name.as_bytes().starts_with(b"sharp\\testing\\")
-        })
+    effects_of(codebase, class)
+        .find(|candidate| !candidate.flags.is_abstract() && is_outside_tests(codebase, candidate))
 }
 
-/// The fake a test binds in place of the real effect `real`: the library's own, as `FakeHttp` for `SystemHttp` and
+/// The fake a test binds in place of the real effect `real`: its own, as `FakeHttp` for `SystemHttp` and
 /// `FakePostgresDatabase` for `SystemPostgresDatabase`, or else one of the effect it extends, as `FakeDatabase` for
-/// `SystemSqliteDatabase`.
-pub(crate) fn fake_of(codebase: &CodebaseMetadata, real: &ClassLikeMetadata) -> String {
+/// `SystemSqliteDatabase`. None when no class has either name.
+pub(crate) fn fake_of(codebase: &CodebaseMetadata, real: &ClassLikeMetadata) -> Option<String> {
     let short = |name: Word| {
         let name = String::from_utf8_lossy(name.as_bytes()).into_owned();
 
         name.rsplit('\\').next().unwrap_or(&name).to_owned()
     };
+    let declared = |fake: &String| {
+        codebase.class_likes.keys().any(|class| short(*class).eq_ignore_ascii_case(fake))
+    };
     let own = short(real.original_name);
     let own = format!("Fake{}", own.strip_prefix("System").unwrap_or(&own));
-    let library = format!("sharp\\testing\\{own}").to_ascii_lowercase();
-    if codebase.class_likes.keys().any(|class| class.as_bytes().eq_ignore_ascii_case(library.as_bytes())) {
-        return own;
-    }
-    let effect = real
-        .all_parent_classes
-        .iter()
-        .filter_map(|parent| codebase.get_class_like(*parent))
-        .find(|parent| parent.flags.is_abstract_effect());
+    let inherited = effects_of(codebase, real)
+        .find(|effect| effect.flags.is_abstract())
+        .map(|effect| format!("Fake{}", short(effect.original_name)));
 
-    effect.map_or(own, |effect| format!("Fake{}", short(effect.original_name)))
+    std::iter::once(own).chain(inherited).find(declared)
 }
 
 /// Reports a `new` of a real effect in a test file outside a module binding, since only a module creates an effect, and
@@ -1457,12 +1464,19 @@ pub(crate) fn check_real_effect_in_test(
     let Some(real) = real_effect(context.codebase, class) else {
         return;
     };
-    let fake = fake_of(context.codebase, real);
+    let help = match fake_of(context.codebase, real) {
+        Some(fake) => format!("Bind `{fake}` in the test module, as `singleton Effect = new {fake}(...);`."),
+        None => {
+            let real = display_class_like_name(context, real.original_name);
+
+            format!("Bind it in the test module, as `scoped {real} = {real};`, and take it through a constructor.")
+        }
+    };
     context.collector.report_with_code(
         IssueCode::RealEffectInTest,
         Issue::error(format!("`{name}` is a real effect, and a test runs on fakes."))
             .with_annotation(Annotation::primary(span).with_message("A real effect."))
-            .with_help(format!("Bind `{fake}` in the test module, as `singleton Effect = new {fake}(...);`.")),
+            .with_help(help),
     );
 }
 
@@ -1472,7 +1486,7 @@ fn check_test_binding(context: &mut Context<'_, '_>, service: &TUnion, binding: 
     let Some(served) = single_class(context.codebase, service) else {
         return;
     };
-    if !served.flags.is_abstract_effect() {
+    if effects_of(context.codebase, served).next().is_none() {
         if binding.binds_dispatcher(context.codebase) {
             return;
         }
@@ -1490,7 +1504,7 @@ fn check_test_binding(context: &mut Context<'_, '_>, service: &TUnion, binding: 
             .codebase
             .class_likes
             .values()
-            .filter(|class| class.flags.is_abstract_effect())
+            .filter(|class| class.flags.is_effect_class() && is_outside_tests(context.codebase, class))
             .map(|class| display_class_like_name(context, class.original_name).to_string())
             .collect();
         effects.sort();
