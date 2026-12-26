@@ -7304,7 +7304,7 @@ public class Commands
         Any? swapped = ["a", 1];
         const read = pair as [int, string];
         this.console.writeLine(`${read != null} ${triple as [int, string] == null} ${swapped as [int, string] == null}`);
-        this.console.writeLine(`${pair is int|[int, string]} ${triple is int|[int, string]} ${read?[1] ?? "none"}`);
+        this.console.writeLine(`${pair is int|[int, string]} ${triple is int|[int, string]} ${read != null ? read[1] : "none"}`);
         Valued price = new Parcel(500);
         this.console.writeLine(`${price == new Parcel(500)} ${price != new Parcel(500)} ${price == new Parcel(7)}`);
         this.console.writeLine(`${has(5)} ${has(3)} ${kept.count()} ${kept[1]}`);
