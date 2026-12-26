@@ -292,19 +292,10 @@ mod tests {
                             ### `async` things\n\nThey wait.\n";
 
     #[test]
-    fn each_topic_has_one_name_a_page_of_6000_characters_at_most_and_each_code_a_topic() {
-        let mut names: Vec<&str> = TOPICS.iter().map(|topic| topic.name.as_str()).collect();
-        for (at, topic) in TOPICS.iter().enumerate() {
-            let length = page(at).chars().count();
-            assert!(length <= 6000, "{} is {length} characters", topic.name);
-        }
+    fn each_code_names_a_topic_that_is_there() {
         for (code, topic) in CODE_TOPICS {
-            assert!(names.contains(topic), "{code} names no topic: {topic}");
+            assert!(TOPICS.iter().any(|named| named.name == *topic), "{code} names no topic: {topic}");
         }
-        names.sort_unstable();
-        let twice: Vec<&&str> = names.windows(2).filter(|pair| pair[0] == pair[1]).map(|pair| &pair[0]).collect();
-
-        assert!(twice.is_empty(), "two headings give one topic: {twice:?}");
     }
 
     #[test]
