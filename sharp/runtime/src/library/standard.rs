@@ -129,6 +129,17 @@ pub(super) const STANDARD: &[(&str, Function)] = &[
 
         Ok(Mixed::Int(before as i64))
     }),
+    // PHP's command line runs with no opcache, so nothing is cached and there is no status to tell.
+    ("opcache_get_status(bool $include_scripts=)", |_| Ok(Mixed::Bool(false))),
+    ("opcache_invalidate(string $filename, bool $force=)", |_| Ok(Mixed::Bool(false))),
+    ("opcache_is_script_cached(string $filename)", |_| Ok(Mixed::Bool(false))),
+    // Nor has it an upload, a session no one started or a header to send.
+    ("is_uploaded_file(path $filename)", |_| Ok(Mixed::Bool(false))),
+    ("move_uploaded_file(path $from, path $to)", |_| Ok(Mixed::Bool(false))),
+    ("session_status()", |_| Ok(Mixed::Int(1))),
+    ("headers_list()", |_| Ok(Mixed::Array(Array::new()))),
+    // The allocator gives its pages back by itself.
+    ("gc_mem_caches()", |_| Ok(Mixed::Int(0))),
     // A program run from a command line has no connection to lose, and reads no php.ini.
     ("connection_aborted()", |_| Ok(Mixed::Int(0))),
     ("connection_status()", |_| Ok(Mixed::Int(0))),

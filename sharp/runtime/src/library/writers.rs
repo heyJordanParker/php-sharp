@@ -24,7 +24,9 @@ use crate::mixed::Array;
 use crate::mixed::Mixed;
 use crate::mt;
 use crate::names;
+use crate::number::is_numeric;
 use crate::pcre;
+use crate::process;
 use crate::resource::Resource;
 use crate::scan;
 use crate::sort;
@@ -74,6 +76,7 @@ pub(super) const WRITERS: &[(&str, Writer)] = &[
         proc_open,
     ),
     ("system(path $command, &$result_code=)", system),
+    ("pcntl_sigprocmask(int $mode, array $signals, &$old_signals=)", pcntl_sigprocmask),
     ("sscanf(string $string, string $format, mixed &...$vars=)", sscanf),
     ("fscanf($stream, string $format, mixed &...$vars=)", fscanf),
     ("flock($stream, int $operation, &$would_block=)", flock),
@@ -495,6 +498,52 @@ fn scanned(arguments: &mut [Mixed], text: &[u8], function: &str) -> Given {
         Some(_) if variables.is_empty() => Mixed::Array(Array::list(found)),
         Some(made) => Mixed::Int(made as i64),
     })
+}
+
+fn pcntl_sigprocmask(arguments: &mut [Mixed]) -> Given {
+    let refused = |why: String| (b"ValueError".as_slice(), format!("pcntl_sigprocmask(): Argument #{why}"));
+    let mode = int(at(arguments, 0));
+    let modes = [libc::SIG_BLOCK, libc::SIG_UNBLOCK, libc::SIG_SETMASK];
+    let Some(mode) = modes.into_iter().find(|&held| i64::from(held) == mode) else {
+        return Err(refused("1 ($mode) must be one of SIG_BLOCK, SIG_UNBLOCK, or SIG_SETMASK".to_owned()));
+    };
+    let given = array_of(at(arguments, 1))?;
+    if given.is_empty() && mode != libc::SIG_SETMASK {
+        return Err(refused("2 ($signals) must not be empty".to_owned()));
+    }
+    let mut signals = Vec::with_capacity(given.len());
+    for (_, value) in given.iter() {
+        let numeric = match &value {
+            Mixed::String(text) => is_numeric(text),
+            Mixed::Array(_) | Mixed::Object(_) => false,
+            _ => true,
+        };
+        if !numeric {
+            let held = names::type_name(&value);
+            let why = format!("pcntl_sigprocmask(): Argument #2 ($signals) signals must be of type int, {held} given");
+
+            return Err((b"TypeError", why));
+        }
+        let signal = int(&value);
+        if !(1..process::SIGNALS).contains(&signal) {
+            return Err(refused(format!("2 ($signals) signals must be between 1 and {}", process::SIGNALS - 1)));
+        }
+        signals.push(signal as i32);
+    }
+    match process::sigprocmask(mode, &signals) {
+        Ok(old) => {
+            if let Some(slot) = arguments.get_mut(2) {
+                *slot = Mixed::Array(Array::list(old.into_iter().map(|signal| Mixed::Int(i64::from(signal)))));
+            }
+
+            Ok(Mixed::Bool(true))
+        }
+        Err(error) => {
+            names::warn(&format!("pcntl_sigprocmask(): {error}"));
+
+            Ok(Mixed::Bool(false))
+        }
+    }
 }
 
 fn array_push(arguments: &mut [Mixed]) -> Given {
