@@ -3301,6 +3301,34 @@ fn an_import_added_to_a_module_gives_each_file_below_it_the_module_s_new_declara
     }
 }
 
+/// Spec section 32: a binding's new lifetime analyzes again only the files that ask for its service, and the compile
+/// after it writes what a clean compile writes.
+#[test]
+fn a_binding_s_new_lifetime_compiles_what_a_clean_compile_writes() {
+    let base = shop_project(&shop_with_module("    singleton Money = Money;\n"));
+    let edited = shop_project(&shop_with_module("    transient Money = Money;\n"));
+    let mut warm = analyzed(&base);
+    let (before, last, _) =
+        compile_keeping(&mut warm, CompiledFiles::default(), &BTreeMap::new(), database_stamp(&base), |_| false);
+    warm.update_database(edited.read_only());
+    warm.analyze_incremental(None).expect("the warm path runs");
+    let (after, files, _) = compile_keeping(&mut warm, last, &before, database_stamp(&edited), |_| true);
+    let clean = compile(&mut analyzed(&edited), database_stamp(&edited));
+
+    let rows = files.inputs();
+    let resolved: BTreeMap<String, Compilation> = after
+        .into_iter()
+        .map(|(name, compilation)| match compilation {
+            Compilation::Kept => {
+                let code = accepted(&before, &name);
+                (name, Compilation::Accepted(Made { code: code.to_vec(), inputs: stamps_in(&rows, code) }))
+            }
+            compilation => (name, compilation),
+        })
+        .collect();
+    assert_eq!(whole(&engine_view(&resolved)), whole(&engine_view(&clean)));
+}
+
 /// Each compiled file of `compiled` as the engine decides whether to run it: an input that names the hash of an
 /// import's declarations counts by that hash, whatever stamp it holds, so a file the compile keeps unread after a
 /// body edit to such an import compares equal to the file a clean compile writes.
