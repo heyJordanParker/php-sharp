@@ -586,6 +586,27 @@ fn a_sharp_file_gets_no_php_version_error_under_any_php_version() {
     );
 }
 
+/// Two function types or two tuples are one type only when each part is, so a union takes both of two that differ.
+#[test]
+fn a_union_takes_two_function_types_or_tuples_that_differ() {
+    assert_eq!(
+        issues(
+            "namespace App.Tenant;\n\nclass Report\n{\n    private Function<int(int)>|Function<int()> a;\n    private Function<int()>|Function<string()> b;\n    private Function<int() uses Http>|Function<int()> c;\n    private [int, int]|[string, string] d;\n    private [int]|[int, int] e;\n    private List<Function<int(int)>>|List<Function<int()>> f;\n    private List<int|string>|List<int|bool> g;\n}\n"
+        ),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        issues(
+            "namespace App.Tenant;\n\nclass Report\n{\n    private Function<int(int)>|Function<int(int)> a;\n    private [int, int]|[int total, int count] b;\n    private List<int|string>|List<string|int> c;\n}\n"
+        ),
+        [
+            "5:32 `Function<int(int)>|Function<int(int)>` names `Function<int(int)>` twice: name it once.",
+            "6:24 `[int, int]|[int total, int count]` names `[int total, int count]` twice: name it once.",
+            "7:30 `List<int|string>|List<string|int>` names `List<string|int>` twice: name it once.",
+        ]
+    );
+}
+
 /// Spec section 24: `&` joins classes and interfaces wherever a type goes, a field, a property, a parameter, a return
 /// type, a local and a pattern, as TypeScript's intersections and Swift's protocol compositions do. One that holds null
 /// is written `(A & B)?`, as Swift writes `(A & B)?`, and a member that is no class or interface is an error.
