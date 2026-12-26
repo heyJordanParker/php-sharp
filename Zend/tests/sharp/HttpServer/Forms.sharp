@@ -9,6 +9,8 @@ import Sharp.Net.Routes;
 // php-http's front controller for a page with a form and the route it posts to, in sapi/http/tests.
 public class Forms
 {
+    public Forms(private HttpContext context) {}
+
     public void main(HttpContext context)
     {
         new Routes(context)
@@ -25,13 +27,13 @@ public class Forms
             .post(Paths.page, this.transfer);
     }
 
-    public HttpResponse form(HttpContext context, HealthRoute route) =>
+    public HttpResponse form(HealthRoute route) =>
         HttpResponse.text(
-            `<form method="post" action="${Paths.transfer.path()}">${Antiforgery.tokens(context).field()}</form>`,
+            `<form method="post" action="${Paths.transfer.path()}">${Antiforgery.tokens(this.context).field()}</form>`,
         );
 
     public async HttpResponse through(HttpContext context, Function<Async<HttpResponse>(HttpContext)> next) =>
         await next(context);
 
-    public HttpResponse transfer(HttpContext context, HealthRoute route) => HttpResponse.text("handler ran");
+    public HttpResponse transfer(HealthRoute route) => HttpResponse.text("handler ran");
 }

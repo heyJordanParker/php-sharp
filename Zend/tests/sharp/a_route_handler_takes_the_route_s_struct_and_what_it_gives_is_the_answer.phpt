@@ -5,6 +5,15 @@ A route handler takes the route's struct alone and gives a value: JSON, 204 for 
 require __DIR__ . '/program.inc';
 
 $root = program_project('plain-handler', 'vendor', [
+    'app/Module.sharp' => <<<'SHARP'
+namespace App;
+
+module
+{
+    transient Desk = Desk;
+}
+
+SHARP,
     'app/Paths.sharp' => <<<'SHARP'
 namespace App;
 
@@ -35,11 +44,11 @@ SHARP,
     'app/Order.sharp' => <<<'SHARP'
 namespace App;
 
-public struct Order
+internal struct Order
 {
     public Order(
-        public int id { get; },
-        public string customer { get; },
+        internal int id { get; },
+        internal string customer { get; },
     ) {}
 }
 
@@ -63,7 +72,7 @@ import Sharp.Net.Created;
 import Sharp.Net.FileContent;
 import Sharp.Net.HttpResponse;
 
-public class Desk
+internal class Desk
 {
     internal async Result<Order, OrderMissing> find(OrderRoute route) =>
         route.id == 7 ? Result.Ok(new Order(7, "Ada")) : Result.Err(new OrderMissing());
@@ -120,12 +129,22 @@ public class Probe
     {
         for (const url of ["/orders/7", "/orders/9", "/orders/7/pay", "/added/8", "/orders/7/invoice", "/moved/7", "/listed/3"]) {
             const served = new TestServer<Web>().get(url);
-            const type = served.headers["content-type"]?.first() ?? "";
-            const extra = served.headers["location"]?.first() ?? served.headers["content-disposition"]?.first() ?? "";
-            this.console.writeLine(`${url}: ${served.status} ${type} ${extra} ${served.body.toText()}`);
+            let line = `${url}: ${served.status}`;
+            for (const name of ["content-type", "location", "content-disposition"]) {
+                line += this.header(served.headers, name);
+            }
+            const body = served.body.toText();
+            this.console.writeLine(body.length() == 0 ? line : `${line} ${body}`);
         }
 
         return ExitCode.success;
+    }
+
+    private string header(Map<string, List<string>> headers, string name)
+    {
+        const values = headers.get(name);
+
+        return values == null ? "" : " " + values.join(", ");
     }
 }
 
@@ -137,3 +156,12 @@ run_program($root, 'app/Console/Probe.sharp');
 remove_project($root);
 ?>
 --EXPECT--
+php app/Console/Probe.sharp
+  /orders/7: 200 application/json {"id":7,"customer":"Ada"}
+  /orders/9: 404 application/problem+json {"type":"https://tools.ietf.org/html/rfc9110#section-15.5.1","title":"This order isn't on your desk.","status":404}
+  /orders/7/pay: 204
+  /added/8: 201 application/json /orders/8 {"id":8,"customer":"Mia"}
+  /orders/7/invoice: 200 text/plain attachment; filename="invoice-7.txt"; filename*=UTF-8''invoice-7.txt paid
+  /moved/7: 302 /orders/7
+  /listed/3: 200 application/json [{"id":3,"customer":"Ada"}]
+exit 0

@@ -2,10 +2,12 @@ namespace Sharp.Net;
 
 /// What a handler gives after it made something: 201 with the value as JSON, and the path of what was made in
 /// `Location`, as ASP.NET Core's `TypedResults.Created`.
-public struct Created<T>
+public struct Created<T> : CreatedAnswer
 {
     public Created(
         public T value { get; },
         public string location { get; },
     ) {}
+
+    public Any? body => this.value;
 }
