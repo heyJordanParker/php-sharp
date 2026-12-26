@@ -232,17 +232,20 @@ impl Builder {
         for waiting in &group {
             names.push(self.symbol(&waiting.name));
             let mut constructors = Vec::new();
+            // One instance's names apart from another's, so the solver's own printout reads back.
+            let own = if waiting.parameters.is_empty() { String::new() } else { format!("!{}", waiting.name) };
             for (constructor, fields) in &waiting.rows {
-                let field_names: Vec<Ptr> = fields.iter().map(|(field, _)| self.symbol(field)).collect();
+                let field_names: Vec<Ptr> =
+                    fields.iter().map(|(field, _)| self.symbol(&format!("{field}{own}"))).collect();
                 let sorts: Vec<Ptr> =
                     fields.iter().map(|(_, of)| self.sort(of, &waiting.parameters)).collect::<Result<_, _>>()?;
                 let mut references = vec![0 as c_uint; fields.len()];
-                let tester = self.symbol(&format!("is-{constructor}"));
+                let tester = self.symbol(&format!("is-{constructor}{own}"));
                 // SAFETY: the arrays each hold one entry for each field.
                 let handle = unsafe {
                     Z3_mk_constructor(
                         self.c,
-                        self.symbol(constructor),
+                        self.symbol(&format!("{constructor}{own}")),
                         tester,
                         count(&field_names),
                         field_names.as_ptr(),
