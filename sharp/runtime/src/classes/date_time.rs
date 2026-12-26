@@ -227,14 +227,20 @@ fn interval_object(interval: *mut c_void, civil: bool) -> Mixed {
 
 /// The object that holds a date's time: the date itself, or the one an object of a class that extends a date keeps.
 fn dated(object: &Reference) -> Option<Reference> {
-    if held(object).is_some() {
+    followed(object, |object| held(object).is_some())
+}
+
+/// The object that holds what `holds` looks for: the object itself, or the one an object of a class that extends a
+/// built-in class keeps.
+fn followed(object: &Reference, holds: impl Fn(&Reference) -> bool) -> Option<Reference> {
+    if holds(object) {
         return Some(object.clone());
     }
     let Some(Mixed::Object(kept)) = names::field(object, b"sharpHeld") else {
         return None;
     };
 
-    held(&kept).is_some().then_some(kept)
+    holds(&kept).then_some(kept)
 }
 
 fn held(object: &Reference) -> Option<&Moment> {
@@ -262,7 +268,7 @@ pub(crate) fn cloned(object: &Reference) -> Option<Mixed> {
 pub(crate) fn compared(one: &Reference, two: &Reference) -> Option<Ordering> {
     let instant = |object: &Reference| {
         let object = dated(object)?;
-        let time = read(held(&object)?);
+        let time = read(held(&object)?.time());
 
         Some((time.timestamp, time.microsecond))
     };
@@ -288,14 +294,14 @@ fn written(offset: i64) -> String {
     format!("{sign}{:02}:{:02}", minutes / 60, minutes % 60)
 }
 
-fn read(time: &Moment) -> Read {
+fn read(time: *mut c_void) -> Read {
     let (mut timestamp, mut microsecond, mut offset) = (0, 0, 0);
     let (mut summer, mut kind, mut buffer) = (0, 0, [0; 16]);
     let (mut abbreviation, mut name) = (std::ptr::null(), std::ptr::null());
     // SAFETY: the time is timelib's, and each place takes what its type says.
     unsafe {
         sharp_date_read(
-            time.time(),
+            time,
             &raw mut timestamp,
             &raw mut microsecond,
             &raw mut offset,
@@ -329,13 +335,23 @@ fn zone_object(zone: *mut c_void) -> Mixed {
     Mixed::Object(Reference::built_in(&ZONE_TABLE, Moment::new(zone)))
 }
 
-/// The zone a value holds, where it is a `DateTimeZone`.
-fn zone_of(value: &Mixed) -> Option<&Moment> {
+/// timelib's zone of a value that is a `DateTimeZone`, which lives as long as the value does.
+fn zone_of(value: &Mixed) -> Option<*mut c_void> {
+    let Mixed::Object(object) = value else {
+        return None;
+    };
+    let kept = followed(object, |object| object.held_by::<Moment>(&ZONE_TABLE).is_some())?;
+
+    kept.held_by::<Moment>(&ZONE_TABLE).map(Moment::time)
+}
+
+/// The object that holds a value's interval, where it is a `DateInterval`.
+fn spanned(value: &Mixed) -> Option<Reference> {
     let Mixed::Object(object) = value else {
         return None;
     };
 
-    object.held_by::<Moment>(&ZONE_TABLE)
+    followed(object, |object| object.held_by::<Span>(&INTERVAL_TABLE).is_some())
 }
 
 fn thrown(class: &[u8], message: &str) -> Words {
@@ -369,7 +385,7 @@ fn string(values: &[Mixed], at: usize) -> Vec<u8> {
 /// The time the text says now, in the zone given where there is one, read by the format where there is one. Gives the
 /// parse's message where the text is no time.
 fn parsed(written: &[u8], format: Option<&CStr>, zone: Option<&Mixed>) -> Result<Moment, String> {
-    let zone = zone.and_then(zone_of).map_or(std::ptr::null_mut(), Moment::time);
+    let zone = zone.and_then(zone_of).unwrap_or(std::ptr::null_mut());
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
     let seconds = i64::try_from(now.as_secs()).unwrap_or(i64::MAX);
     let mut message = [0; 256];
@@ -556,7 +572,7 @@ fn changed(words: &[Words], change: impl FnOnce(&Moment, &[Mixed], &str) -> bool
 unsafe extern "C" fn format(_: *const c_void, arguments: *const Words, count: usize) -> Words {
     // SAFETY: a method's call passes its arguments so.
     method(unsafe { passed(arguments, count) }, |held, values| {
-        let time = read(held);
+        let time = read(held.time());
         let at = (time.timestamp, time.microsecond);
         let zone = (time.offset, time.summer);
 
@@ -566,17 +582,17 @@ unsafe extern "C" fn format(_: *const c_void, arguments: *const Words, count: us
 
 unsafe extern "C" fn get_timestamp(_: *const c_void, arguments: *const Words, count: usize) -> Words {
     // SAFETY: a method's call passes its arguments so.
-    method(unsafe { passed(arguments, count) }, |held, _| Words::new(Mixed::Int(read(held).timestamp)))
+    method(unsafe { passed(arguments, count) }, |held, _| Words::new(Mixed::Int(read(held.time()).timestamp)))
 }
 
 unsafe extern "C" fn get_microsecond(_: *const c_void, arguments: *const Words, count: usize) -> Words {
     // SAFETY: a method's call passes its arguments so.
-    method(unsafe { passed(arguments, count) }, |held, _| Words::new(Mixed::Int(i64::from(read(held).microsecond))))
+    method(unsafe { passed(arguments, count) }, |held, _| Words::new(Mixed::Int(i64::from(read(held.time()).microsecond))))
 }
 
 unsafe extern "C" fn get_offset(_: *const c_void, arguments: *const Words, count: usize) -> Words {
     // SAFETY: a method's call passes its arguments so.
-    method(unsafe { passed(arguments, count) }, |held, _| Words::new(Mixed::Int(read(held).offset)))
+    method(unsafe { passed(arguments, count) }, |held, _| Words::new(Mixed::Int(read(held.time()).offset)))
 }
 
 unsafe extern "C" fn get_timezone(_: *const c_void, arguments: *const Words, count: usize) -> Words {
@@ -641,7 +657,7 @@ unsafe extern "C" fn set_timezone(_: *const c_void, arguments: *const Words, cou
             return false;
         };
         // SAFETY: both are timelib's.
-        unsafe { sharp_date_set_zone(time.time(), zone.time()) };
+        unsafe { sharp_date_set_zone(time.time(), zone) };
 
         true
     })
@@ -687,10 +703,8 @@ unsafe extern "C" fn diff(_: *const c_void, arguments: *const Words, count: usiz
 
 fn moved(words: &[Words], back: bool) -> Words {
     changed(words, |time, values, class| {
-        let span = match values.first() {
-            Some(Mixed::Object(object)) => object.held_by::<Span>(&INTERVAL_TABLE),
-            _ => None,
-        };
+        let kept = values.first().and_then(spanned);
+        let span = kept.as_ref().and_then(|object| object.held_by::<Span>(&INTERVAL_TABLE));
         let Some(span) = span else {
             let name = if back { "sub" } else { "add" };
             let message = format!("{class}::{name}(): Argument #1 ($interval) must be of type DateInterval");
