@@ -1,6 +1,6 @@
 # What a project's servers cost, and what happens when one fails
 
-The programs come from conda-forge, which builds PostgreSQL, MySQL, Redis, MinIO and Garage for the Mac and both Linux processors, and ships their security fixes. PHP# builds none. A server it doesn't have, such as Mercure, comes from its maker's own archive for each platform, by `package.url`. `sharp.lock` pins its SHA-256, as it does for every other.
+The programs come from conda-forge, which builds PostgreSQL, MySQL, Redis, MinIO and Garage for the Mac and both Linux processors, and ships their security fixes. PHP# builds none. A server it doesn't have, such as Mercure, comes from its maker's own archive for each platform, by `package` with a `url`. `sharp.lock` pins its SHA-256, as it does for every other.
 
 ## In order, before the program starts
 
@@ -31,15 +31,17 @@ Each PostgreSQL that `sharp` starts takes 200 connections and 256 locks for each
 
 ## A service
 
-- It takes a task's keys. Its `env` goes to its command and to the app.
+- It takes a task's keys. Its `env` goes to everything that runs: the app, its workers, each task and each other service.
+- One that sets the variable of a database the code names takes that database's place. `sharp` migrates it as its own.
+- `{{ port }}` is the one that starts it. A server with more of them names each, as `{{ port.admin }}`, and all are free ones.
 - It is ready when its port answers, and isn't started when the developer gave each value of its `env`.
-- `depends-on` runs a task first, such as one that builds the CSS.
+- `depends-on` runs a task first, such as `bun install`. The app has the same key under `[workspace]`, for `sharp run`, `sharp watch` and `sharp test`.
 - **Keys:** `{{ secret }}` is made once and kept in `.data/`, and `SHARP_KEYS` gets one the same way.
 - **What stays on disk:** `.data/` goes with its folder. A server's program that no project used for 30 days is deleted, as is a `sharp`.
 
 ```toml
-[services.mercure.package.url]
-osx-arm64 = "https://github.com/dunglas/mercure/releases/download/v1.1.10/mercure_Darwin_arm64.tar.gz"
+[services.mercure.package]
+osx-arm64.url = "https://github.com/dunglas/mercure/releases/download/v1.1.10/mercure_Darwin_arm64.tar.gz"
 ```
 
 ## Measured

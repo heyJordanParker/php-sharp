@@ -11,6 +11,10 @@ The language owner, 12-26:
 - "ignore the bin/setup thing": no script, and no setup command.
 - "system precedent": Encore. One thing is added to it, and ways.md says which projects force it.
 
+> how would the [larger web app's] config after that & will this be able to be a flexible enough command for any usecase?
+
+- [projects.md](projects.md) has that app's whole file, and each kind of need.
+
 ## Related requests
 
 - **12-26:** "this is required so agents can setup their own projects & work environment as needed". Where a repository is cloned from is another project's.
@@ -94,7 +98,7 @@ A setting the code requires and nobody gave is named, and the program starts:
 note: STRIPE_KEY has no value. app/Module.sharp:14 requires it. Write it in .env.
 ```
 
-An S3 store, which no code names, stands in `sharp.toml`, and so do the app's workers. Mercure stands there too, by the address of its maker's archive:
+An S3 store, which no code names, stands in `sharp.toml`, with the app's workers:
 
 ```toml
 workers = ["jobs:work"]          # under [workspace]
@@ -117,7 +121,8 @@ UX.md: "Run a project", "Run the tests", "Update the database" and "Create a pro
     app/Migrations/  the tables and the roles, as today
 +                    a Seeding class, for the first rows
     sharp.toml       which sharp and which packages, as today
-+                    [services] and workers, for what the code can't name
++                    [services], workers and the tasks before the app, for
++                    what the code can't name
     sharp.lock       the exact packages, as today
 +                    the exact version of each server
     .env             a developer's own values, as today
@@ -215,6 +220,7 @@ It adds one Decision: "`sharp` supplies what the code names", with the rule abov
  - A PHP# developer can build a project and run it.
 +- A PHP# developer can run a cloned project with one command, which installs its packages and supplies its servers and their tables. (not built)
 +- A PHP# developer can list a server that the app's code can't name. (not built)
++- A PHP# developer can have a task run before the app, with the programs it needs. (not built)
 +- A PHP# developer can have the app's workers run beside it, always on its newest build. (not built)
 +- A PHP# developer can run several worktrees of a project at once, each with its own servers and data. (not built)
 +- A PHP# developer can see which settings a project still needs. (not built)
@@ -263,7 +269,7 @@ It adds one Decision: "`sharp` supplies what the code names", with the rule abov
 
 ```diff
 +- What a project runs on: Encore's `encore run`. The code names the servers, and a session for each checkout supplies them.
-+  - Deviation: `[services]` and `workers` <- both of our web apps need a server whose client is their own.
++  - Deviation: `[services]`, `workers` and `depends-on` <- both of our web apps need a server whose client is their own.
 +  - Deviation: the data stands in the project's folder <- it goes when the worktree goes.
 +  - Deviation: the version is pinned in the project <- the servers have to match production's.
 +  - Deviation: the app itself ends with `sharp run` <- it does today.
@@ -276,8 +282,9 @@ It adds one Decision: "`sharp` supplies what the code names", with the rule abov
   - The commands `sharp --help` lists.
 +   - `sharp database shell`, `conn-uri` and `upgrade`, which take a variable's name when the app has several databases.
   - sharp.toml, the project's settings.
-+   - `[services.<name>]`: a task's keys, and `package`. `{{ port }}`, `{{ data }}` and `{{ secret }}` stand for its own.
-+   - `[workspace] workers`: the app's commands that run beside it.
++   - `package` of a task: a program it needs, or a list, from conda-forge or by `url`.
++   - `[services.<name>]`: a task that listens. `{{ port }}`, `{{ port.<name> }}`, `{{ data }}` and `{{ secret }}` stand for its own.
++   - `[workspace] workers`: the app's commands that run beside it. `depends-on`: the tasks that run before it.
 +   - `[constraints]` also limits the version of a server.
 + - sharp.lock, also with each server's name, version, and SHA-256 for each platform.
   - .sharp/, the compiled project the runtime reads.
@@ -337,7 +344,7 @@ Nothing new.
 
 Decisions: 38, "Superglobals and the environment". The environment stays the only source of an address.
 Designs: [a query runs on its request's thread](../a-query-runs-on-its-requests-thread/design.md) builds the native drivers. [sharp test keeps runs](../sharp-test-keeps-and-compares-runs/design.md) prints the run's lines.
-Other projects: The web app that leaves Laravel gives each server one variable, and lists its S3 store, Mercure and its workers. Its database is read from its code once it has left. The other does the same when it moves to PHP#.
+Other projects: our two web apps, as [projects.md](projects.md) says.
 
 ## Overlaps
 
@@ -363,6 +370,7 @@ Other projects: The web app that leaves Laravel gives each server one variable, 
 
 ## Revisions
 
-3. Workers belong to the app and run its newest build. A server starts at its first use, as in Encore. One that conda-forge lacks comes from its maker's archive.
-2. A session keeps the servers up, as in Encore. It fits our two web apps, by `[services]`, SQLite, several users and first rows. Refused in the first: it fitted a sample alone, and could reach a developer's rows.
+4. Any project fits: a task before the app, a program for a task, several ports, and a service in place of a database that `sharp` would pick.
+3. A worker belongs to the app and runs its newest build. A server starts at its first use.
+2. A session keeps the servers up, as in Encore. The first could reach a developer's rows.
 1. The first.
