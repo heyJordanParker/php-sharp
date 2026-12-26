@@ -799,7 +799,6 @@ fn bind_migrations(codebase: &mut CodebaseMetadata, symbol_references: &mut Symb
         .filter_map(|descendant| codebase.get_class_like_by_word(descendant))
         .filter(|class| {
             class.flags.is_user_defined()
-                && class.flags.is_application()
                 && class.kind.is_class()
                 && codebase.file_name(class.span.file_id).is_some_and(|file| file.as_bytes().starts_with(FOLDER))
         })
