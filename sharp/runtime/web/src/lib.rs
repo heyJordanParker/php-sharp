@@ -7,7 +7,6 @@
 
 use std::cell::Cell;
 use std::ffi::{CStr, c_char, c_int};
-use std::io::Write;
 use std::os::unix::ffi::OsStrExt;
 use std::process::ExitCode;
 use std::sync::atomic::AtomicBool;

@@ -7024,3 +7024,79 @@ class Made
 
     Ok(())
 }
+
+/// Two files declare one parent behind a guard, each with other parameter types, and a third file extends it. The
+/// `require` that ran picks the parent, as it does on PHP's engine, and each branch prints what PHP 8.5 prints.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_class_takes_the_parent_the_required_file_declared() -> Result<(), Box<dyn std::error::Error>> {
+    let folder = tempfile::tempdir()?;
+    let parent = |hint: &str, which: &str| {
+        format!(
+            "<?php\n\nif (!class_exists(Lazy::class, false)) {{\n    abstract class Lazy\n    {{\n        public function format({hint} $word): string\n        {{\n            return '{which} ' . $this->mark($word);\n        }}\n\n        abstract protected function mark($word);\n    }}\n}}\n"
+        )
+    };
+    let (weak, strong) = (parent("", "weak"), parent("string", "strong"));
+    let child = "<?php
+
+final class Mapper extends Lazy
+{
+    protected function mark($word)
+    {
+        return $word . '!';
+    }
+
+    public function names(): string
+    {
+        return self::class . ' ' . __CLASS__ . ' ' . __METHOD__ . ' ' . get_class($this);
+    }
+}
+";
+    std::fs::write(folder.path().join("weak.php"), &weak)?;
+    std::fs::write(folder.path().join("strong.php"), &strong)?;
+    std::fs::write(folder.path().join("Mapper.php"), child)?;
+    let made = b"<?php
+
+class Made
+{
+    public static function run(string $parent, string $child): string
+    {
+        $before = class_exists('Lazy', false) ? 'declared' : 'none';
+        require $parent;
+        require $child;
+        $mapper = new Mapper();
+
+        return $before . ', ' . $mapper->format('a') . ', ' . ($mapper instanceof Lazy ? 'yes' : 'no') . ', ' . $mapper->names();
+    }
+}
+";
+    for which in ["weak", "strong"] {
+        let path = |name: &str| -> Result<Expression, Box<dyn std::error::Error>> {
+            let path = folder.path().join(name);
+
+            Ok(Expression::Text(path.to_str().ok_or("the folder is not text")?.as_bytes().to_vec()))
+        };
+        let text = Expression::Call(FunctionId(1), vec![path(&format!("{which}.php"))?, path("Mapper.php")?]);
+        let main = Function {
+            name: b"App\\Commands::main".to_vec(),
+            parameters: 0,
+            locals: Vec::new(),
+            returns: Some(Type::Int),
+            asynchronous: false,
+            yields: None,
+            body: vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(Expression::Int(0)))],
+        };
+        let sources: [(&str, &[u8]); 4] = [
+            ("Made.php", made),
+            ("weak.php", weak.as_bytes()),
+            ("strong.php", strong.as_bytes()),
+            ("Mapper.php", child.as_bytes()),
+        ];
+        let (classes, mut functions) = mago_native::php::lower(&sources, b"Made", b"run", 1)?;
+        functions.insert(0, main);
+        let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+        assert_eq!(compiled(&program)?, format!("none, {which} a!, yes, Mapper Mapper Mapper::names Mapper\n"));
+    }
+
+    Ok(())
+}
