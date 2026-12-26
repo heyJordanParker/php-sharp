@@ -27,8 +27,10 @@ pub enum System {
     Musl { libraries: PathBuf },
 }
 
-/// Links `object` with the `runtime` archive into `executable`, for the processor type this build runs on. A program
-/// that calls a function ICU answers links the archives of the folder `intl` too, which only a musl program does.
+/// Links `object` with the `runtime` archive into `executable`, for the processor type this build runs on.
+///
+/// A program that calls a function ICU answers links the archives of the folder `intl` too, which only a musl program
+/// does.
 ///
 /// # Errors
 ///

@@ -569,7 +569,6 @@ impl Names {
         Some((key, self.classes.get(key)?))
     }
 
-    /// Whether the class is the ancestor or extends it. Both names are folded.
     /// Whether `ancestor` is above the class of the folded name `class`, as its parent or its interface.
     fn reaches(&self, class: &[u8], ancestor: &[u8]) -> bool {
         self.classes.get(class).is_some_and(|held| {
@@ -602,6 +601,7 @@ impl Names {
         self.classes.get(key).map_or_else(|| key.to_vec(), |class| class.name.clone())
     }
 
+    /// Whether the class is the ancestor or extends it. Both names are folded.
     fn descends(&self, class: &[u8], ancestor: &[u8]) -> bool {
         let mut at = class;
         while at != ancestor {
@@ -1160,7 +1160,7 @@ pub fn made(class: &[u8], message: &str) -> Option<Mixed> {
     makes(class).then(|| invoke_new(class, vec![message]))
 }
 
-/// Whether the value is an object of the class of the name, or of one below it.
+/// Whether the value is an object of the class or interface of the name, or of one below it.
 #[must_use]
 pub fn is_a(value: &Mixed, class: &[u8]) -> bool {
     let Mixed::Object(object) = value else {
@@ -1175,7 +1175,9 @@ pub fn is_a(value: &Mixed, class: &[u8]) -> bool {
         None => names.tables.get(&table(object.object())),
     };
 
-    held.is_some_and(|held| names.descends(held, &names.named(class)))
+    let of = names.named(class);
+    // An interface is above a class as its parent is.
+    held.is_some_and(|held| *held == of || names.reaches(held, &of))
 }
 
 /// Whether the program or a text declares a class of the name.
