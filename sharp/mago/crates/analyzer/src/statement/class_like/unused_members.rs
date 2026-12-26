@@ -666,7 +666,7 @@ pub fn too_wide_members(
 
     let mut findings = Vec::new();
     for (class_name, class) in classes.iter().copied() {
-        if !class.flags.is_user_defined() || !class.flags.is_application() || class.flags.is_internal_reach() {
+        if !class.flags.is_user_defined() || !class.flags.is_project() || class.flags.is_internal_reach() {
             continue;
         }
 
@@ -727,7 +727,7 @@ fn too_narrow_reaches(
     let mut findings = Vec::new();
     let mut refused = HashSet::<(Word, Word)>::default();
     let project_class = |name: Word| {
-        codebase.get_class_like(name).filter(|class| class.flags.is_user_defined() && class.flags.is_application())
+        codebase.get_class_like(name).filter(|class| class.flags.is_user_defined() && class.flags.is_project())
     };
     for reach in reaches {
         let Some(class) = project_class(reach.on) else {
@@ -1113,7 +1113,7 @@ pub fn unused_classes(
     let mut findings = Vec::new();
     for (class_name, class) in classes.iter().copied() {
         if !class.flags.is_user_defined()
-            || !class.flags.is_application()
+            || !class.flags.is_project()
             || class.flags.is_module()
             || class.flags.is_enum_case_class()
             || class.direct_parent_class.iter().chain(&class.direct_parent_interfaces).any(|parent| {
