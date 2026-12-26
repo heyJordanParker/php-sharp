@@ -3512,17 +3512,28 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let more = if let Some((file, line)) = site {
             // The runtime reads the value where the local holds it, so no turn takes a holder of it.
             let function = self.module.get_function("sharp_iteration_next").unwrap_or_else(|| {
-                let parameters = [pointer.into(), pointer.into(), pointer.into(), pointer.into(), pointer.into()];
-                let parameters: [BasicMetadataTypeEnum<'context>; 6] =
-                    [parameters[0], parameters[1], parameters[2], parameters[3], parameters[4], integer.into()];
+                let parameters: [BasicMetadataTypeEnum<'context>; 7] = [
+                    pointer.into(),
+                    pointer.into(),
+                    pointer.into(),
+                    pointer.into(),
+                    pointer.into(),
+                    integer.into(),
+                    pointer.into(),
+                ];
                 let signature = self.context.bool_type().fn_type(&parameters, false);
                 self.module.add_function("sharp_iteration_next", signature, None)
             });
             let keys = if key.is_some() { key_out } else { pointer.const_null() };
             let file = self.literal(file);
             let line = integer.const_int(u64::from(*line), false);
+            // The class whose method this code is, which decides which properties the loop reads.
+            let written = self.function.get_name().to_bytes();
+            let scope = written.windows(2).position(|pair| pair == b"::").map_or(&[][..], |at| &written[..at]);
+            let scope = self.literal(scope);
+            let held = self.locals[array.0].into();
             let arguments =
-                [self.locals[array.0].into(), position.into(), keys.into(), value_out.into(), file.into(), line.into()];
+                [held, position.into(), keys.into(), value_out.into(), file.into(), line.into(), scope.into()];
             self.called(function, &arguments)?.into_int_value()
         } else {
             let held = self.builder.build_load(pointer, self.locals[array.0], "")?;
