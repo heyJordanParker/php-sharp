@@ -412,7 +412,12 @@ fn a_library_adds_a_migration_and_updates_its_database() {
 
     let output = run(root, "migrations", &["add", "First"]);
 
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
     let files = files_under(&root.join("app/Migrations"));
     assert!(files.iter().any(|file| file.ends_with("_First.sharp")), "{files:?}");
 }
