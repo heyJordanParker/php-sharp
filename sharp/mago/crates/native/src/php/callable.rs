@@ -34,7 +34,9 @@ impl Front<'_> {
                     let Some(unit) = unit else {
                         return self.refuse(expression, "A file that does not parse");
                     };
-                    vec![text(full_name(unit, name))]
+                    let named = full_name(unit, name);
+                    // Compiled code gives the name as text, and a text as a value of any type.
+                    if self.script { vec![text(named)] } else { vec![mir::Expression::Text(named.to_vec())] }
                 }
                 held => vec![self.value_of(body, held, Type::Mixed)?],
             },

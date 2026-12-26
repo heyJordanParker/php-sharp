@@ -30,6 +30,7 @@ use sharp_runtime::throw;
 use sharp_runtime::value::Text;
 
 use crate::interpret::Prepared;
+use crate::interpret::callable;
 use crate::mir;
 use crate::mir::FunctionId;
 use crate::mir::Program;
@@ -513,6 +514,14 @@ pub unsafe extern "C" fn sharp_include(
     let this = unsafe { this.take() };
 
     ended(included_in(&path, once, scope, this, &class).map(|found| Words::new(found.unwrap_or(Mixed::Bool(false)))))
+}
+
+/// What a function named by `(...)` in compiled PHP gives.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_callable(name: Text) -> Words {
+    library::declare();
+
+    Words::new(callable::made(vec![Mixed::String(name)]))
 }
 
 /// What a `require` in compiled PHP calls.
