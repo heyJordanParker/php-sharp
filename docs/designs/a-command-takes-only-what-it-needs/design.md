@@ -27,7 +27,7 @@ An agent adds `cache:clear` to an app. Its method takes nothing, and `sharp buil
 2. A PHP# class has one method per name, so `add` can't have a second form for it, as C# would. A union of the two functions is how PHP# says "either".
 3. PHP# refuses that union, and then has no type for `TOptions`, which no argument gives.
 
-**Root cause:** `docs/spec.md` section 11 needs a type for every type parameter of a call, also for one that nothing in the call holds.
+**Root cause:** `docs/spec.md` section 11 needs a type for every type parameter of a call, and a method has no way to say that one of its arguments makes the type unnecessary.
 **Also causes:** the struct `HomeRoute` in every project of `sharp new web`, whose own design waits for the new handlers.
 **Proof:** on 0.24.194, `add("clear", "Clears it.", this.clear)` gives "takes 1 parameter, and `this.clear` takes 0" and "Nothing fixes the type argument `TOptions`". The refused union is a bug with a task of its own.
 **Decided by:** the language owner, who rules on PHP#'s types.
@@ -46,7 +46,7 @@ A command with no options needs a struct with an empty constructor, and a parame
 
 ## Solution
 
-`Commands.add` takes a method with one options struct, or a method with no parameter. PHP# lets a call leave out a type that nothing in the call holds.
+`Commands.add` takes a method with one options struct, or a method with no parameter. PHP# lets a method's signature say when a type parameter is not needed.
 
 ## User's perspective
 
@@ -81,16 +81,17 @@ UX.md: none, because no line of it names a command of the app.
 +   handler: Function<ExitCode|Async<ExitCode>(TOptions)>|Function<ExitCode|Async<ExitCode>()>
   the build, for each type parameter of a call
     an argument, a written type or the declared type gives it     <- as today
-+   nothing in the call holds a value of it: it is its bound       <- TOptions is Object
++   an argument chose the union's member without it: its bound     <- TOptions is Object
     else: compile error "Nothing fixes the type argument"          <- as today
 ```
 
-**The rule, whole.** A call's type parameter takes its bound when both of these hold:
+**The rule, whole.** A call's type parameter takes its bound when all of these hold:
 
-- Each argument whose parameter names it matched a member of a union that doesn't name it.
-- The method's result doesn't name it.
+- The method takes an argument whose type is a union, and one member of that union names the type parameter.
+- The call gave that argument a value of another member, which doesn't name it.
+- No other argument and no result of the method names it.
 
-So no value of that type goes into the call or comes out of it, and the type can't change what the caller gets. `cache.get("orders")` and `new Shelf()` stay compile errors, because there a value of the type comes out.
+So the author of the method writes, in its signature, that the type may be left out, and says which argument leaves it out. A forgotten type stays the error it is: `run()` of `void run<TItem>()`, which reads `typeof(TItem)`, `cache.get("orders")` and `new Shelf()` each have no such argument.
 
 **In the library.** `Object` has no constructor parameters, so `add` reads no options for such a command. `--help` prints its description alone, and any argument is refused, by the code that does it today. `add` then calls the handler without a value.
 
@@ -112,11 +113,11 @@ enum Command { Prune(PruneArgs), CacheClear }
 
 **The boundary.** The analyzer decides the type. `Commands` only reads the options that type has.
 
-**It refuses** nothing new.
+**It refuses** nothing new, and one call it refuses today builds: a call that gives such a union the member without the type parameter. PHP#'s library and spec have no such call, because the union itself is refused today.
 
 The five questions:
 
-1. The commands copy System.CommandLine, whose command needs no options. The type rule is TypeScript's, whose inference falls back to the bound. PHP# keeps it to a type that no value has.
+1. The commands copy System.CommandLine, whose command needs no options. The type rule is TypeScript's, whose inference falls back to the bound wherever nothing gives the type. PHP# does so only where the signature says it, because a type is still there while a PHP# program runs, and a method can read it.
 2. Yes, for both Modules.
 3. The facts are the command's name, its description and its method. The options are worked out from the method's parameter, and a method with none has none.
 4. No. The rule on type parameters forces a type that nothing uses, so it changes.
@@ -128,7 +129,7 @@ The five questions:
 
 `docs/decisions/117-one-call-takes-a-function-with-or-without-its-argument.md`:
 
-> A PHP# class has one method per name, so a call that takes two kinds of function takes their union, and a type parameter that no value in the call has is its bound. Two names, as `add` and `addWithOptions`, were refused, because an agent guesses one of them and is wrong half the time. A function that may take fewer parameters than its type, as in TypeScript, was refused, because it hides a parameter somebody forgot.
+> A PHP# class has one method per name, so a call that takes two kinds of function takes their union, and a type parameter that only the other member names is its bound. Two names, as `add` and `addWithOptions`, were refused, because an agent guesses one of them and is wrong half the time. A function that may take fewer parameters than its type, as in TypeScript, was refused, because it hides a parameter somebody forgot.
 
 ## Sharp.System, `sharp/composer/library/Sharp/System`
 
@@ -315,8 +316,8 @@ None changes:
 ### Precedent
 
 ```diff
-+- A type parameter that no value in a call has: TypeScript. Its inference gives the bound.
-+  - Deviation: only where the call's result doesn't name it <- a type that decides what a call gives is written.
++- A type parameter that an argument leaves out: TypeScript. Its inference gives the bound.
++  - Deviation: only where a union in the signature has a member without it <- a PHP# program can read the type while it runs, so a forgotten one stays an error.
 ```
 
 ### API
@@ -345,7 +346,7 @@ none
 
 ## Verification
 
-1. `sharp/mago/crates/analyzer/tests/sharp.rs`: a call whose union argument leaves the type parameter out compiles, with the bound as its type. `cache.get("orders")` and `new Shelf()` keep their errors.
+1. `sharp/mago/crates/analyzer/tests/sharp.rs`: a call whose union argument leaves the type parameter out compiles, with the bound as its type. `run()` of a `void run<TItem>()`, `cache.get("orders")` and `new Shelf()` keep their errors.
 2. A test of the library in `Zend/tests/sharp/`: a command with no options runs, as a method, as a lambda and as an `async` method. An option and an argument given to it are each refused, with today's text.
 3. `sharp/bin/spec` passes with the examples of sections 11 and 27 changed.
 
@@ -357,4 +358,5 @@ none
 
 ## Revisions
 
-1. First version.
+- 2: the type is left out only where a union in the signature allows it. In the first, a forgotten type of a method like `void run<TItem>()` compiled.
+- 1: the first.
