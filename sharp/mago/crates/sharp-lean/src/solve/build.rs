@@ -2,6 +2,7 @@
 
 #![allow(unsafe_code)]
 
+use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::ffi::CStr;
@@ -89,7 +90,8 @@ pub(crate) struct Builder {
     full: u32,
     fulls: u32,
     solver: Ptr,
-    sorts: HashMap<String, Ptr>,
+    /// In the order of their names, so a sort two names mean is always named by the first.
+    sorts: BTreeMap<String, Ptr>,
     generics: HashMap<String, (Vec<String>, Term)>,
     instances: HashMap<(String, Vec<Ptr>), Ptr>,
     data: HashMap<Ptr, Data>,
