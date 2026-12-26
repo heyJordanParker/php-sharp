@@ -564,6 +564,7 @@ const FUNCTIONS: &[(&str, Function)] = &[
     ("class_exists(string $class, bool $autoload=)", |a| exists(a, names::is_class)),
     ("interface_exists(string $interface, bool $autoload=)", |a| exists(a, names::is_interface)),
     ("trait_exists(string $trait, bool $autoload=)", |a| exists(a, names::is_trait)),
+    ("enum_exists(string $enum, bool $autoload=)", |a| exists(a, names::is_enum)),
     ("register_shutdown_function(callable $callback, mixed ...$args)", |a| {
         handlers::register_shutdown(at(a, 0).clone(), a.get(1..).unwrap_or_default().to_vec());
 

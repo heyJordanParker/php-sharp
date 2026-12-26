@@ -204,6 +204,68 @@ pub fn umask(mask: Option<i64>) -> i64 {
     i64::from(old)
 }
 
+/// The load the system's run queue held over the last 1, 5 and 15 minutes.
+#[must_use]
+pub fn getloadavg() -> Option<[f64; 3]> {
+    let mut loads = [0.0; 3];
+    // SAFETY: the call writes at most the three it is told there is room for.
+    let read = unsafe { libc::getloadavg(loads.as_mut_ptr(), 3) };
+
+    (read == 3).then_some(loads)
+}
+
+/// An account of the system, as `posix_getpwuid` tells it.
+pub struct Account {
+    pub name: Vec<u8>,
+    pub password: Vec<u8>,
+    pub uid: i64,
+    pub gid: i64,
+    pub comment: Vec<u8>,
+    pub folder: Vec<u8>,
+    pub shell: Vec<u8>,
+}
+
+/// The account of the user id, or nothing where the system has none.
+#[must_use]
+pub fn getpwuid(uid: i64) -> Option<Account> {
+    let mut entry = std::mem::MaybeUninit::<libc::passwd>::zeroed();
+    let mut texts: Vec<libc::c_char> = vec![0; 1024];
+    loop {
+        let mut found = std::ptr::null_mut();
+        // SAFETY: the call writes the entry, its texts into the buffer of the length given, and where the entry is.
+        let failed = unsafe {
+            libc::getpwuid_r(uid as libc::uid_t, entry.as_mut_ptr(), texts.as_mut_ptr(), texts.len(), &raw mut found)
+        };
+        if failed == libc::ERANGE {
+            texts.resize(texts.len() * 2, 0);
+            continue;
+        }
+        if failed != 0 || found.is_null() {
+            return None;
+        }
+        break;
+    }
+    // SAFETY: the call filled the entry.
+    let entry = unsafe { entry.assume_init() };
+    let text = |field: *const libc::c_char| -> Vec<u8> {
+        if field.is_null() {
+            return Vec::new();
+        }
+        // SAFETY: the system ends each text with a NUL, in the buffer that still lives.
+        unsafe { CStr::from_ptr(field) }.to_bytes().to_vec()
+    };
+
+    Some(Account {
+        name: text(entry.pw_name),
+        password: text(entry.pw_passwd),
+        uid: i64::from(entry.pw_uid),
+        gid: i64::from(entry.pw_gid),
+        comment: text(entry.pw_gecos),
+        folder: text(entry.pw_dir),
+        shell: text(entry.pw_shell),
+    })
+}
+
 /// PHP's `php_uname` of one of its modes.
 #[must_use]
 pub fn php_uname(mode: u8) -> Vec<u8> {
