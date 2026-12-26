@@ -1202,7 +1202,7 @@ function reportException(\Throwable $thrown): void {}
  * server calls with `$argument` once `main` returns, inside the groups open now, or with no handler, `$argument`, the
  * response the match answered. It keeps no closure.
  *
- * @param (\Closure(never, never=): (object|\Sharp\Async<mixed>|null))|null $handler
+ * @param (\Closure(never, never=): mixed)|null $handler
  */
 function endpoint(?\Closure $handler, mixed $argument): void {}
 

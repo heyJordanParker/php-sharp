@@ -1,0 +1,12 @@
+namespace Sharp.Net;
+
+/// A file a handler gives, as ASP.NET Core's `TypedResults.File`. With a `downloadName` the browser saves it under
+/// that name.
+public struct FileContent
+{
+    public FileContent(
+        public Bytes bytes { get; },
+        public string contentType { get; },
+        public string? downloadName { get; } = null,
+    ) {}
+}

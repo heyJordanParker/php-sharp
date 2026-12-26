@@ -19833,8 +19833,8 @@ ZEND_FUNCTION(Sharp_Internal_callEndpoint)
 	} else if (Z_TYPE_P(handler) != IS_ARRAY) {
 		ZVAL_COPY(&returned, argument);
 	} else {
-		ZVAL_COPY_VALUE(&arguments[1], argument);
-		sharp_route_call(handler, Z_TYPE_P(argument) == IS_NULL ? 1 : 2, arguments, &returned);
+		/* A fallback takes the context, and a route's handler what the route read. */
+		sharp_route_call(handler, 1, Z_TYPE_P(argument) == IS_NULL ? arguments : argument, &returned);
 	}
 	if (EG(exception)) {
 		zval_ptr_dtor(&returned);

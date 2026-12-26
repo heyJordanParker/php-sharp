@@ -1,0 +1,8 @@
+namespace Sharp.Net;
+
+/// An error with the HTTP status it answers with. A handler's `Result.Err` of one answers that status, and of any other
+/// error 400, each with problem details that hold its message.
+public interface StatusError : Error
+{
+    int status { get; }
+}
