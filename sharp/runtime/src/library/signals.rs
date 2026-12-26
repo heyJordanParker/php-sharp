@@ -33,6 +33,8 @@ pub(super) const SIGNALS: &[(&str, Function)] = &[
         Ok(HANDLERS.with_borrow(|held| held.get(&signal).cloned()).unwrap_or(Mixed::Int(0)))
     }),
     ("pcntl_signal_dispatch()", |_| pcntl_signal_dispatch()),
+    ("pcntl_get_last_error()", |_| Ok(Mixed::Int(LAST_ERROR.get()))),
+    ("pcntl_errno()", |_| Ok(Mixed::Int(LAST_ERROR.get()))),
     ("posix_kill(int $process_id, int $signal)", |a| {
         let (process, sent) = (i32::try_from(int(at(a, 0))), i32::try_from(int(at(a, 1))));
         let done = process.ok().zip(sent.ok()).is_some_and(|(process, sent)| signal::kill(process, sent));
@@ -46,6 +48,8 @@ thread_local! {
     static HANDLERS: RefCell<HashMap<i64, Mixed>> = RefCell::new(HashMap::new());
     /// Whether a handler runs, so that no dispatch starts inside one.
     static DISPATCHING: Cell<bool> = const { Cell::new(false) };
+    /// The system's number of why the last of these functions failed.
+    static LAST_ERROR: Cell<i64> = const { Cell::new(0) };
 }
 
 fn pcntl_signal(a: &[Mixed]) -> Given {
@@ -65,6 +69,7 @@ fn pcntl_signal(a: &[Mixed]) -> Given {
         }
         held if names::is_callable(held) => signal::Action::Catch,
         held => {
+            LAST_ERROR.set(i64::from(libc::EINVAL));
             let given = names::type_name(held);
             let why = format!("pcntl_signal(): Argument #2 ($handler) must be of type callable|int, {given} given");
 
@@ -75,7 +80,8 @@ fn pcntl_signal(a: &[Mixed]) -> Given {
         None | Some(Mixed::Null) => number != i64::from(libc::SIGALRM),
         Some(given) => given.to_bool(),
     };
-    if signal::handle(number as i32, action, restart).is_err() {
+    if let Err(error) = signal::handle(number as i32, action, restart) {
+        LAST_ERROR.set(error.raw_os_error().map_or(0, i64::from));
         names::warn("pcntl_signal(): Error assigning signal");
 
         return Ok(Mixed::Bool(false));
