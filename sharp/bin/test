@@ -1561,7 +1561,7 @@ run_project_tests() {
     status=$?
   printf '%s\n' "$output"
   if ((status != 0)) || [[ $output == *"Freeing 0x"* ]] ||
-    ! grep -qE 'Test run with [1-9][0-9,]* tests? passed' <<< "$output"; then
+    ! grep -qE '✔ [1-9][0-9,]* tests? passed' <<< "$output"; then
     failed+=("sharp test in $project")
   fi
 }
