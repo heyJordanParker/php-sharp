@@ -385,7 +385,7 @@ impl<'program> Front<'program, '_> {
             });
             let value = match given {
                 Some((_, (_, value))) => value.clone(),
-                None => fallback(parameter.default.as_ref()?),
+                None => fallback(parameter.default.as_ref()?)?,
             };
             values.push((value, parameter.written.with(&[])?));
         }
@@ -395,7 +395,7 @@ impl<'program> Front<'program, '_> {
 
     /// The default of a parameter of the type `taken`.
     pub(super) fn defaulted(&self, tables: &Tables, default: &Fallback, taken: &Concrete) -> Option<mir::Expression> {
-        self.value(tables, fallback(default), taken)
+        self.value(tables, fallback(default)?, taken)
     }
 
     /// The object `written` builds.
@@ -464,8 +464,8 @@ impl<'program> Front<'program, '_> {
     }
 }
 
-fn fallback(default: &Fallback) -> Value {
-    match default {
+fn fallback(default: &Fallback) -> Option<Value> {
+    Some(match default {
         Fallback::Null => Value::Null,
         Fallback::Bool(value) => Value::Bool(*value),
         Fallback::Int(value) => Value::Int(*value),
@@ -473,7 +473,9 @@ fn fallback(default: &Fallback) -> Value {
         Fallback::Text(value) => Value::Text(value.clone()),
         Fallback::EmptyList => Value::List(Vec::new()),
         Fallback::Case(class, case) => Value::Member(class.clone(), case.clone()),
-    }
+        // An attribute's argument is a constant, which no default that runs code is.
+        Fallback::Static(..) => return None,
+    })
 }
 
 /// The text of the class value of the class named `class`, from any spelling of it.

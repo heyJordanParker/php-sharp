@@ -2123,7 +2123,28 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 let (object, slot, _) = self.field(object, *class, *index)?;
                 (Some(object), slot)
             }
+            Place::Element(outer, index) => {
+                let index = self.value(index)?;
+                self.element_slot(outer, index)?
+            }
         })
+    }
+
+    /// The slot of the `List` at `index`, in the `List` at `outer`, which no other holder reads from then on.
+    fn element_slot(
+        &mut self,
+        outer: &'body Place,
+        index: BasicValueEnum<'context>,
+    ) -> Result<(Option<BasicValueEnum<'context>>, PointerValue<'context>), Failure> {
+        let (object, slot) = self.place(outer)?;
+        let pointer = self.context.ptr_type(AddressSpace::default());
+        let function = self.module.get_function("sharp_list_element").unwrap_or_else(|| {
+            let signature = pointer.fn_type(&[pointer.into(), index.get_type().into()], false);
+            self.module.add_function("sharp_list_element", signature, None)
+        });
+        let found = self.builder.build_call(function, &[slot.into(), index.into()], "")?;
+
+        Ok((object, found.try_as_basic_value().unwrap_basic().into_pointer_value()))
     }
 
     fn is_text(&self, key: Type) -> IntValue<'context> {
@@ -2965,13 +2986,25 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 return Ok(call.try_as_basic_value().basic());
             }
             Expression::Mutate(symbol, place, arguments, returns) => {
-                let (object, slot) = self.place(place)?;
-                let mark = self.kept.len();
-                if let Some(object) = object {
-                    self.keep(object);
-                }
-                let arguments = self.values(arguments)?;
-                self.kept.truncate(mark);
+                let (object, slot, arguments) = match place.as_ref() {
+                    // What the method takes is worked out before the slot, which a change of the outer `List` moves.
+                    Place::Element(outer, index) => {
+                        let index = self.value(index)?;
+                        let arguments = self.values(arguments)?;
+                        let (object, slot) = self.element_slot(outer, index)?;
+                        (object, slot, arguments)
+                    }
+                    _ => {
+                        let (object, slot) = self.place(place)?;
+                        let mark = self.kept.len();
+                        if let Some(object) = object {
+                            self.keep(object);
+                        }
+                        let arguments = self.values(arguments)?;
+                        self.kept.truncate(mark);
+                        (object, slot, arguments)
+                    }
+                };
                 let passed: Vec<BasicValueEnum<'context>> =
                     std::iter::once(slot.into()).chain(arguments.iter().copied()).collect();
                 let function = self.module.get_function(symbol).unwrap_or_else(|| {

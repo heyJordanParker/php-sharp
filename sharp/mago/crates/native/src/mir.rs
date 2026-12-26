@@ -377,6 +377,8 @@ pub enum Place {
     Local(Local),
     /// The field of an object of the class, by its index.
     Field(Expression, ClassId, usize),
+    /// The slot of the `List` at the index of the `List` of `List`s at the place, which the index is inside.
+    Element(Box<Place>, Box<Expression>),
 }
 
 /// One `catch` of a `try`.

@@ -2935,6 +2935,7 @@ impl<'program> Front<'program> {
     /// Whether the program knows no type of what the place holds.
     fn untyped_place(&self, body: &Body, place: &mir::Place) -> bool {
         let kind = match place {
+            mir::Place::Element(..) => None,
             mir::Place::Local(local) => body.locals.get(local.0).copied(),
             mir::Place::Field(_, class, index) => {
                 let field = self.used.get(class.0).and_then(|used| used.properties.get(*index));
