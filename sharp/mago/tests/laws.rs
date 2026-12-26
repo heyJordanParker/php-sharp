@@ -4973,10 +4973,15 @@ fn fix_moves_a_test_a_law_proves_into_a_law_beside_its_class() {
 }
 
 /// An app whose class takes an effect class by its own name, and a test of it whose module is `binding`.
-fn stamps_project(binding: &str) -> tempfile::TempDir {
+fn stamps_project(service: &str, binding: &str) -> tempfile::TempDir {
     let tests = format!(
         "namespace App.Access;\n\nimport Sharp.Testing.Expect;\nimport Sharp.Testing.Test;\n\n{binding}\npublic class ReportTests\n{{\n    public ReportTests(private Report report {{ get; }}) {{}}\n\n    [Test]\n    public void countsItsStamps()\n    {{\n        Expect.that(this.report.total() == 1);\n    }}\n}}\n"
     );
+
+    let report = "namespace App.Access;\n\ninternal class Report\n{\n    public Report(private SERVICE stamps { get; }) {}\n\n    internal int total() readonly => this.stamps.count();\n}\n"
+        .replace("SERVICE", service);
+    let module = "namespace App.Access;\n\nmodule\n{\n    scoped SERVICE = Stamps;\n    scoped Report = Report;\n}\n"
+        .replace("SERVICE", service);
 
     lawful_project(&[
         ("composer.json", CODES_COMPOSER),
@@ -4988,21 +4993,15 @@ fn stamps_project(binding: &str) -> tempfile::TempDir {
             "app/Access/Stamps.sharp",
             "namespace App.Access;\n\ninternal effect class Stamps : Marks\n{\n    internal override int count() readonly => 1;\n}\n",
         ),
-        (
-            "app/Access/Report.sharp",
-            "namespace App.Access;\n\ninternal class Report\n{\n    public Report(private Stamps stamps { get; }) {}\n\n    internal int total() readonly => this.stamps.count();\n}\n",
-        ),
-        (
-            "app/Access/Module.sharp",
-            "namespace App.Access;\n\nmodule\n{\n    scoped Stamps = Stamps;\n    scoped Report = Report;\n}\n",
-        ),
+        ("app/Access/Report.sharp", &report),
+        ("app/Access/Module.sharp", &module),
         ("tests/ReportTests.sharp", &tests),
     ])
 }
 
 #[test]
 fn compile_accepts_a_test_that_binds_a_real_effect_by_its_class_name() {
-    let directory = stamps_project("module : App.Access\n{\n    scoped Stamps = Stamps;\n}\n");
+    let directory = stamps_project("Stamps", "module : App.Access\n{\n    scoped Stamps = Stamps;\n}\n");
 
     let output = compile_tests(directory.path());
 
@@ -5011,15 +5010,43 @@ fn compile_accepts_a_test_that_binds_a_real_effect_by_its_class_name() {
 
 #[test]
 fn compile_names_the_real_effect_to_bind_and_refuses_a_replaced_class_that_is_no_effect() {
-    let unbound = compile_tests(stamps_project("module : App.Access\n{\n}\n").path());
+    let unbound = compile_tests(stamps_project("Stamps", "module : App.Access\n{\n}\n").path());
     let replaced = compile_tests(
-        stamps_project("module : App.Access\n{\n    scoped Stamps = Stamps;\n    scoped Report = Report;\n}\n").path(),
+        stamps_project(
+            "Stamps",
+            "module : App.Access\n{\n    scoped Stamps = Stamps;\n    scoped Report = Report;\n}\n",
+        )
+        .path(),
     );
 
     let (unbound, replaced) = (printed(&unbound), printed(&replaced));
-    assert!(unbound.contains("Bind `Stamps` in the test module to test against the real one."), "{unbound}");
+    assert!(
+        unbound.contains("Write `scoped Stamps = Stamps;` in the test module to test against the real one."),
+        "{unbound}"
+    );
     assert!(replaced.contains("test-replaces-non-effect"), "{replaced}");
     assert!(replaced.contains("Stamps"), "{replaced}");
+}
+
+/// The container finds a service by the name it is bound under, so the line the help writes is the app's own.
+#[test]
+fn compile_writes_the_line_that_binds_a_real_effect_under_the_name_the_app_binds_it() {
+    let unbound = compile_tests(stamps_project("Marks", "module : App.Access\n{\n}\n").path());
+    let bound =
+        compile_tests(stamps_project("Marks", "module : App.Access\n{\n    scoped Marks = Stamps;\n}\n").path());
+
+    let unbound = printed(&unbound);
+    assert!(unbound.contains("Write `scoped Marks = Stamps;` in the test module"), "{unbound}");
+    assert!(bound.status.success(), "{}", printed(&bound));
+
+    let by_hand = stamps_project("Marks", "module : App.Access\n{\n    scoped Marks = Stamps;\n}\n");
+    std::fs::write(
+        by_hand.path().join("tests/HandTests.sharp"),
+        "namespace App.Access;\n\nimport Sharp.Testing.Expect;\nimport Sharp.Testing.Test;\n\npublic class HandTests\n{\n    [Test]\n    public void counts()\n    {\n        Expect.that(new Stamps().count() == 1);\n    }\n}\n",
+    )
+    .unwrap();
+    let by_hand = printed(&compile_tests(by_hand.path()));
+    assert!(by_hand.contains("as `scoped Marks = Stamps;`"), "{by_hand}");
 }
 
 #[test]
