@@ -9,6 +9,7 @@ use std::process::Stdio;
 use mago_database::clock::WATCH_DEADLINE;
 use mago_database::clock::poll_until;
 use mago_database::process;
+use mago_orchestrator::service::incremental_analysis::index::Index;
 use mago_sharp_bridge::unit::GENERATION_INPUTS;
 use mago_sharp_bridge::unit::Input;
 use mago_sharp_bridge::unit::Library;
@@ -4688,6 +4689,7 @@ fn compile_deletes_the_compiled_file_of_a_renamed_or_removed_source() {
             Path::new("generations/server.json"),
             Path::new("generations/vendor/acme/money/src/Money.sharpc"),
             Path::new("inputs.json"),
+            Path::new("store"),
             Path::new("write.lock")
         ]
     );
@@ -4747,6 +4749,7 @@ fn compile_reports_a_link_to_a_file_outside_the_project_and_writes_no_compiled_f
             Path::new("generations/registry.json"),
             Path::new("generations/server.json"),
             Path::new("inputs.json"),
+            Path::new("store"),
             Path::new("write.lock")
         ]
     );
@@ -5841,6 +5844,29 @@ fn compile_runs_again_after_another_build_of_the_checker_compiled() {
     compile_succeeds(root);
 
     assert_eq!(inputs()["build"], build);
+}
+
+/// The rows of the files a build read are in the `.sharp` folder's store, which a build that finds one of them changed
+/// adds a layer to, and a build that changed none leaves as it was.
+#[test]
+fn a_build_keeps_the_rows_of_its_files_in_the_store() {
+    let directory = project(ORDER, MONEY);
+    let root = directory.path();
+    compile_succeeds(root);
+    let store = || std::fs::read(root.join(".sharp/store")).unwrap();
+    let first = store();
+    let sized = |bytes: &[u8]| Index::read(bytes).0.stamps().get(&b"app/Order.sharp"[..]).map(|stamp| stamp.status.0);
+    assert_eq!(sized(&first), Some(ORDER.len() as u64));
+
+    compile_succeeds(root);
+    assert_eq!(store(), first);
+
+    std::fs::write(root.join("app/Order.sharp"), format!("{ORDER}\n")).unwrap();
+    compile_succeeds(root);
+
+    let second = store();
+    assert!(second.starts_with(&first), "the store of {} bytes is added to", second.len());
+    assert_eq!(sized(&second), Some(ORDER.len() as u64 + 1));
 }
 
 #[test]

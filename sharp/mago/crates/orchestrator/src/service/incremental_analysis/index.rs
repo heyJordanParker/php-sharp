@@ -1,7 +1,9 @@
 //! The index of a save's rows, in layers, as Git keeps its split commit-graph.
 //!
-//! A save writes one layer of the rows it changed, and a reader asks the newest layer first. A row is found by binary
-//! search, so a save reads the rows it asks for and no other. A row holds a file or a folder with its status and hash, or a declaration with its file and the files that use it.
+//! A save writes one layer of the rows it changed, and a reader asks the newest layer first.
+//!
+//! A row is found by binary search, so a save reads the rows it asks for and no other. It holds a file or a folder with
+//! its status and hash, or a declaration with its file and the files that use it.
 
 use std::collections::BTreeMap;
 
@@ -10,9 +12,11 @@ use mago_database::loader::Status;
 /// How many layers an index holds before a build joins them into one, as Git's auto gc does at 50 packs.
 const MOST_LAYERS: usize = 50;
 
-/// A layer's rows, sorted by key, as one blob: the number of rows, where each row starts, then each row as the length of
-/// its key, the key, the length of its value and the value. A row that removes its key has [`REMOVED`] as its value's
-/// length. Every number is a little-endian `u32`.
+/// A layer's rows, sorted by key, as one blob.
+///
+/// It holds the number of rows, where each row starts, then each row as the length of its key, the key, the length of
+/// its value and the value. A row that removes its key has [`REMOVED`] as its value's length. Every number is a
+/// little-endian `u32`.
 #[derive(Debug)]
 pub struct Layer(Vec<u8>);
 
@@ -22,6 +26,7 @@ const REMOVED: u32 = u32::MAX;
 impl Layer {
     /// The layer of `rows`, each a key with its value, or with none where the layer removes the key.
     #[must_use]
+    #[allow(clippy::little_endian_bytes)]
     pub fn of(rows: &BTreeMap<&[u8], Option<&[u8]>>) -> Self {
         let mut bytes = number(rows.len()).to_vec();
         let mut at = 4 + 4 * rows.len();
@@ -44,7 +49,7 @@ impl Layer {
     pub fn read(bytes: Vec<u8>) -> Option<Self> {
         let layer = Self(bytes);
         let count = layer.number(0)?;
-        let mut end = 4_usize.checked_add(count.checked_mul(4)?)?;
+        let mut end = 4usize.checked_add(count.checked_mul(4)?)?;
         for at in 0..count {
             if layer.number(4 + 4 * at)? != end {
                 return None;
@@ -62,10 +67,17 @@ impl Layer {
         &self.0
     }
 
+    #[allow(clippy::little_endian_bytes)]
     fn number(&self, at: usize) -> Option<usize> {
         let bytes = self.0.get(at..at.checked_add(4)?)?;
 
         usize::try_from(u32::from_le_bytes(bytes.try_into().ok()?)).ok()
+    }
+
+    /// The layer as a store holds it: its length, then its blob.
+    #[must_use]
+    pub fn frame(&self) -> Vec<u8> {
+        [&number(self.0.len())[..], &self.0].concat()
     }
 
     /// The number of rows.
@@ -130,15 +142,17 @@ fn number(length: usize) -> [u8; 4] {
 
 /// A file or a folder as the last build saw it: its row's value, under [`Stamp::key`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Stamp {
+pub struct Stamp<'row> {
     /// Its size, modification time, inode and device, which a build compares the disk with.
     pub status: Status,
     /// The hash of a file's text, or all zero for a folder.
     pub hash: [u8; 16],
+    /// The path a linked file's text is at, or none for a file that is no link.
+    pub real: Option<&'row [u8]>,
 }
 
-impl Stamp {
-    const PREFIX: &[u8] = b"f";
+impl<'row> Stamp<'row> {
+    const PREFIX: &'static [u8] = b"f";
 
     /// The key of the row of the file or folder at `path`.
     #[must_use]
@@ -157,12 +171,13 @@ impl Stamp {
             &inode.to_le_bytes(),
             &device.to_le_bytes(),
             &self.hash,
+            self.real.unwrap_or_default(),
         ]
         .concat()
     }
 
     #[allow(clippy::little_endian_bytes)]
-    fn read(value: &[u8]) -> Option<Self> {
+    fn read(value: &'row [u8]) -> Option<Self> {
         let (size, value) = value.split_first_chunk()?;
         let (modified, value) = value.split_first_chunk()?;
         let (inode, value) = value.split_first_chunk()?;
@@ -174,7 +189,9 @@ impl Stamp {
             u64::from_le_bytes(*device),
         );
 
-        Some(Self { status, hash: value.try_into().ok()? })
+        let (hash, real) = value.split_first_chunk()?;
+
+        Some(Self { status, hash: *hash, real: (!real.is_empty()).then_some(real) })
     }
 }
 
@@ -234,6 +251,25 @@ impl Index {
         Self { layers }
     }
 
+    /// The index of the layers the store `bytes` hold whole, with the length of those layers. A layer a stopped build
+    /// wrote a part of, and whatever follows it, is left out.
+    #[must_use]
+    #[allow(clippy::little_endian_bytes)]
+    pub fn read(bytes: &[u8]) -> (Self, usize) {
+        let mut layers = Vec::new();
+        let mut rest = bytes;
+        while let Some((length, after)) = rest.split_first_chunk()
+            && let Some((blob, after)) =
+                usize::try_from(u32::from_le_bytes(*length)).ok().and_then(|length| after.split_at_checked(length))
+            && let Some(layer) = Layer::read(blob.to_vec())
+        {
+            layers.push(layer);
+            rest = after;
+        }
+
+        (Self { layers }, bytes.len() - rest.len())
+    }
+
     /// The layers, oldest first, as a store keeps them.
     #[must_use]
     pub fn layers(&self) -> &[Layer] {
@@ -249,7 +285,7 @@ impl Index {
 
     /// Each file and folder the index holds, by its path: what a save compares the disk with, so it walks nothing.
     #[must_use]
-    pub fn stamps(&self) -> BTreeMap<&[u8], Stamp> {
+    pub fn stamps(&self) -> BTreeMap<&[u8], Stamp<'_>> {
         let mut rows: BTreeMap<&[u8], Option<&[u8]>> = BTreeMap::new();
         for layer in &self.layers {
             rows.extend(
