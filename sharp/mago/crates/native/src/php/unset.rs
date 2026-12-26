@@ -5,9 +5,11 @@
 use std::rc::Rc;
 
 use mago_syntax::cst::Access;
+use mago_syntax::cst::Call;
 use mago_syntax::cst::ClassLikeMemberSelector;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::MethodBody;
+use mago_syntax::cst::Node;
 use mago_syntax::cst::Statement;
 
 use super::Body;
@@ -15,6 +17,7 @@ use super::CONSTRUCTOR;
 use super::Field;
 use super::Front;
 use super::boxed;
+use super::hands_out_this;
 use super::is_this;
 use crate::front::Unsupported;
 use crate::mir;
@@ -36,8 +39,9 @@ fn of_this<'node>(expression: &'node Expression<'node>) -> Option<&'node [u8]> {
 }
 
 impl<'program> Front<'program> {
-    /// Whether the property may hold nothing: it has no default, its class's constructor writes it in no statement of
-    /// its own, and null is no value of its type.
+    /// Whether the property may hold nothing: it has no default, null is no value of its type, and its class's
+    /// constructor writes it in no statement of its own, or hands `$this` to other code before it does, which may read
+    /// the property.
     pub(super) fn may_be_unset(&self, field: &Field<'_>) -> bool {
         // No property has an empty name: such a field is the compiler's own, which it sets itself.
         if field.name.is_empty() || field.default.is_some() || field.kind.0 == Type::Mixed {
@@ -59,11 +63,26 @@ impl<'program> Front<'program> {
             return true;
         };
 
-        !block.statements.iter().any(|statement| {
-            matches!(statement, Statement::Expression(statement)
-                if matches!(statement.expression, Expression::Assignment(assignment)
-                    if of_this(assignment.lhs) == Some(field.name)))
-        })
+        for statement in block.statements.iter() {
+            if let Statement::Expression(written) = statement
+                && let Expression::Assignment(assignment) = written.expression
+                && of_this(assignment.lhs) == Some(field.name)
+            {
+                return hands_out_this(Node::Expression(assignment.rhs));
+            }
+            // The parent's constructor alone is judged where it is called: most keep `$this` to themselves.
+            let above = matches!(statement, Statement::Expression(called)
+            if matches!(called.expression, Expression::Call(Call::StaticMethod(call))
+                if matches!(call.class, Expression::Parent(_))
+                    && !call.argument_list.arguments.iter().any(|argument| {
+                        hands_out_this(Node::Expression(argument.value()))
+                    })));
+            if !above && hands_out_this(Node::Statement(statement)) {
+                return true;
+            }
+        }
+
+        true
     }
 
     /// Whether such a property is held as a value of any type.

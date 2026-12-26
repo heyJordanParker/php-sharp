@@ -669,6 +669,39 @@ echo Names::run(10), PHP_EOL;
     Ok(())
 }
 
+#[test]
+fn an_eval_calls_before_every_property_is_set_read_them_as_php_does() -> Result<(), Box<dyn std::error::Error>> {
+    let text = br"
+
+class Version
+{
+    private int $length;
+    private string $value;
+    private array $parts;
+
+    public function __construct(private string $release)
+    {
+        $this->value = $this->generate();
+        $this->length = strlen($this->value);
+        $this->parts = $this->split();
+    }
+
+    private function generate(): string
+    {
+        return $this->release . '.1';
+    }
+
+    private function split(): array
+    {
+        return [$this->value, (string) $this->length];
+    }
+
+    public function shown(): string
+    {
+        return $this->value . ' ' . $this->length . ' ' . implode(',', $this->parts);
+    }
+}
+
 class Early
 {
     private string $name;
