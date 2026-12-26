@@ -10840,7 +10840,9 @@ fn claim_shape(kind: &Concrete) -> Option<Vec<u8>> {
 
             Some(shape)
         }
-        Concrete::List(element) => claim_shape(element).map(|held| [b"L".as_slice(), &held].concat()),
+        Concrete::List(element) if !matches!(**element, Concrete::Nullable(_)) => {
+            claim_shape(element).map(|held| [b"L".as_slice(), &held].concat())
+        }
         Concrete::Nullable(element) => claim_shape(element).map(|held| [b"?".as_slice(), &held].concat()),
         _ => shape_of(kind),
     }
