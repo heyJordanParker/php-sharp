@@ -8,6 +8,7 @@ use std::cmp::Ordering;
 use std::ffi::c_void;
 use std::mem::ManuallyDrop;
 
+use crate::classes::date_time;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
 use crate::mixed::Number;
@@ -430,6 +431,7 @@ pub(crate) fn order(one: &Mixed, two: &Mixed) -> Option<Ordering> {
         (Mixed::Int(_) | Mixed::Float(_), Mixed::String(text)) if number_of(text).is_none() => {
             Some(text_of(one, &mut |_| {}).as_slice().cmp(&**text))
         }
+        (Mixed::Object(one), Mixed::Object(two)) if let Some(order) = date_time::compared(one, two) => Some(order),
         (Mixed::Array(_) | Mixed::Map(_) | Mixed::Set(_) | Mixed::Object(_), _)
         | (_, Mixed::Array(_) | Mixed::Map(_) | Mixed::Set(_) | Mixed::Object(_)) => {
             panic!("These values have no order here yet")

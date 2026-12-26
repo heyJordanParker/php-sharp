@@ -6318,3 +6318,27 @@ echo DateTimeZone::UTC, ' ', DateTimeZone::ALL, '|', DateTime::W3C;
 
     Ok(())
 }
+
+/// The line PHP 8.5 prints for the same code.
+#[test]
+fn a_text_clones_and_compares_dates() -> Result<(), Box<dyn std::error::Error>> {
+    let text = b"
+$at = new DateTime('2024-03-05 10:00', new DateTimeZone('UTC'));
+$later = clone $at;
+$later->modify('+1 second');
+$same = new DateTimeImmutable('2024-03-05 12:00', new DateTimeZone('+02:00'));
+echo $at->format('s'), $later->format('s'), '|';
+echo $at < $later ? '<' : '>=', $at == $same ? '=' : '!', $at === $same ? '=' : '!', $later > $same ? '>' : '<=', '|';
+echo max($at, $later)->format('s'), min($later, $same)->format('s'), '|';
+$gap = new DateInterval('P1D');
+$other = clone $gap;
+$other->d = 5;
+echo $gap->d, $other->d;
+";
+    let mut output = Vec::new();
+    mago_native::eval::run(text, &mut output)?;
+
+    assert_eq!(String::from_utf8(output)?, "0001|<=!>|0100|15");
+
+    Ok(())
+}

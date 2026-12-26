@@ -2,6 +2,7 @@
 //! an interval of timelib's, which src/engine/date.c builds and changes as php_date.c does.
 
 use std::cell::Cell;
+use std::cmp::Ordering;
 use std::ffi::CStr;
 use std::ffi::c_char;
 use std::ffi::c_int;
@@ -59,6 +60,7 @@ unsafe extern "C" {
     fn sharp_interval_part(interval: *mut c_void, part: c_int) -> c_longlong;
     fn sharp_interval_set(interval: *mut c_void, part: c_int, value: c_longlong);
     fn sharp_interval_free(interval: *mut c_void);
+    fn sharp_interval_clone(interval: *mut c_void) -> *mut c_void;
     fn sharp_date_read(
         time: *const c_void,
         timestamp: *mut c_longlong,
@@ -221,6 +223,35 @@ fn property(span: &Span, part: usize) -> Mixed {
 
 fn interval_object(interval: *mut c_void, civil: bool) -> Mixed {
     Mixed::Object(Reference::built_in(&INTERVAL_TABLE, Span { interval, civil }))
+}
+
+/// PHP's `clone` of a date, a zone or an interval, or none for any other object.
+pub(crate) fn cloned(object: &Reference) -> Option<Mixed> {
+    for table in [&TABLE, &IMMUTABLE_TABLE, &ZONE_TABLE] {
+        if let Some(held) = object.held_by::<Moment>(table) {
+            // SAFETY: the time is timelib's.
+            let copy = Moment::new(unsafe { sharp_date_clone(held.time()) });
+
+            return Some(Mixed::Object(Reference::built_in(table, copy)));
+        }
+    }
+    let span = object.held_by::<Span>(&INTERVAL_TABLE)?;
+    // SAFETY: the interval is timelib's.
+    let copy = unsafe { sharp_interval_clone(span.interval) };
+
+    Some(interval_object(copy, span.civil))
+}
+
+/// How two dates compare, by their instants, or none where either is no date.
+pub(crate) fn compared(one: &Reference, two: &Reference) -> Option<Ordering> {
+    let instant = |object: &Reference| {
+        let held = object.held_by::<Moment>(&TABLE).or_else(|| object.held_by::<Moment>(&IMMUTABLE_TABLE))?;
+        let time = read(held);
+
+        Some((time.timestamp, time.microsecond))
+    };
+
+    Some(instant(one)?.cmp(&instant(two)?))
 }
 
 /// What timelib reads of a time.
