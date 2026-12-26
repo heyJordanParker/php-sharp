@@ -24,6 +24,7 @@ use mago_codex::metadata::attribute::AttributeMetadata;
 use mago_codex::metadata::class_like::ClassLikeMetadata;
 use mago_codex::metadata::flags::MetadataFlags;
 use mago_codex::metadata::function_like::FunctionLikeMetadata;
+use mago_codex::metadata::property::PropertyMetadata;
 use mago_codex::metadata::shared::Shared;
 use mago_codex::reference::ReferenceOrigin;
 use mago_codex::reference::SymbolReferenceKind;
@@ -33,6 +34,7 @@ use mago_codex::symbol::SymbolIdentifier;
 use mago_codex::visibility::Visibility;
 use mago_database::file::FileId;
 use mago_names::DYNAMICALLY_ACCESSED;
+use mago_names::ENTITY_TABLE;
 use mago_names::EXPORT;
 use mago_names::PROGRAM_ENTRY;
 use mago_names::display_sharp_member;
@@ -141,7 +143,7 @@ fn collect_checkable_members(
             continue;
         }
 
-        if !property.hooks.is_empty() {
+        if !property.hooks.is_empty() || is_column(codebase, class_like_metadata, property) {
             continue;
         }
 
@@ -464,7 +466,7 @@ pub fn check_write_only_properties(
             continue;
         }
 
-        if !property.hooks.is_empty() {
+        if !property.hooks.is_empty() || is_column(context.codebase, class_like_metadata, property) {
             continue;
         }
 
@@ -496,6 +498,11 @@ pub fn check_write_only_properties(
             report_write_only_property(context, class_span, *property_name, property_span);
         }
     }
+}
+
+/// Whether `property` is a column of the entity `class`, which the database reads and fills, spec section 25.
+fn is_column(codebase: &CodebaseMetadata, class: &ClassLikeMetadata, property: &PropertyMetadata) -> bool {
+    !property.flags.is_field() && !property.flags.is_static() && class.has_attribute(codebase, word(ENTITY_TABLE))
 }
 
 /// Checks if a member (property or method) is referenced anywhere in the codebase.

@@ -1103,7 +1103,7 @@ function fill(object $receiver, string $class, string $property, mixed $value): 
  * The value of the instance property `$property` that `$class` declares on `$receiver`, a column of an entity, read as
  * `Property.get` reads it. Only the code of `Sharp.Data` calls it, which declares it with no effects.
  */
-function readColumn(object $receiver, string $class, string $property): mixed {}
+function readProperty(object $receiver, string $class, string $property): mixed {}
 
 /**
  * The value the storage of the field or auto-property `$field` that `$class` declares holds on `$receiver`, or the

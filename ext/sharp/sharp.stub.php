@@ -238,7 +238,7 @@ function write(?object $receiver, string $class, string $property, mixed $value)
 
 function fill(object $receiver, string $class, string $property, mixed $value): void {}
 
-function readColumn(object $receiver, string $class, string $property): mixed {}
+function readProperty(object $receiver, string $class, string $property): mixed {}
 
 function readField(?object $receiver, string $class, string $field): mixed {}
 
