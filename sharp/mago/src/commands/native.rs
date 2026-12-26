@@ -31,6 +31,9 @@ use crate::config::Configuration;
 use crate::error::Error;
 use crate::utils::create_orchestrator;
 
+/// The functions PHP answers from ICU. A program that names one links ICU, and no other does.
+const INTL: &str = include_str!("../../../runtime/intl/names.txt");
+
 /// How many sets of type arguments a program may use before its generics are taken to grow without end.
 const SPECIALIZATIONS: usize = 10_000;
 
@@ -57,6 +60,8 @@ impl NativeCommand {
         let orchestrator = create_orchestrator(&configuration, color_choice, false, false);
         let mut database = orchestrator.load_database(&configuration.source.workspace, true, None, None)?;
         compile_library(&mut database);
+        // Only a musl program links ICU yet, so elsewhere these functions are as PHP's without `intl`.
+        let intl = (cfg!(target_os = "linux") && names_intl(&database)).then(|| self.runtime.with_file_name("intl"));
         let mut server = Server::new(database.into_static(), decode_prelude, server_settings(&orchestrator));
         server.analyze_changed()?;
         let sources = |file: &File| {
@@ -112,10 +117,22 @@ impl NativeCommand {
         } else {
             mago_native::llvm::write_object(&program, &object)
         };
-        let linked = written.and_then(|()| mago_native::link::link(&object, &self.runtime, &system, &self.executable));
+        let linked = written
+            .and_then(|()| mago_native::link::link(&object, &self.runtime, intl.as_deref(), &system, &self.executable));
 
         Ok(linked.map_or_else(|message| refuse(&message), |()| ExitCode::SUCCESS))
     }
+}
+
+/// Whether a file of the project or of its packages names a function of [`INTL`], as code or in a string.
+fn names_intl(database: &Database<'_>) -> bool {
+    let names: Vec<&[u8]> = INTL.lines().map(str::as_bytes).collect();
+
+    database.files().filter(|file| !file.is_standard_library && file.file_type != FileType::Builtin).any(|file| {
+        let mut words = file.contents.split(|byte| !byte.is_ascii_alphanumeric() && *byte != b'_');
+
+        words.any(|word| names.iter().any(|name| word.eq_ignore_ascii_case(name)))
+    })
 }
 
 /// The standard library's classes the program names: each one the app calls a static method of or reads a member of,

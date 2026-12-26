@@ -5,6 +5,17 @@
 #include <unicode/ustring.h>
 #include <unicode/utypes.h>
 
+#ifdef SHARP_ICU_DATA
+/* A program that links musl whole has ICU's data from the file Alpine's ICU reads at run time, and no start file that
+ * defines what C++ registers its destructors with. */
+__attribute__((visibility("hidden"))) void *__dso_handle = &__dso_handle;
+
+#define TEXT_OF(name) #name
+#define TEXT(name) TEXT_OF(name)
+__asm__(".section .rodata\n.balign 16\n.globl " TEXT(U_ICUDATA_ENTRY_POINT) "\n" TEXT(U_ICUDATA_ENTRY_POINT)
+	":\n.incbin \"" SHARP_ICU_DATA "\"\n.previous\n");
+#endif
+
 static const struct {
 	void (*to_utf16)(void);
 	void (*to_utf8)(void);
