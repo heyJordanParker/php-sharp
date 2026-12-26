@@ -20,6 +20,7 @@ use crate::value::Table;
 enum Kind {
     Each,
     Filtered,
+    Branching,
     Limited,
     Infinite,
     Unrewound,
@@ -64,7 +65,7 @@ impl Held {
             Some((self.ask(b"key")?, value))
         };
         let mut found = read();
-        while self.kind == Kind::Filtered
+        while matches!(self.kind, Kind::Filtered | Kind::Branching)
             && let Some((key, value)) = &found
             && !self.accepted(value, key)
         {
@@ -117,6 +118,7 @@ impl Held {
 
 static EACH: Table = Table::built_in::<Held>();
 static FILTERED: Table = Table::built_in::<Held>();
+static BRANCHING: Table = Table::built_in::<Held>();
 static LIMITED: Table = Table::built_in::<Held>();
 static INFINITE: Table = Table::built_in::<Held>();
 static UNREWOUND: Table = Table::built_in::<Held>();
@@ -143,6 +145,18 @@ pub(crate) static FILTERED_CLASS: BuiltIn = BuiltIn {
     methods: &METHODS,
     statics: &[],
 };
+
+/// A `CallbackFilterIterator` over a `RecursiveIterator`, which filters the children it gives too.
+pub(crate) static BRANCHING_CLASS: BuiltIn = BuiltIn {
+    name: b"RecursiveCallbackFilterIterator",
+    table: &BRANCHING,
+    make: construct_branching,
+    methods: &METHODS,
+    statics: &[],
+};
+
+pub(crate) const BRANCHING_METHODS: [(&[u8], Call); 2] =
+    [(b"hasChildren", has_children), (b"getChildren", get_children)];
 
 pub(crate) static LIMITED_CLASS: BuiltIn =
     BuiltIn { name: b"LimitIterator", table: &LIMITED, make: construct_limited, methods: &METHODS, statics: &[] };
@@ -178,6 +192,7 @@ fn made(table: &'static Table, kind: Kind, arguments: *const Words, count: usize
     let name = match kind {
         Kind::Each => "IteratorIterator",
         Kind::Filtered => "CallbackFilterIterator",
+        Kind::Branching => "RecursiveCallbackFilterIterator",
         Kind::Limited => "LimitIterator",
         Kind::Infinite => "InfiniteIterator",
         Kind::Unrewound => "NoRewindIterator",
@@ -199,7 +214,7 @@ fn made(table: &'static Table, kind: Kind, arguments: *const Words, count: usize
     }
     let (mut offset, mut limit, mut accept) = (0, -1, Mixed::Null);
     match kind {
-        Kind::Filtered => accept = given.next().unwrap_or(Mixed::Null),
+        Kind::Filtered | Kind::Branching => accept = given.next().unwrap_or(Mixed::Null),
         Kind::Limited => {
             let int = |value: Option<Mixed>, or: i64| match value {
                 Some(Mixed::Int(value)) => value,
@@ -227,7 +242,9 @@ fn made(table: &'static Table, kind: Kind, arguments: *const Words, count: usize
 }
 
 fn held_of(object: &Reference) -> Option<&Held> {
-    [&EACH, &FILTERED, &LIMITED, &INFINITE, &UNREWOUND].into_iter().find_map(|table| object.held_by::<Held>(table))
+    [&EACH, &FILTERED, &BRANCHING, &LIMITED, &INFINITE, &UNREWOUND]
+        .into_iter()
+        .find_map(|table| object.held_by::<Held>(table))
 }
 
 /// Calls `answer` with what the object holds.
@@ -250,6 +267,33 @@ unsafe extern "C" fn construct_each(_: *const c_void, arguments: *const Words, c
 
 unsafe extern "C" fn construct_filtered(_: *const c_void, arguments: *const Words, count: usize) -> Words {
     made(&FILTERED, Kind::Filtered, arguments, count)
+}
+
+unsafe extern "C" fn construct_branching(_: *const c_void, arguments: *const Words, count: usize) -> Words {
+    made(&BRANCHING, Kind::Branching, arguments, count)
+}
+
+unsafe extern "C" fn has_children(_: *const c_void, arguments: *const Words, count: usize) -> Words {
+    method(arguments, count, |held| held.ask(b"hasChildren").unwrap_or(Mixed::Null))
+}
+
+unsafe extern "C" fn get_children(_: *const c_void, arguments: *const Words, count: usize) -> Words {
+    method(arguments, count, |held| {
+        let Some(children) = held.ask(b"getChildren") else {
+            return Mixed::Null;
+        };
+        let held = Held {
+            kind: Kind::Branching,
+            inner: children,
+            entry: RefCell::new(None),
+            position: Cell::new(0),
+            offset: 0,
+            limit: -1,
+            accept: held.accept.clone(),
+        };
+
+        Mixed::Object(Reference::built_in(&BRANCHING, held))
+    })
 }
 
 unsafe extern "C" fn construct_limited(_: *const c_void, arguments: *const Words, count: usize) -> Words {
