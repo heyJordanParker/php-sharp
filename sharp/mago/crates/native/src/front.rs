@@ -284,6 +284,20 @@ fn removing(element: Type) -> &'static str {
     }
 }
 
+/// What `called`, a call of `sharp_json_decode`, read. Text that is no JSON throws, as on the engine.
+fn json_decoded(body: &mut Body<'_>, called: mir::Expression) -> mir::Expression {
+    let held = body.temporary(Type::Mixed);
+    let why = mir::Expression::Runtime("sharp_json_error", Type::Text, Vec::new());
+    let thrown = mir::Expression::Exception(mir::Exception::Format, Box::new(why));
+    let read = mir::Expression::Conditional(
+        Box::new(mir::Expression::Runtime("sharp_json_failed", Type::Bool, Vec::new())),
+        Box::new(mir::Expression::Throw(Box::new(thrown), Type::Mixed)),
+        Box::new(mir::Expression::Local(held)),
+    );
+
+    mir::Expression::Then(Box::new(mir::Expression::Assign(held, Box::new(called))), Box::new(read))
+}
+
 /// The text `called`, a call of `sharp_json_encode`, wrote. A value JSON can't hold throws, as on the engine.
 fn json_written(body: &mut Body<'_>, called: mir::Expression) -> mir::Expression {
     let held = body.temporary(Type::Text);
@@ -9166,6 +9180,9 @@ impl<'program, 'check> Front<'program, 'check> {
 
             if builtin.symbol == "sharp_json_encode" {
                 return Ok(json_written(body, called));
+            }
+            if builtin.symbol == "sharp_json_decode" {
+                return Ok(json_decoded(body, called));
             }
 
             return Ok(if builtin.missing {
