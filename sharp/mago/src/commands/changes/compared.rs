@@ -91,8 +91,8 @@ impl Compared {
     }
 
     /// Each path that differs from what the watch last knew of it, with what happened to it, which the watch then knows.
-    /// A folder whose status changed is read, and gives the files and folders it gained and lost. A folder that gained
-    /// one `walked` leaves out gives nothing for it.
+    /// A folder whose status changed is read, and gives the files it gained, those of a new folder included, and the
+    /// files and folders it lost. A new folder that `walked` leaves out gives nothing.
     pub(super) fn changed(&mut self, walked: &dyn Fn(&Path, bool) -> bool) -> Vec<(PathBuf, EventKind)> {
         let mut changed = Vec::new();
         // A folder sorts before what it holds, so what it lost is known to be gone before it is compared.
@@ -227,7 +227,7 @@ mod tests {
         );
         assert_eq!(
             found(&|| std::fs::remove_dir_all(root.join("app/Till")).expect("the removal")),
-            [root.join("app/Till/Drawer.sharp")]
+            [root.join("app/Till"), root.join("app/Till/Drawer.sharp")]
         );
     }
 
