@@ -1382,6 +1382,8 @@ if ((${#named[@]} == 0)) && [[ -z $shard || $shard_index == 1 ]]; then
     add_unit 20 "sharp test in sharp/language-tests, ${modes[m]}" '' "$root" \
       check_language_tests "$m"
     ready_unit "$unit"
+    add_unit 1 "sharp test in sharp/composer, ${modes[m]}" '' "$root" check_library_tests "$m"
+    ready_unit "$unit"
   done
 fi
 
@@ -1503,10 +1505,10 @@ lay_out_install() {
   echo "$install"
 }
 
-# The standard library's own tests, sharp/composer/tests, on a copy of sharp/composer in the run's folder, since
-# sharp test writes what it compiles into the workspace's .sharp folder.
+# The standard library's own tests, sharp/composer/tests, in mode $1, on a copy of sharp/composer in a folder of its
+# own, since sharp test writes what it compiles into the workspace's .sharp folder.
 check_library_tests() {
-  local scratch="$TMPDIR/library-tests" install
+  local mode=$1 scratch="$TMPDIR/library-tests-$1" install
   rm -rf "$scratch"
   mkdir -p "$scratch"
   tar -C "$root/sharp" --exclude=.sharp -cf - composer harness | tar -C "$scratch" -xf -
@@ -1519,8 +1521,39 @@ check_library_tests() {
   mkdir -p "$libexec/library-code"
   cp -R "$build_dir/install/bin/library-code/." "$libexec/library-code"
   cp -R "$(dirname "$sharp_executable")/analysis-code/." "$libexec/library-code"
-  if ! "$install/bin/sharp" --no-version-check --colors never --workspace "$scratch/composer" test; then
-    failed+=("sharp test in sharp/composer")
+  write_mode_ini "$mode" "$scratch/ini"
+  run_project_tests sharp/composer "$scratch/ini" "$install/bin/sharp" \
+    --workspace "$scratch/composer" test
+}
+
+# The ini folder $2 holding the settings of mode $1, which the engine of every sharp a test starts reads.
+write_mode_ini() {
+  local ini=$2 words w
+  mkdir -p "$ini"
+  read -ra words <<< "${mode_options[$1]}"
+  # A mode with no setting runs without opcache, which php-http, unlike the CLI, has on by default.
+  if ((${#words[@]})); then
+    : > "$ini/mode.ini"
+  else
+    echo opcache.enable=0 > "$ini/mode.ini"
+  fi
+  for ((w = 0; w < ${#words[@]}; w++)); do
+    if [[ ${words[w]} == -d ]]; then
+      echo "${words[w + 1]}" >> "$ini/mode.ini"
+    fi
+  done
+}
+
+# Runs the `sharp test` of the project $1, with the ini folder $2, as the command after them. A test that fails or
+# crashes the engine fails the run, and so does a leak the debug engine reports.
+run_project_tests() {
+  local project=$1 ini=$2 output status=0
+  shift 2
+  output="$(PHP_INI_SCAN_DIR="$ini" SHARP_UNDER_TEST="$1" "$1" --no-version-check --colors never "${@:2}" 2>&1)" ||
+    status=$?
+  printf '%s\n' "$output"
+  if ((status != 0)) || [[ $output == *"Freeing 0x"* ]]; then
+    failed+=("sharp test in $project")
   fi
 }
 
@@ -1545,7 +1578,7 @@ own_database() {
 # the project in a folder of its own. The engine reads the mode's settings from an ini folder, which every sharp a test
 # starts inherits. A test that fails or crashes the engine fails the run, and so does a leak the debug engine reports.
 check_language_tests() {
-  local mode=$1 scratch="$TMPDIR/language-tests-$1" install words output status=0 w server
+  local mode=$1 scratch="$TMPDIR/language-tests-$1" install server
   # The modes run at the same time on the same servers, so each has a Redis database and a SQL database of its own.
   if [[ -n ${SHARP_TEST_REDIS:-} ]]; then
     export SHARP_TEST_REDIS="$SHARP_TEST_REDIS/$((mode + 1))"
@@ -1554,36 +1587,18 @@ check_language_tests() {
     own_database "SHARP_TEST_${server%:*}" "${server#*:}" "sharp_language_tests_$mode"
   done
   rm -rf "$scratch"
-  mkdir -p "$scratch/ini"
+  mkdir -p "$scratch"
   tar -C "$root/sharp" --exclude=.sharp -cf - language-tests | tar -C "$scratch" -xf -
   install=$(lay_out_install "$scratch/install")
-  read -ra words <<< "${mode_options[mode]}"
-  # A mode with no setting runs without opcache, which php-http, unlike the CLI, has on by default.
-  if ((${#words[@]})); then
-    : > "$scratch/ini/mode.ini"
-  else
-    echo opcache.enable=0 > "$scratch/ini/mode.ini"
-  fi
-  for ((w = 0; w < ${#words[@]}; w++)); do
-    if [[ ${words[w]} == -d ]]; then
-      echo "${words[w + 1]}" >> "$scratch/ini/mode.ini"
-    fi
-  done
-  output="$(PHP_INI_SCAN_DIR="$scratch/ini" SHARP_UNDER_TEST="$install/bin/sharp" \
-    "$install/bin/sharp" --no-version-check --colors never --workspace "$scratch/language-tests" test \
-    --test-timeout 300 --maximum-failed-tests 1000000 2>&1)" || status=$?
-  printf '%s\n' "$output"
-  if ((status != 0)) || [[ $output == *"Freeing 0x"* ]]; then
-    failed+=("sharp test in sharp/language-tests")
-  fi
+  write_mode_ini "$mode" "$scratch/ini"
+  run_project_tests sharp/language-tests "$scratch/ini" "$install/bin/sharp" \
+    --workspace "$scratch/language-tests" test --test-timeout 300 --maximum-failed-tests 1000000
 }
 
 if $projects; then
   add_unit 1 "sharp new web, then sharp test, in an empty folder" '' "$root" check_new_project
   ready_unit "$unit"
   add_unit 1 "a workspace of three projects under one sharp.lock" '' "$root" check_workspace
-  ready_unit "$unit"
-  add_unit 1 "sharp test in sharp/composer" '' "$root" check_library_tests
   ready_unit "$unit"
 fi
 
