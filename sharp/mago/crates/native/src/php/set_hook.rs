@@ -1,0 +1,164 @@
+//! A property with a `set` hook, which every write outside that hook calls. Its value is the property's own field, so
+//! a read takes it as it takes any other.
+
+use mago_syntax::cst::ClassLikeMember;
+use mago_syntax::cst::HookedProperty;
+use mago_syntax::cst::Modifier;
+use mago_syntax::cst::Property;
+use mago_syntax::cst::PropertyHook;
+use mago_syntax::cst::PropertyHookBody;
+use mago_syntax::cst::PropertyHookConcreteBody;
+use mago_syntax::cst::PropertyItem;
+
+use super::Body;
+use super::Field;
+use super::Front;
+use super::UNTOLD;
+use super::Unsupported;
+use crate::mir;
+use crate::mir::Type;
+
+/// What the name of a hook's function starts with, before the property's name. No method's name has a space.
+pub(super) const SET_HOOK: &[u8] = b"set hook ";
+
+fn item_name<'program>(item: &PropertyItem<'program>) -> &'program [u8] {
+    let name = match item {
+        PropertyItem::Abstract(item) => item.variable.name,
+        PropertyItem::Concrete(item) => item.variable.name,
+    };
+
+    name.strip_prefix(b"$").unwrap_or(name)
+}
+
+impl<'program> Front<'program> {
+    /// The declaration of the property, where it has hooks.
+    fn declared_hooks(&self, property: &Field<'program>) -> Option<&'program HookedProperty<'program>> {
+        let declared = self.classes.iter().position(|held| held.full == property.declared_by)?;
+
+        self.members_of(declared).into_iter().find_map(|(_, member)| match member {
+            ClassLikeMember::Property(Property::Hooked(hooked)) if item_name(&hooked.item) == property.name => {
+                Some(hooked)
+            }
+            _ => None,
+        })
+    }
+
+    /// Whether the compiler takes the hooks: a `set` with a body, on a property that no class above or below declares
+    /// again.
+    pub(super) fn takes_hooks(&self, declared: usize, hooked: &HookedProperty<'program>) -> bool {
+        let name = item_name(&hooked.item);
+        let sets = hooked.hook_list.hooks.iter().all(|hook| {
+            hook.name.value.eq_ignore_ascii_case(b"set")
+                && hook.ampersand.is_none()
+                && matches!(hook.body, PropertyHookBody::Concrete(_))
+        });
+        let holds_one = |held: usize| {
+            self.members_of(held).into_iter().any(|(_, member)| match member {
+                ClassLikeMember::Property(Property::Plain(property)) => {
+                    property.items.iter().any(|item| item_name(item) == name)
+                }
+                ClassLikeMember::Property(Property::Hooked(property)) => item_name(&property.item) == name,
+                _ => false,
+            })
+        };
+        let again = (0..self.classes.len()).any(|other| {
+            let related = self.closure(other).contains(&declared) || self.closure(declared).contains(&other);
+
+            other != declared && self.classes[other].class.is_some() && related && holds_one(other)
+        });
+
+        sets && !again && !hooked.modifiers.iter().any(Modifier::is_static) && hooked.behaviors.is_none()
+    }
+
+    /// The `set` hook that a write of the property calls, which is none inside that hook on `$this`.
+    fn set_hook(
+        &self,
+        object: &mir::Expression,
+        property: &Field<'program>,
+    ) -> Option<&'program PropertyHook<'program>> {
+        let own = matches!(object, mir::Expression::Local(mir::Local(0)));
+        // A text runs its hooks through the methods `hooks` declares.
+        if self.script || own && self.writing_hook == Some(property.name) {
+            return None;
+        }
+
+        self.declared_hooks(property)?.hook_list.hooks.iter().next()
+    }
+
+    /// The statement that writes the property: through its `set` hook, where it has one.
+    pub(super) fn property_written(
+        &mut self,
+        object: mir::Expression,
+        id: mir::ClassId,
+        index: usize,
+        property: &Field<'program>,
+        value: mir::Expression,
+    ) -> mir::Statement {
+        let declared = self.classes.iter().position(|held| held.full == property.declared_by);
+        match declared.filter(|_| self.set_hook(&object, property).is_some()) {
+            Some(declared) => {
+                let function = self.function_of(declared, &[SET_HOOK, property.name].concat());
+
+                mir::Statement::Evaluate(mir::Expression::Call(function, vec![object, value]))
+            }
+            None => {
+                let value = Box::new(self.stored(property, value));
+
+                mir::Statement::Evaluate(mir::Expression::SetField(Box::new(object), id, index, value))
+            }
+        }
+    }
+
+    /// The function `SET_HOOK` names, which takes the object and the value written.
+    pub(super) fn set_hook_function(&mut self, class: usize, name: &[u8]) -> Result<mir::Function, Unsupported> {
+        let id = self.use_class(class)?;
+        let written = name.strip_prefix(SET_HOOK).unwrap_or(name);
+        let found = self.used[id.0].properties.iter().position(|property| property.name == written);
+        let found = found.map(|index| (index, std::rc::Rc::clone(&self.used[id.0].properties[index])));
+        let Some((index, property)) = found else {
+            return Err(self.unsupported("A property the class does not declare"));
+        };
+        let hook = self.declared_hooks(&property).and_then(|hooked| hooked.hook_list.hooks.iter().next());
+        let Some((hook, PropertyHookBody::Concrete(concrete))) = hook.map(|hook| (hook, &hook.body)) else {
+            return Err(self.unsupported("A property with hooks"));
+        };
+        let mut body = Body::default();
+        let this = body.temporary((Type::Object, Some(class)));
+        body.names.insert(b"$this".to_vec(), this);
+        body.set.insert(b"$this".to_vec());
+        let mut statements = Vec::new();
+        let parameter = hook.parameter_list.as_ref().and_then(|list| list.parameters.iter().next());
+        match parameter {
+            Some(parameter) => {
+                // A hook may take more types than the property holds, which the compiler does not pass yet.
+                if let Some(hint) = &parameter.hint
+                    && self.kind(parameter, Some(hint))? != property.kind
+                {
+                    return self.refuse(parameter, "A `set` hook that takes another type than its property");
+                }
+
+                self.store(&mut body, parameter, parameter.variable.name, property.kind)?
+            }
+            None => self.store(&mut body, hook, b"$value", property.kind)?,
+        };
+
+        let outer = self.writing_hook.replace(property.name);
+        match concrete {
+            PropertyHookConcreteBody::Block(block) => {
+                for statement in block.statements.iter() {
+                    self.statement(&mut body, statement, &mut statements)?;
+                }
+            }
+            // `set => expression` writes what the expression gives.
+            PropertyHookConcreteBody::Expression(short) => {
+                let value = self.value_as(&mut body, short.expression, property.kind, UNTOLD)?;
+                let object = Box::new(mir::Expression::Local(this));
+                let value = mir::Expression::SetField(object, id, index, Box::new(self.stored(&property, value)));
+                statements.push(mir::Statement::Evaluate(value));
+            }
+        }
+        self.writing_hook = outer;
+
+        Ok(self.written(class, name, 2, body, None, statements))
+    }
+}

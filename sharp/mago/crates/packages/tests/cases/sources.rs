@@ -50,7 +50,13 @@ fn locked(folder: &Path, url: &str, h1: &str, named: Option<&str>) -> Package {
     let release = held(folder, "acme/fork", url, named).unwrap();
     let request = Request {
         project: "acme/shop".to_owned(),
-        requires: vec![Listed { name: "acme/fork".to_owned(), range: "*".to_owned(), channel: None, feature: None }],
+        requires: vec![Listed {
+            name: "acme/fork".to_owned(),
+            range: "*".to_owned(),
+            channel: None,
+            feature: None,
+            platform: None,
+        }],
         fixed: vec![("acme/fork".to_owned(), release)],
         ..Request::default()
     };

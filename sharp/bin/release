@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if (($# != 1)); then
+  echo "usage: sharp/bin/release <land run id>" >&2
+  exit 2
+fi
+land=$1
+root="$(cd "$(dirname "$0")/../.." && pwd)"
+cd "$root"
+
+commit=$(sharp/bin/network gh api "repos/{owner}/{repo}/actions/runs/$land" --jq 'select(
+  .path == ".github/workflows/sharp.yml" and .conclusion == "success" and (.head_branch | startswith("land/")))
+  | .head_sha')
+if [[ -z $commit ]]; then
+  echo "Run $land is not a passed land run of sharp.yml, so there is nothing to release." >&2
+  exit 1
+fi
+sharp/bin/network git fetch --quiet --no-tags origin master "$commit"
+if ! git merge-base --is-ancestor "$commit" refs/remotes/origin/master; then
+  echo "Run $land checked $commit, which master doesn't hold." >&2
+  exit 1
+fi
+sharp/bin/network git push --quiet origin "$commit:refs/heads/release/$land"
+gh workflow run release.yml --ref master -f "land=$land"

@@ -3109,18 +3109,44 @@ static void sharp_key_by(zend_execute_data *execute_data, zend_array *elements, 
 	RETURN_COPY_VALUE(&map);
 }
 
+/* The operator <=> the class declares, or NULL. */
+static zend_function *sharp_ordering_operator(zend_class_entry *ce)
+{
+	/* A class with exact names keys its methods as written, spec section 24, and any other in lowercase. */
+	return (ce->sharp_flags & SHARP_CLASS_EXACT_NAMES)
+		? zend_hash_str_find_ptr(&ce->function_table, ZEND_STRL("op_Comparison"))
+		: zend_hash_str_find_ptr(&ce->function_table, ZEND_STRL("op_comparison"));
+}
+
+/* Calls the operator <=> on two objects, and gives -1, 0 or 1. A call that throws leaves the exception for the caller
+ * to throw. */
+static int sharp_call_ordering(zend_function *operator, zval *left, zval *right)
+{
+	zval operands[2], result;
+	ZVAL_COPY_VALUE(&operands[0], left);
+	ZVAL_COPY_VALUE(&operands[1], right);
+	ZVAL_UNDEF(&result);
+	zend_call_known_function(operator, NULL, operator->common.scope, &result, 2, operands, NULL);
+	int order = Z_TYPE(result) == IS_LONG ? ZEND_NORMALIZE_BOOL(Z_LVAL(result)) : 0;
+	zval_ptr_dtor(&result);
+
+	return order;
+}
+
 /* Orders two keys as PHP#'s < on two keys of the key type does, spec sections 12 and 19, -1, 0 or 1. A null key sorts
  * before every other key, as Kotlin's sortedBy puts it, since PHP's <=> compares null with a number as two bools, which
  * is no order. `order` is what the bridge passes for the key type: the operator <=> the checker chose for it, a list of
- * one order per element for a tuple key, or NULL. Two tuples order element by element, as Rust orders tuples, two other
- * keys by the operator, two strings by their bytes, and the rest as PHP's <=> does. A call that throws leaves the
+ * one order per element for a tuple key, or NULL, as where a member's own body calls the engine. Two tuples order
+ * element by element, as Rust orders tuples, two other keys by the operator, two objects of no passed operator by the
+ * one their class declares, two strings by their bytes, and the rest as PHP's <=> does. A call that throws leaves the
  * exception for the caller to throw. */
 static int sharp_order_keys(zval *left, zval *right, zval *order)
 {
 	if (Z_TYPE_P(left) == IS_NULL || Z_TYPE_P(right) == IS_NULL) {
 		return (Z_TYPE_P(left) != IS_NULL) - (Z_TYPE_P(right) != IS_NULL);
 	}
-	if (Z_TYPE_P(left) == IS_ARRAY && Z_TYPE_P(right) == IS_ARRAY) {
+	bool compound = Z_TYPE_P(left) >= IS_ARRAY;
+	if (compound && Z_TYPE_P(left) == IS_ARRAY && Z_TYPE_P(right) == IS_ARRAY) {
 		HashTable *orders = order && Z_TYPE_P(order) == IS_ARRAY ? Z_ARRVAL_P(order) : NULL;
 		uint32_t left_count = zend_hash_num_elements(Z_ARRVAL_P(left));
 		uint32_t right_count = zend_hash_num_elements(Z_ARRVAL_P(right));
@@ -3135,14 +3161,13 @@ static int sharp_order_keys(zval *left, zval *right, zval *order)
 		return ZEND_THREEWAY_COMPARE(left_count, right_count);
 	}
 	if (order && Z_TYPE_P(order) == IS_OBJECT) {
-		zend_function *operator = (zend_function *) zend_get_closure_method_def(Z_OBJ_P(order));
-		zval keys[2], result;
-		ZVAL_COPY_VALUE(&keys[0], left);
-		ZVAL_COPY_VALUE(&keys[1], right);
-		ZVAL_UNDEF(&result);
-		zend_call_known_function(operator, NULL, operator->common.scope, &result, 2, keys, NULL);
-
-		return Z_TYPE(result) == IS_LONG ? ZEND_NORMALIZE_BOOL(Z_LVAL(result)) : 0;
+		return sharp_call_ordering((zend_function *) zend_get_closure_method_def(Z_OBJ_P(order)), left, right);
+	}
+	if (compound && Z_TYPE_P(left) == IS_OBJECT) {
+		zend_function *operator = sharp_ordering_operator(Z_OBJCE_P(left));
+		if (operator) {
+			return sharp_call_ordering(operator, left, right);
+		}
 	}
 	if (Z_TYPE_P(left) == IS_STRING && Z_TYPE_P(right) == IS_STRING) {
 		return ZEND_NORMALIZE_BOOL(zend_binary_zval_strcmp(left, right));
@@ -13092,24 +13117,13 @@ static int sharp_compare_values(zval *left, zval *right)
 	}
 	if (Z_TYPE_P(left) == IS_OBJECT) {
 		zend_class_entry *ce = Z_OBJCE_P(left);
-		/* A class with exact names keys its methods as written, spec section 24, and any other in lowercase. */
-		zend_function *operator = (ce->sharp_flags & SHARP_CLASS_EXACT_NAMES)
-			? zend_hash_str_find_ptr(&ce->function_table, ZEND_STRL("op_Comparison"))
-			: zend_hash_str_find_ptr(&ce->function_table, ZEND_STRL("op_comparison"));
+		zend_function *operator = sharp_ordering_operator(ce);
 		if (!operator) {
 			sharp_throw_argument(NULL, "%s declares no operator <=>, so it has no order: give the collection a comparison",
 				ZSTR_VAL(ce->name));
 			return 0;
 		}
-		zval operands[2], result;
-		ZVAL_COPY_VALUE(&operands[0], left);
-		ZVAL_COPY_VALUE(&operands[1], right);
-		ZVAL_UNDEF(&result);
-		zend_call_known_function(operator, NULL, operator->common.scope, &result, 2, operands, NULL);
-		int order = Z_TYPE(result) == IS_LONG ? ZEND_NORMALIZE_BOOL(Z_LVAL(result)) : 0;
-		zval_ptr_dtor(&result);
-
-		return order;
+		return sharp_call_ordering(operator, left, right);
 	}
 	if (Z_TYPE_P(left) == IS_STRING && Z_TYPE_P(right) == IS_STRING) {
 		return ZEND_NORMALIZE_BOOL(zend_binary_zval_strcmp(left, right));

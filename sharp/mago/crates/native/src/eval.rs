@@ -25,6 +25,7 @@ use sharp_runtime::names::Member;
 use sharp_runtime::names::Slot;
 use sharp_runtime::names::Visibility;
 use sharp_runtime::names::Words;
+use sharp_runtime::statics;
 use sharp_runtime::throw;
 use sharp_runtime::value::Text;
 
@@ -35,6 +36,7 @@ use crate::mir::Program;
 use crate::mir::Type;
 use crate::php;
 use crate::php::Declaring;
+use crate::php::Made;
 use crate::php::Script;
 
 /// Runs `text` as PHP's `eval` does, writes what it prints to `output`, and gives what it returns.
@@ -174,7 +176,21 @@ fn visibility_of(number: u8) -> Visibility {
 
 fn prepare(script: Script) -> Result<Rc<Prepared>, String> {
     library::declare();
-    let Script { classes, functions, declared, made, interfaces, traits, listed, methods, variables, shared, caught } =
+    let Script {
+        classes,
+        functions,
+        declared,
+        made,
+        interfaces,
+        traits,
+        listed,
+        methods,
+        variables,
+        shared,
+        caught,
+        later,
+        later_functions,
+    } =
         script;
     let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
     let mut prepared = Prepared::new(&program)?;
@@ -184,6 +200,8 @@ fn prepare(script: Script) -> Result<Rc<Prepared>, String> {
     for (name, above) in &interfaces {
         names::declare_interface(name, above);
     }
+    let (then, made): (Vec<_>, Vec<_>) = made.into_iter().partition(|one| later.contains(&one.0));
+    let (then_methods, methods): (Vec<_>, Vec<_>) = methods.into_iter().partition(|one| later.contains(&one.class));
     for (class, _, parent, above) in &made {
         if let (Some(identity), Some(held)) = (identities.get_mut(class.0), program.classes.get(class.0)) {
             *identity = names::declare_interpreted(&held.name, parent, above);
@@ -207,13 +225,83 @@ fn prepare(script: Script) -> Result<Rc<Prepared>, String> {
     }
     let prepared = Rc::new(prepared);
     declare(&prepared, declared);
+    declare_classes(&prepared, &program, made, methods);
+    if !later.is_empty() || !later_functions.is_empty() {
+        let classes = declared_later(Rc::clone(&prepared), program, later, then, then_methods);
+        prepared.declares(declared_functions(Rc::clone(&prepared), later_functions, classes));
+    }
+
+    Ok(prepared)
+}
+
+/// What declares each function written inside another statement, whose numbers follow those of `classes`.
+fn declared_functions(
+    prepared: Rc<Prepared>,
+    functions: Vec<(Vec<u8>, FunctionId)>,
+    (count, classes): (usize, crate::interpret::Later),
+) -> crate::interpret::Later {
+    let declared = RefCell::new(HashSet::default());
+
+    Box::new(move |at| {
+        let Some(function) = at.checked_sub(count) else {
+            return classes(at);
+        };
+        let (name, id) = functions.get(function)?;
+        if !declared.borrow_mut().insert(function) {
+            let shown = String::from_utf8_lossy(name);
+            let message = format!("Cannot redeclare function {shown}()");
+            assert!(names::raise(b"error", &message), "{message}");
+
+            return None;
+        }
+        declare(&prepared, vec![(name.clone(), *id)]);
+
+        None
+    })
+}
+
+/// What declares each class of `later` when its statement runs.
+fn declared_later(
+    prepared: Rc<Prepared>,
+    program: Program,
+    later: Vec<mir::ClassId>,
+    made: Vec<Made>,
+    methods: Vec<Declaring>,
+) -> (usize, crate::interpret::Later) {
+    let count = later.len();
+    let declared = RefCell::new(HashSet::default());
+
+    let declare: crate::interpret::Later = Box::new(move |at| {
+        let class = *later.get(at)?;
+        let held = program.classes.get(class.0)?;
+        let (_, _, parent, above) = made.iter().find(|one| one.0 == class)?;
+        if !declared.borrow_mut().insert(at) {
+            let name = String::from_utf8_lossy(&held.name);
+            let message = format!("Cannot declare class {name}, because the name is already in use");
+            assert!(names::raise(b"error", &message), "{message}");
+
+            return None;
+        }
+        let identity = names::declare_interpreted(&held.name, parent, above);
+        names::declare_slots(&held.name, slots(held));
+        let own = made.iter().filter(|one| one.0 == class).cloned().collect();
+        let written = methods.iter().filter(|one| one.class == class).cloned().collect();
+        declare_classes(&prepared, &program, own, written);
+
+        Some((class.0, identity))
+    });
+
+    (count, declare)
+}
+
+fn declare_classes(prepared: &Rc<Prepared>, program: &Program, made: Vec<Made>, methods: Vec<Declaring>) {
     for (class, constructor, ..) in made {
         let Some(held) = program.classes.get(class.0) else {
             continue;
         };
         if let Some(constructor) = constructor {
             let maker = Maker {
-                prepared: Rc::clone(&prepared),
+                prepared: Rc::clone(prepared),
                 class: class.0,
                 fields: held.fields.len(),
                 constructor: constructor.0,
@@ -225,12 +313,10 @@ fn prepare(script: Script) -> Result<Rc<Prepared>, String> {
         let Some(held) = program.classes.get(class.0) else {
             continue;
         };
-        let declared = Declared { prepared: Rc::clone(&prepared), function: function.0 };
+        let declared = Declared { prepared: Rc::clone(prepared), function: function.0 };
         let visibility = visibility_of(visibility);
         names::declare_method(&held.name, &name, run_declared, kept(declared), visibility, &declared_by, instance);
     }
-
-    Ok(prepared)
 }
 
 fn script_run(script: Script, output: &mut impl Write) -> Result<(Rc<Prepared>, Mixed), String> {
@@ -254,7 +340,12 @@ thread_local! {
 ///
 /// Returns the first construct that is not interpreted yet, or what ended the file early.
 pub fn include(path: &Path, once: bool, output: &mut impl Write) -> Result<Option<Mixed>, Box<dyn std::error::Error>> {
-    included(path, once, |prepared| prepared.evaluate(output))
+    // The file is the script, whose top-level variables are its globals.
+    let before = statics::sharp_script_scope();
+    let ran = included(path, once, |prepared| prepared.evaluate(output));
+    let _ = statics::in_function(!before);
+
+    ran
 }
 
 fn included(

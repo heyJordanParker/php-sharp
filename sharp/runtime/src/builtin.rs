@@ -157,6 +157,8 @@ mod text {
     use crate::mbstring;
     use crate::mixed::Mixed;
     use crate::network;
+    use crate::normalizer;
+    use crate::number;
     use crate::pack;
     use crate::pcre;
     use crate::string;
@@ -426,6 +428,37 @@ mod text {
     }
 
     #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_ltrim_characters(text: Taken, characters: Taken) -> Text {
+        Text::new(quietly(|warn| string::ltrim(&text, Some(&characters), warn).to_vec()))
+    }
+
+    /// PHP's `str_split`: each byte of the text.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_str_split(text: Taken) -> List<Text> {
+        texts(text.chunks(1))
+    }
+
+    /// PHP's `intval` of a text written in `base`.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_intval_base(text: Taken, base: i64) -> i64 {
+        number::intval(&text, base)
+    }
+
+    /// The bytes, or null where PHP gives `false`.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_hex2bin(text: Taken) -> Option<Text> {
+        string::hex2bin(&text).map(Text::new)
+    }
+
+    /// The normalized text, or null where PHP gives `false`.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_normalizer_normalize(text: Taken, form: i64) -> Option<Text> {
+        let normalized = normalizer::normalizer_normalize(&text, form).ok().flatten();
+
+        normalized.map(|text| Text::new(text.into_owned()))
+    }
+
+    #[unsafe(no_mangle)]
     pub extern "C" fn sharp_rtrim(text: Taken, characters: Taken) -> Text {
         Text::new(quietly(|warn| string::rtrim(&text, Some(&characters), warn).to_vec()))
     }
@@ -557,6 +590,30 @@ mod text {
         let parts = quietly(|warn| pcre::preg_split(&pattern, &subject, warn));
 
         parts.ok().map(texts)
+    }
+
+    thread_local! {
+        /// How many matches the thread's last `sharp_preg_replace_counted` replaced.
+        static REPLACED: Cell<i64> = const { Cell::new(0) };
+    }
+
+    /// The text with each match replaced, or null where PHP gives `null`.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_preg_replace_counted(
+        pattern: Taken,
+        replacement: Taken,
+        subject: Taken,
+        limit: i64,
+    ) -> Option<Text> {
+        let replaced = quietly(|warn| pcre::preg_replace(&pattern, &replacement, &subject, limit, warn)).ok();
+        REPLACED.set(replaced.as_ref().map_or(0, |(_, count)| *count));
+
+        replaced.map(|(text, _)| Text::new(text))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_preg_replaced() -> i64 {
+        REPLACED.get()
     }
 
     /// A record's fields. The caller has checked that it is one, so no field is null.

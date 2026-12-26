@@ -5,6 +5,7 @@ edition = "2024"
 publish = false
 
 [dependencies]
+rusqlite = { version = "0.44", features = ["bundled"] }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 tokio = { version = "1", default-features = false, features = ["macros", "net", "rt-multi-thread"] }
 

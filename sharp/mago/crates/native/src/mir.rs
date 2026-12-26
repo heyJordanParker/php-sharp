@@ -297,7 +297,15 @@ pub enum Statement {
     Start(Local),
     /// Runs the paused body the local holds to its next value, or to its end.
     Resume(Local),
+    /// Where a text's `goto` of the name goes on.
+    Label(Vec<u8>),
+    /// Goes on at the label of the name, in the same function of a text.
+    Goto(Vec<u8>),
+    /// Where the statement after it is written, which what that statement throws says.
+    Line(Site),
     Set(Local, Expression),
+    /// The locals of a PHP function or script that are the globals of these names, until it returns.
+    Global(Vec<(Vec<u8>, Local)>),
     /// Runs an expression for what it does, such as a call, and drops its value.
     Evaluate(Expression),
     /// Writes the parts to standard output, then a newline.
