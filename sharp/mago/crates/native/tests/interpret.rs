@@ -8175,3 +8175,103 @@ fn a_text_writes_dates_as_php_writes_them() -> Result<(), Box<dyn std::error::Er
 
     Ok(())
 }
+
+/// What PHP 8.5 prints for the same code.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_text_leaves_out_a_property_that_holds_nothing_yet() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Made
+{
+    public static function run(string $code): int
+    {
+        eval($code);
+        return 0;
+    }
+}
+";
+    let text = br#"class Sparse
+{
+    public int $n;
+    public ?string $s;
+    public $u;
+    public int $k = 3;
+    public array $a;
+    public \stdClass $o;
+    public string $t;
+    public ?Sparse $next;
+    public function each(): string { $seen = ''; foreach ($this as $k => $v) { $seen .= "$k;"; } return $seen; }
+    public function write(): void { $this->s = null; }
+}
+$a = new Sparse();
+$seen = $a->each() . implode(',', array_keys(get_object_vars($a))) . ' ' . serialize($a);
+$seen .= ' ' . var_export($a, true) . print_r($a, true) . implode(',', array_keys((array) $a));
+ob_start();
+var_dump($a);
+$seen .= preg_replace('/#\d+/', '', ob_get_clean());
+$a->write();
+$seen .= $a->each() . serialize($a);
+foreach ($a as $k => $v) {
+    $seen .= "$k;";
+    if ($k === 'u') { $a->t = 'now'; }
+}
+echo $seen;
+"#;
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(text.to_vec())]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"run", 1)?;
+    functions.insert(0, printing(call));
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+
+    assert_eq!(compiled(&program)?, "u;k;u,k O:6:\"Sparse\":2:{s:1:\"u\";N;s:1:\"k\";i:3;} \\Sparse::__set_state(array(\n   'u' => NULL,\n   'k' => 3,\n))Sparse Object\n(\n    [u] => \n    [k] => 3\n)\nu,kobject(Sparse) (2) {\n  [\"n\"]=>\n  uninitialized(int)\n  [\"s\"]=>\n  uninitialized(?string)\n  [\"u\"]=>\n  NULL\n  [\"k\"]=>\n  int(3)\n  [\"a\"]=>\n  uninitialized(array)\n  [\"o\"]=>\n  uninitialized(stdClass)\n  [\"t\"]=>\n  uninitialized(string)\n  [\"next\"]=>\n  uninitialized(?Sparse)\n}\ns;u;k;O:6:\"Sparse\":3:{s:1:\"s\";N;s:1:\"u\";N;s:1:\"k\";i:3;}s;u;k;t;");
+
+    Ok(())
+}
+
+/// The line PHP 8.5 prints for the same code.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_package_makes_an_object_of_a_class_a_value_names() -> Result<(), Box<dyn std::error::Error>> {
+    let source: &[u8] = b"<?php
+
+class Tag
+{
+    public function __construct(public string $name = 'none') {}
+}
+
+class Made
+{
+    public static function run(int $turns): string
+    {
+        $class = 'Tag';
+        $one = new $class('a');
+        $two = new $one();
+        $three = new ('T' . 'ag')('c');
+        try {
+            $bad = new $turns();
+        } catch (Error $error) {
+            return $one->name . $two->name . $three->name . ' ' . $error->getMessage();
+        }
+
+        return 'made';
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![Expression::Int(7)]);
+    let main = Function {
+        name: b"App\\Commands::main".to_vec(),
+        parameters: 0,
+        locals: Vec::new(),
+        returns: Some(Type::Int),
+        asynchronous: false,
+        yields: None,
+        body: vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(Expression::Int(0)))],
+    };
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"run", 1)?;
+    functions.insert(0, main);
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "anonec Class name must be a valid object or a string\n");
+
+    Ok(())
+}
