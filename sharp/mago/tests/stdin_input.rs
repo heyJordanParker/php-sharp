@@ -239,6 +239,14 @@ fn a_stdin_check_writes_nothing_of_its_content() {
 
 /// A PHP# project of one wrong type no write touches, a price, and a cart that reads the price, already built.
 fn built_shop() -> tempfile::TempDir {
+    let shop = unbuilt_shop();
+    process::output(Command::new(sharp_bin()).arg("--workspace").arg(shop.path()).arg("build")).expect("sharp builds");
+
+    shop
+}
+
+/// The project of [`built_shop`], as a new clone holds it, with no build run in it.
+fn unbuilt_shop() -> tempfile::TempDir {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
     std::fs::create_dir(root.join("app")).unwrap();
@@ -258,7 +266,6 @@ fn built_shop() -> tempfile::TempDir {
     for (name, contents) in files {
         std::fs::write(root.join(name), contents).unwrap();
     }
-    process::output(Command::new(sharp_bin()).arg("--workspace").arg(root).arg("build")).expect("sharp builds");
 
     directory
 }
@@ -276,6 +283,23 @@ fn a_pending_text_prints_the_errors_it_adds_to_other_files() {
 
     assert!(stdout.contains("non-existent-method") && stdout.contains("Cart.sharp"), "{stdout}");
     assert!(!stdout.contains("Bad.sharp"), "{stdout}");
+}
+
+/// The first check in a project no build ran in prints what a check after a build prints, and so does the next one.
+#[test]
+fn a_pending_text_in_a_new_clone_prints_only_the_errors_it_adds_to_other_files() {
+    if !can_run_sharp() {
+        return;
+    }
+    let shop = unbuilt_shop();
+    let renamed = "namespace App;\n\npublic class Price\n{\n    public int amount() => 1;\n}\n";
+
+    for check in ["first", "second"] {
+        let (_, stdout) = run_sharp_stdin(shop.path(), "app/Price.sharp", renamed);
+
+        assert!(stdout.contains("non-existent-method") && stdout.contains("Cart.sharp"), "{check}: {stdout}");
+        assert!(!stdout.contains("Bad.sharp"), "{check}: {stdout}");
+    }
 }
 
 /// A file that is not saved yet prints what it prints once it is saved.
