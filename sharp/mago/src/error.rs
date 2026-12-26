@@ -186,6 +186,9 @@ pub enum Error {
     /// `sharp format` couldn't move `mago.toml`'s settings into the project's `sharp.toml`, and this line says why.
     SharpToml(String),
 
+    /// The project's workspace can't be read, and this line says why.
+    Workspace(String),
+
     /// Failed to read the standard input, which a command reads as a file's contents.
     ReadingStdin(std::io::Error),
 
@@ -293,7 +296,7 @@ impl std::fmt::Display for Error {
             Self::Dialoguer(error) => write!(f, "Failed to interact with the user: {error}"),
             Self::WritingConfiguration(error) => write!(f, "Failed to write the configuration file: {error}"),
             Self::ReadingComposerJson(error) => write!(f, "Failed to read the `composer.json` file: {error}"),
-            Self::MagoTomlKeyDeleted(line) | Self::SharpToml(line) => write!(f, "{line}"),
+            Self::MagoTomlKeyDeleted(line) | Self::SharpToml(line) | Self::Workspace(line) => write!(f, "{line}"),
             Self::ParsingComposerJson(error) => write!(f, "Failed to parse the `composer.json` file: {error}"),
             Self::ReadingStdin(error) => write!(f, "Failed to read the standard input: {error}"),
             Self::RunningGit { command, source } if source.kind() == std::io::ErrorKind::NotFound => {

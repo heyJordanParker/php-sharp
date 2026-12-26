@@ -92,7 +92,8 @@ impl ShowCommand {
     /// # Errors
     ///
     /// Returns the error of loading or analyzing the project.
-    pub fn execute(self, configuration: Configuration, color_choice: ColorChoice) -> Result<ExitCode, Error> {
+    pub fn execute(self, mut configuration: Configuration, color_choice: ColorChoice) -> Result<ExitCode, Error> {
+        configuration.include_every_use()?;
         let orchestrator = whole_workspace(&configuration, color_choice, false)?;
         let mut server = restored_server(&configuration, &orchestrator, None)?;
         server.keep_restored_analysis();

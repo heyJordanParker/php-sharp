@@ -111,7 +111,9 @@ struct Import {
 
 impl MoveCommand {
     /// Moves the classes the name names into the target namespace and rewrites every file that names them.
-    pub fn execute(self, configuration: Configuration, color_choice: ColorChoice) -> Result<ExitCode, Error> {
+    pub fn execute(self, mut configuration: Configuration, color_choice: ColorChoice) -> Result<ExitCode, Error> {
+        let tests = configuration.test_paths.clone();
+        configuration.include_every_use()?;
         let mut project = Project::load(&configuration, color_choice)?;
         let files: Vec<Arc<File>> = project.server.database().files().filter(|file| file.file_type.is_host()).collect();
         // A class's name never depends on how names resolve, so a first read finds every class, which the second
@@ -169,8 +171,9 @@ impl MoveCommand {
             clashes.extend(import_clashes(source, &rebound, &needed, &relative(workspace, &path)));
             let edits = edits(source, namespace, &declared, &moved, renamed, &needed);
             let rewritten = apply(&contents, &edits);
+            let is_test = tests.iter().any(|folder| path.starts_with(workspace.join(folder)));
             let destination =
-                if moves { Some(destination(workspace, &path, source, &target, &mut manifests)?) } else { None };
+                if moves { destination(workspace, &path, source, &target, is_test, &mut manifests)? } else { None };
             if let Some(destination) = &destination
                 && destination.exists()
             {
@@ -771,14 +774,15 @@ fn string_mentions(
 
 /// Where the file at `path`, whose folder is its namespace's, goes in `target`'s folder: both folders come from the
 /// PSR-4 map of the file's nearest `composer.json`, longest prefix first, as Composer resolves a namespace, spec section
-/// 5.
+/// 5. A test of a namespace declares it from the test folder, so it has no place to go and stays, which gives `None`.
 fn destination(
     workspace: &Path,
     path: &Path,
     source: &Source,
     target: &str,
+    is_test: bool,
     manifests: &mut Manifests,
-) -> Result<PathBuf, Error> {
+) -> Result<Option<PathBuf>, Error> {
     let namespace = dotted(source.namespace.as_ref().map_or("", |(namespace, _)| namespace.as_str()));
     let directory = path.parent().map(Path::to_path_buf).unwrap_or_default();
     let Some(manifest) = nearest_manifest(&directory, manifests) else {
@@ -788,6 +792,10 @@ fn destination(
         )));
     };
     if !manifest.namespace_folders(&namespace).contains(&directory) {
+        if is_test {
+            return Ok(None);
+        }
+
         return Err(Error::InvalidArgument(format!(
             "`{}` sits outside the folder `{}` maps its namespace `{namespace}` to, so `mago move` can't tell where its namespace's folder is.",
             path.display(),
@@ -803,7 +811,7 @@ fn destination(
         )));
     };
 
-    Ok(folder.join(path.file_name().unwrap_or_default()))
+    Ok(Some(folder.join(path.file_name().unwrap_or_default())))
 }
 
 /// Deletes `folder` when the move left it empty, and each folder above it that its deletion empties, up to the
