@@ -23,6 +23,7 @@ use crate::classes::directory;
 use crate::classes::dual_iterator;
 use crate::classes::fiber;
 use crate::classes::fixed_array;
+use crate::classes::hash_context;
 use crate::classes::heap;
 use crate::classes::linked_list;
 use crate::classes::object_storage;
@@ -348,6 +349,7 @@ static NAMES: LazyLock<RwLock<Names>> = LazyLock::new(|| {
     names.classes.entry(folded(reflection_class::OBJECT_CLASS.name)).or_default().parent =
         folded(reflection_class::CLASS.name);
     names.declare_built_in(&sensitive_parameter_value::CLASS);
+    names.declare_built_in(&hash_context::CLASS);
     names.declare_built_in(&reflection_function::CLASS);
     names.declare_built_in(&reflection_property::CLASS);
     let walked: [(&BuiltIn, &[u8]); 2] =
