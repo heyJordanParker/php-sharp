@@ -63,6 +63,7 @@ pub mod record;
 pub mod resource;
 pub mod scan;
 pub mod shared;
+pub mod signal;
 pub mod sort;
 pub mod statics;
 pub mod stream;
