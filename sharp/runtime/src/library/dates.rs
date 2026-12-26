@@ -7,6 +7,7 @@ use super::bytes;
 use super::int;
 use super::written;
 use crate::clock;
+use crate::console;
 use crate::date;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
@@ -18,6 +19,15 @@ use crate::value::Text;
 const NUMBERED: &[u8] = b"djNwzWmntLyYoBghHGisIZU";
 
 pub(super) const DATES: &[(&str, Function)] = &[
+    ("date_parse(string $datetime)", |a| Ok(Mixed::Array(date::parse(None, &bytes(at(a, 0)))))),
+    ("date_parse_from_format(string $format, path $datetime)", |a| {
+        Ok(Mixed::Array(date::parse(Some(&bytes(at(a, 0))), &bytes(at(a, 1)))))
+    }),
+    ("flush()", |_| {
+        console::flush();
+
+        Ok(Mixed::Null)
+    }),
     ("date(string $format, ?int $timestamp=)", |a| Ok(written(date::date(&bytes(at(a, 0)), timestamp(a, 1))))),
     ("idate(string $format, ?int $timestamp=)", idate),
     ("getdate(?int $timestamp=)", getdate),
