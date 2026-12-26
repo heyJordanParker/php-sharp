@@ -127,6 +127,13 @@ impl Translator<'_, '_> {
                 if let Some(from) = from {
                     lines.push(format!("(declare-const this {lean})"));
                     lines.push(format!("(assert ((_ is {}) this))", machine.constructor(from)));
+                    let fields = machine.cases().filter(|case| case.item.name().value == from).flat_map(case_fields);
+                    for (field, hint) in fields {
+                        let accessor = names::member(&machine.constructor(from), field);
+                        if let Some(valid) = body.valid(hint, &format!("({accessor} this)")) {
+                            lines.push(format!("(assert {valid})"));
+                        }
+                    }
                     for (held, _) in machine.invariants.iter().filter(|(_, held)| held.as_bytes() == from) {
                         let held_claim = claim_of(&names::member(lean, held.name.value));
                         lines.push(format!("(assert (= ({held_claim} this) (ok true)))"));
