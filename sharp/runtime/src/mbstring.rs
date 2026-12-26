@@ -15,6 +15,7 @@ use memchr::memchr_iter;
 use memchr::memmem;
 
 use crate::Warn;
+use crate::ini;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
 use crate::mixed::text_of;
@@ -124,7 +125,6 @@ struct Settings {
     internal: Option<&'static Encoding>,
     mode: c_uint,
     substitute: u32,
-    language: Option<&'static str>,
     output: Option<&'static [u8]>,
 }
 
@@ -135,7 +135,6 @@ thread_local! {
                 internal: None,
                 mode: SUBSTITUTE_CHAR,
                 substitute: '?' as u32,
-                language: None,
                 output: None,
             })
         };
@@ -1711,10 +1710,22 @@ const LANGUAGES: [(&str, &str, &str); 12] = [
     ("neutral", "neutral", ""),
 ];
 
-/// PHP's `mb_language` with no name.
+/// The language of a name, a short name or another name, as libmbfl looks one up.
+fn language(name: &[u8]) -> Option<&'static str> {
+    let is = |held: &str| !held.is_empty() && name.eq_ignore_ascii_case(held.as_bytes());
+
+    LANGUAGES
+        .iter()
+        .find(|held| is(held.0))
+        .or_else(|| LANGUAGES.iter().find(|held| is(held.1)))
+        .or_else(|| LANGUAGES.iter().find(|held| is(held.2)))
+        .map(|held| held.0)
+}
+
+/// PHP's `mb_language` with no name, which `mbstring.language` holds.
 #[must_use]
 pub fn mb_language() -> &'static str {
-    settings().language.unwrap_or("neutral")
+    ini::ini_get(b"mbstring.language").and_then(|name| language(&name)).unwrap_or("neutral")
 }
 
 /// PHP's `mb_language` with a name, which sets it.
@@ -1723,19 +1734,14 @@ pub fn mb_language() -> &'static str {
 ///
 /// Returns PHP's `ValueError` for a language PHP does not know.
 pub fn mb_set_language(name: &[u8]) -> Result<(), ValueError> {
-    let is = |held: &str| !held.is_empty() && name.eq_ignore_ascii_case(held.as_bytes());
-    let found = LANGUAGES
-        .iter()
-        .find(|held| is(held.0))
-        .or_else(|| LANGUAGES.iter().find(|held| is(held.1)))
-        .or_else(|| LANGUAGES.iter().find(|held| is(held.2)));
-    let Some(&(language, _, _)) = found else {
+    if language(name).is_none() {
         return Err(ValueError(format!(
             "mb_language(): Argument #1 ($language) must be a valid language, \"{}\" given",
             printed(name)
         )));
-    };
-    SETTINGS.set(Settings { language: Some(language), ..settings() });
+    }
+    // The setting holds every language libmbfl knows, so none is refused here.
+    let _held = ini::ini_set(b"mbstring.language", name);
 
     Ok(())
 }
