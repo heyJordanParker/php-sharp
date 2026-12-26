@@ -1271,6 +1271,53 @@ fi
 echo "The native program's 1,000,000 cycles held $memory MB."
 }
 
+attributes() {
+# A program that reads the attributes written on its own class and method.
+cd "$project"
+"$sharp" new console attributes-app
+cd attributes-app
+cat > app/Label.sharp <<'SHARP'
+namespace App;
+
+[Attribute(Attribute.TARGET_CLASS | Attribute.TARGET_METHOD)]
+internal class Label
+{
+    public Label(public string text { get; }) {}
+}
+SHARP
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+
+[Label("commands")]
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    [Label("main")]
+    public void main()
+    {
+        for (const label of typeof(Commands).attributes<Label>()) {
+            this.console.writeLine(label.text);
+        }
+        const method = typeof(Commands).method("main") ?? throw new ArgumentOutOfRangeException("name", "main");
+        for (const label of method.attributes<Label>()) {
+            this.console.writeLine(label.text);
+        }
+        this.console.writeLine(`${method.attributeData<Label>()[0].arguments == ["main"]}`);
+    }
+}
+SHARP
+"$sharp" debug native "$project/attributed" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+diff <("$project/attributed") - <<'OUTPUT'
+commands
+main
+true
+OUTPUT
+echo "The native program's own attributes read as expected."
+}
+
 web() {
 mkdir -p "$project/web/app"
 cd "$project/web"
@@ -6764,7 +6811,7 @@ jobs="$("$root/sharp/bin/jobs")"
 mkfifo "$project/slots"
 exec 9<> "$project/slots"
 for ((slot = 0; slot < jobs; slot++)); do echo >&9; done
-sections=(tested causes commands tasks cycles web timeouts budgets inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers members json collections parse getters accessors objects hashed cases gstat named variants library indexer yield paused closing closed headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving)
+sections=(tested causes commands tasks cycles attributes web timeouts budgets inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers members json collections parse getters accessors objects hashed cases gstat named variants library indexer yield paused closing closed headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving)
 pids=()
 for section in "${sections[@]}"; do
   read -r -u 9
