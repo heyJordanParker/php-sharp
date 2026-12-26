@@ -8,6 +8,8 @@ use inkwell::AtomicRMWBinOp;
 use inkwell::FloatPredicate;
 use inkwell::IntPredicate;
 use inkwell::OptimizationLevel;
+use inkwell::attributes::Attribute;
+use inkwell::attributes::AttributeLoc;
 use inkwell::basic_block::BasicBlock;
 use inkwell::builder::Builder;
 use inkwell::builder::BuilderError;
@@ -959,6 +961,30 @@ fn running<'context>(
     Ok(builder.build_int_compare(IntPredicate::NE, runs, integer.const_zero(), "")?)
 }
 
+/// The function that counts while a `parallel()` runs. It stays out of the counts that don't, which stay as small as a
+/// plain count.
+fn atomic_count<'context>(
+    context: &'context Context,
+    module: &Module<'context>,
+) -> Result<FunctionValue<'context>, Failure> {
+    let pointer = context.ptr_type(AddressSpace::default());
+    let integer = context.i64_type();
+    let signature = integer.fn_type(&[pointer.into(), integer.into()], false);
+    let function = module.add_function("atomic_count", signature, Some(Linkage::Internal));
+    for name in ["cold", "noinline"] {
+        let attribute = context.create_enum_attribute(Attribute::get_named_enum_kind_id(name), 0);
+        function.add_attribute(AttributeLoc::Function, attribute);
+    }
+    let builder = context.create_builder();
+    builder.position_at_end(context.append_basic_block(function, "entry"));
+    let object = function.get_nth_param(0).ok_or(Failure::new("a count takes no object"))?.into_pointer_value();
+    let by = function.get_nth_param(1).ok_or(Failure::new("a count takes no step"))?.into_int_value();
+    let before = builder.build_atomicrmw(AtomicRMWBinOp::Add, object, by, AtomicOrdering::AcquireRelease)?;
+    builder.build_return(Some(&builder.build_int_add(before, by, "")?))?;
+
+    Ok(function)
+}
+
 /// The functions that count the holders of an object. Both take the null a slot holds before its first write.
 struct Counting<'context, 'module> {
     context: &'context Context,
@@ -985,6 +1011,7 @@ impl<'context, 'module> Counting<'context, 'module> {
         let retain = module.add_function("retain", signature, Some(Linkage::Internal));
         let release = module.add_function("release", signature, Some(Linkage::Internal));
         let header = layouts::header(context);
+        let atomically = atomic_count(context, module)?;
         for (function, step) in [(retain, 1i64), (release, -1)] {
             let builder = context.create_builder();
             let entry = context.append_basic_block(function, "entry");
@@ -1002,8 +1029,8 @@ impl<'context, 'module> Counting<'context, 'module> {
             builder.build_conditional_branch(running(context, module, &builder)?, atomic, plain)?;
             let by = integer.const_int(step.cast_unsigned(), true);
             builder.position_at_end(atomic);
-            let before = builder.build_atomicrmw(AtomicRMWBinOp::Add, object, by, AtomicOrdering::AcquireRelease)?;
-            let shared = builder.build_int_add(before, by, "")?;
+            let shared = builder.build_call(atomically, &[object.into(), by.into()], "")?.try_as_basic_value().basic();
+            let shared = shared.ok_or(Failure::new("a count is missing"))?.into_int_value();
             builder.build_unconditional_branch(counted)?;
             builder.position_at_end(plain);
             let count = builder.build_load(integer, object, "")?.into_int_value();
