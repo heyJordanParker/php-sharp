@@ -7116,7 +7116,12 @@ echo DateTime::createFromInterface($later)->format('Y');
 #[test]
 fn a_text_names_the_class_it_is_called_on_by_static() -> Result<(), Box<dyn std::error::Error>> {
     let text = b"
-class Model
+abstract class Record
+{
+    public static function fresh(): static { return new static(); }
+    public function again(): static { return static::fresh(); }
+}
+class Model extends Record
 {
     public const KIND = 'model';
     protected static $count = 0;
@@ -7147,6 +7152,7 @@ $seen .= get_class($a) . $a->name . ' ' . get_class($u) . $u->name . ' ' . get_c
 $seen .= User::kind() . ',' . Model::kind() . ',' . Admin::table() . '|';
 $seen .= $u->describe() . ' ' . $a->describe() . ' ' . $m->describe() . '|';
 $seen .= get_class($u->copy()) . $u->copy()->name . '|' . $u->is($a) . $a->is($u) . $m->is($u) . '|' . User::evaled() . Model::evaled();
+$seen .= '|' . get_class(User::fresh()) . get_class($m->again());
 echo $seen;
 ";
     let mut output = Vec::new();
@@ -7154,7 +7160,7 @@ echo $seen;
 
     assert_eq!(
         String::from_utf8(output)?,
-        "Model User Admin|Adminx Userbob Model|user User,model Model,people|User:people:user Admin:people:admin Model:models:model|Userbob2|yny|UserModel"
+        "Model User Admin|Adminx Userbob Model|user User,model Model,people|User:people:user Admin:people:admin Model:models:model|Userbob2|yny|UserModel|UserModel"
     );
 
     Ok(())
