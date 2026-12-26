@@ -897,7 +897,7 @@ impl<'program> Front<'program> {
                     continue;
                 }
                 self.use_class(declared)?;
-                if described && node.modifiers.iter().any(Modifier::is_abstract) {
+                if node.modifiers.iter().any(Modifier::is_abstract) {
                     continue;
                 }
                 self.made.insert(declared);
