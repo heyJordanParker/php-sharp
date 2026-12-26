@@ -76,7 +76,6 @@ Each command that Bun has takes Bun's form. A command or an option that Bun lack
 | "the CORRECT way to do shit the ONLY way" | no: `run --watch` and `watch` | yes | no |
 | everything a developer does today | yes | yes | yes |
 
-- **Every command kept:** an agent types `sharp run --watch`, as in Bun, and gets an error, or both forms stay.
 
 
 ## User's perspective
@@ -84,7 +83,7 @@ Each command that Bun has takes Bun's form. A command or an option that Bun lack
 - **They can** type what they type in a Bun project.
 - **Stays as it is:** `update`, `why`, `test`, `convert`, `show`, `rename`, `move`, `migrations add`, `database update`, `debug`, `completions` and `help`.
 - **Changes,** also in scripts and CI, and each old form stops with the new one in its error: each `-` line of `commands.md`.
-- **They lose** nothing they can do. The options of `debug cst` that fix code and filter errors go, because `sharp fmt` and `sharp check` do that.
+- **They lose** nothing they can do. `debug cst` prints a tree alone: `sharp fmt` fixes code, and `sharp check` reports errors.
 
 ## UX
 
@@ -276,7 +275,7 @@ None changes.
 
 Decisions: none.
 
-`php-leaves-the-compiler/design.md` ships first, and its `sharp publish` becomes `sharp build`.
+`php-leaves-the-compiler/design.md` ships first. Its `sharp publish`, which the language owner approved, becomes `sharp build` here.
 
 Designs that name these commands take the new words:
 
