@@ -4,7 +4,6 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::collections::HashSet;
-use std::rc::Rc;
 
 use addr2line::gimli;
 use inkwell::AddressSpace;
@@ -119,7 +118,12 @@ impl<'context> Traces<'context> {
         object: &[u8],
     ) -> Result<(), String> {
         let parsed = object::File::parse(object).map_err(|error| error.to_string())?;
-        let code = Code::read(&parsed)?;
+        let endian = if parsed.is_little_endian() { gimli::RunTimeEndian::Little } else { gimli::RunTimeEndian::Big };
+        let sections = gimli::DwarfSections::load(|id: gimli::SectionId| -> Result<Vec<u8>, String> {
+            // Mach-O writes `.debug_line` as `__debug_line`, which `section_by_name` finds under the first name.
+            parsed.section_by_name(id.name()).map_or_else(|| Ok(Vec::new()), |section| relocated(&parsed, &section))
+        })?;
+        let code = Code::read(&parsed, &sections, endian)?;
         let integer = context.i64_type();
         let pointer = context.ptr_type(AddressSpace::default());
         let number = |value: u64| integer.const_int(value, false);
@@ -218,28 +222,20 @@ fn array<'context>(
     (private(module, held.get_type().into(), &held).as_pointer_value(), values.len() as u64)
 }
 
-type Reader = gimli::EndianRcSlice<gimli::RunTimeEndian>;
-
 /// The functions of an object's code, and what its debug information says of each address.
-struct Code {
+struct Code<'data> {
     /// Each function's name, address and length.
     functions: Vec<(String, u64, u64)>,
-    context: addr2line::Context<Reader>,
+    context: addr2line::Context<gimli::EndianSlice<'data, gimli::RunTimeEndian>>,
 }
 
-impl Code {
-    fn read(parsed: &object::File<'_>) -> Result<Self, String> {
-        let endian = if parsed.is_little_endian() { gimli::RunTimeEndian::Little } else { gimli::RunTimeEndian::Big };
-        let load = |id: gimli::SectionId| -> Result<Reader, String> {
-            // Mach-O writes `.debug_line` as `__debug_line`, which `section_by_name` finds under the first name.
-            let bytes = match parsed.section_by_name(id.name()) {
-                Some(section) => relocated(parsed, &section)?,
-                None => Vec::new(),
-            };
-
-            Ok(Reader::new(Rc::from(bytes), endian))
-        };
-        let dwarf = gimli::Dwarf::load(load)?;
+impl<'data> Code<'data> {
+    fn read(
+        parsed: &object::File<'_>,
+        sections: &'data gimli::DwarfSections<Vec<u8>>,
+        endian: gimli::RunTimeEndian,
+    ) -> Result<Self, String> {
+        let dwarf = sections.borrow(|section| gimli::EndianSlice::new(section, endian));
         let context = addr2line::Context::from_dwarf(dwarf).map_err(|error| error.to_string())?;
 
         let mut starts: Vec<(u64, String, u64)> = Vec::new();
