@@ -4,6 +4,7 @@
 2. Every error of a law reads as before, but for `fails for`.
 3. Each law of those tests has a false twin, which is refused.
 4. The ways to call itself on a value that isn't smaller, about 60, are each refused: a test for each.
-5. The facts of every question, without its claim, have a value that meets them, so no law is proven from a contradiction.
-6. Ethos reads a proof of each of those laws once, before this ships.
-7. A clean machine with the install alone proves a law, on each platform: CI's `ARCHIVE`.
+5. A law that calls a method on an interface without laws is refused, with a PHP# class and with a plain PHP class behind it.
+6. The facts of every question, without its claim, have a value that meets them, so no law is proven from a contradiction.
+7. Ethos reads a proof of each of those laws once, before this ships.
+8. A clean machine with the install alone proves a law, on each platform: CI's `ARCHIVE`.
