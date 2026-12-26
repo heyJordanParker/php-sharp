@@ -71,6 +71,7 @@ use mago_sharp_bridge::inline_forms;
 use mago_sharp_bridge::lower;
 use mago_sharp_bridge::type_text;
 use mago_sharp_bridge::unit;
+use mago_sharp_bridge::unit::Construction;
 use mago_sharp_bridge::unit::Input;
 use mago_sharp_bridge::unit::Library;
 use mago_sharp_bridge::unit::NamedInput;
@@ -574,6 +575,9 @@ struct CompiledFile {
     inlined: Vec<Read>,
     /// Each method and lambda the file declares whose function type its key reads, with the fingerprint it read.
     function_types: Vec<Read>,
+    /// Each `new` and attribute of a named class the file writes, whose parameters are what its key takes of the
+    /// constructor.
+    constructions: Vec<Construction>,
     forms: Vec<(Vec<u8>, InlineForm)>,
     namespace_classes: Vec<Word>,
     reaches_extension: bool,
@@ -2387,6 +2391,8 @@ impl IncrementalAnalysisService {
                         }
                     };
                 let mut reads = reads.of(file);
+                let classes: Vec<Word> = unit.classes().iter().map(mago_word::word).collect();
+                self.narrow_constructions(&mut reads.signatures, unit.constructions(), &classes);
                 reads.inlined = unit.inlined().to_vec();
                 reads.function_types = unit.function_types().to_vec();
                 let key = key(file.source_hash(), &reads);
@@ -2394,10 +2400,11 @@ impl IncrementalAnalysisService {
                     key,
                     inlined: reads.inlined,
                     function_types: reads.function_types,
+                    constructions: unit.constructions().to_vec(),
                     forms: forms.clone(),
                     namespace_classes: namespace_classes.clone(),
                     reaches_extension: *reaches_extension,
-                    classes: unit.classes().iter().map(mago_word::word).collect(),
+                    classes,
                     exports: unit
                         .exports()
                         .iter()
@@ -2517,11 +2524,79 @@ impl IncrementalAnalysisService {
     ) -> [u8; 16] {
         self.count(|work| work.current_keys.push(file.id));
         let mut current = reads.of(file);
+        self.narrow_constructions(&mut current.signatures, &record.constructions, &record.classes);
         current.inlined = record.inlined.iter().map(|read| form_read(forms, read.name)).collect();
         current.function_types =
             record.function_types.iter().map(|read| self.function_type_read(effects, read.name)).collect();
 
         key(file.source_hash(), &current)
+    }
+
+    /// Narrows each read of the constructor of a class in `constructions`, of a file declaring `classes`, to what the
+    /// file's compiled code takes of it: the signature without its parameters, and those the file's calls fill. So a
+    /// parameter with a default that no call passes leaves the file's key as it was. The read stays the whole
+    /// signature where the file takes more of the constructor than its calls fill: where it declares a class below,
+    /// which calls it as its parent, where a call spreads a list, or leaves out a parameter that takes the caller's
+    /// position, and where the class is generic, whose type arguments the call's parameters give.
+    #[allow(clippy::little_endian_bytes)]
+    fn narrow_constructions(&self, signatures: &mut [Read], constructions: &[Construction], classes: &[Word]) {
+        for calls in constructions.chunk_by(|first, second| first.class == second.class) {
+            let class = calls[0].class;
+            let name = word([class.as_bytes(), b"::__construct"].concat());
+            let Some(read) = signatures.iter_mut().find(|read| read.name == name) else {
+                continue;
+            };
+            let Some(metadata) = self.codebase.get_class_like(class) else {
+                continue;
+            };
+            if !metadata.flags.is_sharp()
+                || !metadata.kind.is_class()
+                || !metadata.template_types.is_empty()
+                || classes.iter().any(|declared| *declared != class && self.codebase.is_instance_of(*declared, class))
+            {
+                continue;
+            }
+            let Some(constructor) = self.codebase.get_method(class, word("__construct")) else {
+                continue;
+            };
+            let filled = calls.iter().try_fold(0, |filled, call| {
+                let positional = call.positional as usize;
+                if call.spread
+                    || constructor
+                        .parameters
+                        .iter()
+                        .skip(positional)
+                        .any(|parameter| parameter.flags.is_caller_position())
+                {
+                    return None;
+                }
+
+                call.named.iter().try_fold(filled.max(positional), |filled, named| {
+                    let place = constructor.parameters.iter().position(|parameter| {
+                        parameter.name.0.as_bytes().strip_prefix(b"$") == Some(named.as_bytes())
+                    })?;
+
+                    Some(filled.max(place + 1))
+                })
+            });
+            let Some(hashes) = self.call_hashes(class) else {
+                continue;
+            };
+            let Some(taken) = filled.and_then(|filled| hashes.get(..=filled)) else {
+                continue;
+            };
+            let bytes: Vec<u8> = taken.iter().flat_map(|hash| hash.to_le_bytes()).collect();
+            read.fingerprint = xxh3_64(&bytes);
+        }
+    }
+
+    /// What a call of the constructor `class` declares can take of it, as its file's signature holds it.
+    fn call_hashes(&self, class: Word) -> Option<&[u64]> {
+        let file = self.codebase.get_class_like(class)?.span.file_id;
+        let node = self.codebase.file_signatures.get(&file)?.ast_nodes.iter().find(|node| node.name == class)?;
+        let constructor = node.children.iter().find(|child| child.is_function && child.name == word("__construct"))?;
+
+        Some(&constructor.call_hashes)
     }
 
     /// The read of the function type `name`, fingerprinted as `effects` solve it now.

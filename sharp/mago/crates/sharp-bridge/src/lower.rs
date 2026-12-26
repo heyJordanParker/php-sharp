@@ -278,6 +278,7 @@ use crate::sharp_node;
 use crate::sharp_str;
 use crate::sharp_value;
 use crate::store_text;
+use crate::unit::Construction;
 use crate::unit::Read;
 
 pub(crate) mod checked;
@@ -603,6 +604,8 @@ struct Lowering<'lowering, 'arena> {
     inlined: Vec<Read>,
     /// Each function type the lowering spelled for a method or lambda of the file, with its text's fingerprint.
     function_types: Vec<Read>,
+    /// Each `new` and attribute of a named class the lowering wrote.
+    constructions: Vec<Construction>,
     /// The file's namespace, as PHP writes it, which each class the file declares is named in.
     namespace: Vec<u8>,
     /// Each class the lowering declared, by its full PHP name.
@@ -680,6 +683,7 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
             will_set_returns: None,
             inlined: Vec::new(),
             function_types: Vec::new(),
+            constructions: Vec::new(),
             namespace: Vec::new(),
             classes: Vec::new(),
             exports: Vec::new(),
@@ -759,6 +763,8 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
         self.inlined.sort();
         self.inlined.dedup();
         self.function_types.sort();
+        self.constructions.sort();
+        self.constructions.dedup();
         self.exports.sort();
         self.exports.dedup();
 
@@ -769,6 +775,7 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
             texts: self.texts,
             inlined: self.inlined,
             function_types: self.function_types,
+            constructions: self.constructions,
             classes: self.classes,
             exports: self.exports,
             refusals: self.refusals,
@@ -3747,6 +3754,20 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
     /// (type)(…)` creates an object from the class value `type`, spec section 25, under the type arguments it names,
     /// or with those the value carries. In a generic class `new Self(…)` gives the new object `this`'s type arguments: a
     /// `SHARP_TYPE_ARGS` without a text.
+    /// Records the `new` of `class`, or the attribute of it, whose arguments are `arguments`, each its name and whether
+    /// it spreads a list, as [`Unit::constructions`] gives it.
+    fn construction<'name>(&mut self, class: &[u8], arguments: impl Iterator<Item = (Option<&'name [u8]>, bool)>) {
+        let mut construction = Construction { class: word(class), positional: 0, named: Vec::new(), spread: false };
+        for (name, spread) in arguments {
+            match name {
+                Some(name) => construction.named.push(word(name)),
+                None if spread => construction.spread = true,
+                None => construction.positional += 1,
+            }
+        }
+        self.constructions.push(construction);
+    }
+
     fn instantiation(&mut self, line: u32, expression: &Expression, instantiation: &Instantiation) -> u32 {
         let class_name = match instantiation.class {
             Expression::Identifier(class) if !self.names.is_type_parameter(class) => Some(self.names.get(class)),
@@ -3769,6 +3790,16 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
             Expression::Parenthesized(value) => Some(self.expression(value.expression)),
             _ => None,
         };
+        if let (Some(name), None) = (class_name, &instantiation.constructor) {
+            let arguments = instantiation.argument_list.iter().flat_map(|list| list.arguments.iter());
+            self.construction(
+                name,
+                arguments.map(|argument| match argument {
+                    Argument::Positional(positional) => (None, positional.ellipsis.is_some()),
+                    Argument::Named(named) => (Some(named.name.value), false),
+                }),
+            );
+        }
         let arguments = match &instantiation.argument_list {
             Some(arguments) => match (class_name, &instantiation.constructor) {
                 (Some(name), None) => {
@@ -5037,6 +5068,15 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
                 let line = self.line(attribute.name);
                 let name = self.string(ZEND_NAME_FQ, line, full_name);
                 let arguments = attribute.argument_list.as_ref().map_or(NULL, |list| self.attribute_arguments(list));
+                let written = attribute.argument_list.iter().flat_map(|list| list.arguments.iter());
+                self.construction(
+                    full_name,
+                    written.map(|argument| match argument {
+                        PartialArgument::Positional(positional) => (None, positional.ellipsis.is_some()),
+                        PartialArgument::Named(named) => (Some(named.name.value), false),
+                        _ => (None, true),
+                    }),
+                );
 
                 attributes.push(self.node(SHARP_AST_ATTRIBUTE, 0, line, &[name, arguments]));
             }

@@ -1,5 +1,6 @@
 use mago_fingerprint::FingerprintOptions;
 use mago_fingerprint::Fingerprintable;
+use mago_fingerprint::class_like::call_hashes;
 use mago_names::ResolvedNames;
 use mago_names::binding::php_method_name;
 use mago_names::binding::php_operator_name;
@@ -224,13 +225,17 @@ impl<'ast, 'arena> MutWalker<'ast, 'arena, ()> for SignatureBuilder<'arena> {
     fn walk_in_method(&mut self, method: &'ast Method<'arena>, _context: &mut ()) {
         let name = php_method_name(method);
         let hash = method.fingerprint(self.resolved_names, &self.fingerprint_options);
-        let signature_hash = if self.sets_required && name == b"__construct" {
-            hash
+        let signature = if self.sets_required && name == b"__construct" {
+            &self.fingerprint_options
         } else {
-            method.fingerprint(self.resolved_names, &self.sig_only_options)
+            &self.sig_only_options
         };
+        let signature_hash = method.fingerprint(self.resolved_names, signature);
 
-        let node = self.create_node(name, true, false, true, hash, signature_hash);
+        let mut node = self.create_node(name, true, false, true, hash, signature_hash);
+        if name == b"__construct" {
+            node.call_hashes = call_hashes(method, self.resolved_names, signature);
+        }
 
         // Add method to the current class if we're inside one
         if let Some(class_node) = self.class_stack.last_mut() {
