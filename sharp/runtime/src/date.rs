@@ -47,6 +47,7 @@ struct Parts {
     hour: u32,
     minute: u32,
     second: u32,
+    microsecond: u32,
     /// From 0, Sunday.
     weekday: u32,
     /// From 0.
@@ -81,6 +82,7 @@ fn parts(timestamp: i64) -> Parts {
         hour: time / 3600,
         minute: time / 60 % 60,
         second: time % 60,
+        microsecond: 0,
         weekday: (days + 4).rem_euclid(7) as u32,
         yearday,
     }
@@ -334,19 +336,36 @@ pub fn checkdate(month: i64, day: i64, year: i64) -> bool {
 pub fn date(format: &[u8], timestamp: i64) -> Vec<u8> {
     let zone = zone_at(timestamp);
 
-    formatted(format, timestamp, Some(&zone))
+    formatted(format, timestamp, 0, Some(&zone))
+}
+
+/// The default zone as timelib holds it.
+pub(crate) fn default_tz() -> *mut c_void {
+    held().0
+}
+
+/// `format` filled in from a time in a zone whose offset, summer time, abbreviation and name are those given.
+pub(crate) fn date_in(
+    format: &[u8],
+    (timestamp, microsecond): (i64, u32),
+    (offset, summer): (i64, bool),
+    abbreviation: String,
+    name: String,
+) -> Vec<u8> {
+    formatted(format, timestamp, microsecond, Some(&Zone { offset, summer, abbreviation, name }))
 }
 
 /// PHP's `gmdate`: [`date`] in UTC.
 #[must_use]
 pub fn gmdate(format: &[u8], timestamp: i64) -> Vec<u8> {
-    formatted(format, timestamp, None)
+    formatted(format, timestamp, 0, None)
 }
 
-fn formatted(format: &[u8], timestamp: i64, zone: Option<&Zone>) -> Vec<u8> {
+fn formatted(format: &[u8], timestamp: i64, microsecond: u32, zone: Option<&Zone>) -> Vec<u8> {
     let offset = zone.map_or(0, |zone| zone.offset);
     let mut parts = parts(timestamp.saturating_add(offset));
     parts.timestamp = timestamp;
+    parts.microsecond = microsecond;
     let mut out = Vec::with_capacity(format.len() * 4);
     let mut letters = format.iter();
     while let Some(&letter) = letters.next() {
@@ -459,8 +478,14 @@ fn write_letter(out: &mut Vec<u8>, letter: u8, parts: &Parts, zone: Option<&Zone
         b'H' => two(out, parts.hour),
         b'i' => two(out, parts.minute),
         b's' => two(out, parts.second),
-        b'u' => text(out, "000000"),
-        b'v' => text(out, "000"),
+        b'u' => {
+            let written = write!(out, "{:06}", parts.microsecond);
+            debug_assert!(written.is_ok(), "a Vec takes every write");
+        }
+        b'v' => {
+            let written = write!(out, "{:03}", parts.microsecond / 1000);
+            debug_assert!(written.is_ok(), "a Vec takes every write");
+        }
         b'e' => text(out, zone.map_or("UTC", |zone| &zone.name)),
         b'T' => text(out, zone.map_or("GMT", |zone| &zone.abbreviation)),
         b'I' => out.push(if zone.is_some_and(|zone| zone.summer) { b'1' } else { b'0' }),
