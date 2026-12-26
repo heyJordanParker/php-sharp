@@ -6629,9 +6629,10 @@ impl<'program, 'check> Front<'program, 'check> {
         if keys::written(key) {
             return Ok(Some((Type::Text, value)));
         }
-        // A key is one word compared as it is, or a `string` by its bytes: an enum's case is its one object.
+        // A key is one word compared as it is, or a `string` by its bytes: an enum's case is its one object. An
+        // `int|string` key is held as a value of any type, whose tag says which of the two it is.
         let keys = match key.as_ref() {
-            Concrete::Value(Type::Int | Type::Text) => true,
+            Concrete::Value(Type::Int | Type::Text | Type::Mixed) => true,
             Concrete::Object(held) => tables.templates.get(&held.class).is_some_and(|held| {
                 held.kind == Kind::Enum && held.methods.iter().all(|method| method.name != EQUALITY)
             }),
