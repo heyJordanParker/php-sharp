@@ -6,6 +6,7 @@
 
 use std::ffi::c_int;
 
+mod class_constants;
 pub mod any;
 pub mod array;
 pub mod base64;
