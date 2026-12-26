@@ -542,9 +542,8 @@ impl Front<'_, '_> {
     ) -> Result<(), &'static str> {
         const UNREAD: &str = "A `parse` of this class";
 
-        // The bugs builder writes what a field that is a `Hashed` or a `Secret` reads.
         if instance.class.starts_with(b"sharp\\security\\") {
-            return self.read_sealed();
+            return self.read_sealed(tables, errors, instance, written);
         }
         if !instance.arguments.is_empty() {
             return Err("A `parse` of a generic class");
@@ -886,10 +885,51 @@ impl Front<'_, '_> {
         Ok(())
     }
 
-    /// The one call for a field that is a `Hashed` or a `Secret`.
-    #[allow(clippy::unused_self)]
-    fn read_sealed(&self) -> Result<(), &'static str> {
-        Err("A `parse` of a `Hashed` or a `Secret`")
+    /// Reads a `Hashed`, which keeps the hash its stored form holds, and hashes a plain value, read as the type it
+    /// holds, spec section 24.
+    fn read_sealed(
+        &self,
+        tables: &Tables,
+        errors: Errors,
+        instance: &Instance,
+        written: &mut Written,
+    ) -> Result<(), &'static str> {
+        const UNREAD: &str = "A `parse` of a `Secret`";
+
+        if instance.class != b"sharp\\security\\hashed" {
+            return Err(UNREAD);
+        }
+        let info = self.info(tables, instance).ok_or(UNREAD)?;
+        let slot = info.fields.get(b"hash".as_slice()).ok_or(UNREAD)?.0;
+        let taken = self.method_of(tables, instance, CONSTRUCTOR, Vec::new()).ok_or(UNREAD)?;
+        let held = self.reader(tables, instance.arguments.first().ok_or(UNREAD)?, false)?;
+        let kind = *taken.parameters.first().ok_or(UNREAD)?;
+        let already = mir::Expression::IsOf(vec![info.id], Box::new(local(INPUT)));
+        let same = mir::Expression::Unboxed(Type::Object, Box::new(local(INPUT)));
+        written.body.push(when(already, vec![give(same)]));
+        let stored = written.local(Type::Mixed);
+        let asked = vec![local(INPUT), text("hashed")];
+        let sealed = mir::Expression::Runtime("sharp_parse_sealed", Type::Mixed, asked);
+        written.body.push(mir::Statement::Set(stored, sealed));
+        let is = mir::Expression::IsKind(Type::Text, Box::new(local(stored)));
+        let hash = mir::Expression::Unboxed(Type::Text, Box::new(local(stored)));
+        let allocated = Box::new(mir::Expression::Allocate(info.id));
+        let kept = mir::Expression::Initialize(allocated, info.id, vec![(slot, hash)]);
+        written.body.push(when(is, vec![give(kept)]));
+        let count = |holder| mir::Expression::Size(Box::new(errors.fields(holder)));
+        let (walked, noted) = (written.local(Type::Int), written.local(Type::Int));
+        written.body.push(mir::Statement::Set(walked, count(WALK)));
+        written.body.push(mir::Statement::Set(noted, count(PROBLEMS)));
+        let value = written.local(kind);
+        let path = mir::Expression::Join(vec![local(PATH), text(".value")]);
+        let read = mir::Expression::Call(held, vec![local(INPUT), path, local(PROBLEMS), local(WALK)]);
+        written.body.push(mir::Statement::Set(value, read));
+        let made = mir::Expression::New(info.id, taken.id, vec![local(value)]);
+        let unnoted = when(equal(Type::Int, count(PROBLEMS), local(noted)), vec![give(made)]);
+        written.body.push(when(equal(Type::Int, count(WALK), local(walked)), vec![unnoted]));
+        written.body.push(give(mir::Expression::Null(Type::Object)));
+
+        Ok(())
     }
 }
 
