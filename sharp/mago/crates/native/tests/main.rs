@@ -1964,6 +1964,75 @@ class Trees
 }
 
 #[test]
+fn a_package_s_filter_iterator_keeps_what_its_class_accepts() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br"<?php
+
+namespace App;
+
+class Longer extends \FilterIterator
+{
+    private int $asked = 0;
+
+    public function __construct(mixed $words, private int $least)
+    {
+        parent::__construct($words);
+    }
+
+    public function accept(): bool
+    {
+        $this->asked++;
+
+        return \strlen($this->current()) >= $this->least;
+    }
+
+    public function asked(): int
+    {
+        return $this->asked;
+    }
+}
+
+class Filters
+{
+    public static function run(int $turns): string
+    {
+        $words = new \ArrayIterator(['a', 'bbb', 'cc', 'dddd']);
+        $longer = new Longer($words, 3);
+        $seen = '';
+        foreach ($longer as $key => $word) {
+            $seen = $seen . $key . $word . ' ';
+        }
+        $seen = $seen . $longer->asked() . ';';
+        $longer->rewind();
+        $seen = $seen . $longer->current() . $longer->key();
+        $longer->next();
+        $seen = $seen . $longer->current() . $longer->getInnerIterator()->key() . ';';
+        $none = new Longer($words, 9);
+        foreach ($none as $word) {
+            $seen = $seen . $word;
+        }
+
+        return $seen . ($none->valid() ? 'left' : 'none') . ($none instanceof \FilterIterator ? ' filter' : ' other')
+            . ($none instanceof \Traversable ? ' walks' : ' still');
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(100)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) =
+        mago_native::php::lower(&[("Filters.php", &source[..])], b"App\\Filters", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0) })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    // PHP 8.5's own answer.
+    assert_eq!(String::from_utf8(output.stdout)?, "1bbb 3dddd 4;bbb1dddd3;none filter walks\n");
+
+    Ok(())
+}
+
+#[test]
 fn a_package_s_exceptions_give_php_s_answers() -> Result<(), Box<dyn std::error::Error>> {
     let source = br"<?php
 

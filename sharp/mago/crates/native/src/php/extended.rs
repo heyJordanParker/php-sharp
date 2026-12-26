@@ -15,15 +15,23 @@ use crate::mir::Type;
 const ARRAY_OBJECT: &[u8] = include_bytes!("extended/array_object.php");
 const OBJECT_STORAGE: &[u8] = include_bytes!("extended/object_storage.php");
 const LISTS: &[u8] = include_bytes!("extended/lists.php");
+const FILTER: &[u8] = include_bytes!("extended/filter.php");
 
 /// The name of each class written, in the order `WRITTEN` names the built-ins.
-const NAMED: [&[u8]; 5] =
-    [b"SharpArrayObject", b"SharpSplObjectStorage", b"SharpSplDoublyLinkedList", b"SharpSplStack", b"SharpSplQueue"];
+const NAMED: [&[u8]; 6] = [
+    b"SharpArrayObject",
+    b"SharpSplObjectStorage",
+    b"SharpSplDoublyLinkedList",
+    b"SharpSplStack",
+    b"SharpSplQueue",
+    b"SharpFilterIterator",
+];
 
-const WRITTEN: [(&[&[u8]], &[u8]); 3] = [
+const WRITTEN: [(&[&[u8]], &[u8]); 4] = [
     (&[b"ArrayObject"], ARRAY_OBJECT),
     (&[b"SplObjectStorage"], OBJECT_STORAGE),
     (&[b"SplDoublyLinkedList", b"SplStack", b"SplQueue"], LISTS),
+    (&[b"FilterIterator"], FILTER),
 ];
 
 fn is(name: &[u8], wanted: &[u8]) -> bool {
