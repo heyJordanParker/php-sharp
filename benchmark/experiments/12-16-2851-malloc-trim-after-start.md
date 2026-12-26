@@ -1,1 +1,0 @@
-- 12-16 `malloc_trim(0)` after the engine starts, dropped (#2851, master b40f28a7700, engine of v0.16.116): `peak_rss_bytes` 39,583,744 with the clean file pages released, and 39,493,632 with `malloc_trim(0)` called after that release, 1 run each; dropped: 0.09 MB lower is inside the runs' spread.

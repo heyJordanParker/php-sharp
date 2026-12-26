@@ -1,6 +1,0 @@
-namespace Billing;
-
-public class Ungraded : InvalidOperationException
-{
-    public Ungraded(string reason) : super(reason) {}
-}
