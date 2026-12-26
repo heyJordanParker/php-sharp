@@ -36,9 +36,10 @@ public final class ZipArchiveTests
         Expect.throws<ValueError>(() => {
             using zip = ZipArchive.create(`${global.sys_get_temp_dir()}/sharp-zip-disposed-${global.getmypid()}.zip`);
             zip.dispose();
-            const refused = Expect.throws<ValueError>(() => {
-                zip.write("b.txt", "late");
-            });
+            const refused =
+                Expect.throws<ValueError>(() => {
+                    zip.write("b.txt", "late");
+                });
             this.refusal = refused.getMessage();
         });
 
