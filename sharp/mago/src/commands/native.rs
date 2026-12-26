@@ -469,9 +469,11 @@ fn compile_library(database: &mut Database<'_>, tests: bool) {
     }
     // Added last, so no class an extension's method makes is followed: most of them the app never calls.
     if named.calls_members {
-        // The last two are the enums those members' parameters default to.
-        let extensions: [&[u8]; 7] = [
+        // `ListMembers.parallel` makes a `ParallelList`, and the last two are the enums those members' parameters default
+        // to.
+        let extensions: [&[u8]; 8] = [
             b"sharp\\listmembers",
+            b"sharp\\parallellist",
             b"sharp\\text\\stringmembers",
             b"sharp\\int",
             b"sharp\\float",
