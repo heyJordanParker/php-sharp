@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# sharp/bin/version <commit>: the version the commit releases at, worked out from its history, as GitVersion works one
+# out from a trunk, so no commit of a landing names it and two merges in one second can't take the same number. It is
+# the newest `Version:` trailer on the commit's first-parent history, plus one patch for each merge after it, or the
+# next minor at patch 0 for a merge whose title has `!` before its colon, as a conventional commit marks a breaking
+# change. A commit pushed straight to master counts nothing. A history with no trailer counts from the newest public
+# release. In a shallow checkout that holds no trailer, as a CI checkout of master is, it first fetches the history
+# since the newest public release. When the checkout's first commit is the release's own, no history is newer, and the
+# server refuses a fetch that excludes the commit it is asked for.
+if (($# != 1)); then
+  echo "usage: sharp/bin/version <commit>" >&2
+  exit 2
+fi
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+commit=$(git rev-parse --verify "$1^{commit}")
+
+# The newest version whose GitHub release is public. A tag whose release stayed a draft never shipped.
+public_version() {
+  "$root/sharp/bin/network" gh release list --limit 1000 --json tagName,isDraft \
+    --jq '.[] | select(.isDraft | not) | .tagName' \
+    | sed -n 's#^v\([0-9]*\.[0-9]*\.[0-9]*\)$#\1#p' | sort -t . -k 1,1n -k 2,2n -k 3,3n | tail -n 1
+}
+
+# Sets `version` to the newest trailer, empty when there is none, and `titles` to the title of each merge after it,
+# newest first.
+read_history() {
+  local parents trailer title
+  version=
+  titles=()
+  while IFS=$'\x1f' read -r parents trailer title; do
+    if [[ -n $trailer ]]; then
+      version=${trailer%% *}
+      return
+    fi
+    if [[ $parents == *' '* ]]; then
+      titles+=("$title")
+    fi
+  done < <(git log --first-parent --format='%P%x1f%(trailers:key=Version,valueonly,separator=%x20)%x1f%s' "$commit")
+}
+
+read_history
+if [[ -z $version && $(git rev-parse --is-shallow-repository) == true ]]; then
+  public=$(public_version)
+  oldest=$(git rev-list --first-parent "$commit" | tail -n 1)
+  released=$("$root/sharp/bin/network" git ls-remote origin "refs/tags/v$public" "refs/tags/v$public^{}" |
+    awk 'END { print $1 }')
+  if [[ $released != "$oldest" ]]; then
+    "$root/sharp/bin/network" git fetch --quiet --no-tags --shallow-exclude="v$public" origin "$oldest"
+    read_history
+  fi
+fi
+if [[ -z $version ]]; then
+  version=$(public_version)
+fi
+IFS=. read -r major minor patch <<< "$version"
+for ((at = ${#titles[@]} - 1; at >= 0; at--)); do
+  title=${titles[at]}
+  if [[ $title == *:* && ${title%%:*} == *'!'* ]]; then
+    minor=$((minor + 1))
+    patch=0
+  else
+    patch=$((patch + 1))
+  fi
+done
+echo "$major.$minor.$patch"
