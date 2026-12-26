@@ -6342,18 +6342,21 @@ local share separator=$'\x1e'
 for share in "0 1" "1 2"; do
   SHARP_TEST_LIST=list.json "$project/tested" run $share
 done > tested.out
+# The program names each file by its resolved path, and a Mac's temporary folder is a link.
+local here
+here="$(pwd -P)"
 diff - tested.out <<OUTPUT
 ${separator}{"cases":[{"at":0,"label":"greets()","test":"Tests\\\\CommandsTests::greets"},{"at":1,"label":"breaks()","test":"Tests\\\\CountTests::breaks"},{"at":2,"label":"compares()","test":"Tests\\\\CountTests::compares"},{"at":3,"label":"fails()","test":"Tests\\\\CountTests::fails"},{"at":4,"label":"holds()","test":"Tests\\\\CountTests::holds"},{"at":5,"label":"named(\\"a\\\\/b\\")","test":"Tests\\\\CountTests::named"},{"at":6,"label":"named(\\"\\\\u00e9\\")","test":"Tests\\\\CountTests::named"}]}
 ${separator}{"at":0,"failure":null}
-${separator}{"at":1,"failure":"$PWD/tests/CountTests.sharp:24: Sharp\\\\InvalidOperationException: no \\"count\\""}
-${separator}{"at":2,"failure":"$PWD/tests/CountTests.sharp:30: (this.tally.next() + this.tally.next() → 3) == 4"}
-${separator}{"at":3,"failure":"$PWD/tests/CountTests.sharp:17: Expectation failed"}
-${separator}{"at":4,"failure":"$PWD/tests/Tally.sharp:18: Sharp\\\\InvalidOperationException: disposed"}
+${separator}{"at":1,"failure":"$here/tests/CountTests.sharp:24: Sharp\\\\InvalidOperationException: no \\"count\\""}
+${separator}{"at":2,"failure":"$here/tests/CountTests.sharp:30: (this.tally.next() + this.tally.next() → 3) == 4"}
+${separator}{"at":3,"failure":"$here/tests/CountTests.sharp:17: Expectation failed"}
+${separator}{"at":4,"failure":"$here/tests/Tally.sharp:18: Sharp\\\\InvalidOperationException: disposed"}
 ${separator}{"at":5,"failure":null}
-${separator}{"at":6,"failure":"$PWD/tests/CountTests.sharp:40: (name → \\"é\\") == \\"a/b\\""}
+${separator}{"at":6,"failure":"$here/tests/CountTests.sharp:40: (name → \\"é\\") == \\"a/b\\""}
 ${separator}{"cases":[{"at":1,"label":"breaks()","test":"Tests\\\\CountTests::breaks"},{"at":3,"label":"fails()","test":"Tests\\\\CountTests::fails"},{"at":5,"label":"named(\\"a\\\\/b\\")","test":"Tests\\\\CountTests::named"}]}
-${separator}{"at":1,"failure":"$PWD/tests/CountTests.sharp:24: Sharp\\\\InvalidOperationException: no \\"count\\""}
-${separator}{"at":3,"failure":"$PWD/tests/CountTests.sharp:17: Expectation failed"}
+${separator}{"at":1,"failure":"$here/tests/CountTests.sharp:24: Sharp\\\\InvalidOperationException: no \\"count\\""}
+${separator}{"at":3,"failure":"$here/tests/CountTests.sharp:17: Expectation failed"}
 ${separator}{"at":5,"failure":null}
 OUTPUT
 echo "The native test program's lines ran as expected."
