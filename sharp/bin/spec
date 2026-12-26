@@ -1475,31 +1475,21 @@ function projects(string $root, string $folder): int
 
 /**
  * The entry file of an example's run as the Commands class of a console program, or null when the run is not a method
- * of a class of App. The class of a namespace below App stays as it is, and the file holds the Commands class, its
- * `launcher`, which runs it. native() gives the program an Outcome class of its own, whose calls the compiler records.
+ * of a class of App. native() gives the program an Outcome class of its own, whose calls the compiler records.
  */
 function native_entry(array $file, array $claims): ?array
 {
     $class = substr(strrchr('\\' . $file['entry'], '\\'), 1);
     $contents = $file['contents'];
-    if (!str_starts_with($file['entry'], 'App\\')) {
+    if ($file['entry'] !== "App\\$class") {
         return null;
     }
-    $below = $file['entry'] !== "App\\$class";
-    if (!$below) {
-        $contents = preg_replace('~^namespace App;~m', 'namespace App; import Sharp.IO.Console;', $contents, 1);
-    }
-    // A class below App is run by a launcher that builds it with nothing.
-    if ($below && preg_match('~\b' . $class . '\s*\(~', $contents) === 1) {
-        return null;
-    }
+    $contents = preg_replace('~^namespace App;~m', 'namespace App; import Sharp.IO.Console;', $contents, 1);
     // An example class with a constructor of its own takes the console after what it takes already.
     $taken = preg_replace('~\bpublic ' . $class . '\s*\(([^\n]*)\)~', 'public Commands($1, private Console console)', $contents, 1, $constructed);
     $constructor = $constructed === 1 ? '' : "\n    public Commands(private Console console) {}\n";
-    if (!$below) {
-        $contents = preg_replace('~\bclass ' . $class . '\b([^{]*)\{~', "class Commands\\1{" . $constructor, $taken, 1);
-        $contents = preg_replace('~\bvoid run\(\)~', 'void main()', $contents, 1);
-    }
+    $contents = preg_replace('~\bclass ' . $class . '\b([^{]*)\{~', "class Commands\\1{" . $constructor, $taken, 1);
+    $contents = preg_replace('~\bvoid run\(\)~', 'void main()', $contents, 1);
     $contents = preg_replace('~\bOutcome\.ran\(\d+\);~', '', $contents);
     // A program has no lambdas yet, so a claim of a throw catches the class it names around its statement, and records
     // the message.
@@ -1525,13 +1515,6 @@ function native_entry(array $file, array $claims): ?array
         if (!str_contains($contents, $import)) {
             $contents = str_replace('import Sharp.IO.Console;', "import Sharp.IO.Console; $import", $contents);
         }
-    }
-
-    if ($below) {
-        $launcher = "namespace App;\n\nimport " . str_replace('\\', '.', $file['entry']) . ";\n\n"
-            . "public class Commands\n{\n    public void main()\n    {\n        new $class().run();\n    }\n}\n";
-
-        return ['contents' => $contents, 'launcher' => $launcher] + $file;
     }
 
     return ['path' => 'app/Commands.sharp', 'contents' => $contents, 'names' => ['App\\Commands']] + $file;
@@ -1648,9 +1631,6 @@ function native(string $root, string $runtime, string $system, string $sharp): i
         // The compiler writes each call of this class's `value` as a record, which the harness's PHP class does on the
         // engine.
         file_put_contents("$folder/app/Outcome.sharp", NATIVE_OUTCOME);
-        if (isset($entry['launcher'])) {
-            file_put_contents("$folder/app/Commands.sharp", $entry['launcher']);
-        }
         $examples[$folder] = [$id, $example, $reads, $claims];
         $compiles[$folder] = [[$sharp, '--no-version-check', '--colors', 'never', '--workspace', $folder, 'debug', 'native', "$folder/program", '--runtime', $runtime, '--system', $system, '--records', 'App.Outcome'], ['MAGO_THREADS' => '1']];
     }
