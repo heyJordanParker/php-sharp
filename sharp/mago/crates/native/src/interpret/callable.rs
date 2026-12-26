@@ -33,11 +33,12 @@ fn declared() -> u32 {
 }
 
 /// What a closure of a name calls.
-struct Named(Mixed);
+struct Named(Mixed, Mixed);
 
 impl Kept for Named {
     fn values(&mut self, seen: &mut dyn FnMut(&mut Mixed)) {
         seen(&mut self.0);
+        seen(&mut self.1);
     }
 
     fn closes(&self) -> bool {
@@ -48,8 +49,9 @@ impl Kept for Named {
 }
 
 /// The closure of what `named` names: a function, a `Class::method` or a callable value, or an object and a method. A
-/// closure is its own. A function no code declares throws PHP's `Error`.
-pub(crate) fn made(named: Vec<Mixed>) -> Mixed {
+/// closure is its own. A function no code declares throws PHP's `Error`. The call is one of code of the class `from`,
+/// or of no class.
+pub(crate) fn made(named: Vec<Mixed>, from: &[u8]) -> Mixed {
     let callable = match <[Mixed; 2]>::try_from(named) {
         Ok([object, method]) => Mixed::Array(Array::list([object, method])),
         Err(mut named) => match named.pop().unwrap_or(Mixed::Null) {
@@ -62,7 +64,7 @@ pub(crate) fn made(named: Vec<Mixed>) -> Mixed {
         },
     };
 
-    Mixed::Object(Reference::keeping(declared(), Box::new(Named(callable))))
+    Mixed::Object(Reference::keeping(declared(), Box::new(Named(callable, Mixed::String(Text::new(from.to_vec()))))))
 }
 
 /// The name of the function, which in a namespace may be the global one of the same name.
@@ -86,16 +88,18 @@ unsafe extern "C" fn run(_: *const c_void, arguments: *const Words, count: usize
         let Some(Mixed::Object(object)) = object else {
             return Err("A call of a closure with no object".into());
         };
-        let callable = object.kept().and_then(|kept| {
-            let mut held = kept.take()?;
-            let mut callable = None;
-            held.values(&mut |value| callable = Some(value.clone()));
-            kept.set(Some(held));
-            callable
-        });
-        let callable = callable.ok_or("A closure that names nothing")?;
+        let mut held = Vec::with_capacity(2);
+        if let Some(kept) = object.kept()
+            && let Some(mut named) = kept.take()
+        {
+            named.values(&mut |value| held.push(value.clone()));
+            kept.set(Some(named));
+        }
+        let [callable, Mixed::String(from)] = held.as_slice() else {
+            return Err("A closure that names nothing".into());
+        };
 
-        Ok(Words::new(names::call_value(&callable, arguments.collect()).unwrap_or(Mixed::Null)))
+        Ok(Words::new(names::call_from(callable, arguments.collect(), from, from).unwrap_or(Mixed::Null)))
     });
 
     ended(returned)
