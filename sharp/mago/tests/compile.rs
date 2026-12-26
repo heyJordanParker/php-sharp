@@ -5922,14 +5922,15 @@ fn compile_runs_again_after_another_build_of_the_checker_compiled() {
     assert_eq!(inputs()["build"], build);
 }
 
-/// The rows of the files a build read are in the `.sharp` folder's store, which a build that finds one of them changed
+/// The rows of the files a build read are in the store of its list of sources, which a build that finds one of them changed
 /// adds a layer to, and a build that changed none leaves as it was.
 #[test]
 fn a_build_keeps_the_rows_of_its_files_in_the_store() {
     let directory = project(ORDER, MONEY);
     let root = directory.path();
     compile_succeeds(root);
-    let store = || std::fs::read(root.join(".sharp/store")).unwrap();
+    let sources = std::fs::read_dir(root.join(".sharp/sources")).unwrap().next().unwrap().unwrap().path();
+    let store = || std::fs::read(sources.join("store")).unwrap();
     let first = store();
     let sized = |bytes: &[u8]| Index::read(bytes).0.stamps().get(&b"app/Order.sharp"[..]).map(|stamp| stamp.status.0);
     assert_eq!(sized(&first), Some(ORDER.len() as u64));
