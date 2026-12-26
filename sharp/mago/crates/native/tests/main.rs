@@ -4102,3 +4102,58 @@ final class Absent
 
     Ok(())
 }
+
+/// The line PHP 8.5 prints for the same code.
+#[test]
+fn a_compiled_package_keeps_static_variables_as_php_does() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+namespace App;
+
+trait Counts
+{
+    public function traited(): int { static $n = 0; return ++$n; }
+}
+class Till
+{
+    public function next(): int { static $n = 0; return ++$n; }
+    public static function files(string $name): int { static $files = []; $files[] = $name; return count($files); }
+    public static function start(int $turns): int { static $first = null; $first ??= $turns; return $first; }
+    public static function made(): string { static $once = str_repeat('x', 3); $once .= '.'; return $once; }
+    public static function deep(int $left): int { static $calls = 0; $calls++; return $left > 0 ? self::deep($left - 1) : $calls; }
+}
+class Drawer extends Till {}
+final class Red { use Counts; }
+final class Blue { use Counts; }
+final class Tally
+{
+    public static function run(int $turns): string
+    {
+        $till = new Till();
+        $drawer = new Drawer();
+        $seen = $till->next() . $till->next() . $drawer->next() . (new Till())->next() . ' ';
+        $seen .= Till::files('a') . Drawer::files('b') . ' ' . Till::start(7) . Till::start(8) . ' ';
+        $seen .= Till::made() . Till::made() . ' ' . Till::deep(3) . ' ';
+        $seen .= (new Red())->traited() . (new Red())->traited() . (new Blue())->traited() . ' ';
+        $make = fn() => function (): int { static $n = 0; return ++$n; };
+        $one = $make();
+        $two = $make();
+        $seen .= $one() . $one() . $two();
+
+        return $seen;
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(1)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) =
+        mago_native::php::lower(&[("Tally.php", &source[..])], b"App\\Tally", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    assert_eq!(String::from_utf8(output.stdout)?, "1234 12 77 xxx.xxx.. 4 121 121\n");
+
+    Ok(())
+}

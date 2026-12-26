@@ -41,6 +41,23 @@ pub(super) fn started(declared_by: &[u8]) -> Rc<Field<'_>> {
     })
 }
 
+/// The field that keeps one `static` variable, which holds nothing until the statement first runs. No property has the
+/// name.
+pub(super) fn kept(declared_by: &[u8]) -> Rc<Field<'_>> {
+    Rc::new(Field {
+        name: b"",
+        kind: (Type::Object, None),
+        default: None,
+        text: 0,
+        public: false,
+        private: true,
+        declared_by,
+        check: None,
+        written: Vec::new(),
+        classes: Vec::new(),
+    })
+}
+
 /// The locals a method that runs text holds its scope in.
 #[derive(Clone, Copy)]
 pub(super) struct Scope {
@@ -163,7 +180,11 @@ impl Front<'_> {
     /// The function `STATICS` names.
     pub(super) fn statics_start(&mut self, class: usize) -> Result<mir::Function, Unsupported> {
         let id = self.use_statics(class)?;
-        let started = self.used[id.0].properties.len() - 1;
+        let mut properties = self.used[id.0].properties.iter();
+        let started = properties.position(|held| held.name.is_empty() && held.kind.0 == Type::Bool);
+        let Some(started) = started else {
+            return Err(self.unsupported("Statics with no first value"));
+        };
         let object = || Box::new(mir::Expression::Statics(id));
         let set =
             |index, value| mir::Statement::Evaluate(mir::Expression::SetField(object(), id, index, Box::new(value)));
