@@ -19,6 +19,9 @@ use mago_analyzer::reach::TestHash;
 use mago_database::clock::Clock;
 use mago_extension_api::ProcessGroup;
 
+use crate::commands::activity;
+use crate::commands::activity::Counted;
+use crate::commands::activity::processes;
 use crate::commands::restore::Install;
 use crate::commands::test_store::Passed;
 
@@ -60,6 +63,16 @@ struct Reported {
     at: Option<usize>,
     stuck: Option<Vec<String>>,
     failure: Option<String>,
+    /// The case's work, and what it takes on an idle computer, in nanoseconds.
+    work: Option<u64>,
+    time: Option<u64>,
+}
+
+/// The count of a case that did `work` and takes `time`. What its threads did side by side counts once in its time.
+fn counted(work: Duration, time: Duration) -> Counted {
+    let slowest_core = work.min(time);
+
+    Counted { all_cores: work, slowest_core, waits: time - slowest_core }
 }
 
 /// One case of a test: its position among all of them, what it is called, and its test as `Class::method`.
@@ -74,6 +87,10 @@ struct Case {
 #[derive(Clone, Copy, Debug)]
 struct Limit {
     started: Instant,
+    /// What its process had used when it started.
+    used: processes::Used,
+    /// What it had used when it was asked where it was.
+    taken: Counted,
     /// When the process was asked where it was.
     asked: Option<Instant>,
     /// When the process last said anything.
@@ -92,13 +109,22 @@ enum Due {
 }
 
 impl Limit {
-    fn new(now: Instant) -> Self {
-        Self { started: now, asked: None, heard: now }
+    fn new(now: Instant, used: processes::Used) -> Self {
+        Self { started: now, used, taken: Counted::default(), asked: None, heard: now }
     }
 
-    fn due(&self, limit: Duration, now: Instant) -> Due {
+    /// What the case has used so far, of a process that has used `used`.
+    fn taken(&self, now: Instant, used: processes::Used) -> Counted {
+        let in_line = used.in_line.saturating_sub(self.used.in_line);
+        let time = now.duration_since(self.started).saturating_sub(in_line);
+
+        counted(used.work.saturating_sub(self.used.work), time)
+    }
+
+    /// What is due at `now`, of a case that has stood `in_line` for a processor, which its limit counts nowhere.
+    fn due(&self, limit: Duration, now: Instant, in_line: Duration) -> Due {
         let (end, past) = match self.asked {
-            None => (self.started + limit, Due::Ask),
+            None => (self.started + limit + in_line, Due::Ask),
             Some(asked) => (asked.max(self.heard) + SILENCE, Due::Kill),
         };
         if now >= end { past } else { Due::Wait(end - now) }
@@ -150,7 +176,7 @@ impl Printed {
 struct Failed {
     at: usize,
     arguments: String,
-    time: Duration,
+    took: Counted,
     lines: Vec<String>,
 }
 
@@ -162,6 +188,8 @@ struct Outcome {
     failed: usize,
     first: Option<Failed>,
     printed: bool,
+    /// What its cases took, one after another.
+    took: Counted,
 }
 
 /// What a process's reader sends.
@@ -195,7 +223,7 @@ impl TestRun<'_> {
     /// Runs each test of `tests` that `skipped` does not name, on a fresh object for each case, in at most `threads`
     /// processes of the install's engine host, each running its share of the cases in turn. It prints each failed test
     /// as it fails and how the run ended, records in `passed` what each test of `tests` did, and succeeds when every
-    /// case did.
+    /// case did. It returns what the tests took too.
     pub(crate) fn methods(
         &self,
         filter: Option<&str>,
@@ -203,14 +231,14 @@ impl TestRun<'_> {
         skipped: &BTreeMap<String, usize>,
         passed: &mut Passed,
         clock: &impl Clock,
-    ) -> ExitCode {
+    ) -> (ExitCode, Counted) {
         let Self { root, threads, .. } = *self;
         let cases: usize = skipped.values().sum();
         // With every test skipped, no engine process starts.
         if !tests.is_empty() && skipped.len() == tests.len() {
             println!("No test to run. Skipped {} this edit can't reach.", count_of(cases, "test"));
 
-            return ExitCode::SUCCESS;
+            return (ExitCode::SUCCESS, Counted::default());
         }
         let listed: Vec<&TestHash> = tests
             .iter()
@@ -225,7 +253,7 @@ impl TestRun<'_> {
         {
             eprintln!("error: sharp can't write {}: {error}.", runner.display());
 
-            return ExitCode::FAILURE;
+            return (ExitCode::FAILURE, Counted::default());
         }
         // Each run has its own file, so two runs of one project don't read each other's.
         let list = ListFile(root.join(format!(".sharp/tests-{}.json", std::process::id())));
@@ -233,10 +261,9 @@ impl TestRun<'_> {
         if let Err(error) = std::fs::write(&list.0, serde_json::Value::from(names).to_string()) {
             eprintln!("error: sharp can't write {}: {error}.", list.0.display());
 
-            return ExitCode::FAILURE;
+            return (ExitCode::FAILURE, Counted::default());
         }
 
-        let started = clock.now();
         let mut run = Run {
             run: self,
             runner,
@@ -293,7 +320,7 @@ impl TestRun<'_> {
             }
         });
 
-        run.finish(tests, passed, clock.now().duration_since(started), cases)
+        run.finish(tests, passed, cases)
     }
 }
 
@@ -345,10 +372,16 @@ impl Run<'_> {
             let (Some(group), Some((_, limit))) = (worker.group.as_mut(), worker.running.as_mut()) else {
                 continue;
             };
-            match limit.due(self.run.limit, now) {
+            // The system is asked only about a case past its limit by the clock, since the line it stood in is what
+            // may keep it under.
+            let used = (limit.asked.is_none() && now >= limit.started + self.run.limit)
+                .then(|| processes::used(group.leader().id()));
+            let in_line = used.map_or(Duration::ZERO, |used| used.in_line.saturating_sub(limit.used.in_line));
+            match limit.due(self.run.limit, now, in_line) {
                 Due::Wait(left) => wait = wait.min(left),
                 Due::Ask => {
                     limit.asked = Some(now);
+                    limit.taken = used.map_or_else(Counted::default, |used| limit.taken(now, used));
                     // A process that already ended is read to its end either way.
                     let _ = group.terminate();
                     wait = wait.min(SILENCE);
@@ -394,15 +427,16 @@ impl Run<'_> {
                 self.run_next(share, now);
             }
             // The process that says where it was is ending, so no case of its own runs next.
-            Ok(Reported { at: Some(at), stuck: Some(stuck), .. }) => {
+            Ok(Reported { at: Some(at), stuck: Some(stuck), work, time, .. }) => {
+                let took = counted(nanoseconds(work), nanoseconds(time));
                 let detail = match stuck.first() {
-                    Some(place) => format!("{place}: {}", self.ran_past()),
-                    None => self.ran_past(),
+                    Some(place) => format!("{place}: {}", self.ran_past(took)),
+                    None => self.ran_past(took),
                 };
-                self.case_ran(share, at, Some(&detail), now);
+                self.case_ran(share, at, Some(&detail), took);
             }
-            Ok(Reported { at: Some(at), failure, .. }) => {
-                self.case_ran(share, at, failure.as_deref(), now);
+            Ok(Reported { at: Some(at), failure, work, time, .. }) => {
+                self.case_ran(share, at, failure.as_deref(), counted(nanoseconds(work), nanoseconds(time)));
                 self.run_next(share, now);
             }
             _ => worker.printed.push(report.to_owned(), detailed),
@@ -412,22 +446,27 @@ impl Run<'_> {
     /// Starts the limit of the case the process of `share` runs next.
     fn run_next(&mut self, share: usize, now: Instant) {
         let worker = &mut self.workers[share];
-        worker.running = worker.left.as_ref().and_then(|left| left.keys().next()).map(|at| (*at, Limit::new(now)));
+        let used = worker.group.as_mut().map(|group| processes::used(group.leader().id())).unwrap_or_default();
+        worker.running =
+            worker.left.as_ref().and_then(|left| left.keys().next()).map(|at| (*at, Limit::new(now, used)));
     }
 
-    fn ran_past(&self) -> String {
-        let seconds = usize::try_from(self.run.limit.as_secs()).unwrap_or(usize::MAX);
-
-        format!("it ran past {} and was ended.", count_of(seconds, "second"))
+    fn ran_past(&self, took: Counted) -> String {
+        format!(
+            "it was ended after {} s ({} of work, {} waiting).",
+            self.run.limit.as_secs(),
+            span(took.all_cores),
+            span(took.waits)
+        )
     }
 
     /// Records that the case at `at` of `share` ran, and failed when `failure` says how.
-    fn case_ran(&mut self, share: usize, at: usize, failure: Option<&str>, now: Instant) {
+    fn case_ran(&mut self, share: usize, at: usize, failure: Option<&str>, took: Counted) {
         let worker = &mut self.workers[share];
         let Some(case) = worker.left.as_mut().and_then(|left| left.remove(&at)) else {
             return;
         };
-        let time = worker.running.take().map_or(Duration::ZERO, |(_, limit)| now.duration_since(limit.started));
+        worker.running = None;
         let printed = worker.printed.take();
         worker.ran_one = true;
         worker.from = at + 1;
@@ -435,6 +474,9 @@ impl Run<'_> {
         let Some(outcome) = self.tests.get_mut(&case.test) else {
             return;
         };
+        outcome.took.all_cores += took.all_cores;
+        outcome.took.slowest_core += took.slowest_core;
+        outcome.took.waits += took.waits;
         if let Some(failure) = failure {
             outcome.failed += 1;
             self.failed += 1;
@@ -445,7 +487,7 @@ impl Run<'_> {
                     _ => String::new(),
                 };
                 let lines = block_lines(self.run.root, failure, &printed);
-                outcome.first = Some(Failed { at, arguments, time, lines });
+                outcome.first = Some(Failed { at, arguments, took, lines });
             }
         } else {
             outcome.passed += 1;
@@ -470,18 +512,20 @@ impl Run<'_> {
             return false;
         };
         if let Some((at, limit)) = worker.running {
-            let failure = if limit.asked.is_some() {
-                self.ran_past()
+            // A process that ended on its own leaves nothing to ask what it used, so the clock counts.
+            let (failure, took) = if limit.asked.is_some() {
+                (self.ran_past(limit.taken), limit.taken)
             } else {
-                format!("it ended its process, {}.", how_it_ended(status))
+                let took = counted(Duration::ZERO, now.duration_since(limit.started));
+                (format!("it ended its process, {}.", how_it_ended(status)), took)
             };
-            self.case_ran(share, at, Some(&failure), now);
+            self.case_ran(share, at, Some(&failure), took);
         } else if !worker.ran_one
             && let Some(at) = left.keys().next().copied()
         {
             // It ended with cases left and none running, and ran none, so starting it again alone would not end.
             let failure = format!("its process ended before it ran, {}.", how_it_ended(status));
-            self.case_ran(share, at, Some(&failure), now);
+            self.case_ran(share, at, Some(&failure), Counted::default());
         }
 
         self.workers[share].left.as_ref().is_some_and(|left| !left.is_empty())
@@ -523,7 +567,7 @@ impl Run<'_> {
         }
     }
 
-    fn finish(mut self, tests: &[TestHash], passed: &mut Passed, took: Duration, skipped: usize) -> ExitCode {
+    fn finish(mut self, tests: &[TestHash], passed: &mut Passed, skipped: usize) -> (ExitCode, Counted) {
         for (name, outcome) in &mut self.tests {
             print_block(name, outcome);
         }
@@ -537,6 +581,7 @@ impl Run<'_> {
                 .collect()
         };
         passed.record(tests, &ran);
+        let took = dealt_over_cores(self.tests.values().map(|outcome| outcome.took));
 
         let dealt: usize = self.tests.values().map(|outcome| outcome.cases).sum();
         let count = count_of(dealt + self.unnamed, "test");
@@ -547,20 +592,15 @@ impl Run<'_> {
             format!(" Skipped {} this edit can't reach.", count_of(skipped, "test"))
         };
         if failed == 0 {
-            println!("✔ Test run with {count} passed after {:.3} seconds.{unreached}", took.as_secs_f64());
+            println!("✔ {count} passed.{unreached}");
 
-            return ExitCode::SUCCESS;
+            return (ExitCode::SUCCESS, took);
         }
         let not_run = dealt - self.passed - self.failed;
         let not_run = if not_run == 0 { String::new() } else { format!(", {} didn't run", grouped(not_run)) };
-        println!(
-            "✘ Test run with {count} failed after {:.1} seconds: {} failed, {} passed{not_run}.{unreached}",
-            took.as_secs_f64(),
-            grouped(failed),
-            grouped(self.passed),
-        );
+        println!("✘ {count}: {} failed, {} passed{not_run}.{unreached}", grouped(failed), grouped(self.passed));
 
-        ExitCode::FAILURE
+        (ExitCode::FAILURE, took)
     }
 }
 
@@ -589,7 +629,7 @@ fn send_lines(pipe: std::io::PipeReader, send: impl Fn(Sent) -> bool) {
 
 /// Prints the block of the test `name`, `Class::method`, once, when a case of it failed.
 fn print_block(name: &str, outcome: &mut Outcome) {
-    let Some(Failed { arguments, time, lines, .. }) = outcome.first.as_ref().filter(|_| !outcome.printed) else {
+    let Some(Failed { arguments, took, lines, .. }) = outcome.first.as_ref().filter(|_| !outcome.printed) else {
         return;
     };
     let (class, method) = name.split_once("::").unwrap_or(("", name));
@@ -598,11 +638,9 @@ fn print_block(name: &str, outcome: &mut Outcome) {
         0 => String::new(),
         others => format!(", and {} more of its {} cases", grouped(others), grouped(outcome.cases)),
     };
-    let time = match time.as_secs() {
-        0 => format!("{} ms", time.as_millis()),
-        seconds => format!("{seconds} s"),
-    };
-    println!("failed {class}.{method}{arguments}{others} ({time})");
+    let waiting =
+        if took.waits < Duration::from_millis(1) { String::new() } else { format!(", {} waiting", span(took.waits)) };
+    println!("failed {class}.{method}{arguments}{others} ({} of work{waiting})", span(took.all_cores));
     for line in lines {
         println!("{line}");
     }
@@ -621,6 +659,36 @@ fn block_lines(root: &Path, failure: &str, printed: &[String]) -> Vec<String> {
     }
 
     lines
+}
+
+fn nanoseconds(given: Option<u64>) -> Duration {
+    Duration::from_nanos(given.unwrap_or_default())
+}
+
+/// A test's work or wait, as `20 ms` and `5.1 s`.
+fn span(duration: Duration) -> String {
+    if duration < Duration::from_secs(1) {
+        format!("{} ms", duration.as_millis())
+    } else {
+        format!("{:.1} s", duration.as_secs_f64())
+    }
+}
+
+/// What the tests took on an idle computer, given what each took in the order of their names: they are dealt in turn
+/// over the cores `sharp test` is meant for, and the slowest core is the one with the most work plus waits.
+fn dealt_over_cores(tests: impl Iterator<Item = Counted>) -> Counted {
+    let mut cores = [Counted::default(); activity::CORES.get() as usize];
+    let mut all_cores = Duration::ZERO;
+    let count = cores.len();
+    for (at, test) in tests.enumerate() {
+        all_cores += test.all_cores;
+        let core = &mut cores[at % count];
+        core.slowest_core += test.slowest_core;
+        core.waits += test.waits;
+    }
+    let slowest = cores.into_iter().max_by_key(Counted::time).unwrap_or_default();
+
+    Counted { all_cores, ..slowest }
 }
 
 fn how_it_ended(status: Option<ExitStatus>) -> String {
@@ -667,15 +735,30 @@ mod tests {
         let start = Instant::now();
         let limit = Duration::from_secs(60);
         let millisecond = Duration::from_millis(1);
-        let mut case = Limit::new(start);
+        let mut case = Limit::new(start, processes::Used::default());
+        let none = Duration::ZERO;
 
-        assert_eq!(case.due(limit, start + limit - millisecond), Due::Wait(millisecond));
-        assert_eq!(case.due(limit, start + limit), Due::Ask);
+        assert_eq!(case.due(limit, start + limit - millisecond, none), Due::Wait(millisecond));
+        assert_eq!(case.due(limit, start + limit, none), Due::Ask);
+        assert_eq!(case.due(limit, start + limit, millisecond), Due::Wait(millisecond));
         case.asked = Some(start + limit);
-        assert_eq!(case.due(limit, start + limit + SILENCE - millisecond), Due::Wait(millisecond));
-        assert_eq!(case.due(limit, start + limit + SILENCE), Due::Kill);
+        assert_eq!(case.due(limit, start + limit + SILENCE - millisecond, none), Due::Wait(millisecond));
+        assert_eq!(case.due(limit, start + limit + SILENCE, none), Due::Kill);
         case.heard = start + limit + millisecond;
-        assert_eq!(case.due(limit, start + limit + SILENCE), Due::Wait(millisecond));
+        assert_eq!(case.due(limit, start + limit + SILENCE, none), Due::Wait(millisecond));
+    }
+
+    #[test]
+    fn tests_are_dealt_over_8_cores_in_turn_and_the_slowest_core_gives_the_time() {
+        let ms = Duration::from_millis;
+        // The ninth test joins the first on its core, and the second waits longest alone.
+        let mut tests = vec![counted(ms(10), ms(10)); 9];
+        tests[1] = counted(ms(1), ms(500));
+
+        assert_eq!(
+            dealt_over_cores(tests.into_iter()),
+            Counted { all_cores: ms(81), slowest_core: ms(1), waits: ms(499) }
+        );
     }
 
     #[test]
