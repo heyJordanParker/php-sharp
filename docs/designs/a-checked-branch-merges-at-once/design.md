@@ -199,4 +199,4 @@ none
 
 ## Revisions
 
-- 3: a new way. Revision 2 stacked each land on the one ahead, which is the merge queue he refused.
+- 1 and 2: the first. A design before it, `a-land-builds-on-the-land-ahead`, stacked each land on the one ahead, which is the merge queue he refused.
