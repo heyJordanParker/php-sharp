@@ -4,6 +4,7 @@ mod analysis;
 mod codex;
 mod compile;
 mod incremental_analysis;
+mod index;
 mod orchestrator;
 mod reach;
 
