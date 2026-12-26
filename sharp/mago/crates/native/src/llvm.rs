@@ -581,8 +581,8 @@ fn emit<'context>(
     let shares = copies.written.iter().any(|copy| copy.get().is_some());
     if !shares {
         // No thread of a run frees an exception, so no program without a `parallel()` holds the function that would.
-        let [plain, shared] = exception.drops;
-        shared.replace_all_uses_with(plain);
+        let [plain, atomically] = exception.drops;
+        atomically.replace_all_uses_with(plain);
     }
     for ((class, layout), described) in program.classes.iter().zip(&mut classes).zip(described) {
         let drop = if shares {
