@@ -1,6 +1,7 @@
 //! What PHP's functions ask of the running process: its environment, its id and its signals.
 
 use memchr::memchr;
+use std::ffi::CStr;
 use std::ffi::CString;
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
@@ -212,7 +213,8 @@ pub fn php_uname(mode: u8) -> Vec<u8> {
     // SAFETY: a zeroed `utsname` is valid, and `uname` only writes text into it.
     let names = unsafe { names.assume_init() };
     let text = |field: &[libc::c_char]| -> Vec<u8> {
-        field.iter().take_while(|&&byte| byte != 0).map(|&byte| u8::from_ne_bytes(byte.to_ne_bytes())).collect()
+        // SAFETY: `uname` ends each field with a NUL.
+        unsafe { CStr::from_ptr(field.as_ptr()) }.to_bytes().to_vec()
     };
     match mode {
         b's' => text(&names.sysname),
