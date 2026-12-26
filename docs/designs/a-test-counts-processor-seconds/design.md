@@ -30,6 +30,13 @@ The language owner, 12-26, about the table another project of his prints:
 
 - A table under one second prints in ms. The limit of a test stays 60 seconds, and threads that work side by side count once.
 
+> A task past its limit prints `over` beside its time, and doesn't fail.
+> what does the limit do then?
+> shouldn't it be an optional limit & strictly enforced?
+
+- "optional": a task or a step without a limit has none.
+- "strictly enforced": past its limit, a task or a step is ended and fails, as a test is today.
+
 ## Related requests
 
 - **12-23:** "instant feedback if the agent messed up something".
@@ -73,7 +80,7 @@ A step is an `Activity`, as in .NET. PHP# counts its work and its waits, and pri
 
 - **They can** see how long a test, a build, a task and a step of their program takes when nothing else runs, with a PostgreSQL or MySQL of their own in it, installed or in a container, when `sharp` starts it.
 - **They can't** see that for a server that doesn't tell its own work, such as another company's API, or a database whose login may not ask. [counts.md](counts.md) lists the rights. Its line ends with `by the clock`, and there a test can still pass its limit because that server was busy.
-- **Stays:** the test limit and its option, exit codes, and `Clock` for real time.
+- **Stays:** the test limit and its option, and `Clock` for real time.
 - **They give up** the clock time in `sharp test`.
 
 ## UX
@@ -108,7 +115,7 @@ release, on 8 cores           144.1s          24.9s    2.8s   27.7s
   rehearse                    102.8s          15.3s    0.7s   16.0s   of 30.0s
 ```
 
-A task past its limit prints `over` beside it. Its exit code stays. A task or a step that names no cores is meant for 1.
+A task that gives no `limit` has none. One that names no cores is meant for 1. A task past its limit is ended, with each program it started, and no task that depends on it runs. `sharp task` then exits 1, as [limits.md](limits.md) shows.
 
 3. A program names its own steps:
 
@@ -119,6 +126,8 @@ private async void restore()
     await this.process.run("bin/restore");
 }
 ```
+
+A step past its limit is ended by a `TimeoutException`.
 
 When the program ends, its table prints, with `restore` as a line. A step that starts inside another stands under it, also in a PHP# program it starts. Steps of one name are one line, as `restore, 3 times`. Work in no step is the line `other`.
 
@@ -231,7 +240,7 @@ No decision is added.
  - A PHP# developer can run all of a project's tests.
  - A PHP# developer can see each failed test with its place, both values and what it printed.
 +- A PHP# developer can see how long a test, a build and a task take on an idle computer, with the work of all cores, the work of the slowest one and the waits. (not built)
-+- A PHP# developer can set a limit on a task's time, and see when it is passed. (not built)
++- A PHP# developer can set a limit on a task's time, which ends the task and fails it. (not built)
  - A PHP# developer can have a test that never ends stopped, failed and named.
  - A PHP# developer can test an app against a real database or server.
  - A PHP# developer can be sure a test reaches nothing real that its test module doesn't bind.
@@ -299,7 +308,7 @@ A new Module.
 
 ```diff
 +- A PHP# developer can name a step of a program, and see how long it takes on an idle computer when the program ends. (not built)
-+- A PHP# developer can set a limit on a step, and see when it is passed. (not built)
++- A PHP# developer can set a limit on a step, which ends it with an exception. (not built)
 +- A PHP# developer can add work that another program counted, such as that of an image build. (not built)
 ```
 
@@ -308,6 +317,7 @@ A new Module.
 ```diff
 + - .NET's `System.Diagnostics.Activity`.
 +   - Deviation: it counts work and waits <- .NET subtracts two clock readings.
++   - Deviation: it takes a limit <- .NET limits a call apart, by `WaitAsync`, which throws the same `TimeoutException`.
 +   - Deviation: `ActivitySource` is an effect a class takes in its constructor, as `Clock` is <- a static one hides what a class uses.
 ```
 
@@ -348,14 +358,10 @@ Each beside four busy programs on every core, and alone:
 - `slowest core` plus `waits` is `time` on every line, and stays within 10% of the run alone where cores aren't shared by two threads.
 - A step that works 1 second shows no wait. One that sleeps 2 shows 2.
 - Three steps side by side, each with 0.5 seconds of work and 1 of sleep, add up to their parent.
-- 216 tests that wait 0.08 seconds each on PostgreSQL's `pg_sleep` print 2.2 seconds of waits, within 10%, because 27 of them fall to each core. The same on MySQL.
-- A started program with 4 threads of 2 seconds side by side, and 1 second alone after them, prints 9 of work and 3 for its slowest core, within 10%.
-- A test whose query works 1 second prints that second as work, and passes a limit of 2. This holds on a Mac for PostgreSQL and MySQL, installed and in a container.
-- A single wait of 3 ms in a run of 8 threads is right within 0.5 ms.
-- One run of the same tests names the same `slowest core` within 10% on a computer with 12 cores and one with 32.
+- The checks of [counts.md](counts.md).
 - A web app prints no table for 1,000 requests, and one when it stops.
-- A test that loops, one that waits forever and one that asks a dead server again and again are each ended at the limit.
-- A task that starts `docker build` and calls `addWork` shows that work.
+- The checks of [limits.md](limits.md).
+- A task that starts `docker build` and calls `addWork` shows that work, and is judged by it.
 
 ## Done when
 
@@ -368,3 +374,4 @@ Each beside four busy programs on every core, and alone:
 - 1 to 7: `sharp test` alone, with work and waits as sentences.
 - 8 to 10: the table the language owner approved, for every command and for a program's own steps.
 - 11: `waits` are those of the slowest core, which is counted for a started program and a build too.
+- 13: a limit is enforced. It printed `over` before, and did nothing.

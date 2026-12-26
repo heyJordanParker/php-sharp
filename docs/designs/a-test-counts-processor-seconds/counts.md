@@ -55,3 +55,13 @@ What neither names is time in line. Where a right is missing, the clock counts. 
 
 - PostgreSQL and MySQL in a container on a Mac. Their numbers come from the server itself, so the build tries that first.
 - Reading a query that still runs from a second connection, before a test is ended at its limit.
+
+## The checks
+
+Each beside four busy programs on every core, and alone:
+
+- A started program with 4 threads of 2 seconds side by side, and 1 second alone after them, prints 9 of work and 3 for its slowest core, within 10%.
+- A test whose query works 1 second prints that second as work, and passes a limit of 2. This holds on a Mac for PostgreSQL and MySQL, installed and in a container.
+- A single wait of 3 ms in a run of 8 threads is right within 0.5 ms.
+- One run of the same tests names the same `slowest core` within 10% on a computer with 12 cores and one with 32.
+- 216 tests that wait 0.08 seconds each on PostgreSQL's `pg_sleep` print 2.2 seconds of waits, within 10%, because 27 of them fall to each core. The same on MySQL.
