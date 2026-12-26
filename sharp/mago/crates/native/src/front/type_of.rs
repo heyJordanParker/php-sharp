@@ -11,6 +11,7 @@ use super::Body;
 use super::Concrete;
 use super::Declared;
 use super::Front;
+use super::Instance;
 use super::Specialization;
 use super::Unsupported;
 use super::Use;
@@ -35,6 +36,9 @@ impl<'program> Front<'_, 'program> {
             && self.checked.names().resolve(name).is_some()
         {
             let class = self.checked.names().get(name);
+            let named = Instance { class: class.to_ascii_lowercase(), arguments: Vec::new() };
+            self.used.borrow_mut().insert(Specialization(Use::Named(Concrete::Object(named))));
+
             return Ok(mir::Expression::Text(spelled(&tables.templates, &tables.interfaces, class)));
         }
         // In an object's method, `Self` is the class of the object.
@@ -64,6 +68,9 @@ impl<'program> Front<'_, 'program> {
             Written::Value(Type::Text) if !matches!(type_of.r#type, Hint::String(_)) => None,
             written => written.with(body.arguments),
         });
+        if let Some(found) = &found {
+            self.used.borrow_mut().insert(Specialization(Use::Named(found.clone())));
+        }
         // A generic class that only a `typeof` names is made too, so the program holds its class's record.
         if let Some(Concrete::Object(instance)) = &found
             && !instance.arguments.is_empty()
