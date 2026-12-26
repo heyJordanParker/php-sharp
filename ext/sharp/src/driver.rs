@@ -1,5 +1,5 @@
-//! What the database drivers share: a call's lines and fields, the open connections of this process, and an answer in
-//! PHP's `serialize` format.
+//! What the database drivers share: a call's lines and fields, the open connections of this process, the pool a scope
+//! borrows one from, and an answer in PHP's `serialize` format.
 //!
 //! A call is one operation line, the connection's number line, and the operation's input. Its answer starts with `+`
 //! and the result, or with `!` and the failure.
@@ -10,6 +10,11 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+use tokio::sync::OwnedSemaphorePermit;
+use tokio::sync::Semaphore;
+use tokio::time::Instant;
 
 pub struct Failure {
     pub state: String,
@@ -38,53 +43,214 @@ pub fn answer(result: Result<Vec<u8>, Failure>) -> Vec<u8> {
     }
 }
 
-/// The open connections, by number, of the process that opened them: a child `pcntl_fork` makes opens its own, and
-/// keeps each map its parents opened, which it never drops, as `io.rs` keeps an inherited runtime.
-pub struct Connections<T>(Mutex<Held<T>>);
+/// What a process holds: a child `pcntl_fork` makes starts its own, and keeps each value its parents held, which it
+/// never drops, as `io.rs` keeps an inherited runtime.
+pub struct PerProcess<T>(Mutex<Held<T>>);
 
-/// The connections of this process, and each map its parents opened.
-type Held<T> = (Option<Opened<T>>, Vec<Opened<T>>);
+/// The value of this process, and each value its parents held, each with the process that made it.
+type Held<T> = (Option<(u32, T)>, Vec<(u32, T)>);
 
-/// The process that opened the connections, and each one by its number.
-type Opened<T> = (u32, HashMap<u64, Arc<T>>);
-
-static NEXT: AtomicU64 = AtomicU64::new(1);
-
-impl<T> Connections<T> {
+impl<T: Default> PerProcess<T> {
     pub const fn new() -> Self {
-        Connections(Mutex::new((None, Vec::new())))
+        PerProcess(Mutex::new((None, Vec::new())))
     }
 
-    fn with<R>(&self, change: impl FnOnce(&mut HashMap<u64, Arc<T>>) -> R) -> R {
+    pub fn with<R>(&self, change: impl FnOnce(&mut T) -> R) -> R {
         let process = std::process::id();
-        let mut held = self
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut held = lock(&self.0);
         let (current, inherited) = &mut *held;
         if current.as_ref().is_none_or(|(owner, _)| *owner != process) {
             // The parent's connections wake the parent's I/O thread when they drop, which a child doesn't have, so a
             // child keeps them, never dropped.
-            inherited.extend(current.replace((process, HashMap::new())));
+            inherited.extend(current.replace((process, T::default())));
         }
 
-        change(&mut current.get_or_insert_with(|| (process, HashMap::new())).1)
+        change(&mut current.get_or_insert_with(|| (process, T::default())).1)
+    }
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+static NEXT: AtomicU64 = AtomicU64::new(1);
+
+/// A connection's number, which no other connection of any driver has.
+pub fn number() -> u64 {
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+/// The open connections, by number, of this process.
+pub struct Connections<T>(PerProcess<HashMap<u64, Arc<T>>>);
+
+impl<T> Connections<T> {
+    pub const fn new() -> Self {
+        Connections(PerProcess::new())
     }
 
     pub fn open(&self, connection: T) -> u64 {
-        let id = NEXT.fetch_add(1, Ordering::Relaxed);
-        self.with(|open| open.insert(id, Arc::new(connection)));
+        let id = number();
+        self.0.with(|open| open.insert(id, Arc::new(connection)));
 
         id
     }
 
     pub fn get(&self, id: u64) -> Result<Arc<T>, String> {
-        self.with(|open| open.get(&id).cloned())
+        self.0
+            .with(|open| open.get(&id).cloned())
             .ok_or_else(|| "the connection is not open".to_owned())
     }
 
-    pub fn close(&self, id: u64) {
-        self.with(|open| open.remove(&id));
+    /// Takes the connection out: it closes once the last call on it ends.
+    pub fn close(&self, id: u64) -> Option<Arc<T>> {
+        self.0.with(|open| open.remove(&id))
+    }
+}
+
+/// The most connections one address, user and password have open, how long a scope waits for one of them, and how long
+/// one that nobody uses stays open: Npgsql's `Maximum Pool Size`, `Timeout` and `Connection Idle Lifetime`.
+pub const MOST: usize = 100;
+pub const WAIT: Duration = Duration::from_secs(15);
+pub const IDLE: Duration = Duration::from_secs(300);
+
+/// A connection one scope after another borrows.
+pub trait Pooled: Send + Sync + 'static {
+    /// Whether an idle connection still reaches its server.
+    fn reusable(&self) -> impl Future<Output = bool> + Send;
+
+    /// Takes away all a scope left on the connection. False closes it instead.
+    fn reset(&self) -> impl Future<Output = bool> + Send;
+}
+
+/// A connection a `Database` has borrowed, and its place among its address's connections.
+pub struct Borrowed<T> {
+    connection: T,
+    place: OwnedSemaphorePermit,
+    address: Arc<Address<T>>,
+}
+
+impl<T> std::ops::Deref for Borrowed<T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        &self.connection
+    }
+}
+
+/// The connections of one address, user and password. A borrowed connection holds a place, and an idle one none, since
+/// the next borrower takes an idle one before it opens another.
+struct Address<T> {
+    places: Arc<Semaphore>,
+    idle: Mutex<Idle<T>>,
+}
+
+struct Idle<T> {
+    /// Each idle connection and when it came back, the newest last.
+    connections: Vec<(T, Instant)>,
+    /// Whether a task waits to close the oldest.
+    reaped: bool,
+}
+
+/// A process's connections to databases that many clients share.
+pub struct Pool<T> {
+    addresses: PerProcess<HashMap<Vec<u8>, Arc<Address<T>>>>,
+    borrowed: Connections<Borrowed<T>>,
+}
+
+impl<T: Pooled> Pool<T> {
+    pub const fn new() -> Self {
+        Pool {
+            addresses: PerProcess::new(),
+            borrowed: Connections::new(),
+        }
+    }
+
+    /// Borrows a connection to `address`: an idle one, or the one `connect` opens. Gives its number.
+    pub async fn open<E: From<String>>(
+        &self,
+        address: &[u8],
+        connect: impl Future<Output = Result<T, E>>,
+    ) -> Result<u64, E> {
+        let address = self.addresses.with(|addresses| {
+            Arc::clone(addresses.entry(address.to_vec()).or_insert_with(|| {
+                Arc::new(Address {
+                    places: Arc::new(Semaphore::new(MOST)),
+                    idle: Mutex::new(Idle {
+                        connections: Vec::new(),
+                        reaped: false,
+                    }),
+                })
+            }))
+        });
+        let place = tokio::time::timeout(WAIT, Arc::clone(&address.places).acquire_owned())
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .ok_or_else(|| {
+                E::from(format!(
+                    "all {MOST} connections a process opens to one database were in use for {} seconds",
+                    WAIT.as_secs()
+                ))
+            })?;
+        let connection = loop {
+            let idle = lock(&address.idle).connections.pop();
+            let Some((connection, _)) = idle else {
+                break connect.await?;
+            };
+            if connection.reusable().await {
+                break connection;
+            }
+        };
+
+        Ok(self.borrowed.open(Borrowed {
+            connection,
+            place,
+            address,
+        }))
+    }
+
+    pub fn get(&self, id: u64) -> Result<Arc<Borrowed<T>>, String> {
+        self.borrowed.get(id)
+    }
+
+    /// Gives the connection back. One a call still runs on closes once that call ends.
+    pub async fn close(&self, id: u64) {
+        let Some(borrowed) = self.borrowed.close(id).and_then(Arc::into_inner) else {
+            return;
+        };
+        if !borrowed.connection.reset().await {
+            return;
+        }
+        let Borrowed {
+            connection,
+            place,
+            address,
+        } = borrowed;
+        let mut idle = lock(&address.idle);
+        idle.connections.push((connection, Instant::now()));
+        if !std::mem::replace(&mut idle.reaped, true) {
+            tokio::spawn(reap(Arc::clone(&address)));
+        }
+        drop(idle);
+        drop(place);
+    }
+}
+
+/// Closes each connection of `address` once nobody used it for `IDLE`.
+async fn reap<T: Pooled>(address: Arc<Address<T>>) {
+    loop {
+        let next = {
+            let mut idle = lock(&address.idle);
+            idle.connections.retain(|(_, since)| since.elapsed() < IDLE);
+            let Some((_, oldest)) = idle.connections.first() else {
+                idle.reaped = false;
+                return;
+            };
+            *oldest + IDLE
+        };
+        tokio::time::sleep_until(next).await;
     }
 }
 

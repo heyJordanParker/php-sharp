@@ -387,6 +387,8 @@ libtest-mimic = { workspace = true }
 serde = { workspace = true }
 pretty_assertions = { workspace = true }
 serde_json = { workspace = true }
+# The paused clock the connection pool's test reads.
+tokio = { workspace = true, features = ["rt", "time", "test-util"] }
 
 [target.'cfg(any(target_os = "macos", target_os = "windows", target_env = "musl", target_env = "gnu"))'.dependencies]
 mimalloc = { workspace = true }

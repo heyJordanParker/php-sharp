@@ -11,6 +11,11 @@ mod process;
 mod redis;
 mod sqlite;
 
+pub use driver::IDLE;
+pub use driver::MOST;
+pub use driver::Pool;
+pub use driver::Pooled;
+pub use driver::WAIT;
 pub use generation::OBJECTS;
 pub use generation::generation_file;
 pub use generation::generation_has_file;
