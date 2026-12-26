@@ -801,11 +801,17 @@ typedef struct {
 static HashTable sharp_generations;
 #ifdef ZTS
 static MUTEX_T sharp_generations_lock;
+/* Held while a thread reaches a generation's verdict, apart from sharp_generations_lock, which the check itself takes. */
+static MUTEX_T sharp_verdict_lock;
 # define SHARP_GENERATIONS_LOCK() tsrm_mutex_lock(sharp_generations_lock)
 # define SHARP_GENERATIONS_UNLOCK() tsrm_mutex_unlock(sharp_generations_lock)
+# define SHARP_VERDICT_LOCK() tsrm_mutex_lock(sharp_verdict_lock)
+# define SHARP_VERDICT_UNLOCK() tsrm_mutex_unlock(sharp_verdict_lock)
 #else
 # define SHARP_GENERATIONS_LOCK()
 # define SHARP_GENERATIONS_UNLOCK()
+# define SHARP_VERDICT_LOCK()
+# define SHARP_VERDICT_UNLOCK()
 #endif
 
 static void sharp_generation_free(zval *entry)
@@ -1459,9 +1465,21 @@ static sharp_generation_verdict sharp_generation_inputs_verdict(const zend_strin
 	return verdict;
 }
 
-/* The process's verdict on the generation, which it reaches once, the first time it reads the generation: current when
- * every input its compiled files record is as it was compiled, so no file of it is checked again. Unchecked for a
- * process that compiles on demand, which checks each file it loads, so each request runs the code on disk. */
+static sharp_generation_verdict sharp_verdict_held(sharp_generation *generation)
+{
+	sharp_generation_verdict verdict;
+
+	SHARP_GENERATIONS_LOCK();
+	verdict = generation->verdict;
+	SHARP_GENERATIONS_UNLOCK();
+
+	return verdict;
+}
+
+/* The process's verdict on the generation, which one thread reaches, the first that reads the generation, while each
+ * other that asks waits for its answer: current when every input its compiled files record is as it was compiled, so
+ * no file of it is checked again. Unchecked for a process that compiles on demand, which checks each file it loads, so
+ * each request runs the code on disk. */
 static sharp_generation_verdict sharp_generation_verdict_of(sharp_generation *generation, const char *path,
 	size_t root_length)
 {
@@ -1470,9 +1488,12 @@ static sharp_generation_verdict sharp_generation_verdict_of(sharp_generation *ge
 	if (!generation || sharp_compiles_on_demand()) {
 		return SHARP_GENERATION_UNCHECKED;
 	}
-	SHARP_GENERATIONS_LOCK();
-	verdict = generation->verdict;
-	SHARP_GENERATIONS_UNLOCK();
+	verdict = sharp_verdict_held(generation);
+	if (verdict != SHARP_GENERATION_UNCHECKED) {
+		return verdict;
+	}
+	SHARP_VERDICT_LOCK();
+	verdict = sharp_verdict_held(generation);
 	if (verdict == SHARP_GENERATION_UNCHECKED) {
 		zend_string *root = zend_string_init(path, root_length, false);
 
@@ -1482,6 +1503,7 @@ static sharp_generation_verdict sharp_generation_verdict_of(sharp_generation *ge
 		generation->verdict = verdict;
 		SHARP_GENERATIONS_UNLOCK();
 	}
+	SHARP_VERDICT_UNLOCK();
 
 	return verdict;
 }
@@ -23696,6 +23718,7 @@ static PHP_MINIT_FUNCTION(sharp)
 #ifdef ZTS
 	sharp_types_lock = tsrm_mutex_alloc();
 	sharp_generations_lock = tsrm_mutex_alloc();
+	sharp_verdict_lock = tsrm_mutex_alloc();
 	sharp_registries_lock = tsrm_mutex_alloc();
 #endif
 
@@ -23723,6 +23746,7 @@ static PHP_MSHUTDOWN_FUNCTION(sharp)
 #ifdef ZTS
 	tsrm_mutex_free(sharp_types_lock);
 	tsrm_mutex_free(sharp_generations_lock);
+	tsrm_mutex_free(sharp_verdict_lock);
 	tsrm_mutex_free(sharp_registries_lock);
 #endif
 
