@@ -24,6 +24,8 @@ use crate::mir::Element;
 use crate::mir::Exception;
 use crate::mir::Type;
 
+const METHOD: &[u8] = b"sharp\\method";
+
 /// The function type `createInvoker` was asked for.
 struct Wanted {
     kind: Type,
@@ -67,8 +69,70 @@ impl<'program> Front<'program, '_> {
         types: &Expression<'program>,
     ) -> Result<mir::Expression, Unsupported> {
         let found = body.arguments.iter().find(|(parameter, _)| parameter == b"TFunction").map(|(_, found)| found);
+        let found = found.cloned();
+        let count = mir::Expression::Count(Box::new(self.expression(body, types)?));
+        let values = vec![self.expression(body, read_on)?, self.expression(body, name)?, count];
+
+        self.invoked(body, expression, found, values, None)
+    }
+
+    /// `method.createInvoker<TFunction>()` written in the app, whose class reaches the methods a call of its own would:
+    /// what `Method.createInvoker` gives of the fields of `method`, to the class the file declares.
+    pub(super) fn invoker_of_app(
+        &self,
+        body: &mut Body<'_>,
+        expression: &Expression<'program>,
+        method: &Expression<'program>,
+    ) -> Result<mir::Expression, Unsupported> {
+        let found = self
+            .checked
+            .types()
+            .inferred_type_arguments(expression)
+            .and_then(<[_]>::first)
+            .and_then(|found| self.concrete(found, body.arguments));
         let tables = body.tables;
-        let wanted = found.and_then(|found| {
+        let instance = Instance { class: METHOD.to_vec(), arguments: Vec::new() };
+        let file = self.checked.file().name.as_ref();
+        let caller = tables
+            .templates
+            .values()
+            .chain(tables.interfaces.values())
+            .filter(|class| class.file.as_slice() == file)
+            .map(|class| &class.key)
+            .min_by_key(|key| key.len());
+        let (Some(info), Some(caller)) = (self.info(tables, &instance), caller) else {
+            return self.refuse(expression, "This `createInvoker`");
+        };
+        let fields = [b"readOn".as_slice(), b"name", b"typeArguments"].map(|field| info.fields.get(field).copied());
+        let [Some(read_on), Some(name), Some(types)] = fields else {
+            return self.refuse(expression, "This `createInvoker`");
+        };
+        let held = body.temporary(Type::Object);
+        let object = self.expression(body, method)?;
+        let field = |index| {
+            let held = Box::new(mir::Expression::Local(held));
+
+            mir::Expression::Field(held, info.id, index)
+        };
+        let count = mir::Expression::Count(Box::new(field(types.0)));
+        let values = vec![field(read_on.0), field(name.0), count];
+        let made = self.invoked(body, expression, found, values, Some(caller))?;
+
+        Ok(mir::Expression::Around(vec![mir::Statement::Set(held, object)], Box::new(made), Vec::new()))
+    }
+
+    /// The invoker of the function type `found` for the method `values` name by the class value it is read on, its name
+    /// and the count of its type arguments, as `caller` reaches it, or every class of the app without one.
+    fn invoked(
+        &self,
+        body: &Body<'_>,
+        expression: &Expression<'program>,
+        found: Option<Concrete>,
+        values: Vec<mir::Expression>,
+        caller: Option<&[u8]>,
+    ) -> Result<mir::Expression, Unsupported> {
+        let tables = body.tables;
+        let wanted = found.as_ref().and_then(|found| {
             let Concrete::Function(returns, parameters, effects) = found else {
                 return None;
             };
@@ -84,12 +148,10 @@ impl<'program> Front<'program, '_> {
         let Some(wanted) = wanted else {
             return self.refuse(expression, "A `createInvoker` of this type");
         };
-        let count = mir::Expression::Count(Box::new(self.expression(body, types)?));
-        let values = vec![self.expression(body, read_on)?, self.expression(body, name)?, count];
-        let what = format!("createInvoker {}", wanted.text);
+        let what = format!("createInvoker {} {}", wanted.text, String::from_utf8_lossy(caller.unwrap_or_default()));
         let function = match tables.reflection(&what) {
             Some(function) => function,
-            None => self.invokers(tables, what, &wanted),
+            None => self.invokers(tables, what, &wanted, caller),
         };
 
         Ok(mir::Expression::Call(function, values))
@@ -97,7 +159,7 @@ impl<'program> Front<'program, '_> {
 
     /// The function that gives the invoker of the type `wanted` of a method by the class value it is read on, its name
     /// and the count of its type arguments.
-    fn invokers(&self, tables: &Tables, what: String, wanted: &Wanted) -> mir::FunctionId {
+    fn invokers(&self, tables: &Tables, what: String, wanted: &Wanted, caller: Option<&[u8]>) -> mir::FunctionId {
         let [held, name] = [0, 1].map(mir::Local);
         let unread = || thrown("`createInvoker` of this method is not compiled yet.", wanted.kind);
         let mut arms = Vec::new();
@@ -106,7 +168,9 @@ impl<'program> Front<'program, '_> {
                 continue;
             };
             let values = methods.into_iter().map(|(_, method)| {
-                (method.name.clone(), self.invoker_of(tables, &instance, method, wanted).unwrap_or_else(unread))
+                let invoker = self.invoker_of(tables, &instance, method, wanted, caller).unwrap_or_else(unread);
+
+                (method.name.clone(), invoker)
             });
             arms.push((text, by_text(values.collect(), name, &unread())));
         }
@@ -127,9 +191,31 @@ impl<'program> Front<'program, '_> {
         instance: &Instance,
         method: &Method,
         wanted: &Wanted,
+        caller: Option<&[u8]>,
     ) -> Option<mir::Expression> {
         let (class, declared) = declared_in(tables, instance, &method.name)?;
-        if !method.reached(&class.name) || !instance.arguments.is_empty() {
+        if !instance.arguments.is_empty() {
+            return None;
+        }
+        if let Some(caller) = caller {
+            if !method.reached_from(&tables.templates, &class.key, caller) {
+                let from = backslashed(&tables.templates.get(caller)?.name);
+                let owner = backslashed(&class.name);
+                let member = String::from_utf8_lossy(&method.name).into_owned();
+                let visibility = String::from_utf8_lossy(method.visibility).to_lowercase();
+                let call = format!("Call to {visibility} method {owner}::{member}()");
+                let (exception, message) = if method.visibility == b"Internal" {
+                    let namespace = owner.rsplit_once('\\').map_or("", |(namespace, _)| namespace);
+                    let message = format!("{call} from {from}, outside namespace {namespace}");
+
+                    (Exception::InvalidOperation, message)
+                } else {
+                    (Exception::Error, format!("{call} from scope {from}"))
+                };
+
+                return Some(refused(exception, vec![said(message)], wanted.kind));
+            }
+        } else if !method.reached(&class.name) {
             return None;
         }
         let name = named(class, &method.name);
