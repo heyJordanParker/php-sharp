@@ -17317,7 +17317,9 @@ ZEND_FUNCTION(Sharp_Internal_runCommand)
 {
 	ZEND_PARSE_PARAMETERS_NONE();
 
-	if (Z_TYPE(SHARP_G(route_endpoint)) != IS_ARRAY) {
+	/* A route that answered with a response records no handler. */
+	if (Z_TYPE(SHARP_G(route_endpoint)) != IS_ARRAY
+		|| Z_TYPE_P(zend_hash_index_find(Z_ARRVAL(SHARP_G(route_endpoint)), 1)) == IS_NULL) {
 		zend_throw_error(NULL, "No command is recorded to run");
 		RETURN_THROWS();
 	}
