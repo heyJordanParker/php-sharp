@@ -376,6 +376,21 @@ impl Stream {
         }
     }
 
+    /// PHP's `fgets` of a length: the next line, `most` bytes of it at most.
+    pub fn line(&mut self, most: usize) -> Option<Vec<u8>> {
+        let mut searched = 0;
+        loop {
+            let held = &self.buffer[self.at + searched..];
+            if let Some(found) = memchr::memchr(b'\n', held) {
+                return Some(self.take(most.min(searched + found + 1)));
+            }
+            searched = self.buffer.len() - self.at;
+            if searched >= most || self.fill() == 0 {
+                return (searched > 0).then(|| self.take(most.min(searched)));
+            }
+        }
+    }
+
     /// PHP's `fread`: what is there, `length` bytes at most, `""` when nothing is.
     pub fn fread(&mut self, length: usize) -> Vec<u8> {
         if self.at == self.buffer.len() {

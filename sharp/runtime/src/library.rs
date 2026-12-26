@@ -600,12 +600,42 @@ const FUNCTIONS: &[(&str, Function)] = &[
     }),
     ("fwrite($stream, string $data, ?int $length=)", |a| write_to(a, "fwrite")),
     ("fputs($stream, string $data, ?int $length=)", |a| write_to(a, "fputs")),
-    ("fgets($stream, ?int $length=)", |a| {
-        if given(a, 1).is_some() {
-            return Err((b"Error", "fgets() with a length is not answered yet".to_owned()));
-        }
+    ("fprintf($stream, string $format, mixed ...$values)", |a| {
+        let text = sprintf(a.get(1..).unwrap_or_default()).map_err(|(class, why)| (class, one_more(why)))?;
 
-        Ok(or_false(streamed(a, "fgets", Stream::fgets)?.map(written)))
+        write_to(&[at(a, 0).clone(), written(text)], "fprintf")
+    }),
+    ("vfprintf($stream, string $format, array $values)", |a| {
+        let text = vsprintf(a.get(1..).unwrap_or_default())?;
+
+        write_to(&[at(a, 0).clone(), written(text)], "vfprintf")
+    }),
+    (
+        "fputcsv($stream, array $fields, string $separator=, string $enclosure=, string $escape=, ?string $eol=)",
+        fputcsv,
+    ),
+    ("fgetcsv($stream, ?int $length=, string $separator=, string $enclosure=, string $escape=)", fgetcsv),
+    ("utf8_encode(string $string)", |a| {
+        deprecated("utf8_encode");
+
+        Ok(written(string::utf8_encode(&bytes(at(a, 0)))))
+    }),
+    ("utf8_decode(string $string)", |a| {
+        deprecated("utf8_decode");
+
+        Ok(written(string::utf8_decode(&bytes(at(a, 0)))))
+    }),
+    ("fgets($stream, ?int $length=)", |a| {
+        let Some(length) = given(a, 1).map(int) else {
+            return Ok(or_false(streamed(a, "fgets", Stream::fgets)?.map(written)));
+        };
+        if length <= 0 {
+            return Err((b"ValueError", "fgets(): Argument #2 ($length) must be greater than 0".to_owned()));
+        }
+        let most = usize::try_from(length - 1).unwrap_or(usize::MAX);
+        let line = streamed(a, "fgets", |open| if most == 0 { None } else { open.line(most) })?;
+
+        Ok(or_false(line.map(written)))
     }),
     ("fseek($stream, int $offset, int $whence=)", |a| {
         let (offset, whence) = (int(at(a, 1)), a.get(2).map_or(0, int));
@@ -2081,24 +2111,95 @@ fn version_compare(arguments: &[Mixed]) -> Given {
     Ok(Mixed::Bool(answer))
 }
 
-fn str_getcsv(arguments: &[Mixed]) -> Given {
-    let one = |place: usize, or: u8, name: &str| match arguments.get(place).map(bytes) {
+/// What `fprintf` counts its arguments with: the stream is one more than `sprintf` has.
+fn one_more(why: String) -> String {
+    let Some((required, rest)) = why.split_once(" arguments are required, ") else {
+        return why;
+    };
+    let given = rest.trim_end_matches(" given");
+    let count =
+        |number: &str| number.parse::<usize>().map_or_else(|_| number.to_owned(), |count| (count + 1).to_string());
+
+    format!("{} arguments are required, {} given", count(required), count(given))
+}
+
+fn deprecated(function: &str) {
+    let why = "since 8.2, visit the php.net documentation for various alternatives";
+    names::raise_error(handlers::E_DEPRECATED, &format!("Function {function}() is deprecated {why}"));
+}
+
+/// The separator, enclosure and escape a CSV function takes from the place on.
+fn dialect(arguments: &[Mixed], place: usize, function: &str) -> Result<(u8, u8, Option<u8>), Refusal> {
+    let refused = |at: usize, name: &str, why: &str| {
+        (b"ValueError".as_slice(), format!("{function}(): Argument #{} (${name}) {why}", at + 1))
+    };
+    let one = |at: usize, or: u8, name: &str| match arguments.get(at).map(bytes) {
         None => Ok(or),
         Some(given) => match given.as_slice() {
             &[byte] => Ok(byte),
-            _ => Err((b"ValueError".as_slice(), format!("str_getcsv(): Argument {name} must be a single character"))),
+            _ => Err(refused(at, name, "must be a single character")),
         },
     };
-    let separator = one(1, b',', "#2 ($separator)")?;
-    let enclosure = one(2, b'"', "#3 ($enclosure)")?;
-    let escape = match arguments.get(3).map(bytes) {
-        None => Some(b'\\'),
-        Some(given) if given.is_empty() => None,
-        Some(_) => Some(one(3, b'\\', "#4 ($escape)")?),
-    };
-    let fields = csv::str_getcsv(&bytes(at(arguments, 0)), separator, enclosure, escape);
+    let separator = one(place, b',', "separator")?;
+    let enclosure = one(place + 1, b'"', "enclosure")?;
+    let escape = match arguments.get(place + 2).map(bytes) {
+        None => {
+            let why = "the $escape parameter must be provided as its default value will change";
+            names::raise_error(handlers::E_DEPRECATED, &format!("{function}(): {why}"));
 
-    Ok(Mixed::Array(Array::list(fields.into_iter().map(|field| field.map_or(Mixed::Null, written)))))
+            Some(b'\\')
+        }
+        Some(given) => match given.as_slice() {
+            [] => None,
+            &[byte] => Some(byte),
+            _ => return Err(refused(place + 2, "escape", "must be empty or a single character")),
+        },
+    };
+
+    Ok((separator, enclosure, escape))
+}
+
+fn listed(fields: Vec<Option<Vec<u8>>>) -> Mixed {
+    Mixed::Array(Array::list(fields.into_iter().map(|field| field.map_or(Mixed::Null, written))))
+}
+
+fn str_getcsv(arguments: &[Mixed]) -> Given {
+    let (separator, enclosure, escape) = dialect(arguments, 1, "str_getcsv")?;
+
+    Ok(listed(csv::str_getcsv(&bytes(at(arguments, 0)), separator, enclosure, escape)))
+}
+
+fn fputcsv(arguments: &[Mixed]) -> Given {
+    let (separator, enclosure, escape) = dialect(arguments, 2, "fputcsv")?;
+    let Mixed::Array(fields) = at(arguments, 1) else {
+        let given = names::type_name(at(arguments, 1));
+
+        return Err((b"TypeError", format!("fputcsv(): Argument #2 ($fields) must be of type array, {given} given")));
+    };
+    let fields: Vec<Vec<u8>> = fields.iter().map(|(_, field)| bytes(&field)).collect();
+    let end = given(arguments, 5).map_or_else(|| b"\n".to_vec(), bytes);
+    let line = csv::line(&fields, separator, enclosure, escape, &end);
+
+    write_to(&[at(arguments, 0).clone(), written(line)], "fputcsv")
+}
+
+fn fgetcsv(arguments: &[Mixed]) -> Given {
+    let (separator, enclosure, escape) = dialect(arguments, 2, "fgetcsv")?;
+    let length = given(arguments, 1).map_or(0, int);
+    if !(0..i64::MAX).contains(&length) {
+        let why = format!("fgetcsv(): Argument #2 ($length) must be between 0 and {}", i64::MAX - 1);
+
+        return Err((b"ValueError", why));
+    }
+    // A length bounds the first line alone.
+    let most = usize::try_from(length).ok().filter(|&most| most > 0).unwrap_or(usize::MAX);
+    let fields = streamed(arguments, "fgetcsv", |open| {
+        let first = open.line(most)?;
+
+        Some(csv::record(first, separator, enclosure, escape, &mut || open.fgets()))
+    })?;
+
+    Ok(fields.map_or(Mixed::Bool(false), listed))
 }
 
 /// PHP's number of the object, which an object of a compiled class doesn't have yet.
