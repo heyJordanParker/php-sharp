@@ -38,6 +38,9 @@ pub extern "C" fn sharp_debug_backtrace(options: i64, limit: i64) -> Array {
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_trace() -> Array {
     // Its first two frames are of this function and of `__sharpSite`, which no trace of PHP's lists.
+    for level in trace::levels().unwrap_or_default() {
+        eprintln!("LEVEL {} {}", String::from_utf8_lossy(level.name), level.line);
+    }
     let frames = frames("getTrace", IGNORE_ARGS, 0).unwrap_or_default().into_iter().skip(2);
 
     listed(frames)
