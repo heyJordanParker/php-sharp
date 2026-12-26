@@ -398,7 +398,7 @@ fn a_library_adds_a_migration_and_updates_its_database() {
     std::fs::write(
         root.join("app/Data/Word.sharp"),
         "namespace App.Data;\n\nimport Sharp.Data.Column;\nimport Sharp.Data.Key;\nimport Sharp.Data.Table;\n\n\
-         [Table(\"words\")]\npublic class Word\n{\n    [Key]\n    public int id { get; set; } = 0;\n\n\
+         [Table(\"words\")]\npublic class Word\n{\n    [Key]\n    public late int id { get; private set; }\n\n\
          \x20   public string text { get; set; } = \"\";\n}\n",
     )
     .unwrap();
