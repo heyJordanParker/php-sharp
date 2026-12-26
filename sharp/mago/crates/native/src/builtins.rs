@@ -121,7 +121,7 @@ fn text(name: &[u8], arguments: usize) -> Option<Builtin> {
         b"preg_split" if arguments == 2 => ("sharp_preg_split", &[TEXT, TEXT], TEXTS, false),
         b"json_encode" if arguments == 2 => ("sharp_json_encode_flags", &[Type::Mixed, INT], TEXT, false),
         b"trim" if arguments == 1 => ("sharp_trim_text", &[TEXT], TEXT, false),
-        b"ltrim" if arguments == 2 => ("sharp_ltrim", &[TEXT, TEXT], TEXT, false),
+        b"ltrim" if arguments == 2 => ("sharp_ltrim_characters", &[TEXT, TEXT], TEXT, false),
         b"str_split" if arguments == 1 => ("sharp_str_split", &[TEXT], TEXTS, false),
         b"intval" if arguments == 2 => ("sharp_intval_base", &[TEXT, INT], INT, false),
         b"rtrim" if arguments == 2 => ("sharp_rtrim", &[TEXT, TEXT], TEXT, false),

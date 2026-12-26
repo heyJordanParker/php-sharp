@@ -414,7 +414,7 @@ mod text {
     }
 
     #[unsafe(no_mangle)]
-    pub extern "C" fn sharp_ltrim(text: Taken, characters: Taken) -> Text {
+    pub extern "C" fn sharp_ltrim_characters(text: Taken, characters: Taken) -> Text {
         Text::new(quietly(|warn| string::ltrim(&text, Some(&characters), warn).to_vec()))
     }
 
