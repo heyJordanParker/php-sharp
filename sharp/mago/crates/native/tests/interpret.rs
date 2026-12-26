@@ -5170,7 +5170,7 @@ try { echo $c->seen; } catch (Error $e) { echo '|', $e->getMessage(); }
     let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"start", 1)?;
     functions.insert(0, printing(call));
 
-    let program = Program { classes, functions, main: FunctionId(0) };
+    let program = Program { classes, functions, main: FunctionId(0), facts: Vec::new() };
     let printed = "AB!B!41|xseen|Property C::$twice is read-only|Property C::$seen is write-only0\n";
     assert_eq!(compiled(&program)?, printed);
 
