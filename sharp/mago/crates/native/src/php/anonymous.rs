@@ -49,7 +49,6 @@ pub(super) fn find_anonymous<'program>(
         found.push(Declared {
             is_trait: false,
             traits: traits.collect(),
-            is_trait: false,
             file: unit.file,
             strict: unit.strict,
             unit: unit.place,
