@@ -115,6 +115,30 @@ impl<'translation> Declarations<'translation> {
         (order, missing)
     }
 
+    /// Whether the question calls a method that calls itself, directly or through another.
+    fn recurses(&mut self, question: &(Vec<String>, String)) -> bool {
+        let (order, _) = self.reached(&question.0, &question.1);
+        let listed = ["Sharp.join", "max.over", "min.over"];
+        let calls_back = |key: &String| {
+            let mut seen: HashSet<&str> = HashSet::new();
+            let mut pending: Vec<&str> = self.made[key].uses.iter().map(String::as_str).collect();
+            while let Some(used) = pending.pop() {
+                if used == key {
+                    return true;
+                }
+                if seen.insert(used) {
+                    pending.extend(self.made.get(used).into_iter().flat_map(|held| &held.uses).map(String::as_str));
+                }
+            }
+            false
+        };
+
+        order.iter().any(|key| {
+            let text = &self.made[key].text;
+            text.starts_with("(define-fun-rec") || listed.iter().any(|name| text.contains(name)) || calls_back(key)
+        }) || listed.iter().any(|name| question.1.contains(name))
+    }
+
     /// The digest of what a law's question is made of.
     fn digest(&mut self, question: &(Vec<String>, String)) -> String {
         let (order, missing) = self.reached(&question.0, &question.1);
@@ -381,7 +405,10 @@ pub(crate) fn check<'translation>(
             }
             digests.insert(law.statement.clone(), digest);
             let cases = law.proof.closes.len();
-            if job.as_ref().is_some_and(|job| job.cases + cases > most) {
+            // A job unfolds each recursive method its laws call on a value they do not know, which changes how a law
+            // that calls one with literals is proved, so such a law has a solver of its own.
+            let alone = declarations.recurses(&question);
+            if job.as_ref().is_some_and(|job| alone || job.cases + cases > most) {
                 jobs.extend(job.take());
             }
             let job = job.get_or_insert_with(|| Job {
@@ -397,6 +424,9 @@ pub(crate) fn check<'translation>(
             job.questions.push(question);
             job.cases += cases;
             job.firsts.push(started(&law.statement));
+            if alone {
+                job.cases = most;
+            }
         }
         jobs.extend(job);
     }
