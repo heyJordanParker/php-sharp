@@ -14,11 +14,24 @@
 
 > Review it vs its SYSTEM precedent (& if it's good) and make sure it's clean.
 
-- `## Architecture` holds the review of ASP.NET Core: its center is good, and its protocols beside REST are not clean.
+- `precedent-review.md` holds the review of ASP.NET Core.
 
 > Keep this proposal focused on the frontend (it can depend on the other one)
 
 - That design loses its `Sharp.Net` part and `AsyncIterable`, which stand here.
+
+12-26, on a live list that asks the database on a timer, one line that opens every group, an agent's tools listed apart from the routes, and a connection that holds a processor:
+
+> How would you fix my objections?
+> Systemically & from first principles and following our precedent?
+>
+> we want EXTREME performance here.
+
+- A live list is `a-list-stays-current`, where the database tells which row changed. Each client's line stands beside the routes it opens. The routes are the only list. The connection is the design this one depends on.
+
+> Just update the proposal so it's clean, fast & tracks from first principles
+
+- `## Architecture` states each fact, the one place it stands, and what the choice costs.
 
 ## Related requests
 
@@ -29,6 +42,16 @@
 ## Problem
 
 A shop's order search serves its page, its mobile app and an agent. Today a developer writes a handler for the first two and an MCP tool for the third. A handler gives an `HttpResponse`, so nothing knows what is in it: the app's client is typed by hand, and a renamed field breaks it unseen. A new order can't reach an open screen, because no route sends a second value.
+
+### Cause
+
+1. A developer writes the same work once for a page and again for an agent, and no protocol can read a handler's type.
+2. `Routes` copied ASP.NET Core's table of endpoints and left out its plain methods, so a handler gives a finished response.
+
+**Root cause:** no decision says where each fact of a request stands, so each protocol brought a list of its own.
+**Also causes:** nothing found on the Board or in the other designs.
+**Proof:** the handlers of `sharp new web`.
+**Decided by:** the language owner.
 
 ## Why
 
@@ -46,13 +69,11 @@ An API's types are checked on both sides, and a new kind of client costs one lin
 
 ## Solution
 
-A handler is a method that takes the route's struct and gives a value. Its return type says how the answer travels. One line in `Routes` turns on each further protocol for the routes beside it.
+A handler is a method that takes the route's struct and gives a value. Its return type says how the answer travels. One line in `Routes` turns on each further protocol, for the routes beside it and no others.
 
 ## User's perspective
 
-- **They can** serve every client from one method, and generate typed clients.
-- **They no longer** build a response by hand, or write a tool beside a handler.
-- **An agent** can listen to a live list, as a page does.
+- **An agent** can listen to a live list, as a page does. Its tools are the routes marked `[McpTool]`.
 - **Stays:** paths, links, groups, filters, sign-in, tenants, rate limits.
 - **They change** each handler once: `HttpContext` moves from its parameters to its class's constructor. The build names each one.
 
@@ -77,14 +98,13 @@ AFTER   REST, a page's call   -> its route ---+
         OpenAPI               -> .openapi, a file the build writes from the same types
 ```
 
-**The review of ASP.NET Core: its center is good, and PHP# keeps it.** Every way to reach an app is an endpoint in one table, behind the same filters. A Minimal API maps a plain method that gives a value, and its OpenAPI file is worked out from that method's types. PHP#'s routes and groups copy the table already. Its handlers don't: they give an `HttpResponse`, which hides the type.
+**ASP.NET Core's center is good, and PHP# keeps it:** every way into an app is one row in one table, behind the same filters, and a plain method can answer it. Each protocol after OpenAPI has a class of its own there, around the same work, and PHP# leaves that out.
 
-**What isn't clean there is every protocol after OpenAPI.** gRPC wants a service class, SignalR a hub, Hot Chocolate a query class and the MCP SDK a tool class, each around a method that is mapped already. PHP# treats them as ASP.NET Core treats OpenAPI: one more reader of the same table.
+**A protocol's line covers the routes beside it, and no group below.** A group is open to a client when its own lines say so, so a forgotten line keeps a route closed. Two groups that write `.openapi(...)` or `.graphql(...)` with one path share one file and one address. Each route keeps its own group's filters over every protocol. ASP.NET Core opens gRPC one service at a time, and puts a group of routes into a named OpenAPI file with `WithGroupName`.
 
-- **ServiceStack** answers REST and gRPC from one method too. Its addresses stand on the request classes as text, so no link is checked against its route, and it has no GraphQL and no WebSocket.
-- **Encore** has typed streams, all of them over WebSocket, and no gRPC, GraphQL or MCP.
+**The routes are the only list.** `.mcp(path)` gives an agent the routes beside it whose method has `[McpTool]` or `[McpResource]`. `.tool(method)` is a route with no address, for agents alone.
 
-**A protocol's line covers the routes beside it and those of every group below it.** Each route keeps the filters of its own group, over every protocol. So a shop writes `.openapi(...)` once beside its public routes, and the mobile app gets one client for those and the signed-in ones, with one GraphQL address. A group with `excludeFromDescription: true` stays out of all three, as ASP.NET Core's `ExcludeFromDescription` keeps a route out of OpenAPI. A shop's staff routes have it.
+**A live list costs nothing between changes.** `toLiveList()` of `a-list-stays-current` gives an `AsyncIterable`, and a route sends it like any other. The server writes each new value once, and sends the same bytes to every reader of an equal list.
 
 **Each part has one job.** `Routes` finds the method. A filter lets a request in. The method does the work and knows no protocol. A writer turns its value into bytes. The build writes the readers, the writers and each description, so nothing is looked up by reflection.
 
@@ -92,17 +112,13 @@ The five questions:
 
 1. ASP.NET Core, whole, with the deviations under `### Precedent`.
 2. It holds for the whole Module.
-3. The facts are a path, a method and its types. Every description is worked out from them.
-4. Today's handler hides its type in an `HttpResponse`, so it changes.
+3. The facts are a path, a method and its types, and which clients a group is open to. Each stands once: in the route, and in the group. Every description and tool list is worked out from them.
+4. No. Today's handler hides its type, so it changes.
 5. Each verb and each protocol is one call.
-
-**Refusals by the build,** each for a developer:
-
-- A handler that gives a bare `HttpResponse`, among routes with `.grpc()`, `.graphql()` or `.openapi()`. The message names `Created<T>` and `FileContent`, and `excludeFromDescription` for a group of redirects.
-- A route in a loop or an `if` there, because its address isn't known when the build runs.
 
 ```diff title="docs/decisions/107-a-route-maps-a-method-for-every-client.md"
 +A handler is a method that takes the route's struct and gives a value, so one method serves REST, a page's call, gRPC, GraphQL and MCP behind the same filters. Its return type says how the answer travels: once, as an `AsyncIterable` over time, or both ways through a `WebSocket`. The build writes each protocol's description from the same types.
++A protocol's line opens the routes beside it alone. Rejected: a line that also opens the groups below, since a forgotten word then publishes a route.
 +Rejected: a class for each protocol after OpenAPI, as ASP.NET Core has, since the same work is written several times. A contract file written by hand, since it states each type again.
 ```
 
@@ -169,6 +185,7 @@ The five questions:
 ```
 
 - Deviation: gRPC, GraphQL and MCP read the route's method, as OpenAPI does there <- a page, a program and an agent share it.
+- Deviation: a route is in no OpenAPI file until its group says so. There, one with no group name is in every file <- nothing is published by accident.
 - Deviation: an `AsyncIterable` is server-sent events with no wrapper. ASP.NET Core sends one JSON list unless `TypedResults.ServerSentEvents` wraps it <- the type decides.
 - Deviation: a socket's messages have types. SignalR has them in a protocol that only its own clients speak <- any program connects.
 
@@ -176,29 +193,17 @@ The five questions:
 
 ```diff
  Routes: get, post, put, patch, delete, map, group, fallback, mcp
-+Routes: socket, openapi, graphql, grpc. Each of the last three covers the groups below it
++Routes: socket, openapi, graphql, grpc, tool. mcp takes its path alone. Each protocol covers the routes beside it
 -handler: (HttpContext, TRoute) => HttpResponse
 +handler: (TRoute) => T, or (TRoute, WebSocket<TIn, TOut>) => void for socket. Each may be async
 +WebSocket<TIn, TOut>: an AsyncIterable<TIn>, send, close
-+Routes.group: excludeFromDescription, beside disableAntiforgery
 +StatusError: Error, with `int status`
 +Created<T>: value, and the path of what was made
 +FileContent: bytes, contentType, an optional download name
 +McpResource: an attribute for a method that gives an AsyncIterable
 ```
 
-- **What a handler gives:** a view is HTML. A value is JSON. Nothing is 204. An `AsyncIterable<T>` is server-sent events, one JSON value each. `Created<T>` is 201 with its `Location`, as ASP.NET Core's `TypedResults.Created`. `FileContent` is a file, as its `TypedResults.File`. An `HttpResponse` is sent as it is, for a redirect.
-- **`Result<T, E>`:** `Ok` is the value. `Err` answers problem details with its message, and its `status` when it is a `StatusError`, else 400. `usage.md` maps it to each protocol.
-- **`HttpContext`** comes through the constructor of a `scoped` class, which works today. Filters and `fallback` still take it.
-- **`socket`** refuses another site's page with 403, unless `Cors` lets it in.
-- **A client that leaves** ends the method at its `yield` or its read, and its `finally` blocks run.
-- **`Created<T>` and `FileContent` on each protocol:** OpenAPI describes 201 with `T`, and a binary answer. gRPC gives `T`, and a file as `google.api.HttpBody`. GraphQL gives `T`, and for a file the address of its route. An MCP tool gives `T`, and a file as a blob.
-- **`.openapi(path)`** answers with an OpenAPI 3.2 file. It types each event of a stream, and both sides of a socket.
-- **`.graphql(path)`:** `get` is a query, the other verbs a mutation, an `AsyncIterable` a subscription over server-sent events. A field is named by class and method, as `orderDeskSearch`. A socket has no form there.
-- **`.grpc()`** serves unary, server streaming and bidirectional calls over HTTP/2. The build writes `app/Web.proto`. It is committed, so a field keeps its number, and a removed one is reserved.
-- **`.mcp(path, tools)`** keeps its two arguments, because a tool needs no address. It speaks the protocol of 2026-07-28, which has no `initialize`, and still answers 2025-06-18.
-- **`[McpResource("...")]`** on a method that gives an `AsyncIterable` lets an agent read its newest value, and listen. Each new value sends `notifications/resources/updated` on the agent's `subscriptions/listen` stream. The method runs only while an agent listens.
-- **A webhook** is a `post` behind a filter that checks its signature, as today.
+`answers.md` says what each return type and protocol does, and what the build refuses. `usage.md` shows every client against one app.
 
 ### Depends on
 
@@ -251,6 +256,7 @@ The five questions:
  
  ## Build
  - A PHP# developer can check a project.
+ - A PHP# developer can check a file's text before it is saved, and see what it breaks in other files. (not built)
  - A PHP# developer can see the line of code each error is about.
  - A PHP# developer can state what a method or a constructor takes.
  - A PHP# developer can have the build refuse each call that doesn't show it meets that condition.
@@ -324,12 +330,6 @@ The five questions:
  - .sharp/, the compiled project the runtime reads.
 ```
 
-```diff title="docs/spec.md, section 34"
-+- An `async` method with the return type `AsyncIterable<T>` gives each value with `yield`. It runs once a loop reads it.
-+- `for await (const order of orders)` reads it, in an `async` method. A loop that ends early stops the method at its `yield`.
-+- `yield` in an `async` method of another type is a compile error, and so is a `for` without `await` over one.
-```
-
 ### Depends on
 
 - What it uses today.
@@ -341,22 +341,19 @@ Decisions: none on routes. Designs: `php-leaves-the-compiler` moves the server t
 ## Overlaps
 
 - Decision 107 and `AsyncIterable` stand here, and leave the page design.
-- How many connections stay open at once is a design of its own.
+- A list that stays current, and an open connection that holds no processor, are designs of their own. This one ships after both.
 
 ## Verification
 
-- One app holds `usage.md`. `curl`, a browser's `EventSource` and `WebSocket`, `grpcurl`, Apollo Client and the official MCP client each call it, and get the answers there.
-- The client that `@hey-api/openapi-ts` writes from `/openapi.json` passes `tsc`. After `Order.amount` is renamed, it fails.
-- A signed-out client is refused on each of the seven ways, for a route of the signed-in group, and served for one of the public group.
-- The client from the one file creates an order, reads the 201's `Order`, and downloads its invoice. `grpcurl` does the same.
-- The official MCP client listens to the live list, and is told within 2 seconds of a new order.
+`verification.md` lists each check: every client against one app, and 10,000 open connections beside a Rust server.
 
 ## Done when
 
-- The checks above pass on the `sharp` its CI run built.
+- The checks of `verification.md` pass on the `sharp` its CI run built.
 - `sharp build` names each handler of an old app, and what to write.
 
 ## Revisions
 
-- 2: `Created<T>` and `FileContent`, so a typed client can create and download. One client over several groups. An agent listens to a live list. The review names what ASP.NET Core and ServiceStack have. Refused in 1: two reasons their docs contradict.
-- 1: the server alone, taken out of the page design. New against it: `Result` and `StatusError`, since a refusal reached REST only. Typed `WebSocket`. MCP's protocol of 2026-07-28. Refused routes that no description can hold.
+- 3: a protocol opens the routes beside it alone, and the routes hold an agent's tools. A list that stays current is a design of its own.
+- 2: `Created<T>` and `FileContent`, one client over several groups, and a live list for an agent.
+- 1: the server alone, taken out of the page design.

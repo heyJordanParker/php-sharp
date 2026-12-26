@@ -3,7 +3,7 @@
 ```csharp title="app/Orders/OrderDesk.sharp"
 public class OrderDesk
 {
-    public OrderDesk(private Database database, private Invoices invoices, private CurrentStaff staff, private Clock clock) {}
+    public OrderDesk(private ShopData data, private Invoices invoices, private CurrentStaff staff) {}
 
     [McpTool("Finds the newest 50 orders whose customer starts with a text.")]
     public async List<Order> search(OrderSearch search) { … }
@@ -23,13 +23,15 @@ public class OrderDesk
         new FileContent(await this.invoices.print(order.id), "application/pdf", `invoice-${order.id}.pdf`);
 
     [McpResource("The newest 50 orders, as they change.")]
-    public async AsyncIterable<List<Order>> live(OrderSearch search)
-    {
-        while (true) {
-            yield await this.search(search);
-            await this.clock.sleep(Duration.ofSeconds(2));
-        }
-    }
+    public AsyncIterable<List<Order>> live(OrderSearch search) =>
+        this.data.orders
+            .filter(order => order.customer.startsWith(search.text))
+            .sortedByDescending(order => order.id)
+            .take(50)
+            .toLiveList();
+
+    [McpTool("Orders more of a product that runs low.")]
+    public async void restock(Restock product) { … }
 
     public async void scan(ScannerRoute route, WebSocket<Scan, Scanned> socket)
     {
@@ -49,11 +51,13 @@ public struct OrderMissing : StatusError
 
 ```diff title="app/Web.sharp"
   new Routes(context)
-+     .openapi(ShopPaths.openapi)        // these three cover every route and group below
++     .openapi(ShopPaths.openapi)        // each line opens the routes beside it, and no group below
 +     .graphql(ShopPaths.graphql)
-+     .grpc()
 +     .get(ShopPaths.products, this.products.list)
       .group("/desk", this.staff.required, (Routes desk) => desk
++         .openapi(ShopPaths.openapi)    // the same file, now with the desk in it
++         .graphql(ShopPaths.graphql)
++         .grpc()
 -         .get(OrderPaths.search, (HttpContext c, OrderSearch s) => HttpResponse.json(this.desk.search(s)))
 +         .get(OrderPaths.search, this.desk.search)
 +         .get(OrderPaths.found, this.desk.find)
@@ -62,12 +66,14 @@ public struct OrderMissing : StatusError
 +         .post(OrderPaths.added, this.desk.add)
 +         .post(OrderPaths.pay, this.desk.pay)
 +         .socket(OrderPaths.scan, this.desk.scan)
-          .mcp(OrderPaths.mcp, this.desk))
+-         .mcp(OrderPaths.mcp, this.desk))
++         .tool(this.desk.restock)       // for agents alone, so it has no address
++         .mcp(OrderPaths.mcp))
 +     .group("/staff", this.admins.required, (Routes staff) => staff
-+         .get(StaffPaths.refunds, this.refunds.list), excludeFromDescription: true);
++         .get(StaffPaths.refunds, this.refunds.list));
 ```
 
-A mobile app's one client has the products and the desk. The staff's routes are in no public file, and no gRPC or GraphQL client reaches them.
+A mobile app's one client has the products and the desk. The staff's group has no protocol line, so its routes answer REST and a page alone.
 
 ## What each client sends
 
