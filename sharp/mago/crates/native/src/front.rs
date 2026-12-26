@@ -1413,9 +1413,9 @@ impl Tables {
         let served: BTreeSet<&[u8]> = bindings
             .iter()
             .flat_map(|bound| match &bound.value {
-                Value::Class(class) => std::slice::from_ref(class),
-                Value::List(classes) => classes.as_slice(),
-                Value::Expression(..) => &[],
+                Ok(Value::Class(class)) => std::slice::from_ref(class),
+                Ok(Value::List(classes)) => classes.as_slice(),
+                Ok(Value::Expression(..)) | Err(_) => &[],
             })
             .map(Vec::as_slice)
             .collect();
