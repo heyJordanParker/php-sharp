@@ -2158,6 +2158,21 @@ fn turns(
                     value!(array) = called!(names::invoke_method(b"getIterator", vec![subject], own));
                     at -= 1;
                 }
+                // An object that is no iterator is walked by the properties the code here reaches.
+                Instruction::Next { array, position, key, value, to: done, .. } if is_plain(&value!(array)) => {
+                    let subject = value!(array).clone();
+                    let from = word!(position) as usize;
+                    match std_class::walk(&subject, from, key != NONE, &code.class, (b"", 0)) {
+                        Some((next, found, held)) => {
+                            if let Some(found) = found {
+                                value!(key) = compiled::key_value(&found);
+                            }
+                            value!(value) = held;
+                            word!(position) = next as i64;
+                        }
+                        None => at = done as usize,
+                    }
+                }
                 Instruction::Next { array, position, key, value, to: done, .. }
                     if matches!(value!(array), Mixed::Object(_)) =>
                 {
@@ -2223,6 +2238,14 @@ fn object_of(value: &Mixed) -> Result<&Reference, Fault> {
 #[inline]
 fn object_entries(value: &Mixed) -> Option<Mixed> {
     (matches!(value, Mixed::Object(_)) && !is_unset(value)).then(|| value.clone())
+}
+
+/// Whether the value is an object that is no iterator and gives none.
+fn is_plain(value: &Mixed) -> bool {
+    matches!(value, Mixed::Object(_)) && !is_unset(value) && {
+        let class = names::class_of(value, b"");
+        !names::has_method(&class, b"rewind") && !names::has_method(&class, b"getIterator")
+    }
 }
 
 /// Whether the value is an object that is no iterator and gives one.

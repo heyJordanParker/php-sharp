@@ -8723,3 +8723,35 @@ class Made
 
     Ok(())
 }
+
+/// The line PHP 8.5 prints for the same code.
+#[test]
+fn a_text_walks_the_properties_of_an_object_of_its_own_class() -> Result<(), Box<dyn std::error::Error>> {
+    let mut output = Vec::new();
+    let text = br#"class Walked
+{
+    public $a = 1;
+    protected $b = 2;
+    private $c = 3;
+
+    public function each(): string
+    {
+        $seen = '';
+        foreach ($this as $name => $held) {
+            $seen .= "$name$held;";
+        }
+
+        return $seen;
+    }
+}
+$bag = new Walked();
+echo $bag->each(), ' ';
+foreach ($bag as $name => $held) {
+    echo "$name$held;";
+}
+"#;
+    mago_native::eval::run(text, &mut output)?;
+    assert_eq!(String::from_utf8(output)?, "a1;b2;c3; a1;");
+
+    Ok(())
+}
