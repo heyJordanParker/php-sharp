@@ -104,6 +104,8 @@ impl Term {
 impl fmt::Display for Term {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            // A name that stood between bars keeps them; a text keeps its own quotes.
+            Term::Atom(name) if !name.starts_with('"') && name.bytes().any(ends_a_word) => write!(f, "|{name}|"),
             Term::Atom(name) => f.write_str(name),
             Term::List(items) => {
                 f.write_str("(")?;
