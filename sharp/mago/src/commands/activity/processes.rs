@@ -6,6 +6,23 @@ use std::time::Duration;
 
 use crate::commands::activity::Look;
 
+/// What one process has used: its work, with that of the programs it reaped, and the time its first thread has stood
+/// in line for a processor.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Used {
+    pub work: Duration,
+    pub in_line: Duration,
+}
+
+pub(crate) fn used(pid: u32) -> Used {
+    let Ok(pid) = i32::try_from(pid) else {
+        return Used::default();
+    };
+    let work = system::process(pid).map_or(Duration::ZERO, |process| process.worked);
+
+    Used { work, in_line: system::in_line(pid) }
+}
+
 /// The processor time the calling thread has used.
 pub(crate) fn thread_work() -> Duration {
     system::thread_work()
@@ -195,6 +212,13 @@ mod system {
         Some(Process { started: number(19)?, worked: Duration::from_millis(ticks * 1000 / second), running })
     }
 
+    pub(super) fn in_line(pid: i32) -> Duration {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/schedstat")).unwrap_or_default();
+        let waited = stat.split_ascii_whitespace().nth(1).and_then(|waited| waited.parse().ok());
+
+        Duration::from_nanos(waited.unwrap_or_default())
+    }
+
     /// The fields of a `stat` file after the program's name, which may hold spaces and parentheses.
     fn fields(stat: &str) -> Option<Vec<&str>> {
         stat.rsplit_once(')').map(|(_, fields)| fields.split_ascii_whitespace().collect())
@@ -260,6 +284,19 @@ mod system {
         })
     }
 
+    pub(super) fn in_line(pid: i32) -> Duration {
+        // SAFETY: zeroes are a value of the structure, and the call writes at most the structure it is given.
+        let usage = unsafe {
+            let mut usage: libc::rusage_info_v4 = std::mem::zeroed();
+            if libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V4, (&raw mut usage).cast()) != 0 {
+                return Duration::ZERO;
+            }
+            usage
+        };
+
+        from_ticks(usage.ri_runnable_time).unwrap_or_default()
+    }
+
     /// The time the system's counter of `ticks` is.
     #[expect(deprecated, reason = "libc's mach calls are the ones it has")]
     fn from_ticks(ticks: u64) -> Option<Duration> {
@@ -295,6 +332,10 @@ mod system {
 
     pub(super) fn descendants() -> Vec<i32> {
         Vec::new()
+    }
+
+    pub(super) fn in_line(_pid: i32) -> Duration {
+        Duration::ZERO
     }
 
     pub(super) fn process(_pid: i32) -> Option<Process> {

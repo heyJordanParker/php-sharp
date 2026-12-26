@@ -136,6 +136,8 @@ function resolve(string $host): array {}
 
 function processorCount(): int {}
 
+function timeInLine(): int {}
+
 function directoryEntries(string $directory): ?array {}
 
 function compare(mixed $left, mixed $right): int {}

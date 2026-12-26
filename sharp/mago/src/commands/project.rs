@@ -16,6 +16,7 @@ use clap::Subcommand;
 
 use mago_database::clock::SystemClock;
 
+use crate::commands::activity;
 use crate::commands::build::BuildCommand;
 use crate::commands::restore::Install;
 use crate::commands::run::run_generated;
@@ -424,8 +425,23 @@ impl TestCommand {
         let threads = configuration.threads.max(1);
         let sources = configuration.source.paths.clone();
         let build = BuildCommand { hashes_tests: true, ..BuildCommand::default() };
-        let outcome = build.execute(configuration, color_choice)?;
+        let (outcome, check) = activity::of(activity::CORES, || build.execute(configuration, color_choice));
+        let outcome = outcome?;
+        let step = |name: &str, counted| activity::Step {
+            name: name.to_owned(),
+            cores: activity::CORES,
+            counted,
+            limit: None,
+            ended: false,
+        };
+        let say = |steps: &[activity::Step]| {
+            if let Some(table) = activity::table("sharp test", steps) {
+                eprint!("{table}");
+            }
+        };
         if outcome.exit_code != ExitCode::SUCCESS {
+            say(&[step("check", check)]);
+
             return Ok(outcome.exit_code);
         }
         let tests = outcome.carries.tests.unwrap_or_default();
@@ -441,7 +457,8 @@ impl TestCommand {
             detailed: self.output == TestOutput::Detailed,
         };
 
-        let exit_code = run.methods(self.filter.as_deref(), &tests, &skipped, &mut passed, &SystemClock);
+        let (exit_code, tested) = run.methods(self.filter.as_deref(), &tests, &skipped, &mut passed, &SystemClock);
+        say(&[step("check", check), step("tests", tested)]);
         if let Err(error) = passed.write(&root) {
             tracing::warn!("sharp can't keep which tests passed, so the next run runs them again: {error}.");
         }

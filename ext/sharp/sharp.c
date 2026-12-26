@@ -5,6 +5,8 @@
 #include <arpa/inet.h>
 #ifdef __APPLE__
 #include <mach-o/dyld.h>
+#include <mach/mach_time.h>
+#include <libproc.h>
 #endif
 #include <limits.h>
 #include <dirent.h>
@@ -13048,6 +13050,34 @@ ZEND_FUNCTION(Sharp_Internal_processorCount)
 
 	long online = sysconf(_SC_NPROCESSORS_ONLN);
 	RETURN_LONG(online > 0 ? online : 1);
+}
+
+/* The nanoseconds this thread has stood in line for a processor, as `sharp test` counts a test's time without them:
+ * Linux's run delay of the thread, and macOS's runnable time of the process, whose tests run on one thread. 0 where the
+ * system cannot say. */
+ZEND_FUNCTION(Sharp_Internal_timeInLine)
+{
+	ZEND_PARSE_PARAMETERS_NONE();
+
+	uint64_t in_line = 0;
+#ifdef __APPLE__
+	struct rusage_info_v4 usage;
+	mach_timebase_info_data_t base;
+	if (proc_pid_rusage(getpid(), RUSAGE_INFO_V4, (rusage_info_t *) &usage) == 0
+			&& mach_timebase_info(&base) == KERN_SUCCESS) {
+		in_line = usage.ri_runnable_time * base.numer / base.denom;
+	}
+#else
+	FILE *stat = fopen("/proc/thread-self/schedstat", "r");
+	if (stat != NULL) {
+		unsigned long long worked, waited;
+		if (fscanf(stat, "%llu %llu", &worked, &waited) == 2) {
+			in_line = waited;
+		}
+		fclose(stat);
+	}
+#endif
+	RETURN_LONG((zend_long) in_line);
 }
 
 /* An entry of a folder Sharp_Internal_directoryEntries reads: its name, and whether it is a folder that is not a link. */
