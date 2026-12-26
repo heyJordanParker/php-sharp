@@ -157,6 +157,7 @@ mod text {
     use crate::mbstring;
     use crate::mixed::Mixed;
     use crate::network;
+    use crate::normalizer;
     use crate::number;
     use crate::pack;
     use crate::pcre;
@@ -428,6 +429,20 @@ mod text {
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_intval_base(text: Taken, base: i64) -> i64 {
         number::intval(&text, base)
+    }
+
+    /// The bytes, or null where PHP gives `false`.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_hex2bin(text: Taken) -> Option<Text> {
+        string::hex2bin(&text).map(Text::new)
+    }
+
+    /// The normalized text, or null where PHP gives `false`.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_normalizer_normalize(text: Taken, form: i64) -> Option<Text> {
+        let normalized = normalizer::normalizer_normalize(&text, form).ok().flatten();
+
+        normalized.map(|text| Text::new(text.into_owned()))
     }
 
     #[unsafe(no_mangle)]

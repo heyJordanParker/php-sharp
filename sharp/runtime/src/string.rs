@@ -169,6 +169,17 @@ pub fn ord(text: &[u8]) -> i64 {
     i64::from(text.first().copied().unwrap_or(0))
 }
 
+/// The bytes a hexadecimal text writes, or none where PHP's `hex2bin` gives `false`.
+pub fn hex2bin(text: &[u8]) -> Option<Vec<u8>> {
+    let digit = |byte: u8| char::from(byte).to_digit(16).and_then(|digit| u8::try_from(digit).ok());
+    let pairs = text.chunks(2).map(|pair| match pair {
+        &[high, low] => Some(digit(high)? << 4 | digit(low)?),
+        _ => None,
+    });
+
+    pairs.collect()
+}
+
 /// PHP's `bin2hex`.
 #[must_use]
 pub fn bin2hex(data: &[u8]) -> Vec<u8> {

@@ -124,6 +124,8 @@ fn text(name: &[u8], arguments: usize) -> Option<Builtin> {
         b"ltrim" if arguments == 2 => ("sharp_ltrim_characters", &[TEXT, TEXT], TEXT, false),
         b"str_split" if arguments == 1 => ("sharp_str_split", &[TEXT], TEXTS, false),
         b"intval" if arguments == 2 => ("sharp_intval_base", &[TEXT, INT], INT, false),
+        b"hex2bin" => ("sharp_hex2bin", &[TEXT], TEXT, false),
+        b"normalizer_normalize" => ("sharp_normalizer_normalize", &[TEXT, INT], TEXT, false),
         b"rtrim" if arguments == 2 => ("sharp_rtrim", &[TEXT, TEXT], TEXT, false),
         b"addcslashes" => ("sharp_addcslashes", &[TEXT, TEXT], TEXT, false),
         b"strtr" if arguments == 3 => ("sharp_strtr", &[TEXT, TEXT, TEXT], TEXT, false),
