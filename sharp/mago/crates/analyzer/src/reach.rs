@@ -75,7 +75,7 @@ pub struct Unbound {
 const TEST_SERVER: &str = "Sharp\\Testing\\TestServer";
 
 /// The attribute that marks a method as a test.
-const TEST_ATTRIBUTE: &[u8] = b"Sharp\\Testing\\Test";
+pub const TEST_ATTRIBUTE: &[u8] = b"Sharp\\Testing\\Test";
 
 /// What the walk of each test of a codebase found.
 #[derive(Debug, Default)]

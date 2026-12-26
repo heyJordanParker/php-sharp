@@ -8,6 +8,7 @@ use clap::ColorChoice;
 use clap::Parser;
 
 use mago_analyzer::artifacts::CallTarget;
+use mago_analyzer::reach::TEST_ATTRIBUTE;
 use mago_codex::identifier::function_like::FunctionLikeIdentifier;
 use mago_codex::metadata::function_like::FunctionLikeMetadata;
 use mago_codex::ttype::atomic::TAtomic;
@@ -29,6 +30,9 @@ use crate::error::Error;
 
 /// The most uses an answer lists without `--uses`.
 const LISTED: usize = 50;
+
+/// The most tests an answer names.
+const TESTS_LISTED: usize = 10;
 
 /// Show a declaration and every use of it.
 #[derive(Parser, Debug)]
@@ -84,6 +88,8 @@ pub(crate) struct Use {
     pub(crate) file: FileId,
     /// The offset in the PHP# the parser read of a byte of the name, its first or its last.
     pub(crate) at: u32,
+    /// Whether this place calls the declaration, or creates the class it is.
+    pub(crate) call: bool,
 }
 
 impl ShowCommand {
@@ -101,8 +107,11 @@ impl ShowCommand {
         server.analyze_changed()?;
 
         let name = self.name.strip_prefix("Sharp.").filter(|name| built_in(name).is_some()).unwrap_or(&self.name);
-        let (mut shown, subject) = if BUILT_IN_TYPES.contains(&name) {
-            (built_in_members(&server, name)?, built_in_class(&server, name))
+        let (mut shown, subject, after_signature) = if BUILT_IN_TYPES.contains(&name) {
+            let shown = built_in_members(&server, name)?;
+            let end = shown.len();
+
+            (shown, built_in_class(&server, name), end)
         } else {
             let mut found = named(&server, name);
 
@@ -110,11 +119,12 @@ impl ShowCommand {
                 1 => {
                     let declaration = found.remove(0);
                     let mut shown = declared(&server, &declaration)?;
+                    let after_signature = shown.len();
                     if matches!(declaration.what, What::Class(_)) {
                         shown.push_str(&member_list(&server, &declaration)?);
                     }
 
-                    (shown, Some(declaration))
+                    (shown, Some(declaration), after_signature)
                 }
                 0 => {
                     if let Some(shown) = namespace(&server, name)? {
@@ -139,7 +149,7 @@ impl ShowCommand {
         };
 
         if let Some(declaration) = subject {
-            self.write_uses(&server, &declaration, &mut shown);
+            self.write_uses(&server, &declaration, &mut shown, after_signature);
             if matches!(declaration.what, What::Callee(FunctionLikeIdentifier::Method(..))) {
                 shown.push_str(&like(&server, &declaration));
             }
@@ -151,9 +161,11 @@ impl ShowCommand {
         Ok(ExitCode::SUCCESS)
     }
 
-    /// Writes every use of `declaration` after `shown`, and each place that may use it.
-    fn write_uses(&self, server: &Server, declaration: &Declaration, shown: &mut String) {
-        let found = uses(server, declaration);
+    /// Writes every use of `declaration` after `shown`, and each place that may use it. The tests that call it are
+    /// written at `after_signature`, and their calls are not among the uses.
+    fn write_uses(&self, server: &Server, declaration: &Declaration, shown: &mut String, after_signature: usize) {
+        let mut found = uses(server, declaration);
+        let tests = tests(server, &mut found.uses);
         let list = format!("List them with `sharp show {} --uses`.", self.name);
         let many = found.uses.len() > LISTED && !self.uses;
         let count = counted(found.uses.len(), "use", "uses");
@@ -183,7 +195,46 @@ impl ShowCommand {
                 shown.push_str(&table(places));
             }
         }
+        shown.insert_str(after_signature, &tests);
     }
+}
+
+/// The methods marked `[Test]` that call a declaration, one line each, or nothing when none does. Their calls are taken
+/// out of `uses`.
+fn tests(server: &Server, uses: &mut Vec<Use>) -> String {
+    let mut listed: Vec<(String, String)> = Vec::new();
+    let mut seen = HashSet::default();
+    uses.retain(|used| {
+        let Some((_, method)) = holder(server, used.file, used.at).filter(|_| used.call) else {
+            return true;
+        };
+        let test =
+            method.attributes.iter().any(|attribute| attribute.name.as_bytes().eq_ignore_ascii_case(TEST_ATTRIBUTE));
+        let (true, Some(name), Ok(file)) = (test, method.name_span, file_of(server, method.span)) else {
+            return true;
+        };
+        if seen.insert((used.file, name.start.offset)) {
+            let line = line_of(&file, name.start.offset) + 1;
+            listed.push((dotted(method.original_name.as_bytes()), format!("{}:{line}", used.path)));
+        }
+
+        false
+    });
+    if listed.is_empty() {
+        return String::new();
+    }
+
+    let count = listed.len();
+    let width = listed.iter().take(TESTS_LISTED).map(|(name, _)| name.len()).max().unwrap_or_default();
+    let mut shown = String::from("\nIts tests:\n");
+    for (name, place) in listed.into_iter().take(TESTS_LISTED) {
+        let _ = writeln!(shown, "  {name:width$}   {place}");
+    }
+    if count > TESTS_LISTED {
+        let _ = writeln!(shown, "  {} in all.", counted(count, "test", "tests"));
+    }
+
+    shown
 }
 
 /// Each declaration `name` is the full name of or an ending of, in order of their full names.
@@ -722,8 +773,8 @@ fn without_type_arguments(callee: &[u8]) -> &[u8] {
     callee
 }
 
-/// The short name of the innermost function or method that holds `offset` of the file `file_id`, as `Invoice.print`.
-fn within(server: &Server, file_id: FileId, offset: u32) -> String {
+/// The innermost function or method that holds `offset` of the file `file_id`, with the class that declares it.
+fn holder(server: &Server, file_id: FileId, offset: u32) -> Option<(Word, &FunctionLikeMetadata)> {
     let codebase = server.codebase();
     // What PHP# adds to a class, as its `parse`, stands where the class does and holds no code.
     let written = |class: &Word, metadata: &FunctionLikeMetadata| {
@@ -735,18 +786,25 @@ fn within(server: &Server, file_id: FileId, offset: u32) -> String {
             && metadata.span.start.offset <= offset
             && offset < metadata.span.end.offset
     };
-    let innermost = codebase
+
+    codebase
         .function_likes
         .iter()
         .filter(|((class, _), metadata)| holds(metadata) && written(class, metadata))
-        .min_by_key(|(_, metadata)| metadata.span.end.offset - metadata.span.start.offset);
-    let Some(((class, _), metadata)) = innermost else {
+        .min_by_key(|(_, metadata)| metadata.span.end.offset - metadata.span.start.offset)
+        .map(|((class, _), metadata)| (*class, &**metadata))
+}
+
+/// The short name of the innermost function or method that holds `offset` of the file `file_id`, as `Invoice.print`.
+fn within(server: &Server, file_id: FileId, offset: u32) -> String {
+    let codebase = server.codebase();
+    let Some((class, metadata)) = holder(server, file_id, offset) else {
         return String::new();
     };
     let last = |name: &[u8]| dotted(name).rsplit('.').next().unwrap_or_default().to_owned();
     let member = last(metadata.original_name.as_bytes());
 
-    match codebase.class_likes.get(class) {
+    match codebase.class_likes.get(&class) {
         // A constructor is named after its class, spec section 3.
         Some(class) if metadata.original_name.as_bytes() == b"__construct" => last(class.original_name.as_bytes()),
         Some(class) => format!("{}.{member}", last(class.original_name.as_bytes())),
@@ -811,7 +869,15 @@ fn used_at(server: &Server, file: &File, offset: u32) -> Use {
         text,
         file: file.id,
         at: offset,
+        call: false,
     }
+}
+
+/// The line that writes `new` before the class name at `start` of `file`, or names the class there, as a use.
+fn class_named_at(server: &Server, file: &File, start: u32) -> Use {
+    let call = file.sharp_source()[..start as usize].trim_ascii_end().ends_with(b"new");
+
+    Use { call, ..used_at(server, file, start) }
 }
 
 /// Where `contents` writes `word` on its own.
@@ -840,7 +906,7 @@ pub(crate) fn uses(server: &Server, declaration: &Declaration) -> Found {
         {
             for (start, _) in server.name_references(file.id, name.as_bytes()) {
                 if file.id != declaration.line_of.file_id || start != declaration.line_of.start.offset {
-                    found.uses.push(used_at(server, file, start));
+                    found.uses.push(class_named_at(server, file, start));
                 }
             }
         }
@@ -852,8 +918,9 @@ pub(crate) fn uses(server: &Server, declaration: &Declaration) -> Found {
             && let Some(class) = server.codebase().class_likes.get(&class)
         {
             for (start, _) in server.name_references(file.id, class.original_name.as_bytes()) {
-                if file.sharp_source()[..start as usize].trim_ascii_end().ends_with(b"new") {
-                    found.uses.push(used_at(server, file, start));
+                let used = class_named_at(server, file, start);
+                if used.call {
+                    found.uses.push(used);
                 }
             }
         }
@@ -869,7 +936,8 @@ pub(crate) fn uses(server: &Server, declaration: &Declaration) -> Found {
                     CallTarget::FunctionLike { .. } => name_offset(file.sharp_source(), start, end),
                     _ => start,
                 };
-                let mut used = used_at(server, file, offset);
+                let call = matches!(target, CallTarget::FunctionLike { .. });
+                let mut used = Use { call, ..used_at(server, file, offset) };
                 if family.len() > 1
                     && let Some(through) = called_through(server, target)
                 {

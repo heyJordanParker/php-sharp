@@ -165,6 +165,7 @@ Goes to: the shell.
 
 ## Look up a declaration
 Sees: `sharp show Order.total` prints its file and line, its comment and its signature, then each use with its file, line and text, and exits 0. A class also prints its members. A namespace prints its types.
+Sees: the `[Test]` methods that call it stand under its signature after "Its tests:", each with its name, file and line, and their calls are not among the uses. More than 10 print the first 10 and their number. With none, the part isn't there.
 Goes to: the shell.
 
 ## See which methods are like one
