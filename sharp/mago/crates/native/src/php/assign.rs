@@ -12,12 +12,44 @@ use super::Body;
 use super::Front;
 use super::UNTOLD;
 use super::Value;
+use super::boxed;
 use super::is_this;
 use crate::front::Unsupported;
 use crate::mir;
 use crate::mir::Type;
 
+/// Refuses a write of another type to a variable, which has its function written again with it of any type.
+pub(super) const CHANGES: &str = "A variable that changes its type";
+
 impl Front<'_> {
+    /// The function, written again for each variable it turns out to give more than one type.
+    pub(super) fn retyped(&mut self, class: usize, name: &[u8]) -> Result<mir::Function, Unsupported> {
+        self.widened.clear();
+        loop {
+            let (called, lambdas, known) = (self.called.len(), self.lambdas.len(), self.widened.len());
+            let written = self.function(class, name);
+            if written.is_ok() || self.widened.len() == known {
+                return written;
+            }
+            self.called.truncate(called);
+            self.lambdas.truncate(lambdas);
+            self.closures.retain(|place, _| *place < called);
+        }
+    }
+
+    /// Moves a parameter the function gives another type into a local of any type, which its body reads and writes.
+    pub(super) fn widen(&self, body: &mut Body, name: &[u8], statements: &mut Vec<mir::Statement>) {
+        let Some(&taken) = body.names.get(name).filter(|_| self.widened.contains(name)) else {
+            return;
+        };
+        let Some(&kind) = body.locals.get(taken.0) else {
+            return;
+        };
+        let local = body.temporary((Type::Mixed, None));
+        statements.push(mir::Statement::Set(local, boxed(kind, mir::Expression::Local(taken))));
+        body.names.insert(name.to_vec(), local);
+    }
+
     /// The local a `foreach` writes for the target. A target that is no variable is written from a local of its own, by
     /// the statements this appends to `first`.
     pub(super) fn element(
@@ -186,9 +218,9 @@ impl Front<'_> {
                         None => return self.refuse(target, "A value of another type than its place"),
                     },
                 };
-                let value = Box::new(self.checked(property.check, value, UNTOLD));
+                let value = self.checked(property.check, value, UNTOLD);
 
-                mir::Statement::Evaluate(mir::Expression::SetField(Box::new(object), class, index, value))
+                self.property_written(object, class, index, &property, value)
             }
             Expression::List(list) => return self.taken_apart(body, target, list.elements.iter(), value, written),
             Expression::Array(array) => return self.taken_apart(body, target, array.elements.iter(), value, written),

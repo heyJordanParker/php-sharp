@@ -258,6 +258,91 @@ return $last * 2;
     Ok(())
 }
 
+#[test]
+fn an_eval_calls_by_a_computed_name_and_a_child_s_method() -> Result<(), Box<dyn std::error::Error>> {
+    let text = b"
+
+interface Node
+{
+    public function type(): string;
+}
+
+abstract class Leaf implements Node {}
+
+
+final class Number extends Leaf
+{
+    public string $unit = 'm';
+
+    public function __construct(private int $value) {}
+
+    public function type(): string
+    {
+        return 'Number';
+    }
+
+    public function value(): int
+    {
+        return $this->value;
+    }
+}
+
+abstract class Printer
+{
+    public function print(Node $node): string
+    {
+        $method = 'print' . $node->type();
+
+        return $this->{'print' . $node->type()}($node) . ' ' . $this->{$method}($node) . ' ' . $this->suffix();
+    }
+
+    protected function printNumber(Number $node): string
+    {
+        return 'number ' . $node->value();
+    }
+}
+
+final class Loud extends Printer
+{
+    protected function suffix(): string
+    {
+        return 'loudly';
+    }
+}
+
+class Printing
+{
+    private static function read(Node $node): int
+    {
+        return $node->value();
+    }
+
+    private static function unit(Node $node, Leaf $leaf): string
+    {
+        return $node->unit . $leaf->unit;
+    }
+
+    public static function run(int $turns): string
+    {
+        $out = '';
+        for ($i = 0; $i < $turns; $i++) {
+            $number = new Number($i);
+            $out = (new Loud())->print($number) . ' ' . self::read($number) . self::unit($number, $number);
+        }
+
+        return $out;
+    }
+}
+echo Printing::run(10), PHP_EOL;
+";
+    let mut output = Vec::new();
+    mago_native::eval::run(text, &mut output)?;
+
+    assert_eq!(String::from_utf8(output)?, "number 9 number 9 loudly 9mm\n");
+
+    Ok(())
+}
+
 /// A `main` that writes the number the call gives.
 #[cfg(feature = "llvm")]
 fn printing(call: Expression) -> Function {
@@ -287,7 +372,10 @@ fn compiled(program: &Program) -> Result<String, Box<dyn std::error::Error>> {
     let executable = folder.path().join("program");
 
     mago_native::llvm::write_object(program, &object)?;
-    mago_native::link::link(&object, std::env::var("SHARP_EVAL_ARCHIVE")?.as_ref(), &system, &executable)?;
+    let archive = PathBuf::from(std::env::var("SHARP_EVAL_ARCHIVE")?);
+    // ICU stands beside the archive where sharp/bin/intl-libraries put it, which only a musl program links.
+    let intl = Some(archive.with_file_name("intl")).filter(|folder| folder.is_dir());
+    mago_native::link::link(&object, &archive, intl.as_deref(), &system, &executable)?;
 
     let output = mago_database::process::output(&mut Command::new(&executable))?;
     if !output.status.success() {
@@ -335,6 +423,31 @@ class Made
     let view = "<ul>\n<li>0</li>\n<li>1</li>\n</ul>\n";
     let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
     assert_eq!(compiled(&program)?, format!("{view}42\n9\n"));
+
+    Ok(())
+}
+
+/// A program that links ICU answers its functions.
+#[cfg(all(feature = "llvm", target_os = "linux"))]
+#[test]
+fn a_program_that_links_icu_normalizes_text() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br#"<?php
+
+class Forms
+{
+    public static function run(int $n): int
+    {
+        eval('echo bin2hex(normalizer_normalize("e\u{301}")), " ", (int) normalizer_is_normalized("e\u{301}"), PHP_EOL;');
+        return 0;
+    }
+}
+"#;
+    let call = Expression::Call(FunctionId(1), vec![Expression::Int(0)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Forms.php", source)], b"Forms", b"run", 1)?;
+    functions.insert(0, printing(call));
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+
+    assert_eq!(compiled(&program)?, "c3a9 0\n0\n");
 
     Ok(())
 }
@@ -1711,7 +1824,7 @@ class Made
     let object = folder.path().join("program.o");
     let executable = folder.path().join("program");
     mago_native::llvm::write_web_object(&program, settings, &object)?;
-    mago_native::link::link(&object, std::env::var("SHARP_WEB_ARCHIVE")?.as_ref(), &system, &executable)?;
+    mago_native::link::link(&object, std::env::var("SHARP_WEB_ARCHIVE")?.as_ref(), None, &system, &executable)?;
 
     let mut server = mago_database::process::spawn(Command::new(&executable).stdout(Stdio::piped()))?;
     let mut said = std::io::BufReader::new(server.stdout.take().ok_or("the server has no output")?);
@@ -4960,6 +5073,189 @@ function filled(): string { $slot = &$made["a"]; $slot = 3; return json_encode($
     Ok(())
 }
 
+/// PHP 8.5 prints these lines.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_closure_and_a_text_s_statements_hold_a_variable_by_reference() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br#"<?php
+
+class Tally
+{
+    public static function counted(): string
+    {
+        $count = 0;
+        $add = function (int $by) use (&$count) { $count = $count + $by; };
+        $add(2);
+        $add(3);
+        $count++;
+        $later = 1;
+        $read = function () use (&$later) { return $later; };
+        $later = 2;
+        return $count . " " . $read();
+    }
+
+    public static function start(string $text): int
+    {
+        $seen = 1;
+        eval($text);
+
+        return $seen;
+    }
+}
+"#;
+    let text = r#"$other = &$seen; $other = 9; $one = 1; $two = &$one; $two++; $total = 0;
+$sum = function (int $by) use (&$total) { $total += $by; };
+$sum(4); $self = &$self;
+echo Tally::counted(), " ", $one, " ", $total, "\n";"#;
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(text.as_bytes().to_vec())]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Tally.php", source)], b"Tally", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "6 2 2 4\n9\n");
+
+    Ok(())
+}
+
+/// PHP 8.5 prints this line.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_variadic_parameter_takes_the_arguments_left_over() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br#"<?php
+
+function added(int ...$numbers): int
+{
+    $sum = 0;
+    foreach ($numbers as $number) {
+        $sum += $number;
+    }
+
+    return $sum;
+}
+
+class Path
+{
+    private array $parts = [];
+
+    public function __construct(string ...$parts)
+    {
+        $this->parts = $parts;
+    }
+
+    public function join(string $separator, ...$more): string
+    {
+        $said = "";
+        foreach ($this->parts as $part) {
+            $said .= $separator . $part;
+        }
+        foreach ($more as $part) {
+            $said .= $separator . $part;
+        }
+
+        return $said;
+    }
+
+    public static function counted(float ...$numbers): int
+    {
+        return count($numbers);
+    }
+
+    public static function said(int $n): string
+    {
+        $path = new Path("a", "b");
+        $rest = ["x", "y"];
+        $said = $path->join("/", "c") . " " . $path->join("-") . " " . $path->join("+", ...$rest);
+
+        return $said . " " . self::counted(1, 2.5, $n) . " " . self::counted() . " " . added(1, $n, 3);
+    }
+
+    public static function start(string $text): int
+    {
+        eval($text);
+
+        return 0;
+    }
+}
+"#;
+    let text = r#"echo Path::said(5), "\n";"#;
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(text.as_bytes().to_vec())]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Path.php", source)], b"Path", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "/a/b/c -a-b +a+b+x+y 3 0 9\n0\n");
+
+    Ok(())
+}
+
+/// PHP 8.5 prints this line.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_parameter_by_reference_writes_the_variable_it_is_given() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br#"<?php
+
+function filled(array &$out, string $word): void
+{
+    $out[] = $word;
+}
+
+class Refs
+{
+    private static function bumped(int &$number, int $by = 1): int
+    {
+        $number += $by;
+        $number++;
+
+        return $by;
+    }
+
+    private static function named(?string &$name = null): void
+    {
+        $name = "set";
+    }
+
+    private function walk(int $depth, array &$seen): void
+    {
+        $seen[] = $depth;
+        if ($depth > 0) {
+            $this->walk($depth - 1, $seen);
+        }
+    }
+
+    public static function said(): string
+    {
+        $list = [];
+        filled($list, "a");
+        filled($list, "b");
+        $count = 1;
+        $sum = self::bumped($count) + self::bumped($count, 3);
+        self::named($missing);
+        self::named();
+        $seen = [];
+        (new Refs())->walk(2, $seen);
+
+        return implode(",", $list) . " " . $count . " " . $sum . " " . $missing . " " . implode(",", $seen);
+    }
+
+    public static function start(string $text): int
+    {
+        eval($text);
+
+        return 0;
+    }
+}
+"#;
+    let text = r#"echo Refs::said(), "\n";"#;
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(text.as_bytes().to_vec())]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Refs.php", source)], b"Refs", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "a,b 7 4 set 2,1,0\n0\n");
+
+    Ok(())
+}
+
 /// PHP 8.5 prints this line.
 #[cfg(feature = "llvm")]
 #[test]
@@ -5053,6 +5349,546 @@ foreach ([twice(), nested(), fields(), itself(), Kept::referenced(), [new Kept()
     a:2:{i:0;O:4:\"Kept\":0:{}i:1;O:4:\"Kept\":0:{}}\n\
     0\n"
     );
+
+    Ok(())
+}
+
+#[cfg(feature = "llvm")]
+#[test]
+fn a_text_s_unset_properties_throw_until_a_write() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Made
+{
+    public static function run(string $code): int
+    {
+        eval($code);
+        return 0;
+    }
+}
+";
+    let text = br"class Money
+{
+    public function __construct(public int $cents) {}
+}
+
+class Account
+{
+    private string $balance;
+    private Money $fee;
+
+    public function open(string $start): void
+    {
+        $this->balance = $start;
+        $this->fee = new Money(3);
+    }
+
+    public function read(): string
+    {
+        return $this->balance;
+    }
+
+    public function close(): void
+    {
+        unset($this->balance);
+    }
+
+    private function refused(): int
+    {
+        try {
+            $this->read();
+        } catch (\Error $error) {
+            return $error->getMessage() === 'Typed property Account::$balance must not be accessed before initialization' ? 1 : 0;
+        }
+
+        return 0;
+    }
+
+    public static function run(string $start): int
+    {
+        $account = new Account();
+        $answer = $account->refused();
+        $account->open($start);
+        $account->balance .= '!';
+        $answer = (int) ($answer * 10 + \strlen($account->read()) + $account->fee->cents);
+        $account->close();
+
+        return $answer * 10 + $account->refused();
+    }
+}
+echo Account::run('four');
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(text.to_vec())]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"run", 1)?;
+    functions.insert(0, printing(call));
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+
+    assert_eq!(compiled(&program)?, "1810\n");
+
+    Ok(())
+}
+
+#[cfg(feature = "llvm")]
+#[test]
+fn a_text_s_variables_that_change_their_type_give_php_s_answers() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Made
+{
+    public static function run(string $code): int
+    {
+        eval($code);
+        return 0;
+    }
+}
+";
+    let text = br"class Swap
+{
+    public static function run(int $n): int
+    {
+        $held = $n;
+        $sum = 0;
+        for ($i = 0; $i < 3; $i++) {
+            $sum += (int) $held;
+            $held = $held . '0';
+        }
+        $n = 'n=' . $n;
+
+        return $sum * 10 + \strlen($held) + \strlen($n);
+    }
+}
+echo Swap::run(4);
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(text.to_vec())]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"run", 1)?;
+    functions.insert(0, printing(call));
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+
+    assert_eq!(compiled(&program)?, "44470\n");
+
+    Ok(())
+}
+
+/// The line PHP 8.5 prints for the same code.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_package_s_static_properties_start_as_their_first_values() -> Result<(), Box<dyn std::error::Error>> {
+    let source: &[u8] = b"<?php
+
+class Registry
+{
+    private const DEFAULTS = ['b' => 2];
+    private static array $seen = [];
+    private static array $known = self::DEFAULTS;
+    protected static string $name = 'ada';
+    private static int|false $last = false;
+    private static $rate = 1.5;
+
+    public static function add(string $word): string
+    {
+        self::$seen[] = $word;
+        self::$known[$word] = count(self::$seen);
+        $before = self::$last === false ? 'none' : (string) self::$last;
+        self::$last = count(self::$seen);
+        self::$name .= '!';
+
+        return self::$name . ' ' . $before . ' ' . count(self::$known) . ' ' . self::$known['b'] . ' ' . self::$rate;
+    }
+
+    public static function run(int $turns): string
+    {
+        return self::add('x') . ';' . self::add('y');
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![Expression::Int(1)]);
+    let main = Function {
+        name: b"App\\Commands::main".to_vec(),
+        parameters: 0,
+        locals: Vec::new(),
+        returns: Some(Type::Int),
+        asynchronous: false,
+        yields: None,
+        body: vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(Expression::Int(0)))],
+    };
+    let (classes, mut functions) = mago_native::php::lower(&[("Registry.php", source)], b"Registry", b"run", 1)?;
+    functions.insert(0, main);
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "ada! none 2 2 1.5;ada!! 1 3 2 1.5\n");
+
+    Ok(())
+}
+
+/// The line PHP 8.5 prints for the same code.
+#[cfg(feature = "llvm")]
+#[test]
+fn static_names_the_class_s_own_member_where_no_class_below_declares_it_again() -> Result<(), Box<dyn std::error::Error>>
+{
+    let source: &[u8] = b"<?php
+
+class Base
+{
+    public const KIND = 'kind';
+    protected static int $made = 0;
+
+    public static function word(): string
+    {
+        return 'word';
+    }
+
+    public static function show(): string
+    {
+        static::$made += 1;
+
+        return static::KIND . ' ' . static::word() . ' ' . static::$made;
+    }
+}
+
+class More extends Base
+{
+    public static function run(int $turns): string
+    {
+        return More::show() . ';' . Base::show();
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![Expression::Int(1)]);
+    let main = Function {
+        name: b"App\\Commands::main".to_vec(),
+        parameters: 0,
+        locals: Vec::new(),
+        returns: Some(Type::Int),
+        asynchronous: false,
+        yields: None,
+        body: vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(Expression::Int(0)))],
+    };
+    let (classes, mut functions) = mago_native::php::lower(&[("More.php", source)], b"More", b"run", 1)?;
+    functions.insert(0, main);
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "kind word 1;kind word 2\n");
+
+    Ok(())
+}
+
+/// A class below declares the method again, which the compiler does not pass to `static` yet, so the build stops.
+#[test]
+fn a_static_call_of_a_method_a_class_below_declares_again_is_refused() {
+    let source: &[u8] = b"<?php
+
+class Base
+{
+    public static function word(): string
+    {
+        return 'base';
+    }
+
+    public static function show(int $turns): string
+    {
+        return static::word();
+    }
+}
+
+class More extends Base
+{
+    public static function word(): string
+    {
+        return 'more';
+    }
+}
+";
+
+    let refused = mago_native::php::lower(&[("Base.php", source)], b"Base", b"show", 1);
+
+    assert!(refused.is_err_and(|error| error.to_string().contains("`static` in a class that another extends")));
+}
+
+#[cfg(feature = "llvm")]
+#[test]
+fn a_text_s_unset_numbers_and_retyped_values_give_php_s_answers() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Made
+{
+    public static function run(string $code): int
+    {
+        eval($code);
+        return 0;
+    }
+}
+";
+    let text = br"class Tally
+{
+    private int $count;
+    private float $rate;
+    private bool $open;
+    private array $items;
+    public int $total = 0;
+
+    public function start(int $n): void
+    {
+        $this->count = $n;
+        $this->rate = 1.5;
+        $this->open = true;
+        $this->items = [1, 2];
+    }
+
+    public function add(array $more): int
+    {
+        foreach ($more as $value) {
+            $this->total += $value;
+            $this->count += $value;
+        }
+        $this->items = [1, 2, $this->count];
+        $this->rate += 2;
+
+        return $this->total;
+    }
+
+    public function read(): int
+    {
+        return $this->open ? $this->count + (int) $this->rate + \count($this->items) : 0;
+    }
+
+    public function close(): void
+    {
+        unset($this->count);
+    }
+
+    private function refused(): int
+    {
+        try {
+            $this->read();
+        } catch (\Error $error) {
+            return 1;
+        }
+
+        return 0;
+    }
+
+    public static function run(int $n): int
+    {
+        $tally = new Tally();
+        $answer = $tally->refused();
+        $tally->start($n);
+        $tally->add([10, 20]);
+        $answer = $answer * 1000 + $tally->read();
+        $tally->close();
+        $relabel = \array_map(function (int $id) {
+            $id = 'v' . $id;
+
+            return $id;
+        }, [7, 8]);
+
+        return $answer * 100 + $tally->refused() * 10 + \strlen($relabel[1]) + Tally::label(5);
+    }
+
+    private static function label(int $code): int
+    {
+        $code = 'c' . $code;
+
+        return \strlen($code);
+    }
+}
+echo Tally::run(4);
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(text.to_vec())]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"run", 1)?;
+    functions.insert(0, printing(call));
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+
+    assert_eq!(compiled(&program)?, "1040140\n");
+
+    Ok(())
+}
+
+/// The line PHP 8.5 prints for the same code.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_write_of_a_property_with_a_set_hook_calls_the_hook() -> Result<(), Box<dyn std::error::Error>> {
+    let source: &[u8] = b"<?php
+
+class Bag
+{
+    public int $writes = 0;
+
+    public string $name = 'none' {
+        set {
+            $this->writes += 1;
+            $this->name = $value . '!';
+        }
+    }
+
+    public int $size = 0 {
+        set(int $given) => $given * 2;
+    }
+
+    public static function run(int $turns): string
+    {
+        $bag = new Bag();
+        $said = $bag->name . $bag->writes;
+        $bag->name = 'ada';
+        $bag->name .= '?';
+        $bag->size = 4;
+
+        return $said . ' ' . $bag->name . ' ' . $bag->writes . ' ' . $bag->size;
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![Expression::Int(1)]);
+    let main = Function {
+        name: b"App\\Commands::main".to_vec(),
+        parameters: 0,
+        locals: Vec::new(),
+        returns: Some(Type::Int),
+        asynchronous: false,
+        yields: None,
+        body: vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(Expression::Int(0)))],
+    };
+    let (classes, mut functions) = mago_native::php::lower(&[("Bag.php", source)], b"Bag", b"run", 1)?;
+    functions.insert(0, main);
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "none0 ada!?! 2 8\n");
+
+    Ok(())
+}
+
+#[test]
+fn a_text_runs_the_bitwise_operators_as_php_does() -> Result<(), Box<dyn std::error::Error>> {
+    let file = std::env::temp_dir().join("sharp-interpret-bitwise.php");
+    let text = "<?php $a = 6; $b = '3'; echo $a | 1, ',', $a & 3, ',', $a ^ 5, ',', $a << 2, ',', $a >> 1, ',', ~$a, ',', \
+        $b | 4, ',', 'AB' | '  ', ',', 1 << 70, ','; $a |= 9; $a &= 13; $a ^= 1; $a <<= 3; $a >>= 1; echo $a;";
+    std::fs::write(&file, text)?;
+    let mut output = Vec::new();
+    mago_native::eval::include(&file, false, &mut output)?;
+    assert_eq!(String::from_utf8(output)?, "7,2,3,24,3,-7,7,ab,0,48");
+
+    Ok(())
+}
+
+/// The line PHP 8.5 prints for the same code.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_package_s_bitwise_operators_give_php_s_answers() -> Result<(), Box<dyn std::error::Error>> {
+    let source: &[u8] = b"<?php
+
+class Bits
+{
+    public static function run(int $a): string
+    {
+        $b = '3';
+        $line = ($a | 1) . ',' . ($a & 3) . ',' . ($a ^ 5) . ',' . ($a << 2) . ',' . ($a >> 1) . ',' . ~$a;
+        $line .= ',' . ($b | 4) . ',' . ('AB' | '  ') . ',' . (1 << 70) . ',';
+        $a |= 9;
+        $a &= 13;
+        $a ^= 1;
+        $a <<= 3;
+        $a >>= 1;
+
+        return $line . $a;
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![Expression::Int(6)]);
+    let main = Function {
+        name: b"App\\Commands::main".to_vec(),
+        parameters: 0,
+        locals: Vec::new(),
+        returns: Some(Type::Int),
+        asynchronous: false,
+        yields: None,
+        body: vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(Expression::Int(0)))],
+    };
+    let (classes, mut functions) = mago_native::php::lower(&[("Bits.php", source)], b"Bits", b"run", 1)?;
+    functions.insert(0, main);
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "7,2,3,24,3,-7,7,ab,0,48\n");
+
+    Ok(())
+}
+
+/// The line PHP 8.5 prints for the same code.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_package_s_null_coalesce_takes_the_right_side_where_there_is_no_value() -> Result<(), Box<dyn std::error::Error>> {
+    let source: &[u8] = b"<?php
+
+class Box
+{
+    public ?string $word = null;
+    private static array $held = ['a' => 1];
+
+    public static function name(?string $name): string
+    {
+        return $name ?? 'none';
+    }
+
+    public static function run(int $turns): string
+    {
+        $box = new Box();
+        $list = ['x' => [1 => 'one']];
+
+        return Box::name(null) . Box::name('ada') . ($box->word ?? 'w') . ($list['x'][1] ?? 'no')
+            . ($list['y'][1] ?? 'no') . (self::$held['a'] ?? 2) . (self::$held['b'] ?? 2);
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![Expression::Int(1)]);
+    let main = Function {
+        name: b"App\\Commands::main".to_vec(),
+        parameters: 0,
+        locals: Vec::new(),
+        returns: Some(Type::Int),
+        asynchronous: false,
+        yields: None,
+        body: vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(Expression::Int(0)))],
+    };
+    let (classes, mut functions) = mago_native::php::lower(&[("Box.php", source)], b"Box", b"run", 1)?;
+    functions.insert(0, main);
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "noneadawoneno12\n");
+
+    Ok(())
+}
+
+/// The line PHP 8.5 prints for the same code.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_package_s_compare_power_and_word_operators_give_php_s_answers() -> Result<(), Box<dyn std::error::Error>> {
+    let source: &[u8] = b"<?php
+
+class Sum
+{
+    public static function run(int $a): string
+    {
+        $word = 'b';
+        $line = ($a <=> 2) . ',' . ($word <=> 'c') . ',' . $a ** 2 . ',' . 2 ** -1 . ',' . 2 ** 64 . ',';
+        $line .= (int) ($a > 1 and $a < 3) . (int) ($a > 9 or $a > 1) . (int) ($a > 1 xor $a > 2) . ',';
+        $a **= 3;
+
+        return $line . $a;
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![Expression::Int(6)]);
+    let main = Function {
+        name: b"App\\Commands::main".to_vec(),
+        parameters: 0,
+        locals: Vec::new(),
+        returns: Some(Type::Int),
+        asynchronous: false,
+        yields: None,
+        body: vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(Expression::Int(0)))],
+    };
+    let (classes, mut functions) = mago_native::php::lower(&[("Sum.php", source)], b"Sum", b"run", 1)?;
+    functions.insert(0, main);
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "1,-1,36,0.5,1.844674407371E+19,010,216\n");
 
     Ok(())
 }

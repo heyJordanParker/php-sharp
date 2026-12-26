@@ -21,6 +21,7 @@ use sharp_runtime::mixed::Array;
 use sharp_runtime::mixed::Mixed;
 use sharp_runtime::names;
 use sharp_runtime::names::Kind;
+use sharp_runtime::names::Member;
 use sharp_runtime::names::Slot;
 use sharp_runtime::names::Visibility;
 use sharp_runtime::names::Words;
@@ -35,6 +36,7 @@ use crate::mir::Program;
 use crate::mir::Type;
 use crate::php;
 use crate::php::Declaring;
+use crate::php::Listed;
 use crate::php::Made;
 use crate::php::Script;
 
@@ -175,15 +177,29 @@ fn visibility_of(number: u8) -> Visibility {
 
 fn prepare(script: Script) -> Result<Rc<Prepared>, String> {
     library::declare();
-    let Script { classes, functions, declared, made, interfaces, methods, variables, caught, later, later_functions } =
+    let Script {
+        classes,
+        functions,
+        declared,
+        made,
+        interfaces,
+        traits,
+        listed,
+        methods,
+        variables,
+        shared,
+        caught,
+        later,
+        later_functions,
+    } =
         script;
     let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
     let mut prepared = Prepared::new(&program)?;
-    prepared.binds(&program, variables)?;
+    prepared.binds(&program, variables, shared)?;
     prepared.catches(caught);
     let mut identities = vec![u32::MAX; program.classes.len()];
     for (name, above) in &interfaces {
-        names::declare_interfaces(name, above);
+        names::declare_interface(name, above);
     }
     let (then, made): (Vec<_>, Vec<_>) = made.into_iter().partition(|one| later.contains(&one.0));
     let (then_methods, methods): (Vec<_>, Vec<_>) = methods.into_iter().partition(|one| later.contains(&one.class));
@@ -199,11 +215,21 @@ fn prepare(script: Script) -> Result<Rc<Prepared>, String> {
         }
     }
     prepared.declared_as(identities);
+    for name in &traits {
+        names::declare_trait(name);
+    }
+    // A class declared as its statement runs has no members before then, which would make its name declared.
+    let named_later =
+        |class: &[u8]| later.iter().any(|id| program.classes.get(id.0).is_some_and(|held| held.name == class));
+    let (then_listed, listed): (Vec<_>, Vec<_>) = listed.into_iter().partition(|held| named_later(&held.class));
+    for held in listed {
+        declare_listed(held);
+    }
     let prepared = Rc::new(prepared);
     declare(&prepared, declared);
     declare_classes(&prepared, &program, made, methods);
     if !later.is_empty() || !later_functions.is_empty() {
-        let classes = declared_later(Rc::clone(&prepared), program, later, then, then_methods);
+        let classes = declared_later(Rc::clone(&prepared), program, later, then, then_methods, then_listed);
         prepared.declares(declared_functions(Rc::clone(&prepared), later_functions, classes));
     }
 
@@ -236,6 +262,13 @@ fn declared_functions(
     })
 }
 
+/// Declares the members reflection functions list.
+fn declare_listed(held: Listed) {
+    let member = |(name, visibility, declared_by)| Member { name, visibility: visibility_of(visibility), declared_by };
+    let methods = held.methods.into_iter().map(member).collect();
+    names::declare_members(&held.class, methods, held.statics.into_iter().map(member).collect());
+}
+
 /// What declares each class of `later` when its statement runs.
 fn declared_later(
     prepared: Rc<Prepared>,
@@ -243,9 +276,11 @@ fn declared_later(
     later: Vec<mir::ClassId>,
     made: Vec<Made>,
     methods: Vec<Declaring>,
+    listed: Vec<Listed>,
 ) -> (usize, crate::interpret::Later) {
     let count = later.len();
     let declared = RefCell::new(HashSet::default());
+    let listed = RefCell::new(listed);
 
     let declare: crate::interpret::Later = Box::new(move |at| {
         let class = *later.get(at)?;
@@ -263,6 +298,10 @@ fn declared_later(
         let own = made.iter().filter(|one| one.0 == class).cloned().collect();
         let written = methods.iter().filter(|one| one.class == class).cloned().collect();
         declare_classes(&prepared, &program, own, written);
+        let mut listed = listed.borrow_mut();
+        if let Some(found) = listed.iter().position(|one| one.class == held.name) {
+            declare_listed(listed.swap_remove(found));
+        }
 
         Some((class.0, identity))
     });
