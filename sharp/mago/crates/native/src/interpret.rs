@@ -1661,8 +1661,7 @@ fn turns(
                             let [key, held] = given.as_slice() else {
                                 return Err(Fault::Form);
                             };
-                            // SAFETY: the front gives the local it made a shared value in.
-                            let held = unsafe { Shared::of_value(held) }.ok_or(Fault::Form)?;
+                            let held = Shared::of_value(held).ok_or(Fault::Form)?;
                             statics::keep(compiled::text(key).to_vec(), held);
                             Mixed::Null
                         }
