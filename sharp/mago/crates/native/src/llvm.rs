@@ -421,6 +421,8 @@ fn emit<'context>(
         literal,
         facts,
         coroutine: None,
+        framed: false,
+        name: &[],
         served: settings.is_some(),
         closes,
         closing: false,
@@ -1239,6 +1241,9 @@ fn numbers<'context>(
 struct Writer<'context, 'program, 'body> {
     context: &'context Context,
     debug: &'program DebugInfoBuilder<'context>,
+    /// Whether the function being written keeps what it was called with, and its name.
+    framed: bool,
+    name: &'body [u8],
     module: &'program Module<'context>,
     builder: Builder<'context>,
     function: FunctionValue<'context>,
@@ -1329,6 +1334,9 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             self.wait_to_be_read(frame)?;
         }
         self.end_if_timed_out()?;
+        // A paused body's calls are on no stack, so it keeps nothing.
+        self.framed = self.coroutine.is_none() && function.body.iter().any(|held| matches!(held, Statement::Frame(..)));
+        self.name = &function.name;
         let goes_on = self.statements(&function.body)?;
         match function.returns {
             _ if !goes_on => {}
@@ -1433,6 +1441,12 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
             Statement::Resume(local) => self.resume(*local)?,
             Statement::Line(site) => self.located(site.line),
             Statement::Instance => {}
+            Statement::Frame(object, arguments) if self.framed => self.enter_frame(object, arguments)?,
+            Statement::Reframe(arguments) if self.framed => {
+                let arguments = self.value(arguments)?;
+                self.call_runtime("sharp_frame_arguments", &[arguments])?;
+            }
+            Statement::Frame(..) | Statement::Reframe(_) => {}
             // Only a text holds these, and the interpreter runs every text.
             Statement::Global(_) | Statement::Label(_) | Statement::Goto(_) => {}
             Statement::Set(local, value) => {
@@ -2959,7 +2973,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
                 // These throw, and their result has no place for what they threw: `exit` throws a request's end.
                 if matches!(
                     *symbol,
-                    "sharp_property_set" | "sharp_unpack" | "sharp_constant" | "sharp_define" | "sharp_exit" | "sharp_debug_backtrace" | "sharp_arguments_at"
+                    "sharp_property_set" | "sharp_unpack" | "sharp_constant" | "sharp_define" | "sharp_exit" | "sharp_debug_backtrace" | "sharp_arguments_at" | "sharp_debug_print_backtrace"
                 ) || symbol.starts_with("sharp_offset_")
                 {
                     self.crossed()?;
@@ -3050,7 +3064,35 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         Ok(())
     }
 
+    fn enter_frame(&mut self, object: &'body Expression, arguments: &'body Expression) -> Result<(), Failure> {
+        let object = self.value(object)?;
+        self.keep(object);
+        let arguments = self.value(arguments)?;
+        self.kept.pop();
+        let length = self.context.i64_type().const_int(self.name.len() as u64, false);
+        let name = self.builder.build_global_string_ptr(&String::from_utf8_lossy(self.name), "name")?;
+        let name = name.as_pointer_value().into();
+
+        self.call_runtime("sharp_frame_enter", &[name, length.into(), object, arguments])
+    }
+
+    fn call_runtime(&self, symbol: &str, passed: &[BasicValueEnum<'context>]) -> Result<(), Failure> {
+        let function = self.module.get_function(symbol).unwrap_or_else(|| {
+            let parameters: Vec<BasicMetadataTypeEnum<'context>> =
+                passed.iter().map(|argument| argument.get_type().into()).collect();
+            let signature = self.context.void_type().fn_type(&parameters, false);
+            self.module.add_function(symbol, signature, None)
+        });
+        let passed: Vec<BasicMetadataValueEnum<'context>> = passed.iter().copied().map(Into::into).collect();
+        self.builder.build_call(function, &passed, "")?;
+
+        Ok(())
+    }
+
     fn release_locals(&self) -> Result<(), Failure> {
+        if self.framed {
+            self.call_runtime("sharp_frame_leave", &[])?;
+        }
         let paused = self.coroutine.is_some_and(|frame| frame.generates());
         for (local, kind) in &self.objects {
             let held = self.builder.build_load(*kind, *local, "")?;
