@@ -1,8 +1,0 @@
-namespace Sharp;
-
-import UnexpectedValueException;
-
-public class FormatException : UnexpectedValueException
-{
-    public FormatException(string message, Throwable? previous = null) : super(message, 0, previous) {}
-}

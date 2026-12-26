@@ -1,8 +1,0 @@
-namespace Sharp;
-
-import ArithmeticError;
-
-public class OverflowException : ArithmeticError
-{
-    public OverflowException(string message, Throwable? previous = null) : super(message, 0, previous) {}
-}
