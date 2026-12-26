@@ -7517,7 +7517,8 @@ fn check_local_name(name: &[u8], span: Span, kind: &str, context: &mut Context<'
             Issue::error(format!("`{name}` is a keyword; write `@{name}`."))
                 .with_annotation(Annotation::primary(span).with_message("Declared here.")),
         );
-    } else {
+    } else if name != b"_" {
+        // `_` takes a value the code has no use for, as `const [name, _] = pair;` does.
         let mut kind = kind.to_owned();
         kind[..1].make_ascii_uppercase();
 
