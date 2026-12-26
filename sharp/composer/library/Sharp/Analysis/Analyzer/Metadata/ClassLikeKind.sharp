@@ -1,9 +1,0 @@
-namespace Sharp.Analysis.Analyzer.Metadata;
-
-public enum ClassLikeKind
-{
-    case ClassDeclaration;
-    case EnumDeclaration;
-    case TraitDeclaration;
-    case InterfaceDeclaration;
-}

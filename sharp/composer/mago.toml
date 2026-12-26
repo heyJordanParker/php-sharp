@@ -1,3 +1,0 @@
-[source]
-paths = ["library"]
-includes = ["../harness/Psr/EventDispatcher", "../harness/Psr/Container"]

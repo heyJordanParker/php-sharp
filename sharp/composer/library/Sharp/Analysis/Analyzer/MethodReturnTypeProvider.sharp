@@ -1,8 +1,0 @@
-namespace Sharp.Analysis.Analyzer;
-
-import Sharp.Analysis.Type;
-
-public interface MethodReturnTypeProvider : TargetedProvider<MethodTarget>
-{
-    Type? returnType(ReturnTypeProviderContext context);
-}

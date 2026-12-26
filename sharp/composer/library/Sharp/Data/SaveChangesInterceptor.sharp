@@ -1,8 +1,0 @@
-namespace Sharp.Data;
-
-import Sharp.Async;
-
-public interface SaveChangesInterceptor : Interceptor
-{
-    async void savingChanges(DbContext context) uses Database, Events, Clock;
-}

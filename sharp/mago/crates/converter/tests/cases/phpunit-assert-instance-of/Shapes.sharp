@@ -1,6 +1,0 @@
-namespace App;
-
-public static class Shapes
-{
-    public static Shape make() => new Square();
-}
