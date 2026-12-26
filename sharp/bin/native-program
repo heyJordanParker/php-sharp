@@ -2464,7 +2464,31 @@ public class Commands
         } catch (ArgumentException failure) {
             this.console.writeLine(failure.getMessage());
         }
+        for (const [name, count] of Json.parse<Map<string, int>>("{\"a\":1,\"5\":2}").unwrap()) {
+            this.console.writeLine(`${name} ${count}`);
+        }
+        this.console.writeLine(`${Json.parse<Map<string, int>>("{}").unwrap().count()}`);
+        this.console.writeLine(`${Json.parse<Point>("{\"x\":1,\"y\":2}").unwrap().y}`);
+        this.read("{}");
+        this.read("[1,");
+        this.read("[1,null]");
     }
+
+    private void read(string json)
+    {
+        match (Json.parse<List<int?>>(json)) {
+            Result.Ok(List<int?> numbers) => this.console.writeLine(`${numbers.count()}`),
+            Result.Err(ParseError error) => this.console.writeLine(error.message),
+        }
+    }
+}
+SHARP
+cat > app/Point.sharp <<'SHARP'
+namespace App;
+
+internal class Point
+{
+    public Point(internal int x { get; }, internal int y { get; }) {}
 }
 SHARP
 "$sharp" --colors never debug native json --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
@@ -2485,6 +2509,13 @@ diff - json.out <<'OUTPUT'
 }
 null
 Json.encode: indent is -1, and it must be 0 or more
+a 1
+5 2
+0
+2
+expected List<int?>, got Map
+Syntax error
+2
 OUTPUT
 echo "The native program's JSON ran as expected."
 }
