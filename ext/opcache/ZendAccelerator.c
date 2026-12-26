@@ -1603,6 +1603,11 @@ static void zend_accel_lock_discard_script(zend_persistent_script *persistent_sc
 	zend_shared_alloc_unlock();
 }
 
+ZEND_API bool zend_accel_restart_pending(void)
+{
+	return accel_startup_ok && accel_shared_globals && ZCSG(restart_pending);
+}
+
 zend_result zend_accel_invalidate(zend_string *filename, bool force)
 {
 	zend_string *realpath;

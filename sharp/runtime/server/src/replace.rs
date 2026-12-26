@@ -12,9 +12,10 @@ use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 
-use crate::{App, BUILD_READ, Inherited, Serving, Settings, listener, run_on};
+use crate::{App, BUILD_READ, Inherited, SUCCESSOR, Serving, Settings, listener, retire_process, run_on};
 
 /// The listening socket's file descriptor, which every process of the app but the first one started inherits.
 const LISTENER: &str = "SHARP_LISTENER";
@@ -24,40 +25,103 @@ const READY: &str = "SHARP_READY";
 const OLDER: &str = "SHARP_OLDER";
 /// The app's file, which the first process reads before anything can replace it.
 const FILE: &str = "SHARP_FILE";
+/// The process ID of the worker a server that moved to a new process watches.
+const SUCCESSOR_ID: &str = "SHARP_SUCCESSOR";
 
 /// Serves `app` as [`crate::run`] does, from a worker process whose file can be replaced while it serves. `serving`'s
 /// builds are none, since a new build is a new file.
 pub fn run_replaceable(app: &'static dyn App, settings: Settings, serving: Serving) -> ExitCode {
-    let inherited = std::env::var(LISTENER).ok().and_then(|number| number.parse::<RawFd>().ok()).map(|number| {
-        // SAFETY: the first process passes its listening socket's descriptor, which this process owns a copy of.
-        unsafe { TcpListener::from_raw_fd(number) }
-    });
-    let ready = std::env::var(READY).ok().and_then(|number| number.parse::<RawFd>().ok());
-    if let Some(ready) = ready {
-        // SAFETY: the first process passes the descriptor of its pipe's end, which nothing else here owns.
-        let ready = unsafe { OwnedFd::from_raw_fd(ready) };
+    let inherited = inherited();
+    if inherited.ready.is_some() {
         if let Err(error) = crate::stop_on_signal() {
             eprintln!("sharp: the stop signals: {error}");
             return ExitCode::FAILURE;
         }
-        let announce = std::env::var_os(OLDER).is_none();
-        return run_on(app, settings, serving, Inherited { listener: inherited, ready: Some(ready), announce });
+        return run_on(app, settings, serving, inherited);
     }
     let address = serving.listen.unwrap_or_else(|| settings.listen.clone());
-    let listener = match inherited.map_or_else(|| bind(&address), Ok) {
+    let listener = match inherited.listener.map_or_else(|| bind(&address), Ok) {
         Ok(listener) => listener,
         Err(error) => {
             eprintln!("sharp: {address}: {error}");
             return ExitCode::FAILURE;
         }
     };
-    match supervise(&listener) {
+    match supervise(&listener, None) {
         Ok(code) => code,
         Err(error) => {
             eprintln!("sharp: {error}");
             ExitCode::FAILURE
         }
     }
+}
+
+/// What this process got from the one that started it: nothing, for the first.
+pub(crate) fn inherited() -> Inherited {
+    let number = |name| std::env::var(name).ok().and_then(|number| number.parse::<RawFd>().ok());
+    // SAFETY: the process that started this one passes its listening socket's descriptor, which this one owns a copy of.
+    let listener = number(LISTENER).map(|number| unsafe { TcpListener::from_raw_fd(number) });
+    // SAFETY: it passes the descriptor of its pipe's end too, which nothing else here owns.
+    let ready = number(READY).map(|number| unsafe { OwnedFd::from_raw_fd(number) });
+    let announce = ready.is_none() || std::env::var_os(OLDER).is_none();
+    Inherited { listener, ready, announce }
+}
+
+/// Moves the server to a new process of itself on `listener`. A worker asks its first process for one. A server with no
+/// first process starts one, and once it listens, retires: it then becomes the first process, with [`become_supervisor`].
+pub(crate) async fn move_to_successor(listener: &TcpListener, supervised: bool) {
+    if supervised {
+        // SAFETY: getppid names the first process, which takes SIGUSR2.
+        unsafe { libc::kill(libc::getppid(), libc::SIGUSR2) };
+        return;
+    }
+    if let Err(error) = start_successor(listener).await {
+        eprintln!("php-http: a new server process didn't start, so this one serves on: {error}");
+    }
+}
+
+async fn start_successor(listener: &TcpListener) -> std::io::Result<()> {
+    let this = Worker { id: libc::pid_t::try_from(std::process::id()).map_err(std::io::Error::other)?, ready: None };
+    inherit(listener.as_raw_fd())?;
+    let worker = start_worker(&std::env::current_exe()?, listener, &[this])?;
+    SUCCESSOR.store(worker.id, Ordering::SeqCst);
+    let Some(mut ready) = worker.ready else { return Ok(()) };
+    ready.set_nonblocking(false)?;
+    let listens = tokio::task::spawn_blocking(move || ready.read_exact(&mut [0]));
+    if let Err(error) = listens.await.map_err(std::io::Error::other)? {
+        SUCCESSOR.store(0, Ordering::SeqCst);
+        // SAFETY: the worker closed its pipe's end as it ended, and nothing else waits for it.
+        unsafe { libc::waitpid(worker.id, std::ptr::null_mut(), 0) };
+        return Err(error);
+    }
+    retire_process();
+    Ok(())
+}
+
+/// Starts this program again as the first process of the worker `successor`, in this process's place, so its ID and its
+/// children stay. Returns only the error of a start that failed.
+pub(crate) fn become_supervisor(listener: &TcpListener, successor: libc::pid_t) -> std::io::Error {
+    match std::env::current_exe().and_then(|file| inherit(listener.as_raw_fd()).map(|()| file)) {
+        Ok(file) => started(&file)
+            .env(LISTENER, listener.as_raw_fd().to_string())
+            .env(SUCCESSOR_ID, successor.to_string())
+            .env_remove(READY)
+            .env_remove(OLDER)
+            .exec(),
+        Err(error) => error,
+    }
+}
+
+/// The exit code of a server that moved to a new process of itself, once that process ends, or None for a server that
+/// did not. It watches the process, passes it each stop signal, and starts its successor when it asks.
+#[must_use]
+pub fn supervise_successor() -> Option<ExitCode> {
+    let successor = std::env::var(SUCCESSOR_ID).ok()?.parse::<libc::pid_t>().ok()?;
+    let listener = inherited().listener?;
+    Some(supervise(&listener, Some(successor)).unwrap_or_else(|error| {
+        eprintln!("php-http: {error}");
+        ExitCode::FAILURE
+    }))
 }
 
 fn bind(address: &str) -> std::io::Result<TcpListener> {
@@ -89,6 +153,7 @@ pub(crate) fn signals() -> libc::sigset_t {
         libc::sigaddset(&raw mut signals, libc::SIGTERM);
         libc::sigaddset(&raw mut signals, libc::SIGINT);
         libc::sigaddset(&raw mut signals, libc::SIGUSR1);
+        libc::sigaddset(&raw mut signals, libc::SIGUSR2);
         signals
     }
 }
@@ -129,6 +194,14 @@ fn start_worker(file: &Path, listener: &TcpListener, older: &[Worker]) -> std::i
     } else {
         command.env(OLDER, ids(older));
     }
+    #[cfg(target_os = "linux")]
+    // SAFETY: prctl is safe to call between fork and exec.
+    unsafe {
+        command.pre_exec(|| match libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) {
+            0 => Ok(()),
+            _ => Err(std::io::Error::last_os_error()),
+        });
+    }
     let id = libc::pid_t::try_from(command.spawn()?.id()).map_err(std::io::Error::other)?;
     Ok(Worker { id, ready: Some(ready) })
 }
@@ -165,7 +238,7 @@ fn waited() -> std::io::Result<Receiver<libc::c_int>> {
 
 /// The first process: starts a worker on `listener`, then watches the file and its workers until it is stopped or the
 /// newest worker ends.
-fn supervise(listener: &TcpListener) -> std::io::Result<ExitCode> {
+fn supervise(listener: &TcpListener, successor: Option<libc::pid_t>) -> std::io::Result<ExitCode> {
     let signals = waited()?;
     let file = match std::env::var_os(FILE) {
         Some(file) => PathBuf::from(file),
@@ -179,7 +252,10 @@ fn supervise(listener: &TcpListener) -> std::io::Result<ExitCode> {
         .filter_map(|id| Some(Worker { id: id.parse().ok()?, ready: None }))
         .collect();
     inherit(listener.as_raw_fd())?;
-    let mut newest = start_worker(&file, listener, &older)?;
+    let mut newest = match successor {
+        Some(id) => Worker { id, ready: None },
+        None => start_worker(&file, listener, &older)?,
+    };
     let mut stopping = false;
     loop {
         // A worker that isn't listening yet is read often, so an older one hands over at once.
@@ -188,6 +264,17 @@ fn supervise(listener: &TcpListener) -> std::io::Result<ExitCode> {
             Ok(libc::SIGTERM | libc::SIGINT) => {
                 stopping = true;
                 std::iter::once(&newest).chain(&older).for_each(|worker| signal(worker, libc::SIGTERM));
+            }
+            // The newest worker asks for a successor, which one that is starting already is.
+            Ok(libc::SIGUSR2) if !stopping && newest.ready.is_none() => {
+                older.push(Worker { id: newest.id, ready: None });
+                match start_worker(&file, listener, &older) {
+                    Ok(worker) => newest = worker,
+                    Err(error) => {
+                        older.pop();
+                        eprintln!("sharp: a new server process didn't start, so this one serves on: {error}");
+                    }
+                }
             }
             Ok(_) | Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return Err(std::io::Error::other("the signal thread ended")),
@@ -227,7 +314,8 @@ fn supervise(listener: &TcpListener) -> std::io::Result<ExitCode> {
                 None => return Ok(ExitCode::from(code)),
             }
         }
-        let found = identity(&file);
+        // A server that moved to a new process takes each new build there, not from its own file.
+        let found = if successor.is_some() { None } else { identity(&file) };
         if !stopping && found.is_some() && found != running {
             running = found;
             older.push(newest);

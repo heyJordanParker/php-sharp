@@ -9,7 +9,7 @@ use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard, Once, OnceLock, mpsc};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use bytes::Bytes;
 use rustls::pki_types::pem::PemObject;
@@ -813,6 +813,72 @@ fn a_connection_accepted_before_a_new_generation_gets_its_answer() {
     assert_eq!(built, worker_threads(), "{:?}", server.output());
     assert_eq!((served.status, served.body.as_str()), (200, "generation 1"));
     assert!(closed(&mut reader), "the connection stays open");
+}
+
+/// Plain PHP that returns one large array, as a framework's cached configuration does.
+fn cached_array(save: usize) -> String {
+    let mut text = String::from("<?php\n\nreturn [\n");
+    for field in 0..4000 {
+        text.push_str(&format!("    'field-{field}-{save}' => ['name' => 'field {field}', 'rules' => ['required']],\n"));
+    }
+    text.push_str("];\n");
+    text
+}
+
+/// Each save rewrites a large plain PHP file, so opcache holds each old copy until it restarts, which it can't while a
+/// worker keeps its request open. php-http then moves to a new process of itself, so opcache takes files again, and each
+/// request meanwhile is answered.
+#[test]
+fn saves_that_fill_opcache_move_the_server_to_a_new_process() {
+    let index = |save: usize| {
+        format!(
+            "namespace App;\n\nimport Sharp.Net.HttpContext;\n\nextern Probe uses any;\n\npublic class Web\n{{\n    \
+             public void main(HttpContext context)\n    {{\n        context.response.write(`{save} ${{Probe.state()}}`);\n    \
+             }}\n}}\n"
+        )
+    };
+    let probe = "<?php\n\nnamespace App;\n\nfinal class Probe\n{\n    public static function state(): string\n    {\n        \
+                 require __DIR__ . '/../cache.php';\n        $status = opcache_get_status(false);\n\n        \
+                 return getmypid() . ' ' . (int) $status['restart_pending'];\n    }\n}\n";
+    let project = Project::new("full-opcache", &[("app/Probe.php", probe), ("app/Web.sharp", &index(0))]);
+    project.write("cache.php", &cached_array(0));
+    project.write(
+        "ini/opcache.ini",
+        "opcache.enable_cli=1\nopcache.memory_consumption=32\nopcache.file_update_protection=0\nopcache.jit=disable\n",
+    );
+    let ini = project.root.join("ini");
+    let server =
+        Server::serving(&project.root.join("app/Web.sharp"), &[("PHP_INI_SCAN_DIR", ini.to_str().expect("a UTF-8 path"))]);
+    let first = server.get("/", &[]).body;
+    let mut processes = vec![first.split(' ').nth(1).expect("the process").to_owned()];
+
+    let mut last = first;
+    for save in 1..=60 {
+        project.write("cache.php", &cached_array(save));
+        let modified = UNIX_EPOCH + Duration::from_secs(1_700_000_000 + save as u64);
+        std::fs::File::options()
+            .write(true)
+            .open(project.root.join("cache.php"))
+            .and_then(|file| file.set_modified(modified))
+            .expect("the file's time");
+        project.write("app/Web.sharp", &index(save));
+        project.compile();
+        let served = within_two_seconds(
+            || server.get("/", &[]),
+            |reply| reply.status != 200 || reply.body.starts_with(&format!("{save} ")),
+        );
+        assert_eq!(served.status, 200, "save {save}: {}", served.body);
+        assert!(served.body.starts_with(&format!("{save} ")), "save {save}: {}", served.body);
+        let process = served.body.split(' ').nth(1).expect("the process").to_owned();
+        if !processes.contains(&process) {
+            processes.push(process);
+        }
+        last = served.body;
+    }
+
+    assert!(processes.len() > 1, "one process served all 60 saves: {last}");
+    let moved = within_two_seconds(|| server.get("/", &[]).body, |body| body.ends_with(" 0"));
+    assert!(moved.ends_with(" 0"), "opcache waits for its restart: {moved}");
 }
 
 /// Plain PHP that installs an exception handler, which writes its line to stderr, then throws while the project's
