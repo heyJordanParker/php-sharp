@@ -89,3 +89,12 @@ fn a_changed_setting_changes_the_default_zone() {
     ini_restore(b"date.timezone");
     assert_eq!(&*default_zone(), b"UTC");
 }
+
+#[test]
+fn a_parsed_date_holds_what_the_text_says() {
+    let parsed = sharp_runtime::date::parse(None, b"2026-03-04 05:06:07.5 +02:00 next week");
+    assert_eq!(parsed.len(), 16);
+    let relative = sharp_runtime::value::Key::Text(sharp_runtime::value::Text::new(b"relative".to_vec()));
+    assert!(parsed.get(&relative).is_some());
+    assert_eq!(sharp_runtime::date::parse(Some(b"Y"), b"x").len(), 12);
+}
