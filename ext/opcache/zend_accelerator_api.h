@@ -25,6 +25,10 @@ BEGIN_EXTERN_C()
 /* Returns true during preloading */
 ZEND_API bool opcache_preloading(void);
 
+/* Returns true from the moment opcache has no room left until it restarts, which it does once no request reads it.
+ * Meanwhile a request that starts compiles each file for itself. */
+ZEND_API bool zend_accel_restart_pending(void);
+
 /* A file compiled, optimized by `optimization_level`, into the bytes opcache's file cache would hold for it, in memory
  * the process owns, whether or not opcache started. `parse` fills CG(ast) in place of the PHP parser, and may be NULL. */
 ZEND_API zend_string *zend_accel_compile_to_string(zend_file_handle *file_handle, int (*parse)(void),
