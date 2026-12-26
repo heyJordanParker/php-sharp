@@ -125,6 +125,12 @@ fn advance(register: Register, by: usize) -> Result<Register, String> {
         .ok_or_else(|| "A function with more registers than the interpreter has".to_owned())
 }
 
+type Within = Vec<(u32, bool)>;
+/// A label's name, its place, the `try`s open around it and what else is.
+type Label = (Vec<u8>, u32, usize, Within);
+/// A `goto`'s jump, the label it names, the `try`s open around it and what else is.
+type Goto = (usize, Vec<u8>, usize, Within);
+
 struct Writer<'program> {
     program: &'program Program,
     texts: &'program mut Vec<Text>,
@@ -143,12 +149,12 @@ struct Writer<'program> {
     guards: Vec<Vec<Statement>>,
     around: Vec<usize>,
     /// The open loops and `finally`s, each by the number it took as it opened, and whether it is a `finally`.
-    within: Vec<(u32, bool)>,
+    within: Within,
     opened: u32,
     /// Each label's name, its place, and what is open around it.
-    labels: Vec<(Vec<u8>, u32, usize, Vec<(u32, bool)>)>,
+    labels: Vec<Label>,
     /// The jump of each `goto`, the label it names, and what is open around it.
-    gotos: Vec<(usize, Vec<u8>, usize, Vec<(u32, bool)>)>,
+    gotos: Vec<Goto>,
 }
 
 fn code(
