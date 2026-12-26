@@ -3816,7 +3816,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     /// `context` holds while the run lasts.
     fn parallel(
         &mut self,
-        id: mir::FunctionId,
+        id: crate::mir::FunctionId,
         arguments: &'body [Expression],
         count: &'body Expression,
     ) -> Result<BasicValueEnum<'context>, Failure> {
@@ -3836,7 +3836,12 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         }
         let context = allocator.build_alloca(held, "")?;
         for (index, value) in values.iter().enumerate() {
-            let slot = self.builder.build_struct_gep(held, context, u32::try_from(index)?, "")?;
+            let slot = self.builder.build_struct_gep(
+                held,
+                context,
+                u32::try_from(index).map_err(|_| Failure::new("a run takes too many values"))?,
+                "",
+            )?;
             self.builder.build_store(slot, *value)?;
         }
 
@@ -3848,7 +3853,12 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let index = item.get_nth_param(1).ok_or(Failure::new("a run takes no index"))?;
         let mut passed: Vec<BasicMetadataValueEnum<'context>> = Vec::new();
         for (place, kind) in types.iter().enumerate() {
-            let slot = self.builder.build_struct_gep(held, given, u32::try_from(place)?, "")?;
+            let slot = self.builder.build_struct_gep(
+                held,
+                given,
+                u32::try_from(place).map_err(|_| Failure::new("a run takes too many values"))?,
+                "",
+            )?;
             let value = self.builder.build_load(*kind, slot, "")?;
             self.retain(value)?;
             passed.push(value.into());
