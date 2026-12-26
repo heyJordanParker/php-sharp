@@ -1861,12 +1861,10 @@ impl<'program> Front<'program> {
         // A child's properties follow its parent's, whose places a parent's method reads.
         let mut all = inherited;
         for property in properties {
-            match all.iter().position(|held| held.name == property.name) {
-                Some(at) if all[at].private => {
-                    return Err(self.unsupported("A private property of one name in a class and its parent"));
-                }
-                Some(at) => all[at] = property,
-                None => all.push(property),
+            // A parent's private property keeps its place, and the class's own of the name takes another.
+            match all.iter().rposition(|held| held.name == property.name) {
+                Some(at) if !all[at].private => all[at] = property,
+                _ => all.push(property),
             }
         }
 
@@ -2105,7 +2103,8 @@ impl<'program> Front<'program> {
         for index in 0..self.used[id.0].properties.len() {
             let property = Rc::clone(&self.used[id.0].properties[index]);
             let promoted = method.parameter_list.parameters.iter().find(|parameter| {
-                parameter.modifiers.iter().next().is_some()
+                property.declared_by == self.classes[self.class].full
+                    && parameter.modifiers.iter().next().is_some()
                     && parameter.variable.name.strip_prefix(b"$") == Some(property.name)
             });
             match promoted.and_then(|parameter| body.names.get(parameter.variable.name)) {
@@ -2618,8 +2617,7 @@ impl<'program> Front<'program> {
         };
         let (object, class) = self.object(body, access.object)?;
         let id = self.use_class(class)?;
-        let found = self.used[id.0].properties.iter().position(|property| property.name == name.value);
-        let Some(index) = found else {
+        let Some(index) = self.property_at(id, name.value) else {
             return self.refuse(access.object, "A property the class does not declare");
         };
         let property = Rc::clone(&self.used[id.0].properties[index]);

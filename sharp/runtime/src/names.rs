@@ -825,7 +825,7 @@ pub(crate) fn property_value(object: &Reference, name: &[u8]) -> Option<Mixed> {
 pub(crate) fn field(object: &Reference, name: &[u8]) -> Option<Mixed> {
     let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
     if let Some((_, class)) = names.interpreted_class(object) {
-        let at = class.slots.iter().position(|slot| slot.name == name)?;
+        let at = class.slots.iter().rposition(|slot| slot.name == name)?;
         if class.hooked {
             let (hook, held) = (class.hook(name, "get"), class.name.clone());
             let written_only = class.hook(name, "virtual").is_some() && class.hook(name, "set").is_some();
@@ -842,7 +842,8 @@ pub(crate) fn field(object: &Reference, name: &[u8]) -> Option<Mixed> {
     }
     let object = object.object();
     let class = names.classes.get(names.tables.get(&table(object))?)?;
-    let field = class.fields.iter().find(|field| field.name == name)?;
+    // A parent's private property of the name stands before the class's own.
+    let field = class.fields.iter().rev().find(|field| field.name == name)?;
 
     Some(read(field.read, object))
 }
@@ -868,7 +869,7 @@ fn refuse_hooked(class: &[u8], name: &[u8], only: &str) {
 pub(crate) fn set_field(object: &Reference, name: &[u8], value: Mixed) -> Option<Mixed> {
     let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
     let found = names.interpreted_class(object).and_then(|(_, class)| {
-        let at = class.slots.iter().position(|slot| slot.name == name)?;
+        let at = class.slots.iter().rposition(|slot| slot.name == name)?;
 
         let hooks = class.hooked.then(|| {
             let read_only = class.hook(name, "virtual").is_some() && class.hook(name, "get").is_some();
@@ -1699,7 +1700,8 @@ fn property_of(held: &Mixed, name: &Mixed, from: &[u8]) -> Mixed {
     let Some(class) = names.tables.get(&table(object)).and_then(|held| names.classes.get(held)) else {
         return Mixed::Null;
     };
-    let found = class.fields.iter().find(|field| field.name.as_slice() == &**name && readable(class, field.visibility));
+    let found =
+        class.fields.iter().rev().find(|field| field.name.as_slice() == &**name && readable(class, field.visibility));
 
     found.map_or(Mixed::Null, |field| read(field.read, object))
 }
