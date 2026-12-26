@@ -108,7 +108,7 @@ impl Front<'_, '_> {
             set(part, mir::Expression::List(made, Vec::new())),
             set(at, arithmetic(mir::Binary::Multiply, read(index), read(size))),
             set(end, limit),
-            when(compare(mir::Binary::Greater, read(end), count.clone()), vec![set(end, count.clone())]),
+            when(compare(mir::Binary::Greater, read(end), count.clone()), vec![set(end, count)]),
             mir::Statement::Loop {
                 condition: compare(mir::Binary::Less, read(at), read(end)),
                 body: vec![set(item, mir::Expression::Index(Box::new(read(all)), Box::new(read(at)), element)), taken],

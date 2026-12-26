@@ -3869,18 +3869,18 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         let pair = pair.into_struct_value();
         let part = self.builder.build_extract_value(pair, 0, "")?;
         let thrown = self.builder.build_extract_value(pair, 1, "")?.into_pointer_value();
-        let throws = self.context.append_basic_block(item, "throws");
-        let gives = self.context.append_basic_block(item, "gives");
+        let raising = self.context.append_basic_block(item, "throws");
+        let returning = self.context.append_basic_block(item, "gives");
         let fine = self.builder.build_is_null(thrown, "")?;
-        self.builder.build_conditional_branch(fine, gives, throws)?;
-        self.builder.position_at_end(throws);
+        self.builder.build_conditional_branch(fine, returning, raising)?;
+        self.builder.position_at_end(raising);
         let raise = self.module.get_function("sharp_raise").unwrap_or_else(|| {
             let signature = self.context.void_type().fn_type(&[pointer.into()], false);
             self.module.add_function("sharp_raise", signature, None)
         });
         self.builder.build_call(raise, &[thrown.into()], "")?;
         self.builder.build_return(Some(&pointer.const_null()))?;
-        self.builder.position_at_end(gives);
+        self.builder.position_at_end(returning);
         self.builder.build_return(Some(&part))?;
         self.builder.position_at_end(after);
 
