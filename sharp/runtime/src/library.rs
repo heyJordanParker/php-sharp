@@ -853,8 +853,10 @@ const FUNCTIONS: &[(&str, Function)] = &[
     }),
     ("get_object_vars(object $object)", |a| {
         let mut held = Array::default();
+        // A date and a zone have no property of their own to read.
         if let Mixed::Object(object) = at(a, 0)
             && let Some(shape) = names::shape(object)
+            && !matches!(shape.class.as_slice(), b"DateTime" | b"DateTimeImmutable" | b"DateTimeZone")
         {
             names::caller(|from, _| {
                 for property in shape.properties {
@@ -869,8 +871,10 @@ const FUNCTIONS: &[(&str, Function)] = &[
     }),
     ("get_mangled_object_vars(object $object)", |a| {
         let mut held = Array::default();
+        // A date and a zone have no property of their own to read.
         if let Mixed::Object(object) = at(a, 0)
             && let Some(shape) = names::shape(object)
+            && !matches!(shape.class.as_slice(), b"DateTime" | b"DateTimeImmutable" | b"DateTimeZone")
         {
             for property in shape.properties {
                 let name = match property.visibility {

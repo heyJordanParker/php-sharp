@@ -9,6 +9,11 @@ class SharpDateTime implements \DateTimeInterface
         $this->sharpHeld = new \DateTime($datetime, $timezone);
     }
 
+    private function sharpHeld()
+    {
+        return $this->sharpHeld;
+    }
+
     public function __clone()
     {
         $this->sharpHeld = clone $this->sharpHeld;
@@ -106,6 +111,11 @@ class SharpDateTimeImmutable implements \DateTimeInterface
     public function __construct($datetime = 'now', $timezone = null)
     {
         $this->sharpHeld = new \DateTimeImmutable($datetime, $timezone);
+    }
+
+    private function sharpHeld()
+    {
+        return $this->sharpHeld;
     }
 
     public function __clone()

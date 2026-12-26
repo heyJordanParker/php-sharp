@@ -6,6 +6,7 @@ use std::num::IntErrorKind;
 use std::rc::Rc;
 
 use crate::Warn;
+use crate::classes::date_time;
 use crate::console;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
@@ -167,6 +168,16 @@ fn store_object(value: &Mixed, object: &Reference, once: bool, stored: &mut Stor
 
             (key, field(at).unwrap_or(Mixed::Null))
         });
+        // A date, a zone and an interval write an object's own properties beside theirs.
+        let dated = data.iter().any(|(key, _)| matches!(&key, Key::Text(name) if name.to_vec() == b"timezone_type" || name.to_vec() == b"from_string"));
+        if dated {
+            for (key, value) in members {
+                data.insert(key, value);
+            }
+            store_header(name, data.len(), written);
+            store_entries(&data, true, stored, written);
+            return;
+        }
         let mut array = Array::new();
         for (key, value) in members {
             array.insert(key, value);
@@ -360,7 +371,23 @@ fn store_entries(array: &Array, once: bool, stored: &mut Stored, written: &mut V
 
 /// The object's class and properties, none for one PHP writes in a form of its own, which this has no more of.
 fn shape(object: &Reference) -> Option<Shape> {
-    names::shape(object).filter(|shape| !has_form_of_its_own(&shape.class))
+    let mut shape = names::shape(object).filter(|shape| !has_form_of_its_own(&shape.class))?;
+    // An object of a class that extends a date class keeps the date, whose properties are written as the object's own.
+    let kept = shape.properties.iter().position(|property| property.name == b"sharpHeld");
+    if let Some(at) = kept
+        && let Mixed::Object(held) = &shape.properties[at].value
+        && let Some(held) = names::shape(held)
+        && date_time::properties_of(&held.class)
+    {
+        shape.properties.remove(at);
+        for property in held.properties {
+            if !shape.properties.iter().any(|own| own.name == property.name) {
+                shape.properties.push(property);
+            }
+        }
+    }
+
+    Some(shape)
 }
 
 /// Whether PHP writes objects of the class in a form of its own. A text's closure has a class of its own, named
@@ -723,6 +750,8 @@ enum Refused {
     Short(usize),
     /// It holds an object or a reference, which this can't make.
     Object,
+    /// An object's data says no object of its class, which PHP throws as an `Error` of these words.
+    Invalid(&'static str),
 }
 
 /// PHP's `unserialize`: the value `text` holds, or `false` with PHP's warning.
@@ -746,6 +775,7 @@ pub fn unserialize(text: &[u8], warn: &mut Warn<'_>) -> Result<Mixed, &'static s
             Ok(value)
         }
         Err(Refused::Object) => Err("unserialize() of an object or a reference is not answered yet"),
+        Err(Refused::Invalid(why)) => Err(why),
         Err(refused) => {
             let at = match refused {
                 Refused::Deep(at) => {
@@ -760,7 +790,7 @@ pub fn unserialize(text: &[u8], warn: &mut Warn<'_>) -> Result<Mixed, &'static s
                     at
                 }
                 Refused::At(at) => at,
-                Refused::Object => 0,
+                Refused::Object | Refused::Invalid(_) => 0,
             };
             warn(&format!("unserialize(): Error at offset {at} of {length} bytes"));
 
@@ -796,7 +826,10 @@ impl<'text> Reader<'text> {
         let start = self.at;
         let refused = || Refused::At(start);
         let kind = *self.text.get(start).ok_or_else(refused)?;
-        if matches!(kind, b'O' | b'C' | b'r' | b'R' | b'E') && self.text.get(start + 1) == Some(&b':') {
+        if kind == b'O' && self.text.get(start + 1) == Some(&b':') {
+            return self.object(start);
+        }
+        if matches!(kind, b'C' | b'r' | b'R' | b'E') && self.text.get(start + 1) == Some(&b':') {
             return Err(Refused::Object);
         }
         if kind == b'N' {
@@ -823,6 +856,25 @@ impl<'text> Reader<'text> {
             b'a' => self.array(start),
             _ => Err(refused()),
         }
+    }
+
+    /// The object of a date class that starts at `start`. Objects of any other class are not read yet.
+    fn object(&mut self, start: usize) -> Result<Mixed, Refused> {
+        self.at = start + 2;
+        let length = self.until(b':').and_then(count).ok_or(Refused::At(start))?;
+        self.expect(b"\"").ok_or(Refused::At(start))?;
+        let end = self.at.checked_add(length).filter(|&end| end <= self.text.len()).ok_or(Refused::At(start))?;
+        let class = &self.text[self.at..end];
+        self.at = end;
+        self.expect(b"\":").ok_or(Refused::At(start))?;
+        if !date_time::properties_of(class) {
+            return Err(Refused::Object);
+        }
+        let Mixed::Array(data) = self.array(start)? else {
+            return Err(Refused::At(start));
+        };
+
+        date_time::restored(class, &data).ok_or(Refused::Object)?.map_err(Refused::Invalid)
     }
 
     /// The bytes of `length:"bytes";` of the string that starts at `start`, or where PHP refuses them.
