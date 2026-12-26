@@ -246,6 +246,41 @@ static void parse_message(char message[256], const char *text, size_t length,
 		first->character ? first->character : ' ', first->message);
 }
 
+/* The last parse's warnings and errors, where it had any, which getLastErrors answers. */
+static __thread timelib_error_container *last_errors;
+
+static void keep_errors(timelib_error_container *errors)
+{
+	if (last_errors) {
+		timelib_error_container_dtor(last_errors);
+		last_errors = NULL;
+	}
+	if (errors && (errors->warning_count || errors->error_count)) {
+		last_errors = errors;
+	} else if (errors) {
+		timelib_error_container_dtor(errors);
+	}
+}
+
+/* How many warnings, or errors, the last parse had, or -1 where it had neither. */
+int sharp_date_last_count(int warnings)
+{
+	if (!last_errors) {
+		return -1;
+	}
+
+	return warnings ? last_errors->warning_count : last_errors->error_count;
+}
+
+int sharp_date_last_at(int warnings, int at, const char **message)
+{
+	const timelib_error_message *said = warnings ? &last_errors->warning_messages[at] : &last_errors->error_messages[at];
+
+	*message = said->message;
+
+	return said->position;
+}
+
 /* timezone_initialize: the zone the name says, or NULL where it says none. */
 timelib_time *sharp_date_zone_new(const char *name)
 {
@@ -263,27 +298,32 @@ timelib_time *sharp_date_zone_new(const char *name)
 	return zone;
 }
 
-/* php_date_initialize: the time the text says in the zone given, or else its own, or else the default one. NULL with
- * the message where the text is no time. */
-timelib_time *sharp_date_new(const char *text, size_t length, long long sec, long long usec, const timelib_time *given,
-	timelib_tzinfo *fallback, char message[256])
+/* php_date_initialize: the time the text says in the zone given, or else its own, or else the default one, read by
+ * the format where there is one. NULL with the message where the text is no time. */
+timelib_time *sharp_date_new(const char *text, size_t length, const char *format, long long sec, long long usec,
+	const timelib_time *given, timelib_tzinfo *fallback, char message[256])
 {
+	timelib_time *time;
 	timelib_error_container *errors = NULL;
 	timelib_tzinfo *tzi = NULL;
 	int is_now;
 
-	if (length == 0) {
-		text = "now";
-		length = 3;
+	if (format) {
+		time = timelib_parse_from_format(format, text, length, &errors, timelib_builtin_db(), zone_read);
+	} else {
+		if (length == 0) {
+			text = "now";
+			length = 3;
+		}
+		time = timelib_strtotime(text, length, &errors, timelib_builtin_db(), zone_read);
 	}
-	timelib_time *time = timelib_strtotime(text, length, &errors, timelib_builtin_db(), zone_read);
 	if (errors && errors->error_count) {
 		parse_message(message, text, length, errors);
-		timelib_error_container_dtor(errors);
+		keep_errors(errors);
 		timelib_time_dtor(time);
 		return NULL;
 	}
-	timelib_error_container_dtor(errors);
+	keep_errors(errors);
 
 	timelib_time *now = timelib_time_ctor();
 	now->zone_type = TIMELIB_ZONETYPE_ID;
@@ -302,12 +342,12 @@ timelib_time *sharp_date_new(const char *text, size_t length, long long sec, lon
 	timelib_unixtime2local(now, sec);
 	now->us = usec;
 
-	is_now = length == 3 && memcmp(text, "now", 3) == 0;
+	is_now = !format && length == 3 && memcmp(text, "now", 3) == 0;
 	if (is_now) {
 		timelib_time_dtor(time);
 		return now;
 	}
-	timelib_fill_holes(time, now, TIMELIB_NO_CLONE);
+	timelib_fill_holes(time, now, format ? TIMELIB_NO_CLONE | TIMELIB_OVERRIDE_TIME : TIMELIB_NO_CLONE);
 	timelib_update_ts(time, tzi);
 	timelib_update_from_sse(time);
 	time->have_relative = 0;
@@ -324,11 +364,11 @@ int sharp_date_modify(timelib_time *time, const char *text, size_t length, char 
 
 	if (errors && errors->error_count) {
 		parse_message(message, text, length, errors);
-		timelib_error_container_dtor(errors);
+		keep_errors(errors);
 		timelib_time_dtor(said);
 		return 0;
 	}
-	timelib_error_container_dtor(errors);
+	keep_errors(errors);
 
 	memcpy(&time->relative, &said->relative, sizeof(timelib_rel_time));
 	time->have_relative = said->have_relative;

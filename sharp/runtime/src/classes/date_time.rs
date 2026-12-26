@@ -14,18 +14,22 @@ use super::reflection_class::passed;
 use super::reflection_class::taken;
 use super::reflection_class::text;
 use crate::date;
+use crate::mixed::Array;
 use crate::mixed::Mixed;
 use crate::names;
 use crate::names::BuiltIn;
 use crate::names::Words;
+use crate::value::Key;
 use crate::value::Reference;
 use crate::value::Table;
+use crate::value::Text;
 
 unsafe extern "C" {
     fn sharp_date_zone_new(name: *const c_char) -> *mut c_void;
     fn sharp_date_new(
         text: *const u8,
         length: usize,
+        format: *const c_char,
         seconds: c_longlong,
         microseconds: c_longlong,
         zone: *const c_void,
@@ -46,6 +50,8 @@ unsafe extern "C" {
     fn sharp_date_zone_of(time: *const c_void) -> *mut c_void;
     fn sharp_date_clone(time: *const c_void) -> *mut c_void;
     fn sharp_date_free(time: *mut c_void);
+    fn sharp_date_last_count(warnings: c_int) -> c_int;
+    fn sharp_date_last_at(warnings: c_int, at: c_int, message: *mut *const c_char) -> c_int;
     fn sharp_interval_new(text: *const u8, length: usize, message: *mut [u8; 256]) -> *mut c_void;
     fn sharp_interval_said(text: *const u8, length: usize, message: *mut [u8; 256]) -> *mut c_void;
     fn sharp_date_diff(from: *mut c_void, to: *mut c_void) -> *mut c_void;
@@ -124,7 +130,12 @@ pub(crate) static CLASS: BuiltIn = BuiltIn {
         (b"add", add),
         (b"sub", sub),
     ],
-    statics: &[],
+    statics: &[
+        (b"createFromFormat", from_format),
+        (b"createFromImmutable", copy_of),
+        (b"createFromInterface", copy_of),
+        (b"getLastErrors", last_errors),
+    ],
 };
 
 pub(crate) static IMMUTABLE_CLASS: BuiltIn = BuiltIn {
@@ -132,7 +143,12 @@ pub(crate) static IMMUTABLE_CLASS: BuiltIn = BuiltIn {
     table: &IMMUTABLE_TABLE,
     make: construct_immutable,
     methods: CLASS.methods,
-    statics: &[],
+    statics: &[
+        (b"createFromFormat", immutable_from_format),
+        (b"createFromMutable", immutable_copy_of),
+        (b"createFromInterface", immutable_copy_of),
+        (b"getLastErrors", last_errors),
+    ],
 };
 
 pub(crate) static ZONE_CLASS: BuiltIn = BuiltIn {
@@ -303,18 +319,22 @@ fn string(values: &[Mixed], at: usize) -> Vec<u8> {
     }
 }
 
-fn made(words: &[Words], table: &'static Table) -> Words {
-    let values = taken(words);
-    let written = string(&values, 0);
-    let zone = values.get(1).and_then(zone_of).map_or(std::ptr::null_mut(), Moment::time);
+/// The time the text says now, in the zone given where there is one, read by the format where there is one. Gives the
+/// parse's message where the text is no time.
+fn parsed(written: &[u8], format: Option<&CStr>, zone: Option<&Mixed>) -> Result<Moment, String> {
+    let zone = zone.and_then(zone_of).map_or(std::ptr::null_mut(), Moment::time);
     let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
     let seconds = i64::try_from(now.as_secs()).unwrap_or(i64::MAX);
     let mut message = [0; 256];
-    // SAFETY: the text holds its length, the zones are timelib's or null, and the message takes 256 bytes.
+    // Reading by a format, timelib reads the NUL that ends a PHP string.
+    let ended = [written, &[0]].concat();
+    // SAFETY: the text ends in a NUL after its length, the format ends in one or is null, the zones are timelib's or
+    // null, and the message takes 256 bytes.
     let time = unsafe {
         sharp_date_new(
-            written.as_ptr(),
+            ended.as_ptr(),
             written.len(),
+            format.map_or(std::ptr::null(), CStr::as_ptr),
             seconds,
             i64::from(now.subsec_micros()),
             zone,
@@ -323,10 +343,103 @@ fn made(words: &[Words], table: &'static Table) -> Words {
         )
     };
     if time.is_null() {
-        return thrown(b"datemalformedstringexception", &said(&message));
+        return Err(said(&message));
     }
 
-    Words::new(Mixed::Object(Reference::built_in(table, Moment::new(time))))
+    Ok(Moment::new(time))
+}
+
+fn made(words: &[Words], table: &'static Table) -> Words {
+    let values = taken(words);
+    match parsed(&string(&values, 0), None, values.get(1)) {
+        Ok(time) => Words::new(Mixed::Object(Reference::built_in(table, time))),
+        Err(message) => thrown(b"datemalformedstringexception", &message),
+    }
+}
+
+/// `createFromFormat`: false where the text is not as the format says.
+fn formatted(words: &[Words], table: &'static Table) -> Words {
+    let values = taken(words);
+    let Ok(format) = std::ffi::CString::new(string(&values, 0)) else {
+        return thrown(
+            b"valueerror",
+            "DateTime::createFromFormat(): Argument #1 ($format) must not contain any null bytes",
+        );
+    };
+    let time = parsed(&string(&values, 1), Some(&format), values.get(2));
+
+    Words::new(time.map_or(Mixed::Bool(false), |time| Mixed::Object(Reference::built_in(table, time))))
+}
+
+unsafe extern "C" fn from_format(_: *const c_void, arguments: *const Words, count: usize) -> Words {
+    // SAFETY: a call by name passes its arguments so.
+    formatted(unsafe { passed(arguments, count) }, &TABLE)
+}
+
+unsafe extern "C" fn immutable_from_format(_: *const c_void, arguments: *const Words, count: usize) -> Words {
+    // SAFETY: a call by name passes its arguments so.
+    formatted(unsafe { passed(arguments, count) }, &IMMUTABLE_TABLE)
+}
+
+/// An object of the table with the time and zone of the date passed.
+fn copied(words: &[Words], table: &'static Table) -> Words {
+    let values = taken(words);
+    let held = match values.first() {
+        Some(Mixed::Object(object)) => {
+            object.held_by::<Moment>(&TABLE).or_else(|| object.held_by::<Moment>(&IMMUTABLE_TABLE))
+        }
+        _ => None,
+    };
+    let Some(held) = held else {
+        return thrown(b"typeerror", "A date is made from a DateTimeInterface");
+    };
+    // SAFETY: the time is timelib's.
+    let copy = Moment::new(unsafe { sharp_date_clone(held.time()) });
+
+    Words::new(Mixed::Object(Reference::built_in(table, copy)))
+}
+
+unsafe extern "C" fn copy_of(_: *const c_void, arguments: *const Words, count: usize) -> Words {
+    // SAFETY: a call by name passes its arguments so.
+    copied(unsafe { passed(arguments, count) }, &TABLE)
+}
+
+unsafe extern "C" fn immutable_copy_of(_: *const c_void, arguments: *const Words, count: usize) -> Words {
+    // SAFETY: a call by name passes its arguments so.
+    copied(unsafe { passed(arguments, count) }, &IMMUTABLE_TABLE)
+}
+
+/// `getLastErrors`: the warnings and errors of the last parse by their places, or false where it had none.
+unsafe extern "C" fn last_errors(_: *const c_void, arguments: *const Words, count: usize) -> Words {
+    // SAFETY: a call by name passes its arguments so.
+    drop(taken(unsafe { passed(arguments, count) }));
+    let mut read = Array::new();
+    for (warnings, count_name, list_name) in
+        [(1, b"warning_count".as_slice(), b"warnings".as_slice()), (0, b"error_count", b"errors")]
+    {
+        // SAFETY: it reads what this thread's last parse kept.
+        let found = unsafe { sharp_date_last_count(warnings) };
+        if found < 0 {
+            return Words::new(Mixed::Bool(false));
+        }
+        let mut messages = Array::new();
+        for at in 0..found {
+            let mut message = std::ptr::null();
+            // SAFETY: the place is below the count.
+            let position = unsafe { sharp_date_last_at(warnings, at, &raw mut message) };
+            // SAFETY: the message ends in a NUL, and lives until the next parse.
+            let message = unsafe { CStr::from_ptr(message) }.to_bytes();
+            messages.insert(Key::Word(position.into()), Mixed::String(Text::new(message.to_vec())));
+        }
+        messages_into(&mut read, count_name, list_name, found, messages);
+    }
+
+    Words::new(Mixed::Array(read))
+}
+
+fn messages_into(read: &mut Array, count_name: &[u8], list_name: &[u8], count: c_int, messages: Array) {
+    read.insert(Key::Text(Text::new(count_name.to_vec())), Mixed::Int(count.into()));
+    read.insert(Key::Text(Text::new(list_name.to_vec())), Mixed::Array(messages));
 }
 
 unsafe extern "C" fn construct(_: *const c_void, arguments: *const Words, count: usize) -> Words {
