@@ -748,7 +748,7 @@ impl Writer<'_> {
                 // Before the first of them the frame has none, as at its start.
                 self.instructions.push(Instruction::Load);
             }
-            Statement::Instance => {}
+            Statement::Instance | Statement::Frame(..) | Statement::Reframe(_) => {}
             Statement::Label(name) => {
                 if self.labels.iter().any(|label| label.0 == *name) {
                     return Err(format!("Label '{}' already defined", String::from_utf8_lossy(name)));
