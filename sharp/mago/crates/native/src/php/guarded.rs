@@ -13,11 +13,37 @@ use mago_syntax::cst::Node;
 use mago_syntax::cst::Statement;
 
 use super::Declared;
+use super::NEW;
 use super::Unit;
+use super::Unsupported;
 use super::find;
 
 /// Stands between a class's name and what sets its declaration apart. No name PHP writes holds it.
 pub(super) const MARK: u8 = 1;
+
+impl super::Front<'_> {
+    /// Compiles each declaration of a late name, since the one that runs can be any of them.
+    pub(super) fn reach_late(&mut self, name: &[u8]) -> Result<(), Unsupported> {
+        let name = name.strip_prefix(b"\\").unwrap_or(name);
+        for class in 0..self.classes.len() {
+            if shown(self.classes[class].full).eq_ignore_ascii_case(name) {
+                if !self.is_abstract(class) {
+                    self.made.insert(class);
+                    // A class is made by name only where it holds what makes it.
+                    self.function_of(class, NEW);
+                }
+                // The statements that declare its parents bind them, so each is compiled too.
+                let mut at = Some(class);
+                while let Some(held) = at {
+                    self.use_class(held)?;
+                    at = self.parent_of(held)?;
+                }
+            }
+        }
+
+        Ok(())
+    }
+}
 
 /// The name PHP shows for a class's full name, which is the part before [`MARK`].
 pub(super) fn shown(full: &[u8]) -> &[u8] {

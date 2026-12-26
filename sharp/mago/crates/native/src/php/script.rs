@@ -575,7 +575,7 @@ impl<'program> Front<'program> {
     /// Binds a class the program compiled, as its statement runs.
     pub(super) fn bind_now(&self, node: &Class<'_>) -> Option<mir::Statement> {
         let hash = *self.bound.get(&node.left_brace.start.offset)?;
-        let hash = mir::Expression::Int(i64::from_ne_bytes(hash.to_ne_bytes()));
+        let hash = mir::Expression::Int(hash.cast_signed());
         let passed = vec![super::boxed(mir::Type::Int, hash)];
 
         Some(mir::Statement::Evaluate(mir::Expression::Runtime("sharp_bind_class", mir::Type::Mixed, passed)))
@@ -689,7 +689,11 @@ impl<'program> Front<'program> {
             && let Some(unit) = self.classes.get(self.text).and_then(|declared| self.names.get(declared.unit))
             && self.late.contains(&full_name(unit, class).to_ascii_lowercase())
         {
-            let name = mir::Expression::Text(full_name(unit, class).to_vec());
+            let named = full_name(unit, class);
+            // Its object is found, and its methods are called, by name.
+            (self.runs_text, self.raises) = (true, true);
+            self.reach_late(named)?;
+            let name = mir::Expression::Text(named.to_vec());
             let mut passed = vec![super::boxed(mir::Type::Text, name)];
             for argument in new.argument_list.iter().flat_map(|list| list.arguments.iter()) {
                 passed.push(self.value_of(body, argument.value(), mir::Type::Mixed)?);
