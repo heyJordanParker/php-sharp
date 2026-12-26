@@ -39,6 +39,11 @@ pub(crate) fn list(elements: &[String], sort: &str) -> String {
     }
 }
 
+pub(crate) fn is(term: &str, pattern: &str) -> String {
+    let case = pattern.trim_start_matches('(').split([' ', ')']).next().unwrap_or_default();
+    format!("(= {term} {case})")
+}
+
 pub(crate) fn r#let(name: &str, value: &str) -> String {
     format!("L\t{name}\t{value}")
 }
@@ -129,45 +134,38 @@ pub(crate) fn write(translation: &Translation) {
     let Some(folder) = std::env::var_os("SHARP_SMT") else {
         return;
     };
+    let folder = std::path::Path::new(&folder);
+    let keys = |uses: &mut dyn Iterator<Item = &String>| uses.map(|key| quote(key)).collect::<Vec<_>>().join("\t");
+    for declaration in &translation.declarations {
+        let text: Vec<&str> = declaration
+            .text
+            .lines()
+            .take_while(|line| !["protected", "instance", "@[", "mutual"].iter().any(|lean| line.starts_with(lean)))
+            .collect();
+        let refused: Vec<String> =
+            declaration.unmodeled.iter().map(|construct| format!("; refused: {}", construct.what)).collect();
+        let body = format!(
+            "{}\n{}\n{}",
+            keys(&mut declaration.uses.iter().map(|used| &used.key)),
+            refused.join("\n"),
+            quote(&text.join("\n"))
+        );
+        let _ = std::fs::write(folder.join(format!("{}.decl", quote(&declaration.key).replace('|', ""))), body);
+    }
     for law in &translation.laws {
-        let mut written = HashSet::new();
-        let mut text = PRELUDE.to_owned();
-        let mut refused = Vec::new();
-        let used: Vec<String> = law.proof.uses.iter().map(|used| used.key.clone()).collect();
-        for key in used.iter().chain([&law.statement]) {
-            declare(translation, key, &mut written, &mut text, &mut refused);
-        }
-        refused.extend(law.proof.unmodeled.iter().map(|construct| construct.what.clone()));
-        for case in &law.proof.closes {
-            text.push_str(&format!("(push 1)\n{case}\n(check-sat)\n(pop 1)\n"));
-        }
-        for construct in &refused {
-            text = format!("; refused: {construct}\n{text}");
-        }
-        let path = std::path::Path::new(&folder).join(format!("{}.smt2", law.name));
-        let _ = std::fs::write(path, quote(&text));
+        let used = law.proof.uses.iter().map(|used| &used.key).chain([&law.statement]);
+        let refused: Vec<String> =
+            law.proof.unmodeled.iter().map(|construct| format!("; refused: {}", construct.what)).collect();
+        let cases: String =
+            law.proof.closes.iter().map(|case| format!("(push 1)\n{case}\n(check-sat)\n(pop 1)\n")).collect();
+        let body = format!("{}\n{}\n{}", keys(&mut used.into_iter()), refused.join("\n"), quote(&cases));
+        let name = quote(&law.statement).replace('|', "");
+        let _ = std::fs::write(folder.join(format!("{name}.law")), body);
     }
 }
 
-fn declare(
-    translation: &Translation,
-    key: &str,
-    written: &mut HashSet<String>,
-    text: &mut String,
-    refused: &mut Vec<String>,
-) {
-    if !written.insert(key.to_owned()) {
-        return;
-    }
-    let Some(declaration) = translation.declarations.iter().find(|declaration| declaration.key == key) else {
-        return;
-    };
-    for used in &declaration.uses {
-        declare(translation, &used.key, written, text, refused);
-    }
-    refused.extend(declaration.unmodeled.iter().map(|construct| construct.what.clone()));
-    text.push_str(&declaration.text);
-    text.push('\n');
+pub(crate) fn prelude() -> &'static str {
+    PRELUDE
 }
 
 /// Writes each Lean name, `«App».«Money».add`, as the solver's symbol `|App.Money.add|`.

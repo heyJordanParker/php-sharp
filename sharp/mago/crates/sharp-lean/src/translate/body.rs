@@ -677,6 +677,7 @@ impl<'body, 'program> Body<'body, 'program> {
             Kind::String => "String".to_owned(),
             _ => match r#type.types.iter().find(|atomic| !atomic.is_null()) {
                 Some(TAtomic::Object(TObject::Named(named))) => names::full_name(named.name.as_bytes()),
+                Some(TAtomic::Object(TObject::Enum(r#enum))) => names::full_name(r#enum.name.as_bytes()),
                 Some(TAtomic::Array(_)) => format!("(Seq {})", self.sort_of(&element_type(r#type))),
                 _ => "Unknown".to_owned(),
             },
@@ -900,7 +901,7 @@ impl<'body, 'program> Body<'body, 'program> {
         }
         match binary.operator {
             BinaryOperator::Spaceship(_) if ordered => {
-                format!("(if {lhs} < {rhs} then (-1 : int) else if {lhs} > {rhs} then (1 : int) else (0 : int))")
+                format!("(ite (< {lhs} {rhs}) (- 1) (ite (> {lhs} {rhs}) 1 0))")
             }
             BinaryOperator::Addition(_) if ints => self.bind(format!("(int.add {lhs} {rhs})")),
             BinaryOperator::Addition(_) if kinds == (Kind::String, Kind::String) => format!("(str.++ {lhs} {rhs})"),
@@ -959,7 +960,7 @@ impl<'body, 'program> Body<'body, 'program> {
         let compared = self.operator(owner, comparison, "<=>", (lhs, rhs));
 
         Some(match test {
-            Some(test) => format!("(decide ({compared} {test} (0 : int)))"),
+            Some(test) => format!("({test} {compared} 0)"),
             None => compared,
         })
     }
@@ -1240,7 +1241,7 @@ impl<'body, 'program> Body<'body, 'program> {
         let key = names::member(&names::full_name(class_name.as_bytes()), name);
         self.uses(class, &key, format!("{}.operator {symbol}", names::short_name(class_name.as_bytes())));
 
-        self.bind(format!("{key} {lhs} {rhs}"))
+        self.bind(format!("({key} {lhs} {rhs})"))
     }
 
     /// `+`, `-` or `*` of two non-nullable ints as the exact `Int` it computes.
@@ -1866,7 +1867,7 @@ impl<'body, 'program> Body<'body, 'program> {
                 None
             }
             Pattern::Value(value) => {
-                Some(format!("({subject} == {})", self.pure(value, "a pattern that can throw", issues::PATTERN_VALUE)?))
+                Some(format!("(= {subject} {})", self.pure(value, "a pattern that can throw", issues::PATTERN_VALUE)?))
             }
             Pattern::Comparison(_) if matches!(kind, Kind::Object | Kind::Other) => {
                 self.unmodeled(pattern.span(), "a match on this subject".to_owned(), issues::MATCH_SUBJECT);
@@ -1875,17 +1876,17 @@ impl<'body, 'program> Body<'body, 'program> {
             Pattern::Comparison(comparison) => {
                 let value = self.pure(comparison.value, "a pattern that can throw", issues::PATTERN_VALUE)?;
                 let condition = match comparison.operator {
-                    BinaryOperator::Equal(_) | BinaryOperator::Identical(_) => format!("({subject} == {value})"),
+                    BinaryOperator::Equal(_) | BinaryOperator::Identical(_) => format!("(= {subject} {value})"),
                     BinaryOperator::NotEqual(_) | BinaryOperator::NotIdentical(_) => {
-                        format!("({subject} != {value})")
+                        format!("(distinct {subject} {value})")
                     }
-                    BinaryOperator::LessThan(_) if kind == Kind::Int => format!("(decide ({subject} < {value}))"),
+                    BinaryOperator::LessThan(_) if kind == Kind::Int => format!("(< {subject} {value})"),
                     BinaryOperator::LessThanOrEqual(_) if kind == Kind::Int => {
-                        format!("(decide ({subject} <= {value}))")
+                        format!("(<= {subject} {value})")
                     }
-                    BinaryOperator::GreaterThan(_) if kind == Kind::Int => format!("(decide ({subject} > {value}))"),
+                    BinaryOperator::GreaterThan(_) if kind == Kind::Int => format!("(> {subject} {value})"),
                     BinaryOperator::GreaterThanOrEqual(_) if kind == Kind::Int => {
-                        format!("(decide ({subject} >= {value}))")
+                        format!("(>= {subject} {value})")
                     }
                     _ => {
                         let what = format!("the pattern `{}`", self.source(comparison.span()));
@@ -2173,10 +2174,10 @@ impl<'body, 'program> Body<'body, 'program> {
         }
         let list = self.value(call.object);
         match (name.as_str(), arguments.first()) {
-            ("count", _) if self.exact => self.bind(format!("int.ofInt (List.length {list} : Int)")),
-            ("count", _) => format!("(int.count {list})"),
-            ("isEmpty", _) => format!("(List.isEmpty {list})"),
-            ("isNotEmpty", _) => format!("(!(List.isEmpty {list}))"),
+            ("count", _) if self.exact => self.bind(format!("(int.ofInt (seq.len {list}))")),
+            ("count", _) => format!("(seq.len {list})"),
+            ("isEmpty", _) => format!("(= (seq.len {list}) 0)"),
+            ("isNotEmpty", _) => format!("(> (seq.len {list}) 0)"),
             ("join", Some(separator)) => format!("(Sharp.join {} {list})", self.value(separator.value())),
             ("map" | "filter" | "any" | "all", Some(argument)) => {
                 let Some((parameters, steps, body)) = self.lambda(argument.value()) else {
@@ -3192,7 +3193,7 @@ fn term(choice: &Choice) -> Option<String> {
             for (pattern, branch) in alternatives {
                 arms.push(format!("| {pattern} => {}", term(branch)?));
             }
-            format!("(match {matched} with {})", arms.join(" "))
+            return None
         }
         Choice::Let(name, value, branch) => format!("(let (({name} {value})) {})", term(branch)?),
     })
@@ -3210,7 +3211,15 @@ fn statements(choice: &Choice) -> Vec<String> {
             lines.push(smt::END.to_owned());
             lines
         }
-        Choice::Match(matched, _) => vec![smt::ret(&format!("(unsupported-match {matched})"))],
+        Choice::Match(matched, alternatives) => match alternatives.split_first() {
+            Some(((_, branch), [])) => statements(branch),
+            Some(((pattern, branch), rest)) => statements(&Choice::If(
+                smt::is(matched, pattern),
+                Box::new(branch.clone()),
+                Box::new(Choice::Match(matched.clone(), rest.to_vec())),
+            )),
+            None => vec![smt::THROW.to_owned()],
+        },
         Choice::Let(name, value, branch) => {
             let mut lines = vec![smt::r#let(name, value)];
             lines.extend(statements(branch));

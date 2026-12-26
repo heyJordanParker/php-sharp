@@ -90,8 +90,8 @@ impl Body<'_, '_> {
         self.accumulators = outer;
 
         for (local, terms) in sums {
-            let sum = self.bind(format!("int.ofInt ({local}.toInt + {})", terms.join(" + ")));
-            self.lines.push(format!("{local} := {sum}"));
+            let sum = self.bind(format!("(int.ofInt (+ {local} {}))", terms.join(" ")));
+            self.lines.push(crate::smt::r#let(&local, &sum));
         }
     }
 
@@ -113,7 +113,7 @@ impl Body<'_, '_> {
 
         let Some(amount) = addition.amount else {
             return Some(match conditions.as_slice() {
-                [] => format!("(List.length {list} : Int)"),
+                [] => format!("(seq.len {list})"),
                 _ => format!("(List.countP (fun {element} => {}) {list} : Int)", conditions.join(" && ")),
             });
         };
