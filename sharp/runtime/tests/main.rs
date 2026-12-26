@@ -16,6 +16,8 @@ mod hash;
 mod html;
 mod ini;
 mod ini_file;
+#[cfg(sharp_icu)]
+mod intl;
 mod json;
 mod layout;
 mod math;

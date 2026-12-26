@@ -3,6 +3,7 @@
 mod dates;
 mod filtering;
 mod hashing;
+mod intl;
 mod multibyte;
 mod program;
 mod standard;
@@ -1427,6 +1428,7 @@ static ROWS: LazyLock<Vec<Row>> = LazyLock::new(|| {
         .chain(standard::STANDARD)
         .chain(system::SYSTEM)
         .chain(dates::DATES)
+        .chain(if crate::icu::linked().is_some() { intl::INTL } else { &[] })
         .map(|(signature, function)| (*signature, Run::Reads(*function)));
     let writing = writers::WRITERS.iter().map(|(signature, function)| (*signature, Run::Writes(*function)));
 
