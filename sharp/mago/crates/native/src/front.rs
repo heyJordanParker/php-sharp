@@ -7087,11 +7087,14 @@ impl<'program, 'check> Front<'program, 'check> {
     }
 
     fn thrown(&self, body: &mut Body<'_>, expression: &Expression<'_>) -> Result<mir::Expression, Unsupported> {
-        if matches!(expression.unparenthesized(), Expression::ConstantAccess(_)) {
+        // A caught exception, or one a method built.
+        if matches!(expression.unparenthesized(), Expression::ConstantAccess(_) | Expression::Call(_))
+            && self.type_of(body, expression)? == Type::Object
+        {
             return self.expression(body, expression);
         }
         let Expression::Instantiation(instantiation) = expression.unparenthesized() else {
-            return self.refuse(expression, "A `throw` of other than a new exception or a caught one");
+            return self.refuse(expression, "A `throw` of other than an exception");
         };
         let Some(instance) = self.class_of(body, expression) else {
             return self.refuse(expression, "A `throw` of other than a class");
@@ -8250,7 +8253,21 @@ impl<'program, 'check> Front<'program, 'check> {
         value: &Expression<'_>,
         pattern: &Pattern<'_>,
     ) -> Result<mir::Expression, Unsupported> {
-        let kind = self.type_of(body, value)?;
+        // A name holds what its value gave, such as the null a PHP function's `false` is, which the checker's type of
+        // it leaves out.
+        let local = match value.unparenthesized() {
+            Expression::ConstantAccess(name)
+                if matches!(self.checked.names().binding(&name.name), Some(Binding::Local(_))) =>
+            {
+                body.read(name.name.value())
+            }
+            _ => None,
+        };
+        // Its read is taken as it is held, since a read of the name drops the null the checker sees none of.
+        let (read, kind) = match local {
+            Some((read, kind)) => (Some(read), kind),
+            None => (None, self.type_of(body, value)?),
+        };
         let (negated, inner) = match pattern {
             Pattern::Not(not) => (true, not.pattern),
             other => (false, other),
@@ -8275,8 +8292,21 @@ impl<'program, 'check> Front<'program, 'check> {
         }));
         let names_it = its_class
             || matches!(hint, Hint::Integer(_) | Hint::String(_))
-            || matches!(found, Some(Concrete::Nullable(held))
-                if self.written(hint, &scope)?.with(body.arguments).as_ref() == Some(&*held));
+            || matches!(&found, Some(Concrete::Nullable(held))
+                if self.written(hint, &scope)?.with(body.arguments).as_ref() == Some(&**held));
+        // `is bool` of what gives no `bool` asks for a PHP function's `false`.
+        let failed = matches!(hint, Hint::Bool(_))
+            && variable.is_none()
+            && !matches!(found, Some(Concrete::Value(Type::Bool | Type::MaybeBool)));
+        if failed && (kind.is_maybe() || kind.is_counted()) {
+            let read = match read {
+                Some(read) => read,
+                None => self.expression(body, value)?,
+            };
+            let test = mir::Expression::IsNull(Box::new(read));
+
+            return Ok(if negated { mir::Expression::Unary(mir::Unary::Not, Box::new(test)) } else { test });
+        }
         if !names_it {
             return self.refuse(expression, "An `is` of other than an `Any`");
         }
@@ -8284,7 +8314,11 @@ impl<'program, 'check> Front<'program, 'check> {
             return self.refuse(expression, "An `is` of other than an `Any`");
         }
         let held = body.temporary(kind);
-        let assigned = mir::Expression::Assign(held, Box::new(self.expression(body, value)?));
+        let read = match read {
+            Some(read) => read,
+            None => self.expression(body, value)?,
+        };
+        let assigned = mir::Expression::Assign(held, Box::new(read));
         let missing = mir::Expression::IsNull(Box::new(mir::Expression::Local(held)));
         let mut found = mir::Expression::Unary(mir::Unary::Not, Box::new(missing));
         if let Some(variable) = variable {

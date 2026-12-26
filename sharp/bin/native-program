@@ -2623,6 +2623,51 @@ OUTPUT
 echo "The native program's JSON ran as expected."
 }
 
+# `Sharp.Text.Regex`, whose calls of PHP's `preg_` functions give `false` where they fail.
+regex() {
+cd "$project"
+"$sharp" new console regex-app
+cd regex-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.Text.Regex;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        const found = Regex.parse("/(a+)(?<tail>t?)/").unwrap();
+        this.console.writeLine(`${found.matches("caaat")} ${found.matches("x")} ${found.replace("o", "caaat")}`);
+        for (const part of found.split("caaatxa")) {
+            this.console.writeLine(`[${part}]`);
+        }
+        this.console.writeLine(`${found.filter(["a", "b", "xa"]).count()}`);
+        this.console.writeLine(Regex.escape("a.b/c"));
+        match (Regex.parse("/(/")) {
+            Result.Ok(Regex _) => this.console.writeLine("parsed"),
+            Result.Err(ParseError error) => this.console.writeLine(error.message),
+        }
+    }
+}
+SHARP
+"$sharp" --colors never debug native regex --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+./regex > regex.out
+diff - regex.out <<'OUTPUT'
+true false co
+[c]
+[x]
+[]
+2
+a\.b\/c
+Regex.parse: "/(/" does not compile: Compilation failed: missing closing parenthesis at offset 1
+OUTPUT
+echo "The native program's regular expressions ran as expected."
+}
+
 # A `Map` and a `List` of `Any?`: mixed literals with null, reads, writes, loops, an `Any`, and cycles through one.
 collections() {
 cd "$project"
@@ -7439,7 +7484,7 @@ jobs="$("$root/sharp/bin/jobs")"
 mkfifo "$project/slots"
 exec 9<> "$project/slots"
 for ((slot = 0; slot < jobs; slot++)); do echo >&9; done
-sections=(interpreter spec modules defaults tested causes commands tasks cycles web timeouts budgets inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers members json collections parse getters accessors objects hashed secret cases gstat named variants library indexer yield paused closing closed headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving)
+sections=(interpreter spec modules defaults tested causes commands tasks cycles web timeouts budgets inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers members json collections parse getters accessors objects hashed secret regex cases gstat named variants library indexer yield paused closing closed headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving)
 pids=()
 for section in "${sections[@]}"; do
   read -r -u 9
