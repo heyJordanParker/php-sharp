@@ -42,16 +42,27 @@ The developer waits for the walk on every build and every save, longer with each
 
 ## Solution
 
-The walk asks the codebase which classes descend from a class, and touches each reached declaration once for each test.
+Before the walks, each declaration gets a number. A walk then marks what it reached with one bit each, and asks the codebase which classes descend from a class.
 
 ## Ways
 
-| What has to be true | A: ask the codebase's inheritance | B: keep each test's walk between builds |
-| --- | --- | --- |
-| An unchanged build is under 2 s | yes | yes |
-| A first build is fast too | yes | no, it walks them all |
-| An edit to a class most tests reach is fast | yes | no, it walks most of them |
-| Nothing new is kept between builds | yes | no |
+| What has to be true | A: ask the codebase's inheritance | B: keep each test's walk between builds | C: A, on numbered declarations |
+| --- | --- | --- | --- |
+| The web app's unchanged build is under 2 s | no, a third of 370 s is left | yes | yes, by the model |
+| A first build is fast too | no | no, it walks them all | yes |
+| An edit to a class most tests reach is fast | no | no, it walks most of them | yes |
+| Nothing new is kept between builds | yes | no | yes |
+
+A model of the walk in Rust ran all but B on one made graph, three times, on one core. All reached the same declarations:
+
+```text
+one test that reaches       1,000 classes   2,000 classes   4,000 classes
+today                       11.7 ms         37.7 ms         126 ms
+A                           5.7 ms          12.1 ms         27.6 ms
+C                           0.47 ms         0.93 ms         1.94 ms
+```
+
+What A leaves is the hashing of a pair of names for every reference it follows. C takes that away too.
 
 ## User's perspective
 
@@ -73,9 +84,12 @@ The walk asks the codebase which classes descend from a class, and touches each 
 +   a new class: takes the calls recorded on each of its ancestors
 -   a new class: reads the listeners of the whole project
 +   a new class: takes the listeners of its own and its ancestors' names, from one table made once for all tests
+-   what it reached: sets of pairs of names, sorted for the test's hash
++   what it reached: one bit for each declaration, already in the order of their names
 ```
 
 - **The fault:** the walk owns a second way to answer "is this class one of those", beside the codebase's own.
+- **The numbers:** the graph gives them once for each build, in the order of the names. Its references hold numbers, so no walk looks up a name. They are never written to disk.
 - **The boundary:** the codebase owns inheritance, and the walk owns what one test can reach.
 - **The smaller side is walked:** a called class such as an interface of the whole project can have more descendants than the test created, or fewer.
 - **The container's part** follows the same rule: what one class takes from its services is worked out once for the tests that share those services.
@@ -229,7 +243,7 @@ Who descends from whom: the codebase and the walk both answer it today. The code
 ## Verification
 
 1. On the generated projects of 500, 1,000 and 2,000 classes with 40 tests, the instructions of `report` grow with the classes, not with their square.
-2. For every test of PHP#'s own suite, of the frozen project and of a generated one with interfaces, open classes, listeners, traits and container services, the hash and the refusals are the same before and after.
+2. For every test of PHP#'s own suite, of the frozen project and of a generated one with interfaces, open classes, listeners, traits and container services, the declarations it reaches and its refusals are the same before and after.
 
 ## Done when
 
@@ -239,4 +253,5 @@ Who descends from whom: the codebase and the walk both answer it today. The code
 
 ## Revisions
 
+2. Numbers the declarations. A model showed that the first version, which is way A here, leaves a third of the time.
 1. First version.
