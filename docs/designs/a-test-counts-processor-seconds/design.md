@@ -18,7 +18,7 @@ The language owner, 12-26, about the table another project of his prints:
 >
 > we also need processor count (118 processor seconds that were supposed to run on ONE processor means 118 seconds of work on an idle machine; the same ran on 10 processors mean 11.8 seconds of actual work)
 
-- `all cores`, `slowest core`, `waits` and `time` are the four columns, with the cores in the name.
+- `all cores`, `slowest core`, `waits` and `time` are the four columns. The cores stand in the name, and are a fact about the step, never about the computer.
 
 > showing JUST a database lock & not all sub items adding up to the total waits is also weird
 
@@ -71,7 +71,8 @@ A step is an `Activity`, as in .NET. PHP# counts its work and its waits, and pri
 
 ## User's perspective
 
-- **They can** see how long a test, a build, a task and a step of their program takes when nothing else runs.
+- **They can** see how long a test, a build, a task and a step of their program takes when nothing else runs, with a PostgreSQL or MySQL in it, also in a container.
+- **They can't** see that for a server that doesn't tell its own work, such as another company's API. Its line ends with `by the clock`, and there a test can still pass its limit because that server was busy.
 - **Stays:** the test limit and its option, exit codes, and `Clock` for real time.
 - **They give up** the clock time in `sharp test`.
 
@@ -96,6 +97,7 @@ sharp test, on 8 cores        1.3s           0.3s    5.1s    5.4s
 ```diff title="sharp.toml"
  [tasks.rehearse]
  cmd = "bin/rehearse"
++cores = 8
 +limit = "30s"
 ```
 
@@ -106,7 +108,7 @@ release, on 8 cores           144.1s          24.9s    2.8s   27.7s
   rehearse                    102.8s          15.3s    0.7s   16.0s   of 30.0s
 ```
 
-A task past its limit prints `over` beside it. Its exit code stays.
+A task past its limit prints `over` beside it. Its exit code stays. A task or a step that names no cores is meant for 1.
 
 3. A program names its own steps:
 
@@ -118,7 +120,9 @@ private async void restore()
 }
 ```
 
-When the program ends, its table prints, with `restore` as a line. A step that starts inside another stands under it, also in a PHP# program it starts. Work in no step is the line `other`.
+When the program ends, its table prints, with `restore` as a line. A step that starts inside another stands under it, also in a PHP# program it starts. Steps of one name are one line, as `restore, 3 times`. Work in no step is the line `other`.
+
+A web app follows the same rule. It prints nothing for a request, and one table when it stops, with a line for each name.
 
 4. A test that never ends is ended:
 
@@ -134,12 +138,14 @@ UX.md: "Run the tests", "Have an endless test stopped", "Run every test", "Build
   sharp test, build, task      each start an activity, and one for each step in it
 + Sharp.Diagnostics            the same activity, for a program's own steps
 +   the count                  each step's work and waits, by the system's own numbers
-+   the table                  printed to standard error when the outermost one ends
++   the table                  printed to standard error when the program ends
 ```
 
 - **Work** is what the processors did for a step, over its threads and the programs it started.
 - **Waits** are the time in which nothing of it could run. Time in line for a busy core counts nowhere.
 - **Time** is the slowest core's work plus its waits: what the step takes on an idle computer.
+- **Cores** are named by the task or the step. `sharp test` and `sharp build` are meant for 8, what the smallest Mac has, and a task's `cores` changes that.
+- **The slowest core** is worked out, so it is the same on every computer. Each test's own work and waits are measured, and the tests are dealt in turn over the 8, in the order of their names. The run itself uses every core that is free.
 - **Steps side by side on one core** share a wait evenly, so the columns still add up.
 
 [counts.md](counts.md) says how each kind of step is counted, and what it showed on busy computers.
@@ -149,7 +155,7 @@ The five questions:
 1. Yes: .NET's `Activity` for a step. The table is `clang -ftime-report`'s.
 2. Yes, for every command and program.
 3. The system knows a thread's work and its time in line. The developer knows a step's name and limit. The rest is worked out.
-4. Yes.
+4. Yes. The runtime's own loop already sees each wait end.
 5. Yes: `startActivity`.
 
 No decision is added.
@@ -278,7 +284,7 @@ No decision is added.
 ```diff
   - The commands `sharp --help` lists.
   - sharp.toml, the project's settings.
-+   - `limit` of a task.
++   - `cores` and `limit` of a task.
   - .sharp/, the compiled project the runtime reads.
 ```
 
@@ -318,7 +324,7 @@ A new Module.
 ```sharp
 public effect abstract class ActivitySource
 {
-    public abstract Activity startActivity(string name, Duration? limit = null);
+    public abstract Activity startActivity(string name, int cores = 1, Duration? limit = null);
 }
 
 public class Activity : Disposable
@@ -350,7 +356,11 @@ Each beside four busy programs on every core, and alone:
 - `slowest core` plus `waits` is `time` on every line, and stays within 10% of the run alone where cores aren't shared by two threads.
 - A step that works 1 second shows no wait. One that sleeps 2 shows 2.
 - Three steps side by side, each with 0.5 seconds of work and 1 of sleep, add up to their parent.
-- 216 tests that wait 0.08 seconds each on PostgreSQL's `pg_sleep` print 17.3 seconds of waits, within 10%.
+- 216 tests that wait 0.08 seconds each on PostgreSQL's `pg_sleep` print 17.3 seconds of waits, within 10%. The same on MySQL.
+- A test whose query works 1 second in a database in a container on a Mac prints that second as work, and passes a limit of 2.
+- A single wait of 3 ms in a run of 8 threads is right within 0.5 ms.
+- One run of the same tests names the same `slowest core` within 10% on a computer with 12 cores and one with 32.
+- A web app prints no table for 1,000 requests, and one when it stops.
 - A test that loops, one that waits forever and one that asks a dead server again and again are each ended at the limit.
 - A task that starts `docker build` and calls `addWork` shows that work.
 
@@ -363,4 +373,5 @@ Each beside four busy programs on every core, and alone:
 ## Revisions
 
 - 1 to 7: `sharp test` alone, with work and waits as sentences.
-- 8: the table the language owner approved, for every command and for a program's own steps.
+- 8 and 9: the table the language owner approved, for every command and for a program's own steps.
+- 10: a step names its cores. A database tells its own work and waits. Each wait is noted as it ends, so a single one is right too. A web app prints when it stops.
