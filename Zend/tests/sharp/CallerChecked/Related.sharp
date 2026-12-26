@@ -1,8 +1,0 @@
-namespace CallerChecked;
-
-// Collection's sole() declares its return type only in its docblock, so a PHP# class that extends Collection
-// implements this member with the method it inherits from the package.
-public interface Related
-{
-    Relation sole();
-}

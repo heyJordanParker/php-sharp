@@ -1,9 +1,0 @@
-namespace Sharp.Analysis;
-
-internal struct ComparisonAnswer
-{
-    internal ComparisonAnswer(
-        internal bool result { get; },
-        internal List<string> classLikes { get; },
-    ) {}
-}

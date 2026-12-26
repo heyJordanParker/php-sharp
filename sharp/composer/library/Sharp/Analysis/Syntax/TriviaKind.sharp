@@ -1,9 +1,0 @@
-namespace Sharp.Analysis.Syntax;
-
-public enum TriviaKind : string
-{
-    case SingleLineComment = "SingleLineComment";
-    case MultiLineComment = "MultiLineComment";
-    case HashComment = "HashComment";
-    case DocBlockComment = "DocBlockComment";
-}

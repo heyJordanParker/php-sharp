@@ -1,8 +1,0 @@
-namespace Billing;
-
-public class NotPaid : InvalidOperationException
-{
-    public NotPaid(
-        internal Any? result { get; },
-    ) : super("not paid") {}
-}
