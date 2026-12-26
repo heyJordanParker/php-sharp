@@ -608,7 +608,7 @@ fn project_class_likes(codebase: &CodebaseMetadata) -> Vec<ClassLike<'_>> {
     codebase
         .class_likes
         .iter()
-        .filter(|(key, _)| rows.get(*key).is_some_and(|row| codebase.is_project_file(row.file_id)))
+        .filter(|(key, _)| rows.get(*key).is_some_and(|row| codebase.is_application_file(row.file_id)))
         .collect()
 }
 
@@ -665,7 +665,7 @@ pub fn too_wide_members(
 
     let mut findings = Vec::new();
     for (class_name, class) in classes.iter().copied() {
-        if !class.flags.is_user_defined() || !class.flags.is_project() || class.flags.is_internal_reach() {
+        if !class.flags.is_user_defined() || !class.flags.is_application() || class.flags.is_internal_reach() {
             continue;
         }
 
@@ -726,7 +726,7 @@ fn too_narrow_reaches(
     let mut findings = Vec::new();
     let mut refused = HashSet::<(Word, Word)>::default();
     let project_class = |name: Word| {
-        codebase.get_class_like(name).filter(|class| class.flags.is_user_defined() && class.flags.is_project())
+        codebase.get_class_like(name).filter(|class| class.flags.is_user_defined() && class.flags.is_application())
     };
     for reach in reaches {
         let Some(class) = project_class(reach.on) else {
@@ -1112,7 +1112,7 @@ pub fn unused_classes(
     let mut findings = Vec::new();
     for (class_name, class) in classes.iter().copied() {
         if !class.flags.is_user_defined()
-            || !class.flags.is_project()
+            || !class.flags.is_application()
             || class.flags.is_module()
             || class.flags.is_enum_case_class()
             // A query makes each class below a table's class from its row.
