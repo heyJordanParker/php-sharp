@@ -125,7 +125,7 @@ Now, a second query for the row gives the same object with its old values, so a 
 ## 7. Rules that run though no column changed
 
 ```diff lang="csharp"
-+ data.entry(contact).state = EntityState.Modified;
++ data.entry(contact).setState(EntityState.Modified);
   await data.saveChanges();                        // the contact's rules run
 ```
 

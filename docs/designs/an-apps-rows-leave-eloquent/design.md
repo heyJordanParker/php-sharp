@@ -213,7 +213,7 @@ Entity Framework Core 10. The lines of `Precedent.md` that change, where the oth
 + DbContext: EntityEntry<T> entry<T>(T entity)
   EntityEntry<T>: entity, property, properties
 - EntityEntry<T>: state { get; }
-+ EntityEntry<T>: state { get; set; }     Added adds it, Deleted removes it, Unchanged takes its values as stored
++ EntityEntry<T>: void setState(EntityState state)     Added adds it, Deleted removes it, Unchanged takes its values as stored
 + EntityEntry<T>: async void reload()
   PropertyEntry<V>: property, originalValue, isModified
   interface SaveChangesInterceptor : Interceptor
