@@ -1,11 +1,41 @@
-//! Whether the request a thread answers has to end, which a web program's compiled code and its interpreter ask at
-//! each function and each turn of a loop. Nothing else sets it.
+//! Whether the request a thread answers has to end.
+//!
+//! A web program's compiled code and its interpreter ask at
+//! each function and each turn of a loop. Nothing else sets it. A request also ends where its code calls `exit`.
 
+use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 thread_local! {
     /// Whether the request this thread answers has to end.
     pub static ENDED: AtomicBool = const { AtomicBool::new(false) };
+    /// Whether the request this thread answers called `exit`, and is on its way out.
+    static EXITING: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether the program answers requests, so `exit` ends a request and not the program.
+static SERVING: AtomicBool = AtomicBool::new(false);
+
+/// Says that the program answers requests from here on.
+pub fn serve() {
+    SERVING.store(true, Ordering::Relaxed);
+}
+
+#[must_use]
+pub fn serving() -> bool {
+    SERVING.load(Ordering::Relaxed)
+}
+
+/// Whether this thread's request is on its way out of an `exit`.
+///
+/// No `catch` and no `finally` sees it.
+#[must_use]
+pub fn exiting() -> bool {
+    EXITING.get()
+}
+
+pub fn set_exiting(value: bool) {
+    EXITING.set(value);
 }
 
 /// How many threads answer a request that has to end, which compiled code reads.
