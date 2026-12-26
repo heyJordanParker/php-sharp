@@ -605,3 +605,8 @@ void sharp_interval_free(timelib_rel_time *interval)
 {
 	timelib_rel_time_dtor(interval);
 }
+
+timelib_rel_time *sharp_interval_clone(timelib_rel_time *interval)
+{
+	return timelib_rel_time_clone(interval);
+}
