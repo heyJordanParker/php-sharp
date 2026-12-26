@@ -996,7 +996,7 @@ impl<'body, 'program> Body<'body, 'program> {
         let families = (self.class_value_family(types.0), self.class_value_family(types.1));
         let same_family = matches!(families, (Some(left), Some(right)) if self.reach.same_class(left, right));
         if same_family || (families == (None, None) && is_class_value(types.0) && is_class_value(types.1)) {
-            return if negated { format!("({lhs} != {rhs})") } else { format!("({lhs} == {rhs})") };
+            return if negated { format!("(distinct {lhs} {rhs})") } else { format!("(= {lhs} {rhs})") };
         }
         let nullable = (types.0.is_nullable(), types.1.is_nullable());
         let equal = match self.checked.types().equality(types.0, types.1) {
@@ -1205,11 +1205,15 @@ impl<'body, 'program> Body<'body, 'program> {
                     );
                     format!("({key} {side})")
                 }
-                None => format!("{side}.{}", names::identifier(field)),
+                None => {
+                    let lean = names::full_name(class.as_bytes());
+
+                    format!("({} {side})", names::member(&lean, field))
+                }
             });
         }
         if nests {
-            return format!("({} == {})", values[0], values[1]);
+            return format!("(= {} {})", values[0], values[1]);
         }
         let Some(populated) = r#type.types.iter().map(|atomic| self.populated(atomic)).collect::<Option<Vec<_>>>()
         else {
