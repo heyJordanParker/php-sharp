@@ -42,6 +42,10 @@ const SPLIT_OFFSET_CAPTURE: i64 = 4;
 const UNMATCHED_AS_NULL: i64 = 512;
 
 pub(super) const WRITERS: &[(&str, Writer)] = &[
+    ("reset(array|object &$array)", |a| moved(a, "reset", Array::rewind)),
+    ("end(array|object &$array)", |a| moved(a, "end", Array::seek_last)),
+    ("next(array|object &$array)", |a| moved(a, "next", Array::forward)),
+    ("prev(array|object &$array)", |a| moved(a, "prev", Array::backward)),
     ("sort(array &$array, int $flags=)", |a| sorted(a, sort::sort, 0)),
     ("rsort(array &$array, int $flags=)", |a| sorted(a, sort::rsort, 0)),
     ("asort(array &$array, int $flags=)", |a| sorted(a, sort::asort, 0)),
@@ -837,4 +841,14 @@ fn preg_replace_callback_array(arguments: &mut [Mixed]) -> Given {
             replaced_by("preg_replace_callback_array", pattern, callback, text, limit, flags)
         })
     })
+}
+
+/// Moves an array's internal pointer, and gives the value it then stands at, or false.
+fn moved(a: &mut [Mixed], function: &str, motion: fn(&mut Array)) -> Given {
+    let Some(Mixed::Array(array)) = a.first_mut() else {
+        return Err((b"Error".as_slice(), format!("{function}() of an object is not answered yet")));
+    };
+    motion(array);
+
+    Ok(array.current().map_or(Mixed::Bool(false), |(_, value)| value))
 }
