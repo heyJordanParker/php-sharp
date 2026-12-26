@@ -372,21 +372,22 @@ class Calls
     public static function run(int $turns): string
     {
         $calls = new Calls();
-        return $calls->outer();
+        return $calls->outer(1.5, new Calls(), [1], true);
     }
 
-    public function outer(): string
+    public function outer(float $f, Calls $o, array $a, bool $b): string
     {
-        return self::traced();
+        return self::traced('abcdefghijklmnopqrs');
     }
 
-    public static function traced(): string
+    public static function traced(string $x, int $y = 5): string
     {
-        $out = '';
-        foreach (debug_backtrace(2) as $call) {
-            $out .= implode(' ', $call) . ';';
+        $x = strtoupper($x);
+        foreach (debug_backtrace() as $call) {
+            echo $call['line'], ' ', $call['function'], ' ', count($call['args']), PHP_EOL;
         }
-        return $out;
+        debug_print_backtrace();
+        return (new RuntimeException())->getTraceAsString();
     }
 }
 ";
@@ -399,10 +400,9 @@ class Calls
     let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
-    assert_eq!(
-        String::from_utf8(output.stdout)?,
-        "Calls.php 19 debug_backtrace;Calls.php 13 traced Calls ::;Calls.php 8 outer Calls ->;\n"
-    );
+    let lines = "#0 Calls.php(13): Calls::traced('ABCDEFGHIJKLMNO...')\n\
+                 #1 Calls.php(8): Calls->outer(1.5, Object(Calls), Array, true)\n";
+    assert_eq!(String::from_utf8(output.stdout)?, format!("13 traced 1\n8 outer 4\n{lines}{lines}#2 {{main}}\n"));
 
     Ok(())
 }
