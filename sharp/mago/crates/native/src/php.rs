@@ -2119,6 +2119,10 @@ impl<'program> Front<'program> {
             }
             Statement::Expression(statement) => match statement.expression {
                 Expression::Throw(throw) => written.push(self.throw(body, throw.exception)?),
+                Expression::UnaryPrefix(unary) if matches!(unary.operator, UnaryPrefixOperator::ErrorControl(_)) => {
+                    let silenced = self.effect(body, unary.operand)?;
+                    written.extend(Self::silenced(body, silenced));
+                }
                 expression if let Some(name) = reference::written_in_part(body, expression) => {
                     self.write_shared_part(body, name, expression, written)?;
                 }
@@ -3225,6 +3229,7 @@ impl<'program> Front<'program> {
                 }
                 UnaryPrefixOperator::StringCast(..) => self.cast(body, unary.operand, Type::Text),
                 UnaryPrefixOperator::ArrayCast(..) => self.array_cast(body, unary.operand),
+                UnaryPrefixOperator::ErrorControl(_) => self.silenced_value(body, unary.operand),
                 UnaryPrefixOperator::BitwiseNot(_) => {
                     let value = self.value(body, unary.operand)?;
                     self.bitwise_not(expression, value)

@@ -270,6 +270,8 @@ impl Writer<'_> {
                 | "sharp_unset_path"
                 | "sharp_sited"
                 | "sharp_unhandled_match"
+                | "sharp_silence"
+                | "sharp_unsilence"
                 | "sharp_call_value"
                 | "sharp_yield"
                 | "sharp_yield_from",
@@ -1006,6 +1008,8 @@ impl Writer<'_> {
                 | "sharp_unset_path"
                 | "sharp_sited"
                 | "sharp_unhandled_match"
+                | "sharp_silence"
+                | "sharp_unsilence"
                 | "sharp_call_value"),
                 _,
                 passed,
@@ -1027,6 +1031,8 @@ impl Writer<'_> {
                     "sharp_unset_path" => By::Unset,
                     "sharp_sited" => By::Sited,
                     "sharp_unhandled_match" => By::UnhandledMatch,
+                    "sharp_silence" => By::Silence,
+                    "sharp_unsilence" => By::Unsilence,
                     "sharp_call_value" => By::Value,
                     _ => By::Function,
                 };
@@ -1042,6 +1048,8 @@ impl Writer<'_> {
                     | By::Iterable
                     | By::Unset
                     | By::Sited
+                    | By::Silence
+                    | By::Unsilence
                     | By::Value => 0,
                     By::Static | By::Scoped => 2,
                     // The function's name, then the file and line of the call.

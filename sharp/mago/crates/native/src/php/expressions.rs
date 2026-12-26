@@ -48,6 +48,30 @@ impl Front<'_> {
         Ok((mir::Expression::Around(ran, Box::new(mir::Expression::Local(made)), Vec::new()), Type::Object))
     }
 
+    /// The value `@` gives, with the warnings of working it out left unsaid.
+    pub(super) fn silenced_value(&mut self, body: &mut Body, operand: &Expression<'_>) -> Result<Value, Unsupported> {
+        let (value, kind) = self.value(body, operand)?;
+        let class = self.class_of(body, &value);
+        let made = body.temporary((kind, class));
+        let ran = Self::silenced(body, mir::Statement::Set(made, value));
+
+        Ok((mir::Expression::Around(ran, Box::new(mir::Expression::Local(made)), Vec::new()), kind))
+    }
+
+    /// The statement between the two ends of `@`, the second of which also runs where the first throws.
+    pub(super) fn silenced(body: &mut Body, statement: mir::Statement) -> Vec<mir::Statement> {
+        let was = body.temporary((Type::Int, None));
+        let start = mir::Expression::Runtime("sharp_silence", Type::Int, Vec::new());
+        let end = mir::Expression::Runtime("sharp_unsilence", Type::Int, vec![mir::Expression::Local(was)]);
+        let run = mir::Statement::Try {
+            body: vec![statement],
+            catches: Vec::new(),
+            finally: vec![mir::Statement::Evaluate(end)],
+        };
+
+        vec![mir::Statement::Set(was, start), run]
+    }
+
     pub(super) fn thrown(&mut self, body: &mut Body, exception: &Expression<'_>) -> Result<Value, Unsupported> {
         let mir::Statement::Throw(value) = self.throw(body, exception)? else {
             return self.refuse(exception, "A `throw` of this");
