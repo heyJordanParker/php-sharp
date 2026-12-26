@@ -101,6 +101,20 @@ pub(crate) fn json_written(value: &Mixed, flags: u32, indent: usize) -> Result<V
     Ok(encoder.out)
 }
 
+/// The stored form of `value`, spec section 10: what [`json_written`] writes, as a value, each JSON object a `Map`, each
+/// JSON array a `List`, and each scalar itself.
+///
+/// # Errors
+///
+/// As [`json_encode`].
+pub fn json_stored(value: &Mixed) -> Result<Mixed, JsonError> {
+    let flags = UNESCAPED_SLASHES | UNESCAPED_UNICODE | PRESERVE_ZERO_FRACTION;
+    let mut encoder =
+        Encoder { out: Vec::new(), flags, indent: 0, depth: DEPTH, level: 0, nonfinite_null: true, seal: None };
+
+    encoder.stored(value)
+}
+
 /// Whether `value` is an object, or holds one. Compiled code gives no class's properties to write it by yet.
 pub(crate) fn holds_object(value: &Mixed) -> bool {
     match value {
@@ -367,6 +381,18 @@ impl<T> Borrow<T> for InPlace<T> {
     }
 }
 
+/// What the field `field` of `object` holds.
+fn field_of(object: &Reference, field: &DescribedField) -> Result<Mixed, JsonError> {
+    if let Some(read) = field.read {
+        return run(read, object);
+    }
+    // SAFETY: the offset is of a slot the object has.
+    let at = unsafe { object.object().cast::<u8>().add(field.offset) };
+
+    // SAFETY: the slot holds a value of the field's shape.
+    Ok(unsafe { boxed(at, field.shape.get()) })
+}
+
 struct Encoder {
     out: Vec<u8>,
     flags: u32,
@@ -379,6 +405,115 @@ struct Encoder {
 }
 
 impl Encoder {
+    fn stored(&mut self, value: &Mixed) -> Result<Mixed, JsonError> {
+        match value {
+            Mixed::Null | Mixed::Bool(_) | Mixed::Int(_) | Mixed::Float(_) | Mixed::String(_) => Ok(value.clone()),
+            Mixed::Array(array) => {
+                if array.entries().enumerate().all(|(position, (key, _))| *key == Key::Word(position as i64)) {
+                    self.stored_list(array.entries().map(|(_, held)| InPlace(held)))
+                } else {
+                    self.stored_map(array.entries().map(|(key, held)| (InPlace(key), InPlace(held))))
+                }
+            }
+            Mixed::Map(table) => self.stored_map(table.iter().map(|(key, slot)| (key.clone(), Mixed::of_slot(slot)))),
+            Mixed::Set(table) => self.stored_list(table.iter().map(|(_, slot)| Mixed::of_slot(slot))),
+            Mixed::Object(held) => match std_class::properties(held) {
+                Some(properties) => self.stored_map(properties.iter()),
+                None => self.stored_object(held),
+            },
+            Mixed::Resource(_) => Err(JsonError::UnsupportedType),
+        }
+    }
+
+    fn stored_list<V>(&mut self, values: impl Iterator<Item = V>) -> Result<Mixed, JsonError>
+    where
+        V: Borrow<Mixed>,
+    {
+        self.deeper()?;
+        let mut list = Array::new();
+        for value in values {
+            list.push(self.stored(value.borrow())?);
+        }
+        self.level -= 1;
+
+        Ok(Mixed::Array(list))
+    }
+
+    fn stored_map<K, V>(&mut self, entries: impl Iterator<Item = (K, V)>) -> Result<Mixed, JsonError>
+    where
+        K: Borrow<Key>,
+        V: Borrow<Mixed>,
+    {
+        self.deeper()?;
+        let mut map = Keyed::of_mixed();
+        for (key, value) in entries {
+            let key = match key.borrow() {
+                Key::Word(word) => Key::Text(Text::new(itoa::Buffer::new().format(*word).as_bytes().to_vec())),
+                text => text.clone(),
+            };
+            map.put(key, self.stored(value.borrow())?.into_slot());
+        }
+        self.level -= 1;
+
+        Ok(Mixed::Map(map))
+    }
+
+    fn deeper(&mut self) -> Result<(), JsonError> {
+        if self.level >= self.depth {
+            return Err(JsonError::Depth);
+        }
+        self.level += 1;
+
+        Ok(())
+    }
+
+    fn stored_object(&mut self, object: &Reference) -> Result<Mixed, JsonError> {
+        let Some(class) = object.described() else { return Err(JsonError::UnsupportedType) };
+        // SAFETY: compiled code writes `count` fields at `fields`, which are constants.
+        let fields = unsafe { std::slice::from_raw_parts(class.fields, class.count) };
+        if let Some(writes) = class.writes {
+            let given = run(writes, object)?;
+            // An object that gives itself writes its own fields.
+            if !matches!(&given, Mixed::Object(same) if same.object() == object.object()) {
+                return self.stored(&given);
+            }
+        }
+        if class.value == 2 {
+            let Some(field) = fields.first() else { return Err(JsonError::UnsupportedType) };
+            let sealed = self.sealed(&field_of(object, field)?)?;
+
+            return self.stored_map(std::iter::once(sealed));
+        }
+        if class.value != 0 {
+            return match fields.first() {
+                Some(field) => self.stored(&field_of(object, field)?),
+                None => Err(JsonError::UnsupportedType),
+            };
+        }
+        self.deeper()?;
+        let mut map = Keyed::of_mixed();
+        if !class.tag_key.get().is_empty() {
+            let tag = Mixed::String(Text::new(class.tag.get().to_vec()));
+            map.put(Key::Text(Text::new(class.tag_key.get().to_vec())), tag.into_slot());
+        }
+        for field in fields {
+            let value = field_of(object, field)?;
+            if field.omits_null != 0 && matches!(value, Mixed::Null) {
+                continue;
+            }
+            let outer = self.seal;
+            if !field.path.get().is_empty() {
+                self.seal = Some(field.path.get());
+            }
+            let done = self.stored(&value);
+            self.seal = outer;
+            map.put(Key::Text(Text::new(field.key.get().to_vec())), done?.into_slot());
+        }
+        self.level -= 1;
+
+        Ok(Mixed::Map(map))
+    }
+
     fn value(&mut self, value: &Mixed) -> Result<(), JsonError> {
         match value {
             Mixed::Null => self.out.extend_from_slice(b"null"),
@@ -423,7 +558,6 @@ impl Encoder {
         let Some(class) = object.described() else { return Err(JsonError::UnsupportedType) };
         // SAFETY: compiled code writes `count` fields at `fields`, which are constants.
         let fields = unsafe { std::slice::from_raw_parts(class.fields, class.count) };
-        let base = object.object().cast::<u8>();
         if let Some(writes) = class.writes {
             let given = run(writes, object)?;
             // An object that gives itself writes its own fields.
@@ -431,23 +565,14 @@ impl Encoder {
                 return self.value(&given);
             }
         }
-        let held = |field: &DescribedField| {
-            if let Some(read) = field.read {
-                return run(read, object);
-            }
-            // SAFETY: the offset is of a slot the object has.
-            let at = unsafe { base.add(field.offset) };
-            // SAFETY: the slot holds a value of the field's shape.
-            Ok(unsafe { boxed(at, field.shape.get()) })
-        };
         if class.value == 2 {
             let Some(field) = fields.first() else { return Err(JsonError::UnsupportedType) };
 
-            return self.secret(&held(field)?);
+            return self.secret(&field_of(object, field)?);
         }
         if class.value != 0 {
             return match fields.first() {
-                Some(field) => self.value(&held(field)?),
+                Some(field) => self.value(&field_of(object, field)?),
                 None => Err(JsonError::UnsupportedType),
             };
         }
@@ -462,7 +587,7 @@ impl Encoder {
             self.string(class.tag.get())?;
         }
         for field in fields {
-            let value = held(field)?;
+            let value = field_of(object, field)?;
             if field.omits_null != 0 && matches!(value, Mixed::Null) {
                 continue;
             }
@@ -486,6 +611,13 @@ impl Encoder {
 
     /// Writes `{"encrypted": …}` for a `Secret` of `value`, encrypted for the field being written.
     fn secret(&mut self, value: &Mixed) -> Result<(), JsonError> {
+        let entry = self.sealed(value)?;
+
+        self.entries(false, 1, std::iter::once(entry))
+    }
+
+    /// The one entry a `Secret` of `value` stores.
+    fn sealed(&self, value: &Mixed) -> Result<(Key, Mixed), JsonError> {
         let field = self.seal.ok_or(JsonError::Secret(Refusal::Outside))?;
         let flags = UNESCAPED_SLASHES | UNESCAPED_UNICODE | PRESERVE_ZERO_FRACTION;
         let out = Vec::with_capacity(128);
@@ -493,9 +625,8 @@ impl Encoder {
         let mut stored = Encoder { out, flags, indent: 0, depth: DEPTH, level: 0, nonfinite_null: true, seal };
         stored.value(value)?;
         let sealed = secret::encrypt(&stored.out, field).map_err(JsonError::Secret)?;
-        let entry = (Key::Text(Text::new(b"encrypted".to_vec())), Mixed::String(Text::new(sealed)));
 
-        self.entries(false, 1, std::iter::once(entry))
+        Ok((Key::Text(Text::new(b"encrypted".to_vec())), Mixed::String(Text::new(sealed))))
     }
 
     /// Starts the member of a JSON object under `key`.
