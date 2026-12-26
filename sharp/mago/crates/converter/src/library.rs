@@ -54,8 +54,8 @@ pub struct Library {
     /// The namespace, as PHP writes it, that an `extern namespace` line the converter writes gives each folder, as
     /// [`CodebaseMetadata::folder`] names it, that holds a function, constant or class of PHP's root namespace.
     folder_namespaces: HashMap<Word, String>,
-    /// The folders, as [`CodebaseMetadata::folder`] names them, of the plain PHP classes whose package is a project.
-    project_folders: HashSet<Word>,
+    /// The folders, as [`CodebaseMetadata::folder`] names them, of the plain PHP classes whose package is an application.
+    application_folders: HashSet<Word>,
 }
 
 /// A standard library member whose body is one call of a PHP function.
@@ -132,15 +132,14 @@ impl Library {
             members,
             constants,
             folder_namespaces: folder_namespaces(codebase, workspace),
-            project_folders: project_folders(codebase, workspace),
+            application_folders: application_folders(codebase, workspace),
         }
     }
 
-    /// Whether `folder`'s classes are a project's, whose `composer.json` does not say `"type": "library"`, so its
-    /// converted classes are an application's.
+    /// Whether `folder`'s classes are an application's, whose `composer.json` does not say `"type": "library"`.
     #[must_use]
-    pub fn is_project(&self, folder: Word) -> bool {
-        self.project_folders.contains(&folder)
+    pub fn is_application(&self, folder: Word) -> bool {
+        self.application_folders.contains(&folder)
     }
 
     /// The namespace, as PHP writes it, that the converter gives `folder`'s functions, constants and classes of PHP's
@@ -278,10 +277,10 @@ fn folder_namespaces(codebase: &CodebaseMetadata, workspace: &Path) -> HashMap<W
         .collect()
 }
 
-/// The folders of the plain PHP classes whose Composer package is a project, by the rule `mago compile` reads: their
+/// The folders of the plain PHP classes whose Composer package is an application, by the rule `mago compile` reads: their
 /// nearest `composer.json`, if any, does not say `"type": "library"`. The converted classes of such a folder are an
 /// application's, whose public members name their types.
-fn project_folders(codebase: &CodebaseMetadata, workspace: &Path) -> HashSet<Word> {
+fn application_folders(codebase: &CodebaseMetadata, workspace: &Path) -> HashSet<Word> {
     let folders: HashSet<Word> = codebase
         .class_likes
         .values()
@@ -295,7 +294,7 @@ fn project_folders(codebase: &CodebaseMetadata, workspace: &Path) -> HashSet<Wor
         .into_iter()
         .filter(|folder| {
             nearest_manifest(&workspace.join(&*folder.as_str_lossy()), &mut manifests)
-                .is_none_or(|manifest| manifest.is_project())
+                .is_none_or(|manifest| manifest.is_application())
         })
         .collect()
 }

@@ -1082,8 +1082,8 @@ pub struct Manifest {
     name: Option<String>,
     /// Whether it names the standard library's package.
     is_standard_library: bool,
-    /// Whether its package is a project: it does not say `"type": "library"`, and it is not the standard library.
-    is_project: bool,
+    /// Whether its package is an application: it does not say `"type": "library"`, and it is not the standard library.
+    is_application: bool,
     /// Its PSR-4 folders, `autoload`'s and `autoload-dev`'s.
     folders: Vec<Psr4Folder>,
     /// The packages its project installs.
@@ -1115,12 +1115,12 @@ impl Manifest {
         self.name.as_deref()
     }
 
-    /// Whether its package is a project, an application, whose `composer.json` does not say `"type": "library"`, so
+    /// Whether its package is an application, whose `composer.json` does not say `"type": "library"`, so
     /// leaving the type out turns none of spec section 5's strict rules off. The standard library is a library
     /// whatever type Composer needs it to give.
     #[must_use]
-    pub fn is_project(&self) -> bool {
-        self.is_project
+    pub fn is_application(&self) -> bool {
+        self.is_application
     }
 
     /// The path of the `composer.json` itself.
@@ -1181,8 +1181,8 @@ pub(crate) fn mark_package(file: &mut File, workspace: &Path, manifests: &mut Ma
 
     let path = file.path.clone().unwrap_or_else(|| workspace.join(bytes_to_path(&file.name)));
     let manifest = path.parent().and_then(|directory| nearest_manifest(directory, manifests));
-    file.is_project =
-        file.file_type != FileType::Vendored && manifest.as_ref().is_none_or(|manifest| manifest.is_project);
+    file.is_application =
+        file.file_type != FileType::Vendored && manifest.as_ref().is_none_or(|manifest| manifest.is_application);
     let Some(manifest) = manifest else {
         return;
     };
@@ -1329,7 +1329,8 @@ fn read_manifest(directory: &Path, package: &serde_json::Value) -> Manifest {
         directory: directory.to_path_buf(),
         name: name.map(str::to_owned),
         is_standard_library,
-        is_project: !is_standard_library && package.get("type").and_then(serde_json::Value::as_str) != Some("library"),
+        is_application: !is_standard_library
+            && package.get("type").and_then(serde_json::Value::as_str) != Some("library"),
         folders,
         packages: match features_of_locked_packages(directory) {
             Some(locked) => {
@@ -2298,7 +2299,7 @@ mod tests {
         let db = DatabaseLoader::new(config).load().unwrap();
 
         let mut in_project: Vec<String> =
-            db.files().filter(|file| file.is_project).map(|file| name_str(&file.name).into_owned()).collect();
+            db.files().filter(|file| file.is_application).map(|file| name_str(&file.name).into_owned()).collect();
         in_project.sort();
 
         assert_eq!(in_project, ["app/src/App/Page.sharp", "broken/Probe.sharp", "loose/Tool.sharp"]);
@@ -2324,9 +2325,9 @@ mod tests {
         let project = nearest_manifest(&temp_dir.path().join("src/Shop/Orders"), &mut manifests).unwrap();
         let library = nearest_manifest(&temp_dir.path().join("vendor/acme/format/src"), &mut manifests).unwrap();
 
-        assert_eq!((project.name(), project.is_project()), (None, true));
+        assert_eq!((project.name(), project.is_application()), (None, true));
         assert_eq!(project.namespaces().collect::<Vec<_>>(), ["", "App.Shop"]);
-        assert_eq!((library.name(), library.is_project()), (Some("acme/format"), false));
+        assert_eq!((library.name(), library.is_application()), (Some("acme/format"), false));
     }
 
     /// Spec section 5: an `autoload` PSR-4 folder maps a `.sharp` file's folder to the namespace it declares, the most
@@ -2519,10 +2520,10 @@ mod tests {
 
         let sharp = made("app/Tenant/Order.sharp");
         assert_eq!(sharp.folder_namespace, Some(FolderNamespace::Namespace("App.Tenant".into())));
-        assert!(sharp.is_project);
+        assert!(sharp.is_application);
         assert!(!sharp.is_standard_library);
         let php = made("app/Tenant/Order.php");
         assert_eq!(php.folder_namespace, None);
-        assert!(!php.is_project);
+        assert!(!php.is_application);
     }
 }

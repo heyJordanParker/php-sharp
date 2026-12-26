@@ -321,7 +321,7 @@ fn first_scans(arena: &LocalArena, parsed: &[(&File, &Program<'_>)], version: PH
 fn fixture_file(name: &'static str, code: &'static str) -> File {
     let mut file = File::ephemeral(Cow::Borrowed(name.as_bytes()), Cow::Borrowed(code.as_bytes()));
     file.is_standard_library = name.starts_with(STANDARD_LIBRARY);
-    file.is_project = name.starts_with("app/");
+    file.is_application = name.starts_with("app/");
     if name.starts_with("tests/") {
         file.folder_namespace = Some(FolderNamespace::Test);
     }
@@ -491,7 +491,7 @@ fn analyze_package_files(
         .iter()
         .map(|(name, code)| {
             let mut file = loaded_file(name, code);
-            file.is_project =
+            file.is_application =
                 !file.is_standard_library && file.file_type != FileType::Vendored && !name.starts_with("library/");
 
             database.add(file)

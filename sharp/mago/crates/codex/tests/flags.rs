@@ -58,7 +58,7 @@ fn each_flag_is_one_bit_that_no_other_flag_shares() {
         ("ENUM_CASE_CLASS", MetadataFlags::ENUM_CASE_CLASS),
         ("SEALED", MetadataFlags::SEALED),
         ("INTERNAL_SET", MetadataFlags::INTERNAL_SET),
-        ("PROJECT", MetadataFlags::PROJECT),
+        ("APPLICATION", MetadataFlags::APPLICATION),
         ("INTERNAL_REACH", MetadataFlags::INTERNAL_REACH),
         ("FIELD", MetadataFlags::FIELD),
         ("RUNTIME_INITIAL_VALUE", MetadataFlags::RUNTIME_INITIAL_VALUE),
