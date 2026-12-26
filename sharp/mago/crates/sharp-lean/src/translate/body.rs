@@ -124,6 +124,42 @@ fn all_elements(held: &str, value: &str, valid: &str) -> String {
     )
 }
 
+/// The body of a list function with its element and each value it reads from outside named by their place, so two
+/// lambdas that compute the same are one function: the body, the element's name, the function's parameters with their
+/// sorts, and the value passed for each. A field read of a local the body reads in no other way is passed itself.
+fn lifted_arguments(
+    mut body: String,
+    parameter: &str,
+    locals: &[(String, String)],
+    reads: &[(String, String)],
+) -> (String, String, Vec<(String, String)>, Vec<String>) {
+    let element = "«$element»".to_owned();
+    body = body.replace(parameter, &element);
+    let mut reads: Vec<&(String, String)> = reads.iter().filter(|(term, _)| !term.contains(parameter)).collect();
+    reads.sort_by_key(|(term, _)| std::cmp::Reverse(term.len()));
+
+    let mut values: Vec<(String, String)> = Vec::new();
+    for (term, sort) in reads {
+        if body.contains(term.as_str()) && locals.iter().any(|(local, _)| term.contains(local.as_str())) {
+            body = body.replace(term.as_str(), &format!("«$read{}»", values.len()));
+            values.push((term.clone(), sort.clone()));
+        }
+    }
+    values.extend(locals.iter().filter(|(local, _)| body.contains(local.as_str())).cloned());
+
+    let mut parameters = Vec::new();
+    let mut passed = Vec::new();
+    for (place, (value, sort)) in values.into_iter().enumerate() {
+        let name = format!("«$captured{place}»");
+        let held = if value.starts_with('(') { format!("«$read{place}»") } else { value.clone() };
+        body = body.replace(held.as_str(), &name);
+        parameters.push((name, sort));
+        passed.push(value);
+    }
+
+    (body, element, parameters, passed)
+}
+
 /// One branch of a choice: its statements, the last of which gives the branch's value.
 pub(super) type Branch = Vec<String>;
 
@@ -2391,7 +2427,9 @@ impl<'body, 'program> Body<'body, 'program> {
             names::identifier(parameter.variable.name.strip_prefix(b"$").unwrap_or(parameter.variable.name));
         let start = self.read.len();
         let (steps, value) = self.code_term(arrow.expression);
-        let captured = self.captured(start, arrow.span(), &parameter);
+        let locals = self.captured(start, arrow.span(), &parameter);
+        let reads: Vec<(String, String)> =
+            self.read[start..].iter().filter(|(_, term, _)| term.starts_with('(')).map(|(_, term, sort)| (term.clone(), sort.clone())).collect();
         let result = match name {
             "map" => self.sort_of(self.checked.types().expression_type(arrow.expression)),
             _ => "Bool".to_owned(),
@@ -2404,6 +2442,7 @@ impl<'body, 'program> Body<'body, 'program> {
             lines.push(smt::ret(&value));
             smt::fold(&lines, &result)
         };
+        let (body, parameter, captured, passed) = lifted_arguments(body, &parameter, &locals, &reads);
         let at = "«$at»";
         let within = format!("(<= 0 {at}) (< {at} (seq.len {list}))");
         let held = |term: &str| format!("(let (({parameter} (seq.nth {list} {at}))) {term})");
@@ -2450,14 +2489,13 @@ impl<'body, 'program> Body<'body, 'program> {
         }
         binders.push(format!("({at} Int)"));
         binders.extend(captured.iter().map(|(local, sort)| format!("({local} {sort})")));
-        let passed: Vec<&str> = captured.iter().map(|(local, _)| local.as_str()).collect();
         let again = |function: &str| {
             let mut parts = vec![function.to_owned(), "«$list»".to_owned()];
             if keys.is_some() && name == "filter" {
                 parts.push("«$keys»".to_owned());
             }
             parts.push(format!("(+ {at} 1)"));
-            parts.extend(passed.iter().map(|local| (*local).to_owned()));
+            parts.extend(captured.iter().map(|(local, _)| local.clone()));
             smt::apply(&parts)
         };
         let define = |function: &str| {
@@ -2488,7 +2526,7 @@ impl<'body, 'program> Body<'body, 'program> {
             let mut parts = vec![function.to_owned()];
             parts.extend(arguments.iter().cloned());
             parts.push("0".to_owned());
-            parts.extend(passed.iter().map(|local| (*local).to_owned()));
+            parts.extend(passed.iter().cloned());
             smt::apply(&parts)
         };
         let applied = smt::recursive(define, call);
@@ -3030,9 +3068,19 @@ impl<'body, 'program> Body<'body, 'program> {
         self.field(object, class, word(member.value), expression)
     }
 
+    /// The read [`Self::field_term`] writes, which a list function takes as an argument where it reads nothing else of
+    /// the local it reads it from.
+    fn field(&mut self, object: String, class: Word, property: Word, expression: &Expression) -> String {
+        let read = self.field_term(object, class, property, expression);
+        let sort = self.sort_of(self.checked.types().expression_type(expression));
+        self.read.push((u32::MAX, read.clone(), sort));
+
+        read
+    }
+
     /// The read of `class`'s property `property` from `object`: a field of the object's structure, or a backed enum's
     /// `value`.
-    fn field(&mut self, object: String, class: Word, property: Word, expression: &Expression) -> String {
+    fn field_term(&mut self, object: String, class: Word, property: Word, expression: &Expression) -> String {
         let class = self.read_as(class);
         let declaration = self.checked.types().member_declaration(class, property);
         let declaring = declaration.class;
