@@ -2668,6 +2668,40 @@ impl Tables {
         Some(self.written("List==", 2, vec![kind, kind, Type::Int], Type::Bool, body))
     }
 
+    /// The function that gives where the `List` `object` first holds a value equal to another by `==`, or -1.
+    fn list_position(
+        &self,
+        body: &Body<'_>,
+        object: &Expression<'_>,
+        kind: Type,
+        value: Type,
+    ) -> Option<mir::FunctionId> {
+        let Some(Concrete::List(element)) = self.concrete(self.checked.types().expression_type(object), body.arguments)
+        else {
+            return None;
+        };
+        let [list, sought, index] = [0, 1, 2].map(mir::Local);
+        let read = |local| Box::new(mir::Expression::Local(local));
+        let int = |value| Box::new(mir::Expression::Int(value));
+        let held = mir::Expression::Index(read(list), read(index), element.kind());
+        let equal = self.equal(&element, held, mir::Expression::Local(sought))?;
+        let next = mir::Expression::Binary(mir::Binary::Add, Type::Int, read(index), int(1));
+        let count = Box::new(mir::Expression::Count(read(list)));
+        let each = mir::Statement::Loop {
+            condition: mir::Expression::Binary(mir::Binary::Less, Type::Int, read(index), count),
+            body: vec![mir::Statement::If {
+                condition: equal,
+                then: vec![mir::Statement::Return(Some(mir::Expression::Local(index)))],
+                otherwise: Vec::new(),
+            }],
+            step: vec![mir::Statement::Set(index, next)],
+            test_first: true,
+        };
+        let body = vec![mir::Statement::Set(index, *int(0)), each, mir::Statement::Return(Some(*int(-1)))];
+
+        Some(self.written("List.position", 2, vec![kind, value, Type::Int], Type::Int, body))
+    }
+
     /// Below 0 when `left` sorts before `right`, 0 when neither does, and above 0 otherwise. Null sorts first, and a
     /// tuple element by element.
     fn order(
@@ -9445,7 +9479,32 @@ impl<'program, 'check> Front<'program, 'check> {
                         Type::Float => "sharp_list_remove_float",
                         Type::Bool => "sharp_list_remove_bool",
                         Type::Text => "sharp_list_remove_text",
-                        _ => return self.refuse(expression, "`remove` of a `List` of these values"),
+                        _ => {
+                            let kind = self.type_of(body, object)?;
+                            let Some(function) = self.list_position(body, object, kind, element) else {
+                                return self.refuse(expression, "`remove` of a `List` of these values");
+                            };
+                            let place = self.changed(body, expression, object, null_safe)?;
+                            let value = self.expression_as(body, value.value, Some(element))?;
+                            let at = body.temporary(Type::Int);
+                            let found = mir::Expression::Call(function, vec![(*list).clone(), value]);
+                            let found = Box::new(mir::Expression::Assign(at, Box::new(found)));
+                            let missing = mir::Expression::Binary(
+                                mir::Binary::Less,
+                                Type::Int,
+                                found,
+                                Box::new(mir::Expression::Int(0)),
+                            );
+                            let at = vec![mir::Expression::Local(at)];
+                            let removed = mir::Expression::Mutate(removing(element), place, at, Some(element));
+                            let gone = mir::Expression::Then(Box::new(removed), Box::new(mir::Expression::Bool(true)));
+
+                            return Ok(Some(mir::Expression::Conditional(
+                                Box::new(missing),
+                                Box::new(mir::Expression::Bool(false)),
+                                Box::new(gone),
+                            )));
+                        }
                     };
                     let place = self.changed(body, expression, object, null_safe)?;
                     let value = self.expression_as(body, value.value, Some(element))?;
