@@ -1485,6 +1485,109 @@ pub fn mb_chr(code: i64, encoding: Option<&[u8]>, warn: &mut Warn<'_>) -> Result
     Ok((errors == 0).then_some(converted))
 }
 
+/// PHP's `mb_encode_numericentity`: each code point a range of `map` holds becomes `&#...;`. A range is its lowest and
+/// highest code point, what is added to one and the mask of the sum.
+///
+/// # Errors
+///
+/// Returns PHP's `ValueError` for an encoding PHP does not know.
+pub fn mb_encode_numericentity(
+    text: &[u8],
+    map: &[[u32; 4]],
+    encoding: Option<&[u8]>,
+    hex: bool,
+    warn: &mut Warn<'_>,
+) -> Result<Vec<u8>, ValueError> {
+    let encoding = encoding_of(encoding, "mb_encode_numericentity", 3, warn)?;
+    let mut output = Output::new(text.len());
+    let mut held = Vec::with_capacity(128);
+    encoding.decode(text, |codes, last| {
+        held.clear();
+        for &mut code in codes {
+            let range = map.iter().find(|&&[low, high, ..]| (low..=high).contains(&code));
+            let Some(&[_, _, offset, mask]) = range else {
+                held.push(code);
+                continue;
+            };
+            let number = code.wrapping_add(offset) & mask;
+            let entity = if hex { format!("&#x{number:X};") } else { format!("&#{number};") };
+            held.extend(entity.bytes().map(u32::from));
+        }
+        output.write(encoding, &mut held, last);
+        true
+    });
+
+    Ok(output.finish())
+}
+
+/// PHP's `mb_decode_numericentity`: each `&#...;` whose number less a range's offset is in the range becomes that code
+/// point.
+///
+/// # Errors
+///
+/// Returns PHP's `ValueError` for an encoding PHP does not know.
+pub fn mb_decode_numericentity(
+    text: &[u8],
+    map: &[[u32; 4]],
+    encoding: Option<&[u8]>,
+    warn: &mut Warn<'_>,
+) -> Result<Vec<u8>, ValueError> {
+    let encoding = encoding_of(encoding, "mb_decode_numericentity", 3, warn)?;
+    let mut codes = Vec::with_capacity(text.len());
+    encoding.decode(text, |chunk, _| {
+        codes.extend_from_slice(chunk);
+        true
+    });
+    let mut decoded = Vec::with_capacity(codes.len());
+    let mut rest = codes.as_slice();
+    while let Some(at) = rest.iter().position(|&code| code == u32::from(b'&')) {
+        decoded.extend_from_slice(&rest[..at]);
+        rest = &rest[at..];
+        let (code, taken) = entity(rest, map);
+        match code {
+            Some(code) => decoded.push(code),
+            None => decoded.extend_from_slice(&rest[..taken]),
+        }
+        rest = &rest[taken..];
+    }
+    decoded.extend_from_slice(rest);
+    let mut output = Output::new(text.len());
+    output.write(encoding, &mut decoded, true);
+
+    Ok(output.finish())
+}
+
+/// What the codes that start with `&` stand for, and how many of them that takes. None stays as it is written.
+fn entity(codes: &[u32], map: &[[u32; 4]]) -> (Option<u32>, usize) {
+    let is = |at: usize, wanted: u8| codes.get(at) == Some(&u32::from(wanted));
+    if !is(1, b'#') {
+        return (None, 1);
+    }
+    let (start, radix) = if is(2, b'x') { (3, 16) } else { (2, 10) };
+    let digit = |code: &u32| char::from_u32(*code).and_then(|code| code.to_digit(radix));
+    let digits = codes.get(start..).unwrap_or_default().iter().map_while(digit);
+    let count = digits.clone().count();
+    let end = start + count;
+    let most = if radix == 16 { 8 } else { 10 };
+    if count == 0 || count > most {
+        return (None, end);
+    }
+    let value = digits.clone().try_fold(0u32, |value, digit| {
+        // A decimal number past 32 bits is no entity.
+        (radix == 16 || value <= 0x1999_9999).then(|| value.wrapping_mul(radix).wrapping_add(digit))
+    });
+    let code = value.and_then(|value| {
+        map.iter().find_map(|&[low, high, offset, _]| {
+            let code = value.wrapping_sub(offset);
+
+            (low..=high).contains(&code).then_some(code)
+        })
+    });
+    let ended = usize::from(code.is_some() && is(end, b';'));
+
+    (code, end + ended)
+}
+
 /// PHP's `mb_scrub`: the text with each broken byte replaced, and the text itself where it is valid UTF-8, which a
 /// `string` keeps once checked.
 ///

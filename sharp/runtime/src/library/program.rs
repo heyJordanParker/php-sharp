@@ -6,28 +6,92 @@ use std::time::UNIX_EPOCH;
 
 use super::Function;
 use super::Given;
+use super::Refusal;
 use super::array_of;
 use super::at;
 use super::bytes;
+use super::call;
 use super::called;
 use super::int;
+use super::key;
 use super::or_false;
 use super::value_error;
 use super::written;
 use crate::array;
+use crate::bcmath;
 use crate::clock;
+use crate::compiled::key_value;
+use crate::constants;
+use crate::constants::Constant;
 use crate::handlers;
 use crate::ini;
+use crate::mbstring;
 use crate::memory;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
 use crate::names;
 use crate::network;
+use crate::number;
 use crate::process;
 use crate::value::Key;
 use crate::value::Text;
 
 pub(super) const PROGRAM: &[(&str, Function)] = &[
+    ("iterator_to_array(array|object $iterator, bool $preserve_keys=)", |a| {
+        let preserve = a.get(1).is_none_or(Mixed::to_bool);
+        let mut held = Array::default();
+        each(a, "iterator_to_array", preserve, |key, value| {
+            match key {
+                Some(key) => held.insert(offset(&key)?, value),
+                None => held.push(value),
+            }
+
+            Ok(())
+        })?;
+
+        Ok(Mixed::Array(held))
+    }),
+    ("iterator_count(array|object $iterator)", |a| {
+        let mut count = 0;
+        each(a, "iterator_count", false, |_, _| {
+            count += 1;
+
+            Ok(())
+        })?;
+
+        Ok(Mixed::Int(count))
+    }),
+    ("array_walk(array|object $array, callable $callback, mixed $arg=)", |a| walk(a, "array_walk", false)),
+    ("array_walk_recursive(array|object $array, callable $callback, mixed $arg=)", |a| {
+        walk(a, "array_walk_recursive", true)
+    }),
+    ("phpversion(?string $extension=)", |a| {
+        let loaded = super::given(a, 0).is_none_or(|name| ini::extension_loaded(&bytes(name)));
+        match constants::constant(b"PHP_VERSION") {
+            Some(Constant::Text(version)) if loaded => Ok(written(version.to_vec())),
+            _ => Ok(Mixed::Bool(false)),
+        }
+    }),
+    // A native program reads no configuration file, so none of its names is set.
+    ("get_cfg_var(string $option)", |_| Ok(Mixed::Bool(false))),
+    ("mb_encode_numericentity(string $string, array $map, ?string $encoding=, bool $hex=)", |a| {
+        let map = ranges(at(a, 1), "mb_encode_numericentity")?;
+        let encoding = super::given(a, 2).map(bytes);
+        let hex = a.get(3).is_some_and(Mixed::to_bool);
+        let text =
+            mbstring::mb_encode_numericentity(&bytes(at(a, 0)), &map, encoding.as_deref(), hex, &mut names::warn);
+
+        Ok(written(text.map_err(|error| value_refused(error.0))?))
+    }),
+    ("mb_decode_numericentity(string $string, array $map, ?string $encoding=)", |a| {
+        let map = ranges(at(a, 1), "mb_decode_numericentity")?;
+        let encoding = super::given(a, 2).map(bytes);
+        let text = mbstring::mb_decode_numericentity(&bytes(at(a, 0)), &map, encoding.as_deref(), &mut names::warn);
+
+        Ok(written(text.map_err(|error| value_refused(error.0))?))
+    }),
+    ("bcdiv(string $num1, string $num2, ?int $scale=)", |a| divided(a, bcmath::bcdiv)),
+    ("bcmod(string $num1, string $num2, ?int $scale=)", |a| divided(a, bcmath::bcmod)),
     ("is_a(mixed $object_or_class, string $class, bool $allow_string=)", |a| instance(a, true, false)),
     ("is_subclass_of(mixed $object_or_class, string $class, bool $allow_string=)", |a| instance(a, false, true)),
     ("class_implements(mixed $object_or_class, bool $autoload=)", |a| {
@@ -132,4 +196,118 @@ fn above(a: &[Mixed], function: &str, listed: fn(&[u8]) -> Vec<Vec<u8>>) -> Give
     }
 
     Ok(Mixed::Array(names_above))
+}
+
+/// Gives `take` each value of an array or of an object that iterates, with its key where `keyed`.
+fn each(
+    a: &[Mixed],
+    function: &str,
+    keyed: bool,
+    mut take: impl FnMut(Option<Mixed>, Mixed) -> Result<(), Refusal>,
+) -> Result<(), Refusal> {
+    let mut iterated = at(a, 0).clone();
+    if let Mixed::Array(array) = &iterated {
+        for (key, value) in array.iter() {
+            take(keyed.then(|| key_value(&key)), value)?;
+        }
+
+        return Ok(());
+    }
+    // An `IteratorAggregate` gives another, which can give another in turn.
+    while !names::has_method(&names::class_of(&iterated, b""), b"valid") {
+        if !names::has_method(&names::class_of(&iterated, b""), b"getIterator") {
+            let given = String::from_utf8_lossy(iterated.gettype()).into_owned();
+            let why = format!("{function}(): Argument #1 ($iterator) must be of type Traversable|array, {given} given");
+
+            return Err((b"TypeError", why));
+        }
+        iterated = asked(&iterated, "getIterator")?;
+    }
+    asked(&iterated, "rewind")?;
+    while asked(&iterated, "valid")?.to_bool() {
+        let value = asked(&iterated, "current")?;
+        let key = if keyed { Some(asked(&iterated, "key")?) } else { None };
+        take(key, value)?;
+        asked(&iterated, "next")?;
+    }
+
+    Ok(())
+}
+
+fn asked(object: &Mixed, method: &str) -> Given {
+    let callable = Array::list([object.clone(), written(method.as_bytes().to_vec())]);
+
+    call(&Mixed::Array(callable), Vec::new())
+}
+
+/// The key a value is as an array's offset.
+fn offset(value: &Mixed) -> Result<Key, Refusal> {
+    if matches!(value, Mixed::Array(_) | Mixed::Object(_)) {
+        let held = String::from_utf8_lossy(value.gettype()).into_owned();
+
+        return Err((b"TypeError", format!("Cannot access offset of type {held} on array")));
+    }
+
+    Ok(key(value))
+}
+
+/// PHP's `array_walk`, whose callback takes each value, its key, and the argument given.
+fn walk(a: &[Mixed], function: &str, deep: bool) -> Given {
+    let Mixed::Array(array) = at(a, 0) else {
+        return Err((b"Error", format!("{function}() of an object is not answered yet")));
+    };
+    for (key, value) in array.iter() {
+        if deep && matches!(value, Mixed::Array(_)) {
+            let mut deeper = a.to_vec();
+            if let Some(first) = deeper.first_mut() {
+                *first = value;
+            }
+            walk(&deeper, function, deep)?;
+            continue;
+        }
+        let mut arguments = vec![value, key_value(&key)];
+        arguments.extend(a.get(2).cloned());
+        call(at(a, 1), arguments)?;
+    }
+
+    Ok(Mixed::Bool(true))
+}
+
+/// The ranges of a numeric entity map: four numbers each.
+fn ranges(map: &Mixed, function: &str) -> Result<Vec<[u32; 4]>, Refusal> {
+    let map = array_of(map)?;
+    let refused = |why: &str| value_refused(format!("{function}(): Argument #2 ($map) {why}"));
+    if map.len() % 4 != 0 {
+        return Err(refused("must have a multiple of 4 elements"));
+    }
+    let mut numbers = Vec::with_capacity(map.len());
+    for (_, value) in map.iter() {
+        let whole = match &value {
+            Mixed::Array(_) | Mixed::Object(_) => false,
+            Mixed::String(text) => number::is_numeric(text),
+            _ => true,
+        };
+        if !whole {
+            return Err(refused("must only be composed of values of type int"));
+        }
+        numbers.push(int(&value) as u32);
+    }
+
+    Ok(numbers.as_chunks().0.to_vec())
+}
+
+fn value_refused(why: String) -> Refusal {
+    (b"ValueError", why)
+}
+
+type Divided = fn(&[u8], &[u8], i64) -> Result<Vec<u8>, bcmath::Refused>;
+
+fn divided(a: &[Mixed], by: Divided) -> Given {
+    let scale =
+        super::given(a, 2).map_or_else(|| number::intval(&ini::ini_get(b"bcmath.scale").unwrap_or_default(), 10), int);
+    match by(&bytes(at(a, 0)), &bytes(at(a, 1)), scale) {
+        Ok(text) => Ok(written(text)),
+        Err(bcmath::Refused::Value(why)) => Err(value_refused(why)),
+        Err(bcmath::Refused::ByZero(why)) => Err((b"DivisionByZeroError", why.to_owned())),
+    }
 }
