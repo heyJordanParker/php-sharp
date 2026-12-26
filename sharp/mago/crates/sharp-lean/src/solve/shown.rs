@@ -224,7 +224,7 @@ impl Shown {
             };
             let (constructor, bound) = match pattern.items() {
                 Some([constructor, bound @ ..]) => (constructor.name()?, bound),
-                None => (pattern.name()?, &[][..]),
+                _ => (pattern.name()?, &[][..]),
             };
             if decided(&tester(constructor, subject), known) == Some(true) {
                 let mut inner = scope.clone();

@@ -140,7 +140,7 @@ fn open_at(commands: &[Term]) -> Vec<&Term> {
 /// The steps of the first check on a first build.
 pub(crate) const BUILD_STEPS: u32 = 600_000;
 /// The steps of the last check: what 3 processor seconds at the slowest rate leave after the earlier rounds.
-pub(crate) const LAST_STEPS: u32 = 3_300_000;
+pub(crate) const LAST_STEPS: u32 = 1_800_000;
 /// The steps of the first check on a save.
 pub(crate) const SAVE_STEPS: u32 = 25_000;
 
@@ -182,7 +182,7 @@ pub(crate) fn ask(
     let save = u64::from(setting("SHARP_Z3_FIRST", SAVE_STEPS));
     let firsts: Vec<u32> = counts.iter().zip(firsts).flat_map(|(count, first)| vec![*first; *count]).collect();
     let mut long = Vec::new();
-    let short = setting("SHARP_Z3_SHORT", 1_000_000);
+    let short = setting("SHARP_Z3_SHORT", 1_500_000);
     let most = setting("SHARP_Z3_RLIMIT", LAST_STEPS);
     parts.context += spent() - before;
 
@@ -288,7 +288,7 @@ pub(crate) fn ask(
     let goals = counts
         .iter()
         .zip(&failing)
-        .map(|(count, failing)| {
+        .map(|(count, failing): (&usize, &Option<usize>)| {
             let case = failing.and_then(|at| written_cases.get(first + at));
             first += count;
             case.and_then(|case| printer.goal(&case.iter().cloned().collect::<Vec<_>>()))
