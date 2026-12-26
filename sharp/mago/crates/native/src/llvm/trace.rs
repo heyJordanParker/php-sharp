@@ -145,7 +145,7 @@ impl<'context> Traces<'context> {
             let mut rows: Vec<StructValue<'context>> = Vec::new();
             let mut last = None;
             if name == "Calls::traced" {
-                eprintln!("IR {}", declared.print_to_string().to_string());
+                eprintln!("IR {}", module.print_to_string().to_string());
             }
             for (offset, levels) in code.rows(*start, *length)? {
                 eprintln!("ROW {name} {offset} {levels:?}");
