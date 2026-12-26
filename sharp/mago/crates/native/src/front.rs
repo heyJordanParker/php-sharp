@@ -6761,7 +6761,10 @@ impl<'program, 'check> Front<'program, 'check> {
             }
             // A `List` of `int`s, `float`s, `bool`s or `string`s changes where it lies in the `List` that holds it.
             Expression::ArrayAccess(access)
-                if self.is_list(body, access.array) && self.holds_lists_of_values(body, access.array) =>
+                // Its index is read once more by a write that reads the value first, so it runs nothing.
+                if self.is_list(body, access.array)
+                    && self.holds_lists_of_values(body, access.array)
+                    && matches!(access.index.unparenthesized(), Expression::Literal(_) | Expression::ConstantAccess(_)) =>
             {
                 let outer = self.place(body, access.array)?;
                 let list = self.expression(body, access.array)?;
@@ -8805,9 +8808,7 @@ impl<'program, 'check> Front<'program, 'check> {
                 let element = self.element_of(body, access.array)?;
                 // A write that reads the element first works out the list's object and the index once.
                 let (place, list) = match self.place(body, access.array)? {
-                    mir::Place::Element(..) => {
-                        return self.refuse(target, "A compound write of a `List` in a `List`");
-                    }
+                    place @ mir::Place::Element(..) => (place, self.expression(body, access.array)?),
                     mir::Place::Local(local) => (mir::Place::Local(local), mir::Expression::Local(local)),
                     mir::Place::Field(object, class, field) => {
                         let kept = body.temporary(Type::Object);
