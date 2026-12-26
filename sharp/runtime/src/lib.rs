@@ -67,6 +67,7 @@ pub mod reflection {
 }
 pub mod resource;
 pub mod scan;
+pub mod secret;
 pub mod shared;
 pub mod signal;
 pub mod socket;

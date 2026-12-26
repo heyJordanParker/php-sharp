@@ -38,6 +38,7 @@ budget = []
 [dependencies]
 argon2 = { workspace = true }
 base64-simd = "0.8"
+chacha20 = { workspace = true }
 crc-fast = "1"
 foldhash = { workspace = true }
 hashbrown = { workspace = true }
@@ -47,6 +48,7 @@ md-5 = { workspace = true }
 memchr = { workspace = true }
 mimalloc = { workspace = true }
 rand = { workspace = true }
+ring = { workspace = true }
 sha2 = { workspace = true }
 unicode-normalization = { workspace = true }
 zmij = { workspace = true }
@@ -56,6 +58,7 @@ workspace-hack = { version = "0.1", path = "../mago/crates/workspace-hack" }
 # The Rust twin benches/theirs.rs times beside each of PHP's functions.
 [dev-dependencies]
 base64 = { workspace = true }
+chacha20poly1305 = { workspace = true }
 chrono = { workspace = true }
 csv = "1"
 crc32fast = "1.5"
