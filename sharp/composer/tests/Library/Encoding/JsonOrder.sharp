@@ -1,4 +1,4 @@
-namespace Demo;
+namespace Sharp.Tests.Encoding;
 
 public struct JsonOrder
 {
