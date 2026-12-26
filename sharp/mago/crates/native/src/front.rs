@@ -9264,7 +9264,35 @@ impl<'program, 'check> Front<'program, 'check> {
                 ));
             }
 
-            let called = mir::Expression::Runtime(builtin.symbol, builtin.returns, values);
+            // What PHP writes through a reference, `preg_match`'s `$matches`, is read once the call is made.
+            let matched = match builtin.symbol {
+                "sharp_preg_match_groups" => Some(("sharp_preg_matched", builtins::GROUPS)),
+                "sharp_preg_match_sets" => {
+                    // `PREG_SET_ORDER` is 2.
+                    if !matches!(values.pop(), Some(mir::Expression::Int(2))) {
+                        return self.refuse(expression, "`preg_match_all` in an order other than `PREG_SET_ORDER`");
+                    }
+                    Some(("sharp_preg_sets", builtins::SETS))
+                }
+                _ => None,
+            };
+            let called = match matched {
+                Some((taken, kind)) => {
+                    let Some(mir::Expression::Local(groups)) = values.pop() else {
+                        return self.refuse(expression, "A match that writes its groups into other than a local");
+                    };
+                    let held = body.temporary(builtin.returns);
+                    let found = mir::Expression::Runtime(builtin.symbol, builtin.returns, values);
+                    let taken = mir::Expression::Runtime(taken, kind, Vec::new());
+                    let kept = mir::Expression::Then(
+                        Box::new(mir::Expression::Assign(groups, Box::new(taken))),
+                        Box::new(mir::Expression::Local(held)),
+                    );
+
+                    mir::Expression::Then(Box::new(mir::Expression::Assign(held, Box::new(found))), Box::new(kept))
+                }
+                None => mir::Expression::Runtime(builtin.symbol, builtin.returns, values),
+            };
 
             if matches!(builtin.symbol, "sharp_json_encode" | "sharp_stored_value") {
                 return Ok(json_written(body, called, builtin.returns));

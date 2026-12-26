@@ -2732,6 +2732,50 @@ true false co
 a\.b\/c
 Regex.parse: "/(/" does not compile: Compilation failed: missing closing parenthesis at offset 1
 OUTPUT
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.Text.Regex;
+
+public class Commands
+{
+    public Commands(private Console console) {}
+
+    public void main()
+    {
+        const date = Regex.parse("/(?<year>\\d{4})-(\\d\\d)(-(\\d\\d))?/").unwrap();
+        this.show(date.match("on 2026-12 it ran"));
+        this.show(date.match("never"));
+        for (const groups of date.matchAll("2026-01-02 and 2027-03")) {
+            this.show(groups);
+        }
+        this.console.writeLine(`${date.matchAll("never").count()}`);
+    }
+
+    private void show(Map<int|string, string>? groups)
+    {
+        if (groups == null) {
+            this.console.writeLine("none");
+            return;
+        }
+        let line = "";
+        for (const [key, value] of groups) {
+            line += key is int number ? `${number}=${value};` : `'${key}'=${value};`;
+        }
+        this.console.writeLine(line);
+    }
+}
+SHARP
+"$sharp" --colors never debug native groups --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+./groups > groups.out
+diff - groups.out <<'OUTPUT'
+0=2026-12;'year'=2026;1=2026;2=12;
+none
+0=2026-01-02;'year'=2026;1=2026;2=01;3=-02;4=02;
+0=2027-03;'year'=2027;1=2027;2=03;
+0
+OUTPUT
 echo "The native program's regular expressions ran as expected."
 }
 
