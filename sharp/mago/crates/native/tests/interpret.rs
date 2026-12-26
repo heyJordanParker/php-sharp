@@ -7736,3 +7736,103 @@ echo $e->getSeverity(), ':', basename($e->getFile()), ':', $e->getLine(), \"\\n\
 
     Ok(())
 }
+
+/// A request that calls `exit` ends alone: its shutdown functions run, no `catch` and no `finally` sees it, and the
+/// server answers the next request.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_compiled_web_program_ends_only_the_request_that_calls_exit() -> Result<(), Box<dyn std::error::Error>> {
+    use std::io::BufRead;
+    use std::io::Read;
+    use std::io::Write;
+    use std::path::PathBuf;
+    use std::process::Command;
+    use std::process::Stdio;
+
+    use mago_native::link::System;
+
+    let source = b"<?php
+
+class Made
+{
+    public function last(string $folder): void
+    {
+        file_put_contents($folder . '/last', 'x', FILE_APPEND);
+    }
+
+    public static function named(mixed $one, string $folder): void
+    {
+        $one->last($folder);
+    }
+
+    public static function run(string $folder): int
+    {
+        if (!file_exists($folder . '/left')) {
+            file_put_contents($folder . '/left', '');
+            register_shutdown_function([new Made(), 'last'], $folder);
+            try {
+                exit('left');
+            } catch (Throwable $e) {
+                file_put_contents($folder . '/caught', '');
+            } finally {
+                file_put_contents($folder . '/finally', '');
+            }
+        }
+        self::named(new Made(), $folder);
+
+        return 0;
+    }
+}
+";
+    let folder = tempfile::tempdir()?;
+    let path = folder.path().as_os_str().as_encoded_bytes().to_vec();
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(path)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"run", 1)?;
+    let page = Statement::Respond(vec![Part::Value(Expression::Text(b"page".to_vec()))]);
+    let start = Function {
+        returns: None,
+        body: vec![Statement::Evaluate(call), page, Statement::Return(None)],
+        ..printing(Expression::Int(0))
+    };
+    functions.insert(0, start);
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    let settings = br#"{"listen": "127.0.0.1:0", "max-request-body-size": 1024, "max-request-headers-total-size": 8192,
+        "max-request-header-count": 100, "max-request-line-size": 4096, "keep-alive-timeout": 5,
+        "request-headers-timeout": 5, "min-request-body-data-rate": 240, "min-response-data-rate": 240,
+        "request-timeout": null, "shutdown-timeout": 5, "heap-hard-limit": null, "known-proxies": [],
+        "known-networks": [], "forward-limit": 1, "certificate": null}"#;
+
+    let libraries = PathBuf::from(std::env::var("SHARP_SYSTEM_LIBRARIES")?);
+    let system = if cfg!(target_os = "macos") { System::MacOs { sdk: libraries } } else { System::Musl { libraries } };
+    let object = folder.path().join("program.o");
+    let executable = folder.path().join("program");
+    mago_native::llvm::write_web_object(&program, settings, &object)?;
+    mago_native::link::link(&object, std::env::var("SHARP_WEB_ARCHIVE")?.as_ref(), None, &system, &executable)?;
+
+    let mut server = mago_database::process::spawn(Command::new(&executable).stdout(Stdio::piped()))?;
+    let mut said = std::io::BufReader::new(server.stdout.take().ok_or("the server has no output")?);
+    let mut listening = String::new();
+    said.read_line(&mut listening)?;
+    let address = listening.split_whitespace().last().ok_or("the server named no address")?;
+    let address = address.trim_start_matches("http://").trim_end_matches('/');
+    let mut answers = Vec::new();
+    for _ in 0..2 {
+        let mut connection = std::net::TcpStream::connect(address)?;
+        connection.set_read_timeout(Some(std::time::Duration::from_secs(10)))?;
+        connection.write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")?;
+        let mut answer = String::new();
+        connection.read_to_string(&mut answer)?;
+        answers.push(answer);
+    }
+    server.kill()?;
+    server.wait()?;
+
+    let pages: Vec<bool> = answers.iter().map(|answer| answer.contains("page")).collect();
+    assert!(answers.iter().all(|answer| answer.starts_with("HTTP/1.1 200")), "{answers:?}");
+    assert_eq!(pages, [false, true], "{answers:?}");
+    assert_eq!(std::fs::read_to_string(folder.path().join("last"))?, "xx");
+    assert!(!folder.path().join("caught").exists(), "a `catch` saw the `exit`");
+    assert!(!folder.path().join("finally").exists(), "a `finally` ran for the `exit`");
+
+    Ok(())
+}

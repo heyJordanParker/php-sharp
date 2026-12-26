@@ -6,6 +6,7 @@ use std::collections::VecDeque;
 use std::io::Write as _;
 
 use crate::console;
+use crate::ending;
 use crate::ini;
 use crate::mixed;
 use crate::mixed::Mixed;
@@ -218,9 +219,12 @@ pub fn load_class(name: &[u8]) {
     LOADING.with_borrow_mut(Vec::pop);
 }
 
-/// PHP's `exit`: writes a text, or takes a number as the status, runs the shutdown functions and ends the program.
-/// Inside a shutdown function it ends the run of them.
-pub fn exit(status: &Mixed) -> ! {
+/// PHP's `exit`: writes a text, or takes a number as the status.
+///
+/// It then ends the program, after its shutdown functions.
+/// A program that answers requests ends the request: it returns with what ends it on its way out, for the caller to
+/// leave with. Inside a shutdown function it ends the run of them.
+pub fn exit(status: &Mixed) {
     let code = match status {
         Mixed::String(_) | Mixed::Object(_) => {
             let text = mixed::text_of(status, &mut |_| {});
@@ -233,6 +237,11 @@ pub fn exit(status: &Mixed) -> ! {
     };
     if SHUTTING.get() {
         SHUTDOWN.with_borrow_mut(VecDeque::clear);
+    }
+    if ending::serving() {
+        ending::set_exiting(true);
+        crate::throw::raise_ending();
+        return;
     }
     sharp_shutdown();
     #[expect(clippy::exit, reason = "PHP's `exit` ends the program")]
@@ -261,4 +270,5 @@ pub extern "C" fn sharp_shutdown() {
     }
     // With standard output closed, there is nothing to tell it.
     let _ = std::io::stdout().flush();
+    SHUTTING.set(false);
 }

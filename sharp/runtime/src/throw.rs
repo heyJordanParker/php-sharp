@@ -124,6 +124,28 @@ pub extern "C" fn sharp_thrown() -> *const std::ffi::c_void {
     THROWN.replace(std::ptr::null())
 }
 
+/// The tag of what ends a request, which no type has and no `catch` and no `finally` sees.
+pub const ENDING: i64 = -1;
+
+/// Sends what ends the request out of the code that called `exit`.
+pub fn raise_ending() {
+    thread_local! {
+        /// The one object a thread ends its requests with. Its holders are more than any request takes.
+        static OBJECT: *const Exception = Box::into_raw(Box::new(Exception {
+            count: i64::MAX / 2,
+            table: std::ptr::null(),
+            word: 0,
+            kind: ENDING,
+            name: Text { bytes: b"Exit".as_ptr(), length: 4 },
+            message: value::Text::new(Vec::new()),
+            file: Text { bytes: b"".as_ptr(), length: 0 },
+            line: 0,
+            previous: std::ptr::null(),
+        }));
+    }
+    OBJECT.with(|object| sharp_raise(object.cast()));
+}
+
 /// Whether an exception is on its way out of a call by name.
 #[must_use]
 pub fn throwing() -> bool {
