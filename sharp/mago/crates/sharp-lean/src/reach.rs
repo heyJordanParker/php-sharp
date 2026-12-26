@@ -531,7 +531,12 @@ impl Reach {
     pub(crate) fn members(&self, interface: Word) -> Vec<Word> {
         let members = self.members.get(&self.class_key(interface)).into_iter().flatten();
 
-        members.copied().filter(|member| self.reaches(interface, member.as_bytes())).collect()
+        members
+            .copied()
+            .filter(|member| {
+                self.reaches(interface, member.as_bytes()) || self.is_abstract_property(interface, member.as_bytes())
+            })
+            .collect()
     }
 
     /// The files the laws of `file_id` reach, `file_id` included, or none when it states no law.
