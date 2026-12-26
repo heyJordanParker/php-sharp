@@ -10,12 +10,15 @@ use crate::classes::std_class;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
 use crate::mixed::key_of;
+use crate::names;
+use crate::names::Visibility;
 use crate::number;
 use crate::value::Key;
 use crate::value::Reference;
 use crate::value::Slot;
 use crate::value::Text;
 use crate::value::give_up;
+use crate::var;
 
 pub const HEX_TAG: u32 = 1;
 pub const HEX_AMP: u32 = 2;
@@ -38,9 +41,11 @@ pub enum JsonError {
     ControlCharacter = 3,
     Syntax = 4,
     Utf8 = 5,
+    Recursion = 6,
     InfOrNan = 7,
     UnsupportedType = 8,
     Utf16 = 10,
+    NonBackedEnum = 11,
 }
 
 impl JsonError {
@@ -50,6 +55,8 @@ impl JsonError {
         match self {
             JsonError::Depth => "Maximum stack depth exceeded",
             JsonError::UnsupportedType => "Type is not supported",
+            JsonError::Recursion => "Recursion detected",
+            JsonError::NonBackedEnum => "Non-backed enums have no default serialization",
             JsonError::ControlCharacter => "Control character error, possibly incorrectly encoded",
             JsonError::Syntax => "Syntax error",
             JsonError::Utf8 => "Malformed UTF-8 characters, possibly incorrectly encoded",
@@ -66,7 +73,15 @@ impl JsonError {
 /// Returns the error where PHP returns false, and for an object of a class compiled code describes none of.
 pub fn json_encode(value: &Mixed, flags: u32, depth: usize) -> Result<Vec<u8>, JsonError> {
     let indent = if flags & PRETTY_PRINT == 0 { 0 } else { 4 };
-    let mut encoder = Encoder { out: Vec::with_capacity(128), flags, indent, depth, level: 0, nonfinite_null: false };
+    let mut encoder = Encoder {
+        out: Vec::with_capacity(128),
+        flags,
+        indent,
+        depth,
+        level: 0,
+        nonfinite_null: false,
+        open: Vec::new(),
+    };
     encoder.value(value)?;
 
     Ok(encoder.out)
@@ -76,23 +91,10 @@ pub fn json_encode(value: &Mixed, flags: u32, depth: usize) -> Result<Vec<u8>, J
 /// nested value on its own line, `indent` spaces deeper than its parent, when `indent` is above 0.
 pub(crate) fn json_written(value: &Mixed, flags: u32, indent: usize) -> Result<Vec<u8>, JsonError> {
     let out = Vec::with_capacity(128);
-    let mut encoder = Encoder { out, flags, indent, depth: DEPTH, level: 0, nonfinite_null: true };
+    let mut encoder = Encoder { out, flags, indent, depth: DEPTH, level: 0, nonfinite_null: true, open: Vec::new() };
     encoder.value(value)?;
 
     Ok(encoder.out)
-}
-
-/// Whether `value` is an object, or holds one. Compiled code gives no class's properties to write it by yet.
-pub(crate) fn holds_object(value: &Mixed) -> bool {
-    match value {
-        Mixed::Object(object) => match std_class::properties(object).or_else(|| date_time::array(object)) {
-            Some(properties) => properties.iter().any(|(_, held)| holds_object(&held)),
-            None => object.described().is_none(),
-        },
-        Mixed::Array(array) => array.iter().any(|(_, held)| holds_object(&held)),
-        Mixed::Map(table) | Mixed::Set(table) => table.iter().any(|(_, slot)| holds_object(&Mixed::of_slot(slot))),
-        _ => false,
-    }
 }
 
 /// The first part of `value` JSON can't hold: null, a bool, an int, a finite float, a string, and a `List` or `Map`
@@ -154,6 +156,7 @@ pub(crate) fn json_text(value: &Mixed) -> Vec<u8> {
         depth: DEPTH,
         level: 0,
         nonfinite_null: true,
+        open: Vec::new(),
     };
     encoder.canonical(value);
 
@@ -350,6 +353,8 @@ struct Encoder {
     depth: usize,
     level: usize,
     nonfinite_null: bool,
+    /// The objects of PHP classes being written, which none of them is written inside again.
+    open: Vec<Reference>,
 }
 
 impl Encoder {
@@ -394,7 +399,7 @@ impl Encoder {
     }
 
     fn object_of(&mut self, object: &Reference) -> Result<(), JsonError> {
-        let Some(class) = object.described() else { return Err(JsonError::UnsupportedType) };
+        let Some(class) = object.described() else { return self.declared(object) };
         // SAFETY: compiled code writes `count` fields at `fields`, which are constants.
         let fields = unsafe { std::slice::from_raw_parts(class.fields, class.count) };
         let base = object.object().cast::<u8>();
@@ -445,6 +450,53 @@ impl Encoder {
         self.out.push(b'}');
 
         Ok(())
+    }
+
+    /// PHP's `json_encode` of an object of a PHP class: what its `jsonSerialize` gives, the value of a backed enum's
+    /// case, or its public properties.
+    fn declared(&mut self, object: &Reference) -> Result<(), JsonError> {
+        if self.open.iter().any(|held| held.same(object)) {
+            return Err(JsonError::Recursion);
+        }
+        self.open.push(object.clone());
+        let value = Mixed::Object(object.clone());
+        let written = self.open_object(object, &value);
+        self.open.pop();
+
+        written
+    }
+
+    fn open_object(&mut self, object: &Reference, value: &Mixed) -> Result<(), JsonError> {
+        if names::is_a(value, b"JsonSerializable") {
+            let class = names::class_of(value, b"");
+            let given = names::invoke_method(b"jsonSerialize", vec![value.clone()], &class);
+            // An object that gives itself writes its properties.
+            if !matches!(&given, Mixed::Object(same) if same.object() == object.object()) {
+                return self.value(&given);
+            }
+        }
+        let shape = var::shape(object);
+        if names::is_a(value, b"UnitEnum") {
+            let properties = shape.map_or_else(Vec::new, |shape| shape.properties);
+            // A native program's case holds no property the runtime reads, so it can't say what backs it.
+            if properties.is_empty() {
+                let _ = names::raise(b"Error", "json_encode() of an enum is not answered yet");
+
+                return Err(JsonError::UnsupportedType);
+            }
+            let backed = properties.into_iter().find(|held| held.name == b"value");
+
+            return backed.map_or(Err(JsonError::NonBackedEnum), |held| self.value(&held.value));
+        }
+        // A closure and a generator have no property to write.
+        let properties = shape.map_or_else(Vec::new, |shape| shape.properties);
+        let public: Vec<(Key, Mixed)> = properties
+            .into_iter()
+            .filter(|held| held.visibility == Visibility::Public)
+            .map(|held| (key_of(&Text::new(held.name)), held.value))
+            .collect();
+
+        self.entries(false, public.len(), public.into_iter())
     }
 
     /// Starts the member of a JSON object under `key`.
