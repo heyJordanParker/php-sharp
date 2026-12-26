@@ -60,6 +60,35 @@ type Field<'lowering> = (Vec<u8>, &'lowering [u8], Vec<u8>, &'lowering TUnion);
 type Stored<'lowering> = (&'lowering [u8], Vec<u8>, &'lowering PropertyMetadata);
 
 impl<'lowering> Lowering<'lowering, '_> {
+    /// `[$tag, $name, $table, [[$name, $class], …]]` of a class whose table a family of classes shares: the tag's
+    /// column, the name the class's own rows have there, or null for one no row is read as, the class that names the
+    /// table, and each class a row of the class may be read as. Null for a class with a table of its own.
+    fn family(&mut self, line: u32, class: &'lowering ClassLikeMetadata, table: &'lowering ClassLikeMetadata) -> u32 {
+        let codebase = self.types.codebase();
+        let Some(tag) = table.tag_key(codebase) else {
+            return self.zval(line, sharp_value::SHARP_NULL, |_| {});
+        };
+        let rows = codebase.row_classes(class);
+        let tag = self.string(0, line, tag);
+        let own = match rows.iter().find(|(_, row)| row.name == class.name) {
+            Some((name, _)) => self.string(0, line, name),
+            None => self.zval(line, sharp_value::SHARP_NULL, |_| {}),
+        };
+        let table = self.class_name(line, table.original_name.as_bytes());
+        let rows: Vec<u32> = rows
+            .into_iter()
+            .map(|(name, row)| {
+                let name = self.string(0, line, name);
+                let row = self.class_name(line, row.original_name.as_bytes());
+
+                self.list_value(line, &[name, row])
+            })
+            .collect();
+        let rows = self.list_value(line, &rows);
+
+        self.list_value(line, &[tag, own, table, rows])
+    }
+
     /// The hidden static methods of an entity, the class being lowered with `members`, none for a class with no
     /// `[Table]`. `public static function __sharpMapping(): array` gives `EntityModel.mappingOf` its table, columns,
     /// relations and lists, the property no column holds, and whether a row alone gives a later save
@@ -68,6 +97,9 @@ impl<'lowering> Lowering<'lowering, '_> {
     pub(super) fn entity_mapping(&mut self, span: Span, members: &Sequence<ClassLikeMember>) -> Vec<u32> {
         let codebase = self.types.codebase();
         let Some(class) = codebase.get_class_like(word(self.class)) else {
+            return Vec::new();
+        };
+        let Some(table_class) = codebase.table_class(class) else {
             return Vec::new();
         };
         let Some(table) = self.entity_table(class) else {
@@ -81,7 +113,7 @@ impl<'lowering> Lowering<'lowering, '_> {
         let mut references = Vec::new();
         let mut lists = Vec::new();
         let mut unstored = None;
-        let primary = self.primary_key(class);
+        let primary = self.primary_key(table_class);
         for (declaring, name, property) in self.stored_properties(class) {
             let Some(declared) = property.type_metadata.as_ref().map(|metadata| &metadata.type_union) else {
                 continue;
@@ -173,7 +205,8 @@ impl<'lowering> Lowering<'lowering, '_> {
         let lists = self.list_value(line, &lists);
         let (row, takes_promoted) = self.row_function(span, class, members, &stored);
         let lazy = self.boolean(line, takes_promoted && !hooked);
-        let mapping = self.list_value(line, &[table, columns, references, lists, unstored, lazy]);
+        let family = self.family(line, class, table_class);
+        let mapping = self.list_value(line, &[table, columns, references, lists, unstored, lazy, family]);
         let statements = [self.node(SHARP_AST_RETURN, 0, line, &[mapping])];
         let parameters = self.node(SHARP_AST_PARAM_LIST, 0, line, &[]);
         let body = self.node(SHARP_AST_STMT_LIST, 0, line, &statements);
@@ -239,7 +272,11 @@ impl<'lowering> Lowering<'lowering, '_> {
         }
 
         let mut statements = Vec::new();
-        if let Some(missing) = missing {
+        if class.flags.is_abstract() {
+            // No row is read as an abstract class, so its row function makes no object.
+            let null = self.zval(line, sharp_value::SHARP_NULL, |_| {});
+            statements.push(self.node(SHARP_AST_RETURN, 0, line, &[null]));
+        } else if let Some(missing) = missing {
             let message = format!(
                 "{}: the constructor parameter {} is no stored property, so a row has no value for it.",
                 class.original_name.to_string().replace('\\', "."),
@@ -362,8 +399,11 @@ impl<'lowering> Lowering<'lowering, '_> {
         self.types.codebase().attribute_text(attribute, 0, name).map(<[u8]>::to_vec)
     }
 
-    fn entity_table(&self, class: &ClassLikeMetadata) -> Option<Vec<u8>> {
-        self.attribute_argument(&class.attributes, ENTITY_TABLE, b"name")
+    /// The table that holds the rows of `class`.
+    fn entity_table(&self, class: &'lowering ClassLikeMetadata) -> Option<Vec<u8>> {
+        let table = self.types.codebase().table_class(class)?;
+
+        self.attribute_argument(&table.attributes, ENTITY_TABLE, b"name")
     }
 
     /// The properties `[PrimaryKey]` names.

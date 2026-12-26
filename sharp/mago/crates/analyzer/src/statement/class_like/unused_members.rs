@@ -34,7 +34,6 @@ use mago_codex::symbol::SymbolIdentifier;
 use mago_codex::visibility::Visibility;
 use mago_database::file::FileId;
 use mago_names::DYNAMICALLY_ACCESSED;
-use mago_names::ENTITY_TABLE;
 use mago_names::EXPORT;
 use mago_names::PROGRAM_ENTRY;
 use mago_names::display_sharp_member;
@@ -502,7 +501,7 @@ pub fn check_write_only_properties(
 
 /// Whether `property` is a column of the entity `class`, which the database reads and fills, spec section 25.
 fn is_column(codebase: &CodebaseMetadata, class: &ClassLikeMetadata, property: &PropertyMetadata) -> bool {
-    !property.flags.is_field() && !property.flags.is_static() && class.has_attribute(codebase, word(ENTITY_TABLE))
+    !property.flags.is_field() && !property.flags.is_static() && codebase.table_class(class).is_some()
 }
 
 /// Checks if a member (property or method) is referenced anywhere in the codebase.
@@ -1116,6 +1115,8 @@ pub fn unused_classes(
             || !class.flags.is_project()
             || class.flags.is_module()
             || class.flags.is_enum_case_class()
+            // A query makes each class below a table's class from its row.
+            || codebase.table_class(class).is_some_and(|table| table.name != class.name)
             || class.direct_parent_class.iter().chain(&class.direct_parent_interfaces).any(|parent| {
                 codebase
                     .get_class_like(*parent)
