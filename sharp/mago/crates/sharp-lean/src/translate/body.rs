@@ -134,30 +134,46 @@ fn lifted_arguments(
     reads: &[(String, String)],
 ) -> (String, String, Vec<(String, String)>, Vec<String>) {
     let element = "«$element»".to_owned();
-    body = body.replace(parameter, &element);
-    let mut reads: Vec<&(String, String)> = reads.iter().filter(|(term, _)| !term.contains(parameter)).collect();
+    body = renamed(&body, parameter, &element);
+    let mut reads: Vec<&(String, String)> = reads.iter().filter(|(term, _)| renamed(term, parameter, "") == *term).collect();
     reads.sort_by_key(|(term, _)| std::cmp::Reverse(term.len()));
 
     let mut values: Vec<(String, String)> = Vec::new();
     for (term, sort) in reads {
-        if body.contains(term.as_str()) && locals.iter().any(|(local, _)| term.contains(local.as_str())) {
+        if body.contains(term.as_str()) && locals.iter().any(|(local, _)| renamed(term, local, "") != *term) {
             body = body.replace(term.as_str(), &format!("«$read{}»", values.len()));
             values.push((term.clone(), sort.clone()));
         }
     }
-    values.extend(locals.iter().filter(|(local, _)| body.contains(local.as_str())).cloned());
+    values.extend(locals.iter().filter(|(local, _)| renamed(&body, local, "") != body).cloned());
 
     let mut parameters = Vec::new();
     let mut passed = Vec::new();
     for (place, (value, sort)) in values.into_iter().enumerate() {
         let name = format!("«$captured{place}»");
         let held = if value.starts_with('(') { format!("«$read{place}»") } else { value.clone() };
-        body = body.replace(held.as_str(), &name);
+        body = if value.starts_with('(') { body.replace(held.as_str(), &name) } else { renamed(&body, &held, &name) };
         parameters.push((name, sort));
         passed.push(value);
     }
 
     (body, element, parameters, passed)
+}
+
+/// `text` with each read of the local `name` written `to`: a name a `.` stands beside is a part of a longer one.
+fn renamed(text: &str, name: &str, to: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find(name) {
+        let (before, after) = (&rest[..at], &rest[at + name.len()..]);
+        let part = before.ends_with('.') || after.starts_with('.');
+        out.push_str(before);
+        out.push_str(if part { name } else { to });
+        rest = after;
+    }
+    out.push_str(rest);
+
+    out
 }
 
 /// One branch of a choice: its statements, the last of which gives the branch's value.
