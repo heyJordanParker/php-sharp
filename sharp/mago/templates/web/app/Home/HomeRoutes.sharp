@@ -1,7 +1,6 @@
 namespace App.Home;
 
 import Sharp.Net.HttpContext;
-import Sharp.Net.HttpResponse;
 import Sharp.Net.RoutePath;
 import Sharp.Net.Routes;
 
@@ -9,8 +8,6 @@ public static class HomeRoutes
 {
     public static void map(HttpContext context)
     {
-        new Routes(context).get(new RoutePath<HomeRoute>("/"), (HttpContext c, HomeRoute route) => HttpResponse.html(
-            new HomePage(title: "{{name}}"),
-        ));
+        new Routes(context).get(new RoutePath<HomeRoute>("/"), (HomeRoute route) => new HomePage(title: "{{name}}"));
     }
 }

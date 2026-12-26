@@ -3146,13 +3146,18 @@ import Sharp.Net.Routes;
 
 public class Web
 {
+    public Web(private HttpContext context) {}
+
     public void main(HttpContext context)
     {
         new Routes(context).group("/orders", this.filter, (Routes orders) => orders.get(
             new RoutePath<OrderRoute>("/orders/{id}"),
-            (HttpContext c, OrderRoute route) => HttpResponse.text(`handler: ${c.endpoint?.pattern ?? "none"}`),
+            this.show,
         ));
     }
+
+    private HttpResponse show(OrderRoute route) =>
+        HttpResponse.text(`handler: ${this.context.endpoint?.pattern ?? "none"}`);
 
     private async HttpResponse filter(HttpContext context, Function<Async<HttpResponse>(HttpContext)> next)
     {

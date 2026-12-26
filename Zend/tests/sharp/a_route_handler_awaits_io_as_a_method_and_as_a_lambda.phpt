@@ -46,14 +46,13 @@ SHARP,
 namespace App;
 
 import Sharp.Net.Http;
-import Sharp.Net.HttpContext;
 import Sharp.Net.HttpResponse;
 
 public class Profiles
 {
     public Profiles(private Http http) {}
 
-    internal async HttpResponse show(HttpContext context, ProfileRoute route)
+    internal async HttpResponse show(ProfileRoute route)
     {
         const response = await this.http.get("/users/" + route.id);
 
@@ -76,7 +75,7 @@ public class Web
     {
         new Routes(context)
             .get(Paths.profile, this.profiles.show)
-            .get(Paths.card, (HttpContext c, ProfileRoute route) => this.profiles.show(c, route));
+            .get(Paths.card, (ProfileRoute route) => this.profiles.show(route));
     }
 }
 

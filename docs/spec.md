@@ -9673,7 +9673,7 @@ public class Authorize
 }
 public class Orders
 {
-    public HttpResponse show(HttpContext context, OrderRoute route) => HttpResponse.json(new OrderSummary(route.id, "widget"));
+    public OrderSummary show(OrderRoute route) => new OrderSummary(route.id, "widget");
 }
 public struct OrderSummary
 {
@@ -9691,7 +9691,7 @@ public void main(HttpContext context)
     new Routes(context)
         .group("/orders", this.authorize.check, (Routes orders) => orders
             .get(Paths.order, this.orders.show))
-        .get(Paths.health, (HttpContext c, HealthRoute route) => HttpResponse.text("ok"));
+        .get(Paths.health, (HealthRoute route) => HttpResponse.text("ok"));
 }
 
 public struct OrderRoute
@@ -9707,7 +9707,9 @@ public static class Paths
 }
 ```
 
-**Handlers and filters may be `async`.** The matched route's handler runs after `main` returns, not inside the `get` call: the server runs the matched route's groups' filters outermost first, then its handler, and awaits each, so `public async HttpResponse show(HttpContext context, OrderRoute route)` may await I/O. A filter's `next` is `Function<Async<HttpResponse>(HttpContext)>`, which the filter awaits, as `this.authorize.check` does above. A sync handler or filter stays sync, and the server awaits it as a call that completes at once.
+**A handler takes its route alone, and what it gives is the answer.** A route's handler is `(TRoute) => T`, so `OrderDesk.find(OrderRoute order)` is a handler as any method is, and names nothing of HTTP. A view, a `Sharp.Text.Component`, is HTML. Another value is JSON. A `void` method answers 204. `Sharp.Net.Created<T>(value, location)` answers 201 with the value as JSON and `location` in `Location`. `Sharp.Net.FileContent(bytes, contentType, downloadName)` answers the file, and with a `downloadName` the browser saves it under that name. An `HttpResponse` is sent as it is, as a redirect. `Result.Ok` answers its value by these rules, and `Result.Err` answers `application/problem+json`, RFC 9457, whose `title` is the error's `message`, with the error's `status` when it is a `Sharp.Net.StatusError`, and else 400. A handler that reads the request takes `HttpContext` in its class's constructor. A handler that takes `HttpContext` as a parameter is a compile error that names the method to write. Filters and `fallback` still take the context and give an `HttpResponse`.
+
+**Handlers and filters may be `async`.** The matched route's handler runs after `main` returns, not inside the `get` call: the server runs the matched route's groups' filters outermost first, then its handler, and awaits each, so `public async Order find(OrderRoute route)` may await I/O. A filter's `next` is `Function<Async<HttpResponse>(HttpContext)>`, which the filter awaits, as `this.authorize.check` does above. A sync handler or filter stays sync, and the server awaits it as a call that completes at once.
 
 **A route's path is declared once, as a `RoutePath<TRoute>`.** Its constructor takes the route's pattern, a whole path from `/` whose `{name}` segments each name a field of `TRoute`. `Routes.get`, `post`, `put`, `patch` and `delete` take it in place of a pattern string, so the value that registers a route also builds a link to it, and a redirect or a form never writes the route's path by hand. A group no longer joins its prefix to a route's pattern: a route inside `group("/orders", …)` is declared as `/orders/{id}`.
 
