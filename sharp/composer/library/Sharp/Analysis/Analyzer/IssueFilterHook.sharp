@@ -1,8 +1,0 @@
-namespace Sharp.Analysis.Analyzer;
-
-public interface IssueFilterHook
-{
-    List<string> codes { get; }
-
-    IssueFilterDecision filterIssue(IssueFilterContext context);
-}

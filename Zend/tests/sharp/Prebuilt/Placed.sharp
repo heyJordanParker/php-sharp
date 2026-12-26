@@ -1,3 +1,0 @@
-namespace Prebuilt;
-
-public event Placed(string sku, int count);
