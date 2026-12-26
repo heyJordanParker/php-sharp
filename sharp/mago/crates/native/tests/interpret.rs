@@ -5679,6 +5679,9 @@ class Deep
             ++$shared["c"];
         };
         $other();
+        $mail = ["p" => [["to" => []]]];
+        $mail["p"][]["to"][]["email"] = $text;
+        array_shift($deep->seen["a"]);
         $nothing = null;
         $word = "word";
         $asked = [
@@ -5697,7 +5700,7 @@ class Deep
         $local[0][] = 2;
         $local[1][0] = $local;
 
-        return $text . json_encode($shared) . json_encode($asked) . $kept . json_encode($counts) . json_encode($deep->seen) . json_encode(self::$made) . json_encode($copy) . json_encode($local);
+        return json_encode($mail) . $text . json_encode($shared) . json_encode($asked) . $kept . json_encode($counts) . json_encode($deep->seen) . json_encode(self::$made) . json_encode($copy) . json_encode($local);
     }
 
     public static function start(string $text): int
@@ -5715,8 +5718,8 @@ class Deep
 
     let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
     let said = concat!(
-        r#"XbZ  7{"a":{"n":2},"c":4}[true,false,false,false,true,false,true,false,false,false]made{"a":11,"b":1}"#,
-        r#"{"a":["one","two","one"],"keys":["b","c","c"],"b":{"c":[]},"once":{"y":"first"},"#,
+        r#"{"p":[{"to":[]},{"to":[{"email":"XbZ  7"}]}]}XbZ  7{"a":{"n":2},"c":4}[true,false,false,false,true,false,true,false,false,false]made{"a":11,"b":1}"#,
+        r#"{"a":["two","one"],"keys":["b","c","c"],"b":{"c":[]},"once":{"y":"first"},"#,
         r#""n":{"x":5},"kept":{"k":"made"}}"#,
         r#"{"list":[1]}[[1]][[1,2],[[[1,2]]]]"#,
     );

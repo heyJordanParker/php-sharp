@@ -78,6 +78,32 @@ fn levels<'write, 'arena>(
     steady(held).then_some((levels, key))
 }
 
+/// The append nearest the variable or property that an entry is written inside, with the keys written inside it, the
+/// outermost first. None for a key is an append.
+fn appended_on_the_way<'write, 'arena>(
+    target: &'write Expression<'arena>,
+) -> Option<(&'write Expression<'arena>, Vec<Option<&'write Expression<'arena>>>)> {
+    let mut held = target;
+    let mut steps = Vec::new();
+    let mut found = None;
+    loop {
+        let (array, key) = match held {
+            Expression::ArrayAccess(access) => (access.array, Some(access.index)),
+            Expression::ArrayAppend(append) => (append.array, None),
+            _ => return found,
+        };
+        if key.is_none() && !steps.is_empty() {
+            found = Some((held, steps.clone()));
+        }
+        // A key that runs code would run out of its order.
+        if key.is_some_and(|key| !matches!(key, Expression::Literal(_) | Expression::Variable(_))) {
+            return found;
+        }
+        steps.push(key);
+        held = array;
+    }
+}
+
 /// Whether naming the variable or property runs no code.
 fn steady(root: &Expression<'_>) -> bool {
     match root {
@@ -96,6 +122,17 @@ impl Front<'_> {
         expression: &Expression<'_>,
     ) -> Result<mir::Statement, Unsupported> {
         // A text's writes reach any depth by themselves.
+        if let Expression::Assignment(assignment) = expression
+            && assignment.operator.is_assign()
+            && !self.script
+            && appended_on_the_way(assignment.lhs).is_some()
+        {
+            let value = self.value_of(body, assignment.rhs, Type::Mixed)?;
+            let mut ran = Vec::new();
+            self.written_to(body, assignment.lhs, value, &mut ran)?;
+
+            return Ok(mir::Statement::If { condition: mir::Expression::Bool(true), then: ran, otherwise: Vec::new() });
+        }
         let Some(write) = nested(expression).filter(|_| !self.script) else {
             return self.effect(body, expression);
         };
@@ -162,6 +199,65 @@ impl Front<'_> {
         ran.push(mir::Statement::If { condition, then: within, otherwise: Vec::new() });
 
         Ok(Some(mir::Statement::If { condition: mir::Expression::Bool(true), then: ran, otherwise: Vec::new() }))
+    }
+
+    /// Writes a value to an entry that other entries hold, or that an append on the way makes. False for any other
+    /// target.
+    pub(super) fn written_nested(
+        &mut self,
+        body: &mut Body,
+        target: &Expression<'_>,
+        value: mir::Expression,
+        written: &mut Vec<mir::Statement>,
+    ) -> Result<bool, Unsupported> {
+        if self.script {
+            return Ok(false);
+        }
+        // What an append makes is new, so it is built whole and then appended.
+        if let Some((append, steps)) = appended_on_the_way(target) {
+            let mut built = value;
+            for step in steps {
+                let array = body.temporary((Type::Array, None));
+                written.push(mir::Statement::Set(array, mir::Expression::ArrayOf(Vec::new())));
+                let place = mir::Place::Local(array);
+                written.push(match step {
+                    Some(key) => {
+                        let key = self.value_of(body, key, Type::Mixed)?;
+                        mir::Statement::ArraySet(place, key, built)
+                    }
+                    None => mir::Statement::ArrayPush(place, built),
+                });
+                built = boxed(Type::Array, mir::Expression::Local(array));
+            }
+            self.written_to(body, append, built, written)?;
+
+            return Ok(true);
+        }
+        let array = match target {
+            Expression::ArrayAccess(access) => access.array,
+            Expression::ArrayAppend(append) => append.array,
+            _ => return Ok(false),
+        };
+        // An array already taken into a local is written as any local is.
+        let found = levels(target).filter(|_| !body.held.contains_key(&assign::place_of(array)));
+        let Some((levels, key)) = found.filter(|(levels, _)| !levels.is_empty()) else {
+            return Ok(false);
+        };
+        let local = body.temporary((Type::Mixed, None));
+        written.push(mir::Statement::Set(local, value));
+        let keys = levels.iter().map(|level| level.2).chain(key);
+        let mut held = self.held_first(body, keys, written)?;
+        let taken = self.take(body, &levels, written, &mut held)?;
+        self.empty(body, &taken, written)?;
+        let place = self.array_place(body, array)?;
+        let key = key.map(|key| self.value_of(body, key, Type::Mixed)).transpose()?;
+        written.push(self.entry_written(body, place, key, mir::Expression::Local(local)));
+        self.put_back(body, taken, written);
+        for place in held {
+            body.held.remove(&place);
+        }
+
+        Ok(true)
     }
 
     /// Runs each part that is no literal into a local, once.
