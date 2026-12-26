@@ -192,14 +192,12 @@ pub fn lower(
     };
     // The first function may be asked for by its class's last part, when one class has it.
     let by_last = || front.classes.iter().position(|declared| declared.name.eq_ignore_ascii_case(class));
-    let Some(class) = front.class_named(class).or_else(by_last) else {
+    let by_shown =
+        || front.classes.iter().position(|declared| guarded::shown(declared.full).eq_ignore_ascii_case(class));
+    let Some(class) = front.class_named(class).or_else(by_shown).or_else(by_last) else {
         return Err(Unsupported { file: String::new(), offset: 0, construct: "A class that no file declares" });
     };
     front.called.push((class, method.to_vec(), class));
-    // Each declaration of a late name can be the one that runs, and each is found by its name.
-    if !front.late.is_empty() {
-        (front.runs_text, front.raises, front.reflects) = (true, true, true);
-    }
     front.program(Vec::new())
 }
 
