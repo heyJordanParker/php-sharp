@@ -36,6 +36,18 @@ fn fgets_reads_lines_longer_than_a_chunk() {
 }
 
 #[test]
+fn fread_reads_the_length_asked_of_a_file_longer_than_a_chunk() {
+    let Some(mut file) = tmpfile() else {
+        panic!("a temporary file opens");
+    };
+    assert_eq!(file.fwrite(&vec![b'a'; 30_000]), Some(30_000));
+    assert!(file.rewind());
+    assert_eq!(file.fread(20_000).len(), 20_000);
+    assert_eq!(file.fread(20_000).len(), 10_000);
+    assert!(file.feof());
+}
+
+#[test]
 fn fopen_answers_none_for_a_file_that_is_not_there() {
     let mut said = Vec::new();
     assert!(fopen(b"/no/such/file", b"r", &mut |message| said.push(message.to_owned())).is_none());
