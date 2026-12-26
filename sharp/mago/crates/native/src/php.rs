@@ -80,6 +80,7 @@ mod lambda;
 mod library;
 mod magic;
 mod matching;
+mod missing;
 mod nested;
 pub(crate) mod operators;
 mod parameters;
@@ -1102,15 +1103,9 @@ impl<'program> Front<'program> {
             Some(Hint::Self_(_) | Hint::Static(_)) => return Ok((Type::Object, Some(self.class))),
             Some(Hint::Identifier(name)) if is_closure(name.value()) => Type::Mixed,
             Some(Hint::Identifier(name)) => match self.class_at(name) {
-                Some(class) => return Ok((Type::Object, Some(class))),
-                // A text names classes PHP has of its own, such as `Generator`.
-                None if classes::is_std_class(name.value())
-                    || classes::is_runtime_type(name.value())
-                    || self.script =>
-                {
-                    Type::Mixed
-                }
-                None => return self.refuse(node, "A class that no file declares"),
+                Some(class) if self.unloadable(class).is_none() => return Ok((Type::Object, Some(class))),
+                // A type may name a class no program loads, which the value it holds is checked against.
+                _ => Type::Mixed,
             },
             None | Some(Hint::Mixed(_) | Hint::Never(_)) => Type::Mixed,
             Some(hint) if is_checked(hint) => Type::Mixed,
@@ -1122,7 +1117,10 @@ impl<'program> Front<'program> {
 
     /// The check of a declared type that a value of any type runs, none where the type takes any value.
     fn check_of(&self, hint: Option<&Hint<'_>>) -> Option<u64> {
-        let hint = hint.filter(|hint| is_checked(hint))?;
+        let hint = hint.filter(|hint| match hint {
+            Hint::Identifier(name) if self.class_at(name).is_none_or(|class| self.unloadable(class).is_some()) => true,
+            _ => is_checked(hint),
+        })?;
 
         mask(hint).map(|mask| mask | self.classes[self.text].strict)
     }
@@ -1907,6 +1905,9 @@ impl<'program> Front<'program> {
         if name == VALUE_OF_CASE || name == NAME_OF_CASE {
             return self.case_word(class, name);
         }
+        if let Some(missing) = self.unloadable(class) {
+            return self.never_loaded(class, name, missing);
+        }
         let constructor = name.eq_ignore_ascii_case(CONSTRUCTOR);
         let Some(method) = self.find_method(class, name) else {
             return Err(self.unsupported("A call of a method the class does not declare"));
@@ -2441,6 +2442,10 @@ impl<'program> Front<'program> {
             for class in &named {
                 types.extend(self.tags(*class)?);
             }
+            // No tags would take every exception.
+            if named.is_empty() {
+                types.push(u64::MAX);
+            }
             if named.iter().any(|class| self.classes[*class].full == b"Throwable") {
                 types.clear();
             }
@@ -2501,7 +2506,8 @@ impl<'program> Front<'program> {
                     named.push(class);
                     Ok(())
                 }
-                None => self.refuse(hint, "A class that no file declares"),
+                // No exception is of a class no file declares.
+                None => Ok(()),
             },
             _ => self.refuse(hint, "A `catch` of this type"),
         }
@@ -3504,6 +3510,11 @@ impl<'program> Front<'program> {
         if let Some(called) = self.foreign_static(body, expression)? {
             return Ok(called);
         }
+        if let Expression::Call(Call::StaticMethod(call)) = expression
+            && let Some(thrown) = self.missing(call.class)?
+        {
+            return Ok((thrown, Some((Type::Mixed, None))));
+        }
         // `parent::` runs the parent's method on this object, whatever the object's class declares.
         let mut above = false;
         let (receiver, class, selector, list) = match expression {
@@ -3787,6 +3798,9 @@ impl<'program> Front<'program> {
         }
         if let Some(called) = self.foreign_new(body, new)? {
             return Ok(called);
+        }
+        if let Some(thrown) = self.missing(new.class)? {
+            return Ok((thrown, Type::Mixed));
         }
         let class = self.class_of_name(new.class)?;
         if self.classes[class].class.is_some_and(|node| node.modifiers.iter().any(Modifier::is_abstract)) {

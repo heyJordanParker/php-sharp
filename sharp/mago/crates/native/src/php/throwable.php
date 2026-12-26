@@ -148,6 +148,15 @@ class ReflectionException extends Exception {}
 
 final class FiberError extends Error {}
 
+// What `new` and `::` of a class no file declares run.
+final class SharpMissing
+{
+    public static function of(string $class): void
+    {
+        throw new Error('Class "' . $class . '" not found');
+    }
+}
+
 // What a read of a typed property nothing was written to runs.
 final class SharpUninitialized
 {
