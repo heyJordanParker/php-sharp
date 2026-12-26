@@ -22,6 +22,7 @@ thread_local! {
     static PLACES: RefCell<HashMap<Vec<u8>, usize>> = RefCell::default();
     static GLOBALS: RefCell<Vec<Global>> = RefCell::default();
     static IN_FUNCTION: Cell<bool> = const { Cell::new(true) };
+    static COPIED: RefCell<Vec<Copied>> = const { RefCell::new(Vec::new()) };
 }
 
 /// Where the table has a global's value.
@@ -204,17 +205,70 @@ fn first_of(name: &[u8]) -> Mixed {
     Mixed::Array(held)
 }
 
+/// A compiled class's statics as one request has them: the object the program holds them in, and the request's copy.
+struct Copied(*const u8, *mut u8);
+
+impl Drop for Copied {
+    fn drop(&mut self) {
+        // SAFETY: the copy is a compiled object: its count, then its table, whose first entry frees it and what it holds.
+        unsafe {
+            let count = self.1.cast::<i64>();
+            count.write(count.read() - 1);
+            if count.read() == 0 {
+                let table = self.1.add(8).cast::<*const unsafe extern "C" fn(*mut u8)>().read();
+                table.read()(self.1);
+            }
+        }
+    }
+}
+
+/// The running request's copy of the statics the program holds at `held`, which starts as that object does.
+///
+/// # Safety
+///
+/// `held` is an object of `size` bytes that no code writes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_statics(held: *const u8, size: usize) -> *mut u8 {
+    if let Some(copy) = COPIED.with_borrow(|copied| copied.iter().find(|one| one.0 == held).map(|one| one.1)) {
+        return copy;
+    }
+    // SAFETY: an allocation of the object's size, which its table frees, and the caller's contract above.
+    let copy = unsafe {
+        // What a web program's compiled code frees is counted against its memory budget.
+        #[cfg(feature = "budget")]
+        let copy = crate::budget::sharp_budget_calloc(1, size).cast::<u8>();
+        #[cfg(not(feature = "budget"))]
+        let copy = libc::calloc(1, size).cast::<u8>();
+        if copy.is_null() {
+            crate::throw::sharp_out_of_memory();
+        }
+        copy.copy_from_nonoverlapping(held, size);
+        copy.cast::<i64>().write(1);
+
+        copy
+    };
+    COPIED.with_borrow_mut(|copied| copied.push(Copied(held, copy)));
+
+    copy
+}
+
 /// The values the statics and globals of one request hold. The places of the globals' names are the code's.
 pub struct Statics {
     held: HashMap<Vec<u8>, Shared>,
     globals: Vec<Global>,
     in_function: bool,
+    copied: Vec<Copied>,
 }
 
 /// Takes the running request's values off the thread.
 #[must_use]
 pub fn take() -> Statics {
-    Statics { held: HELD.take(), globals: GLOBALS.take(), in_function: IN_FUNCTION.replace(true) }
+    Statics {
+        held: HELD.take(),
+        globals: GLOBALS.take(),
+        in_function: IN_FUNCTION.replace(true),
+        copied: COPIED.take(),
+    }
 }
 
 /// Gives the thread the values of the request that runs again.
@@ -222,6 +276,7 @@ pub fn put(statics: Statics) {
     HELD.set(statics.held);
     GLOBALS.set(statics.globals);
     IN_FUNCTION.set(statics.in_function);
+    COPIED.set(statics.copied);
 }
 
 /// Lets go of every value, as PHP does when a request ends.
@@ -229,4 +284,5 @@ pub fn forget() {
     // Each table is empty before its values go, whose destructors may declare one again.
     drop(HELD.take());
     drop(GLOBALS.take());
+    drop(COPIED.take());
 }
