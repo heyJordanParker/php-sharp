@@ -221,6 +221,9 @@ impl Front<'_> {
                 mir::Statement::Set(self.store(body, target, variable.name, (Type::Mixed, None))?, value)
             }
             Expression::ArrayAccess(_) | Expression::ArrayAppend(_) => {
+                if self.written_nested(body, target, value.clone(), written)? {
+                    return Ok(());
+                }
                 let (place, key) = self.write_entry(body, target)?;
 
                 self.entry_written(body, place, key, value)
