@@ -1531,8 +1531,8 @@ impl Writer<'_> {
                     Type::Text => Instruction::CastText { to, from },
                     Type::Float => Instruction::CastFloat { to, from },
                     Type::Bool => Instruction::CastBool { to, from },
-                    // A checked value is an array already.
-                    Type::Array => Instruction::CopyValue { to, from },
+                    // A checked value is an array or an object already.
+                    Type::Array | Type::Object => Instruction::CopyValue { to, from },
                     _ => return Err("A cast to this type is not interpreted yet".to_owned()),
                 });
             }

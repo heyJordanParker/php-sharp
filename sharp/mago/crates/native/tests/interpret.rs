@@ -5822,6 +5822,50 @@ class Job
 /// PHP 8.5 prints this line.
 #[cfg(feature = "llvm")]
 #[test]
+fn a_value_of_any_type_is_an_object_where_an_object_is_declared() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br#"<?php
+
+class Held
+{
+    private static function object(mixed $value): object
+    {
+        return $value;
+    }
+
+    public static function said(): string
+    {
+        $said = self::object(new Held()) instanceof Held ? "object" : "none";
+        try {
+            self::object(1);
+        } catch (TypeError) {
+            $said .= "|refused";
+        }
+
+        return $said;
+    }
+
+    public static function start(string $text): int
+    {
+        eval($text);
+
+        return 0;
+    }
+}
+"#;
+    let text = r#"echo Held::said(), "\n";"#;
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(text.as_bytes().to_vec())]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Held.php", source)], b"Held", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "object|refused\n0\n");
+
+    Ok(())
+}
+
+/// PHP 8.5 prints this line.
+#[cfg(feature = "llvm")]
+#[test]
 fn an_array_that_another_array_holds_is_written_in_place() -> Result<(), Box<dyn std::error::Error>> {
     let source = br#"<?php
 

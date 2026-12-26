@@ -3109,6 +3109,7 @@ impl<'program> Front<'program> {
             Type::Float => FLOAT,
             Type::Text => STRING,
             Type::Array => ARRAY,
+            Type::Object => OBJECT,
             _ => return None,
         };
 
