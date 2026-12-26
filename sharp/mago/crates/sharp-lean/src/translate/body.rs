@@ -941,7 +941,7 @@ impl<'body, 'program> Body<'body, 'program> {
         sort
     }
 
-    fn value_of(&mut self, expression: &Expression) -> String {
+    pub(crate) fn value_of(&mut self, expression: &Expression) -> String {
         match expression {
             Expression::Parenthesized(parenthesized) => self.value(parenthesized.expression),
             Expression::Literal(literal) => self.literal(literal),
