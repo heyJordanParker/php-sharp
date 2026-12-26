@@ -1115,6 +1115,45 @@ function readProperty(object $receiver, string $class, string $property): mixed 
 function readField(?object $receiver, string $class, string $field): mixed {}
 
 /**
+ * The database calls a native program's `DriverConnection` makes. Each of `databaseOpen`, `databaseQuery` and
+ * `databaseBatch` starts a call and gives its number, `databaseAwait` pauses until it ends, and the rest read its
+ * answer.
+ */
+function databaseOpen(string $driver, string $settings, string $user, string $password): int {}
+
+/**
+ * @param list<mixed> $parameters
+ */
+function databaseQuery(int $connection, string $sql, array $parameters): int {}
+
+function databaseBatch(int $connection, string $sql): int {}
+
+function databaseClose(int $connection): void {}
+
+function databaseAwait(int $call): void {}
+
+/**
+ * @return list<mixed> the SQLSTATE, the driver's code and the message of a failed call, or nothing.
+ */
+function databaseFailure(int $call): array {}
+
+function databaseOpened(int $call): int {}
+
+function databaseAffected(int $call): int {}
+
+/**
+ * @return list<array<string, mixed>>
+ */
+function databaseRows(int $call): array {}
+
+/**
+ * @return ?array<string, mixed>
+ */
+function databaseFirst(int $call): ?array {}
+
+function databaseScalar(int $call): mixed {}
+
+/**
  * Writes `$value` into the storage of the field or auto-property `$field` that `$class` declares on `$receiver`, or
  * into the static `$field`, as a direct write from the caller's code would reach it, with no accessor, no initializer of
  * a lazy object and no initial value of statics run, so a lazy object that has not loaded takes it without loading. The

@@ -1732,6 +1732,11 @@ impl Reference {
 pub struct Keyed(Reference);
 
 impl Keyed {
+    /// The table as a `List` of counted values holds it.
+    pub(crate) fn into_reference(self) -> Reference {
+        self.0
+    }
+
     #[must_use]
     pub fn new(counted: bool) -> Self {
         Self(Reference::new(Entries {
