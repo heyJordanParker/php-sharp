@@ -346,7 +346,8 @@ pub(crate) fn unfold(commands: Vec<Term>) -> Vec<Term> {
         }
         let mut pending: Vec<Term> = found.iter().filter(|call| call.head().is_some_and(is_open)).cloned().collect();
         let mut done: HashSet<Term> = HashSet::new();
-        for _ in 0..DEPTH {
+        let depth = std::env::var("SHARP_Z3_DEPTH").ok().and_then(|depth| depth.parse().ok());
+        for _ in 0..depth.unwrap_or(DEPTH) {
             let (mut deeper, mut seen) = (Vec::new(), HashSet::new());
             for call in &pending {
                 if !done.insert(call.clone()) {

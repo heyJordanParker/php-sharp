@@ -476,7 +476,7 @@ pub(crate) fn check<'translation>(
     let solved = Mutex::new(Vec::new());
     let solving = Instant::now();
     let declarations = &declarations;
-    let shared = setting("SHARP_Z3_SHARED", 1) == 1;
+    let shared = setting("SHARP_Z3_SHARED", 0) == 1;
     let workers = threads.max(1).min(jobs.len());
     std::thread::scope(|scope| {
         for _ in 0..workers {
