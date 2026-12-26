@@ -1,9 +1,0 @@
-namespace Sharp;
-
-import RuntimeException;
-import Throwable;
-
-public class IOException : RuntimeException
-{
-    public IOException(string message, Throwable? previous = null) : super(message, 0, previous) {}
-}

@@ -1,8 +1,0 @@
-namespace Sharp.Data;
-
-internal enum StepKind
-{
-    case Insert;
-    case Update;
-    case Delete;
-}

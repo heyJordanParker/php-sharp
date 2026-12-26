@@ -1,6 +1,0 @@
-namespace Sharp.Analysis.Analyzer;
-
-public interface InitializationHook
-{
-    void initialize(InitializationContext context);
-}
