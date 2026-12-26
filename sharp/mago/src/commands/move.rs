@@ -323,7 +323,7 @@ pub(crate) fn read(configuration: &Configuration, file: Arc<File>, namespace_cla
         .collect();
     source.names = full_names
         .iter()
-        .filter(|(start, _)| !skipped.contains(start))
+        .filter(|(start, _)| !skipped.contains(start) && program.writes(**start))
         .map(|(&start, (end, name, imported))| {
             (Span::new(file.id, start.into(), (*end).into()), name.clone(), *imported)
         })

@@ -2657,8 +2657,7 @@ impl IncrementalAnalysisService {
                 _ => None,
             }));
         }
-        // A law the file's type owes for its `==` stands past the file's source, so it writes no name of the file's.
-        references.retain(|(start, _)| (*start as usize) < file.sharp_source().len());
+        references.retain(|(start, _)| program.writes(*start));
 
         references
     }
