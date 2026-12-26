@@ -1,6 +1,0 @@
-namespace App.Mail;
-
-public effect abstract class Mailer
-{
-    public List<string> sent { get; set; } = [];
-}

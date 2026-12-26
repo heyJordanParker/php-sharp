@@ -1,3 +1,0 @@
-mod deprecated_cast;
-mod deprecated_shell_execute_string;
-mod deprecated_switch_semicolon;
