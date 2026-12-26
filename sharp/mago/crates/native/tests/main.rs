@@ -3018,6 +3018,16 @@ class Work
         return $n < 2 ? $n : self::fib($n - 1) + self::fib($n - 2);
     }
 
+    public static function down(int $n, int $sum): int
+    {
+        return $n == 0 ? $sum : self::down($n - 1, $sum + 1);
+    }
+
+    public static function deep(int $n): int
+    {
+        return self::down($n, 0);
+    }
+
     public static function words(int $turns): string
     {
         $counts = [];
@@ -3030,7 +3040,7 @@ class Work
     }
 }
 ";
-    for (name, call, turns) in [("fib", "fib", 35), ("words", "words", 1_000_000)] {
+    for (name, call, turns) in [("fib", "fib", 35), ("words", "words", 1_000_000), ("deep", "deep", 10_000_000)] {
         let text = Expression::Call(FunctionId(1), vec![int(turns)]);
         let main =
             main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
