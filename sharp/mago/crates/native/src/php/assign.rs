@@ -116,7 +116,7 @@ impl Front<'_> {
     }
 
     /// Holds each key of the target that is not a literal, in PHP's order, so reading the target runs none twice.
-    fn hold_indexes(
+    pub(super) fn hold_indexes(
         &mut self,
         body: &mut Body,
         target: &Expression<'_>,

@@ -2906,16 +2906,8 @@ impl<'program> Front<'program> {
             Expression::Assignment(assignment) => {
                 let operator = match assignment.operator {
                     AssignmentOperator::Assign(_) => None,
-                    AssignmentOperator::Addition(_) => Some(Some(mir::Binary::Add)),
-                    AssignmentOperator::Subtraction(_) => Some(Some(mir::Binary::Subtract)),
-                    AssignmentOperator::Multiplication(_) => Some(Some(mir::Binary::Multiply)),
-                    AssignmentOperator::Modulo(_) => Some(Some(mir::Binary::Remainder)),
-                    AssignmentOperator::Concat(_) => Some(None),
-                    AssignmentOperator::Exponentiation(_) => Some(Some(mir::Binary::Power)),
-                    _ => match operators::bitwise_assignment(&assignment.operator)
-                        .or_else(|| operators::assigned_of(&assignment.operator).filter(|_| self.script))
-                    {
-                        Some(operator) => Some(Some(operator)),
+                    _ => match operators::compound(&assignment.operator, self.script) {
+                        Some(operator) => Some(operator),
                         None => return self.refuse(expression, "This assignment"),
                     },
                 };

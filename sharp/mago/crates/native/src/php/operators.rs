@@ -53,7 +53,20 @@ pub(super) fn binary_of(operator: &BinaryOperator<'_>) -> Option<mir::Binary> {
     })
 }
 
-pub(super) fn assigned_of(operator: &AssignmentOperator) -> Option<mir::Binary> {
+/// What `+=` and its like combine with, or none for `.=`. A text alone divides there. No value for an operator that
+/// combines nothing.
+pub(super) fn compound(operator: &AssignmentOperator, script: bool) -> Option<Option<mir::Binary>> {
+    Some(match operator {
+        AssignmentOperator::Addition(_) => Some(mir::Binary::Add),
+        AssignmentOperator::Subtraction(_) => Some(mir::Binary::Subtract),
+        AssignmentOperator::Multiplication(_) => Some(mir::Binary::Multiply),
+        AssignmentOperator::Modulo(_) => Some(mir::Binary::Remainder),
+        AssignmentOperator::Concat(_) => None,
+        _ => Some(assigned_of(operator).filter(|operator| script || *operator != mir::Binary::Divide)?),
+    })
+}
+
+fn assigned_of(operator: &AssignmentOperator) -> Option<mir::Binary> {
     Some(match operator {
         AssignmentOperator::Division(_) => mir::Binary::Divide,
         AssignmentOperator::Exponentiation(_) => mir::Binary::Power,
@@ -170,18 +183,6 @@ pub(super) const fn bitwise_operator(operator: &BinaryOperator<'_>) -> Option<mi
         BinaryOperator::BitwiseXor(_) => mir::Binary::BitwiseXor,
         BinaryOperator::LeftShift(_) => mir::Binary::ShiftLeft,
         BinaryOperator::RightShift(_) => mir::Binary::ShiftRight,
-        _ => return None,
-    })
-}
-
-/// The operator of `&=`, `|=`, `^=`, `<<=` or `>>=`, or none for another.
-pub(super) const fn bitwise_assignment(operator: &AssignmentOperator) -> Option<mir::Binary> {
-    Some(match operator {
-        AssignmentOperator::BitwiseAnd(_) => mir::Binary::BitwiseAnd,
-        AssignmentOperator::BitwiseOr(_) => mir::Binary::BitwiseOr,
-        AssignmentOperator::BitwiseXor(_) => mir::Binary::BitwiseXor,
-        AssignmentOperator::LeftShift(_) => mir::Binary::ShiftLeft,
-        AssignmentOperator::RightShift(_) => mir::Binary::ShiftRight,
         _ => return None,
     })
 }
