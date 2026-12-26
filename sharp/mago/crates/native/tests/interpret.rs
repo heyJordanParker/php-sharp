@@ -6388,7 +6388,7 @@ fn zz_carbon() {
             }
             if path.is_dir() {
                 read(&path, into);
-            } else if name.ends_with(".php") {
+            } else if path.extension().is_some_and(|extension| extension == "php") {
                 into.push((name, std::fs::read(&path).unwrap_or_default()));
             }
         }
