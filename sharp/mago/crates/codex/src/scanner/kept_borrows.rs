@@ -105,7 +105,7 @@ impl<'arena> MutWalker<'arena, 'arena, ()> for Kept<'_, 'arena> {
         }
         let field = matches!(target, Expression::ConstantAccess(access)
             if matches!(self.names.binding(&access.name), Some(Binding::Member)))
-            || matches!(target, Expression::Access(Access::Property(_)) if this_field(target, self.names).is_some());
+            || matches!(target, Expression::Access(Access::Property(_)) if this_field(self.names, target).is_some());
         if field {
             self.keep(value);
         }
