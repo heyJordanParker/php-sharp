@@ -1743,6 +1743,12 @@ impl<'analysis> Types<'analysis> {
             .map_or(&[], |constructor| constructor.parameters.as_slice())
     }
 
+    /// The declaration of `class`'s method `method`, its own or an inherited one.
+    #[must_use]
+    pub fn method_signature(&self, class: Word, method: &[u8]) -> Option<&'analysis FunctionLikeMetadata> {
+        self.codebase.get_declaring_method(class, word(method))
+    }
+
     /// The module the scanner recorded at `span`, with its bindings in the order the module declares them.
     #[must_use]
     pub fn module(&self, span: Span) -> &'analysis ModuleMetadata {

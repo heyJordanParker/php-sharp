@@ -14,6 +14,7 @@ use mago_analyzer::smaller::Step;
 use mago_codex::identifier::method::MethodIdentifier;
 use mago_codex::ttype::TType;
 use mago_codex::ttype::TypeRef;
+use mago_codex::ttype::get_never;
 use mago_codex::ttype::atomic::TAtomic;
 use mago_codex::ttype::atomic::array::TArray;
 use mago_codex::ttype::atomic::object::TObject;
@@ -102,6 +103,17 @@ pub(super) enum Kind {
     Other,
 }
 
+/// The sort of a value whose type the walk knows no sort for, which takes no step.
+const UNKNOWN: &str = "Unknown";
+
+/// The sort of `null` before its place gives it one.
+const NULL: &str = "Null";
+
+/// The sort an optional of the sort `sort` holds, or `None` for a sort that is no optional.
+fn option_of(sort: &str) -> Option<&str> {
+    sort.strip_prefix("(Option ")?.strip_suffix(')')
+}
+
 /// One branch of a choice: its statements, the last of which gives the branch's value.
 pub(super) type Branch = Vec<String>;
 
@@ -121,6 +133,8 @@ pub(crate) struct Body<'body, 'program> {
     temporaries: u32,
     /// The sort of the value of the expression being translated.
     sort: String,
+    /// The sort a `return` gives, of the method or the computed property being translated.
+    pub(super) returns: String,
     /// Each local whose type takes `null`, by where its declaration's name starts.
     pub(super) nullable_locals: HashSet<u32>,
     /// The parameters of a method whose calls of its own class may recurse, and what the conditions and patterns on the
@@ -157,6 +171,7 @@ impl<'body, 'program> Body<'body, 'program> {
             lines: Vec::new(),
             temporaries: 0,
             sort: "Bool".to_owned(),
+            returns: UNKNOWN.to_owned(),
             nullable_locals: HashSet::default(),
             path: Path::new(checked.names(), []),
             accumulators: Vec::new(),
@@ -304,7 +319,7 @@ impl<'body, 'program> Body<'body, 'program> {
                 } else if names::short_name(name) == "Map"
                     && let [key, value] = generic.type_arguments.arguments.as_slice()
                 {
-                    format!("(Sharp.Map {} {})", self.r#type(key), self.r#type(value))
+                    format!("(Map {} {})", self.r#type(key), self.r#type(value))
                 } else if let Some(family) = self.class_hint_family(name, generic) {
                     // Spec section 25: a `Class<F>` of a family `F` of classes is one of its classes.
                     self.class_value_type(family)
@@ -386,7 +401,8 @@ impl<'body, 'program> Body<'body, 'program> {
 
     /// The `do` statements of an expression body, which returns the expression's value.
     pub(crate) fn expression_body(mut self, expression: &Expression) -> (Vec<String>, Vec<Use>, Vec<Unmodeled>) {
-        let value = self.value(expression);
+        let returns = self.returns.clone();
+        let value = self.value_for(expression, &returns);
         self.lines.push(smt::ret(&value));
 
         (self.lines, self.uses, self.unmodeled)
@@ -423,9 +439,18 @@ impl<'body, 'program> Body<'body, 'program> {
     }
 
     /// The term of a constant's value, which Lean defines without `M`, so it must not throw.
-    pub(crate) fn pure_value(&mut self, expression: &Expression) -> String {
-        self.pure(expression, "a constant whose value can throw", issues::CONSTANT_VALUE)
-            .unwrap_or_else(|| "default".to_owned())
+    pub(crate) fn pure_value(&mut self, expression: &Expression, sort: &str) -> String {
+        let from = self.sort_of(self.checked.types().expression_type(expression));
+        let term = self
+            .pure(expression, "a constant whose value can throw", issues::CONSTANT_VALUE)
+            .unwrap_or_else(|| "default".to_owned());
+
+        self.coerce(term, &from, sort)
+    }
+
+    /// The sort of a value of the expression `expression`'s own type.
+    pub(crate) fn own_sort(&self, expression: &Expression) -> String {
+        self.sort_of(self.checked.types().expression_type(expression))
     }
 
     /// The body's statements so far, the declarations it uses, and each construct it cannot model.
@@ -565,7 +590,8 @@ impl<'body, 'program> Body<'body, 'program> {
         match statement {
             Statement::Block(block) => self.statements(&block.statements),
             Statement::Return(r#return) => {
-                let value = r#return.value.map_or_else(|| "()".to_owned(), |value| self.value(value));
+                let returns = self.returns.clone();
+                let value = r#return.value.map_or_else(|| "unit".to_owned(), |value| self.value_for(value, &returns));
                 self.lines.push(smt::ret(&value));
             }
             Statement::LocalDeclaration(local) => {
@@ -659,7 +685,7 @@ impl<'body, 'program> Body<'body, 'program> {
         self.lines.push(smt::r#let(&local, &assigned));
     }
 
-    /// The pure term of `expression`, after binding each effect it has.
+    /// The pure term of `expression`, of the sort of its own type, after binding each effect it has.
     pub(crate) fn value(&mut self, expression: &Expression) -> String {
         let sort = self.sort_of(self.checked.types().expression_type(expression));
         let outer = std::mem::replace(&mut self.sort, sort);
@@ -669,21 +695,84 @@ impl<'body, 'program> Body<'body, 'program> {
         term
     }
 
-    fn sort_of(&self, r#type: &TUnion) -> String {
-        if is_map_type(r#type) {
-            return "Map".to_owned();
+    /// The term of `expression` as a value of `sort`, the sort of the place that takes it.
+    pub(crate) fn value_for(&mut self, expression: &Expression, sort: &str) -> String {
+        let from = self.sort_of(self.checked.types().expression_type(expression));
+        let term = self.value(expression);
+
+        self.coerce(term, &from, sort)
+    }
+
+    /// `term`, a value of the sort `from`, as a value of the sort `to`: the one step between the sort a value has and
+    /// the sort of its place. A value goes into its optional, a narrowed optional gives its value, a class goes into an
+    /// interface it implements, and `null` and `[]` take the sort of their place.
+    pub(super) fn coerce(&mut self, term: String, from: &str, to: &str) -> String {
+        if from == to || to == UNKNOWN || term == "default" {
+            return term;
         }
-        match self.kind(r#type) {
-            Kind::Int => "Int".to_owned(),
-            Kind::Bool => "Bool".to_owned(),
-            Kind::String => "String".to_owned(),
-            _ => match r#type.types.iter().find(|atomic| !atomic.is_null()) {
-                Some(TAtomic::Object(TObject::Named(named))) => names::full_name(named.name.as_bytes()),
-                Some(TAtomic::Object(TObject::Enum(r#enum))) => names::full_name(r#enum.name.as_bytes()),
-                Some(TAtomic::Array(_)) => format!("(Seq {})", self.sort_of(&element_type(r#type))),
-                _ => "Unknown".to_owned(),
+        if from == NULL {
+            return if option_of(to).is_some() { format!("(as none {to})") } else { term };
+        }
+        if term.starts_with("(as seq.empty ") {
+            return match option_of(to) {
+                Some(held) => format!("(some (as seq.empty {held}))"),
+                None => format!("(as seq.empty {to})"),
+            };
+        }
+        match (option_of(from), option_of(to)) {
+            (Some(from_held), Some(to_held)) => {
+                if from_held == to_held || from_held == UNKNOWN {
+                    return term;
+                }
+                let held = self.fresh();
+                let value = self.coerce(held.clone(), from_held, to_held);
+                if value == held {
+                    return term;
+                }
+
+                format!("(match {term} ((none (as none {to})) ((some {held}) (some {value}))))")
+            }
+            (None, Some(to_held)) => format!("(some {})", self.coerce(term, from, to_held)),
+            (Some(from_held), None) => self.coerce(format!("(val {term})"), from_held, to),
+            (None, None) => match (from.strip_prefix('«'), to.strip_prefix('«')) {
+                (Some(_), Some(_)) => format!("({from}.«as {}» {term})", to.replace(['«', '»'], "")),
+                _ => term,
             },
         }
+    }
+
+    /// The solver's sort of a value of `r#type`.
+    pub(super) fn sort_of(&self, r#type: &TUnion) -> String {
+        if r#type.types.iter().all(TAtomic::is_null) {
+            return NULL.to_owned();
+        }
+        let held = if is_map_type(r#type) {
+            let (key, value) = map_types(r#type);
+            format!("(Map {} {})", self.sort_of(&key), self.sort_of(&value))
+        } else {
+            match self.kind(r#type) {
+                Kind::Int => "Int".to_owned(),
+                Kind::Bool => "Bool".to_owned(),
+                Kind::String => "String".to_owned(),
+                _ => match r#type.types.iter().find(|atomic| !atomic.is_null()) {
+                    Some(TAtomic::Object(TObject::Named(named))) => self.named_sort(named.name),
+                    Some(TAtomic::Object(TObject::Enum(r#enum))) => self.named_sort(r#enum.name),
+                    Some(TAtomic::Array(_)) => format!("(Seq {})", self.sort_of(&element_type(r#type))),
+                    _ => UNKNOWN.to_owned(),
+                },
+            }
+        };
+        if r#type.is_nullable() && held != UNKNOWN { format!("(Option {held})") } else { held }
+    }
+
+    /// The sort of a value of the class-like `class`: its enum's for a case's class, and its sealed interface's for an
+    /// implementer of one.
+    fn named_sort(&self, class: Word) -> String {
+        let class = self.read_as(class);
+        let class = self.case_enum(class).unwrap_or(class);
+        let class = self.reach.sealed_interfaces(class).first().copied().unwrap_or(class);
+
+        names::full_name(self.reached_name(class).as_bytes())
     }
 
     fn value_of(&mut self, expression: &Expression) -> String {
@@ -1000,8 +1089,12 @@ impl<'body, 'program> Body<'body, 'program> {
         }
         let nullable = (types.0.is_nullable(), types.1.is_nullable());
         let equal = match self.checked.types().equality(types.0, types.1) {
-            Equality::Identical if negated => return format!("(distinct {lhs} {rhs})"),
-            Equality::Identical => return format!("(= {lhs} {rhs})"),
+            Equality::Identical => {
+                let (lhs, rhs) = self.alike(types, (lhs, rhs));
+                let operator = if negated { "distinct" } else { "=" };
+
+                return format!("({operator} {lhs} {rhs})");
+            }
             Equality::Declared(owner, name) => match self.dispatched(types, owner, name) {
                 None => self.lifted(nullable, (lhs, rhs), |_, _| "false".to_owned()),
                 Some((owner, method)) => {
@@ -1048,6 +1141,23 @@ impl<'body, 'program> Body<'body, 'program> {
     /// inherits it run the class's own method, and two values of two classes of one reached sealed family run the
     /// method for that pair, which [`pair_method`] names, of the class the runtime chooses, or none where the runtime
     /// runs none. Any other values run `owner`'s.
+    /// `lhs` and `rhs`, of the types `types`, as values of one sort: the optional of one where either may be null.
+    fn alike(&mut self, types: (&TUnion, &TUnion), (lhs, rhs): (&str, &str)) -> (String, String) {
+        let sorts = (self.sort_of(types.0), self.sort_of(types.1));
+        let held = [&sorts.0, &sorts.1]
+            .into_iter()
+            .filter(|sort| *sort != NULL)
+            .map(|sort| option_of(sort).unwrap_or(sort).to_owned())
+            .next();
+        let Some(held) = held else {
+            return (lhs.to_owned(), rhs.to_owned());
+        };
+        let optional = [&sorts.0, &sorts.1].into_iter().any(|sort| sort == NULL || option_of(sort).is_some());
+        let common = if optional { format!("(Option {held})") } else { held };
+
+        (self.coerce(lhs.to_owned(), &sorts.0, &common), self.coerce(rhs.to_owned(), &sorts.1, &common))
+    }
+
     fn dispatched(&self, types: (&TUnion, &TUnion), owner: Word, name: &'static [u8]) -> Option<(Word, Vec<u8>)> {
         let (Some(left), Some(right)) = (self.single_class(types.0), self.single_class(types.1)) else {
             return Some((owner, name.to_vec()));
@@ -2005,7 +2115,10 @@ impl<'body, 'program> Body<'body, 'program> {
             {
                 let class_name = self.reached_name(class);
                 let lean = names::full_name(class_name.as_bytes());
-                let Some(arguments) = self.arguments(&call.argument_list, None) else {
+                let sorts = self.checked.types().enum_case_class(class, word(case)).map_or_else(Vec::new, |case| {
+                    self.parameter_sorts(case, b"__construct")
+                });
+                let Some(arguments) = self.arguments(&call.argument_list, &sorts) else {
                     return "default".to_owned();
                 };
                 self.uses(class, &lean, names::short_name(class_name.as_bytes()));
@@ -2278,7 +2391,7 @@ impl<'body, 'program> Body<'body, 'program> {
 
             return format!("(Sharp.Map.{name} (fun {parameters} => {body}) {map})");
         }
-        let Some(arguments) = self.arguments(&call.argument_list, None) else {
+        let Some(arguments) = self.arguments(&call.argument_list, &[]) else {
             return "default".to_owned();
         };
 
@@ -2473,8 +2586,8 @@ impl<'body, 'program> Body<'body, 'program> {
         parts.extend(receiver.map(|receiver| self.upcast(expression.span(), receiver, class, declaring)));
         let smaller =
             arguments.filter(|_| self.reach.same_class(declaring, self.class)).and_then(|list| self.smaller(list));
-        let stepped = smaller.as_ref().and_then(|(smaller, term)| Some((smaller.argument, term.clone()?))).filter(|_| false);
-        let Some(arguments) = arguments.map_or_else(|| Some(Vec::new()), |list| self.arguments(list, stepped)) else {
+        let sorts = self.parameter_sorts(declaring, method);
+        let Some(arguments) = arguments.map_or_else(|| Some(Vec::new()), |list| self.arguments(list, &sorts)) else {
             return "default".to_owned();
         };
         let place = format!("{}.{}", names::short_name(class_name.as_bytes()), facts.name);
@@ -2483,7 +2596,16 @@ impl<'body, 'program> Body<'body, 'program> {
         parts.extend(defaults);
         self.use_of(declaring, &key, place, smaller.map(|(smaller, _)| smaller));
 
-        self.bind(smt::apply(&parts))
+        let returned = self
+            .checked
+            .types()
+            .method_signature(declaring, method)
+            .and_then(|signature| signature.return_type_declaration_metadata.as_ref())
+            .map_or_else(|| UNKNOWN.to_owned(), |declared| self.sort_of(&declared.type_union));
+        let own = self.sort_of(self.checked.types().expression_type(expression));
+        let value = self.bind(smt::apply(&parts));
+
+        self.coerce(value, &returned, &own)
     }
 
     /// `value`, a value of `class`'s Lean type, as a value of the PHP# class `ancestor` above it, which its structure
@@ -2593,7 +2715,8 @@ impl<'body, 'program> Body<'body, 'program> {
         let class_name = self.reached_name(class);
         let key = names::member(&names::full_name(class_name.as_bytes()), b"__construct");
         let parameters = self.reach.method(class, b"__construct").map_or(0, |method| method.parameters);
-        let Some(arguments) = arguments.map_or_else(|| Some(Vec::new()), |list| self.arguments(list, None)) else {
+        let sorts = self.parameter_sorts(class, b"__construct");
+        let Some(arguments) = arguments.map_or_else(|| Some(Vec::new()), |list| self.arguments(list, &sorts)) else {
             return "default".to_owned();
         };
         let place = format!("new {}", names::short_name(class_name.as_bytes()));
@@ -2627,16 +2750,31 @@ impl<'body, 'program> Body<'body, 'program> {
 
     /// The terms of a call's arguments, or `None` when one cannot be translated. Each argument is passed by position.
     /// `stepped` is an argument's position and the term that stands for it.
-    fn arguments(&mut self, list: &ArgumentList, stepped: Option<(usize, String)>) -> Option<Vec<String>> {
+    /// The sort of each parameter of `class`'s method `method`.
+    fn parameter_sorts(&self, class: Word, method: &[u8]) -> Vec<String> {
+        let Some(signature) = self.checked.types().method_signature(class, method) else {
+            return Vec::new();
+        };
+
+        signature
+            .parameters
+            .iter()
+            .map(|parameter| {
+                parameter
+                    .type_declaration_metadata
+                    .as_ref()
+                    .map_or_else(|| UNKNOWN.to_owned(), |declared| self.sort_of(&declared.type_union))
+            })
+            .collect()
+    }
+
+    fn arguments(&mut self, list: &ArgumentList, sorts: &[String]) -> Option<Vec<String>> {
         let mut arguments = Vec::new();
         for (position, argument) in list.arguments.iter().enumerate() {
-            if let Some((_, term)) = stepped.as_ref().filter(|(at, _)| *at == position) {
-                arguments.push(term.clone());
-                continue;
-            }
             match argument {
                 Argument::Positional(argument) if argument.ellipsis.is_none() => {
-                    arguments.push(self.value(argument.value));
+                    let sort = sorts.get(position).map_or(UNKNOWN, String::as_str);
+                    arguments.push(self.value_for(argument.value, sort));
                 }
                 argument => {
                     self.unmodeled(argument.span(), "a named or spread argument".to_owned(), issues::ARGUMENT);
@@ -2658,7 +2796,7 @@ impl<'body, 'program> Body<'body, 'program> {
             Kind::String => "string",
             _ => return None,
         };
-        let arguments = self.arguments(list, None)?;
+        let arguments = self.arguments(list, &[])?;
         let applied = match arguments.as_slice() {
             [] => "()".to_owned(),
             [only] => only.clone(),
@@ -3143,7 +3281,9 @@ impl<'body, 'program> Body<'body, 'program> {
 
     /// The statements of a branch whose value is `expression`'s.
     fn branch(&mut self, expression: &Expression) -> Branch {
-        self.nested_lines(|body| body.value(expression))
+        let sort = self.sort.clone();
+
+        self.nested_lines(|body| body.value_for(expression, &sort))
     }
 
     /// The statements of a branch whose value is the exact `Int` that `expression`, an int, computes.
@@ -3152,16 +3292,11 @@ impl<'body, 'program> Body<'body, 'program> {
     }
 
     /// The statements of a branch whose value is `expression`'s, as a value of `whole`, the `?:` or `match` it is a
-    /// branch of: where `whole` may be null and `expression` never is, its value is `some` of it, so each branch gives
-    /// `whole`'s Lean type, which a branch that gives `none` needs.
+    /// branch of.
     fn branch_of(&mut self, expression: &Expression, whole: &Expression) -> Branch {
-        let types = self.checked.types();
-        let lifted = types.expression_type(whole).is_nullable() && !types.expression_type(expression).can_be_null();
+        let sort = self.sort_of(self.checked.types().expression_type(whole));
 
-        self.nested_lines(|body| {
-            let value = body.value(expression);
-            if lifted { format!("(some {value})") } else { value }
-        })
+        self.nested_lines(|body| body.value_for(expression, &sort))
     }
 
     /// The statements `statement` translates to on its own, which a branch of an `if` holds.
@@ -3398,6 +3533,19 @@ fn element_type(collection: &TUnion) -> TUnion {
 }
 
 /// Whether a value of `r#type` is a `Map`, null aside.
+/// The key and the value types of the `Map` type `r#type`.
+fn map_types(r#type: &TUnion) -> (TUnion, TUnion) {
+    for atomic in r#type.types.iter() {
+        if let TAtomic::Array(TArray::Keyed(keyed)) = atomic
+            && let Some((key, value)) = &keyed.parameters
+        {
+            return ((**key).clone(), (**value).clone());
+        }
+    }
+
+    (get_never(), get_never())
+}
+
 fn is_map_type(r#type: &TUnion) -> bool {
     let mut types = r#type.types.iter().filter(|atomic| !atomic.is_null()).peekable();
 

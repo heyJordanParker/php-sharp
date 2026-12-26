@@ -804,8 +804,8 @@ impl Translator<'_, '_> {
         for (field, r#type) in fields.iter().zip(types) {
             let value = match field.value {
                 FieldValue::Parameter => names::identifier(field.name),
-                FieldValue::Initial(value) => body.value(value),
-                FieldValue::Absent if r#type.starts_with("(Option") => "none".to_owned(),
+                FieldValue::Initial(value) => body.value_for(value, r#type),
+                FieldValue::Absent if r#type.starts_with("(Option") => format!("(as none {type})"),
                 FieldValue::Absent => "default".to_owned(),
             };
             values.push(value);
@@ -1333,11 +1333,9 @@ impl Translator<'_, '_> {
                             format!("{short}.{}", String::from_utf8_lossy(item.name.value)),
                         );
                         let r#type = constant.hint.as_ref().map(|hint| body.r#type(hint));
-                        let value = body.pure_value(item.value);
-                        let text = match r#type {
-                            Some(r#type) => format!("protected def {key} : {type} := {value}"),
-                            None => format!("protected def {key} := {value}"),
-                        };
+                        let r#type = r#type.unwrap_or_else(|| body.own_sort(item.value));
+                        let value = body.pure_value(item.value, &r#type);
+                        let text = format!("(define-fun {key} () {type} {value})");
                         self.declare(body, key, item.name.span, text, Role::Definition);
                     }
                 }
@@ -1396,7 +1394,7 @@ impl Translator<'_, '_> {
         let receiver = body.class_type(variable.span, full);
         let r#type = body.declared_type(property.hint(), variable.span);
         self.translation.receivers.push((key.clone(), true));
-        let text = format!("protected opaque {key} : {receiver} → {type}");
+        let text = format!("(declare-fun {key} ({receiver}) {type})");
         self.declare(body, key, variable.span, text, Role::Definition);
     }
 
@@ -1452,6 +1450,7 @@ impl Translator<'_, '_> {
         let returns =
             method.return_type_hint.as_ref().map_or_else(|| "Unit".to_owned(), |hint| body.r#type(&hint.hint));
 
+        body.returns.clone_from(&returns);
         if !matches!(method.body, MethodBody::Abstract(_)) {
             if method.condition.is_some() {
                 body.when(method.condition);
@@ -1476,7 +1475,7 @@ impl Translator<'_, '_> {
             MethodBody::Abstract(_)
                 if self.checked.types().class_declaration(word(full)).kind == DeclarationKind::Interface =>
             {
-                let text = format!("protected opaque {key} {} : M {returns}", parameters.join(" "));
+                let text = format!("(declare-fun {key} ({}) (Res {returns}))", sorts_of(&parameters));
                 self.declare(body, key, method.name.span, text, Role::Definition);
                 return;
             }
@@ -1504,13 +1503,13 @@ impl Translator<'_, '_> {
                 String::from_utf8_lossy(parameter.variable.name.strip_prefix(b"$").unwrap_or(parameter.variable.name));
             let mut body = Body::new(self.checked, self.reach, full, format!("the default of `{name}` in {place}"));
             let r#type = body.declared_type(parameter.hint.as_ref(), parameter.span());
-            let value = body.pure_value(default.value);
+            let value = body.pure_value(default.value, &r#type);
             let key = names::default(key, position);
             self.declare(
                 body,
                 key.clone(),
                 parameter.span(),
-                format!("protected def {key} : {type} := {value}"),
+                format!("(define-fun {key} () {type} {value})"),
                 Role::Definition,
             );
         }
@@ -1611,6 +1610,7 @@ impl Translator<'_, '_> {
         };
         self.translation.receivers.push((names::member(lean, name), true));
         let returns = body.declared_type(property.hint(), variable.span);
+        body.returns.clone_from(&returns);
         let translated = match property {
             Property::Computed(computed) => body.expression_body(computed.body.expression),
             Property::Hooked(hooked) => {
@@ -2169,6 +2169,16 @@ fn definition(
         opaque: None,
         reassigned_rest: None,
     }
+}
+
+/// The sorts of the binders `(name Sort)`.
+fn sorts_of(binders: &[String]) -> String {
+    let sorts: Vec<&str> = binders
+        .iter()
+        .filter_map(|binder| binder.split_once(' ').and_then(|(_, sort)| sort.strip_suffix(')')))
+        .collect();
+
+    sorts.join(" ")
 }
 
 /// `parameter` as the binder `(name : Type)`, with its Lean type as `body` translates it.
