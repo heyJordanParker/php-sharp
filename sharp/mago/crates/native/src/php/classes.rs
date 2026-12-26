@@ -1,5 +1,7 @@
 //! PHP's built-in classes, and the properties of an object the program doesn't hold by its class.
 
+use std::rc::Rc;
+
 use mago_syntax::cst::Access;
 use mago_syntax::cst::Argument;
 use mago_syntax::cst::Call;
@@ -14,6 +16,7 @@ use mago_syntax::cst::StaticMethodCall;
 use mago_syntax::cst::Variable;
 
 use super::Body;
+use super::Field;
 use super::Front;
 use super::Kind;
 use super::NEW;
@@ -271,6 +274,16 @@ impl Front<'_> {
         statements.push(mir::Statement::Throw(mir::Expression::At(at, Box::new(thrown))));
 
         Ok(self.written(class, function, 1, body, Some((Type::Object, Some(class))), statements))
+    }
+
+    /// The place of the property the name means in the code being written: its own class's private one, and else the
+    /// one the lowest class declares.
+    pub(super) fn property_at(&self, id: mir::ClassId, name: &[u8]) -> Option<usize> {
+        let scope = self.classes.get(self.class)?.full;
+        let properties = &self.used.get(id.0)?.properties;
+        let own = |held: &Rc<Field<'_>>| held.name == name && held.private && held.declared_by == scope;
+
+        properties.iter().position(own).or_else(|| properties.iter().rposition(|held| held.name == name))
     }
 
     /// The call of the method the selector names on the first value, an object of no known method, with the others.
@@ -591,6 +604,27 @@ impl Front<'_> {
         }
     }
 
+    /// Has the program find properties by their names, for a read it makes while it runs. Such a read knows no class
+    /// it is written in, so it is refused where an object of this one holds two private properties of one name.
+    fn read_by_name(&mut self, access: &Access<'_>) -> Result<(), Unsupported> {
+        self.computed = true;
+        for declared in 0..self.classes.len() {
+            if self.is_interface(declared) || !self.closure(declared).contains(&self.class) {
+                continue;
+            }
+            let id = self.use_class(declared)?;
+            let mut names: Vec<_> = self.used[id.0].properties.iter().map(|property| property.name).collect();
+            names.sort_unstable();
+            let count = names.len();
+            names.dedup();
+            if names.len() != count {
+                return self.refuse(access, "A computed read of a private property a class below declares again");
+            }
+        }
+
+        Ok(())
+    }
+
     /// The read, with the file and line PHP's warning names where nothing holds the name.
     fn property_read(&self, object: mir::Expression, name: mir::Expression, access: &Access<'_>) -> mir::Expression {
         let file = mir::Expression::Text(self.file.as_bytes().to_vec());
@@ -626,6 +660,7 @@ impl Front<'_> {
         };
         // A name the program makes may be any property, so the object is read while it runs.
         if let Some(written) = written {
+            self.read_by_name(access)?;
             let object = self.value_of(body, property.object, Type::Mixed)?;
             let name = self.value_of(body, &written, Type::Text)?;
 
@@ -649,6 +684,7 @@ impl Front<'_> {
                 return Ok(None);
             }
         }
+        self.read_by_name(access)?;
         let object = boxed(Type::Object, mir::Expression::Local(local));
         let name = mir::Expression::Text(name.value.to_vec());
 
