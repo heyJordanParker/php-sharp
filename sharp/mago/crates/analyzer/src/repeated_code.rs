@@ -20,8 +20,10 @@ use mago_reporting::IssueCollection;
 use mago_span::Span;
 use mago_word::Word;
 use mago_word::WordMap;
+use mago_word::word;
 
 use crate::code::IssueCode;
+use crate::statement::class_like::shape::MIGRATION;
 use crate::utils::names::sharp_class_like_name;
 
 /// One method of the project, with its code.
@@ -37,7 +39,7 @@ struct Written<'codebase> {
 ///
 /// The caller gives the project's own files in the order of their names, so the later of two places is the one refused.
 /// A test file is not among them, since a test states its case whole, nor is one of an installed package, which nobody
-/// edits.
+/// edits. A migration is left out too, since one that ran on a database is never edited.
 #[must_use]
 pub fn repeated_code(codebase: &CodebaseMetadata, files: &[FileId]) -> IssueCollection {
     let methods = written(codebase, files);
@@ -48,7 +50,7 @@ pub fn repeated_code(codebase: &CodebaseMetadata, files: &[FileId]) -> IssueColl
     issues
 }
 
-/// The methods of `files` that have a body, in that order and then as each file writes them.
+/// The methods of `files` that have a body and stand in no migration, in that order and then as each file writes them.
 fn written<'codebase>(codebase: &'codebase CodebaseMetadata, files: &[FileId]) -> Vec<Written<'codebase>> {
     let mut methods = Vec::new();
     for &file in files {
@@ -56,6 +58,9 @@ fn written<'codebase>(codebase: &'codebase CodebaseMetadata, files: &[FileId]) -
             continue;
         };
         for class in &signature.ast_nodes {
+            if codebase.is_instance_of(class.name, word(MIGRATION)) {
+                continue;
+            }
             for member in &class.children {
                 if let Some(code) = &member.code {
                     methods.push(Written { file, class: class.name, method: member.name, code });
