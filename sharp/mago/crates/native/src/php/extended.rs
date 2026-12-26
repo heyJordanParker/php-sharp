@@ -16,22 +16,30 @@ const ARRAY_OBJECT: &[u8] = include_bytes!("extended/array_object.php");
 const OBJECT_STORAGE: &[u8] = include_bytes!("extended/object_storage.php");
 const LISTS: &[u8] = include_bytes!("extended/lists.php");
 const FILTER: &[u8] = include_bytes!("extended/filter.php");
+const HEAPS: &[u8] = include_bytes!("extended/heap.php");
+const PRIORITY_QUEUE: &[u8] = include_bytes!("extended/priority_queue.php");
 
 /// The name of each class written, in the order `WRITTEN` names the built-ins.
-const NAMED: [&[u8]; 6] = [
+const NAMED: [&[u8]; 10] = [
     b"SharpArrayObject",
     b"SharpSplObjectStorage",
     b"SharpSplDoublyLinkedList",
     b"SharpSplStack",
     b"SharpSplQueue",
     b"SharpFilterIterator",
+    b"SharpSplHeap",
+    b"SharpSplMinHeap",
+    b"SharpSplMaxHeap",
+    b"SharpSplPriorityQueue",
 ];
 
-const WRITTEN: [(&[&[u8]], &[u8]); 4] = [
+const WRITTEN: [(&[&[u8]], &[u8]); 6] = [
     (&[b"ArrayObject"], ARRAY_OBJECT),
     (&[b"SplObjectStorage"], OBJECT_STORAGE),
     (&[b"SplDoublyLinkedList", b"SplStack", b"SplQueue"], LISTS),
     (&[b"FilterIterator"], FILTER),
+    (&[b"SplHeap", b"SplMinHeap", b"SplMaxHeap"], HEAPS),
+    (&[b"SplPriorityQueue"], PRIORITY_QUEUE),
 ];
 
 fn is(name: &[u8], wanted: &[u8]) -> bool {
