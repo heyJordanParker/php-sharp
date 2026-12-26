@@ -38,8 +38,12 @@ has_failed_job() {
   [[ -n $jobs ]]
 }
 
+own() {
+  [[ $1 == "land/$thread" || $1 == "land/$thread-"* ]]
+}
+
 while read -r run head branch status conclusion ended; do
-  [[ $branch == land/* && $branch != "land/$thread" ]] || continue
+  [[ $branch == land/* ]] && ! own "$branch" || continue
   if [[ $status == completed ]] && { [[ $conclusion != success ]] || ((now - ended >= 1200)); }; then
     continue
   fi
@@ -54,7 +58,7 @@ done <<< "$runs"
 
 while read -r head ref; do
   branch=${ref#refs/heads/}
-  [[ -n $head && $branch != "land/$thread" ]] || continue
+  [[ -n $head ]] && ! own "$branch" || continue
   ! grep -qF " $head " <<< "$runs" || continue
   git cat-file -e "$head^{commit}" 2> /dev/null || sharp/bin/network git fetch --quiet --no-tags origin "$head"
   # The age comes first, since most of these heads are old lands, whose runs are no longer among the listed ones.
