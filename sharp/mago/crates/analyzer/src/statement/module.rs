@@ -48,8 +48,8 @@ use mago_syntax::cst::ModuleMember;
 use mago_syntax::cst::TokenSeparatedSequence;
 use mago_syntax::dialect::Dialect;
 use mago_word::Word;
-use mago_word::empty_word;
 use mago_word::ascii_lowercase_word;
+use mago_word::empty_word;
 use mago_word::word;
 
 use crate::artifacts::AnalysisArtifacts;
@@ -1263,10 +1263,8 @@ pub(crate) fn report_bound_from_plain_php(
         binding.is_some_and(|binding| binds(binding, class.as_bytes()))
             && codebase.get_class_like(*class).is_some_and(|class| !class.flags.is_sharp())
     };
-    let Some((class, module)) = returned
-        .chain(narrowed.iter().copied())
-        .filter(|class| !adapted(class))
-        .find_map(|class| {
+    let Some((class, module)) =
+        returned.chain(narrowed.iter().copied()).filter(|class| !adapted(class)).find_map(|class| {
             ask(class);
 
             Some((class, bound_module(codebase, class.as_bytes())?))
@@ -1326,10 +1324,7 @@ pub fn answered_names(binding: &BindingMetadata) -> Vec<Word> {
         BindingValueMetadata::Expression(_) => Vec::new(),
     };
 
-    std::iter::once(service)
-        .chain(classes)
-        .flat_map(|name| names_in(name.as_bytes()).collect::<Vec<_>>())
-        .collect()
+    std::iter::once(service).chain(classes).flat_map(|name| names_in(name.as_bytes()).collect::<Vec<_>>()).collect()
 }
 
 /// The base or environment module that binds the class named `class`, spec section 32.

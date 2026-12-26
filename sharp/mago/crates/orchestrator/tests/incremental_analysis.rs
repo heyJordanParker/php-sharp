@@ -2039,10 +2039,7 @@ fn test_watch_a_binding_added_for_a_missing_service_rechecks_the_file_that_asked
         (Vec::new(), Vec::new()),
         "the binding takes Job's error away"
     );
-    assert_eq!(
-        service.work().analyzed_files,
-        HashSet::from_iter([shop_id, FileId::new(b"app/Shop/Job.sharp")])
-    );
+    assert_eq!(service.work().analyzed_files, HashSet::from_iter([shop_id, FileId::new(b"app/Shop/Job.sharp")]));
     assert_matches_full(&service, &db, "the Shop module binds the Mailer Job asked for");
 }
 

@@ -59,12 +59,12 @@ use mago_codex::identifier::method::MethodIdentifier;
 use mago_codex::metadata::CodebaseEntries;
 use mago_codex::metadata::CodebaseEntryKeys;
 use mago_codex::metadata::CodebaseMetadata;
-use mago_codex::metadata::module::BindingMetadata;
 use mago_codex::metadata::CodebaseParts;
 use mago_codex::metadata::decode_part;
 use mago_codex::metadata::r#extern::ExternMetadata;
 use mago_codex::metadata::r#extern::ExternNamespaceMetadata;
 use mago_codex::metadata::r#extern::extern_namespace_classes;
+use mago_codex::metadata::module::BindingMetadata;
 use mago_codex::metadata::shared::Shared;
 use mago_codex::metadata::ttype::TypeMetadata;
 use mago_codex::populator::populate_codebase;
@@ -4270,7 +4270,8 @@ impl IncrementalAnalysisService {
             self.take_pass_reads(pass_reads, files_to_skip.is_empty());
             self.class_logs.extend(class_logs);
             self.analyzed_files = per_file_issues.keys().copied().collect();
-            self.last_change = Some(PassChange { deleted, diff: changed, modules: changed_modules, bindings: pass_bindings });
+            self.last_change =
+                Some(PassChange { deleted, diff: changed, modules: changed_modules, bindings: pass_bindings });
             #[cfg(not(target_arch = "wasm32"))]
             self.forget_checked_laws();
             self.external_symbol_references =
@@ -4832,7 +4833,8 @@ impl IncrementalAnalysisService {
             reads.bindings.extend(&state.reads.bindings);
         }
         self.analyzed_files = per_file_issues.keys().copied().collect();
-        self.last_change = Some(PassChange { deleted, diff: changed, modules: changed_modules, bindings: pass_bindings });
+        self.last_change =
+            Some(PassChange { deleted, diff: changed, modules: changed_modules, bindings: pass_bindings });
         #[cfg(not(target_arch = "wasm32"))]
         self.forget_checked_laws();
         self.take_pass_reads(pass_reads, files_to_skip.is_empty());
