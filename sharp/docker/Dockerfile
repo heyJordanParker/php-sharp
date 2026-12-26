@@ -87,7 +87,7 @@ RUN set -eux; \
 	cmake --build build -j"$(nproc)"; \
 	cmake --install build; \
 	cp /usr/lib/libz.a /curl/lib/; \
-	rm -r /curl/bin /curl/share
+	rm -rf /curl/bin /curl/share
 
 # The image the build jobs run in.
 FROM base AS build
