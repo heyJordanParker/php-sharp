@@ -12,7 +12,7 @@ fn problems(value: &Mixed, shape: &[u8]) -> Vec<(String, String)> {
     found
         .iter()
         .map(|(key, slot)| {
-            let path = match key {
+            let path = match &*key {
                 Key::Text(text) => String::from_utf8_lossy(text).into_owned(),
                 Key::Word(word) => word.to_string(),
             };
