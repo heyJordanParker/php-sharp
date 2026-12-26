@@ -5693,6 +5693,57 @@ class Late
 /// PHP 8.5 prints this line.
 #[cfg(feature = "llvm")]
 #[test]
+fn a_superglobal_is_one_value_that_every_function_reads_and_writes() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br#"<?php
+
+function named(string $name): string
+{
+    return $_ENV[$name] ?? "none";
+}
+
+class Server
+{
+    private static function written(): void
+    {
+        $_ENV["SHARP_TEST"] = "set";
+        $_SERVER["counts"]["x"] = 1;
+        $_SERVER["counts"]["x"] += 2;
+        $_SESSION["k"] = "s";
+    }
+
+    public static function said(): string
+    {
+        $before = isset($_ENV["SHARP_TEST"], $_SESSION);
+        self::written();
+        $read = fn() => $_SERVER["counts"]["x"] . $_SESSION["k"];
+        $said = json_encode($before) . named("SHARP_TEST") . $read() . count($_GET);
+        unset($_ENV["SHARP_TEST"]);
+
+        return $said . named("SHARP_TEST") . json_encode(isset($_SERVER["PATH"], $_SERVER["argv"][0]));
+    }
+
+    public static function start(string $text): int
+    {
+        eval($text);
+
+        return 0;
+    }
+}
+"#;
+    let text = r#"echo Server::said(), "\n";"#;
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(text.as_bytes().to_vec())]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Server.php", source)], b"Server", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "falseset3s0nonetrue\n0\n");
+
+    Ok(())
+}
+
+/// PHP 8.5 prints this line.
+#[cfg(feature = "llvm")]
+#[test]
 fn an_array_that_another_array_holds_is_written_in_place() -> Result<(), Box<dyn std::error::Error>> {
     let source = br#"<?php
 

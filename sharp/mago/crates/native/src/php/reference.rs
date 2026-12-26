@@ -34,6 +34,42 @@ pub(super) fn declare_shared(body: &mut Body, statements: &[Statement<'_>], writ
     }
 }
 
+/// The variables every function reads and writes with no `global`, which a request holds. `$GLOBALS` is not one: it is
+/// the array of a text's own variables.
+const SUPERGLOBALS: [&[u8]; 8] =
+    [b"$_SERVER", b"$_ENV", b"$_GET", b"$_POST", b"$_COOKIE", b"$_FILES", b"$_REQUEST", b"$_SESSION"];
+
+/// Gives each superglobal the statements name the value the request holds, which is shared by every function.
+pub(super) fn declare_superglobals<'arena>(
+    body: &mut Body,
+    statements: impl Iterator<Item = Node<'arena, 'arena>>,
+    written: &mut Vec<mir::Statement>,
+) {
+    let mut names = Vec::new();
+    for node in statements {
+        superglobals(node, &mut names);
+    }
+    for name in names {
+        body.names.remove(name);
+        let holder = body.temporary((mir::Type::Object, None));
+        body.shared.insert(name.to_vec(), holder);
+        body.set.insert(name.to_vec());
+        let asked = vec![mir::Expression::Text(name.to_vec())];
+        let held = mir::Expression::Runtime("sharp_superglobal", mir::Type::Object, asked);
+        written.push(mir::Statement::Set(holder, held));
+    }
+}
+
+fn superglobals<'arena>(node: Node<'_, 'arena>, names: &mut Vec<&'arena [u8]>) {
+    if let Node::DirectVariable(variable) = node
+        && SUPERGLOBALS.contains(&variable.name)
+        && !names.contains(&variable.name)
+    {
+        names.push(variable.name);
+    }
+    node.visit_children(&mut |child| superglobals(child, names));
+}
+
 /// A shared variable of a text's top-level statements, which the code that runs them holds by name.
 pub(super) struct TopLevel {
     pub name: Vec<u8>,
