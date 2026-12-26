@@ -1407,7 +1407,7 @@ impl Row {
             if matches!(value, Mixed::Null) && compiled::reads_null(parameter.mask) {
                 let (position, held, written) = (place + 1, parameter.name, parameter.written);
                 names::warn(&format!(
-                    "{DEPRECATION}{name}(): Passing null to parameter #{position} (${held}) of type {written} is \
+                    "{DEPRECATION}{name}(): Passing null to parameter #{position} ({held}) of type {written} is \
                      deprecated"
                 ));
             }
@@ -2179,7 +2179,7 @@ fn borrowed(value: &Mixed) -> Scalar<'_> {
 
 fn strtr(arguments: &[Mixed]) -> Given {
     let text = bytes(at(arguments, 0));
-    if let Some(to) = arguments.get(2) {
+    if let Some(to) = given(arguments, 2) {
         return Ok(written(string::strtr(&text, &bytes(at(arguments, 1)), &bytes(to))));
     }
     let Mixed::Array(pairs) = at(arguments, 1) else {
