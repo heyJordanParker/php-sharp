@@ -28,11 +28,13 @@ use sharp_runtime::html;
 use sharp_runtime::iconv;
 use sharp_runtime::ini_file;
 use sharp_runtime::json;
+use sharp_runtime::library;
 use sharp_runtime::math;
 use sharp_runtime::mbstring as mb;
 use sharp_runtime::mixed::Array;
 use sharp_runtime::mixed::Mixed;
 use sharp_runtime::mixed::key_of;
+use sharp_runtime::names;
 use sharp_runtime::network;
 use sharp_runtime::normalizer;
 use sharp_runtime::number;
@@ -581,6 +583,7 @@ fn main() {
     web();
     multibyte();
     converters();
+    named_cases();
     stored();
     classes();
 }
@@ -808,6 +811,46 @@ fn converters() {
     case("mb_internal_encoding", "short", None, mb::mb_internal_encoding);
     case("preg_last_error", "short", None, pcre::preg_last_error);
     case("preg_last_error_msg", "short", None, || pcre::preg_last_error_msg(pcre::preg_last_error()));
+}
+
+/// The most called functions that no other row times, each called by its name, as a compiled program calls it.
+fn named_cases() {
+    library::declare();
+    names::declare_interface(b"BenchShape", &[]);
+    names::declare_class(b"BenchBase", std::ptr::null(), None, std::ptr::null(), b"");
+    names::declare_class(b"BenchChild", std::ptr::null(), None, std::ptr::null(), b"BenchBase");
+    names::declare_interfaces(b"BenchChild", &[b"BenchShape"]);
+    let rows: [(&str, Vec<Mixed>); 20] = [
+        ("filter_var", vec![Mixed::text(b"user@example.com"), Mixed::Int(274)]),
+        ("microtime", vec![Mixed::Bool(true)]),
+        ("is_a", vec![Mixed::text(b"BenchChild"), Mixed::text(b"BenchBase"), Mixed::Bool(true)]),
+        ("is_subclass_of", vec![Mixed::text(b"BenchChild"), Mixed::text(b"BenchBase")]),
+        ("interface_exists", vec![Mixed::text(b"BenchShape")]),
+        ("class_implements", vec![Mixed::text(b"BenchChild")]),
+        ("is_iterable", vec![Mixed::Array(Array::list([Mixed::Int(1)]))]),
+        ("ob_get_level", vec![]),
+        ("ctype_alpha", vec![Mixed::text(b"Sharp")]),
+        ("ctype_upper", vec![Mixed::text(b"SHARP")]),
+        ("ctype_xdigit", vec![Mixed::text(b"c0ffee")]),
+        ("ctype_space", vec![Mixed::text(b" \t\n")]),
+        ("lcfirst", vec![Mixed::text(b"Hello")]),
+        ("stripcslashes", vec![Mixed::text(b"a\\tb\\n")]),
+        ("ip2long", vec![Mixed::text(b"192.168.10.1")]),
+        ("inet_ntop", vec![Mixed::text(b"\xc0\xa8\x0a\x01")]),
+        ("count_chars", vec![Mixed::text(b"Hello, PHP# world!"), Mixed::Int(3)]),
+        ("strtotime", vec![Mixed::text(b"2027-01-01 00:00:00")]),
+        ("posix_geteuid", vec![]),
+        ("array_first", vec![Mixed::Array(Array::list([Mixed::Int(1)]))]),
+    ];
+    for (name, arguments) in rows {
+        case(name, "short", None, || {
+            // On the stack, as compiled code passes them. A null past the arguments holds nothing.
+            let words: [names::Words; 3] =
+                std::array::from_fn(|at| names::Words::new(arguments.get(at).cloned().unwrap_or(Mixed::Null)));
+            // SAFETY: the function gives one holder of its result, which this takes once.
+            unsafe { names::call_function(black_box(name.as_bytes()), &words[..arguments.len()]).take() }
+        });
+    }
 }
 
 fn classes() {
