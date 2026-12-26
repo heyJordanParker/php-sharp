@@ -3,7 +3,7 @@ namespace Sharp.Tests.Data.Rebuild;
 import Sharp.Data.Migration;
 import Sharp.Data.MigrationBuilder;
 
-public class M3_UnlinkBooks : Migration
+public class UnlinkBooks : Migration
 {
     public override string id => "M3_UnlinkBooks";
 

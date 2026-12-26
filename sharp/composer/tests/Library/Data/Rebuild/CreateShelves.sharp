@@ -4,7 +4,7 @@ import Sharp.Data.Migration;
 import Sharp.Data.MigrationBuilder;
 import Sharp.Data.TableBuilder;
 
-public class M1_CreateShelves : Migration
+public class CreateShelves : Migration
 {
     public override string id => "M1_CreateShelves";
 

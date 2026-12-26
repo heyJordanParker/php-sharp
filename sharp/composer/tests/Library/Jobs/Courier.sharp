@@ -1,5 +1,7 @@
 namespace Sharp.Tests.Jobs;
 
+import Sharp.Time.Clock;
+
 // What the listeners of these tests' jobs do. A test sets `whenRun`, which each job calls as it runs.
 public class Courier
 {
@@ -7,7 +9,7 @@ public class Courier
 
     public static List<int> booked { get; set; } = [];
 
-    public static Function<void()>? whenRun { get; set; } = null;
+    public static Function<void() uses Clock>? whenRun { get; set; } = null;
 
     public void book(Stop e) on Stop
     {
