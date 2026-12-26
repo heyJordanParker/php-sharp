@@ -287,7 +287,7 @@ fn compiled(program: &Program) -> Result<String, Box<dyn std::error::Error>> {
     let executable = folder.path().join("program");
 
     mago_native::llvm::write_object(program, &object)?;
-    mago_native::link::link(&object, std::env::var("SHARP_EVAL_ARCHIVE")?.as_ref(), &system, &executable)?;
+    mago_native::link::link(&object, std::env::var("SHARP_EVAL_ARCHIVE")?.as_ref(), None, &system, &executable)?;
 
     let output = mago_database::process::output(&mut Command::new(&executable))?;
     if !output.status.success() {
@@ -1479,7 +1479,7 @@ class Made
     let object = folder.path().join("program.o");
     let executable = folder.path().join("program");
     mago_native::llvm::write_web_object(&program, settings, &object)?;
-    mago_native::link::link(&object, std::env::var("SHARP_WEB_ARCHIVE")?.as_ref(), &system, &executable)?;
+    mago_native::link::link(&object, std::env::var("SHARP_WEB_ARCHIVE")?.as_ref(), None, &system, &executable)?;
 
     let mut server = mago_database::process::spawn(Command::new(&executable).stdout(Stdio::piped()))?;
     let mut said = std::io::BufReader::new(server.stdout.take().ok_or("the server has no output")?);
