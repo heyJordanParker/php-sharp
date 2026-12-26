@@ -5,9 +5,9 @@ import Sharp.Data.MigrationBuilder;
 import Sharp.Data.ReferentialAction;
 import Sharp.Data.TableBuilder;
 
-public class M1_CreateLibrary : Migration
+public class CreateLibrary : Migration
 {
-    public M1_CreateLibrary(
+    public CreateLibrary(
         private ReferentialAction onDelete,
     ) {}
 
