@@ -5744,6 +5744,84 @@ class Server
 /// PHP 8.5 prints this line.
 #[cfg(feature = "llvm")]
 #[test]
+fn a_type_that_names_a_class_no_file_declares_takes_no_other_value() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br#"<?php
+
+class Mailer extends \Acme\Mail {}
+
+class Job
+{
+    private Logger $logger;
+
+    public function __construct(private ?Clock $clock = null) {}
+
+    private function log(Logger $logger): string
+    {
+        return "logged";
+    }
+
+    private function made(): string
+    {
+        try {
+            return \Acme\Mail::send($this->log("x")) . "sent";
+        } catch (\Acme\Refused) {
+            return "caught";
+        } catch (Error $error) {
+            try {
+                new Mailer();
+
+                return "made";
+            } catch (Error $again) {
+                return $error->getMessage() . "," . $again->getMessage();
+            }
+        }
+    }
+
+    private function started(): string
+    {
+        try {
+            return get_debug_type($this->logger);
+        } catch (Error $error) {
+            return $error->getMessage();
+        }
+    }
+
+    public static function said(): string
+    {
+        $job = new Job();
+        try {
+            $said = $job->log("text");
+        } catch (TypeError) {
+            $said = "refused";
+        }
+
+        return $said . "|" . json_encode($job->clock === null) . "|" . $job->started() . "|" . $job->made();
+    }
+
+    public static function start(string $text): int
+    {
+        eval($text);
+
+        return 0;
+    }
+}
+"#;
+    let text = r#"echo Job::said(), "\n";"#;
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(text.as_bytes().to_vec())]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Job.php", source)], b"Job", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    let unset = "Typed property Job::$logger must not be accessed before initialization";
+    let missing = "Class \"Acme\\Mail\" not found";
+    assert_eq!(compiled(&program)?, format!("refused|true|{unset}|{missing},{missing}\n0\n"));
+
+    Ok(())
+}
+
+/// PHP 8.5 prints this line.
+#[cfg(feature = "llvm")]
+#[test]
 fn an_array_that_another_array_holds_is_written_in_place() -> Result<(), Box<dyn std::error::Error>> {
     let source = br#"<?php
 
