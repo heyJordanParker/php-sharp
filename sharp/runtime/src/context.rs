@@ -13,7 +13,7 @@ use crate::value::Text;
 pub struct Context {
     /// Each wrapper's options, by the wrapper's name.
     pub options: Array,
-    /// The callback a stream that reports its progress calls, which no stream here does.
+    /// The callback PHP calls as a stream reads and writes, which no stream here calls yet.
     pub notification: Option<Mixed>,
 }
 
