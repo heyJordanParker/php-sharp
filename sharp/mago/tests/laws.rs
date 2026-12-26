@@ -4971,7 +4971,9 @@ fn fix_moves_a_test_a_law_proves_into_a_law_beside_its_class() {
 
 /// An app whose class takes an effect class by its own name, and a test of it whose module is `binding`.
 fn stamps_project(binding: &str) -> tempfile::TempDir {
-    let module = format!("namespace App.Access;\n\n{binding}");
+    let tests = format!(
+        "namespace App.Access;\n\nimport Sharp.Testing.Expect;\nimport Sharp.Testing.Test;\n\n{binding}\npublic class ReportTests\n{{\n    public ReportTests(private Report report {{ get; }}) {{}}\n\n    [Test]\n    public void countsItsStamps()\n    {{\n        Expect.that(this.report.total() == 1);\n    }}\n}}\n"
+    );
 
     lawful_project(&[
         ("composer.json", CODES_COMPOSER),
@@ -4991,11 +4993,7 @@ fn stamps_project(binding: &str) -> tempfile::TempDir {
             "app/Access/Module.sharp",
             "namespace App.Access;\n\nmodule\n{\n    scoped Stamps = Stamps;\n    scoped Report = Report;\n}\n",
         ),
-        ("tests/Module.sharp", &module),
-        (
-            "tests/ReportTests.sharp",
-            "namespace App.Access;\n\nimport Sharp.Testing.Expect;\nimport Sharp.Testing.Test;\n\npublic class ReportTests\n{\n    public ReportTests(private Report report { get; }) {}\n\n    [Test]\n    public void countsItsStamps()\n    {\n        Expect.that(this.report.total() == 1);\n    }\n}\n",
-        ),
+        ("tests/ReportTests.sharp", &tests),
     ])
 }
 
