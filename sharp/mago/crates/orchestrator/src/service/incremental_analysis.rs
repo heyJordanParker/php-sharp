@@ -134,6 +134,7 @@ use crate::service::telemetry::SlowestFiles;
 pub mod codex;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod compile;
+pub mod index;
 
 /// A file's scan in a recheck, with the names it would resolve to a class of its namespace, and the class-likes it
 /// reached.
