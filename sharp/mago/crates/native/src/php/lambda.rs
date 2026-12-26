@@ -143,7 +143,13 @@ impl Front<'_> {
         });
         let class = mir::ClassId(self.used.len());
         let properties = fields.collect();
-        self.used.push(Used { declared: place, properties, statics: None, inherited: Vec::new() });
+        self.used.push(Used {
+            declared: place,
+            properties,
+            statics: None,
+            first_values: Vec::new(),
+            inherited: Vec::new(),
+        });
 
         let make = self.function_of(place, MAKE);
         let invoke = self.function_of(place, INVOKE);

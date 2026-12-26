@@ -218,9 +218,9 @@ impl Front<'_> {
                         None => return self.refuse(target, "A value of another type than its place"),
                     },
                 };
-                let value = Box::new(self.checked(property.check, value, UNTOLD));
+                let value = self.checked(property.check, value, UNTOLD);
 
-                mir::Statement::Evaluate(mir::Expression::SetField(Box::new(object), class, index, value))
+                self.property_written(object, class, index, &property, value)
             }
             Expression::List(list) => return self.taken_apart(body, target, list.elements.iter(), value, written),
             Expression::Array(array) => return self.taken_apart(body, target, array.elements.iter(), value, written),
