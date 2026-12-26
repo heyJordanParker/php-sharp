@@ -2260,6 +2260,7 @@ impl<'analysis> Types<'analysis> {
 
     /// Whether a value of `type` may hold a `Secret` at any depth, as a `List<Secret<string>>` does, so the field that
     /// holds it is written through `\Sharp\Internal\seal`, which encrypts each for that field.
+    #[must_use]
     pub fn holds_secret(r#type: &TUnion) -> bool {
         r#type.get_all_child_nodes().into_iter().any(|node| {
             matches!(node, TypeRef::Atomic(TAtomic::Object(TObject::Named(object)))
