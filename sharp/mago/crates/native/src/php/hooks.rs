@@ -121,7 +121,9 @@ impl<'program> Front<'program> {
         let public = !private && !modifiers.iter().any(|modifier| matches!(modifier, Modifier::Protected(_)));
         let written = hint.map_or_else(Vec::new, type_written);
 
-        Ok(Field { name, kind: (Type::Mixed, None), default, public, private, declared_by, check, written, classes })
+        let text = self.text;
+
+        Ok(Field { name, kind: (Type::Mixed, None), default, text, public, private, declared_by, check, written, classes })
     }
 
     /// Declares the method of each hook an object of the class runs: the nearest one, its own or an inherited one.

@@ -3377,3 +3377,49 @@ final class Statics
 
     Ok(())
 }
+
+/// The line PHP 8.5 prints for the same code.
+#[test]
+fn a_compiled_package_reads_an_inherited_default_in_the_file_that_writes_it() -> Result<(), Box<dyn std::error::Error>> {
+    let day = br"<?php
+namespace App\Days;
+
+final class Day
+{
+    public const SATURDAY = 6;
+}
+";
+    let week = br"<?php
+namespace App\Days;
+
+class Week
+{
+    protected array $weekend = [Day::SATURDAY, 0];
+    public function ends(): int { return $this->weekend[0]; }
+}
+";
+    let shop = br"<?php
+namespace App;
+
+final class Shop extends \App\Days\Week
+{
+    public static function run(int $turns): int
+    {
+        return (new Shop())->ends() + $turns;
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(1)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let files: [(&str, &[u8]); 3] = [("Day.php", day), ("Week.php", week), ("Shop.php", shop)];
+    let (classes, mut functions) = mago_native::php::lower(&files, b"App\\Shop", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    assert_eq!(String::from_utf8(output.stdout)?, "7\n");
+
+    Ok(())
+}
