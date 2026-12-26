@@ -67,6 +67,8 @@ pub(crate) enum Ended {
 pub(crate) struct Solved {
     pub(crate) parts: Parts,
     pub(crate) laws: Vec<Ended>,
+    /// The first case of each law that is not proven, counted among the law's own.
+    pub(crate) failing: Vec<Option<usize>>,
     pub(crate) slowest: Took,
     pub(crate) wall: f64,
     pub(crate) processor: f64,
@@ -266,6 +268,14 @@ pub(crate) fn ask(
             slowest = *took;
         }
     }
+    let mut from = answers.iter();
+    let failing = counts
+        .iter()
+        .map(|count| {
+            let mine: Vec<_> = from.by_ref().take(*count).collect();
+            mine.iter().position(|(answer, ..)| !matches!(answer, build::Answer::Proven))
+        })
+        .collect();
     let mut next = answers.into_iter();
     let ended: Vec<Ended> = counts
         .iter()
@@ -315,6 +325,7 @@ pub(crate) fn ask(
         parts,
         long,
         laws: ended,
+        failing,
         slowest,
         wall: wall.elapsed().as_secs_f64(),
         processor: spent() - started,

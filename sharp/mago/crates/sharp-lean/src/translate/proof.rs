@@ -75,6 +75,9 @@ pub(crate) struct Proof {
     pub(crate) cases: Vec<Case>,
     /// Each call of a law in the body, in the order of its index, from 1.
     pub(crate) calls: Vec<LawCall>,
+    /// Each question that asks a call's `when`, by its place in `closes`, with the call's place in `calls`.
+    #[serde(default)]
+    pub(crate) asked_calls: Vec<(usize, usize)>,
     /// The statement of each law the body calls, the law itself apart, with where it is first called and the file that
     /// states it, when the analysis knows it.
     pub(crate) laws: Vec<(String, Span, Option<FileId>)>,
@@ -647,6 +650,7 @@ impl<'prover, 'program, 'ast, 'arena> Prover<'prover, 'program, 'ast, 'arena> {
         let needed = smt::apply(&needed);
         if computed.is_empty() {
             self.ask(scope, format!("(not {needed})"));
+            self.proof.asked_calls.push((self.proof.closes.len() - 1, index - 1));
             scope.known.push(Known::Holds(call_fact));
             return;
         }
@@ -657,6 +661,7 @@ impl<'prover, 'program, 'ast, 'arena> Prover<'prover, 'program, 'ast, 'arena> {
         }
         asked.push(smt::ret(&needed));
         self.ask(scope, format!("(not {})", smt::holds(&smt::fold(&asked, "Bool"), true)));
+        self.proof.asked_calls.push((self.proof.closes.len() - 1, index - 1));
         let mut block = computed;
         for (term, place) in terms.iter().zip(&places) {
             block.push(smt::r#let(&format!("«$arg{}»", place + 1), term));

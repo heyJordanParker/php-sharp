@@ -374,8 +374,12 @@ pub(crate) fn check<'translation>(
         if outcome.slowest.all() > slowest.all() {
             slowest = outcome.slowest;
         }
-        for ((&law, ended), long) in job.laws.iter().zip(outcome.laws).zip(outcome.long) {
+        for (((&law, ended), long), failing) in job.laws.iter().zip(outcome.laws).zip(outcome.long).zip(outcome.failing)
+        {
             let law = laws[law];
+            let call = law.proof.asked_calls.iter().find(|(case, _)| Some(*case) == failing);
+            let call = call.and_then(|(_, call)| law.proof.calls.get(*call));
+            let at = issues.len();
             match ended {
                 Ended::Proven => {
                     proven += 1;
@@ -406,6 +410,9 @@ pub(crate) fn check<'translation>(
                     eprintln!("Z3 open: {why}");
                     issues.push((*translation, unproven(law, &why)));
                 }
+            }
+            if let (Some(call), Some(issue)) = (call, issues.get_mut(at)) {
+                issue.1 = crate::issues::unshown_condition(law, call, None);
             }
         }
     }
