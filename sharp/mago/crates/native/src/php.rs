@@ -475,6 +475,8 @@ struct Body {
     held: HashMap<(u32, u32), (mir::Local, Type)>,
     /// The local that holds the shared value of each variable held by reference.
     shared: HashMap<Vec<u8>, mir::Local>,
+    /// The writes of variables passed by reference, which follow the call that takes them.
+    back: Vec<mir::Statement>,
 }
 
 impl Body {
@@ -883,6 +885,12 @@ impl<'program> Front<'program> {
         parameters
             .map(|(parameter, kind)| {
                 let hint = parameter.hint.as_ref();
+                // A call by name passes values, so no value passes a parameter by reference.
+                if parameter.ampersand.is_some() {
+                    let name = parameter.variable.name.to_vec();
+                    let written = hint.map_or_else(Vec::new, type_written);
+                    return Ok(mir::Taken { name, written, mask: Some(0), default: None });
+                }
                 let default = match &parameter.default_value {
                     Some(default) => Some(self.value_as(&mut Body::default(), default.value, kind, UNTOLD)?),
                     None => None,
@@ -1769,6 +1777,7 @@ impl<'program> Front<'program> {
         for (position, (parameter, kind)) in method.parameter_list.parameters.iter().zip(&kinds).enumerate() {
             let local = self.store(&mut body, parameter, parameter.variable.name, *kind)?;
             self.widen(&mut body, parameter.variable.name, &mut statements);
+            Self::referenced_parameter(&mut body, parameter, local);
             if let Some(mask) = self.parameter_check(parameter) {
                 let of = self.method_written(class, method);
                 let told = told_argument(&of, parameter, position);
@@ -2045,6 +2054,9 @@ impl<'program> Front<'program> {
             }
             Statement::Expression(statement) => match statement.expression {
                 Expression::Throw(throw) => written.push(self.throw(body, throw.exception)?),
+                expression if let Some(name) = reference::written_in_part(body, expression) => {
+                    self.write_shared_part(body, name, expression, written)?;
+                }
                 expression => written.push(self.effect(body, expression)?),
             },
             Statement::Try(attempt) => written.push(self.attempt(body, attempt)?),
@@ -3268,6 +3280,7 @@ impl<'program> Front<'program> {
             return self.refuse(expression, "A method PHP lets no other class call");
         }
         let (parameters, returns) = self.signature(held, method)?;
+        let from = body.back.len();
         let arguments = match magic {
             Some(_) => self.packed(body, expression, name.value, list.arguments.as_slice(), &parameters)?,
             None => self.passed(body, expression, list.arguments.as_slice(), &parameters, Some((held, method)))?,
@@ -3294,7 +3307,8 @@ impl<'program> Front<'program> {
         let arguments = receiver.into_iter().chain(arguments).collect();
         if by_object {
             let slot = self.slot_of(held, called);
-            return Ok((mir::Expression::Invoke(slot, returns.map(|kind| kind.0), arguments), returns));
+            let call = mir::Expression::Invoke(slot, returns.map(|kind| kind.0), arguments);
+            return Ok((Self::written_back(body, from, call), returns));
         }
         if method.is_abstract() || matches!(method.body, MethodBody::Abstract(_)) {
             return self.refuse(expression, "A call of a method with no body");
@@ -3307,7 +3321,7 @@ impl<'program> Front<'program> {
         }
         let function = self.function_of(held, called);
 
-        Ok((mir::Expression::Call(function, arguments), returns))
+        Ok((Self::written_back(body, from, mir::Expression::Call(function, arguments)), returns))
     }
 
     /// Whether the class being written may call the method that `held` declares.
@@ -3407,7 +3421,12 @@ impl<'program> Front<'program> {
                     let parameter = method.parameter_list.parameters.iter().nth(position)?;
                     Some(told_argument(&self.method_written(class, method), parameter, position))
                 });
-                self.value_as(body, argument, *kind, told.as_deref().unwrap_or(UNTOLD))
+                let told = told.as_deref().unwrap_or(UNTOLD);
+                let parameter = method.and_then(|(_, method)| method.parameter_list.parameters.iter().nth(position));
+                match parameter.filter(|parameter| parameter.ampersand.is_some()) {
+                    Some(parameter) => self.referenced_argument(body, parameter, argument, told),
+                    None => self.value_as(body, argument, *kind, told),
+                }
             })
             .collect::<Result<Vec<_>, _>>()?;
         for (position, kind) in parameters.iter().enumerate().skip(given) {
@@ -3422,7 +3441,14 @@ impl<'program> Front<'program> {
             let name = method.map_or(&[][..], |(_, method)| method.name.value);
             let text = self.declaring(class, name).map_or(class, |(text, _)| text);
             let outer = self.enter((class, text));
-            let value = self.value_as(&mut Body::default(), default, *kind, UNTOLD);
+            let parameter = method.and_then(|(_, method)| method.parameter_list.parameters.iter().nth(position));
+            let value = match parameter.filter(|parameter| parameter.ampersand.is_some()) {
+                Some(parameter) => self.kind(parameter, parameter.hint.as_ref()).and_then(|element| {
+                    let value = self.value_as(&mut Body::default(), default, element, UNTOLD)?;
+                    Ok(Self::referenced_default(value, element.0))
+                }),
+                None => self.value_as(&mut Body::default(), default, *kind, UNTOLD),
+            };
             self.enter(outer);
             values.push(value?);
         }
@@ -3456,6 +3482,7 @@ impl<'program> Front<'program> {
             None => Vec::new(),
         };
         let written = new.argument_list.as_ref().map_or(&[][..], |list| list.arguments.as_slice());
+        let from = body.back.len();
         let arguments = self.passed(body, expression, written, &parameters, method)?;
         self.made.insert(class);
         let mut name = NEW.to_vec();
@@ -3464,7 +3491,7 @@ impl<'program> Front<'program> {
         }
         let constructor = self.function_of(class, &name);
 
-        Ok((mir::Expression::New(id, constructor, arguments), Type::Object))
+        Ok((Self::written_back(body, from, mir::Expression::New(id, constructor, arguments)), Type::Object))
     }
 
     /// A call of one of PHP's functions.
