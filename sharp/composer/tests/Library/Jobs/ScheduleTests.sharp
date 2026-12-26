@@ -100,6 +100,19 @@ public synchronized final class ScheduleTests
         Expect.that(await this.rows("other") == 1);
     }
 
+    [Test]
+    public async void aWorkerReadsNoScheduleBeforeItIsDue()
+    {
+        const jobs = await this.installed();
+        jobs.schedule("hourly", new Tick(), Cron.parse("0 * * * *").unwrap());
+        await this.poll(jobs);
+        await this.database.execute("DROP TABLE sharp_scheduled");
+
+        await this.poll(jobs);
+
+        Expect.that(Courier.ticks == 0);
+    }
+
     private void moveTo(int epochSeconds)
     {
         const clock = this.clock;

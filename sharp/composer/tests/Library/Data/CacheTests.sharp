@@ -49,4 +49,45 @@ public final class CacheTests
         Expect.that(refused == "FakeCache.increment: the value of \"name\" is no number");
         Expect.that((await cache.get("name"))?.toText() == "ada");
     }
+
+    [Test]
+    public async void removeByTagRemovesEveryEntrySetWithTheTag()
+    {
+        Expect.that(await CacheTests.tagged(this.cache) == CacheTests.LEFT);
+    }
+
+    [Test]
+    public async void removeByTagRemovesEveryEntrySetWithTheTagOnFakeCache()
+    {
+        Expect.that(await CacheTests.tagged(new FakeCache()) == CacheTests.LEFT);
+    }
+
+    private const List<string> LEFT = ["- - three five", "- three - -"];
+
+    // The entries left after `orders` is removed, and then after `recent` is.
+    private static async List<string> tagged(Cache cache)
+    {
+        await cache.set("a", "one".toBytes(), null, ["orders"]);
+        await cache.set("b", "two".toBytes(), null, ["orders", "recent"]);
+        await cache.set("c", "three".toBytes());
+        await cache.set("d", "four".toBytes(), null, ["orders"]);
+        await cache.set("d", "five".toBytes(), null, ["recent"]);
+        await cache.removeByTag("orders");
+        await cache.removeByTag("nothing-has-this");
+        const afterOrders = await CacheTests.read(cache, ["a", "b", "c", "d"]);
+        await cache.getOrCreate("e", async () => "six".toBytes(), null, ["recent"]);
+        await cache.removeByTag("recent");
+
+        return [afterOrders, await CacheTests.read(cache, ["b", "c", "d", "e"])];
+    }
+
+    private static async string read(Cache cache, List<string> keys)
+    {
+        List<string> values = [];
+        for (const key of keys) {
+            values.add((await cache.get(key))?.toText() ?? "-");
+        }
+
+        return values.join(" ");
+    }
 }

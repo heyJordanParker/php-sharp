@@ -102,4 +102,28 @@ public final class SystemFilesTests
 
         return folder;
     }
+
+    [Test]
+    public async void walkGivesEveryPathUnderADirectoryAndDoesNotFollowALink()
+    {
+        const root = `${await this.files.temporaryDirectory()}/sharp-walk-${global.getmypid()}`;
+        await this.files.createDirectory(`${root}/a/y`);
+        await this.files.write(`${root}/a/z.txt`, "z");
+        await this.files.write(`${root}/b.txt`, "b");
+        global.symlink(`${root}/a`, `${root}/c`);
+
+        const walked = (await this.files.walk(`${root}/`))?.toList();
+        const missing = await this.files.walk(`${root}/missing`);
+
+        global.unlink(`${root}/c`);
+        await this.files.delete(`${root}/b.txt`);
+        await this.files.delete(`${root}/a/z.txt`);
+        await this.files.deleteDirectory(`${root}/a/y`);
+        await this.files.deleteDirectory(`${root}/a`);
+        await this.files.deleteDirectory(root);
+
+        Expect.that(await this.files.temporaryDirectory() == global.sys_get_temp_dir());
+        Expect.that(walked?.map(path => path.substring(root.length())) == ["/a", "/a/y", "/a/z.txt", "/b.txt", "/c"]);
+        Expect.that(missing == null);
+    }
 }
