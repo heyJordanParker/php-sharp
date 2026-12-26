@@ -6593,3 +6593,50 @@ class Marker
 
     Ok(())
 }
+
+/// The line PHP 8.5 prints for the same code.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_package_s_nullsafe_call_skips_the_call_and_its_arguments() -> Result<(), Box<dyn std::error::Error>> {
+    let source: &[u8] = b"<?php
+
+class Node
+{
+    private int $asked = 0;
+
+    private function word(int $at): string
+    {
+        return 'w' . $at;
+    }
+
+    public static function run(int $turns): string
+    {
+        $node = new Node();
+        $none = null;
+        $i = 0;
+        $said = $node?->word($i++) . '.' . $none?->word($i++) . '.' . $i;
+        $none?->word($i++);
+        $node?->word($i++);
+
+        return $said . '.' . $i;
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![Expression::Int(1)]);
+    let main = Function {
+        name: b"App\\Commands::main".to_vec(),
+        parameters: 0,
+        locals: Vec::new(),
+        returns: Some(Type::Int),
+        asynchronous: false,
+        yields: None,
+        body: vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(Expression::Int(0)))],
+    };
+    let (classes, mut functions) = mago_native::php::lower(&[("Node.php", source)], b"Node", b"run", 1)?;
+    functions.insert(0, main);
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "w0..1.2\n");
+
+    Ok(())
+}

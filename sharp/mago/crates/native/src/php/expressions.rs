@@ -1,12 +1,17 @@
 //! PHP's `empty` and `@`, and a `throw` that stands where a value does.
 
+use mago_syntax::cst::Access;
+use mago_syntax::cst::Call;
 use mago_syntax::cst::Expression;
+use mago_syntax::cst::NullSafeMethodCall;
 
 use super::Body;
 use super::Front;
+use super::Kind;
 use super::Value;
 use crate::front::Unsupported;
 use crate::mir;
+use crate::mir::MixedOperator;
 use crate::mir::Type;
 
 impl Front<'_> {
@@ -52,5 +57,43 @@ impl Front<'_> {
         self.raises = true;
 
         Ok((mir::Expression::Throw(Box::new(value), Type::Mixed), Type::Mixed))
+    }
+
+    /// PHP's `?->method()` on a value of any type: null where the value is null, and the arguments are then not worked
+    /// out.
+    pub(super) fn safe_named(
+        &mut self,
+        body: &mut Body,
+        object: mir::Expression,
+        call: &NullSafeMethodCall<'_>,
+    ) -> Result<(mir::Expression, Option<Kind>), Unsupported> {
+        let held = body.temporary((Type::Mixed, None));
+        let null = mir::Expression::Null(Type::Mixed);
+        let is_null = self.mixed(
+            call.object,
+            MixedOperator::Identical,
+            (mir::Expression::Local(held), Type::Mixed),
+            (null, Type::Mixed),
+        )?;
+        let (called, _) = self.named(body, mir::Expression::Local(held), &call.method, &call.argument_list)?;
+        let chosen = mir::Expression::Conditional(
+            Box::new(mir::Expression::Cast(Type::Bool, Box::new(is_null.0))),
+            Box::new(mir::Expression::Null(Type::Mixed)),
+            Box::new(called),
+        );
+        let before = vec![mir::Statement::Set(held, object)];
+
+        Ok((mir::Expression::Around(before, Box::new(chosen), Vec::new()), Some((Type::Mixed, None))))
+    }
+}
+
+/// Whether a `?->` in the chain that gives the object may end the whole chain with null.
+pub(super) fn short_circuits(expression: &Expression<'_>) -> bool {
+    match expression {
+        Expression::Call(Call::NullSafeMethod(_)) | Expression::Access(Access::NullSafeProperty(_)) => true,
+        Expression::Call(Call::Method(call)) => short_circuits(call.object),
+        Expression::Access(Access::Property(access)) => short_circuits(access.object),
+        Expression::ArrayAccess(access) => short_circuits(access.array),
+        _ => false,
     }
 }
