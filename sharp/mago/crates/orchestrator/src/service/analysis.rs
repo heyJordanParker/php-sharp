@@ -16,6 +16,7 @@ use mago_analyzer::unused_classes;
 use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::metadata::r#extern::extern_namespace_classes;
 use mago_codex::populator::populate_codebase;
+use mago_codex::reference::SymbolReferenceParts;
 use mago_codex::reference::SymbolReferences;
 use mago_codex::scanner::scan_program;
 use mago_database::DatabaseReader;
@@ -258,8 +259,7 @@ impl AnalysisService {
             project_result.issues = issues.clone();
             let reported = self.plugin_registry.run_external_after_analysis_hooks(
                 &project_result,
-                &SymbolReferences::new(),
-                &SymbolReferences::new(),
+                SymbolReferenceParts::new(&project_result.symbol_references, &SymbolReferences::new(), &SymbolReferences::new()),
                 &[snapshot],
                 &self.codebase,
                 external_session.as_ref(),

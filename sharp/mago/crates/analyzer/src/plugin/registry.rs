@@ -8,7 +8,7 @@ use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::metadata::class_like::ClassLikeMetadata;
 use mago_codex::metadata::function_like::FunctionLikeMetadata;
 use mago_codex::metadata::property::PropertyMetadata;
-use mago_codex::reference::SymbolReferences;
+use mago_codex::reference::SymbolReferenceParts;
 use mago_codex::ttype::union::TUnion;
 use mago_database::file::File;
 use mago_names::ResolvedNames;
@@ -398,8 +398,7 @@ impl PluginRegistry {
     pub fn run_external_after_analysis_hooks(
         &self,
         result: &crate::analysis_result::AnalysisResult,
-        external_references: &SymbolReferences,
-        late_references: &SymbolReferences,
+        references: SymbolReferenceParts<'_>,
         files: &[Arc<FileAnalysisSnapshot>],
         codebase: &CodebaseMetadata,
         session: Option<&ExternalAnalysisSession>,
@@ -409,14 +408,7 @@ impl PluginRegistry {
             .zip(session)
             .map(|(analyzer, session)| {
                 analyzer.with(|analyzer| {
-                    analyzer.run_after_analysis_hooks(
-                        result,
-                        external_references,
-                        late_references,
-                        files,
-                        codebase,
-                        session,
-                    )
+                    analyzer.run_after_analysis_hooks(result, references, files, codebase, session)
                 })
             })
             .transpose()

@@ -2198,16 +2198,13 @@ where
     pub(crate) fn run_after_analysis_hooks(
         &self,
         analysis_result: &crate::analysis_result::AnalysisResult,
-        external_references: &SymbolReferences,
-        late_references: &SymbolReferences,
+        references: SymbolReferenceParts<'_>,
         files: &[Arc<FileAnalysisSnapshot>],
         codebase: &CodebaseMetadata,
         session: &ExternalAnalysisSession,
     ) -> Result<IssueCollection, ExternalAnalyzerError> {
         let mut issues = IssueCollection::new();
         let store = lifecycle::AnalysisStore::Project(files);
-        let references =
-            SymbolReferenceParts::new(&analysis_result.symbol_references, external_references, late_references);
         let reference_store = lifecycle::SymbolReferenceStore::new(references);
         for backend in &self.backends {
             let plugins = &backend.registration.after_analysis_plugins;
