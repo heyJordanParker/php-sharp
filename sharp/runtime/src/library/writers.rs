@@ -23,6 +23,7 @@ use crate::child::Program;
 use crate::child::Setting;
 use crate::compiled::key_value;
 use crate::ini;
+use crate::mbstring;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
 use crate::mt;
@@ -103,6 +104,19 @@ pub(super) const WRITERS: &[(&str, Writer)] = &[
         *result = Mixed::Array(url::parse_str(&bytes(text), &mut names::warn));
 
         Ok(Mixed::Null)
+    }),
+    ("mb_parse_str(string $string, &$result)", |a| {
+        let [text, result, ..] = a else {
+            return Err((b"ArgumentCountError", "mb_parse_str() expects exactly 2 arguments, 1 given".to_owned()));
+        };
+        let parsed = Mixed::Array(url::parse_str(&bytes(text), &mut names::warn));
+        // A program takes its input as UTF-8, which is written in the internal encoding.
+        let internal = mbstring::mb_internal_encoding();
+        let from = Mixed::text(b"UTF-8");
+        let converted = mbstring::mb_convert_encoding(&parsed, internal, Some(&from), &mut names::warn);
+        *result = converted.map_err(|error| (b"ValueError".as_slice(), error.0))?.unwrap_or(parsed);
+
+        Ok(Mixed::Bool(true))
     }),
     ("str_replace(array|string $search, array|string $replace, string|array $subject, &$count=)", str_replace),
     ("str_ireplace(array|string $search, array|string $replace, string|array $subject, &$count=)", str_ireplace),
