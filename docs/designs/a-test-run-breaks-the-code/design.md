@@ -7,7 +7,7 @@ The language owner, 12-26:
 > there are PRACTICAL THINGS the agent can do to validate tests. To delete the test or delete the code or logic. To break it on purpose. I don't know. Check.
 
 - **"delete the code or logic", "break it on purpose":** mutation testing. Each break leaves one part of the code out, and the laws and tests run on what is left.
-- **"delete the test":** the agent deletes a test and runs the command again. When it names no new break, other laws and tests cover the change without that test.
+- **"delete the test":** a test that notices no break could be deleted, and nothing would be lost. The command names each such test and law among those the agent wrote or changed.
 
 > This is part of the fucking language.
 
@@ -25,6 +25,7 @@ The language owner, 12-26:
 - "test output that's too rich can fill up agent context windows (& agents run this, not people)"
 - "I need a system precedent for everything."
 - "I don't want php in our stack"
+- "we want to use BUN as a precedent, not dotnet; the typescript ecosystem has done WAY more around this sort of stuff"
 
 ## Problem
 
@@ -37,7 +38,7 @@ law neverMoreThanPaid(int paid, int asked) => Refund.amount(paid, asked) <= paid
 
 Somebody then changes the last `asked` to `paid`. A buyer who returns one of two lamps gets the money for both. The law still holds, and everything is green.
 
-**How often:** seven files of this repository, broken by hand with a script, had 21 statements that could break with no law or test turning red. In `benchmark/laws/Offers/OfferAvailability.sharp`, the check that an offer can be delivered can go, and its five laws still hold.
+**How often:** seven files of this repository, broken by hand with a script, had 21 statements that could break with no law or test turning red.
 
 ### Cause
 
@@ -45,13 +46,13 @@ Somebody then changes the last `asked` to `paid`. A buyer who returns one of two
 2. Green says that the code meets the laws and tests there are. Nothing says what they leave open.
 
 **Root cause:** `sharp test` answers one question, "does the code pass?". Nobody ever decided how an agent learns that a law or a test is missing.
-**Also causes:** tests that catch nothing stay, because they are green too.
+**Also causes:** tests that catch nothing stay, because they are green too. The same command names them.
 **Proof:** the break above, on 0.24.223: `neverMoreThanPaid` holds. With a second law, `when asked <= paid => Refund.amount(paid, asked) == asked`, the same break is refused.
 **Decided by:** the PHP# orchestrator.
 
 ## Why
 
-A bug the agent just fixed can't come back while everything is green.
+A bug the agent just fixed can't come back while everything is green, and a test that would never catch one doesn't stay.
 
 ## Goal
 
@@ -63,13 +64,14 @@ The agent breaks the code by hand, runs `sharp test`, and puts the code back. Mo
 
 ## Solution
 
-`sharp test --break` breaks each statement the agent changed, one break at a time, and names each statement that broke without any law or test turning red.
+`sharp test --break` breaks the code, one break at a time, and names two things: each changed statement that broke without any law or test turning red, and each changed law or test that no break turned red.
 
 ## Ways
 
 | What he wants | This way | Google's | Rust's cargo-mutants |
 | --- | --- | --- | --- |
 | "delete the code or logic", "break it on purpose" | yes | yes | no |
+| "delete the test" | yes | no | no |
 | "part of the fucking language" | yes | yes | yes |
 | suites under two minutes | yes | yes | yes |
 | processor seconds | yes | yes | no |
@@ -78,12 +80,13 @@ The agent breaks the code by hand, runs `sharp test`, and puts the code back. Mo
 | no PHP | yes | yes | yes |
 | `sharp test` runs what an edit reaches | yes | yes | yes |
 
-- **Google's** tool is closed, and its paper gives no way to run it, so nobody can copy it whole.
-- **cargo-mutants** was run on the refund in Rust. It never made the break from the Problem, and named only `>` to `>=`, which changes nothing.
+- **Google's** tool is closed, so nobody can copy it whole.
+- **cargo-mutants**, run on the refund in Rust, never made the break from the Problem.
 
 ## User's perspective
 
 - **They can** see each statement they changed that could be wrong unnoticed.
+- **They can** see each law and test they wrote that notices nothing, also when they changed no other code.
 - **They no longer** break code by hand.
 - **Stays:** plain `sharp test`, `--all` and `--filter`, with their output and their time.
 - **They give up** nothing.
@@ -109,18 +112,25 @@ $ sharp test --break
 2 breaks noticed
 ```
 
-He was shown this output and said to propose it. The option is new. `>` to `>=` isn't printed, because it changes nothing here.
+He was shown this output and said to propose it. `>` to `>=` isn't printed, because it changes nothing here.
 
-- A statement is named once, with its first unnoticed break. After 20 the rest are counted, as `and 12 more`.
-- With no changed line that can break, it prints `No line to break.`
-- When a test fails before any break, it prints what `sharp test` prints, and breaks nothing.
-- It exits 0, also with unnoticed breaks, as Stryker.NET does. Some code can only be judged by its reader, so this is a report. A failed test exits 1, as today.
+An agent then adds a law for code it didn't change, `law sameTwice(int paid, int asked) => Refund.amount(paid, asked) == Refund.amount(paid, asked)`:
+
+```text
+$ sharp test --break
+1 law or test notices nothing
+  app/Billing/Refund.sharp:7: `sameTwice` held under each of 3 breaks
+```
+
+It deletes the law, or writes what the code has to give.
+
+- It exits 0, also with unnoticed breaks, as StrykerJS does. Some code can only be judged by its reader, so this is a report. A failed test exits 1, as today.
 
 UX.md:
 
 ```diff
 + ## See what no law or test would notice
-+ Sees: `sharp test --break` prints "2 breaks noticed", then "1 break nobody noticed" with the file, the line and the break, and exits 0. A failed test prints what `sharp test` prints, and exits 1.
++ Sees: `sharp test --break` prints "2 breaks noticed", then "1 break nobody noticed" with the file, the line and the break, then "1 law or test notices nothing" with its line and its name, and exits 0. A failed test prints what `sharp test` prints, and exits 1.
 + Goes to: the shell.
 ```
 
@@ -129,30 +139,28 @@ UX.md:
 ```diff
   sharp test --break
     check, build and run the tests                <- as `sharp test`. Red stops here
-+   git: the lines of app/ that differ from where the branch left origin's default branch
++   git: the lines that differ from where the branch left origin's default branch
 +   crates/analyzer: the breaks of each changed statement, and the type check of each
 +   crates/sharp-laws: does the break change a result? which law no longer holds?
 +   compile: each broken method once more in the same build, and a number that picks one
 +   test_run.rs: the tests that reach it, the quickest first, until one fails
++   for each changed law or test: the breaks of the code it reaches, until one turns it red
 ```
 
 - **A break is made in the checked source tree.** What compiles and runs it never knows, so it works the same once native code replaces PHP's engine.
-- **Noticed** means that `sharp build` or `sharp test` would turn red: a law isn't proven, or a test fails or never ends.
 - **A break is dropped** when the type checker refuses it, or when the solver proves that no value tells it apart. Rules about the whole program, such as `unused-method`, drop nothing.
-- **Never broken:** a statement whose only effect is `Logger` or `Cache`.
-- **One build, and no process for each break.** The test workers of today get the number with each test.
-- **An endless break** ends as an endless test does, after ten times the processor time the test took unbroken, and at least 0.1 s.
+- **Never broken:** a statement whose every effect is `Logger` or `Cache`. The effect says so, never the name of the class.
 
-[breaks.md](breaks.md) lists every break, and what the trial found.
+[breaks.md](breaks.md) holds every break, how they run, what is printed, and the trial.
 
 It refuses an agent nothing.
 
 The five questions:
 
-1. Yes: Stryker.NET, with four deviations, below.
-2. Yes. Tests run and report as `dotnet test`, and Stryker.NET is the mutation tester on top of it.
-3. The changed lines, which git keeps. What reaches a method, which the analyzer works out for `sharp test`. Whether two versions differ, which the solver knows. Nothing new is stored.
-4. Yes, once laws are proven by a solver. With Lean, 51 breaks of one file took 241 processor seconds.
+1. Yes: StrykerJS, the TypeScript ecosystem's own tool. Bun has none, and `bun test --changed` gives the option its form.
+2. Yes. The approved command line, as in Bun, keeps `sharp test`.
+3. Git keeps the changed lines. The analyzer knows what reaches a method, and the solver whether two versions differ. Nothing new is stored.
+4. Yes, once laws are proven by a solver.
 5. Yes: `sharp test --break`.
 
 Decisions: none.
@@ -235,6 +243,7 @@ Decisions: none.
   - A PHP# developer can run the tests an edit can reach, and see how many it skipped.
   - A PHP# developer can run all of a project's tests.
 + - A PHP# developer can see which mistakes in the lines they changed no law or test would notice.
++ - A PHP# developer can see which laws and tests they changed notice no mistake at all.
   - A PHP# developer can see each failed test with its place, both values and what it printed.
   - A PHP# developer can have a test that never ends stopped, failed and named.
   - A PHP# developer can test an app against a real database or server.
@@ -268,8 +277,8 @@ Decisions: none.
 ### Precedent
 
 ```diff
-+ - Breaking code on purpose: Stryker.NET. All breaks sit in one build, a number picks one, and only the tests that reach it run.
-+   - Deviation: changed lines, not whole changed files <- an agent answers for its own change.
++ - Breaking code on purpose: StrykerJS. All breaks sit in one build, a number picks one, and only the tests that reach it run. A break the type checker refuses is dropped, and a test that notices none is named.
++   - Deviation: git picks the lines, where StrykerJS takes a range by hand <- an agent answers for its own change.
 +   - Deviation: laws judge a break too, and a solver drops one that changes nothing <- Stryker leaves those to its reader.
 +   - Deviation: no settings and no HTML report <- agents run it.
 +   - Deviation: a break leaves something out, or moves an edge by one <- fewer breaks that find the same hole.
@@ -279,7 +288,7 @@ Decisions: none.
 
 ```diff
   - The commands `sharp --help` lists.
-+   - `sharp test --break` breaks each changed statement, and names those no law or test noticed.
++   - `sharp test --break` breaks the code, and names each changed statement no law or test noticed, and each changed law or test that noticed nothing.
   - sharp.toml, the project's settings.
   - .sharp/, the compiled project the runtime reads.
 ```
@@ -295,10 +304,11 @@ Decisions: `docs/decisions/108-a-tried-rule-is-a-test.md` says what is a law and
 Designs:
 
 - `laws-are-proven-by-a-solver/design.md` has to ship first. It proves a law in about two thousandths of a processor second.
+- `a-command-reads-as-in-bun/design.md` owns the command line. It is approved, and `sharp test` keeps its name there.
 - `tests-an-edit-reaches/design.md` owns the walk from a test to the code it reaches.
 - `a-test-counts-processor-seconds/design.md` owns how a test's time is counted and ended.
 
-Other projects: the shared `/tdd` skill tells agents to run this command, and what to do with each break. The context engineer owns it.
+Other projects: the shared `/tdd` skill tells agents to run this command. The context engineer owns it.
 
 ## Overlaps
 
@@ -308,7 +318,8 @@ none
 
 - The analyzer's tests hold each break of `breaks.md`, one that the type checker refuses, and one that is proven to change nothing.
 - `sharp/language-tests` runs the refund: the output above, before and after the second law.
-- A test of `Logger` and `Cache` lines prints `No line to break.`
+- A change of only log and cache lines prints `No line to break.`, through `Logger`, a project's own metrics class, and a package's cache.
+- A law and a test that notice nothing are named, in a change that holds nothing else.
 
 ## Done when
 
@@ -316,8 +327,10 @@ On the `sharp` that CI built, on the Mac test host:
 
 1. On the refund, the command names the break from `asked` to `paid`, and no other.
 2. On the seven files of the trial, it names the 21 statements, and spends at most 10 processor seconds on all breaks together. By hand it took 299.
-3. `sharp test` without the option takes no more processor time than on the release before.
+3. On the refund with `sameTwice` added and no other change, it names `sameTwice`. On the seven files, with only their 14 laws changed, it names none.
+4. `sharp test` without the option takes no more processor time than on the release before.
 
 ## Revisions
 
 - 1: the first.
+- 2: a changed law or test has to notice a break too, the Precedent is StrykerJS, and an effect says what is a log or a cache.
