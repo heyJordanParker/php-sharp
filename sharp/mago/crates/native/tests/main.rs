@@ -616,12 +616,19 @@ class Printing
         return $node->empty() ? 'empty' : 'full';
     }
 
+    private static function named(Number $number): string
+    {
+        $field = 'unit';
+
+        return $number->$field . $number->{'un' . 'it'} . ' ' . $number::class;
+    }
+
     public static function run(int $turns): string
     {
         $out = '';
         for ($i = 0; $i < $turns; $i++) {
             $number = new Number($i);
-            $out = (new Loud())->print($number) . ' ' . self::read($number) . self::unit($number, $number) . self::narrowed($number) . self::emptiness($number);
+            $out = (new Loud())->print($number) . ' ' . self::read($number) . self::unit($number, $number) . self::narrowed($number) . self::emptiness($number) . self::named($number);
         }
 
         return $out;
@@ -637,7 +644,7 @@ class Printing
     let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
-    assert_eq!(String::from_utf8(output.stdout)?, "number 999 number 999 loudly 999mm999full\n");
+    assert_eq!(String::from_utf8(output.stdout)?, "number 999 number 999 loudly 999mm999fullmm Number\n");
 
     Ok(())
 }

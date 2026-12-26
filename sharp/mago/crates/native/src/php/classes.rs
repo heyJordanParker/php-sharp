@@ -458,16 +458,28 @@ impl Front<'_> {
         Ok(held.map(|[object, name]| (self.property_read(object, name, access), Type::Mixed)))
     }
 
-    /// The read of a property that the class a variable declares lacks and a class of its object may declare, which
-    /// the program finds while it runs.
+    /// The read of a property the program finds while it runs: one a computed name says, or one the class a variable
+    /// declares lacks and a class of its object may declare.
     pub(super) fn child_property_read(
         &mut self,
-        body: &Body,
+        body: &mut Body,
         access: &Access<'_>,
     ) -> Result<Option<Value>, Unsupported> {
         let Access::Property(property) = access else {
             return Ok(None);
         };
+        let written = match &property.property {
+            ClassLikeMemberSelector::Expression(braced) => Some(braced.expression.clone()),
+            ClassLikeMemberSelector::Variable(variable) => Some(Expression::Variable(variable.clone())),
+            _ => None,
+        };
+        // A name the program makes may be any property, so the object is read while it runs.
+        if let Some(written) = written {
+            let object = self.value_of(body, property.object, Type::Mixed)?;
+            let name = self.value_of(body, &written, Type::Text)?;
+
+            return Ok(Some((self.property_read(object, name, access), Type::Mixed)));
+        }
         let (Expression::Variable(Variable::Direct(variable)), ClassLikeMemberSelector::Identifier(name)) =
             (property.object, &property.property)
         else {
