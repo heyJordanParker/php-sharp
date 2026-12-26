@@ -2,11 +2,9 @@
 //! that reads the arguments of its calls keeps them as each function starts, and one that doesn't pays nothing.
 
 use std::cell::RefCell;
-use std::io::Write;
 use std::mem::ManuallyDrop;
 
 use super::Function;
-use super::Given;
 use super::bytes;
 use super::given;
 use super::int;
