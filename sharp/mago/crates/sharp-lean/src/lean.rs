@@ -293,6 +293,35 @@ impl Lean {
         reach: &Reach,
         errored: &HashSet<FileId>,
     ) -> io::Result<Checked> {
+        // PROTOTYPE, never for master: what the law phase takes.
+        let status = |field: &str| {
+            let read = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+            read.lines().find(|line| line.starts_with(field)).map(str::to_owned).unwrap_or_default()
+        };
+        let processor = || {
+            let read = std::fs::read_to_string("/proc/self/stat").unwrap_or_default();
+            let after = read.rsplit(')').next().unwrap_or_default();
+            after.split_whitespace().skip(11).take(4).filter_map(|one| one.parse::<u64>().ok()).sum::<u64>()
+        };
+        let (wall, spent, before) = (std::time::Instant::now(), processor(), status("VmRSS"));
+        let checked = self.checked(translations, reach, errored);
+        eprintln!(
+            "LAWS wall {:.3} s, processor {:.2} s, before {before}, after {}, peak {}",
+            wall.elapsed().as_secs_f64(),
+            (processor() - spent) as f64 / 100.0,
+            status("VmRSS"),
+            status("VmHWM"),
+        );
+
+        checked
+    }
+
+    fn checked(
+        &self,
+        translations: Vec<Arc<Translation>>,
+        reach: &Reach,
+        errored: &HashSet<FileId>,
+    ) -> io::Result<Checked> {
         let package = Package::new(&self.root);
         let record_path = package.directory.with_file_name(PROOFS);
         let mut issues: HashMap<FileId, IssueCollection> = HashMap::default();
