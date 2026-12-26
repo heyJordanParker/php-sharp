@@ -6,9 +6,14 @@
 
 use mago_allocator::Arena;
 use mago_allocator::LocalArena;
+use mago_hash::HashMap;
 use mago_hash::HashSet;
 use mago_span::HasSpan;
+use mago_syntax::cst::Access;
+use mago_syntax::cst::Call;
 use mago_syntax::cst::Class;
+use mago_syntax::cst::ClassLikeConstantSelector;
+use mago_syntax::cst::Expression;
 use mago_syntax::cst::Node;
 use mago_syntax::cst::Statement;
 
@@ -17,11 +22,47 @@ use super::NEW;
 use super::Unit;
 use super::Unsupported;
 use super::find;
+use super::mir;
 
 /// Stands between a class's name and what sets its declaration apart. No name PHP writes holds it.
 pub(super) const MARK: u8 = 1;
 
+/// Stands before the hash and before the file of a class [`running`] gives.
+pub(super) const RUNS: u8 = 2;
+
 impl super::Front<'_> {
+    /// What runs before an expression that uses a compiled class by its name: the files of the class and of those it
+    /// extends, parents first.
+    pub(super) fn loads(&self, expression: &Expression<'_>) -> Vec<mir::Expression> {
+        if self.script || self.running.is_empty() {
+            return Vec::new();
+        }
+        let class = match expression {
+            Expression::Instantiation(new) => new.class,
+            Expression::Call(Call::StaticMethod(call)) => call.class,
+            // PHP loads no class for its own `::class`.
+            Expression::Access(Access::ClassConstant(access)) if !matches!(&access.constant, ClassLikeConstantSelector::Identifier(name) if name.value == b"class") => {
+                access.class
+            }
+            Expression::Access(Access::StaticProperty(access)) => access.class,
+            _ => return Vec::new(),
+        };
+        let Expression::Identifier(name) = class else {
+            return Vec::new();
+        };
+        let Some(class) = self.class_at(name) else {
+            return Vec::new();
+        };
+        let load = |at: usize| {
+            let name = mir::Expression::Text(shown(self.classes[at].full).to_vec());
+
+            mir::Expression::Runtime("sharp_load_class", mir::Type::Mixed, vec![name])
+        };
+        let above = self.closure(class).into_iter().rev();
+
+        above.filter(|at| self.running.contains_key(at)).map(load).collect()
+    }
+
     /// Compiles each declaration of a late name, since the one that runs can be any of them.
     pub(super) fn reach_late(&mut self, name: &[u8]) -> Result<(), Unsupported> {
         let name = name.strip_prefix(b"\\").unwrap_or(name);
@@ -75,6 +116,20 @@ pub(super) fn runs_more(statements: &[Statement<'_>]) -> bool {
         | Statement::Noop(_) => false,
         _ => true,
     })
+}
+
+/// What ends the compiled name of each class no statement guards, in a file that does more than declare: its text's
+/// hash and the file, which its first use runs.
+pub(super) fn running(classes: &[Declared<'_>], sources: &[(&str, &[u8])], runs: &[bool]) -> HashMap<usize, Vec<u8>> {
+    let loaded = |(at, held): (usize, &Declared<'_>)| {
+        let node = held.class.filter(|_| runs.get(held.unit) == Some(&true) && !held.full.contains(&MARK))?;
+        let (file, source) = sources.get(held.unit)?;
+        let hash = format!("{:x}", hash(source, node));
+
+        Some((at, [&[RUNS], hash.as_bytes(), &[RUNS], file.as_bytes()].concat()))
+    };
+
+    classes.iter().enumerate().filter_map(loaded).collect()
 }
 
 /// Adds the classes declared inside an `if` to those found, and gives each one's place.

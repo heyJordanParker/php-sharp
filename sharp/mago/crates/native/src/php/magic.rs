@@ -3,6 +3,7 @@
 use mago_span::HasSpan;
 use mago_syntax::cst::ClassLikeMember;
 use mago_syntax::cst::MagicConstant;
+use mago_syntax::cst::Method;
 use mago_syntax::cst::Statement;
 
 use super::Front;
@@ -78,10 +79,11 @@ impl Front<'_> {
                 let method = members.iter().find_map(|member| match member {
                     ClassLikeMember::Method(method) => {
                         let span = method.span();
-                        around(span.start.offset, span.end.offset).then_some(method.name.value)
+                        around(span.start.offset, span.end.offset).then_some(method)
                     }
                     _ => None,
                 });
+                let method = method.map(|method| self.written_name(method));
                 let function = self.functions.iter().rev().find(|function| {
                     let span = function.span();
                     around(span.start.offset, span.end.offset)
@@ -99,6 +101,21 @@ impl Front<'_> {
             MagicConstant::Property(_) if self.script => text(&self.hook_property()),
             MagicConstant::Property(_) => return self.refuse(constant, "`__PROPERTY__`"),
         })
+    }
+}
+
+impl<'program> super::Front<'program> {
+    /// The name the method's declaration writes, which a trait's method keeps where `as` gives it another.
+    fn written_name(&self, method: &Method<'program>) -> &'program [u8] {
+        let held = self.classes.get(self.text);
+        let declaring = held.and_then(|held| self.class_named(guarded::shown(held.full)));
+        let members = declaring.map_or(&[][..], |at| self.classes[at].members);
+        let written = members.iter().find_map(|member| match member {
+            ClassLikeMember::Method(written) if written.name.span == method.name.span => Some(written.name.value),
+            _ => None,
+        });
+
+        written.unwrap_or(method.name.value)
     }
 }
 
