@@ -1689,9 +1689,12 @@ fn turns(
                             let base = given.next().unwrap_or(Mixed::Null);
                             names::unset_path(base, &given.collect::<Vec<_>>())
                         }
-                        (By::Silence, _) => Mixed::Int(ini::sharp_silence()),
+                        (By::Silence, _) => Mixed::Int(ini::silence()),
                         (By::Unsilence, _) => match given.as_slice() {
-                            [Mixed::Int(was)] => Mixed::Int(ini::sharp_unsilence(*was)),
+                            [Mixed::Int(was)] => {
+                                ini::unsilence(*was);
+                                Mixed::Null
+                            }
                             _ => return Err(Fault::Form),
                         },
                         (By::Sited, _) => match <[Mixed; 3]>::try_from(given) {

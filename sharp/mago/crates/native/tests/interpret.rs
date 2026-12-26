@@ -6346,3 +6346,43 @@ class Quiet
 
     Ok(())
 }
+
+/// The line PHP 8.5 prints for the same text.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_text_s_error_control_lowers_the_level_and_restores_it_after_a_throw() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Made
+{
+    public static function run(string $view): int
+    {
+        require $view;
+        return 0;
+    }
+}
+";
+    let text = "<?php
+function level() { return error_reporting(); }
+function fail() { throw new RuntimeException('failed'); }
+echo @level(), ',', level(), ',';
+try {
+    @fail();
+} catch (RuntimeException $error) {
+    echo $error->getMessage(), ',';
+}
+echo level(), PHP_EOL;
+";
+    let folder = tempfile::tempdir()?;
+    let view = folder.path().join("view.php");
+    std::fs::write(&view, text)?;
+    let path = view.as_os_str().as_encoded_bytes().to_vec();
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(path)]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"run", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "4437,30719,failed,30719\n0\n");
+
+    Ok(())
+}
