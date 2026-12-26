@@ -483,3 +483,69 @@ run('preg_last_error', 'short', 'preg_last_error()');
 run('preg_last_error_msg', 'short', 'preg_last_error_msg()');
 run('extension_loaded', 'short', "extension_loaded('ctype')");
 run('getrusage', 'short', 'getrusage()');
+
+interface BenchShape {}
+class BenchBase {}
+class BenchChild extends BenchBase implements BenchShape {}
+
+run('filter_var', 'short', <<<'PHP'
+    filter_var('user@example.com', 274)
+    PHP);
+run('microtime', 'short', <<<'PHP'
+    microtime(true)
+    PHP);
+run('is_a', 'short', <<<'PHP'
+    is_a('BenchChild', 'BenchBase', true)
+    PHP);
+run('is_subclass_of', 'short', <<<'PHP'
+    is_subclass_of('BenchChild', 'BenchBase')
+    PHP);
+run('interface_exists', 'short', <<<'PHP'
+    interface_exists('BenchShape')
+    PHP);
+run('class_implements', 'short', <<<'PHP'
+    class_implements('BenchChild')
+    PHP);
+run('is_iterable', 'short', <<<'PHP'
+    is_iterable([1])
+    PHP);
+run('ob_get_level', 'short', <<<'PHP'
+    ob_get_level()
+    PHP);
+run('ctype_alpha', 'short', <<<'PHP'
+    ctype_alpha('Sharp')
+    PHP);
+run('ctype_upper', 'short', <<<'PHP'
+    ctype_upper('SHARP')
+    PHP);
+run('ctype_xdigit', 'short', <<<'PHP'
+    ctype_xdigit('c0ffee')
+    PHP);
+run('ctype_space', 'short', <<<'PHP'
+    ctype_space(" \t\n")
+    PHP);
+run('lcfirst', 'short', <<<'PHP'
+    lcfirst('Hello')
+    PHP);
+run('stripcslashes', 'short', <<<'PHP'
+    stripcslashes('a\\tb\\n')
+    PHP);
+run('ip2long', 'short', <<<'PHP'
+    ip2long('192.168.10.1')
+    PHP);
+run('inet_ntop', 'short', <<<'PHP'
+    inet_ntop("\xc0\xa8\x0a\x01")
+    PHP);
+run('count_chars', 'short', <<<'PHP'
+    count_chars('Hello, PHP# world!', 3)
+    PHP);
+run('strtotime', 'short', <<<'PHP'
+    strtotime('2027-01-01 00:00:00')
+    PHP);
+run('posix_geteuid', 'short', <<<'PHP'
+    posix_geteuid()
+    PHP);
+run('array_first', 'short', <<<'PHP'
+    array_first([1])
+    PHP);
+
