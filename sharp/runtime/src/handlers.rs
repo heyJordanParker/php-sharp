@@ -13,6 +13,7 @@ use crate::names::Kept;
 
 pub const E_WARNING: i64 = 2;
 pub const E_NOTICE: i64 = 8;
+pub const E_DEPRECATED: i64 = 8192;
 pub const E_USER_ERROR: i64 = 256;
 pub const E_USER_WARNING: i64 = 512;
 pub const E_USER_NOTICE: i64 = 1024;
@@ -125,7 +126,7 @@ pub fn report(level: i64, message: &str, file: &[u8], line: i64) {
     }
     let kind = match level {
         E_NOTICE | E_USER_NOTICE => "Notice",
-        E_USER_DEPRECATED => "Deprecated",
+        E_DEPRECATED | E_USER_DEPRECATED => "Deprecated",
         _ => "Warning",
     };
     console::write(|output| {
