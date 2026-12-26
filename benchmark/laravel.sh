@@ -14,7 +14,7 @@
 #
 #   fpm         PHP's official fpm image at <image>'s PHP version, pm static, behind nginx:stable
 #   frankenphp  FrankenPHP's official image at <image>'s PHP minor, with pcntl, as `artisan octane:frankenphp`
-#   php-http    <image>'s php-http on benchmark/laravel/public/Front.sharp, which hands each request to Octane's worker
+#   php-http    <image>'s php-http on benchmark/laravel/app/Front.sharp, which hands each request to Octane's worker
 #
 # The setup's containers take the docker host's first half of CPUs and oha the second, as benchmark/runtime.sh splits
 # them. Each round warms with `oha -z 3s -c 1`, then runs `oha -z 10s -c 64`, and its CPU a request is the setup's
@@ -120,7 +120,7 @@ case $setup in
         ;;
     php-http)
         docker create --name "$name-php-http" --cpuset-cpus "$server_cpus" -w /app "$image" \
-            /usr/local/libexec/sharp/php-http /app/public/Front.sharp --listen 0.0.0.0:8080 >/dev/null
+            /usr/local/libexec/sharp/php-http /app/app/Front.sharp --listen 0.0.0.0:8080 >/dev/null
         docker cp -q "$work/app/." "$name-php-http:/app"
         docker start "$name-php-http" >/dev/null
         containers=("$name-php-http")

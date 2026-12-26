@@ -1,4 +1,4 @@
-namespace Served;
+namespace App;
 
 import Illuminate.Http.Request;
 import Laravel.Octane.ApplicationFactory;
