@@ -1,4 +1,4 @@
-# The nine forms, as an app writes them
+# The ten forms, as an app writes them
 
 Each heading is the form as the moving project named it.
 
@@ -108,3 +108,11 @@ data.entry(contact).state = EntityState.Modified;
 Its rules run though no column differs.
 
 **A marked row writes only what differs.** Another call may have changed the other columns since the row was read, and writing all of them would undo that.
+
+## 10. A saved row, read again
+
+```csharp
+await data.entry(link).reload();
+```
+
+A trigger wrote `link.path` as the row was stored. The same object now holds it, and counts as unchanged. An object whose row is gone throws an `InvalidOperationException`, and a related object stays as it was loaded.

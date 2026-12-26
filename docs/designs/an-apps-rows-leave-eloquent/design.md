@@ -6,10 +6,10 @@ The language owner, 12-24:
 
 > okay, finish the laravel move & php# upgrades but orchestrate them effectively without too many useless slices & substeps; our builder agents can take ambitious work
 
-- **"finish the laravel move":** nine things a project's 87 entities do have no form in `Sharp.Data`. Each gets one here.
-- **"without too many useless slices":** all nine are one design and one build.
+- **"finish the laravel move":** ten things a project's 87 entities do have no form in `Sharp.Data`. Each gets one here.
+- **"without too many useless slices":** all ten are one design and one build.
 
-[rows.md](rows.md) shows the nine as that project's orchestrator listed them, each with what an app writes and the rule behind it.
+[rows.md](rows.md) shows the ten as that project's orchestrator listed them, each with what an app writes and the rule behind it.
 
 ## Related requests
 
@@ -26,12 +26,12 @@ The fifth has a bug beneath it: a `scoped` database never closes its connection,
 
 ### Cause
 
-1. The developer reads `Sharp.Data` against 87 entities, and nine things they store or do have no form.
+1. The developer reads `Sharp.Data` against 87 entities, and ten things they store or do have no form.
 2. The design that brought `DbContext` its queries and rules took its list from a count of one app's calls. It left `SavedChanges` out by name.
 
 **Root cause:** `Sharp.Data` copies Entity Framework Core one asked-for part at a time. Nobody compared the two whole, so each app that moves finds the next gap.
 **Also causes:** nothing else met, in the designs and on the Board.
-**Proof:** each of the nine is a part of Entity Framework Core, but the snapshot, which is PostgreSQL's.
+**Proof:** each of the ten is a part of Entity Framework Core, but the snapshot, which is PostgreSQL's.
 **Decided by:** the PHP# orchestrator.
 
 ## Why
@@ -51,11 +51,11 @@ The build checks the app's queries and the rules on its rows only once the rows 
 
 ## Solution
 
-`Sharp.Data` gets the nine forms, and `Precedent.md` lists every part of Entity Framework Core that PHP# leaves out. So the next app reads there what is missing, before it moves.
+`Sharp.Data` gets the ten forms, and `Precedent.md` lists every part of Entity Framework Core that PHP# leaves out. So the next app reads there what is missing, before it moves.
 
 ## User's perspective
 
-- **They can** move each of the nine as it stands in their tables.
+- **They can** move each of the ten as it stands in their tables.
 - **Stays:** every call and every column, but one. A struct with a backing type, as `struct Email : string`, is now one column, as the language stores it everywhere else. An app that has one names the old column: `[Column("email_value")]`.
 - **They give up** nothing.
 
@@ -72,7 +72,7 @@ public abstract class Integration { … }
 public class StripeIntegration : Integration { … }
 ```
 
-`data.integrations.toList()` gives each row as its own class. The other eight are as short, in [rows.md](rows.md).
+`data.integrations.toList()` gives each row as its own class. The other nine are as short, in [rows.md](rows.md).
 
 UX.md: none.
 
@@ -95,7 +95,7 @@ UX.md: none.
 +     the classes of its family, each with its own columns
 +     which columns the database computes
     DbContext          tracks entities and saves them
-+     entry, and the rows that are marked
++     entry, the rows that are marked, and a row read again
 +     savedChanges after the rows are written, in the same transaction
     Database           runs transactions
 +     the isolation of the open one
@@ -151,6 +151,7 @@ No Decision is added.
   - A PHP# developer can run a rule on every save, and refuse the save.
 + - A PHP# developer can run a rule on what a save stored, and save again. (not built)
 + - A PHP# developer can run the rules of a row that has no changed column. (not built)
++ - A PHP# developer can read an object's row again, after the database changed it. (not built)
   - A PHP# developer can check the final state of a transaction, and refuse the commit.
   - A PHP# developer can start a checked query from SQL of their own.
   - A PHP# developer can see what a save changes.
@@ -200,6 +201,7 @@ Entity Framework Core 10. The lines of `Precedent.md` that change, where the oth
   EntityEntry<T>: entity, property, properties
 - EntityEntry<T>: state { get; }
 + EntityEntry<T>: state { get; set; }     Added adds it, Deleted removes it, Unchanged takes its values as stored
++ EntityEntry<T>: async void reload()
   PropertyEntry<V>: property, originalValue, isModified
   interface SaveChangesInterceptor : Interceptor
     async void savingChanges(DbContext context) uses Database, Events, Clock
@@ -387,7 +389,7 @@ Other projects: none.
 
 ## Overlaps
 
-None. A family in one table and a family in a property's columns share `EntityModel`'s one rule for a case's columns.
+None.
 
 ## Verification
 
@@ -400,6 +402,7 @@ Each on SQLite, MySQL and PostgreSQL where the database has it, as a `[Test]` of
 - **A read transaction:** a row that another call deletes between two reads is in both.
 - **Rules:** a rule that saves in `savedChanges` starts the second rule, and a refused transaction leaves nothing of either.
 - **A marked row:** the rules run, and a column another call changed keeps its new value.
+- **A row read again:** the same object holds what a trigger wrote, and is unchanged.
 
 ## Done when
 
@@ -410,4 +413,5 @@ Each on SQLite, MySQL and PostgreSQL where the database has it, as a `[Test]` of
 
 ## Revisions
 
+2. A tenth form, `reload`.
 1. First version.
