@@ -136,7 +136,7 @@ pub fn linked_install() -> CopiedInstall {
 
 /// `sharp build` of `root` with the copy `install`, which reads the library beside it.
 pub fn compile_with(install: &CopiedInstall, root: &Path) -> Output {
-    process::output(&mut command_with(install, root)).unwrap()
+    without_build_table(process::output(&mut command_with(install, root)).unwrap())
 }
 
 /// [`command`] that runs the `sharp` of `install`.
