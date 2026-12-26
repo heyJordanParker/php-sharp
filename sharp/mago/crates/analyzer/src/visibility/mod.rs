@@ -242,6 +242,7 @@ pub(crate) fn check_internal_reach(
 
         format!("{refused} from {}, outside namespace `{}`.", engine_caller(scope), BytesDisplay(namespace))
     };
+    let tested = declare_tested_namespace(context, class, namespace);
     let namespace = dotted(namespace);
 
     context.collector.report_with_code(
@@ -250,9 +251,9 @@ pub(crate) fn check_internal_reach(
             .with_annotation(Annotation::primary(span).with_message("Reached here."))
             .with_note(reason)
             .with_note("An `internal` declaration or member reaches its namespace and every namespace below it.")
-            .with_help(format!(
-                "Make `{class_name}` `public` where it is the API, or move this code under `{namespace}`."
-            )),
+            .with_help(tested.unwrap_or_else(|| {
+                format!("Make `{class_name}` `public` where it is the API, or move this code under `{namespace}`.")
+            })),
     );
 
     false
@@ -857,6 +858,17 @@ pub(crate) fn check_resolved_property_write_visibility<'ctx>(
 
 /// Reports a write at `span`, by the code of `scope` outside its namespace, to the property `property_name` of
 /// `class`, named as it reads: "`Transaction.status` is set only inside `App.Shop.Payments`", and in plain PHP in the
+/// The help for a test file that reaches `class`'s production code from outside `namespace`: declare that namespace,
+/// which a test file may do, spec section 5. `None` for any other reach.
+fn declare_tested_namespace(context: &Context<'_, '_>, class: &ClassLikeMetadata, namespace: &[u8]) -> Option<String> {
+    if !context.codebase.is_test_file(context.source_file.id) || context.codebase.is_test_file(class.span.file_id) {
+        return None;
+    }
+    let namespace = if context.dialect.is_sharp() { dotted(namespace) } else { BytesDisplay(namespace).to_string() };
+
+    Some(format!("Declare `namespace {namespace};` in this test file, which may declare the namespace it tests."))
+}
+
 /// engine's words, as the engine refuses the write when it runs.
 fn report_set_outside_namespace(
     context: &mut Context<'_, '_>,
@@ -876,6 +888,13 @@ fn report_set_outside_namespace(
         )
     };
 
+    let help = declare_tested_namespace(context, class, declared_namespace(class)).unwrap_or_else(|| {
+        format!(
+            "Write it in a method of `{}`, and call that method here.",
+            display_class_like_name(context, class.original_name)
+        )
+    });
+
     context.collector.report_with_code(
         IssueCode::InternalAccess,
         Issue::error(message)
@@ -883,10 +902,7 @@ fn report_set_outside_namespace(
             .with_note(
                 "A property's `set` reaches its own namespace at most, so code outside it never changes its state.",
             )
-            .with_help(format!(
-                "Write it in a method of `{}`, and call that method here.",
-                display_class_like_name(context, class.original_name)
-            )),
+            .with_help(help),
     );
 }
 
