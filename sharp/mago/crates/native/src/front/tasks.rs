@@ -63,7 +63,7 @@ impl Front<'_, '_> {
         Ok(Some(match (name, taken.as_slice()) {
             (b"suspend", [request]) => self.slept(body, expression, request)?,
             (b"timeout", [call, limit]) => self.limited(body, expression, call, limit)?,
-            _ => return Ok(None),
+            _ => return self.database_native(body, expression, name, &taken),
         }))
     }
 
