@@ -38,9 +38,9 @@ use mago_syntax::cst::AssignmentOperator;
 use mago_syntax::cst::AttributeList;
 use mago_syntax::cst::Binary;
 use mago_syntax::cst::BinaryOperator;
-use mago_syntax::cst::Block;
 use mago_syntax::cst::Binding as ModuleBinding;
 use mago_syntax::cst::BindingValue;
+use mago_syntax::cst::Block;
 use mago_syntax::cst::Call;
 use mago_syntax::cst::ClassLikeMember;
 use mago_syntax::cst::ClassLikeMemberSelector;
@@ -1455,7 +1455,8 @@ impl Tables {
                 }
             }
             // The engine declares `Disposable` and `JsonSerializable`, so no file of the program does.
-            let built_in = |base: &[u8]| base == DISPOSABLE || base == JSON_SERIALIZABLE || interfaces.contains_key(base);
+            let built_in =
+                |base: &[u8]| base == DISPOSABLE || base == JSON_SERIALIZABLE || interfaces.contains_key(base);
             if let Some(base) = template.implements.iter().find(|(base, _)| !built_in(base)) {
                 return Err(format!(
                     "`{}` extends `{}`, and inheriting from a class is not compiled yet.",
@@ -1809,12 +1810,20 @@ impl Tables {
                 value: None,
                 name: b"singletons".to_vec(),
                 fields: kept.fields,
-                methods: Vec::new(),
+                methods: vec![None; slots.len()],
                 cases: vec![Vec::new()],
                 exception: None,
                 cyclic: false,
                 json: None,
                 writes: None,
+                numbered: false,
+                properties: Vec::new(),
+                inherited: Vec::new(),
+                parent: Vec::new(),
+                above: Vec::new(),
+                interface: false,
+                restricted: Vec::new(),
+                signatures: Vec::new(),
             };
 
             (class, building, ending)
@@ -4678,7 +4687,9 @@ impl<'program, 'check> Front<'program, 'check> {
         methods.push(constructor);
         // PHP# writes a base class and interfaces in one list, after `:`.
         let mut implements = self.heritage(class.inheritance, &type_parameters)?;
-        let thrown = |base: &[u8]| exception_of(base).or_else(|| base.eq_ignore_ascii_case(b"exception").then_some(mir::Exception::Base));
+        let thrown = |base: &[u8]| {
+            exception_of(base).or_else(|| base.eq_ignore_ascii_case(b"exception").then_some(mir::Exception::Base))
+        };
         let exception = implements.iter().find_map(|(base, _)| thrown(base));
         implements.retain(|(base, _)| thrown(base).is_none());
         if exception.is_some() && !type_parameters.is_empty() {

@@ -135,7 +135,7 @@ fn text(name: &[u8], arguments: usize) -> Option<Builtin> {
         }
         b"getenv" => ("sharp_getenv", &[TEXT], TEXT, false),
         b"putenv" => ("sharp_putenv", &[TEXT], Type::Bool, false),
-        b"getcwd" => ("sharp_getcwd", &[], TEXT, false),
+        b"getcwd" => ("sharp_current_directory", &[], TEXT, false),
         b"chdir" => ("sharp_chdir", &[TEXT], Type::Bool, false),
         b"gethostname" => ("sharp_gethostname", &[], TEXT, false),
         b"str_getcsv" => ("sharp_str_getcsv", &[TEXT, TEXT, TEXT, TEXT], TEXTS, false),

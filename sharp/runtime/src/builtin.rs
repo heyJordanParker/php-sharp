@@ -607,7 +607,7 @@ pub extern "C" fn sharp_putenv(assignment: ManuallyDrop<Text>) -> bool {
 
 /// PHP's `getcwd`, or null where it gives `false`.
 #[unsafe(no_mangle)]
-pub extern "C" fn sharp_getcwd() -> Option<Text> {
+pub extern "C" fn sharp_current_directory() -> Option<Text> {
     file::getcwd().map(Text::new)
 }
 

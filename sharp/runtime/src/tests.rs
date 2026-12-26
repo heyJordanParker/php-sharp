@@ -101,9 +101,7 @@ pub extern "C" fn sharp_test_list() -> bool {
         .iter()
         .enumerate()
         .filter(|(at, _)| is_mine(*at))
-        .map(|(at, case)| {
-            format!("{{\"at\":{at},\"label\":{},\"test\":{}}}", quoted(&case.label), quoted(&case.test))
-        })
+        .map(|(at, case)| format!("{{\"at\":{at},\"label\":{},\"test\":{}}}", quoted(&case.label), quoted(&case.test)))
         .collect();
     say(&format!("{{\"cases\":[{}]}}", mine.join(",")));
 
