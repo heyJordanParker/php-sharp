@@ -862,6 +862,7 @@ impl Names {
         declared.or_else(|| own().map(|name| name.as_bytes().to_vec())).unwrap_or_else(|| key.to_vec())
     }
 
+    /// Whether the class is the ancestor or extends it. Both names are folded.
     fn descends(&self, class: &[u8], ancestor: &[u8]) -> bool {
         let mut at = class;
         while at != ancestor {
