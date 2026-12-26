@@ -97,7 +97,7 @@ while (await screen.read() is Bytes typed) {
 }
 ```
 
-The next holder asks the program to draw its screen again with `terminal.signal(PosixSignal.SIGCONT)`, and ends one that doesn't stop with `terminal.kill()`.
+The next holder asks the program to draw its screen again with `terminal.signal(PosixSignal.SIGCONT)`, and kills one that doesn't stop with `terminal.kill()`. A shell in a terminal goes on when the command it started is killed.
 
 What doesn't compile: a terminal sent over a network connection, one that nobody closes, and keys read outside raw mode.
 
@@ -148,7 +148,7 @@ No decision is added.
 ```diff
 +- A PHP# developer can run a program in a terminal of its own. (not built)
 +- A PHP# developer can wait for many programs at once. (not built)
-+- A PHP# developer can send a program in a terminal a signal, and end it. (not built)
++- A PHP# developer can send a signal to the program in a terminal's foreground, or kill it. (not built)
 +- A PHP# developer can turn the running program into another one, in the same terminal. (not built)
 ```
 
