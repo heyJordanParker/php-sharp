@@ -6976,3 +6976,51 @@ class Made
 
     Ok(())
 }
+
+/// The line PHP 8.5 prints for the same code.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_package_makes_an_object_of_a_class_a_value_names() -> Result<(), Box<dyn std::error::Error>> {
+    let source: &[u8] = b"<?php
+
+class Tag
+{
+    public function __construct(public string $name = 'none') {}
+}
+
+class Made
+{
+    public static function run(int $turns): string
+    {
+        $class = 'Tag';
+        $one = new $class('a');
+        $two = new $one();
+        $three = new ('T' . 'ag')('c');
+        try {
+            $bad = new $turns();
+        } catch (Error $error) {
+            return $one->name . $two->name . $three->name . ' ' . $error->getMessage();
+        }
+
+        return 'made';
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![Expression::Int(7)]);
+    let main = Function {
+        name: b"App\\Commands::main".to_vec(),
+        parameters: 0,
+        locals: Vec::new(),
+        returns: Some(Type::Int),
+        asynchronous: false,
+        yields: None,
+        body: vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(Expression::Int(0)))],
+    };
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"run", 1)?;
+    functions.insert(0, main);
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "anonec Class name must be a valid object or a string\n");
+
+    Ok(())
+}

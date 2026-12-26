@@ -796,6 +796,7 @@ enum By {
     /// The first value as PHP's `(array)` casts it.
     ToArray,
     ToObject,
+    NewOf,
     /// A new `stdClass`.
     StdClass,
     /// Declares the class of the number the text writes inside a block or a function.
@@ -1564,6 +1565,12 @@ fn turns(
                             Some(class) => names::invoke_new(&class, given),
                             None => names::no_scope(class),
                         },
+                        (By::NewOf, _) => {
+                            let mut given = given.into_iter();
+                            let class = given.next().ok_or(Fault::Form)?;
+                            names::class_to_make(&class)
+                                .map_or(Mixed::Null, |class| names::invoke_new(&class, given.collect()))
+                        }
                         (By::Clone, _) => match given.get(2).and_then(names::copied) {
                             Some(copy) => {
                                 if names::has_method(&names::class_of(&copy, b""), b"__clone") {

@@ -2159,6 +2159,37 @@ pub fn invoke_new(class: &[u8], arguments: Vec<Mixed>) -> Mixed {
     unsafe { new(class, &words).take() }
 }
 
+/// The class `new $class` makes: the one a string names, or an object's own. Any other value throws PHP's `Error`.
+#[must_use]
+pub fn class_to_make(class: &Mixed) -> Option<Vec<u8>> {
+    match class {
+        Mixed::String(name) => Some(name.strip_prefix(b"\\").unwrap_or(name).to_vec()),
+        Mixed::Object(_) => Some(class_of(class, b"")),
+        _ => {
+            let message = "Class name must be a valid object or a string";
+            assert!(raise(b"Error", message), "{message}");
+
+            None
+        }
+    }
+}
+
+/// `new` of the class the first value gives, with the others, as compiled code calls it.
+///
+/// # Safety
+///
+/// `arguments` points at `count` values, each with a holder for this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_new_of(arguments: *const Words, count: usize, from: Text) -> Words {
+    let _from = std::mem::ManuallyDrop::new(from);
+    // SAFETY: the caller's contract above.
+    let mut given = unsafe { given(arguments, count) }.iter().map(|words| unsafe { words.take() });
+    let class = given.next().unwrap_or(Mixed::Null);
+    let passed: Vec<Mixed> = given.collect();
+
+    Words::new(class_to_make(&class).map_or(Mixed::Null, |class| invoke_new(&class, passed)))
+}
+
 /// What a call by name stops with where a method is called with no object.
 ///
 /// # Panics
