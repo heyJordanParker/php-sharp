@@ -1,6 +1,0 @@
-namespace Sharp.Net;
-
-public effect abstract class SecurityStamps
-{
-    public abstract async string? stamp(string user);
-}

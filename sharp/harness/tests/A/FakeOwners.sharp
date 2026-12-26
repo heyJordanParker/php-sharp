@@ -1,6 +1,0 @@
-namespace App.A;
-
-public class FakeOwners
-{
-    public int count() => 2;
-}

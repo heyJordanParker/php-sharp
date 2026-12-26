@@ -1,6 +1,0 @@
-namespace Sharp.Net;
-
-public effect abstract class TenantStore<TTenant : Object>
-{
-    public abstract async TTenant? find(string host);
-}

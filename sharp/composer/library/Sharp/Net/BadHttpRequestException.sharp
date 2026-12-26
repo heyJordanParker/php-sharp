@@ -1,9 +1,0 @@
-namespace Sharp.Net;
-
-public class BadHttpRequestException : IOException
-{
-    public BadHttpRequestException(
-        string message,
-        public int status { get; } = 400,
-    ) : super(message) {}
-}

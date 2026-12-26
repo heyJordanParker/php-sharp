@@ -1,6 +1,0 @@
-src/predicate_narrowing.php:12:10:warning - function-name: Function name `isService` should be in snake case.
-src/predicate_narrowing.php:5:13:warning - file-name: Class `Service` should be in a file named `Service.php`, found `predicate_narrowing.php`.
-src/predicate_narrowing.php:7:10:warning - function-name: Function name `makeService` should be in snake case.
-src/repro.php:14:5:warning - redundant-type-comparison: Redundant type assertion: `$foo` is already `Foo`.
-src/repro.php:5:13:warning - file-name: Class `Foo` should be in a file named `Foo.php`, found `repro.php`.
-src/repro.php:7:10:warning - function-name: Function name `supportsNormalization` should be in snake case.
