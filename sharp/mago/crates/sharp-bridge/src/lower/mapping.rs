@@ -15,24 +15,36 @@ use mago_names::ENTITY_KEY;
 use mago_names::ENTITY_PRIMARY_KEY;
 use mago_names::ENTITY_TABLE;
 use mago_span::Span;
+use mago_syntax::cst::ClassLikeMember;
+use mago_syntax::cst::MethodBody;
+use mago_syntax::cst::Sequence;
 use mago_word::word;
 
 use super::IS_ARRAY;
 use super::Lowering;
 use super::NULL;
+use super::SHARP_AST_ARG_LIST;
 use super::SHARP_AST_ARRAY;
 use super::SHARP_AST_ARRAY_ELEM;
+use super::SHARP_AST_ASSIGN;
 use super::SHARP_AST_CLASS_NAME;
+use super::SHARP_AST_DIM;
 use super::SHARP_AST_METHOD;
+use super::SHARP_AST_NAMED_ARG;
+use super::SHARP_AST_NEW;
+use super::SHARP_AST_PARAM;
 use super::SHARP_AST_PARAM_LIST;
+use super::SHARP_AST_PROP;
 use super::SHARP_AST_RETURN;
 use super::SHARP_AST_SHARP_TYPE_OF;
 use super::SHARP_AST_STMT_LIST;
+use super::SHARP_AST_THROW;
 use super::SHARP_AST_TYPE;
 use super::ZEND_ACC_PUBLIC;
 use super::ZEND_ACC_STATIC;
 use super::ZEND_ARRAY_SYNTAX_SHORT;
 use super::ZEND_NAME_FQ;
+use super::php_method_name;
 use super::sharp_value;
 
 const TO_JSON: &str = "Sharp\\Data\\ToJson";
@@ -48,13 +60,22 @@ type Field<'lowering> = (Vec<u8>, &'lowering [u8], Vec<u8>, &'lowering TUnion);
 type Stored<'lowering> = (&'lowering [u8], Vec<u8>, &'lowering PropertyMetadata);
 
 impl<'lowering> Lowering<'lowering, '_> {
-    /// `public static function __sharpMapping(): array` of the class being lowered, which gives `EntityModel.mappingOf`
-    /// its table, columns, relations and lists, and the property no column holds. None for a class with no `[Table]`.
-    pub(super) fn entity_mapping(&mut self, span: Span) -> Option<u32> {
+    /// The hidden static methods of an entity, the class being lowered with `members`, none for a class with no
+    /// `[Table]`. `public static function __sharpMapping(): array` gives `EntityModel.mappingOf` its table, columns,
+    /// relations and lists, the property no column holds, and whether a row alone gives a later save
+    /// what the row's object held. `public static function __sharpRow(array $row)` makes an object from the
+    /// value of each column, by its place.
+    pub(super) fn entity_mapping(&mut self, span: Span, members: &Sequence<ClassLikeMember>) -> Vec<u32> {
         let codebase = self.types.codebase();
-        let class = codebase.get_class_like(word(self.class))?;
-        let table = self.entity_table(class)?;
+        let Some(class) = codebase.get_class_like(word(self.class)) else {
+            return Vec::new();
+        };
+        let Some(table) = self.entity_table(class) else {
+            return Vec::new();
+        };
         let line = self.line(span);
+        let mut stored = Vec::new();
+        let mut hooked = false;
 
         let mut columns = Vec::new();
         let mut references = Vec::new();
@@ -123,6 +144,8 @@ impl<'lowering> Lowering<'lowering, '_> {
             } else {
                 self.shared_fields(line, &bare, &column)
             };
+            hooked |= property.hooks.contains_key(&word("set"));
+            stored.push((declaring, name.clone()));
             let declaring = self.class_name(line, declaring);
             let property = self.string(0, line, &name);
             let column = self.string(0, line, &column);
@@ -148,20 +171,138 @@ impl<'lowering> Lowering<'lowering, '_> {
         let columns = self.list_value(line, &columns);
         let references = self.list_value(line, &references);
         let lists = self.list_value(line, &lists);
-        let mapping = self.list_value(line, &[table, columns, references, lists, unstored]);
+        let (row, takes_promoted) = self.row_function(span, class, members, &stored);
+        let lazy = self.boolean(line, takes_promoted && !hooked);
+        let mapping = self.list_value(line, &[table, columns, references, lists, unstored, lazy]);
         let statements = [self.node(SHARP_AST_RETURN, 0, line, &[mapping])];
         let parameters = self.node(SHARP_AST_PARAM_LIST, 0, line, &[]);
         let body = self.node(SHARP_AST_STMT_LIST, 0, line, &statements);
         let return_type = self.node(SHARP_AST_TYPE, IS_ARRAY, line, &[]);
 
-        Some(self.declaration(
+        let mapping = self.declaration(
             SHARP_AST_METHOD,
             ZEND_ACC_PUBLIC | ZEND_ACC_STATIC,
             span,
             span,
             b"__sharpMapping",
             &[parameters, NULL, body, return_type, NULL],
-        ))
+        );
+
+        vec![row, mapping]
+    }
+
+    /// `__sharpRow` of the entity `class` with `members`, whose columns hold the properties `stored`, each with the
+    /// class that declares it, and whether it holds each column's value as it is: by a promoted constructor parameter
+    /// or by a property it writes, with no other code of the class running.
+    fn row_function(
+        &mut self,
+        span: Span,
+        class: &'lowering ClassLikeMetadata,
+        members: &Sequence<ClassLikeMember>,
+        stored: &[(&[u8], Vec<u8>)],
+    ) -> (u32, bool) {
+        let codebase = self.types.codebase();
+        let line = self.line(span);
+        let constructor = codebase.get_declaring_method(class.name, word("__construct"));
+        let mut as_stored = constructor.is_none()
+            || members.iter().any(|member| {
+                matches!(member, ClassLikeMember::Method(method) if php_method_name(method) == b"__construct"
+                    && matches!(&method.body, MethodBody::Concrete(block) if block.statements.is_empty()))
+            });
+
+        let mut arguments = Vec::new();
+        let mut constructed = Vec::new();
+        let mut skipped = false;
+        let mut missing = None;
+        for parameter in constructor.iter().flat_map(|constructor| constructor.parameters.iter()) {
+            let name = parameter.name.0.as_bytes();
+            let name = name.strip_prefix(b"$").unwrap_or(name);
+            let Some(place) = stored.iter().position(|(_, property)| property == name) else {
+                if !parameter.flags.has_default() && !parameter.flags.is_variadic() {
+                    missing = missing.or_else(|| Some(name.to_vec()));
+                }
+                skipped = true;
+
+                continue;
+            };
+            let promoted = class.properties.get(&parameter.name.0);
+            as_stored &= promoted.is_some_and(|property| property.flags.is_promoted_property());
+            constructed.push(place);
+            let value = self.row_value(span, place);
+            arguments.push(if skipped {
+                let name = self.string(0, line, name);
+
+                self.node(SHARP_AST_NAMED_ARG, 0, line, &[name, value])
+            } else {
+                value
+            });
+        }
+
+        let mut statements = Vec::new();
+        if let Some(missing) = missing {
+            let message = format!(
+                "{}: the constructor parameter {} is no stored property, so a row has no value for it.",
+                class.original_name.to_string().replace('\\', "."),
+                String::from_utf8_lossy(&missing),
+            );
+            let message = self.string(0, line, message.as_bytes());
+            let failure = self.string(ZEND_NAME_FQ, line, b"Sharp\\ArgumentException");
+            let message = self.node(SHARP_AST_ARG_LIST, 0, line, &[message]);
+            let failure = self.node(SHARP_AST_NEW, 0, line, &[failure, message]);
+            statements.push(self.node(SHARP_AST_THROW, 0, line, &[failure]));
+        } else {
+            let entity = self.string(ZEND_NAME_FQ, line, class.original_name.as_bytes());
+            let arguments = self.node(SHARP_AST_ARG_LIST, 0, line, &arguments);
+            let created = self.node(SHARP_AST_NEW, 0, line, &[entity, arguments]);
+            statements.push(self.assign(span, b"entity", created));
+            for (place, (declaring, name)) in stored.iter().enumerate() {
+                if constructed.contains(&place) {
+                    continue;
+                }
+                let value = self.row_value(span, place);
+                let entity = self.variable(span, b"entity");
+                // Another class's property may be closed to this one, so the library writes it from the scope of the
+                // class that declares it.
+                statements.push(if *declaring == class.original_name.as_bytes() {
+                    let name = self.string(0, line, name);
+                    let property = self.node(SHARP_AST_PROP, 0, line, &[entity, name]);
+
+                    self.node(SHARP_AST_ASSIGN, 0, line, &[property, value])
+                } else {
+                    let declaring = self.class_name(line, declaring);
+                    let name = self.string(0, line, name);
+
+                    self.global_call(line, b"Sharp\\Internal\\fill", &[entity, declaring, name, value])
+                });
+            }
+            let entity = self.variable(span, b"entity");
+            statements.push(self.node(SHARP_AST_RETURN, 0, line, &[entity]));
+        }
+
+        let hint = self.node(SHARP_AST_TYPE, IS_ARRAY, line, &[]);
+        let name = self.string(0, line, b"row");
+        let parameter = self.node(SHARP_AST_PARAM, 0, line, &[hint, name, NULL, NULL, NULL, NULL]);
+        let parameters = self.node(SHARP_AST_PARAM_LIST, 0, line, &[parameter]);
+        let body = self.node(SHARP_AST_STMT_LIST, 0, line, &statements);
+        let method = self.declaration(
+            SHARP_AST_METHOD,
+            ZEND_ACC_PUBLIC | ZEND_ACC_STATIC,
+            span,
+            span,
+            b"__sharpRow",
+            &[parameters, NULL, body, NULL, NULL],
+        );
+
+        (method, as_stored)
+    }
+
+    /// `$row[$place]`.
+    fn row_value(&mut self, span: Span, place: usize) -> u32 {
+        let line = self.line(span);
+        let row = self.variable(span, b"row");
+        let place = self.zval(line, sharp_value::SHARP_LONG, |node| node.long_value = place as i64);
+
+        self.node(SHARP_AST_DIM, 0, line, &[row, place])
     }
 
     /// The stored properties of `class` and of its parents, each with the class that declares it: the class's own in
