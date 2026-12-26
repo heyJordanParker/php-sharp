@@ -123,5 +123,8 @@ pub enum Scalar<'value> {
     String(&'value [u8]),
 }
 
+/// What a message given to a `Warn` starts with where PHP raises it as a deprecation.
+pub(crate) const DEPRECATION: char = '\u{1}';
+
 /// Takes a warning PHP's function raises.
 pub type Warn<'sink> = dyn FnMut(&str) + 'sink;

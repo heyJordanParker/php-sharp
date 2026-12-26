@@ -14,6 +14,7 @@ use std::ffi::c_void;
 use memchr::memchr_iter;
 use memchr::memmem;
 
+use crate::DEPRECATION;
 use crate::Warn;
 use crate::ini;
 use crate::mixed::Array;
@@ -442,7 +443,7 @@ fn named(
         if !instead.is_empty() {
             let last = WARNED.get();
             if !last.name[..last.length].eq_ignore_ascii_case(name) {
-                warn(&format!("{function}(): Handling {instead} instead"));
+                warn(&format!("{DEPRECATION}{function}(): Handling {instead} instead"));
             }
             let mut warned = Warned { name: [0; 24], length: name.len().min(24) };
             warned.name[..warned.length].copy_from_slice(&name[..warned.length]);
@@ -1357,7 +1358,9 @@ pub fn mb_strimwidth(
     let from = from as usize;
     let mut width = width;
     if width < 0 {
-        warn("mb_strimwidth(): passing a negative integer to argument #3 ($width) is deprecated");
+        warn(&format!(
+            "{DEPRECATION}mb_strimwidth(): passing a negative integer to argument #3 ($width) is deprecated"
+        ));
         width = width.saturating_add(display_width(text, encoding) as i64);
         if from > 0 {
             width -= display_width(&substring(text, 0, from, encoding), encoding) as i64;
