@@ -655,7 +655,7 @@ class Steps
     let (classes, mut functions) = mago_native::php::lower(&[("Steps.php", &source[..])], b"App\\Steps", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0) })?;
+    let output = run(&Program { classes, functions, main: FunctionId(0), facts: Vec::new() })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     // PHP 8.5's own answer.
@@ -750,7 +750,7 @@ class Maps
     let (classes, mut functions) = mago_native::php::lower(&[("Maps.php", &source[..])], b"App\\Maps", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0) })?;
+    let output = run(&Program { classes, functions, main: FunctionId(0), facts: Vec::new() })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     // PHP 8.5's own answer.
@@ -845,7 +845,7 @@ class Mirrors
         mago_native::php::lower(&[("Mirrors.php", &source[..])], b"App\\Mirrors", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0) })?;
+    let output = run(&Program { classes, functions, main: FunctionId(0), facts: Vec::new() })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     // PHP 8.5's own answer.
@@ -942,7 +942,7 @@ class Methods
         mago_native::php::lower(&[("Methods.php", &source[..])], b"App\\Methods", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0) })?;
+    let output = run(&Program { classes, functions, main: FunctionId(0), facts: Vec::new() })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     // PHP 8.5's own answer.
@@ -1050,7 +1050,7 @@ class Uses
     let (classes, mut functions) = mago_native::php::lower(&sources, b"App\\Uses", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0) })?;
+    let output = run(&Program { classes, functions, main: FunctionId(0), facts: Vec::new() })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     // PHP 8.5's own answer.
@@ -1121,7 +1121,7 @@ namespace App {
         mago_native::php::lower(&[("Functions.php", &source[..])], b"App\\Functions", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0) })?;
+    let output = run(&Program { classes, functions, main: FunctionId(0), facts: Vec::new() })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     // PHP 8.5's own answer.
@@ -1193,7 +1193,7 @@ namespace App {
         mago_native::php::lower(&[("Properties.php", &source[..])], b"App\\Properties", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0) })?;
+    let output = run(&Program { classes, functions, main: FunctionId(0), facts: Vec::new() })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     // PHP 8.5's own answer.
@@ -1256,7 +1256,7 @@ namespace App {
     let (classes, mut functions) = mago_native::php::lower(&[("Lists.php", &source[..])], b"App\\Lists", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0) })?;
+    let output = run(&Program { classes, functions, main: FunctionId(0), facts: Vec::new() })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     // PHP 8.5's own answer.
@@ -1331,7 +1331,7 @@ namespace App {
         mago_native::php::lower(&[("Members.php", &source[..])], b"App\\Members", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0) })?;
+    let output = run(&Program { classes, functions, main: FunctionId(0), facts: Vec::new() })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     // PHP 8.5's own answer.
@@ -1434,7 +1434,7 @@ namespace App {
     let (classes, mut functions) = mago_native::php::lower(&[("Stacks.php", &source[..])], b"App\\Stacks", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0) })?;
+    let output = run(&Program { classes, functions, main: FunctionId(0), facts: Vec::new() })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     // PHP 8.5's own answer.
@@ -1524,7 +1524,7 @@ namespace App {
         mago_native::php::lower(&[("Storage.php", &source[..])], b"App\\Storage", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0) })?;
+    let output = run(&Program { classes, functions, main: FunctionId(0), facts: Vec::new() })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     // PHP 8.5's own answer.
@@ -1626,7 +1626,7 @@ namespace App {
         mago_native::php::lower(&[("Extending.php", &source[..])], b"App\\Extending", b"run", 1)?;
     functions.insert(0, main);
 
-    let output = run(&Program { classes, functions, main: FunctionId(0) })?;
+    let output = run(&Program { classes, functions, main: FunctionId(0), facts: Vec::new() })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
     // PHP 8.5's own answer.
