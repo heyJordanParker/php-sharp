@@ -5499,7 +5499,7 @@ public class Commands
 
     public void main()
     {
-        Any? pair = [1, "a"];
+        Any? anyPair = [1, "a"];
         this.console.writeLine(Json.encode(pair));
         this.console.writeLine(this.show(["tags": ["a"], "none": [:], "list": []]));
         this.console.writeLine(this.show([1.5, true, null, [2: "b", 3: 4]]));
@@ -5616,7 +5616,7 @@ OUTPUT
 echo "The native program's objects in templates ran as expected."
 }
 
-# Two cases read as an interface they implement are equal when they are the same case.
+# Two cases anyRead as an interface they implement are equal when they are the same case.
 plain() {
 cd "$project"
 "$sharp" new console plain-app
@@ -5659,7 +5659,7 @@ SHARP
 diff - plain.out <<'OUTPUT'
 true false false true
 OUTPUT
-echo "The native program's cases read as their interface ran as expected."
+echo "The native program's cases anyRead as their interface ran as expected."
 }
 
 # Two values of an enum with data are equal when they hold the same case and equal values, a `Set` in any order.
@@ -6103,7 +6103,7 @@ public class Commands
         const same = plain with { shape: this.box(1, 1) };
         const moved = plain with { shape: this.box(2, 1) };
         const long = plain with { shape: this.box(1, 3) };
-        const pair = plain with { shape: Shape.Pair(this.box(1, 1), Shape.Empty) };
+        const anyPair = plain with { shape: Shape.Pair(this.box(1, 1), Shape.Empty) };
         const paired = plain with { shape: Shape.Pair(this.box(1, 1), Shape.Empty) };
         this.console.writeLine(`${boxed == same} ${boxed == moved} ${boxed == long} ${pair == paired} ${plain != boxed}`);
 
@@ -7281,12 +7281,12 @@ public class Commands
         allowed.add(5);
         const kept = [1, 2, 5].filter(allowed.contains);
         this.console.writeLine(`${Line.take()} ${Line.take(10)} ${Line.take()}`);
-        Any? pair = [1, "a"];
-        Any? triple = [1, "a", 2];
-        Any? swapped = ["a", 1];
-        const read = pair as [int, string];
-        this.console.writeLine(`${read != null} ${triple as [int, string] == null} ${swapped as [int, string] == null}`);
-        this.console.writeLine(`${pair is int|[int, string]} ${triple is int|[int, string]} ${read != null ? read[1] : "none"}`);
+        Any? anyPair = [1, "a"];
+        Any? anyTriple = [1, "a", 2];
+        Any? anySwapped = ["a", 1];
+        const anyRead = anyPair as [int, string];
+        this.console.writeLine(`${anyRead != null} ${anyTriple as [int, string] == null} ${anySwapped as [int, string] == null}`);
+        this.console.writeLine(`${anyPair is int|[int, string]} ${anyTriple is int|[int, string]} ${anyRead != null ? anyRead[1] : "none"}`);
         Valued price = new Parcel(500);
         this.console.writeLine(`${price == new Parcel(500)} ${price != new Parcel(500)} ${price == new Parcel(7)}`);
         this.console.writeLine(`${has(5)} ${has(3)} ${kept.count()} ${kept[1]}`);
