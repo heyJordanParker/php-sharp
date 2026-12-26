@@ -525,6 +525,10 @@ def search (env : Environment) (statement : Name) (text : String) : IO Search :=
     | .ok none => .unbroken
     | .error _ => .skipped
 
+/-- The processor time the calling thread has used, in nanoseconds. See `thread_time.c`. -/
+@[extern "sharp_thread_time"]
+opaque threadTime : BaseIO UInt64
+
 /-- Takes each theorem in order, each with the theorems before it in scope, as [`withTheorem`] gives it, and appends to
 `b` the count of judged ones and the answer for each: `0` when it is proven; `1`, each step whose goal stays open, as
 its kind, its index and its goal, then what the search for the small values that break the law gave: `0` when none ran,
@@ -538,7 +542,7 @@ def answer (env : Environment) (request : Check) (b : ByteArray) (shared : Share
   let mut gaps : Array Name := #[]
   let mut b := putU32 b (request.theorems.filter (·.judged)).size.toUInt32
   for item in request.theorems do
-    let started ← IO.monoNanosNow
+    let started ← threadTime
     let (next, elaborated) ← withTheorem env item shared
     env := next
     let name := item.statement ++ `proof
@@ -565,7 +569,7 @@ def answer (env : Environment) (request : Check) (b : ByteArray) (shared : Share
         | none => putString (putU8 b 3) s!"{name} rests on the axioms {elaborated.axioms}"
     else
       b := putU8 b 0
-    b := putU32 b (((← IO.monoNanosNow) - started) / 1000000).toUInt32
+    b := putU32 b (((← threadTime) - started) / 1000000).toUInt32
     b := putU32 b elaborated.heartbeats.toUInt32
   return b
 

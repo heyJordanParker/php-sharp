@@ -1,5 +1,9 @@
 namespace Sharp.Analysis;
 
+import Mago.Engine;
+
+extern int Engine.cpu_time() uses none;
+
 internal class RuleTimes
 {
     private Map<string, Map<string, int>> nanoseconds = [:];
@@ -8,12 +12,12 @@ internal class RuleTimes
 
     internal void start()
     {
-        this.started = global.hrtime(true) as int ?? 0;
+        this.started = Engine.cpu_time();
     }
 
     internal void stop(Object rule, string method, string? file)
     {
-        const took = (global.hrtime(true) as int ?? 0) - this.started;
+        const took = (Engine.cpu_time()) - this.started;
         const name = `${global.get_class(rule)}::${method}`;
         let files = this.nanoseconds[name] ?? [:];
         const key = file ?? "";

@@ -12,16 +12,16 @@ use std::time::Instant;
 
 use mago_database::file::File;
 
-/// Measures `body`, storing the elapsed time in `out` when `trace_enabled`
+/// Measures `body`, storing its processor time in `out` when `trace_enabled`
 /// is true. When it's false, the work still runs but no clock reads or
 /// stores happen, giving the branch predictor a hot path with no
 /// measurement cost.
 macro_rules! measure {
     ($trace_enabled:expr, $out:expr, $body:expr) => {{
         if $trace_enabled {
-            let __start = ::std::time::Instant::now();
+            let __start = ::mago_database::clock::process_time();
             let __result = $body;
-            $out = __start.elapsed();
+            $out = ::mago_database::clock::process_time().saturating_sub(__start);
             __result
         } else {
             $body

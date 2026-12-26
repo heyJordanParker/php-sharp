@@ -11,7 +11,9 @@ use std::sync::atomic::Ordering::Relaxed;
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::Duration;
 #[cfg(not(target_arch = "wasm32"))]
-use std::time::Instant;
+use mago_database::clock::process_time;
+#[cfg(not(target_arch = "wasm32"))]
+use mago_database::clock::thread_time;
 
 use mago_hash::HashMap;
 use mago_hash::HashSet;
@@ -5292,7 +5294,7 @@ impl IncrementalAnalysisService {
             external_session.as_deref(),
         )?;
         #[cfg(not(target_arch = "wasm32"))]
-        let before_start = trace_enabled.then(Instant::now);
+        let before_start = trace_enabled.then(process_time);
         let before = plugin_registry
             .run_external_before_analysis_hooks(codebase, external_session.as_deref())
             .map_err(mago_analyzer::error::AnalysisError::from)?;
@@ -5355,7 +5357,7 @@ impl IncrementalAnalysisService {
                 contributed_references = external_symbol_references.count_body_references()
                     + external_symbol_references.count_signature_references(),
                 references_changed,
-                elapsed = ?start.elapsed(),
+                elapsed = ?process_time().saturating_sub(start),
                 "Incremental external before-analysis hooks completed."
             );
         }
@@ -5381,7 +5383,7 @@ impl IncrementalAnalysisService {
                 #[cfg(not(target_arch = "wasm32"))]
                 let _hang_guard = hang_watcher.as_ref().map(|watcher| watcher.track(Arc::clone(&source_file)));
                 #[cfg(not(target_arch = "wasm32"))]
-                let file_start = trace_enabled.then(Instant::now);
+                let file_start = trace_enabled.then(thread_time);
                 let file_id = source_file.id;
                 let mut analysis_result = AnalysisResult::new(SymbolReferences::new());
 
@@ -5471,7 +5473,7 @@ impl IncrementalAnalysisService {
                     analyzer.analyze_with_artifacts(program, &mut analysis_result)?
                 };
                 #[cfg(not(target_arch = "wasm32"))]
-                let snapshot_start = (trace_enabled && (after_file || after_analysis)).then(Instant::now);
+                let snapshot_start = (trace_enabled && (after_file || after_analysis)).then(thread_time);
                 let snapshot = if hosted && (after_file || after_analysis) {
                     Some(Arc::new(
                         FileAnalysisSnapshot::new(
@@ -5492,7 +5494,7 @@ impl IncrementalAnalysisService {
                 };
                 #[cfg(not(target_arch = "wasm32"))]
                 if let Some(start) = snapshot_start {
-                    snapshot_ns.fetch_add(start.elapsed().as_nanos() as u64, Relaxed);
+                    snapshot_ns.fetch_add(thread_time().saturating_sub(start).as_nanos() as u64, Relaxed);
                     snapshot_count.fetch_add(1, Relaxed);
                 }
 
@@ -5508,7 +5510,7 @@ impl IncrementalAnalysisService {
 
                 #[cfg(not(target_arch = "wasm32"))]
                 if let (Some(slowest_files), Some(start)) = (slowest_files.as_ref(), file_start) {
-                    slowest_files.record(start.elapsed(), Arc::clone(&source_file));
+                    slowest_files.record(thread_time().saturating_sub(start), Arc::clone(&source_file));
                 }
 
                 arena.reset();
@@ -5608,7 +5610,7 @@ impl IncrementalAnalysisService {
 
         if after_file {
             #[cfg(not(target_arch = "wasm32"))]
-            let after_file_start = trace_enabled.then(Instant::now);
+            let after_file_start = trace_enabled.then(process_time);
             let batches = snapshots
                 .par_chunks(AFTER_FILE_ANALYSIS_BATCH_SIZE)
                 .map(|files| {
@@ -5639,7 +5641,7 @@ impl IncrementalAnalysisService {
                     files = snapshots.len(),
                     batches = snapshots.len().div_ceil(AFTER_FILE_ANALYSIS_BATCH_SIZE),
                     issues = issue_count,
-                    elapsed = ?start.elapsed(),
+                    elapsed = ?process_time().saturating_sub(start),
                     "Incremental external after-file hook batches completed."
                 );
             }
@@ -5689,7 +5691,7 @@ impl IncrementalAnalysisService {
             project_result.issues.extend(codebase_issues.iter().cloned());
 
             #[cfg(not(target_arch = "wasm32"))]
-            let after_start = trace_enabled.then(Instant::now);
+            let after_start = trace_enabled.then(process_time);
             let after_issues = plugin_registry
                 .run_external_after_analysis_hooks(
                     &project_result,
@@ -5706,7 +5708,7 @@ impl IncrementalAnalysisService {
                 tracing::trace!(
                     files = project_files.len(),
                     issues = after_issues.len(),
-                    elapsed = ?start.elapsed(),
+                    elapsed = ?process_time().saturating_sub(start),
                     "Incremental external after-analysis hooks completed."
                 );
             }

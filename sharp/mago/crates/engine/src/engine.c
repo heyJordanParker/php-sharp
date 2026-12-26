@@ -26,6 +26,7 @@ _Static_assert(sizeof(zval) == 16, "mago-engine's Zval holds a zval in 16 bytes"
 #endif
 #ifdef ENGINE_FREES_AT_EXIT
 #include <pthread.h>
+#include <time.h>
 #endif
 
 #ifdef __APPLE__
@@ -116,10 +117,26 @@ static ZEND_FUNCTION(ask)
 	}
 }
 
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_cpu_time, 0, 0, IS_LONG, 0)
+ZEND_END_ARG_INFO()
+
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_class_count, 0, 0, IS_LONG, 0)
 ZEND_END_ARG_INFO()
 
 /* How many classes, interfaces, traits and enums the interpreter has declared, which grows with each one it declares. */
+static ZEND_FUNCTION(cpu_time)
+{
+	ZEND_PARSE_PARAMETERS_NONE();
+
+	struct timespec used;
+	if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &used) != 0) {
+		zend_throw_error(NULL, "The thread's processor time could not be read");
+		RETURN_THROWS();
+	}
+
+	RETURN_LONG((zend_long) used.tv_sec * 1000000000 + used.tv_nsec);
+}
+
 static ZEND_FUNCTION(class_count)
 {
 	ZEND_PARSE_PARAMETERS_NONE();
@@ -162,6 +179,7 @@ static ZEND_FUNCTION(compile)
 static const zend_function_entry engine_functions[] = {
 	ZEND_NS_FE("Mago\\Engine", ask, arginfo_ask)
 	ZEND_NS_FE("Mago\\Engine", class_count, arginfo_class_count)
+	ZEND_NS_FE("Mago\\Engine", cpu_time, arginfo_cpu_time)
 	ZEND_NS_FE("Mago\\Engine", compile, arginfo_compile)
 	ZEND_FE_END
 };

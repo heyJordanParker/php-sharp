@@ -139,8 +139,129 @@ pub fn poll_until(ceiling: Duration, mut condition: impl FnMut() -> bool) -> boo
     }
 }
 
+/// The processor time this process and each child it waited for have used, in user and system mode, as `getrusage`
+/// counts it. A platform with no `getrusage` counts none.
+#[must_use]
+pub fn process_time() -> Duration {
+    #[cfg(unix)]
+    {
+        [libc::RUSAGE_SELF, libc::RUSAGE_CHILDREN].into_iter().map(used).sum()
+    }
+    #[cfg(not(unix))]
+    {
+        Duration::ZERO
+    }
+}
+
+/// The processor time the calling thread has used, in user and system mode. A platform with no thread clock counts
+/// none.
+#[must_use]
+pub fn thread_time() -> Duration {
+    #[cfg(unix)]
+    {
+        let mut time = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+        // SAFETY: `time` is writable, and each thread has its own clock.
+        let result = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &raw mut time) };
+        assert_eq!(result, 0, "the thread's processor time could not be read: error {result}");
+
+        Duration::new(time.tv_sec.unsigned_abs(), u32::try_from(time.tv_nsec).unwrap_or_default())
+    }
+    #[cfg(not(unix))]
+    {
+        Duration::ZERO
+    }
+}
+
+#[cfg(unix)]
+fn used(who: libc::c_int) -> Duration {
+    // SAFETY: `rusage` is plain data, which zeroes make valid.
+    let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
+    // SAFETY: `usage` is a valid `rusage` for `getrusage` to fill.
+    let result = unsafe { libc::getrusage(who, &raw mut usage) };
+    assert_eq!(result, 0, "the processor time could not be read: error {result}");
+
+    [usage.ru_utime, usage.ru_stime]
+        .into_iter()
+        .map(|time| {
+            Duration::from_secs(time.tv_sec.unsigned_abs().into())
+                + Duration::from_micros(u64::from(u32::try_from(time.tv_usec).unwrap_or_default()))
+        })
+        .sum()
+}
+
+/// What a step of the process took from its start: its processor time, and how long it waited.
+#[derive(Debug, Clone, Copy)]
+pub struct Stopwatch {
+    started: Instant,
+    used: Duration,
+}
+
+impl Stopwatch {
+    #[must_use]
+    pub fn start() -> Self {
+        Self::start_at(Instant::now(), process_time())
+    }
+
+    /// As [`Self::start`], of the instant and the processor time a test gives it.
+    #[must_use]
+    pub fn start_at(started: Instant, used: Duration) -> Self {
+        Self { started, used }
+    }
+
+    #[must_use]
+    pub fn stop(self) -> Spent {
+        self.stop_at(Instant::now(), process_time())
+    }
+
+    /// As [`Self::stop`], of the instant and the processor time a test gives it. The step waited for the time the
+    /// clock passed that no processor time fills.
+    #[must_use]
+    pub fn stop_at(self, now: Instant, used: Duration) -> Spent {
+        let used = used.saturating_sub(self.used);
+
+        Spent { used, waited: now.saturating_duration_since(self.started).saturating_sub(used) }
+    }
+}
+
+/// The shortest wait a step's time names.
+const NAMED_WAIT: Duration = Duration::from_millis(10);
+
+/// The time of one step, as a log names it: `0.05 s`, or `0.05 s, and waited 1.20 s`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Spent {
+    pub used: Duration,
+    pub waited: Duration,
+}
+
+impl std::fmt::Display for Spent {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "{:.2} s", self.used.as_secs_f64())?;
+        if self.waited >= NAMED_WAIT {
+            write!(formatter, ", and waited {:.2} s", self.waited.as_secs_f64())?;
+        }
+
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_step_names_its_processor_time_and_a_wait_of_10_ms_or_longer() {
+        let started = std::time::Instant::now();
+        let watch = super::Stopwatch::start_at(started, std::time::Duration::from_secs(3));
+        let after = |millis| {
+            let now = started + std::time::Duration::from_millis(millis);
+
+            watch.stop_at(now, std::time::Duration::from_millis(3_050)).to_string()
+        };
+
+        assert_eq!(after(59), "0.05 s");
+        assert_eq!(after(60), "0.05 s, and waited 0.01 s");
+        assert_eq!(after(1_250), "0.05 s, and waited 1.20 s");
+        assert_eq!(after(20), "0.05 s", "a step on many threads uses more processor time than the clock passes");
+    }
+
     use super::*;
 
     /// A fake clock moves only when it is advanced or slept on, by exactly that much.

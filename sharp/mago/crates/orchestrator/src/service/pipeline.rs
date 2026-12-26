@@ -2,7 +2,9 @@ use std::fmt::Debug;
 use std::sync::Arc;
 use std::time::Duration;
 #[cfg(not(target_arch = "wasm32"))]
-use std::time::Instant;
+use mago_database::clock::process_time;
+#[cfg(not(target_arch = "wasm32"))]
+use mago_database::clock::thread_time;
 
 use mago_allocator::LocalArena;
 use rayon::prelude::*;
@@ -80,7 +82,7 @@ where
         let trace_enabled = false;
 
         #[cfg(not(target_arch = "wasm32"))]
-        let pipeline_start = trace_enabled.then(Instant::now);
+        let pipeline_start = trace_enabled.then(process_time);
         #[cfg(not(target_arch = "wasm32"))]
         let slowest_files = trace_enabled.then(|| Arc::new(SlowestFiles::new()));
 
@@ -117,7 +119,7 @@ where
                     #[cfg(not(target_arch = "wasm32"))]
                     let file_for_record = trace_enabled.then(|| Arc::clone(&file));
                     #[cfg(not(target_arch = "wasm32"))]
-                    let file_start = trace_enabled.then(Instant::now);
+                    let file_start = trace_enabled.then(thread_time);
 
                     let result = map_function(context, arena, file)?;
 
@@ -125,7 +127,7 @@ where
                     if let (Some(sink), Some(start), Some(recorded_file)) =
                         (slowest_files_for_closure.as_ref(), file_start, file_for_record)
                     {
-                        sink.record(start.elapsed(), recorded_file);
+                        sink.record(thread_time().saturating_sub(start), recorded_file);
                     }
 
                     arena.reset();
@@ -155,7 +157,7 @@ where
                 "Processed {host_count} files in parallel in {map_duration:?} (average {per_file_us:.1} µs per file)."
             );
             tracing::trace!("Reduced results in {reduce_duration:?}.");
-            tracing::trace!("Pipeline finished in {:?}.", start.elapsed());
+            tracing::trace!("Pipeline finished in {:?}.", process_time().saturating_sub(start));
 
             if let Some(slowest) = slowest_files.as_ref() {
                 let phase_label = format!("the {} phase", self.task_name);
@@ -187,7 +189,7 @@ where
         let trace_enabled = false;
 
         #[cfg(not(target_arch = "wasm32"))]
-        let pipeline_start = trace_enabled.then(Instant::now);
+        let pipeline_start = trace_enabled.then(process_time);
         #[cfg(not(target_arch = "wasm32"))]
         let slowest_files = trace_enabled.then(|| Arc::new(SlowestFiles::new()));
 
@@ -224,7 +226,7 @@ where
                     #[cfg(not(target_arch = "wasm32"))]
                     let file_for_record = trace_enabled.then(|| Arc::clone(&file));
                     #[cfg(not(target_arch = "wasm32"))]
-                    let file_start = trace_enabled.then(Instant::now);
+                    let file_start = trace_enabled.then(thread_time);
 
                     let result = map_function(context, arena, file)?;
 
@@ -232,7 +234,7 @@ where
                     if let (Some(sink), Some(start), Some(recorded_file)) =
                         (slowest_files_for_closure.as_ref(), file_start, file_for_record)
                     {
-                        sink.record(start.elapsed(), recorded_file);
+                        sink.record(thread_time().saturating_sub(start), recorded_file);
                     }
 
                     arena.reset();
@@ -262,7 +264,7 @@ where
                 "Processed {file_count} files in parallel in {map_duration:?} (average {per_file_us:.1} µs per file)."
             );
             tracing::trace!("Reduced results in {reduce_duration:?}.");
-            tracing::trace!("Pipeline finished in {:?}.", start.elapsed());
+            tracing::trace!("Pipeline finished in {:?}.", process_time().saturating_sub(start));
 
             if let Some(slowest) = slowest_files.as_ref() {
                 let phase_label = format!("the {} phase", self.task_name);

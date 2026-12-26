@@ -10,11 +10,16 @@ roots = ["Sharp.Lean.Imports", "Sharp.Lean.Int", "Sharp.Lean.Steps", "Sharp.Lean
 name = "sharp-lean"
 root = "Sharp.Lean.Runner"
 supportInterpreter = true
-moreLinkObjs = ["image_name"]
+moreLinkObjs = ["image_name", "thread_time"]
 moreLinkArgs = ["-Wl,-s", "-Wl,-x"]
 
 # macOS names a program by its path, which the saved library would record. See the file.
 [[input_file]]
 name = "image_name"
 path = "image_name.c"
+text = true
+
+[[input_file]]
+name = "thread_time"
+path = "thread_time.c"
 text = true

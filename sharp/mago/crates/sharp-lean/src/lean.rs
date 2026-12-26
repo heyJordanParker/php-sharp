@@ -11,7 +11,7 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
-use std::time::Instant;
+use mago_database::clock::Stopwatch;
 
 use mago_codex::graph::strongly_connected_parts;
 use mago_database::error::DatabaseError;
@@ -312,7 +312,7 @@ impl Lean {
             };
         }
 
-        let keying = Instant::now();
+        let keying = Stopwatch::start();
         let mut record = Record::read(&record_path);
         let program = Program::new(&translations);
         let laws = Laws::new(&translations);
@@ -370,7 +370,7 @@ impl Lean {
             }
         }
         record.keep(&law_files, &keys);
-        tracing::debug!("Found the proof keys of {} laws in {:.2} s.", keys.len(), keying.elapsed().as_secs_f64());
+        tracing::debug!("Found the proof keys of {} laws in {}.", keys.len(), keying.stop());
         tracing::debug!(
             "{} laws keep the outcome of their proof, and {} laws are proved.",
             keys.len() - work.iter().map(|(_, laws)| laws.len()).sum::<usize>(),
@@ -383,16 +383,16 @@ impl Lean {
             return Ok(Checked { issues, outcomes_kept: true });
         }
 
-        let writing = Instant::now();
+        let writing = Stopwatch::start();
         package.write_toolchain()?;
-        let mut wrote = writing.elapsed();
-        let finding = Instant::now();
+        let mut wrote = writing.stop();
+        let finding = Stopwatch::start();
         let library = match library::built(&self.environment) {
             Some(library) => library,
             None => library::build(&self.environment)?,
         };
-        tracing::debug!("The law checker's library took {:.2} s to find or build.", finding.elapsed().as_secs_f64());
-        let writing = Instant::now();
+        tracing::debug!("The law checker's library took {} to find or build.", finding.stop());
+        let writing = Stopwatch::start();
         package.remove_stale()?;
         let proved: HashSet<FileId> = work.iter().map(|(translation, _)| translation.file).collect();
         let proving = || work.iter().flat_map(|(_, proving)| proving);
@@ -402,12 +402,10 @@ impl Lean {
             .chain(searched(proving().copied()).flat_map(|used| program.reached(used)))
             .collect();
         let modules = program.modules(&proved, &reached);
-        wrote += writing.elapsed();
-        tracing::debug!(
-            "Wrote the Lean package of {} generated modules in {:.2} s.",
-            modules.len(),
-            wrote.as_secs_f64()
-        );
+        let rest = writing.stop();
+        wrote.used += rest.used;
+        wrote.waited += rest.waited;
+        tracing::debug!("Wrote the Lean package of {} generated modules in {wrote}.", modules.len());
         let proofs = Proofs {
             library: &library,
             threads: self.threads,
@@ -730,13 +728,13 @@ impl Proofs<'_> {
             let (blocked, checks): (Vec<_>, Vec<_>) =
                 pending.iter().map(|(translation, laws)| self.check(translation, laws)).unzip();
             let modules = self.reached_modules(&checks);
-            let running = Instant::now();
+            let running = Stopwatch::start();
             let answers =
                 runner::check(self.library, &modules, &checks, self.threads, HEARTBEATS, STEPS_HEARTBEATS, stopped)?;
             tracing::debug!(
-                "A runner proved {} laws with the fixed steps, then Lean's search, in {:.2} s.",
+                "A runner proved {} laws with the fixed steps, then Lean's search, in {}.",
                 checks.iter().flat_map(|check| &check.theorems).filter(|theorem| theorem.judged).count(),
-                running.elapsed().as_secs_f64(),
+                running.stop(),
             );
             let mut left = Vec::new();
             for ((((translation, laws), check), blocked), answer) in
