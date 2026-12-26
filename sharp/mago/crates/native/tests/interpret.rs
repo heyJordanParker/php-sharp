@@ -322,12 +322,22 @@ class Printing
         return $node->unit . $leaf->unit;
     }
 
+    private static function number(Number $number): int
+    {
+        return $number->value();
+    }
+
+    private static function narrowed(Node $node): int
+    {
+        return self::number($node);
+    }
+
     public static function run(int $turns): string
     {
         $out = '';
         for ($i = 0; $i < $turns; $i++) {
             $number = new Number($i);
-            $out = (new Loud())->print($number) . ' ' . self::read($number) . self::unit($number, $number);
+            $out = (new Loud())->print($number) . ' ' . self::read($number) . self::unit($number, $number) . self::narrowed($number);
         }
 
         return $out;
@@ -338,7 +348,7 @@ echo Printing::run(10), PHP_EOL;
     let mut output = Vec::new();
     mago_native::eval::run(text, &mut output)?;
 
-    assert_eq!(String::from_utf8(output)?, "number 9 number 9 loudly 9mm\n");
+    assert_eq!(String::from_utf8(output)?, "number 9 number 9 loudly 9mm9\n");
 
     Ok(())
 }
