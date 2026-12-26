@@ -1,5 +1,5 @@
 /* This is a generated file, edit the .stub.php file instead.
- * Stub hash: 152b2082b67d0c53342fcb722c0eae9228aef03f */
+ * Stub hash: 5025e64299d7e46f6a0e767b552ba77ac9fb89f5 */
 
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_statics, 1, 2, IS_ARRAY, 0)
 	ZEND_ARG_TYPE_INFO(0, class, IS_STRING, 0)
@@ -32,6 +32,10 @@ ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_jsonDecode, 0, 1,
 ZEND_END_ARG_INFO()
 
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_jsonProblem, 0, 1, IS_ARRAY, 1)
+	ZEND_ARG_TYPE_INFO(0, value, IS_MIXED, 0)
+ZEND_END_ARG_INFO()
+
+ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_jsonText, 0, 1, IS_STRING, 0)
 	ZEND_ARG_TYPE_INFO(0, value, IS_MIXED, 0)
 ZEND_END_ARG_INFO()
 
@@ -73,9 +77,7 @@ ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_seal, 0, 1, IS_MI
 	ZEND_ARG_TYPE_INFO_WITH_DEFAULT_VALUE(0, path, IS_STRING, 1, "null")
 ZEND_END_ARG_INFO()
 
-ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_hashValue, 0, 1, IS_STRING, 0)
-	ZEND_ARG_TYPE_INFO(0, value, IS_MIXED, 0)
-ZEND_END_ARG_INFO()
+#define arginfo_Sharp_Internal_hashValue arginfo_Sharp_Internal_jsonText
 
 ZEND_BEGIN_ARG_WITH_RETURN_TYPE_INFO_EX(arginfo_Sharp_Internal_verifyHash, 0, 2, _IS_BOOL, 0)
 	ZEND_ARG_TYPE_INFO(0, hash, IS_STRING, 0)
@@ -740,6 +742,7 @@ ZEND_FUNCTION(Sharp_Internal_storedValue);
 ZEND_FUNCTION(Sharp_Internal_jsonEncode);
 ZEND_FUNCTION(Sharp_Internal_jsonDecode);
 ZEND_FUNCTION(Sharp_Internal_jsonProblem);
+ZEND_FUNCTION(Sharp_Internal_jsonText);
 ZEND_FUNCTION(Sharp_Internal_parseAs);
 ZEND_FUNCTION(Sharp_Internal_parseVariant);
 ZEND_FUNCTION(Sharp_Internal_parseHeld);
@@ -911,6 +914,7 @@ static const zend_function_entry ext_functions[] = {
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "jsonEncode"), zif_Sharp_Internal_jsonEncode, arginfo_Sharp_Internal_jsonEncode, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "jsonDecode"), zif_Sharp_Internal_jsonDecode, arginfo_Sharp_Internal_jsonDecode, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "jsonProblem"), zif_Sharp_Internal_jsonProblem, arginfo_Sharp_Internal_jsonProblem, 0, NULL, NULL)
+	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "jsonText"), zif_Sharp_Internal_jsonText, arginfo_Sharp_Internal_jsonText, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "parseAs"), zif_Sharp_Internal_parseAs, arginfo_Sharp_Internal_parseAs, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "parseVariant"), zif_Sharp_Internal_parseVariant, arginfo_Sharp_Internal_parseVariant, 0, NULL, NULL)
 	ZEND_RAW_FENTRY(ZEND_NS_NAME("Sharp\\Internal", "parseHeld"), zif_Sharp_Internal_parseHeld, arginfo_Sharp_Internal_parseHeld, 0, NULL, NULL)

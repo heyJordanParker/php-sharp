@@ -85,4 +85,80 @@ public final class JsonTests
             Expect.that(new JsonValue(number).hash() == global.crc32(written));
         }
     }
+
+    [Test]
+    public void makingAJsonValueRunsNoJsonEncode()
+    {
+        const read = Json.parse<JsonValue>('{"a": ["b", 1.5]}').unwrap();
+        global.json_decode("{");
+
+        const made = new JsonValue(read.value);
+
+        Expect.that(global.json_last_error() == global.JSON_ERROR_SYNTAX);
+        Expect.that(made.value != null);
+    }
+
+    [Test]
+    public void twoJsonValuesAreEqualWhenTheirJsonIs()
+    {
+        Expect.that(JsonTests.value('1') == JsonTests.value('1.0'));
+        Expect.that(JsonTests.value('[2.0, {"b": 1, "a": null}]') == JsonTests.value('[2, {"a": null, "b": 1.0}]'));
+        Expect.that(JsonTests.value('1.0').hash() == JsonTests.value('1').hash());
+        Expect.that(JsonTests.value('{"a":1,"b":2}').hash() == JsonTests.value('{"b":2,"a":1}').hash());
+        for (const [left, right] of [
+            "1.5": "1",
+            "0": "false",
+            "null": "false",
+            '"1"': "1",
+            "[1,2]": "[2,1]",
+            "[1]": "[1,1]",
+            '{"a":1}': '{"a":2}',
+            '{"a":null}': '{"b":null}',
+            '[{"a":[1]}]': '[{"a":[2]}]',
+            "9007199254740993": "9007199254740992.0",
+        ]) {
+            Expect.that(JsonTests.value(left) != JsonTests.value(right));
+            Expect.that(JsonTests.value(right) != JsonTests.value(left));
+        }
+    }
+
+    [Test]
+    public void aJsonValueHashesTheSortedTextOfItsContent()
+    {
+        Map<string, Any?> fields = ["b": [1.0, -0.0, 2.5, null, true, false], "a": "é/\u{2028}\"\n", "｡": 1, "😀": 2];
+        Map<string, Any?> none = [:];
+        List<Any?> empty = [];
+        Map<int, string> numbered = [1: "one", 0: "zero"];
+        Set<string> set = ["x"];
+
+        Expect.that(JsonTests.writes(
+            fields,
+            "{\"a\":\"é/\u{2028}\\\"\\n\",\"b\":[1,0,2.5,null,true,false],\"😀\":2,\"｡\":1}",
+        ));
+        Expect.that(JsonTests.writes(none, "{}"));
+        Expect.that(JsonTests.writes(empty, "[]"));
+        Expect.that(JsonTests.writes(numbered, "null"));
+        Map<string, int> counts = ["b": 2, "a": 1];
+        Expect.that(JsonTests.writes(counts, "{\"a\":1,\"b\":2}"));
+        Expect.that(JsonTests.writes(
+            global.json_decode("[1e-7,1e21,1.5e25,0.000001,100.0,1e19]", true),
+            "[1e-7,1e+21,1.5e+25,0.000001,100,10000000000000000000]",
+        ));
+        Expect.that(JsonTests.writes(
+            global.json_decode('[{"5":1,"a":2},[1,1.0,[2.0,[]]]]', true),
+            '[{"5":1,"a":2},[1,1,[2,[]]]]',
+        ));
+        Map<string, Any?> compiled = ["b": [1.0, -0.0, 2.5, null, true], "a": "é/<", "｡": 1, "😀": [[2.0], []]];
+        Expect.that(JsonTests.writes(compiled, "{\"a\":\"é/<\",\"b\":[1,0,2.5,null,true],\"😀\":[[2],[]],\"｡\":1}"));
+        Expect.that(JsonTests.writes(set, "null"));
+        Expect.that(JsonTests.writes([
+            fields,
+            [none, empty],
+        ], `[${"{\"a\":\"é/\u{2028}\\\"\\n\",\"b\":[1,0,2.5,null,true,false],\"😀\":2,\"｡\":1}"},[{},[]]]`));
+        Expect.that(JsonTests.writes("\u{1}<>", "\"\\u0001<>\""));
+    }
+
+    private static bool writes(Any? value, string text) => new JsonValue(value).hash() == global.crc32(text);
+
+    private static JsonValue value(string json) => Json.parse<JsonValue>(json).unwrap();
 }
