@@ -833,6 +833,15 @@ class Mirrors
         } catch (\Error $abstract) {
             $seen = $seen . $abstract->getMessage() . ';';
         }
+        $mirrored = new \ReflectionObject(new Square('held'));
+        $secret = new \SensitiveParameterValue('kept');
+        $seen = $seen . $mirrored->getName() . ' ' . $mirrored->getShortName() . ' '
+            . ($mirrored instanceof \ReflectionClass ? 'class' : 'other') . ' ' . $secret->getValue() . ';';
+        try {
+            new \ReflectionObject('App\\Square');
+        } catch (\TypeError $text) {
+            $seen = $seen . $text->getMessage() . ';';
+        }
 
         return $seen;
     }
@@ -853,7 +862,9 @@ class Mirrors
         String::from_utf8(output.stdout)?,
         "App\\Square Square App new list App\\Shape area own below;App\\Shape Shape App new list - area own top;\
          App\\Square;Class \"App\\Missing\" does not exist -1;\
-         Access to non-public constructor of class App\\Sealed;Cannot instantiate abstract class App\\Base;\n"
+         Access to non-public constructor of class App\\Sealed;Cannot instantiate abstract class App\\Base;\
+         App\\Square Square class kept;ReflectionObject::__construct(): Argument #1 ($object) must be of type object, \
+         string given;\n"
     );
 
     Ok(())
