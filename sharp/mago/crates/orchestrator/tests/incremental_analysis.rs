@@ -2,6 +2,7 @@
 
 use mago_allocator::LocalArena;
 use mago_analyzer::plugin::PluginRegistry;
+use mago_analyzer::reach::walk_tests;
 use mago_analyzer::settings::Settings;
 use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::populator::populate_codebase;
@@ -2070,6 +2071,36 @@ fn test_watch_a_binding_added_for_a_class_plain_php_returns_rechecks_the_file_th
     let issues = service.last_issues().expect("the service holds an analysis");
     assert!(issues.iter().any(|issue| issue.message.contains("is bound in")), "{issues:#?}");
     assert_matches_full(&service, &db, "the Shop module binds the Desk plain PHP returns");
+}
+
+/// Spec section 32: a class runs the tests it inherits, so a save that adds or removes a `[Test]` method of a base class
+/// adds or removes the test of each class that extends it.
+#[test]
+fn test_watch_a_base_class_s_new_test_is_a_test_of_the_class_that_extends_it() {
+    let base = |members: &str| {
+        format!("namespace App;\n\nimport Sharp.Testing.Test;\n\npublic abstract class Base\n{{\n{members}}}\n")
+    };
+    let prices = "namespace App;\n\npublic class PriceTests : Base\n{\n}\n";
+    let base_id = FileId::new(b"app/Base.sharp");
+    let mut db = make_database(vec![("app/Base.sharp", base("").as_str()), ("app/PriceTests.sharp", prices)]);
+    let mut service = make_watch_service(&db);
+    service.analyze().expect("Initial analysis failed.");
+    let names = |service: &IncrementalAnalysisService| {
+        walk_tests(service.codebase(), service.symbol_references())
+            .tests
+            .into_iter()
+            .map(|test| test.name)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names(&service), Vec::<String>::new());
+
+    let added = base("    [Test]\n    public void adds() { }\n");
+    for (members, expected) in [(added, vec!["App\\PriceTests::adds".to_owned()]), (base(""), Vec::new())] {
+        db.update(base_id, Cow::Owned(members.into_bytes()));
+        service.update_database(db.read_only());
+        service.analyze_incremental(Some(&[base_id])).expect("Incremental analysis failed.");
+        assert_eq!(names(&service), expected);
+    }
 }
 
 /// A signature edit re-analyzes its file in watch mode, and the methods it did not touch keep what they do.

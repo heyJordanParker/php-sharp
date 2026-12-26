@@ -31,6 +31,7 @@ use mago_analyzer::effects::groups::SummaryName;
 use mago_analyzer::external::ExternalAnalysisSession;
 use mago_analyzer::external::Listing;
 use mago_codex::graph::strongly_connected_parts;
+use mago_codex::metadata::ClassLikeRow;
 use mago_codex::metadata::CodebaseMetadata;
 use mago_codex::metadata::module::ModuleKind;
 use mago_codex::metadata::module::ModuleMetadata;
@@ -1324,11 +1325,11 @@ impl IncrementalAnalysisService {
     pub fn mcp_servers(&self) -> Vec<McpServer> {
         let mut servers: Vec<McpServer> = self
             .codebase
-            .class_like_rows()
-            .values()
-            .filter(|class| class.flags.is_sharp())
-            .filter_map(|class| {
-                let metadata = self.codebase.get_class_like(class.name)?;
+            .class_likes_declaring_or_below(ClassLikeRow::declares_mcp_tool)
+            .into_iter()
+            .filter_map(|class| self.codebase.get_class_like(class))
+            .filter(|metadata| metadata.flags.is_sharp())
+            .filter_map(|metadata| {
                 let mut tools: Vec<((usize, u32), McpToolRow)> = metadata
                     .declaring_method_ids
                     .values()
@@ -1369,8 +1370,8 @@ impl IncrementalAnalysisService {
                 tools.sort_by_key(|(place, _)| *place);
 
                 Some(McpServer {
-                    file_id: class.file_id,
-                    class: class.original_name,
+                    file_id: metadata.span.file_id,
+                    class: metadata.original_name,
                     tools: tools.into_iter().map(|(_, tool)| tool).collect(),
                 })
             })

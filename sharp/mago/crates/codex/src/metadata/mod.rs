@@ -162,6 +162,18 @@ impl ClassLikeRow {
         self.sharp.as_ref().and_then(|sharp| sharp.variant_name)
     }
 
+    /// Whether the class-like itself declares a method marked `[Test]`, the standard library's `Sharp.Testing.Test`.
+    #[must_use]
+    pub fn declares_test(&self) -> bool {
+        self.sharp.as_ref().is_some_and(|sharp| sharp.declares_test)
+    }
+
+    /// Whether the class-like itself declares a method marked `[McpTool]`, the standard library's `Sharp.Net.McpTool`.
+    #[must_use]
+    pub fn declares_mcp_tool(&self) -> bool {
+        self.sharp.as_ref().is_some_and(|sharp| sharp.declares_mcp_tool)
+    }
+
     /// The properties of a PHP# class-like that declare an initial value, by name.
     #[must_use]
     pub fn initial_values(&self) -> &[Word] {
@@ -185,7 +197,15 @@ struct SharpRow {
     variant_name: Option<Word>,
     initial_values: Box<[Word]>,
     declares_program_entry: bool,
+    declares_test: bool,
+    declares_mcp_tool: bool,
 }
+
+/// The attribute that marks a test method, spec section 32.
+pub const TEST_ATTRIBUTE: &[u8] = b"Sharp\\Testing\\Test";
+
+/// The attribute that marks a method an MCP server offers as a tool, spec section 29.
+pub const MCP_TOOL_ATTRIBUTE: &[u8] = b"Sharp\\Net\\McpTool";
 
 /// What a listener of the codebase reads of a method that listens, spec section 21, which population makes each time it
 /// writes the method.
@@ -898,6 +918,21 @@ impl CodebaseMetadata {
             .map(|(key, class_like)| (key, &**class_like))
     }
 
+    /// The key of each class-like whose row `declares` holds, and of every class-like below one, so a walk over them
+    /// decodes no other class-like.
+    #[must_use]
+    pub fn class_likes_declaring_or_below(&self, declares: impl Fn(&ClassLikeRow) -> bool) -> WordSet {
+        let mut found = WordSet::default();
+        for (key, row) in &self.class_like_rows {
+            if declares(row) {
+                found.insert(*key);
+                found.extend(self.all_class_like_descendants.get(key).into_iter().flatten().copied());
+            }
+        }
+
+        found
+    }
+
     /// The row of the class-like `name` names, by [`Self::class_key`].
     #[must_use]
     pub fn class_like_row(&self, name: Word) -> Option<&ClassLikeRow> {
@@ -950,6 +985,14 @@ impl CodebaseMetadata {
         let name = class_like.name.as_bytes();
         let sharp = class_like.flags.is_sharp();
 
+        let declares = |attribute: &[u8]| {
+            class_like.methods.iter().any(|method| {
+                self.get_method(class_like.name, *method).is_some_and(|method| {
+                    method.attributes.iter().any(|found| found.name.as_bytes().eq_ignore_ascii_case(attribute))
+                })
+            })
+        };
+
         let sharp_row = SharpRow {
             tag_key: class_like.tag_key(self).map(word),
             stores_as_value: self.machine_stores_as_value(class_like),
@@ -968,6 +1011,8 @@ impl CodebaseMetadata {
                 && class_like.kind.is_class()
                 && !class_like.flags.is_struct()
                 && class_like.methods.contains(&word(mago_names::PROGRAM_ENTRY)),
+            declares_test: declares(TEST_ATTRIBUTE),
+            declares_mcp_tool: declares(MCP_TOOL_ATTRIBUTE),
         };
 
         ClassLikeRow {
@@ -1774,18 +1819,9 @@ impl CodebaseMetadata {
         let Some(metadata) = self.get_class_like(class) else {
             return false;
         };
-        std::iter::once(metadata.name).chain(metadata.all_parent_classes.iter().copied()).any(|name| {
-            self.get_class_like(name).is_some_and(|declaring| {
-                declaring.methods.iter().any(|method| {
-                    self.get_method(declaring.name, *method).is_some_and(|method| {
-                        method
-                            .attributes
-                            .iter()
-                            .any(|attribute| attribute.name.as_bytes().eq_ignore_ascii_case(b"Sharp\\Testing\\Test"))
-                    })
-                })
-            })
-        })
+        std::iter::once(metadata.name)
+            .chain(metadata.all_parent_classes.iter().copied())
+            .any(|name| self.class_like_row(name).is_some_and(ClassLikeRow::declares_test))
     }
 
     /// Whether the file `file_id` is one of the project's own, of a folder whose nearest `composer.json` says
