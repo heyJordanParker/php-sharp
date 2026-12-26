@@ -1,31 +1,37 @@
 # The ways, against what he asked for
 
-- **A, chosen: Encore.** The code names the database, and the command that runs the app supplies it.
-- **B: the project lists its servers** in `sharp.toml`, as devenv and Supabase do in files of their own.
+- **A, chosen: Encore.** The code names the servers, and the command that runs the app supplies them. `sharp.toml` lists only what the code can't name.
+- **B: the project lists all of its servers** in `sharp.toml`, as devenv does in a file of its own.
 - **C: a second program describes the servers,** as .NET Aspire's AppHost does, and starts them in Docker.
 - **D: a `setup` command or script.**
 
 | What has to be true | A | B | C | D |
 | --- | --- | --- | --- | --- |
-| "standartized", one way in every project | yes | yes | yes | no, each script differs |
+| "standartized", one way in every project | yes | yes | yes | no |
 | "ignore the bin/setup thing" | yes | yes | yes | no |
-| Nothing typed that "can easily be taken from the code" | yes | no, the database stands twice | no, twice | no |
+| Nothing typed that "can easily be taken from the code" | yes | no | no | no |
+| Our two web apps fit, with an S3 store, workers and first rows | yes | yes | yes | yes |
 | Several worktrees at once, each with its own rows | yes | yes | yes | no |
-| "fast" | 0.15 s a start | same | a container each | same as today |
+| "fast" | yes | yes | no | yes |
 | An address of one's own still works | yes | yes | yes | yes |
 
-B came from one of the two agents who worked alone, A from the other. B's line held the version too, which the code can't state. A keeps that in `sharp.lock`, where the exact packages stand.
+- **B and C, "can easily be taken from the code":** `app/Module.sharp` names the database, and the list names it again.
+- **C, "fast":** it needs Docker, and starts a container for each server.
+- **D:** both of our web apps have a script today, and the two share no step.
+
+Two agents worked a way out alone. One came to A, the other to B.
 
 ## The five questions
 
-1. **One Precedent?** Encore for the servers. Which `sharp` runs is a system of its own, and copies Go.
-2. **Does each Module's Precedent hold?** Yes. Bun still names the commands, and none is added.
-3. **First principles?** A project runs once it has its tool, its packages, its servers, its tables and its settings. Each stands in one place already, but for the version of a server.
+1. **One Precedent?** Encore for what a project runs on. `[processes]` is the one part it lacks. Encore ships its own S3 store and its own queue, so its apps have no server it doesn't know. Our two web apps do. Which `sharp` runs is a system of its own, and copies Go.
+2. **Does each Module's Precedent hold?** Yes. Bun still names the commands, Entity Framework Core the migrations and the first rows, and pixi the keys of `sharp.toml`.
+3. **First principles?** A project runs once it has its tool, its packages, its servers, its tables, its first rows and its settings. Each stands in one place: the code, `sharp.toml`, `sharp.lock` or `.env`.
 4. **Does today's Architecture support it?** `sharp restore`, the migrations and `requires-sharp` do their part when somebody calls them. The change is that `sharp run` calls them.
 5. **One simple call?** `sharp run`.
 
 ## Left out of Encore
 
-- **Its daemon,** which stops an idle server after 30 minutes. A start takes 0.15 seconds.
+- **Its dashboard, and its app that runs on after the command.** Nobody asked for either.
+- **Its own S3 store and queue.** An app would have to give up the client it has.
 - **A copy of the main checkout's rows in a new worktree.** Those rows can carry a migration that the branch doesn't have.
-- **A database for each test.** One takes 44 to 78 milliseconds to make, and thousands of tests would wait for it.
+- **A database for each test.** A copy takes 0.08 to 0.27 seconds, and thousands of tests would wait for it.

@@ -9,13 +9,13 @@ The language owner, 12-26:
 - "standartized": the same one command in every project, `sharp run`.
 - "setup projects": from a fresh clone to a page that answers and tests that pass.
 - "ignore the bin/setup thing": no script, and no setup command.
-- "system precedent": Encore, whole.
+- "system precedent": Encore. One thing is added to it, and ways.md says which projects force it.
 
 ## Related requests
 
-- **12-26:** "this is required so agents can setup their own projects & work environment as needed". Where a repository is cloned from stands in the agents' instructions, which another project owns.
+- **12-26:** "this is required so agents can setup their own projects & work environment as needed". Where a repository is cloned from is another project's.
 - **12-26:** "why are we typing stuff taht can easily be taken from the code". The app's code already names its database.
-- **12-26:** "Shit should be fast & not accumulate".
+- **12-26:** "Shit should be fast & not accumulate". A session ends by itself, and a run starts no server that runs already.
 - "make the CORRECT way the ONLY way".
 
 ## Problem
@@ -26,8 +26,6 @@ An agent clones a web app with a PostgreSQL database and wants its page. I did i
 2. With both done, every page answers 500, because the tables are missing.
 3. `sharp database update` fails, because it doesn't read the `.env` that `sharp run` reads.
 4. `sharp test` fails for the same reason.
-
-A package that isn't installed, or another `sharp` than the project pins, stops it earlier.
 
 ### Cause
 
@@ -41,7 +39,7 @@ A package that isn't installed, or another `sharp` than the project pins, stops 
 
 ## Why
 
-An agent starts on the code it was sent to change, on any computer.
+An agent starts at once on the code it was sent to change.
 
 ## Goal
 
@@ -49,11 +47,11 @@ An agent starts on the code it was sent to change, on any computer.
 
 ## Current state
 
-The four steps, by hand, in each worktree.
+Those steps by hand, in each worktree. Our two web apps each do more by a script of their own, which starts an S3 store and makes the first rows. The larger also needs two database users, Redis, Mercure and workers.
 
 ## Solution
 
-Each command that runs the app first supplies what the project needs and doesn't have: the `sharp` it pins, its packages, the servers its code names, and their tables.
+Each command that runs the app first supplies what is missing: the `sharp` the project pins, its packages, its servers, their tables and the first rows.
 
 ## Ways
 
@@ -63,8 +61,9 @@ Each command that runs the app first supplies what the project needs and doesn't
 
 - **They can** clone a project and run it, in as many worktrees at once as they like, with nothing installed but `sharp`. Docker isn't needed.
 - **They no longer** write a database's address, or list it in `.env.example`.
-- **Stays:** an address of their own in the shell or in `.env` is used as today, also in production.
-- **They give up** nothing. One thing changes: when the shell and `.env` both set a variable, the shell wins in `sharp run` too.
+- **Stays:** an address of their own in the shell or in `.env` is used as today, and `sharp run` never changes the tables there.
+- **Changes:** when the shell and `.env` both set a variable, the shell wins in `sharp run` too. A project's servers run on for 30 minutes after its last command.
+- **They give up** nothing.
 
 ## UX
 
@@ -73,66 +72,77 @@ In a fresh clone:
 ```text
 $ sharp run
 Installed 12 packages.
-Installed PostgreSQL 18.6.
+Installed postgresql 18.6 and minio-server 2025.10.
 Applied M20261226100000_CreateVisits.
 Now listening on: http://127.0.0.1:8080
 $ sharp test
 ✔ 1 test passed.
 ```
 
-In a second worktree, while the first runs. It has a database of its own:
+In a second worktree, while the first runs, it has servers and rows of its own, and listens on 8081.
+
+They look into the database, or give its address to another program:
 
 ```text
-$ sharp run
-Applied M20261226100000_CreateVisits.
-Now listening on: http://127.0.0.1:8081
+$ sharp database shell
+shop=# select count(*) from visits;
+$ sharp database conn-uri
+postgresql://app:k3v9@127.0.0.1:52144/shop
 ```
 
-The day after, the rows are still there:
-
-```text
-$ sharp run
-Now listening on: http://127.0.0.1:8080
-```
-
-A setting the code requires and nobody gave is named before the program starts, and the program starts:
+A setting the code requires and nobody gave is named, and the program starts:
 
 ```text
 note: STRIPE_KEY has no value. app/Module.sharp:14 requires it. Write it in .env.
 ```
 
-- `sharp run`, `watch` and `task` do all of this. `sharp test` does too, on a new database for each run, so no test meets the developer's rows. `sharp build` installs only the pinned `sharp` and the packages.
-- The port moves only when nobody chose one, by `--urls` or in `sharp.toml`.
+An S3 store and a worker, which no code names, stand in `sharp.toml`:
+
+```toml
+[processes.storage]
+package = "minio-server"
+cmd = "minio server {{ data }} --address 127.0.0.1:{{ port }}"
+env = { S3_ENDPOINT = "http://127.0.0.1:{{ port }}", MINIO_ROOT_PASSWORD = "{{ secret }}" }
+
+[processes.worker]
+cmd = "sharp run --no-build jobs:work"
+```
+
+- `sharp run`, `watch`, `task` and `database update` supply all of it.
+- `sharp test` does too, on a new database for each run.
+- `sharp update` moves a server to a newer minor version. A new major one is refused with "Run `sharp database upgrade`.", which keeps the rows.
+- The port moves only when nobody chose one.
 - `sharp new` writes `requires-sharp`, and no `.env.example`.
 
-He asked for the way, and not for these lines, so they go to him.
-
-UX.md: "Run a project", "Run the tests", "Update the database" and "Create a project" take the lines above.
+UX.md: "Run a project", "Run the tests", "Update the database" and "Create a project" take the lines above. "Look into the database" and "Upgrade the database" are added.
 
 ## Architecture
 
 ```diff
   the project
+    app/Module.sharp the databases, their users and their variables, as today
+    app/Migrations/  the tables and the roles, as today
++                    a Seeding class, for the first rows
     sharp.toml       which sharp and which packages, as today
-+                    [servers], only to stay below a version
++                    [processes], for what the code can't name
     sharp.lock       the exact packages, as today
 +                    the exact version of each server
-    app/Module.sharp the database the app uses, and its variable, as today
-    app/Migrations/  the tables, as today
     .env             a developer's own values, as today
-+   .data/           this folder's own servers and their rows, never committed
++   .data/           this folder's rows, files and keys, never committed
   sharp
-+   supply           finds what is missing, and starts it
++   the session      one background process for each folder. It alone starts and
++                    stops the servers, and writes .data/
++   conda-forge      where the servers' programs come from
 ```
 
-The rule: a fact the code states is read from the code. The version of a server is the one fact the code can't state, so `sharp.lock` pins it as it pins a package.
+The rule: a fact the code states is read from the code, and any other stands once in `sharp.toml`.
 
-- **Which servers:** the compiler sees which variable reaches the address of a `SystemPostgresDatabase`, a `SystemMySqlDatabase` or a `RedisConnection`. When the variable has no value, `sharp` starts that server and sets it. Under `SHARP_ENV=Production` it starts none.
-- **Whose rows:** each folder has its own server and data, on a socket only that user can open. No two worktrees meet on a port.
-- **How long:** the commands of one folder share the server, and the last one to end stops it. Nothing stays in the background.
-- **What stays on disk:** `.data/` goes with its folder. A server version that no project used for 30 days is deleted, as is a `sharp`.
+- **What is supplied:** whatever the code or `[processes]` names and the developer gave no value for. Under `SHARP_ENV=Production`, nothing.
+- **A process** is a task that keeps running, so it takes a task's keys.
+- **Whose rows:** each folder has its own, and its tests have theirs. No test and no migration reaches a database that `sharp` didn't supply, unless the shell or the developer's own command names it.
+- **How long:** the session ends 30 minutes after the last command and the last connection.
 
-[servers.md](servers.md) holds how each server starts, and what it costs: PostgreSQL about 0.15 seconds at each start, and 21 MB while it runs.
+[servers.md](servers.md) holds each rule whole, what a run costs, and what happens when something goes wrong. [ways.md](ways.md) answers the five questions.
 
 It adds one Decision: "`sharp` supplies what the code names", with the rule above.
 
@@ -161,16 +171,20 @@ It adds one Decision: "`sharp` supplies what the code names", with the rule abov
  - A PHP# developer can declare which packages a project conflicts with, replaces or provides.
  - A PHP# developer can list a project's packages in sharp.toml, and the packages of one feature alone.
  - A PHP# developer can take a package from a registry, a git repository, a folder or an archive.
+ - A PHP# developer can list a package for one platform alone.
  - A PHP# developer can choose the registries and their order, and pin a package to one of them.
  - A PHP# developer can limit the version of a package the project doesn't list.
  - A PHP# developer can force the version of a package, whatever another package asks for.
  - A PHP# developer can hold back new releases, allow prereleases, or test the oldest allowed versions.
  - A PHP# developer can trust that no version with a known vulnerability is picked, unless the project lists it.
  - A PHP# developer can restore the exact files sharp.lock pins, offline once they are cached.
-+- A PHP# developer can keep a project's database below a version. (not built)
++- A PHP# developer can have the `sharp` a project pins downloaded and used. (not built)
  - A PHP# developer can remove and update a package.
  - A PHP# developer can list the packages, the outdated ones and the vulnerable ones.
  - A PHP# developer can see why a package is installed.
+ - A PHP# developer can use a JavaScript or TypeScript package from npm in a page. (not built)
+ - A PHP# developer can show a React, Svelte or Vue component from npm in a page. (not built)
+ - A PHP# developer can show a component of their own React, Svelte or Vue folder in a page. (not built)
  - A PHP# developer can keep a registry's login outside the project.
  - A PHP# developer can keep several projects in one repository under one sharp.lock.
  - A PHP# developer can build, test, format and restore all of them at once.
@@ -200,13 +214,15 @@ It adds one Decision: "`sharp` supplies what the code names", with the rule abov
  - A PHP# developer can publish one image for several processor types.
  - A PHP# developer can set an image's name, tags, base image, ports, variables, labels and user in sharp.toml.
  - A PHP# developer can convert PHP files into PHP# files.
+ - A PHP# developer can rename a declaration and every use of it.
  - A PHP# developer can move a class into another namespace.
  - A PHP# developer can move every class of a namespace into another namespace.
  
  ## Run and test
  - A PHP# developer can build a project and run it.
-+- A PHP# developer can run a cloned project with one command, its database included. (not built)
-+- A PHP# developer can run several worktrees of a project at once, each with its own data. (not built)
++- A PHP# developer can run a cloned project with one command, which installs its packages and supplies its servers and their tables. (not built)
++- A PHP# developer can list a server or a worker that the project runs beside the app. (not built)
++- A PHP# developer can run several worktrees of a project at once, each with its own servers and data. (not built)
 +- A PHP# developer can see which settings a project still needs. (not built)
  - A PHP# developer can choose the URL a web project listens on.
  - A PHP# developer can run the last build without building again.
@@ -233,6 +249,8 @@ It adds one Decision: "`sharp` supplies what the code names", with the rule abov
  ## Data
  - A PHP# developer can add an empty migration.
  - A PHP# developer can apply a project's pending migrations.
++- A PHP# developer can open the database a project runs on, or get its address. (not built)
++- A PHP# developer can move the database's rows to a new major version. (not built)
  - A PHP# developer can print a key for the key ring SHARP_KEYS.
  
  ## Inspect
@@ -250,10 +268,11 @@ It adds one Decision: "`sharp` supplies what the code names", with the rule abov
 ### Precedent
 
 ```diff
-+- What a project runs on: Encore's `encore run`. The code names the database, and the command supplies it.
-+  - Deviation: no daemon <- "not accumulate".
++- What a project runs on: Encore's `encore run`. The code names the servers, and a session for each checkout supplies them.
++  - Deviation: `[processes]` <- both projects need a server whose client is their own.
 +  - Deviation: the data stands in the project's folder <- it goes when the worktree goes.
-+  - Deviation: the version is pinned in the project <- our servers run 18.6, and the newest is 19.0.
++  - Deviation: the version is pinned in the project <- the servers have to match production's.
++  - Deviation: the app itself ends with `sharp run` <- it does today.
 +- Which `sharp` runs: Go's toolchain line. The project names it, and `sharp` gets it.
 ```
 
@@ -261,34 +280,85 @@ It adds one Decision: "`sharp` supplies what the code names", with the rule abov
 
 ```diff
   - The commands `sharp --help` lists.
++   - `sharp database shell`, `conn-uri` and `upgrade`, which take a variable's name when the app has several databases.
   - sharp.toml, the project's settings.
-+   - `[servers]`: postgres = "18", mysql = "9", redis = "8".
++   - `[processes.<name>]`: a task's keys, and `package`. `{{ port }}`, `{{ data }}` and `{{ secret }}` stand for its own.
++   - `[constraints]` also limits the version of a server.
 + - sharp.lock, also with each server's name, version, and SHA-256 for each platform.
   - .sharp/, the compiled project the runtime reads.
-+ - .data/, the project's own servers, with a .gitignore of its own.
++ - .data/, the project's own rows, files and keys, with a .gitignore of its own.
 ```
 
 ### Depends on
 
-It adds PostgreSQL, MySQL and Valkey, each downloaded when a project's code first names it.
+It adds conda-forge, by the Rust library `rattler`, which pixi is built on. `sharp.toml` copies pixi already.
+
+## Sharp.Data, `sharp/composer/library/Sharp/Data`
+
+### Capabilities
+
+```diff
+ - A PHP# developer can store an app's objects in a database.
+ - A PHP# developer can find stored objects by a condition the build checks.
+ - A PHP# developer can load an object's related objects with it.
+ - A PHP# developer can read a list one page at a time.
+ - A PHP# developer can change several things together or not at all.
+ - A PHP# developer can run SQL of their own.
+ - A PHP# developer can change a database's tables with migrations.
++- A PHP# developer can have a new database filled with its first rows. (not built)
+ - A PHP# developer can keep a value in a cache that several servers share.
+ - A PHP# developer can let one process at a time do a job.
+ - A PHP# developer can wait for a notification from PostgreSQL.
+ - A PHP# developer can let an app's user pick the columns a list searches and sorts by.
+ - A PHP# developer can find objects by their related objects.
+ - A PHP# developer can change or delete every row that meets a condition.
+ - A PHP# developer can add rows, and change the ones that are there, in one statement.
+ - A PHP# developer can put a condition on every read of a class.
+ - A PHP# developer can store a list or an object inside a row.
+ - A PHP# developer can store which case an object is in, with that case's own values.
+ - A PHP# developer can run a rule on every save, and refuse the save.
+ - A PHP# developer can check the final state of a transaction, and refuse the commit.
+ - A PHP# developer can start a checked query from SQL of their own.
+ - A PHP# developer can see what a save changes.
+```
+
+### Precedent
+
+Entity Framework Core, as today. `Seeding` is its `UseSeeding`: it runs after the migrations at each update, also when none was pending, and adds what is missing. Deviation: it is a class a module binds, because PHP# has no options builder.
+
+### API
+
+```diff
++ - Seeding: abstract, with `async void run()`. `transient Seeding = FirstRows;` binds it.
+```
+
+Every other call stays.
+
+### Depends on
+
+Nothing new.
 
 ## Related work
 
 Decisions: 38, "Superglobals and the environment". The environment stays the only source of an address.
-Designs: [a query runs on its request's thread](../a-query-runs-on-its-requests-thread/design.md) builds the native drivers, which have to open a socket by its path. [sharp test keeps runs](../sharp-test-keeps-and-compares-runs/design.md) prints the run's lines.
-Other projects: none.
+Designs: [a query runs on its request's thread](../a-query-runs-on-its-requests-thread/design.md) builds the native drivers. [sharp test keeps runs](../sharp-test-keeps-and-compares-runs/design.md) prints the run's lines.
+Other projects: The web app that leaves Laravel gives each server one variable, and lists its S3 store, Mercure and its workers. Its database is read from its code once it has left. The other does the same when it moves to PHP#.
 
 ## Overlaps
 
-The spec says that "PHP# makes no database for a test". That line goes. A test still makes rows of its own, because the tests of one run share the database.
+- The spec says that "PHP# makes no database for a test". That line goes. A test still makes rows of its own, because the tests of one run share the database.
+- The spec says that stopping `sharp` stops what it started. It stays true for the app, and the session's servers are named there.
 
 ## Verification
 
-- The app of the Problem, cloned on a Mac and on Linux with only `sharp` installed: `sharp run` answers 200, and `sharp test` passes. The same with MySQL, and with a cache in Redis.
+- The app of the Problem, cloned on a Mac and on Linux with only `sharp` installed: `sharp run` answers 200, and `sharp test` passes. The same with MySQL, SQLite, and a cache in Redis.
+- An app shaped as the larger of our two is: two roles, Redis, an S3 store, a worker, first rows, and a customer found by the host name. One command shows its page.
 - Two worktrees run at once, and each counts its own visits.
-- `kill -9` on `sharp run`, then `sharp run`: the rows are there.
-- `DATABASE_URL` in the shell, in `.env`, and in both: no server starts, and the shell wins.
-- A deleted worktree leaves no process and no file but the shared downloads.
+- `kill -9` on `sharp run`: the rows are there at the next one, and 30 minutes later no process is left.
+- A row in the database that `.env` names is still there after `sharp test`, and its tables are unchanged after `sharp run`.
+- `DATABASE_URL` in the shell and in `.env`: the shell wins.
+- 10,001 tests that reach no database start no server. The second run of one that does takes at most 0.1 seconds longer than on a database that stands.
+- A deleted worktree leaves no process, and no file but the shared downloads.
 
 ## Done when
 
@@ -297,4 +367,5 @@ The spec says that "PHP# makes no database for a test". That line goes. A test s
 
 ## Revisions
 
+2. A session keeps the servers up, as in Encore. `[processes]`, SQLite, several users of one database and the first rows are new, so our two web apps fit. The servers come from conda-forge. Refused in the first: it fitted a sample alone, and could reach a developer's rows.
 1. The first.
