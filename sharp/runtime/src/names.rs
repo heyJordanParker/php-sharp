@@ -1686,6 +1686,27 @@ pub fn no_scope(word: &[u8]) -> Mixed {
     unsafe { failed(&why, &[]).take() }
 }
 
+/// The `UnhandledMatchError` of a `match` that no arm takes the value of.
+///
+/// # Panics
+///
+/// Panics where the program has no compiled `UnhandledMatchError`.
+#[must_use]
+pub fn unhandled_match(value: &Mixed) -> Mixed {
+    let named = match value {
+        Mixed::Null => "NULL".to_owned(),
+        Mixed::Bool(value) => value.to_string(),
+        Mixed::Int(value) => value.to_string(),
+        Mixed::String(text) => format!("'{}'", String::from_utf8_lossy(text)),
+        other => format!("of type {}", type_name(other)),
+    };
+    let message = format!("Unhandled match case {named}");
+    let made = made(b"unhandledmatcherror", &message);
+    assert!(made.is_some(), "{message}");
+
+    made.unwrap_or(Mixed::Null)
+}
+
 /// Calls the method of the class as `self::` and `parent::` do: on the object of the code that calls, where the method
 /// takes one.
 #[must_use]

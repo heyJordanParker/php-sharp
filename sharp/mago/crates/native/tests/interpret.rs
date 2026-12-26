@@ -7182,3 +7182,74 @@ echo $seen;
 
     Ok(())
 }
+
+/// The line PHP 8.5 prints for the same code.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_package_s_match_empty_and_throw_expressions_give_php_s_answers() -> Result<(), Box<dyn std::error::Error>> {
+    let source: &[u8] = b"<?php
+
+class Pick
+{
+    public static function name(mixed $given): string
+    {
+        return match ($given) {
+            1, 2 => 'low',
+            '1' => 'text',
+            9 => throw new \\RuntimeException('nine'),
+            default => 'other',
+        };
+    }
+
+    public static function strict(int $given): int
+    {
+        return match ($given) {
+            1 => 10,
+        };
+    }
+
+    public static function run(int $turns): string
+    {
+        $list = ['a' => 0];
+        $line = Pick::name(2) . Pick::name('1') . Pick::name(3) . (Pick::strict(1) + 1);
+        $line .= (int) empty($list['a']) . (int) empty($list['b']) . (int) empty($list);
+        $held = null;
+        try {
+            $used = $held ?? throw new \\LogicException('gone');
+        } catch (\\LogicException $error) {
+            $line .= $error->getMessage();
+        }
+        try {
+            Pick::name(9);
+        } catch (\\RuntimeException $error) {
+            $line .= $error->getMessage();
+        }
+        try {
+            Pick::strict(5);
+        } catch (\\UnhandledMatchError $error) {
+            $line .= $error->getMessage();
+        }
+
+        return $line;
+    }
+}
+
+";
+    let text = Expression::Call(FunctionId(1), vec![Expression::Int(1)]);
+    let main = Function {
+        name: b"App\\Commands::main".to_vec(),
+        parameters: 0,
+        locals: Vec::new(),
+        returns: Some(Type::Int),
+        asynchronous: false,
+        yields: None,
+        body: vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(Expression::Int(0)))],
+    };
+    let (classes, mut functions) = mago_native::php::lower(&[("Pick.php", source)], b"Pick", b"run", 1)?;
+    functions.insert(0, main);
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "lowtextother11110gonenineUnhandled match case 5\n");
+
+    Ok(())
+}
