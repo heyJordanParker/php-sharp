@@ -1,4 +1,4 @@
-//! ext/standard's `str_getcsv`, `file.c`'s `php_fgetcsv` of one string.
+//! ext/standard's CSV: `file.c`'s `php_fgetcsv` and `php_fputcsv`.
 
 use memchr::memchr;
 
@@ -6,7 +6,19 @@ use memchr::memchr;
 /// that is `None`, as PHP answers `[null]`.
 #[must_use]
 pub fn str_getcsv(text: &[u8], delimiter: u8, enclosure: u8, escape: Option<u8>) -> Vec<Option<Vec<u8>>> {
-    let limit = text.len() - line_end(text);
+    record(text.to_vec(), delimiter, enclosure, escape, &mut || None)
+}
+
+/// PHP's `fgetcsv` of the line a stream gave, as [`str_getcsv`], where `more` gives the stream's next line to a field
+/// whose enclosure is still open.
+pub fn record(
+    mut text: Vec<u8>,
+    delimiter: u8,
+    enclosure: u8,
+    escape: Option<u8>,
+    more: &mut dyn FnMut() -> Option<Vec<u8>>,
+) -> Vec<Option<Vec<u8>>> {
+    let mut limit = text.len() - line_end(&text);
     let mut fields = Vec::new();
     let mut at = 0;
     loop {
@@ -20,7 +32,7 @@ pub fn str_getcsv(text: &[u8], delimiter: u8, enclosure: u8, escape: Option<u8>)
             return vec![None];
         }
         let field = if at < limit && text[at] == enclosure {
-            enclosed(text, &mut at, limit, delimiter, enclosure, escape)
+            enclosed(&mut text, &mut at, &mut limit, [delimiter, enclosure], escape, more)
         } else {
             let end = memchr(delimiter, &text[at..limit]).map_or(limit, |found| at + found);
             let field = &text[at..end];
@@ -98,16 +110,29 @@ fn character_length(text: &[u8]) -> Option<usize> {
 }
 
 /// The field that opens with an enclosure at `at`, leaving `at` on the delimiter after it, or at `limit`.
-fn enclosed(text: &[u8], at: &mut usize, limit: usize, delimiter: u8, enclosure: u8, escape: Option<u8>) -> Vec<u8> {
+fn enclosed(
+    text: &mut Vec<u8>,
+    at: &mut usize,
+    limit: &mut usize,
+    [delimiter, enclosure]: [u8; 2],
+    escape: Option<u8>,
+    more: &mut dyn FnMut() -> Option<Vec<u8>>,
+) -> Vec<u8> {
     let mut field = Vec::new();
     let mut from = *at + 1;
     let mut here = from;
     let mut escaped = false;
     loop {
-        if here >= limit {
+        if here >= *limit {
             field.extend_from_slice(&text[from..here]);
-            // An enclosure left open holds the record's line end too.
-            field.extend_from_slice(&text[limit..]);
+            // An enclosure left open holds the line's end too, and the lines after it.
+            field.extend_from_slice(&text[*limit..]);
+            if let Some(next) = more() {
+                *text = next;
+                *limit = text.len() - line_end(text);
+                (from, here, escaped) = (0, 0, false);
+                continue;
+            }
             from = here;
             break;
         }
@@ -116,7 +141,7 @@ fn enclosed(text: &[u8], at: &mut usize, limit: usize, delimiter: u8, enclosure:
         if escaped {
             escaped = false;
         } else if byte == enclosure {
-            if here < limit && text[here] == enclosure {
+            if here < *limit && text[here] == enclosure {
                 field.extend_from_slice(&text[from..here]);
                 here += 1;
                 from = here;
@@ -129,9 +154,43 @@ fn enclosed(text: &[u8], at: &mut usize, limit: usize, delimiter: u8, enclosure:
             escaped = true;
         }
     }
-    let end = memchr(delimiter, &text[here..limit]).map_or(limit, |found| here + found);
+    let end =
+        if here >= *limit { here } else { memchr(delimiter, &text[here..*limit]).map_or(*limit, |found| here + found) };
     field.extend_from_slice(&text[from..end]);
     *at = end;
 
     field
+}
+
+/// PHP's `fputcsv` line: each field, enclosed where it holds what would split it, and `end` after the last.
+#[must_use]
+pub fn line(fields: &[Vec<u8>], delimiter: u8, enclosure: u8, escape: Option<u8>, end: &[u8]) -> Vec<u8> {
+    let mut line = Vec::new();
+    for (place, field) in fields.iter().enumerate() {
+        if place > 0 {
+            line.push(delimiter);
+        }
+        let splits =
+            |&byte: &u8| byte == delimiter || byte == enclosure || escape == Some(byte) || b"\n\r\t ".contains(&byte);
+        if !field.iter().any(splits) {
+            line.extend_from_slice(field);
+            continue;
+        }
+        line.push(enclosure);
+        let mut escaped = false;
+        for &byte in field {
+            if escape == Some(byte) {
+                escaped = true;
+            } else if !escaped && byte == enclosure {
+                line.push(enclosure);
+            } else {
+                escaped = false;
+            }
+            line.push(byte);
+        }
+        line.push(enclosure);
+    }
+    line.extend_from_slice(end);
+
+    line
 }

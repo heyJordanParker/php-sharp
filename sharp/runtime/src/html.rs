@@ -260,7 +260,7 @@ fn next_char(charset: Charset, text: &[u8], at: usize) -> (Option<u32>, usize) {
 }
 
 /// A UTF-8 sequence of more than one byte. A broken one takes no byte that may start the next.
-fn utf8_char(text: &[u8], at: usize) -> (Option<u32>, usize) {
+pub(crate) fn utf8_char(text: &[u8], at: usize) -> (Option<u32>, usize) {
     let byte = text[at];
     let size = match byte {
         0xC2..=0xDF => 2,

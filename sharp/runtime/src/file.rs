@@ -3,6 +3,9 @@
 use std::ffi::CStr;
 use std::ffi::CString;
 use std::ffi::OsStr;
+use std::ffi::c_char;
+use std::ffi::c_int;
+use std::ffi::c_void;
 use std::fs::DirBuilder;
 use std::fs::File;
 use std::fs::Metadata;
@@ -91,6 +94,12 @@ pub fn is_writable(path: &[u8]) -> bool {
     access(path, libc::W_OK)
 }
 
+/// PHP's `is_executable`.
+#[must_use]
+pub fn is_executable(path: &[u8]) -> bool {
+    access(path, libc::X_OK)
+}
+
 fn access(path: &[u8], mode: libc::c_int) -> bool {
     let Ok(path) = CString::new(local(path).as_bytes()) else {
         return false;
@@ -116,6 +125,77 @@ pub fn file_get_contents(path: &[u8]) -> Option<Vec<u8>> {
         Err(error) if error.kind() == ErrorKind::IsADirectory => Some(Vec::new()),
         Err(_) => None,
     }
+}
+
+/// The bytes of the file `function` opens, or `None` once it has warned that it opened none.
+pub(crate) fn read_for(function: &str, path: &[u8], warn: &mut Warn<'_>) -> Option<Vec<u8>> {
+    let path = local(path);
+
+    std::fs::read(path)
+        .map_err(|error| warn(&told(function, path, &format!("Failed to open stream: {}", reason(&error)))))
+        .ok()
+}
+
+/// PHP's `GLOB_ONLYDIR`, which its `glob` doesn't take.
+const GLOB_ONLYDIR: i64 = 1 << 30;
+
+/// PHP's `GLOB_AVAILABLE_FLAGS`.
+const GLOB_FLAGS: i64 = 1_073_746_108;
+
+/// What main/php_glob.h's `glob` returns when no path matches.
+const GLOB_NOMATCH: c_int = -3;
+
+/// main/php_glob.h's `php_glob_t`.
+#[repr(C)]
+struct Found {
+    count: usize,
+    matched: usize,
+    offset: usize,
+    flags: c_int,
+    paths: *mut *mut c_char,
+    stats: *mut c_void,
+    calls: [*const c_void; 6],
+}
+
+unsafe extern "C" {
+    fn sharp_php_glob(
+        pattern: *const c_char,
+        flags: c_int,
+        failed: Option<extern "C" fn(*const c_char, c_int) -> c_int>,
+        found: *mut Found,
+    ) -> c_int;
+    fn sharp_php_globfree(found: *mut Found);
+}
+
+/// PHP's `glob`: the paths it finds for the pattern, or `None` where it returns false.
+pub fn glob(pattern: &[u8], flags: i64, warn: &mut Warn<'_>) -> Option<Vec<Vec<u8>>> {
+    if flags & GLOB_FLAGS != flags {
+        warn("glob(): At least one of the passed flags is invalid or not supported on this platform");
+        return None;
+    }
+    let pattern = CString::new(pattern).ok()?;
+    // SAFETY: a `php_glob_t` of zeros is the empty one `glob` fills.
+    let mut found: Found = unsafe { std::mem::zeroed() };
+    let asked = (flags & !GLOB_ONLYDIR) as c_int;
+    // SAFETY: the pattern ends in a NUL, and `found` lives past the call.
+    let status = unsafe { sharp_php_glob(pattern.as_ptr(), asked, None, &raw mut found) };
+    let paths = (status == 0).then(|| {
+        (0..found.count)
+            .map(|at| {
+                // SAFETY: `gl_pathv` holds `gl_pathc` pointers, and `at` is one of them.
+                let entry = unsafe { found.paths.add(at) };
+                // SAFETY: the entry is one `glob` filled.
+                let path = unsafe { *entry };
+                // SAFETY: each path ends in a NUL.
+                unsafe { CStr::from_ptr(path) }.to_bytes().to_vec()
+            })
+            .filter(|path| flags & GLOB_ONLYDIR == 0 || std::fs::metadata(local(path)).is_ok_and(|held| held.is_dir()))
+            .collect()
+    });
+    // SAFETY: `found` is the one `glob` filled, freed once.
+    unsafe { sharp_php_globfree(&raw mut found) };
+
+    paths.or_else(|| (status == GLOB_NOMATCH).then(Vec::new))
 }
 
 /// PHP's `FILE_APPEND`.
@@ -263,6 +343,95 @@ pub fn fileowner(path: &[u8], warn: &mut Warn<'_>) -> Option<i64> {
 /// PHP's `fileperms`: the file's type and permission bits.
 pub fn fileperms(path: &[u8], warn: &mut Warn<'_>) -> Option<i64> {
     stat("fileperms", path, warn).map(|found| i64::from(found.mode()))
+}
+
+/// PHP's `filegroup`.
+pub fn filegroup(path: &[u8], warn: &mut Warn<'_>) -> Option<i64> {
+    stat("filegroup", path, warn).map(|found| i64::from(found.gid()))
+}
+
+/// PHP's `stat` of a local path, or `lstat` where `link` is read and not what it points at: the thirteen numbers in
+/// PHP's order, with the names it gives them.
+pub fn stat_entries(path: &[u8], link: bool, warn: &mut Warn<'_>) -> Option<[(&'static [u8], i64); 13]> {
+    let found = if link {
+        let found = std::fs::symlink_metadata(local(path)).ok();
+        if found.is_none() {
+            warn(&format!("lstat(): Lstat failed for {}", String::from_utf8_lossy(path)));
+        }
+        found
+    } else {
+        stat("stat", path, warn)
+    }?;
+
+    Some(entries_of(&found))
+}
+
+/// The numbers `stat` answers, in PHP's order.
+pub(crate) fn entries_of(found: &std::fs::Metadata) -> [(&'static [u8], i64); 13] {
+    [
+        (b"dev", found.dev() as i64),
+        (b"ino", found.ino() as i64),
+        (b"mode", i64::from(found.mode())),
+        (b"nlink", found.nlink() as i64),
+        (b"uid", i64::from(found.uid())),
+        (b"gid", i64::from(found.gid())),
+        (b"rdev", found.rdev() as i64),
+        (b"size", found.size() as i64),
+        (b"atime", found.atime()),
+        (b"mtime", found.mtime()),
+        (b"ctime", found.ctime()),
+        (b"blksize", found.blksize() as i64),
+        (b"blocks", found.blocks() as i64),
+    ]
+}
+
+/// PHP's `error_log` with no log set: the line goes to standard error. Whether it was written.
+#[must_use]
+pub fn log_to_standard_error(line: &[u8]) -> bool {
+    std::io::Write::write_all(&mut std::io::stderr(), line).is_ok()
+}
+
+/// PHP's `error_log` to a file: `message` after what it holds.
+pub fn append(path: &[u8], message: &[u8], warn: &mut Warn<'_>) -> bool {
+    let path = local(path);
+    let written = std::fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .open(path)
+        .and_then(|mut file| std::io::Write::write_all(&mut file, message));
+
+    written
+        .map_err(|error| warn(&told("error_log", path, &format!("Failed to open stream: {}", reason(&error)))))
+        .is_ok()
+}
+
+/// PHP's `linkinfo`: the device of the path's own entry, or -1 once it has warned that there is none.
+pub fn linkinfo(path: &[u8], warn: &mut Warn<'_>) -> i64 {
+    match std::fs::symlink_metadata(local(path)) {
+        Ok(found) => found.dev() as i64,
+        Err(error) => {
+            warn(&format!("linkinfo(): {}", reason(&error)));
+            -1
+        }
+    }
+}
+
+/// PHP's `disk_total_space`, or `disk_free_space` where `free` is asked, of the filesystem `path` is on.
+#[allow(clippy::float_arithmetic, reason = "PHP answers a float")]
+pub fn disk_space(path: &[u8], free: bool, warn: &mut Warn<'_>) -> Option<f64> {
+    let function = if free { "disk_free_space" } else { "disk_total_space" };
+    let path = CString::new(local(path).as_bytes()).ok()?;
+    // SAFETY: a `statvfs` of zeros is one the call fills.
+    let mut found: libc::statvfs = unsafe { std::mem::zeroed() };
+    // SAFETY: the path ends in a NUL, and `found` lives past the call.
+    if unsafe { libc::statvfs(path.as_ptr(), &raw mut found) } != 0 {
+        warn(&format!("{function}(): {}", reason(&std::io::Error::last_os_error())));
+        return None;
+    }
+    let block = if found.f_frsize == 0 { found.f_bsize } else { found.f_frsize };
+    let blocks = if free { found.f_bavail } else { found.f_blocks };
+
+    Some(block as f64 * blocks as f64)
 }
 
 /// PHP's `filesize`.
