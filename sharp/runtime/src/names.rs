@@ -2325,6 +2325,10 @@ pub fn invoke_new(class: &[u8], arguments: Vec<Mixed>) -> Mixed {
 }
 
 /// The class `new $class` makes: the one a string names, or an object's own. Any other value throws PHP's `Error`.
+///
+/// # Panics
+///
+/// Panics where the program has no compiled `Error`.
 #[must_use]
 pub fn class_to_make(class: &Mixed) -> Option<Vec<u8>> {
     match class {
@@ -2340,6 +2344,10 @@ pub fn class_to_make(class: &Mixed) -> Option<Vec<u8>> {
 }
 
 /// `new` of the class the first value gives, with the others, as compiled code calls it.
+///
+/// # Panics
+///
+/// Panics where the program has no compiled `Error`.
 ///
 /// # Safety
 ///
