@@ -461,6 +461,14 @@ fn dump_object(value: &Mixed, object: &Reference, indent: usize, open: &mut Vec<
         let _ = names::raise(b"Error", "var_dump() of this object is not answered yet");
         return;
     };
+    if let Some(case) = case_name(value, &shape) {
+        written.extend_from_slice(b"enum(");
+        written.extend_from_slice(&shape.class);
+        written.extend_from_slice(b"::");
+        written.extend_from_slice(&text_of(&case, &mut |_| {}));
+        written.push(b')');
+        return;
+    }
     let debugged = debug_info(value, &shape);
     written.extend_from_slice(b"object(");
     written.extend_from_slice(&shape.class);
@@ -502,6 +510,13 @@ fn dump_object(value: &Mixed, object: &Reference, indent: usize, open: &mut Vec<
     open.pop();
     spaces(written, indent);
     written.push(b'}');
+}
+
+/// The name of the case the object is, where it is an enum's.
+fn case_name(value: &Mixed, shape: &Shape) -> Option<Mixed> {
+    let name = shape.properties.iter().find(|property| property.name == b"name")?;
+
+    names::is_a(value, b"UnitEnum").then(|| name.value.clone())
 }
 
 /// What the class's `__debugInfo` gives to be written in place of its properties.
@@ -595,7 +610,17 @@ fn print_object(value: &Mixed, object: &Reference, indent: usize, open: &mut Vec
         return;
     };
     written.extend_from_slice(&shape.class);
-    written.extend_from_slice(b" Object\n");
+    if case_name(value, &shape).is_some() {
+        written.extend_from_slice(b" Enum");
+        match shape.properties.iter().find(|property| property.name == b"value").map(|property| &property.value) {
+            Some(Mixed::Int(_)) => written.extend_from_slice(b":int"),
+            Some(_) => written.extend_from_slice(b":string"),
+            None => {}
+        }
+        written.push(b'\n');
+    } else {
+        written.extend_from_slice(b" Object\n");
+    }
     if open.iter().any(|held| held.same(object)) {
         written.extend_from_slice(b" *RECURSION*");
         return;
@@ -691,6 +716,13 @@ fn export_object(object: &Reference, level: usize, open: &mut Vec<Reference>, wr
     if level > 1 {
         written.push(b'\n');
         indent(written, level - 1);
+    }
+    if let Some(case) = case_name(&Mixed::Object(object.clone()), &shape) {
+        written.push(b'\\');
+        written.extend_from_slice(&shape.class);
+        written.extend_from_slice(b"::");
+        written.extend_from_slice(&text_of(&case, &mut |_| {}));
+        return;
     }
     // A `stdClass` is written as the cast that makes it, and any other object as its class's `__set_state`.
     let dynamic = shape.class == b"stdClass";

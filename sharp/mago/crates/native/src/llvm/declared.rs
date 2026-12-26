@@ -14,6 +14,7 @@ use inkwell::values::PointerValue;
 use crate::llvm::Failure;
 use crate::llvm::signature;
 use crate::llvm::value_type;
+use crate::mir::Class;
 use crate::mir::ClassId;
 use crate::mir::Expression;
 use crate::mir::Function;
@@ -211,6 +212,14 @@ pub(super) fn readers(program: &Program, class: usize) -> Vec<(usize, Function)>
     };
     let reads = held.fields.iter().enumerate().filter(|(_, kind)| casts(**kind) || **kind == Type::Object);
 
+    let words = held.properties.iter().enumerate().filter_map(|(at, property)| {
+        let word = property.word?;
+        let kind = program.functions.get(word.0)?.returns?;
+        let value = Expression::Call(word, vec![Expression::Local(Local(0))]);
+
+        Some((at, reader(held, at, boxed(kind, value))))
+    });
+
     reads
         .map(|(at, kind)| {
             let object = Expression::Local(Local(0));
@@ -223,19 +232,23 @@ pub(super) fn readers(program: &Program, class: usize) -> Vec<(usize, Function)>
                 let nothing = Expression::Runtime("sharp_unwritten", Type::Mixed, Vec::new());
                 value = Expression::Conditional(Box::new(set), Box::new(value), Box::new(nothing));
             }
-            let function = Function {
-                yields: None,
-                name: [b"read.", held.name.as_slice(), at.to_string().as_bytes()].concat(),
-                parameters: 1,
-                locals: vec![Type::Object],
-                returns: Some(Type::Mixed),
-                asynchronous: false,
-                body: vec![Statement::Return(Some(value))],
-            };
-
-            (at, function)
+            (at, reader(held, at, value))
         })
+        .chain(words)
         .collect()
+}
+
+/// The function that gives what the class's property at the place holds.
+fn reader(held: &Class, at: usize, value: Expression) -> Function {
+    Function {
+        yields: None,
+        name: [b"read.", held.name.as_slice(), at.to_string().as_bytes()].concat(),
+        parameters: 1,
+        locals: vec![Type::Object],
+        returns: Some(Type::Mixed),
+        asynchronous: false,
+        body: vec![Statement::Return(Some(value))],
+    }
 }
 
 /// The wrapper's function, before its body is written.
