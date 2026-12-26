@@ -386,6 +386,12 @@ mod text {
         quietly(|warn| mbstring::mb_ord(&text[..], Some(&encoding), warn)).ok().flatten().unwrap_or(-1)
     }
 
+    /// PHP's `mb_chr`, or null where it gives `false`.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_mb_chr(code: i64, encoding: Taken) -> Option<Text> {
+        quietly(|warn| mbstring::mb_chr(code, Some(&encoding), warn)).ok().flatten().map(Text::new)
+    }
+
     #[unsafe(no_mangle)]
     pub extern "C" fn sharp_substr_from(text: Taken, from: i64) -> Text {
         Text::new(string::substr(&text, from, None).to_vec())
