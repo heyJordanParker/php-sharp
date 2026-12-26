@@ -3685,3 +3685,14 @@ class Model
     public function copy(): static { $made = new static(); $made->name = $this->name . '2'; return $made; }
     public function is($other) { return $other instanceof static ? 'y' : 'n'; }
 }
+
+/// The line PHP 8.5 prints for the same code.
+#[test]
+fn a_compiled_package_reads_an_inherited_default_in_the_file_that_writes_it() -> Result<(), Box<dyn std::error::Error>> {
+    let day = br"<?php
+namespace App\Days;
+
+final class Day
+{
+    public const SATURDAY = 6;
+}

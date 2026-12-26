@@ -139,6 +139,7 @@ impl Front<'_> {
                 name: b"",
                 kind: *kind,
                 default: None,
+                text: 0,
                 public: false,
                 private: true,
                 declared_by: CLOSURE,
