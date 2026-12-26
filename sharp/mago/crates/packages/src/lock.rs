@@ -143,6 +143,13 @@ impl Package {
     }
 }
 
+/// What one environment takes from npm: what was asked, and Bun's own lock of it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Npm {
+    pub dependencies: Links,
+    pub bun: String,
+}
+
 /// A package of an environment, by the key and name its entry has.
 type Entry = BTreeMap<String, String>;
 
@@ -154,6 +161,8 @@ pub struct Environment {
     /// Those a platform takes besides, by the platform.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub platforms: BTreeMap<String, Vec<Entry>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub npm: Option<Npm>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -169,7 +178,7 @@ impl Lock {
     pub fn new(mut packages: Vec<Package>) -> Self {
         packages.sort_by(|a, b| a.name.cmp(&b.name));
         let names = packages.iter().map(|package| BTreeMap::from([("composer".to_owned(), package.name.clone())]));
-        let environment = Environment { packages: names.collect(), platforms: BTreeMap::new() };
+        let environment = Environment { packages: names.collect(), platforms: BTreeMap::new(), npm: None };
         let environments = BTreeMap::from([(DEFAULT.to_owned(), environment)]);
         let version = if packages.iter().all(|package| package.target.is_empty()) { FORM } else { PLATFORM_FORM };
 
@@ -198,7 +207,12 @@ impl Lock {
     pub fn joined(projects: &BTreeMap<String, Lock>) -> Self {
         let held = |lock: &Lock| PLATFORMS.map(|platform| lock.on(platform).packages);
 
-        Self::of(&projects.iter().map(|(name, lock)| (name.clone(), held(lock))).collect())
+        let mut joined = Self::of(&projects.iter().map(|(name, lock)| (name.clone(), held(lock))).collect());
+        for (name, environment) in &mut joined.environments {
+            environment.npm = projects.get(name).and_then(Self::npm).cloned();
+        }
+
+        joined
     }
 
     /// The lock of each project's packages on each of [`PLATFORMS`].
@@ -240,7 +254,7 @@ impl Lock {
                 .filter(|(_, own)| !own.is_empty())
                 .collect();
 
-            Environment { packages: shared, platforms }
+            Environment { packages: shared, platforms, npm: None }
         };
         let environments: BTreeMap<String, Environment> =
             projects.iter().map(|(name, held)| (name.clone(), environment(held))).collect();
@@ -257,7 +271,9 @@ impl Lock {
     pub fn environment(&self, name: &str) -> Option<Self> {
         let environment = self.environments.get(name)?;
 
-        Some(Self::split(PLATFORMS.map(|platform| Self::new(self.held(environment, platform)))))
+        let lock = Self::split(PLATFORMS.map(|platform| Self::new(self.held(environment, platform))));
+
+        Some(lock.with_npm(environment.npm.clone()))
     }
 
     /// The lock of what `platform` installs.
@@ -284,6 +300,22 @@ impl Lock {
         });
 
         packages.collect()
+    }
+
+    /// What a project's own lock takes from npm.
+    #[must_use]
+    pub fn npm(&self) -> Option<&Npm> {
+        self.environments.get(DEFAULT).and_then(|environment| environment.npm.as_ref())
+    }
+
+    /// This lock of one project, taking `npm` from npm.
+    #[must_use]
+    pub fn with_npm(mut self, npm: Option<Npm>) -> Self {
+        if let Some(environment) = self.environments.get_mut(DEFAULT) {
+            environment.npm = npm;
+        }
+
+        self
     }
 
     /// Reads the text of a `sharp.lock`.

@@ -275,7 +275,7 @@ fn discard(folder: &Path) {
 
 /// Writes the files of the zip `archive` into `folder`. An archive whose files all sit in one folder, as a forge's
 /// does, is unpacked without it.
-fn extract(archive: &[u8], folder: &Path, url: &str) -> Result<(), InstallError> {
+pub(crate) fn extract(archive: &[u8], folder: &Path, url: &str) -> Result<(), InstallError> {
     let refused = |cause: String| InstallError::Archive { url: url.to_owned(), cause };
     let written = |path: &Path| {
         let path = path.to_path_buf();
