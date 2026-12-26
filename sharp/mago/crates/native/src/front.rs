@@ -125,6 +125,7 @@ mod members;
 mod methods;
 mod parse;
 mod reflect;
+mod tasks;
 mod type_of;
 mod values;
 
@@ -584,6 +585,8 @@ struct Item<'program> {
     inheritance: Option<&'program Inheritance<'program>>,
     kind: Kind,
     is_abstract: bool,
+    /// Whether a class is an `effect`.
+    is_effect: bool,
     /// The type an enum's header gives its cases' values.
     backing: Option<&'program Hint<'program>>,
     type_parameters: Option<&'program TypeParameterList<'program>>,
@@ -3644,6 +3647,7 @@ impl<'program, 'check> Front<'program, 'check> {
                     kind: Kind::Class,
                     machine: false,
                     is_abstract: class.modifiers.iter().any(|modifier| matches!(modifier, Modifier::Abstract(_))),
+                    is_effect: class.modifiers.iter().any(|modifier| matches!(modifier, Modifier::Effect(_))),
                     backing: None,
                     type_parameters: class.type_parameters.as_ref(),
                     event: None,
@@ -3657,6 +3661,7 @@ impl<'program, 'check> Front<'program, 'check> {
                         kind: Kind::Enum,
                         machine: r#enum.is_machine(),
                         is_abstract: false,
+                        is_effect: false,
                         backing: r#enum.backing_type_hint.as_ref().map(|backing| &backing.hint),
                         type_parameters: r#enum.type_parameters.as_ref(),
                         event: None,
@@ -3671,6 +3676,7 @@ impl<'program, 'check> Front<'program, 'check> {
                         kind: Kind::Struct,
                         machine: false,
                         is_abstract: false,
+                        is_effect: false,
                         backing: r#struct.backing_type_hint.as_ref().map(|backing| &backing.hint),
                         type_parameters: r#struct.type_parameters.as_ref(),
                         event: None,
@@ -3687,6 +3693,7 @@ impl<'program, 'check> Front<'program, 'check> {
                     type_parameters: event.type_parameters.as_ref(),
                     event: Some(&event.parameter_list),
                     is_abstract: false,
+                    is_effect: false,
                 }),
                 Statement::Interface(_) => {}
                 // Every `emit` compiles as the default dispatcher runs it, which the standard library's module binds.
@@ -4181,7 +4188,12 @@ impl<'program, 'check> Front<'program, 'check> {
                         // A literal of values of one type and `null`s holds a `T?`.
                         if types.len() < known.len() { nullable(first.clone()) } else { first.clone() }
                     } else {
-                        self.one_enum(known.values().flat_map(|(_, element)| element.types.iter()), arguments)?
+                        match self.one_enum(known.values().flat_map(|(_, element)| element.types.iter()), arguments) {
+                            Some(shared) => shared,
+                            // A native states its tuple as a list of a type for each place.
+                            None if types.len() == known.len() => return Some(Concrete::Tuple(types)),
+                            None => return None,
+                        }
                     }
                 }
                 _ => self.concrete(&list.element_type, arguments)?,
@@ -4735,9 +4747,14 @@ impl<'program, 'check> Front<'program, 'check> {
                         let key = self.key(class);
                         // A library class declares more than any one program uses. A method only a call reaches, which
                         // no interface or base class dispatches, is compiled where it is called, as a static method
-                        // always is.
+                        // always is, and so is a method of a library's effect that overrides one of its base.
                         declared.when_used = key.starts_with(b"sharp\\")
                             && (!declared.is_virtual && (class.inheritance.is_none() || declared.is_static)
+                                || class.is_effect
+                                    && method
+                                        .modifiers
+                                        .iter()
+                                        .any(|modifier| matches!(modifier, Modifier::Override(_)))
                                 || [
                                     b"sharp\\listmembers".as_slice(),
                                     b"sharp\\text\\stringmembers",
@@ -7921,6 +7938,8 @@ impl<'program, 'check> Front<'program, 'check> {
                         (UnaryPrefixOperator::IntCast(..), Type::Int) => *operand,
                         (UnaryPrefixOperator::FloatCast(..), Type::Int) => mir::Expression::IntToFloat(operand),
                         (UnaryPrefixOperator::FloatCast(..), Type::Float) => *operand,
+                        (UnaryPrefixOperator::StringCast(..), Type::Int) => mir::Expression::IntToText(operand),
+                        (UnaryPrefixOperator::StringCast(..), Type::Text) => *operand,
                         _ => return self.refuse(expression, "This operator"),
                     }
                 }
@@ -9031,6 +9050,12 @@ impl<'program, 'check> Front<'program, 'check> {
         }
         let tables = body.tables;
         let safely = receiver.is_some();
+        if matches!(name.value, b"parallel" | b"parallelAtMost")
+            && let Some(object) = object
+            && self.names_async(object)
+        {
+            return self.run_at_once(body, expression, name.value, arguments);
+        }
         if let Some(object) = object
             && names_global(object)
             && let Some(value) = self.array_function(body, expression, name.value, arguments)?
@@ -9055,6 +9080,11 @@ impl<'program, 'check> Front<'program, 'check> {
             }
             if !names_global(object)
                 && let Some(value) = self.scope_native(body, expression, name.value, arguments)?
+            {
+                return Ok(value);
+            }
+            if self.names_internal(object)
+                && let Some(value) = self.task_native(body, expression, name.value, arguments)?
             {
                 return Ok(value);
             }
@@ -9847,6 +9877,17 @@ impl<'program, 'check> Front<'program, 'check> {
                     .map(|_| Instance { class, arguments: Vec::new() }),
             }
         });
+        let instance = match instance {
+            Some(instance) => {
+                let Some(class) = inheritance::only_implementation(&tables.templates, &instance.class, name.value)
+                else {
+                    return self.refuse(expression, "A call of a generic method that more than one class has");
+                };
+
+                Some(Instance { class, arguments: instance.arguments })
+            }
+            None => None,
+        };
         let signature = instance.zip(types).and_then(|(instance, types)| {
             let generic = tables
                 .templates

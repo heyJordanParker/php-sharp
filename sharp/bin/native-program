@@ -1124,6 +1124,90 @@ OUTPUT
 echo "The native program's async methods ran as expected."
 }
 
+atonce() {
+# Requests that run at once, one that throws while another waits, and one that runs past its limit.
+cd "$project"
+"$sharp" new console atonce-app
+cd atonce-app
+cat > app/Commands.sharp <<'SHARP'
+namespace App;
+
+import Sharp.IO.Console;
+import Sharp.Time.TimedOut;
+import Sharp.Time.Clock;
+import Sharp.Time.Duration;
+
+public class Commands
+{
+    public Commands(private Console console, private Clock clock) {}
+
+    public async void main()
+    {
+        const results = await Async.parallel(this.request("slow", 40), this.request("fast", 10));
+        this.console.writeLine(`${results[0]} ${results[1]}`);
+
+        try {
+            await Async.parallel(this.request("long", 200), this.broken(20));
+        } catch (ArgumentException error) {
+            this.console.writeLine(error.getMessage());
+        }
+
+        const late = await this.clock.timeout(Duration.ofMilliseconds(20), this.request("endless", 5000));
+        this.console.writeLine(match (late) {
+            Result.Ok(string name) => name,
+            Result.Err(TimedOut error) => "timed out",
+        });
+        const soon = await this.clock.timeout(Duration.ofMilliseconds(500), this.request("quick", 10));
+        this.console.writeLine(match (soon) {
+            Result.Ok(string name) => name,
+            Result.Err(TimedOut error) => "timed out",
+        });
+    }
+
+    private async string request(string name, int milliseconds)
+    {
+        this.console.writeLine(`${name} starts`);
+        try {
+            await this.clock.sleep(Duration.ofMilliseconds(milliseconds));
+            this.console.writeLine(`${name} ends`);
+        } finally {
+            this.console.writeLine(`${name} cleans up`);
+        }
+
+        return name;
+    }
+
+    private async string broken(int milliseconds)
+    {
+        await this.clock.sleep(Duration.ofMilliseconds(milliseconds));
+
+        throw new ArgumentException("broken");
+    }
+}
+SHARP
+"$sharp" debug native "$project/atonce" --runtime "$SHARP_RUNTIME_ARCHIVE" --system "$SHARP_SYSTEM_LIBRARIES"
+diff <("$project/atonce") - <<'OUTPUT'
+slow starts
+fast starts
+fast ends
+fast cleans up
+slow ends
+slow cleans up
+slow fast
+long starts
+long cleans up
+broken
+endless starts
+endless cleans up
+timed out
+quick starts
+quick ends
+quick cleans up
+quick
+OUTPUT
+echo "The native program's requests ran at once as expected."
+}
+
 cycles() {
 # Objects that only hold each other, a million times: through a field, a List, a Map, a lambda and an `Async` that
 # never runs. One ring stays held.
@@ -8189,7 +8273,7 @@ jobs="$("$root/sharp/bin/jobs")"
 mkfifo "$project/slots"
 exec 9<> "$project/slots"
 for ((slot = 0; slot < jobs; slot++)); do echo >&9; done
-sections=(interpreter spec modules defaults tested causes commands tasks cycles attributes web timeouts budgets inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers members json collections parse getters accessors objects hashed cases gstat named variants library indexer yield paused closing closed headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places)
+sections=(interpreter spec modules defaults tested causes commands tasks atonce cycles attributes web timeouts budgets inherited any_values transactions class_values tuples backed_structs data_enums string_enums powers members json collections parse getters accessors objects hashed cases gstat named variants library indexer yield paused closing closed headers labels database transaction_emits unions equality numbers literals priority shown plain enumeq events machine serialize unioneq emit defaultjson refusedjson bagequal names unionfield functions enumfrom resultcalls nullable listbytes leaving machine_parse type_kinds generic_types definition tuple_names null_lists null_encodings null_list_methods null_list_changes invokers invoker_effects invoker_overrides null_list_places)
 pids=()
 for section in "${sections[@]}"; do
   read -r -u 9
