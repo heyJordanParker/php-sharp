@@ -8750,9 +8750,20 @@ internal class Node
     internal Node(internal int value { get; }) {}
 }
 SHARP
+cat > app/Label.sharp <<'SHARP'
+namespace App;
+
+internal class Label : JsonSerializable
+{
+    internal Label(private string text) {}
+
+    public Any? jsonSerialize() => `${this.text}!`;
+}
+SHARP
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
+import Sharp.Encoding.Json;
 import Sharp.IO.Console;
 
 public class Commands
@@ -8781,6 +8792,10 @@ public class Commands
         }
         List<int> none = [];
         this.console.writeLine(`${none.parallel().map(width => width).count()}`);
+        // `Json.encode` calls what the object's class writes, on each core too.
+        Label label = new Label("paid");
+        const written = widths.parallel().map(width => Json.encode(label));
+        this.console.writeLine(`${written[0]} ${written[19999]}`);
     }
 
     private int work(int width)
@@ -8809,6 +8824,7 @@ diff - parallel.out <<'OUTPUT'
 20000 240030000 2857 n2002 n22001
 too wide: 501
 0
+"paid!" "paid!"
 OUTPUT
 }
 
