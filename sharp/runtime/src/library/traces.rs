@@ -5,6 +5,7 @@ use super::given;
 use super::int;
 use crate::mixed::Array;
 use crate::mixed::Mixed;
+use crate::names;
 use crate::trace;
 use crate::trace::Level;
 use crate::value::Key;
@@ -16,8 +17,22 @@ const IGNORE_ARGS: i64 = 2;
 
 pub(super) const TRACES: &[(&str, Function)] = &[("debug_backtrace(int $options=, int $limit=)", |a| {
     let options = given(a, 0).map_or(PROVIDE_OBJECT, int);
-    let frames = frames("debug_backtrace", options, given(a, 1).map_or(0, int))?;
-    let listed = frames.into_iter().map(|frame| {
+
+    backtrace(options, given(a, 1).map_or(0, int)).map(Mixed::Array)
+})];
+
+/// PHP's `debug_backtrace`, as compiled code calls it. A refusal is thrown, and the result is empty.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_debug_backtrace(options: i64, limit: i64) -> Array {
+    backtrace(options, limit).unwrap_or_else(|(class, why)| {
+        assert!(names::raise(&class.to_ascii_lowercase(), &why), "{why}");
+
+        Array::new()
+    })
+}
+
+fn backtrace(options: i64, limit: i64) -> Result<Array, (&'static [u8], String)> {
+    let listed = frames("debug_backtrace", options, limit)?.into_iter().map(|frame| {
         let mut held = Array::new();
         let mut set = |key: &[u8], value: Mixed| held.insert(Key::Text(Text::new(key.to_vec())), value);
         set(b"file", text(frame.file));
@@ -31,8 +46,8 @@ pub(super) const TRACES: &[(&str, Function)] = &[("debug_backtrace(int $options=
         Mixed::Array(held)
     });
 
-    Ok(Mixed::Array(Array::list(listed)))
-})];
+    Ok(Array::list(listed))
+}
 
 struct Frame {
     function: &'static [u8],
