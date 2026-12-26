@@ -4,6 +4,8 @@ use std::path::Path;
 use std::process::Command;
 use std::process::Output;
 
+#[cfg(unix)]
+use mago_database::clock::WATCH_DEADLINE;
 use mago_database::process;
 
 const MISLAID: &str = "namespace Demo;\n\npublic class Report\n{\n      public int total() => 1;\n}\n";
@@ -508,6 +510,47 @@ fn test_no_run_compiles_the_tests_folders_and_runs_nothing() {
     assert!(!root.join("vendor").exists(), "{printed}");
 }
 
+/// `sharp test --no-run --watch` checks the tests again on each save, and prints each save's result between its
+/// "changed." line and its "Watching for changes." line, on one pipe, as a program that reads it needs.
+#[cfg(unix)]
+#[test]
+fn a_test_watch_prints_each_save_s_errors_as_one_round() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let test = "namespace Tests;\n\nimport Sharp.Testing.Expect;\nimport Sharp.Testing.Test;\n\npublic class StepTests\n{\n    [Test]\n    public void steps()\n    {\n        Expect.that(this.one() == 1);\n    }\n\n    private int one() => 1;\n}\n";
+    common::compiling::write(root, "sharp.toml", "[workspace]\nname = \"app/stepped\"\nnamespace = \"App\"\n");
+    common::compiling::write(
+        root,
+        "app/Commands.sharp",
+        "namespace App;\n\nimport Sharp.System.ExitCode;\n\npublic class Commands\n{\n    public ExitCode main() => ExitCode.success;\n}\n",
+    );
+    common::compiling::write(root, "tests/StepTests.sharp", test);
+    let watch = common::Watch::start(
+        Command::new("sh")
+            .args(["-c", "exec \"$0\" \"$@\" >&2", env!("CARGO_BIN_EXE_sharp")])
+            .args(["--no-version-check", "--colors", "never", "test", "--no-run", "--watch"])
+            .env("MAGO_LOG", "info")
+            .current_dir(root),
+        WATCH_DEADLINE,
+    );
+    let rounds = |seen: &str| seen.matches("Watching for changes").count();
+    let round = |number: usize| watch.log().split("Watching for changes").nth(number).unwrap_or_default().to_owned();
+
+    assert!(watch.until(|seen| rounds(seen) >= 1), "{}", watch.log());
+    common::compiling::write(root, "tests/StepTests.sharp", &test.replace("private int one", "private string one"));
+    assert!(watch.until(|seen| rounds(seen) >= 2), "{}", watch.log());
+    common::compiling::write(root, "tests/StepTests.sharp", test);
+    assert!(watch.until(|seen| rounds(seen) >= 3), "{}", watch.log());
+
+    let (first, broken, repaired) = (round(0), round(1), round(2));
+    let log = watch.stop();
+    assert!(first.contains("No issues found."), "{log}");
+    assert!(broken.contains("tests/StepTests.sharp changed."), "{log}");
+    assert!(broken.contains("error: found"), "{log}");
+    assert!(repaired.contains("tests/StepTests.sharp changed."), "{log}");
+    assert!(repaired.contains("No issues found."), "{log}");
+}
+
 /// A new project's `[dependencies]` lists nothing, and no restore has written a sharp.lock yet.
 #[test]
 fn list_package_of_a_project_that_lists_nothing_says_so() {
@@ -606,7 +649,6 @@ mod stops {
     use std::process::Stdio;
     use std::time::Duration;
 
-    use mago_database::clock::WATCH_DEADLINE;
     use mago_database::clock::poll_until;
 
     use super::*;
@@ -650,14 +692,15 @@ mod stops {
         }
 
         /// Starts `sharp <command>` in the project, and waits until its engine host recorded `count` processes.
-        fn start(&self, command: &str, count: usize) -> Running {
+        fn start(&self, command: &[&str], count: usize) -> Running {
             let processes = self.project.path().join("processes");
             std::fs::write(&processes, "").unwrap();
             let printed = self.project.path().join("printed");
             let log = std::fs::File::create(&printed).unwrap();
             let sharp = process::spawn(
                 Command::new(&self.install.sharp)
-                    .args(["--no-version-check", "--colors", "never", command])
+                    .args(["--no-version-check", "--colors", "never"])
+                    .args(command)
                     .current_dir(self.project.path())
                     .stdin(Stdio::null())
                     .stdout(log.try_clone().unwrap())
@@ -671,7 +714,7 @@ mod stops {
 
                 written.ends_with('\n') && running.processes.len() == count
             });
-            assert!(recorded, "sharp {command}: {}", std::fs::read_to_string(&printed).unwrap());
+            assert!(recorded, "sharp {command:?}: {}", std::fs::read_to_string(&printed).unwrap());
 
             running
         }
@@ -716,7 +759,7 @@ mod stops {
         let stopped = Stopped::new("echo $$ >> \"$processes\"\nexec sleep 1000");
 
         for (signal, code) in [(libc::SIGHUP, None), (libc::SIGINT, Some(0)), (libc::SIGTERM, Some(0))] {
-            let mut running = stopped.start("watch", 1);
+            let mut running = stopped.start(&["watch"], 1);
             // The server stays in `sharp`'s process group, so it reads what the developer types.
             // SAFETY: `getpgid` only reads the group of a process.
             let groups = [running.processes[0], libc::pid_t::try_from(running.sharp.id()).unwrap()]
@@ -735,12 +778,14 @@ mod stops {
         // A test that never ends, which started a program of its own.
         let stopped = Stopped::new("sleep 1000 &\necho $$ $! >> \"$processes\"\nwait");
 
-        for signal in [libc::SIGINT, libc::SIGHUP, libc::SIGTERM] {
-            let mut running = stopped.start("test", 2);
+        for command in [&["test"][..], &["test", "--watch"]] {
+            for signal in [libc::SIGINT, libc::SIGHUP, libc::SIGTERM] {
+                let mut running = stopped.start(command, 2);
 
-            running.stop(signal);
+                running.stop(signal);
 
-            assert!(running.ended(), "a test process ran on after signal {signal}");
+                assert!(running.ended(), "a test process of {command:?} ran on after signal {signal}");
+            }
         }
     }
 }
