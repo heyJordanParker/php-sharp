@@ -11,8 +11,6 @@ use inkwell::AtomicRMWBinOp;
 use inkwell::FloatPredicate;
 use inkwell::IntPredicate;
 use inkwell::OptimizationLevel;
-use inkwell::attributes::Attribute;
-use inkwell::attributes::AttributeLoc;
 use inkwell::basic_block::BasicBlock;
 use inkwell::builder::Builder;
 use inkwell::builder::BuilderError;
@@ -3935,7 +3933,7 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
     /// `context` holds while the run lasts.
     fn parallel(
         &mut self,
-        id: crate::mir::FunctionId,
+        id: FunctionId,
         arguments: &'body [Expression],
         count: &'body Expression,
     ) -> Result<BasicValueEnum<'context>, Failure> {
