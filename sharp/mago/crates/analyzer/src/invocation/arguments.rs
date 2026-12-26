@@ -521,6 +521,16 @@ pub fn verify_argument_type<'arena>(
     ) {
         return false;
     }
+    if context.dialect.is_sharp()
+        && crate::invocation::route_handlers::refuses_context_handler(
+            context,
+            input_type,
+            input_expression,
+            invocation_target,
+        )
+    {
+        return false;
+    }
 
     if input_type.is_never() {
         let target_name_str = invocation_target.guess_name(context);

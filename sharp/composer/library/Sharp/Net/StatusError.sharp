@@ -1,0 +1,6 @@
+namespace Sharp.Net;
+
+public interface StatusError : Error
+{
+    int status { get; }
+}

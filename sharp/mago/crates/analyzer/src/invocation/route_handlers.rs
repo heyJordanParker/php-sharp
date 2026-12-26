@@ -2,11 +2,16 @@
 //! through the dispatch `mago compile` writes for that call site, so each is written at its call, as a method reference
 //! or a lambda, and holds nothing that is gone once the method that maps it returns.
 
+use std::borrow::Cow;
+
 use mago_codex::identifier::function_like::FunctionLikeIdentifier;
 use mago_codex::ttype::atomic::TAtomic;
+use mago_codex::ttype::atomic::callable::TCallable;
 use mago_codex::ttype::atomic::object::TObject;
 use mago_codex::ttype::comparator::ComparisonResult;
 use mago_codex::ttype::comparator::union_comparator;
+use mago_codex::ttype::expander::get_signature_of_function_like_identifier;
+use mago_codex::ttype::union::TUnion;
 use mago_reporting::Annotation;
 use mago_reporting::Issue;
 use mago_span::HasSpan;
@@ -25,6 +30,7 @@ use crate::context::Context;
 use crate::context::block::BlockContext;
 use crate::context::block::BreakContext;
 use crate::invocation::Invocation;
+use crate::invocation::InvocationTarget;
 use crate::utils::expression::get_direct_variable_id;
 use crate::utils::names::display_sharp_type;
 
@@ -188,6 +194,57 @@ pub(crate) fn check_route_handlers(
             );
         }
     }
+}
+
+/// Spec section 29: a route's handler takes only its route, so one written for `(HttpContext, TRoute)` is refused with
+/// the parameter to write, in place of the two types' mismatch.
+pub(crate) fn refuses_context_handler(
+    context: &mut Context<'_, '_>,
+    handler_type: &TUnion,
+    handler: &Expression<'_>,
+    target: &InvocationTarget<'_>,
+) -> bool {
+    let Some(FunctionLikeIdentifier::Method(class, method)) = target.get_function_like_identifier() else {
+        return false;
+    };
+    if !class.as_bytes().eq_ignore_ascii_case(b"Sharp\\Net\\Routes")
+        || !matches!(method.as_bytes().to_ascii_lowercase().as_slice(), b"get" | b"post" | b"put" | b"patch" | b"delete" | b"map")
+    {
+        return false;
+    }
+    let codebase = context.codebase;
+    let route = handler_type.types.iter().find_map(|atomic| {
+        let signature = match atomic {
+            TAtomic::Callable(TCallable::Signature(signature)) => Cow::Borrowed(signature),
+            TAtomic::Callable(TCallable::Alias(identifier)) => {
+                Cow::Owned(get_signature_of_function_like_identifier(identifier, codebase)?)
+            }
+            _ => return None,
+        };
+        let [first, route] = signature.get_parameters() else {
+            return None;
+        };
+        let takes_context = first.get_type_signature()?.types.iter().any(|parameter| {
+            matches!(parameter, TAtomic::Object(TObject::Named(class))
+                if class.name.as_bytes().eq_ignore_ascii_case(b"Sharp\\Net\\HttpContext"))
+        });
+
+        takes_context.then(|| route.get_type_signature().cloned())
+    });
+    let Some(route) = route else {
+        return false;
+    };
+    let route = route.map_or_else(|| "TRoute".to_owned(), |route| display_sharp_type(context, &route));
+    context.collector.report_with_code(
+        IssueCode::InvalidArgument,
+        Issue::error("A route's handler takes only its route, and this one also takes `HttpContext`.")
+            .with_annotation(Annotation::primary(handler.span()).with_message("Passed here."))
+            .with_help(format!(
+                "Write it with the one parameter `{route}`, and take `HttpContext` in the constructor of a `scoped` class."
+            )),
+    );
+
+    true
 }
 
 fn report_capture(context: &mut Context<'_, '_>, subject: &Mapped, mapper: &Mapper, local: &str, span: Span) {
