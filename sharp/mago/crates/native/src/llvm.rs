@@ -11,6 +11,8 @@ use inkwell::basic_block::BasicBlock;
 use inkwell::builder::Builder;
 use inkwell::builder::BuilderError;
 use inkwell::context::Context;
+use inkwell::debug_info::AsDIScope;
+use inkwell::debug_info::DebugInfoBuilder;
 use inkwell::intrinsics::Intrinsic;
 use inkwell::module::Linkage;
 use inkwell::module::Module;
@@ -64,6 +66,7 @@ mod declared;
 mod facts;
 mod layouts;
 mod parse;
+mod trace;
 mod web;
 
 pub use layouts::Measured;
@@ -134,11 +137,15 @@ fn write(program: &Program, settings: Option<&[u8]>, object: &Path) -> Result<()
     let module = context.create_module("program");
     module.set_triple(&triple);
     module.set_data_layout(&machine.get_target_data().get_data_layout());
-    emit(&context, &module, program, settings).map_err(|failure| failure.0)?;
+    let traces = emit(&context, &module, program, settings).map_err(|failure| failure.0)?;
 
     module.verify().map_err(|message| message.to_string())?;
     let passes = PassBuilderOptions::create();
     module.run_passes("default<O2>", &machine, passes).map_err(|message| message.to_string())?;
+    // The table says where the code is, so the code is written once to be read. Writing changes a module, so a copy is.
+    let written =
+        machine.write_to_memory_buffer(&module.clone(), FileType::Object).map_err(|message| message.to_string())?;
+    traces.write(&context, &module, written.as_slice())?;
     machine.write_to_file(&module, FileType::Object, object).map_err(|message| message.to_string())
 }
 
@@ -230,7 +237,7 @@ fn emit<'context>(
     module: &Module<'context>,
     program: &Program,
     settings: Option<&[u8]>,
-) -> Result<(), Failure> {
+) -> Result<trace::Traces<'context>, Failure> {
     let integer = context.i64_type();
     let pointer = context.ptr_type(AddressSpace::default());
     let nothing = context.void_type();
@@ -388,9 +395,14 @@ fn emit<'context>(
     let exception = ExceptionLayout::new(context, module, &counting, numbered)?;
     // Only a paused body's `finally` runs as an object is released, so only such a program looks for what one threw.
     let closes = program.functions.iter().any(|function| function.yields.is_some() && has_finally(&function.body));
+    let mut traces = trace::Traces::new(module);
+    for (function, value) in program.functions.iter().zip(&functions) {
+        traces.declare(context, *value, function);
+    }
     let writer = |value| Writer {
         context,
         module,
+        debug: traces.builder(),
         builder: context.create_builder(),
         function: value,
         runtime,
@@ -414,8 +426,12 @@ fn emit<'context>(
         closing: false,
     };
     for (function, value) in program.functions.iter().zip(&functions) {
-        writer(*value).write(function)?;
+        let mut written = writer(*value);
+        // Every call of a function with a subprogram says where it is, also those before its first line.
+        written.located(0);
+        written.write(function)?;
     }
+    traces.finish();
     // Only a program that runs text, calls a method by name, or has the runtime throw an exception by its class's name
     // is called by name. `main` declares the names before anything else, since not every platform runs a list of
     // constructors.
@@ -576,7 +592,9 @@ fn emit<'context>(
 
         let thread = program.worker.map(|worker| (functions[worker.start.0], functions[worker.stop.0]));
 
-        return web::main(context, module, names_declared, functions[program.main.0], thread, settings, ends);
+        web::main(context, module, names_declared, functions[program.main.0], thread, settings, ends)?;
+
+        return Ok(traces);
     }
 
     let status = context.i32_type();
@@ -627,7 +645,7 @@ fn emit<'context>(
     };
     builder.build_return(Some(&code))?;
 
-    Ok(())
+    Ok(traces)
 }
 
 /// Hands `main`'s arguments to the runtime.
@@ -644,6 +662,12 @@ fn keep_arguments<'context>(
         main.get_nth_param(1).ok_or(Failure::new("main takes no arguments"))?.into(),
     ];
     builder.build_call(keep, &arguments, "")?;
+    let pointer = context.ptr_type(AddressSpace::default());
+    let table = trace::table(module).ok_or(Failure::new("the module holds no place for its trace table"))?;
+    let table = builder.build_load(pointer, table.as_pointer_value(), "")?;
+    let takes = context.void_type().fn_type(&[pointer.into()], false);
+    let handed = module.add_function("sharp_trace_table", takes, None);
+    builder.build_call(handed, &[table.into()], "")?;
 
     Ok(())
 }
@@ -1210,6 +1234,7 @@ fn numbers<'context>(
 /// Writes one function's body.
 struct Writer<'context, 'program, 'body> {
     context: &'context Context,
+    debug: &'program DebugInfoBuilder<'context>,
     module: &'program Module<'context>,
     builder: Builder<'context>,
     function: FunctionValue<'context>,
@@ -1387,13 +1412,25 @@ impl<'context, 'body> Writer<'context, '_, 'body> {
         Ok(true)
     }
 
+    /// Writes what follows as the line's code.
+    fn located(&self, line: u32) {
+        let Some(scope) = self.function.get_subprogram() else {
+            return;
+        };
+        let scope = scope.as_debug_info_scope();
+        let location = self.debug.create_debug_location(self.context, line, 0, scope, None);
+        self.builder.set_current_debug_location(location);
+    }
+
     fn statement(&mut self, statement: &'body Statement) -> Result<bool, Failure> {
         match statement {
             Statement::Yield(value) => self.yielded(value)?,
             Statement::Start(local) => self.start_reading(*local)?,
             Statement::Resume(local) => self.resume(*local)?,
+            Statement::Line(site) => self.located(site.line),
+            Statement::Instance => {}
             // Only a text holds these, and the interpreter runs every text.
-            Statement::Line(_) | Statement::Global(_) | Statement::Label(_) | Statement::Goto(_) => {}
+            Statement::Global(_) | Statement::Label(_) | Statement::Goto(_) => {}
             Statement::Set(local, value) => {
                 let value = self.value(value)?;
                 self.store(self.locals[local.0], value)?;

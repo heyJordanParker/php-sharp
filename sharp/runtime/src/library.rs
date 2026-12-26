@@ -10,6 +10,7 @@ mod program;
 mod signals;
 mod standard;
 mod system;
+mod traces;
 mod writers;
 
 use std::borrow::Cow;
@@ -1487,6 +1488,7 @@ fn signatures() -> impl Iterator<Item = (&'static str, Run)> {
         .chain(system::SYSTEM)
         .chain(signals::SIGNALS)
         .chain(contexts::CONTEXTS)
+        .chain(traces::TRACES)
         .chain(dates::DATES)
         .map(|(signature, function)| (*signature, Run::Reads(*function)));
     let writing = writers::WRITERS.iter().map(|(signature, function)| (*signature, Run::Writes(*function)));
