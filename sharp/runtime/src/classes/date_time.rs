@@ -135,12 +135,14 @@ pub(crate) static CLASS: BuiltIn = BuiltIn {
         (b"add", add),
         (b"sub", sub),
         (b"__serialize", serialized),
+        (b"__unserialize", unserialized),
     ],
     statics: &[
         (b"createFromFormat", from_format),
         (b"createFromImmutable", copy_of),
         (b"createFromInterface", copy_of),
         (b"getLastErrors", last_errors),
+        (b"__set_state", state),
     ],
 };
 
@@ -154,6 +156,7 @@ pub(crate) static IMMUTABLE_CLASS: BuiltIn = BuiltIn {
         (b"createFromMutable", immutable_copy_of),
         (b"createFromInterface", immutable_copy_of),
         (b"getLastErrors", last_errors),
+        (b"__set_state", immutable_state),
     ],
 };
 
@@ -161,16 +164,16 @@ pub(crate) static ZONE_CLASS: BuiltIn = BuiltIn {
     name: b"DateTimeZone",
     table: &ZONE_TABLE,
     make: construct_zone,
-    methods: &[(b"getName", get_name), (b"__serialize", serialized)],
-    statics: &[],
+    methods: &[(b"getName", get_name), (b"__serialize", serialized), (b"__unserialize", unserialized)],
+    statics: &[(b"__set_state", zone_state)],
 };
 
 pub(crate) static INTERVAL_CLASS: BuiltIn = BuiltIn {
     name: b"DateInterval",
     table: &INTERVAL_TABLE,
     make: construct_interval,
-    methods: &[(b"format", format_interval), (b"__serialize", serialized)],
-    statics: &[(b"createFromDateString", interval_said)],
+    methods: &[(b"format", format_interval), (b"__serialize", serialized), (b"__unserialize", unserialized)],
+    statics: &[(b"createFromDateString", interval_said), (b"__set_state", interval_state)],
 };
 
 /// An interval's properties, in PHP's order, each with its place in timelib's parts.
@@ -319,6 +322,74 @@ unsafe extern "C" fn serialized(_: *const c_void, arguments: *const Words, count
         panic!("a method of a date class runs on its object");
     };
     Words::new(Mixed::Array(array(object).unwrap_or_default()))
+}
+
+/// `__unserialize`, which has the object hold what the properties say in place of what it held.
+unsafe extern "C" fn unserialized(_: *const c_void, arguments: *const Words, count: usize) -> Words {
+    // SAFETY: a method's call passes its arguments so.
+    let values = taken(unsafe { passed(arguments, count) });
+    let (Some(Mixed::Object(object)), Some(Mixed::Array(data))) = (values.first(), values.get(1)) else {
+        return thrown(b"typeerror", "__unserialize(): Argument #1 ($data) must be of type array");
+    };
+    let Some((class, _)) = properties(object) else {
+        panic!("a method of a date class runs on its object");
+    };
+    let fresh = match restored(class, data) {
+        Some(Ok(Mixed::Object(fresh))) => fresh,
+        Some(Err(why)) => return thrown(b"error", why),
+        _ => return Words::new(Mixed::Null),
+    };
+    for table in [&TABLE, &IMMUTABLE_TABLE, &ZONE_TABLE] {
+        if let (Some(held), Some(made)) = (object.held_by::<Moment>(table), fresh.held_by::<Moment>(table)) {
+            held.0.swap(&made.0);
+        }
+    }
+    if let Some(made) = fresh.held_by::<Span>(&INTERVAL_TABLE) {
+        for (part, &name) in PARTS[..8].iter().enumerate() {
+            let _ = set_interval_property(object, name, property(made, part));
+        }
+    }
+
+    Words::new(Mixed::Null)
+}
+
+/// `__set_state`, which makes an object of the class from the properties, as `var_export` writes them.
+///
+/// # Safety
+///
+/// As a call by name.
+unsafe fn made_from(class: &[u8], arguments: *const Words, count: usize) -> Words {
+    // SAFETY: a call by name passes its arguments so.
+    let values = taken(unsafe { passed(arguments, count) });
+    let Some(Mixed::Array(data)) = values.first() else {
+        return thrown(b"typeerror", "__set_state(): Argument #1 ($array) must be of type array");
+    };
+
+    match restored(class, data) {
+        Some(Ok(made)) => Words::new(made),
+        Some(Err(why)) => thrown(b"error", why),
+        None => Words::new(Mixed::Null),
+    }
+}
+
+unsafe extern "C" fn state(_: *const c_void, arguments: *const Words, count: usize) -> Words {
+    // SAFETY: a call by name passes its arguments so.
+    unsafe { made_from(CLASS.name, arguments, count) }
+}
+
+unsafe extern "C" fn immutable_state(_: *const c_void, arguments: *const Words, count: usize) -> Words {
+    // SAFETY: a call by name passes its arguments so.
+    unsafe { made_from(IMMUTABLE_CLASS.name, arguments, count) }
+}
+
+unsafe extern "C" fn zone_state(_: *const c_void, arguments: *const Words, count: usize) -> Words {
+    // SAFETY: a call by name passes its arguments so.
+    unsafe { made_from(ZONE_CLASS.name, arguments, count) }
+}
+
+unsafe extern "C" fn interval_state(_: *const c_void, arguments: *const Words, count: usize) -> Words {
+    // SAFETY: a call by name passes its arguments so.
+    unsafe { made_from(INTERVAL_CLASS.name, arguments, count) }
 }
 
 /// What `(array)` and `json_encode` give of a date, a zone or an interval, or none for any other object.

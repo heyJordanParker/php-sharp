@@ -33,6 +33,16 @@ class SharpDateInterval
         return $this->sharpHeld;
     }
 
+    public function __unserialize(array $data): void
+    {
+        $this->sharpHeld = \DateInterval::__set_state($data);
+    }
+
+    public static function __set_state($array): object
+    {
+        return \DateInterval::__set_state($array);
+    }
+
     public function __clone()
     {
         $this->sharpHeld = clone $this->sharpHeld;
