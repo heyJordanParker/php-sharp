@@ -380,7 +380,7 @@ fn solve(declarations: &Declarations<'_>, job: &Job, shared: Option<&build::Cont
         }
     }
     let mut next = answers.into_iter();
-    let ended = counts
+    let ended: Vec<Ended> = counts
         .iter()
         .map(|count| {
             if *count == 0 {
