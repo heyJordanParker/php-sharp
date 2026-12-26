@@ -246,7 +246,13 @@ import Tests.Count;
 public final class SecondTests : BaseTests
 {
     [Test]
-    public void own() { Expect.that(Count.next(2) == 3); }
+    public void own()
+    {
+        Expect.that(Count.next(2) == 3);
+        if (Count.next(2) == 4) {
+            this.hidden();
+        }
+    }
 
     // The runner calls public methods alone.
     [Test]
