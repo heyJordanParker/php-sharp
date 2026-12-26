@@ -178,7 +178,7 @@ pub(super) const MULTIBYTE: &[(&str, Function)] = &[
     // A program run from a command line takes no request's input.
     ("mb_http_input(?string $type=)", |a| {
         let Some(kind) = given(a, 0).map(bytes) else {
-            return Ok(Mixed::Bool(false));
+            return Ok(mbstring::mb_http_input().map_or(Mixed::Bool(false), Mixed::text));
         };
         let unlisted = || {
             let why = "mb_http_input(): Argument #1 ($type) must be one of \"G\", \"P\", \"C\", \"S\", \"I\", or \"L\"";
