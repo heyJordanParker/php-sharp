@@ -18,12 +18,12 @@ declare(strict_types=1);
  * release compiles the one it ships, and compiles each from cold, then edits app/M66/Score.sharp of c2ks and of c2kf, whose host fails to load, in
  * place, which no law reaches, for a whole `sharp build`. With --write, it writes what it measured and the commit it
  * measured as a baseline, which only the SPEED job writes, since instructions differ between machines. With
- * --baseline, it prints each rise it finds, and exits 0, since a rise opens an issue for the maintainer and holds no
+ * --baseline, it prints each rise it finds, and exits 0, since the builder who pushes files a rise, which holds no
  * change: any law of the baseline counting more than LAW_HEARTBEAT_NOISE heartbeats above its own or ending unproven
  * where the baseline proved it, the corpus counting more than CORPUS_GROWTH times its heartbeats, or, when the
  * baseline counted its instructions on this platform, the edit retiring more than INSTRUCTION_GROWTH times them or its
  * peak resident set passing MEMORY_GROWTH times the baseline's peak_rss_bytes. --write also writes each printed rise as
- * `rises`, as the SPEED job's step that opens the issue reads them. The edit's counted run sets HEAP_STATS, and the
+ * `rises`, as sharp/bin/land-push reads them. The edit's counted run sets HEAP_STATS, and the
  * `peak rss` of mimalloc's `process:` line is its peak_rss_bytes, which --write writes beside the instructions. Under
  * cachegrind it counts valgrind's process, sharp in it. A baseline without peak_rss_bytes compares no memory.
  *
