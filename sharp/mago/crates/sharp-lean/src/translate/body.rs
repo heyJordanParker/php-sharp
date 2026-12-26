@@ -2407,6 +2407,7 @@ impl<'body, 'program> Body<'body, 'program> {
                 let receiver = self.value(call.object);
                 return self.call(expression, declaring, read, method, Some(receiver), Some(&call.argument_list));
             }
+            DeclarationKind::Method { overridable: false } => {}
             DeclarationKind::Method { overridable: true }
                 if self.checked.types().class_declaration(word(class)).kind == DeclarationKind::Interface =>
             {
