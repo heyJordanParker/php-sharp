@@ -440,12 +440,12 @@ impl Concrete {
             Concrete::Object(_) => Type::Object,
             Concrete::List(element) => Type::List(element.kind().element()),
             Concrete::Map(key, value) => {
-                let text = key.kind() == Type::Text || keys::separator(key).is_some();
+                let text = key.kind() == Type::Text || keys::written(key);
 
                 Type::Table { text, values: value.kind().element() }
             }
             Concrete::Set(element) => {
-                let text = element.kind() == Type::Text || keys::separator(element).is_some();
+                let text = element.kind() == Type::Text || keys::written(element);
 
                 Type::Table { text, values: mir::Element::Word }
             }
@@ -6517,7 +6517,7 @@ impl<'program, 'check> Front<'program, 'check> {
             Concrete::Set(element) => (element, None),
             _ => return Ok(None),
         };
-        if keys::separator(key).is_some() {
+        if keys::written(key) {
             return Ok(Some((Type::Text, value)));
         }
         // A key is one word compared as it is, or a `string` by its bytes: an enum's case is its one object.
@@ -9153,7 +9153,7 @@ impl<'program, 'check> Front<'program, 'check> {
             if self.keyed_by_members(body, object)
                 && (!member && !matches!(name.value, b"add" | b"contains") || name.value == b"keys")
             {
-                return self.refuse(expression, "This method of a `Map` or a `Set` of members");
+                return self.refuse(expression, "This method of a `Map` or a `Set` keyed by members or sets");
             }
             let changes = matches!(name.value, b"set" | b"add" | b"remove" | b"getOrPut");
             if changes {

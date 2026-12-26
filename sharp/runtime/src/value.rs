@@ -1926,6 +1926,21 @@ unsafe fn slot(values: *const Slot, index: usize) -> Slot {
     unsafe { value.read() }
 }
 
+/// The text that stands for a `Set` where it is a key: its elements in order, each with where it ends.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_set_key(set: ManuallyDrop<Keyed>) -> Text {
+    let mut elements: Vec<Vec<u8>> = set
+        .iter()
+        .map(|(key, _)| match &*key {
+            Key::Word(word) => format!("{word};").into_bytes(),
+            Key::Text(text) => [format!("{}:", text.len()).as_bytes(), &**text].concat(),
+        })
+        .collect();
+    elements.sort_unstable();
+
+    Text::new(elements.concat())
+}
+
 /// The `Map` or the `Set` of the `count` entries at `keys` and `values`, whose holder it becomes.
 ///
 /// # Safety
