@@ -24,6 +24,7 @@ use crate::classes::heap;
 use crate::classes::linked_list;
 use crate::classes::object_storage;
 use crate::classes::recursive_iterator;
+use crate::classes::reflection_attribute;
 use crate::classes::reflection_class;
 use crate::classes::reflection_function;
 use crate::classes::reflection_method;
@@ -314,6 +315,7 @@ unsafe extern "C" fn constant_value(context: *const c_void, _: *const Words, _: 
 
 static NAMES: LazyLock<RwLock<Names>> = LazyLock::new(|| {
     let mut names = Names::default();
+    names.declare_built_in(&reflection_attribute::CLASS);
     names.declare_built_in(&reflection_class::CLASS);
     names.declare_built_in(&reflection_class::OBJECT_CLASS);
     names.classes.entry(folded(reflection_class::OBJECT_CLASS.name)).or_default().parent =
