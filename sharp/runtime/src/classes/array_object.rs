@@ -26,6 +26,7 @@ struct Held {
 
 static OBJECT: Table = Table::built_in::<Held>();
 static ITERATOR: Table = Table::built_in::<Held>();
+static RECURSIVE: Table = Table::built_in::<Held>();
 
 pub(crate) static OBJECT_CLASS: BuiltIn = BuiltIn {
     name: b"ArrayObject",
@@ -46,30 +47,45 @@ pub(crate) static OBJECT_CLASS: BuiltIn = BuiltIn {
     statics: &[],
 };
 
+const ITERATOR_METHODS: &[(&[u8], names::Call)] = &[
+    (b"offsetExists", offset_exists),
+    (b"offsetGet", offset_get),
+    (b"offsetSet", offset_set),
+    (b"offsetUnset", offset_unset),
+    (b"append", append),
+    (b"count", count),
+    (b"getArrayCopy", get_array_copy),
+    (b"current", current),
+    (b"key", key),
+    (b"next", next),
+    (b"rewind", rewind),
+    (b"valid", valid),
+    (b"__serialize", serialized),
+];
+
 pub(crate) static ITERATOR_CLASS: BuiltIn = BuiltIn {
     name: b"ArrayIterator",
     table: &ITERATOR,
     make: construct_iterator,
-    methods: &[
-        (b"offsetExists", offset_exists),
-        (b"offsetGet", offset_get),
-        (b"offsetSet", offset_set),
-        (b"offsetUnset", offset_unset),
-        (b"append", append),
-        (b"count", count),
-        (b"getArrayCopy", get_array_copy),
-        (b"current", current),
-        (b"key", key),
-        (b"next", next),
-        (b"rewind", rewind),
-        (b"valid", valid),
-        (b"__serialize", serialized),
-    ],
+    methods: ITERATOR_METHODS,
     statics: &[],
 };
 
+/// An `ArrayIterator` whose entries that are arrays or objects have entries of their own. It has every method of an
+/// `ArrayIterator`, and two more.
+pub(crate) static RECURSIVE_CLASS: BuiltIn = BuiltIn {
+    name: b"RecursiveArrayIterator",
+    table: &RECURSIVE,
+    make: construct_recursive,
+    methods: ITERATOR_METHODS,
+    statics: &[],
+};
+
+pub(crate) const RECURSIVE_METHODS: [(&[u8], names::Call); 2] =
+    [(b"hasChildren", has_children), (b"getChildren", get_children)];
+
 fn held_of(object: &Reference) -> Option<&Held> {
-    object.held_by::<Held>(&OBJECT).or_else(|| object.held_by::<Held>(&ITERATOR))
+    [&OBJECT, &ITERATOR, &RECURSIVE].into_iter().find_map(|table| object.held_by::<Held>(table))
 }
 
 /// PHP's `__serialize`: the flags, the array, the properties and the iterator's class, of which an object here has
@@ -86,7 +102,7 @@ unsafe extern "C" fn serialized(_: *const c_void, arguments: *const Words, count
 /// What a `foreach` of an object of either class reaches from the position. It moves an iterator's own place, which
 /// `current` reads in the loop.
 pub(crate) fn walked(object: &Reference, from: usize) -> Option<Option<(usize, Option<Key>, Mixed)>> {
-    if let Some(held) = object.held_by::<Held>(&ITERATOR) {
+    if let Some(held) = object.held_by::<Held>(&ITERATOR).or_else(|| object.held_by::<Held>(&RECURSIVE)) {
         held.at.set(from);
     }
     let array = array_of(object)?;
@@ -256,6 +272,27 @@ unsafe extern "C" fn exchange_array(_: *const c_void, arguments: *const Words, l
 unsafe extern "C" fn get_iterator(_: *const c_void, arguments: *const Words, length: usize) -> Words {
     // SAFETY: a method's call passes its arguments so.
     method(unsafe { passed(arguments, length) }, |held, _| made(&ITERATOR, Rc::clone(&held.array)))
+}
+
+unsafe extern "C" fn construct_recursive(_: *const c_void, arguments: *const Words, count: usize) -> Words {
+    // SAFETY: a call by name passes its arguments so.
+    unsafe { construct(&RECURSIVE, arguments, count) }
+}
+
+unsafe extern "C" fn has_children(_: *const c_void, arguments: *const Words, length: usize) -> Words {
+    // SAFETY: a method's call passes its arguments so.
+    method(unsafe { passed(arguments, length) }, |held, _| {
+        Mixed::Bool(entry(held).is_some_and(|found| matches!(found.2, Mixed::Array(_) | Mixed::Object(_))))
+    })
+}
+
+unsafe extern "C" fn get_children(_: *const c_void, arguments: *const Words, length: usize) -> Words {
+    // SAFETY: a method's call passes its arguments so.
+    method(unsafe { passed(arguments, length) }, |held, _| {
+        let array = array_given(entry(held).map(|found| found.2));
+
+        array.map_or(Mixed::Null, |array| made(&RECURSIVE, Rc::new(RefCell::new(array))))
+    })
 }
 
 /// The entry the iterator is at, with where the next one is.

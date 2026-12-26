@@ -1908,6 +1908,62 @@ class Walks
 }
 
 #[test]
+fn a_package_s_recursive_iterators_walk_arrays_within_arrays() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br"<?php
+
+namespace App;
+
+class Trees
+{
+    private static function walked(mixed $walk): string
+    {
+        $seen = '';
+        foreach ($walk as $key => $value) {
+            $seen = $seen . $walk->getDepth() . $key . (\is_array($value) ? '*' : $value) . ' ';
+        }
+
+        return $seen . ';';
+    }
+
+    public static function run(int $turns): string
+    {
+        $tree = new \RecursiveArrayIterator(['a' => 1, 'b' => ['c' => 2, 'd' => ['e' => 3]], 'f' => [], 'g' => 4]);
+        $seen = self::walked(new \RecursiveIteratorIterator($tree))
+            . self::walked(new \RecursiveIteratorIterator($tree, \RecursiveIteratorIterator::SELF_FIRST))
+            . self::walked(new \RecursiveIteratorIterator($tree, \RecursiveIteratorIterator::CHILD_FIRST));
+        $shallow = new \RecursiveIteratorIterator($tree, \RecursiveIteratorIterator::SELF_FIRST);
+        $shallow->setMaxDepth(0);
+        $seen = $seen . self::walked($shallow) . $shallow->getMaxDepth() . ';';
+        try {
+            new \RecursiveIteratorIterator(new \ArrayIterator([1]));
+        } catch (\InvalidArgumentException $flat) {
+            $seen = $seen . $flat->getMessage() . ';';
+        }
+
+        return $seen . \count($tree) . ($tree instanceof \ArrayIterator ? ' array' : ' other');
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(100)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) = mago_native::php::lower(&[("Trees.php", &source[..])], b"App\\Trees", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0) })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    // PHP 8.5's own answer.
+    assert_eq!(
+        String::from_utf8(output.stdout)?,
+        "0a1 1c2 2e3 0g4 ;0a1 0b* 1c2 1d* 2e3 0f* 0g4 ;0a1 1c2 2e3 1d* 0b* 0f* 0g4 ;0a1 0b* 0f* 0g4 ;0;An ins\
+         tance of RecursiveIterator or IteratorAggregate creating it is required;4 array\n"
+    );
+
+    Ok(())
+}
+
+#[test]
 fn a_package_s_exceptions_give_php_s_answers() -> Result<(), Box<dyn std::error::Error>> {
     let source = br"<?php
 
