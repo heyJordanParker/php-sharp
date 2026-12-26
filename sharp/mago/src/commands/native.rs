@@ -128,7 +128,7 @@ fn names_intl(database: &Database<'_>) -> bool {
     let names: Vec<&[u8]> = INTL.lines().map(str::as_bytes).collect();
 
     database.files().filter(|file| !file.is_standard_library && file.file_type != FileType::Builtin).any(|file| {
-        let mut words = file.contents.split(|byte| !byte.is_ascii_alphanumeric() && *byte != b'_');
+        let mut words = file.contents().split(|byte| !byte.is_ascii_alphanumeric() && *byte != b'_');
 
         words.any(|word| names.iter().any(|name| word.eq_ignore_ascii_case(name)))
     })
