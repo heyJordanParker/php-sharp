@@ -28,16 +28,9 @@ unsafe extern "C" fn entries(_: *const c_void, _: *const Words, _: usize) -> Wor
 }
 
 fn declare(class: &[u8], attribute: &[u8], call: names::Call) {
-    let written = |bytes: &[u8]| Text::new(bytes.to_vec());
-    sharp_runtime::reflection::sharp_declare_attribute(
-        written(class),
-        written(b"class"),
-        written(b""),
-        0,
-        written(attribute),
-        call,
-        std::ptr::null(),
-    );
+    let function = [b"built by ", attribute].concat();
+    names::declare_function(&function, call, std::ptr::null());
+    sharp_runtime::reflection::declare_attribute(class, b"class", b"", 0, attribute, &function);
 }
 
 /// PHP 8.5 gives each of these for `#[ArrayObject([5, 7])] class Page`, where `ArrayObject` is an attribute.

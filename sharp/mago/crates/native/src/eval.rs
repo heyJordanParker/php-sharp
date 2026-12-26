@@ -25,6 +25,7 @@ use sharp_runtime::names::Member;
 use sharp_runtime::names::Slot;
 use sharp_runtime::names::Visibility;
 use sharp_runtime::names::Words;
+use sharp_runtime::reflection;
 use sharp_runtime::statics;
 use sharp_runtime::throw;
 use sharp_runtime::value::Text;
@@ -189,6 +190,7 @@ fn prepare(script: Script) -> Result<Rc<Prepared>, String> {
         variables,
         shared,
         caught,
+        attributes,
         later,
         later_functions,
     } = script;
@@ -225,6 +227,11 @@ fn prepare(script: Script) -> Result<Rc<Prepared>, String> {
         declare_listed(held);
     }
     let prepared = Rc::new(prepared);
+    for held in attributes {
+        let kind = held.kind.as_bytes();
+        let (class, member, arguments) = (&held.class, &held.member, &held.arguments);
+        reflection::declare_attribute(class, kind, member, held.index, &held.attribute, arguments);
+    }
     declare(&prepared, declared);
     declare_classes(&prepared, &program, made, methods);
     if !later.is_empty() || !later_functions.is_empty() {

@@ -6195,3 +6195,28 @@ echo ' ', Attribute::TARGET_ALL, ' ', DateTimeZone::ALL, ' ', ReflectionAttribut
 
     Ok(())
 }
+
+/// The line PHP 8.5 prints for the same code.
+#[test]
+fn a_text_reads_the_attributes_it_writes() -> Result<(), Box<dyn std::error::Error>> {
+    let text = b"
+#[Attribute]
+class Route { public function __construct(public string $path = '') {} }
+#[Route('/home')]
+class Home {
+    #[Route('/p')] public $title;
+    #[Route('/go')] public function go() {}
+}
+foreach ((new ReflectionClass('Home'))->getAttributes() as $held) {
+    echo $held->getName(), ' ', $held->getTarget(), ' ', $held->getArguments()[0], ' ', $held->newInstance()->path;
+}
+echo ' ', (new ReflectionMethod('Home', 'go'))->getAttributes()[0]->newInstance()->path;
+echo ' ', (new ReflectionProperty('Home', 'title'))->getAttributes('Route')[0]->getArguments()[0];
+";
+    let mut output = Vec::new();
+    mago_native::eval::run(text, &mut output)?;
+
+    assert_eq!(String::from_utf8(output)?, "Route 1 /home /home /go /p");
+
+    Ok(())
+}

@@ -64,6 +64,7 @@ use scope::Declares;
 
 mod anonymous;
 mod assign;
+mod attributes;
 mod callable;
 mod classes;
 mod cloning;
@@ -89,6 +90,7 @@ mod set_hook;
 mod switch;
 mod unset;
 
+pub use attributes::Attribute;
 pub use included::REST;
 pub use magic::EVALUATED;
 pub use script::Compiled;
