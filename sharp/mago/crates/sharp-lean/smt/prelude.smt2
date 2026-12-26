@@ -17,6 +17,7 @@
 (define-fun-rec Sharp.join ((separator String) (list (Seq String)) (at Int)) String
   (ite (>= at (seq.len list)) ""
     (str.++ (ite (= at 0) "" separator) (seq.nth list at) (Sharp.join separator list (+ at 1)))))
+(define-fun int.count ((length Int)) Int (ite (<= length 9223372036854775807) length 9223372036854775807))
 (define-fun max ((a Int) (b Int)) Int (ite (>= a b) a b))
 (define-fun int.quot ((x Int) (y Int)) Int (ite (>= x 0) (div x y) (- (div (- x) y))))
 (define-fun int.div ((x Int) (y Int)) (Res Int)
