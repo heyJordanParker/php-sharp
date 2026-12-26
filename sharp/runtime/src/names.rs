@@ -1353,6 +1353,14 @@ fn entry_of(held: &Mixed, key: &Mixed) -> Mixed {
 
             byte.map_or(Mixed::Null, |byte| Mixed::String(Text::new(vec![*byte])))
         }
+        // An object's `ArrayAccess` says whether the entry is there, and then gives it.
+        Mixed::Object(_) if has_method(&class_of(held, b""), b"offsetExists") => {
+            let passed = vec![held.clone(), key.clone()];
+            if !invoke_method(b"offsetExists", passed.clone(), b"").to_bool() {
+                return Mixed::Null;
+            }
+            invoke_method(b"offsetGet", passed, b"")
+        }
         _ => Mixed::Null,
     }
 }

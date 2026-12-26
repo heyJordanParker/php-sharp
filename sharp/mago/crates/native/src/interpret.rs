@@ -1026,6 +1026,18 @@ fn turns(
                     returned
                 }};
             }
+            // `isset` of an entry, which an object answers itself.
+            macro_rules! is_set {
+                ($array:ident, $key:ident) => {
+                    match object_entries(&value!($array)) {
+                        Some(held) => {
+                            let passed = vec![held, value!($key).clone()];
+                            called!(names::invoke_method(b"offsetExists", passed, b"")).to_bool()
+                        }
+                        None => isset(&value!($array), &value!($key))?,
+                    }
+                };
+            }
             // Leaves the generator's function here, to go on at `$resume`.
             macro_rules! pause {
                 ($key:expr, $value:expr, $into:expr, $resume:expr, $delegated:expr, $dropped:expr) => {{
@@ -1490,7 +1502,13 @@ fn turns(
                 Instruction::NewArray { to } => value!(to) = Mixed::Array(Array::new()),
                 Instruction::Push { array, value } => {
                     let value = value!(value).clone();
-                    array_mut(&mut value!(array))?.push(value);
+                    match object_entries(&value!(array)) {
+                        Some(held) => {
+                            let passed = vec![held, Mixed::Null, value];
+                            called!(names::invoke_method(b"offsetSet", passed, b""));
+                        }
+                        None => array_mut(&mut value!(array))?.push(value),
+                    }
                 }
                 Instruction::Spread { array, values } => {
                     let values = value!(values).clone();
@@ -1500,9 +1518,17 @@ fn turns(
                     compiled::spread(array_mut(&mut value!(array))?, &values);
                 }
                 Instruction::Insert { array, key, value } => {
-                    let key = compiled::key(&value!(key));
                     let value = value!(value).clone();
-                    array_mut(&mut value!(array))?.insert(key, value);
+                    match object_entries(&value!(array)) {
+                        Some(held) => {
+                            let passed = vec![held, value!(key).clone(), value];
+                            called!(names::invoke_method(b"offsetSet", passed, b""));
+                        }
+                        None => {
+                            let key = compiled::key(&value!(key));
+                            array_mut(&mut value!(array))?.insert(key, value);
+                        }
+                    }
                 }
                 Instruction::Increment { array, key } => {
                     let Ok([held, key]) = v.get_disjoint_mut([usize::from(array), usize::from(key)]) else {
@@ -1512,18 +1538,25 @@ fn turns(
                     called!(compiled::with_key(key, |key| compiled::increment(written, key)));
                 }
                 Instruction::Get { to, array, key } => {
-                    let held = array_of(&value!(array))?;
-                    let found = compiled::with_key(&value!(key), |key| held.get(key));
-                    value!(to) = found.unwrap_or(Mixed::Null);
+                    value!(to) = match object_entries(&value!(array)) {
+                        Some(held) => {
+                            let passed = vec![held, value!(key).clone()];
+                            called!(names::invoke_method(b"offsetGet", passed, b""))
+                        }
+                        None => {
+                            let held = array_of(&value!(array))?;
+                            compiled::with_key(&value!(key), |key| held.get(key)).unwrap_or(Mixed::Null)
+                        }
+                    };
                 }
                 Instruction::Isset { to, array, key } => {
-                    word!(to) = i64::from(isset(&value!(array), &value!(key))?);
+                    word!(to) = i64::from(is_set!(array, key));
                 }
                 Instruction::JumpIfIsset { array, key, to } => {
-                    jump_unless!(!isset(&value!(array), &value!(key))?, to);
+                    jump_unless!(!is_set!(array, key), to);
                 }
                 Instruction::JumpUnlessIsset { array, key, to } => {
-                    jump_unless!(isset(&value!(array), &value!(key))?, to);
+                    jump_unless!(is_set!(array, key), to);
                 }
                 Instruction::IncrementSet { array, key, to } => {
                     let Ok([held, key]) = v.get_disjoint_mut([usize::from(array), usize::from(key)]) else {
@@ -1605,6 +1638,15 @@ fn turns(
                         None => at = done as usize,
                     }
                 }
+                // An `IteratorAggregate` is walked by the iterator it gives, which the loop holds in its place.
+                Instruction::Next { array, position, .. }
+                    if word!(position) == 0 && is_aggregate(&value!(array)) =>
+                {
+                    let subject = value!(array).clone();
+                    let own = code.class.as_slice();
+                    value!(array) = called!(names::invoke_method(b"getIterator", vec![subject], own));
+                    at -= 1;
+                }
                 Instruction::Next { array, position, key, value, to: done, .. }
                     if matches!(value!(array), Mixed::Object(_)) =>
                 {
@@ -1663,6 +1705,20 @@ fn object_of(value: &Mixed) -> Result<&Reference, Fault> {
     match value {
         Mixed::Object(object) => Ok(object),
         _ => Err(Fault::Form),
+    }
+}
+
+/// The value, where it is an object, whose own methods answer `[...]`.
+#[inline]
+fn object_entries(value: &Mixed) -> Option<Mixed> {
+    (matches!(value, Mixed::Object(_)) && !is_unset(value)).then(|| value.clone())
+}
+
+/// Whether the value is an object that is no iterator and gives one.
+fn is_aggregate(value: &Mixed) -> bool {
+    matches!(value, Mixed::Object(_)) && !is_unset(value) && {
+        let class = names::class_of(value, b"");
+        !names::has_method(&class, b"rewind") && names::has_method(&class, b"getIterator")
     }
 }
 

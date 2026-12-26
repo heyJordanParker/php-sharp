@@ -34,6 +34,7 @@ use super::Kind;
 use super::NEW;
 use super::THROWABLE;
 use super::Unit;
+use super::extended;
 use super::find;
 use super::full_name;
 use super::included::declare_assigned;
@@ -160,7 +161,9 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
     let mut names = Vec::new();
     let mut newlines = Vec::new();
     let mut statements: &[Statement<'_>] = &[];
-    for (place, (file, source)) in [(name, source), (BUILT_IN, THROWABLE)].into_iter().enumerate() {
+    let mut read = vec![(name, source), (BUILT_IN, THROWABLE)];
+    let mut place = 0;
+    while let Some((file, source)) = read.get(place).copied() {
         let program = parse_file_content(&arena, FileId::new(file.as_bytes()), source);
         if program.has_errors() {
             return Err(Unsupported { file: file.to_owned(), offset: 0, construct: "A file that does not parse" });
@@ -173,8 +176,11 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
         newlines.push(ends.map(|(at, _)| at).collect::<Vec<_>>());
         if place == 0 {
             statements = program.statements.as_slice();
+            read.extend(extended::sources(&classes).into_iter().map(|source| (BUILT_IN, source)));
         }
+        place += 1;
     }
+    extended::adopt(&mut classes);
     // The class the top-level statements are written in, which no name finds.
     let top = classes.len();
     classes.push(Declared {
@@ -242,7 +248,7 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
     let declared = declared.map(|held| (held.name.value.to_vec(), front.function_of(top, held.name.value))).collect();
     // Code outside the text calls its classes by name, so each method is written whether or not the text calls it.
     let (mut made, mut methods) = (Vec::new(), Vec::new());
-    for class in 0..top {
+    for class in (0..front.classes.len()).filter(|&class| class != top) {
         front.declare_class(class, &mut made, &mut methods)?;
     }
     let (classes, mut functions) = front.program(Vec::new())?;
@@ -273,7 +279,9 @@ impl Front<'_> {
         methods: &mut Vec<Declaring>,
     ) -> Result<(), Unsupported> {
         let declared = &self.classes[class];
-        if declared.unit != 0 || (declared.class.is_none() && declared.enumeration.is_none()) {
+        // A class written in place of a built-in one is the text's to declare where no program compiled it.
+        let written = extended::built_in_of(declared.full).is_some() && !self.foreign.contains(&class);
+        if (declared.unit != 0 && !written) || (declared.class.is_none() && declared.enumeration.is_none()) {
             return Ok(());
         }
         let has_objects = declared.class.is_some_and(|node| !node.modifiers.iter().any(Modifier::is_abstract));
@@ -661,7 +669,7 @@ impl Front<'_> {
         else {
             return Ok(None);
         };
-        if !self.script || self.class_at(class).is_some() {
+        if !self.script || self.class_at(class).is_some() || self.written_above(call.class).is_some() {
             return Ok(None);
         }
         let Some(unit) = self.classes.get(self.text).and_then(|declared| self.names.get(declared.unit)) else {

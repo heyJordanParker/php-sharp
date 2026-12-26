@@ -986,6 +986,21 @@ impl<'program> Front<'program> {
         self.class_named(full_name(self.names.get(unit)?, name))
     }
 
+    /// The class written in place of a built-in one, where the expression names the built-in and the class being
+    /// written extends it, so `ArrayIterator::next()` there is `parent::next()`.
+    fn written_above(&self, node: &Expression<'_>) -> Option<usize> {
+        let Expression::Identifier(name) = node else {
+            return None;
+        };
+        let unit = self.names.get(self.classes.get(self.text)?.unit)?;
+        let named = full_name(unit, name);
+        let named = named.strip_prefix(b"\\").unwrap_or(named);
+
+        self.closure(self.class).into_iter().filter(|&at| at != self.class).find(|&at| {
+            extended::built_in_of(self.classes[at].full).is_some_and(|built_in| built_in.eq_ignore_ascii_case(named))
+        })
+    }
+
     /// The class of an expression that names one, as `new` and `::` do.
     fn class_of_name(&self, node: &Expression<'_>) -> Result<usize, Unsupported> {
         match node {
@@ -2985,9 +3000,14 @@ impl<'program> Front<'program> {
 
                     return Ok((read, Type::Mixed));
                 }
-                let array = Box::new(self.value_of(body, access.array, Type::Array)?);
+                // A text reads an object's entry too, where no type says the value is an array.
+                let held = if self.script { Some(self.value(body, access.array)?) } else { None };
+                let array = match held {
+                    Some((value, kind @ (Type::Object | Type::Mixed))) => boxed(kind, value),
+                    _ => self.value_of(body, access.array, Type::Array)?,
+                };
                 let key = Box::new(self.value_of(body, access.index, Type::Mixed)?);
-                Ok((mir::Expression::ArrayGet(array, key), Type::Mixed))
+                Ok((mir::Expression::ArrayGet(Box::new(array), key), Type::Mixed))
             }
             // The text runs in the interpreter, which a program that evals links.
             Expression::Construct(Construct::Eval(eval)) => {
@@ -3169,9 +3189,13 @@ impl<'program> Front<'program> {
                 (Some(object), class, &call.method, &call.argument_list)
             }
             Expression::Call(Call::StaticMethod(call)) => {
-                if let Some(made) = self.built_in_static(body, call)? {
+                let written = self.written_above(call.class);
+                if written.is_none()
+                    && let Some(made) = self.built_in_static(body, call)?
+                {
                     return Ok((made, Some((Type::Mixed, None))));
                 }
+                above = written.is_some();
                 let class = match call.class {
                     Expression::Parent(_) => {
                         above = true;
@@ -3184,7 +3208,10 @@ impl<'program> Front<'program> {
                     Expression::Static(_) if self.extended(self.class) => {
                         return self.refuse(expression, "`static` in a class that another extends");
                     }
-                    named => self.class_of_name(named)?,
+                    named => match written {
+                        Some(written) => written,
+                        None => self.class_of_name(named)?,
+                    },
                 };
                 (None, class, &call.method, &call.argument_list)
             }
