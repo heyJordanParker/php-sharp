@@ -98,8 +98,7 @@ impl FixCommand {
         let names_only_sharp_files = !self.path.is_empty() && plain_php.is_empty();
 
         let mut configuration = configuration;
-        let tests = std::mem::take(&mut configuration.test_paths);
-        configuration.source.paths.extend(tests);
+        configuration.include_tests();
         run_until_stable(self.max_passes, |pass| {
             let mut outcome = CommandOutcome::from(ExitCode::SUCCESS);
             for (tool, disabled) in [

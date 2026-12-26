@@ -355,7 +355,7 @@ impl Encoder {
         }
         // In this range the shortest digits are the plain decimal PHP writes.
         if (1e-4..1e15).contains(&float.abs()) {
-            let mut buffer = ryu::Buffer::new();
+            let mut buffer = zmij::Buffer::new();
             let written = buffer.format_finite(float).as_bytes();
             let kept = if self.flags & PRESERVE_ZERO_FRACTION == 0 {
                 written.strip_suffix(b".0").unwrap_or(written)

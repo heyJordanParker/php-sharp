@@ -406,8 +406,7 @@ impl TestCommand {
     pub fn execute(self, mut configuration: Configuration, color_choice: ColorChoice) -> Result<ExitCode, Error> {
         let root: PathBuf = configuration.source.workspace.clone();
         // The tests are sources of `sharp test` alone, as only `cargo test` builds a crate's tests.
-        let tests = std::mem::take(&mut configuration.test_paths);
-        configuration.source.paths.extend(tests);
+        configuration.include_tests();
         if self.no_run {
             return Ok(BuildCommand::default().execute(configuration, color_choice)?.exit_code);
         }

@@ -221,8 +221,7 @@ struct Outcome {
 impl ConvertCommand {
     pub fn execute(self, configuration: Configuration, color_choice: ColorChoice) -> Result<CommandOutcome, Error> {
         let mut configuration = configuration;
-        let tests = std::mem::take(&mut configuration.test_paths);
-        configuration.source.paths.extend(tests);
+        configuration.include_tests();
 
         Ok(self.run(configuration, color_choice)?.0.into())
     }
