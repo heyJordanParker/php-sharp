@@ -7,8 +7,10 @@
 // It runs on macOS and Linux.
 
 const WORKERS = 6;
-const RUN_SECONDS = 230;
+const RUN_SECONDS = 90;
 const TEST_SECONDS = 20;
+const WAIT_SECONDS = 200;
+const XCPU = 24;
 const TEST_KIBIBYTES = 8_000_000;
 
 $root = dirname(__DIR__, 2);
@@ -183,7 +185,9 @@ $begin = function (int $worker, string $test, string $text, string $section) use
     file_put_contents("$cwd/zc.php", section($text, $section));
     $streams = [1 => ['file', "$build/$worker/printed", 'w'], 2 => ['file', "$build/$worker/said", 'w']];
     // Some tests take all the memory they can, so each gets 8 GB of address space, where the system caps it.
-    $capped = ['sh', '-c', 'ulimit -v ' . TEST_KIBIBYTES . ' 2>/dev/null; exec "$@"', 'sh', $host];
+    // It works for at most its processor seconds, however busy the machine is.
+    $limits = 'ulimit -v ' . TEST_KIBIBYTES . ' 2>/dev/null; ulimit -S -t ' . TEST_SECONDS . ';';
+    $capped = ['sh', '-c', $limits . ' exec "$@"', 'sh', $host];
     $command = [...$capped, ...($section === 'FILE' ? arguments($text) : [])];
     $process = proc_open($command, $streams, $pipes, $cwd, environment($text));
 
@@ -204,12 +208,12 @@ while ($running !== [] || ($left !== [] && $in_time())) {
     }
     foreach ($running as $worker => [$process, $test, $text, $began, $section]) {
         $state = proc_get_status($process);
-        if ($state['running'] && hrtime(true) - $began <= TEST_SECONDS * 1e9) {
+        if ($state['running'] && hrtime(true) - $began <= WAIT_SECONDS * 1e9) {
             continue;
         }
         if ($state['running']) {
             proc_terminate($process, 9);
-            $note('crash', $test, $section === 'FILE' ? 'hangs' : 'SKIPIF hangs');
+            $note('waits', $test, ($section === 'FILE' ? '' : 'SKIPIF ') . 'ran past ' . WAIT_SECONDS . ' seconds');
         } elseif ($section === 'SKIPIF') {
             proc_close($process);
             $printed = ltrim(file_get_contents("$build/$worker/printed"));
@@ -227,7 +231,9 @@ while ($running !== [] || ($left !== [] && $in_time())) {
             $status = $state['signaled'] ? -$state['termsig'] : $state['exitcode'];
             // A test expects the name run-tests.php gives its file.
             $printed = str_replace('/zc.php', '/' . basename($test, '.phpt') . '.php', $printed);
-            [$kind, $why] = judged($text, $printed, $said, $status);
+            [$kind, $why] = $status === -XCPU
+                ? ['crash', 'works past ' . TEST_SECONDS . ' processor seconds']
+                : judged($text, $printed, $said, $status);
             $note($kind, $test, $why);
         }
         proc_close($process);

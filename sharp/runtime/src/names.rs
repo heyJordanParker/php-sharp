@@ -12,6 +12,7 @@ use std::sync::LazyLock;
 use std::sync::PoisonError;
 use std::sync::RwLock;
 
+use crate::class_constants::CLASS_CONSTANTS;
 use crate::classes::append_iterator;
 use crate::classes::array_object;
 use crate::classes::caching_iterator;
@@ -306,6 +307,11 @@ pub(crate) struct BuiltIn {
     pub(crate) statics: &'static [(&'static [u8], Call)],
 }
 
+/// Gives the value of a built-in class's constant, which is what it was declared with.
+unsafe extern "C" fn constant_value(context: *const c_void, _: *const Words, _: usize) -> Words {
+    Words::new(Mixed::Int(i64::try_from(context.addr()).unwrap_or_default()))
+}
+
 static NAMES: LazyLock<RwLock<Names>> = LazyLock::new(|| {
     let mut names = Names::default();
     names.declare_built_in(&reflection_class::CLASS);
@@ -431,6 +437,8 @@ static NAMES: LazyLock<RwLock<Names>> = LazyLock::new(|| {
     names.declare_built_in(&fiber::CLASS);
     names.declare_built_in(&weak_map::CLASS);
     names.declare_built_in(&weak_reference::CLASS);
+
+    names.declare_built_in_constants();
 
     RwLock::new(names)
 });
@@ -951,6 +959,24 @@ impl Names {
         let methods = class.methods.iter().map(|method| (method, true));
         for (&(name, call), instance) in methods.chain(class.statics.iter().map(|method| (method, false))) {
             self.declare_built_in_method(class.name, name, call, instance);
+        }
+    }
+
+    /// Declares each built-in class's constants, once the classes are declared.
+    fn declare_built_in_constants(&mut self) {
+        for &(classes, constants) in CLASS_CONSTANTS {
+            for class in classes {
+                let Some(held) = self.classes.get_mut(&folded(class)) else {
+                    continue;
+                };
+                for &(name, value) in constants {
+                    let context = std::ptr::without_provenance(usize::try_from(value).unwrap_or_default());
+                    let callable = Callable { call: constant_value, context };
+                    let (visibility, declared_by) = (Visibility::Public, classes[0].to_vec());
+                    let constant = Constant { visibility, declared_by, case: false, callable };
+                    held.constants.insert(name.to_vec(), constant);
+                }
+            }
         }
     }
 

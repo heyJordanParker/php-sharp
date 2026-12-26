@@ -4969,6 +4969,56 @@ fn fix_moves_a_test_a_law_proves_into_a_law_beside_its_class() {
     assert!(output.status.success(), "{}", printed(&output));
 }
 
+/// An app whose class takes an effect class by its own name, and a test of it whose module is `binding`.
+fn stamps_project(binding: &str) -> tempfile::TempDir {
+    let tests = format!(
+        "namespace App.Access;\n\nimport Sharp.Testing.Expect;\nimport Sharp.Testing.Test;\n\n{binding}\npublic class ReportTests\n{{\n    public ReportTests(private Report report {{ get; }}) {{}}\n\n    [Test]\n    public void countsItsStamps()\n    {{\n        Expect.that(this.report.total() == 1);\n    }}\n}}\n"
+    );
+
+    lawful_project(&[
+        ("composer.json", CODES_COMPOSER),
+        (
+            "app/Access/Marks.sharp",
+            "namespace App.Access;\n\ninternal effect abstract class Marks\n{\n    internal abstract int count() readonly;\n}\n",
+        ),
+        (
+            "app/Access/Stamps.sharp",
+            "namespace App.Access;\n\ninternal effect class Stamps : Marks\n{\n    internal override int count() readonly => 1;\n}\n",
+        ),
+        (
+            "app/Access/Report.sharp",
+            "namespace App.Access;\n\ninternal class Report\n{\n    public Report(private Stamps stamps { get; }) {}\n\n    internal int total() readonly => this.stamps.count();\n}\n",
+        ),
+        (
+            "app/Access/Module.sharp",
+            "namespace App.Access;\n\nmodule\n{\n    scoped Stamps = Stamps;\n    scoped Report = Report;\n}\n",
+        ),
+        ("tests/ReportTests.sharp", &tests),
+    ])
+}
+
+#[test]
+fn compile_accepts_a_test_that_binds_a_real_effect_by_its_class_name() {
+    let directory = stamps_project("module : App.Access\n{\n    scoped Stamps = Stamps;\n}\n");
+
+    let output = compile_tests(directory.path());
+
+    assert!(output.status.success(), "{}", printed(&output));
+}
+
+#[test]
+fn compile_names_the_real_effect_to_bind_and_refuses_a_replaced_class_that_is_no_effect() {
+    let unbound = compile_tests(stamps_project("module : App.Access\n{\n}\n").path());
+    let replaced = compile_tests(
+        stamps_project("module : App.Access\n{\n    scoped Stamps = Stamps;\n    scoped Report = Report;\n}\n").path(),
+    );
+
+    let (unbound, replaced) = (printed(&unbound), printed(&replaced));
+    assert!(unbound.contains("Bind `Stamps` in the test module to test against the real one."), "{unbound}");
+    assert!(replaced.contains("test-replaces-non-effect"), "{replaced}");
+    assert!(replaced.contains("Stamps"), "{replaced}");
+}
+
 #[test]
 fn compile_accepts_a_test_of_plain_php() {
     let tests = "namespace Tests;\n\nimport App.Access.Format;\nimport Sharp.Testing.Expect;\nimport Sharp.Testing.Test;\n\npublic class CodesTests\n{\n    [Test]\n    public void formats()\n    {\n        Expect.that(Format.double(7) == 14);\n    }\n}\n";
