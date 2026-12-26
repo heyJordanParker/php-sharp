@@ -42,17 +42,16 @@ public class Method
     private lazy List<Parameter> parameterList => Internal.parameters(this.readOn, this.name);
 
     public List<Class<Any?>> typeParameters() =>
-        Internal.methodTypeParameters(this.declaringClass, this.name)
-            .map((string parameter) => ClassMembers.classValue(parameter));
+        Internal.methodTypeParameters(this.declaringClass, this.name).map(
+            (string parameter) => ClassMembers.classValue(parameter),
+        );
 
     public Method makeGenericMethod(List<Class<Any?>> arguments) =>
-        new Method(
-            this.readOn,
+        new Method(this.readOn, this.declaringClass, this.name, Internal.makeGenericMethod(
             this.declaringClass,
             this.name,
-            Internal.makeGenericMethod(this.declaringClass, this.name, arguments)
-                .map((string type) => ClassMembers.classValue(type)),
-        );
+            arguments,
+        ).map((string type) => ClassMembers.classValue(type)));
 
     public TFunction createDelegate<TFunction>() =>
         Internal.createDelegate(this.readOn, this.declaringClass, this.name, typeof(TFunction), this.typeArguments);
