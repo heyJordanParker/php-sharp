@@ -5266,3 +5266,17 @@ fn a_text_declares_a_class_as_its_statement_runs() -> Result<(), Box<dyn std::er
 
     Ok(())
 }
+
+#[test]
+fn a_text_declares_a_function_as_its_statement_runs() -> Result<(), Box<dyn std::error::Error>> {
+    let file = std::env::temp_dir().join("sharp-interpret-inner.php");
+    let text = "<?php function outer_one() { function inner_one($n) { return __FUNCTION__ . $n; } } \
+        echo function_exists('inner_one') ? 'early ' : ''; outer_one(); echo inner_one(7); \
+        if (true) { function chosen_one() { return ' c'; } } echo chosen_one();";
+    std::fs::write(&file, text)?;
+    let mut output = Vec::new();
+    mago_native::eval::include(&file, false, &mut output)?;
+    assert_eq!(String::from_utf8(output)?, "inner_one7 c");
+
+    Ok(())
+}

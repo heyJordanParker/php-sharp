@@ -17,6 +17,7 @@ use mago_syntax::cst::ClassLikeMemberSelector;
 use mago_syntax::cst::EnumCase;
 use mago_syntax::cst::EnumCaseItem;
 use mago_syntax::cst::Expression;
+use mago_syntax::cst::Function;
 use mago_syntax::cst::FunctionLikeParameterList;
 use mago_syntax::cst::Hint;
 use mago_syntax::cst::Instantiation;
@@ -68,6 +69,20 @@ fn find_nested<'program>(
     nested
 }
 
+fn declaring(at: usize) -> mir::Statement {
+    let at = mir::Expression::Int(i64::try_from(at).unwrap_or(i64::MAX));
+    let passed = vec![super::boxed(mir::Type::Int, at)];
+
+    mir::Statement::Evaluate(mir::Expression::Runtime("sharp_declare", mir::Type::Mixed, passed))
+}
+
+fn find_functions_within<'program>(node: Node<'program, 'program>, found: &mut Vec<&'program Function<'program>>) {
+    if let Node::Function(function) = node {
+        found.push(function);
+    }
+    node.visit_children(&mut |child| find_functions_within(child, found));
+}
+
 pub type Made = (mir::ClassId, Option<mir::FunctionId>, Vec<u8>, Vec<Vec<u8>>);
 
 const GLOBALS: &[u8] = b"$GLOBALS";
@@ -90,6 +105,8 @@ pub struct Script {
     pub caught: Vec<Vec<u8>>,
     /// The classes written inside a block or a function, each declared as its statement runs.
     pub later: Vec<mir::ClassId>,
+    /// The functions written there, by name, each declared the same way. Their numbers follow the classes'.
+    pub later_functions: Vec<(Vec<u8>, mir::FunctionId)>,
 }
 
 /// One step of a chain of entries and properties.
@@ -266,7 +283,9 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
         lambdas: Vec::new(),
         free: Vec::new(),
         later: nested,
+        later_functions: Vec::new(),
     };
+    front.find_functions_within(statements)?;
     let mut body = Body { returns: Some((mir::Type::Mixed, None)), ..Body::default() };
     let mut written = Vec::new();
     declare_assigned(&mut body, statements);
@@ -292,8 +311,12 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
     let parameters = body.locals.len();
     let mut script = scripted(name.as_bytes(), parameters, body, written, end);
     script.parameters = 0;
-    let declared = front.functions.clone().into_iter();
+    let top_functions = front.functions.len() - front.later_functions.len();
+    let declared = front.functions.clone().into_iter().take(top_functions);
     let declared = declared.map(|held| (held.name.value.to_vec(), front.function_of(top, held.name.value))).collect();
+    let later_functions = front.later_functions.clone().into_iter();
+    let later_functions =
+        later_functions.map(|held| (held.name.value.to_vec(), front.function_of(top, held.name.value))).collect();
     // Code outside the text calls its classes by name, so each method is written whether or not the text calls it.
     let (mut made, mut methods) = (Vec::new(), Vec::new());
     for class in 0..top {
@@ -320,10 +343,10 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
 
     let interfaces = front.interfaces().filter(|held| !held.name.is_empty());
     let interfaces = interfaces.map(|held| (held.name, held.above)).collect();
-    Ok(Script { classes, functions, declared, made, interfaces, methods, variables, caught, later })
+    Ok(Script { classes, functions, declared, made, interfaces, methods, variables, caught, later, later_functions })
 }
 
-impl Front<'_> {
+impl<'program> Front<'program> {
     /// Whether the property starts as null: a text's, with no default, held as a value of any type. PHP throws where one
     /// with a type is read before it is set, and a text reads null there.
     pub(super) fn starts_null(&self, property: &Field<'_>) -> bool {
@@ -368,15 +391,41 @@ impl Front<'_> {
         Some((fields, held.collect(), properties))
     }
 
+    /// Adds each function written anywhere but at the file's top to the functions, after those at the top.
+    fn find_functions_within(&mut self, statements: &'program [Statement<'program>]) -> Result<(), Unsupported> {
+        let mut within = Vec::new();
+        for statement in statements {
+            find_functions_within(Node::Statement(statement), &mut within);
+        }
+        for function in within {
+            if self
+                .functions
+                .iter()
+                .any(|held| held.name.value == function.name.value && held.span() == function.span())
+            {
+                continue;
+            }
+            if self.functions.iter().any(|held| held.name.value.eq_ignore_ascii_case(function.name.value)) {
+                return self.refuse(function, "A function declared in two places");
+            }
+            self.functions.push(function);
+            self.later_functions.push(function);
+        }
+
+        Ok(())
+    }
+
+    /// Declares the function written inside a block or a function, as its statement runs.
+    pub(super) fn declare_function_now(&self, node: &Function<'_>) -> Option<mir::Statement> {
+        let at = self.later_functions.iter().position(|held| held.span() == node.span())?;
+
+        Some(declaring(self.later.len() + at))
+    }
+
     /// Declares the class written inside a block or a function, as its statement runs.
     pub(super) fn declare_now(&self, node: &Class<'_>) -> Option<mir::Statement> {
         let written = |class: &usize| self.classes[*class].class.is_some_and(|held| held.left_brace == node.left_brace);
-        let at = self.later.iter().position(written)?;
-        let at = mir::Expression::Int(i64::try_from(at).unwrap_or(i64::MAX));
-        let passed = vec![super::boxed(mir::Type::Int, at)];
-        let declare = mir::Expression::Runtime("sharp_declare", mir::Type::Mixed, passed);
-
-        Some(mir::Statement::Evaluate(declare))
+        self.later.iter().position(written).map(declaring)
     }
 
     /// Writes what each method of a class the text declares runs.
@@ -558,8 +607,9 @@ impl Front<'_> {
         name: &[u8],
         arguments: &[&Expression<'_>],
     ) -> Result<Option<(mir::Expression, mir::Type)>, Unsupported> {
-        let Some(function) = self.functions.iter().copied().find(|one| one.name.value.eq_ignore_ascii_case(name))
-        else {
+        let at_top = self.functions.len() - self.later_functions.len();
+        let mut declared = self.functions.iter().copied().take(at_top);
+        let Some(function) = declared.find(|one| one.name.value.eq_ignore_ascii_case(name)) else {
             return Ok(None);
         };
         let parameters = &function.parameter_list.parameters;

@@ -175,7 +175,8 @@ fn visibility_of(number: u8) -> Visibility {
 
 fn prepare(script: Script) -> Result<Rc<Prepared>, String> {
     library::declare();
-    let Script { classes, functions, declared, made, interfaces, methods, variables, caught, later } = script;
+    let Script { classes, functions, declared, made, interfaces, methods, variables, caught, later, later_functions } =
+        script;
     let program = Program { classes, functions, main: FunctionId(0), facts: Vec::new() };
     let mut prepared = Prepared::new(&program)?;
     prepared.binds(&program, variables)?;
@@ -201,11 +202,38 @@ fn prepare(script: Script) -> Result<Rc<Prepared>, String> {
     let prepared = Rc::new(prepared);
     declare(&prepared, declared);
     declare_classes(&prepared, &program, made, methods);
-    if !later.is_empty() {
-        prepared.declares(declared_later(Rc::clone(&prepared), program, later, then, then_methods));
+    if !later.is_empty() || !later_functions.is_empty() {
+        let classes = declared_later(Rc::clone(&prepared), program, later, then, then_methods);
+        prepared.declares(declared_functions(Rc::clone(&prepared), later_functions, classes));
     }
 
     Ok(prepared)
+}
+
+/// What declares each function written inside another statement, whose numbers follow those of `classes`.
+fn declared_functions(
+    prepared: Rc<Prepared>,
+    functions: Vec<(Vec<u8>, FunctionId)>,
+    (count, classes): (usize, crate::interpret::Later),
+) -> crate::interpret::Later {
+    let declared = RefCell::new(HashSet::default());
+
+    Box::new(move |at| {
+        let Some(function) = at.checked_sub(count) else {
+            return classes(at);
+        };
+        let (name, id) = functions.get(function)?;
+        if !declared.borrow_mut().insert(function) {
+            let shown = String::from_utf8_lossy(name);
+            let message = format!("Cannot redeclare function {shown}()");
+            assert!(names::raise(b"error", &message), "{message}");
+
+            return None;
+        }
+        declare(&prepared, vec![(name.clone(), *id)]);
+
+        None
+    })
 }
 
 /// What declares each class of `later` when its statement runs.
@@ -215,10 +243,11 @@ fn declared_later(
     later: Vec<mir::ClassId>,
     made: Vec<Made>,
     methods: Vec<Declaring>,
-) -> crate::interpret::Later {
+) -> (usize, crate::interpret::Later) {
+    let count = later.len();
     let declared = RefCell::new(HashSet::default());
 
-    Box::new(move |at| {
+    let declare: crate::interpret::Later = Box::new(move |at| {
         let class = *later.get(at)?;
         let held = program.classes.get(class.0)?;
         let (_, _, parent, above) = made.iter().find(|one| one.0 == class)?;
@@ -236,7 +265,9 @@ fn declared_later(
         declare_classes(&prepared, &program, own, written);
 
         Some((class.0, identity))
-    })
+    });
+
+    (count, declare)
 }
 
 fn declare_classes(prepared: &Rc<Prepared>, program: &Program, made: Vec<Made>, methods: Vec<Declaring>) {
