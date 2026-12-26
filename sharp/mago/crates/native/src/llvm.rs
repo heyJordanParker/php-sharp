@@ -862,7 +862,7 @@ fn literal_table<'context>(
 fn declare<'context>(
     context: &'context Context,
     module: &Module<'context>,
-    function: &mir::Function,
+    function: &Function,
 ) -> FunctionValue<'context> {
     let name = String::from_utf8_lossy(&function.name);
     let parameters: Vec<BasicMetadataTypeEnum<'context>> =
@@ -883,7 +883,7 @@ fn declare<'context>(
 struct Copies<'context, 'program> {
     context: &'context Context,
     module: &'program Module<'context>,
-    functions: &'program [mir::Function],
+    functions: &'program [Function],
     /// The copy of each function that code asked for.
     written: Vec<Cell<Option<FunctionValue<'context>>>>,
     /// The copies with no body yet.
