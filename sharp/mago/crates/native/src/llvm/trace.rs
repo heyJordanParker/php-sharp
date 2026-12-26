@@ -144,11 +144,7 @@ impl<'context> Traces<'context> {
             };
             let mut rows: Vec<StructValue<'context>> = Vec::new();
             let mut last = None;
-            if name == "Calls::traced" {
-                eprintln!("IR {}", module.print_to_string().to_string());
-            }
             for (offset, levels) in code.rows(*start, *length)? {
-                eprintln!("ROW {name} {offset} {levels:?}");
                 // The outermost first, as each inner site names the one around it.
                 let mut outer = 0;
                 for (function, line) in levels.into_iter().rev() {
@@ -170,7 +166,6 @@ impl<'context> Traces<'context> {
                         sites.len() as u64
                     });
                 }
-                // A row's site is its index, and past the sites where its code is of no listed function.
                 if last != Some(outer) {
                     last = Some(outer);
                     let held = [number(offset).into(), number(outer).into()];

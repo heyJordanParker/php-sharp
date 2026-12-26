@@ -22,7 +22,7 @@ struct Function {
     count: u64,
 }
 
-/// The code from `offset` to the next row is of the site.
+/// The code from `offset` to the next row is of the site, a site's index and 1, or of no listed function at 0.
 #[repr(C)]
 struct Row {
     offset: u64,
@@ -135,7 +135,7 @@ impl Traced {
         // SAFETY: a function holds `count` rows.
         let rows = unsafe { std::slice::from_raw_parts(function.rows, function.count as usize) };
         let after = rows.partition_point(|row| row.offset <= offset);
-        let mut next = after.checked_sub(1).and_then(|at| rows.get(at)).map(|row| row.site + 1);
+        let mut next = after.checked_sub(1).and_then(|at| rows.get(at)).map(|row| row.site);
         while let Some(site) = next.and_then(|at| at.checked_sub(1)).and_then(|at| self.sites.get(at as usize)) {
             // SAFETY: a site's name points at its bytes, a constant of the executable.
             let name = unsafe { std::slice::from_raw_parts(site.name, site.name_length as usize) };
