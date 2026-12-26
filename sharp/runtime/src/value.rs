@@ -204,7 +204,7 @@ impl Table {
     where
         T: 'static,
     {
-        Self { free: Object::<Numbered<T>>::free, visit: None, numbered: 1 }
+        Self { free: Object::<Numbered<T>>::free, visit: None, numbered: 1, json: None, value: 0 }
     }
 }
 
