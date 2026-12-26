@@ -157,6 +157,7 @@ mod text {
     use crate::mbstring;
     use crate::mixed::Mixed;
     use crate::network;
+    use crate::number;
     use crate::pack;
     use crate::pcre;
     use crate::string;
