@@ -26,7 +26,7 @@ An agent saves a test that returns the wrong type while `sharp build --watch` ru
 
 ## Why
 
-An agent sees the errors and the failed tests of its save by itself, a moment after it.
+An agent sees the errors and the failed tests of its save without starting anything, and a checker gets each save's errors from one running command.
 
 ## Goal
 
@@ -34,7 +34,7 @@ An agent sees the errors and the failed tests of its save by itself, a moment af
 
 ## Current state
 
-The agent runs `sharp test` by hand after each save. A checker program starts `sharp test --no-run` anew for each save.
+The agent, or its checker, starts `sharp test` anew after each save.
 
 ## Solution
 
@@ -50,7 +50,7 @@ The agent runs `sharp test` by hand after each save. A checker program starts `s
 | The tests can run on each save | yes | no | no |
 | A name an agent knows from Bun | yes | no | no |
 
-B and C fail on their own definition: a build with tests in it is what `sharp test --no-run` is today.
+A build with tests in it is what `sharp test --no-run` is today, so B and C add a second way.
 
 ## User's perspective
 
@@ -74,13 +74,38 @@ failed TillTest.aSaleAddsItsPrice (2 ms)
 Watching for changes. Press Ctrl+C to stop.
 ```
 
-The failed test is fixed with the next save, and the watch runs it again, as `sharp test` does.
-
 - `--watch` is copied from `bun test --watch`. Its two lines are the ones `sharp build --watch` prints today.
-- A save while the tests run starts the next run once they end. Bun stops the run and starts anew. PHP# lets it end, because the tests that passed in it are then not run again.
+- Bun stops a run when a save comes, and starts anew. PHP# lets it end first, because the tests that passed in it are then not run again.
 - With `--no-run` the watch prints what `sharp test --no-run` prints.
 
 The language owner has not asked for this option, so it is his to approve.
+
+### A checker reads the errors of one save
+
+The web app's checker starts the watch once, with both outputs in one pipe, and keeps it. An agent saves a test whose method now returns `int`, and the pipe gives:
+
+```text
+ INFO tests/StepTests.sharp changed.
+error: ...
+error: found 1 issues: 1 error(s)
+ INFO Watching for changes. Press Ctrl+C to stop.
+```
+
+- **A round** is every line from a "changed." line to the next "Watching for changes." line. The first round starts with the program. The command of a round ends before the watch prints its last line, so the errors of a round always stand inside it.
+- **Whose save it covers:** a round reads every file saved before its "changed." line. So an agent's save is answered by the first round that began after it.
+- **Its result:** "No issues found." or "error: found", which are the last words of `sharp test --no-run` today.
+
+The checker's own unfinished change already reads `sharp build --watch` this way: `watchReader` cuts the rounds at these two lines, and `roundCovers` compares a round's start with the save's time. So PHP# needs no second output for programs.
+
+### How long a round takes
+
+A round takes what `sharp test --no-run` takes after the same save, and the cold start is paid once. The runs are in `measured.md`.
+
+- **The web app, on 0.24.223:** 46.7 s, nearly all of it the walk of what each test reaches. A watch alone doesn't end that wait.
+- **With the walk's design built,** on 2,000 classes and 40 tests that reach them all: 0.29 to 0.39 s, and 0.30 s for the save that breaks a test.
+- **The large test project, on 0.24.224:** 3.3 to 3.7 processor seconds. The save's own design brings that down.
+
+The web app measures its round on the build that has the walk's design too, before its checker moves.
 
 ```diff
 + ## Run the tests on each save
@@ -102,18 +127,18 @@ flowchart TB
   t -->|which paths to follow| watch
 ```
 
-**The fault:** the watch always runs `sharp build` and always reads that command's record. It now runs the command it belongs to, and follows that command's record. A build with tests and one without already keep a record each, under a name worked out from their settings.
+**The fault:** the watch always runs `sharp build` and reads that command's record. It now runs the command it belongs to, and follows that one's record. A build with tests and one without already keep a record each.
 
-**The settings of a test build** are made in one place, which `sharp test` and its watch both call: the tests are added, and `vendor` is read when tests run. The watch makes them again after a change to `sharp.toml`. Otherwise it would read the record of another build.
+**The settings of a test build** are made in one place, which `sharp test` and its watch both call. The watch makes them again after a change to `sharp.toml`, or it would read the record of another build.
 
-**The order of a round** is the same for all three: run the command, read its record, wait for a change. A run whose tests fail ends as a run whose tests pass, so the watch goes on.
+**A round** is the same for all three: run the command, read its record, wait for a change. The watch goes on after a failed test.
 
 The five questions:
 
 1. Yes, Bun's `bun test --watch`. Letting a run end is the one deviation, and its reason stands under UX.
 2. Yes. Which tests run still copies Bazel, and how they report still copies .NET's test platform.
 3. One fact, what the last run of this command read. That command's record holds it.
-4. Yes. Both kinds of build keep a record, and the watch already runs its command as a program of its own.
+4. Yes. Both kinds of build keep a record already.
 5. Yes. One option, and `sharp test` decides which tests run.
 
 No decision is added.
@@ -246,6 +271,7 @@ Unchanged.
 
 Decisions: none.
 Designs:
+- [a-test-walk-costs-what-it-reaches](../a-test-walk-costs-what-it-reaches/design.md) takes the time out of a round that the web app waits for today. The checker moves once both are released.
 - [an-idle-watch-costs-nothing](../an-idle-watch-costs-nothing/design.md) changes how a watch learns of a save. Either can ship first.
 - [a-command-reads-as-in-bun](../a-command-reads-as-in-bun/design.md) keeps `sharp test` and its options. This adds the one Bun has too.
 - [tests-an-edit-reaches](../tests-an-edit-reaches/design.md) picks the tests of each round.
@@ -265,8 +291,11 @@ None.
 ## Done when
 
 1. Verification 1 runs in `sharp/mago/tests/sharp_command.rs` and passes. On 0.24.223 `sharp test --watch` is an unknown option.
-2. The web app's checker runs on `sharp test --no-run --watch`, and a wrong return type in a test reaches the agent from it.
+2. A program that reads the pipe of `sharp test --no-run --watch` gets two saves, a broken test and its repair, each as one round with its own result. A test in the same file shows it.
+3. On the 2,000 classes with 40 tests, a round takes at most 0.05 s more than `sharp test --no-run` after the same save, the median of five.
+4. The web app's checker runs on `sharp test --no-run --watch`, and a wrong return type in a test reaches the agent from it.
 
 ## Revisions
 
+2. Shows how the web app's checker gets the errors of one agent's save, and how long a round takes. The first showed only a person at a terminal, and invented a time.
 1. First version.
