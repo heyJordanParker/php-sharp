@@ -677,6 +677,10 @@ impl Translator<'_, '_> {
         let constructor_name = if fields.iter().any(|field| field.name == b"mk") { "make" } else { "mk" };
         let nests: Vec<bool> = held.iter().skip(usize::from(parent.is_some())).map(Held::nests).collect();
         let _ = (equality(&mut body, name.span, &lean, &[(constructor_name.to_owned(), held)]), &lines);
+        if let (Some(parent), Some((name, r#type))) = (parent, &parent_field) {
+            let _ = parent;
+            selectors.insert(0, format!("({} {type})", names::member(&lean, name.as_bytes())));
+        }
         lines = vec![format!("(declare-datatype {lean} ((«mk».{lean} {})))", selectors.join(" "))];
         let coercions = self.coercions(&mut body, &lean, self.own_parents(full, inheritance));
         self.declare_type(body, (lean.clone(), Role::Structure), name.span, lines, coercions);

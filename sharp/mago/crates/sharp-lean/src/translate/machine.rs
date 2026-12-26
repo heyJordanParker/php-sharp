@@ -116,6 +116,9 @@ impl Translator<'_, '_> {
             let mut body = Body::new(self.checked, self.reach, full, short.to_owned());
             let mut uses = vec![self.own_use(&claim, short.to_owned())];
             let mut closes = Vec::new();
+            for (held, _) in &machine.invariants {
+                uses.push(self.own_use(&claim_of(&names::member(lean, held.name.value)), short.to_owned()));
+            }
             let given = machine.constructor(case.as_bytes());
             let mut ask = |from: Option<&[u8]>, method: &Method, call: &str| {
                 let mut lines = Vec::new();
@@ -134,6 +137,17 @@ impl Translator<'_, '_> {
                     let r#type =
                         parameter.hint.as_ref().map_or_else(|| "Unit".to_owned(), |hint| body.r#type(hint));
                     lines.push(format!("(declare-const {value} {type})"));
+                    if let Some(valid) = body.valid(parameter.hint.as_ref(), &value) {
+                        lines.push(format!("(assert {valid})"));
+                    }
+                    let cases = self.held_cases(&machine, parameter.hint.as_ref());
+                    for (held, held_case) in &machine.invariants {
+                        if cases.contains(held_case) {
+                            let test = machine.constructor(held_case.as_bytes());
+                            let held_claim = claim_of(&names::member(lean, held.name.value));
+                            lines.push(format!("(assert (=> ((_ is {test}) {value}) (= ({held_claim} {value}) (ok true))))"));
+                        }
+                    }
                     arguments.push(value);
                 }
                 let made = if arguments.is_empty() {

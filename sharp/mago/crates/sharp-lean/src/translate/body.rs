@@ -760,7 +760,16 @@ impl<'body, 'program> Body<'body, 'program> {
         if r#type.types.iter().all(TAtomic::is_null) {
             return NULL.to_owned();
         }
-        let held = if is_map_type(r#type) {
+        let class_string = r#type
+            .types
+            .iter()
+            .find(|atomic| matches!(atomic, TAtomic::Scalar(TScalar::ClassLikeString(_))));
+        let held = if let Some(atomic) = class_string {
+            match self.class_value_family(&TUnion::from_atomic(atomic.clone())) {
+                Some(family) => names::member(&names::full_name(self.reached_name(family).as_bytes()), b"$Class"),
+                None => CLASS_VALUE.to_owned(),
+            }
+        } else if is_map_type(r#type) {
             let (key, value) = map_types(r#type);
             format!("(Map {} {})", self.sort_of(&key), self.sort_of(&value))
         } else {
