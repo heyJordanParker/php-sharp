@@ -716,12 +716,10 @@ impl HeldCase {
     /// The premises a law states of its parameter `value` of the case: the case's constructor built it from its fields,
     /// `∀ «paid.cents», «paid» = Shop.Order.Paid «paid.cents»`, and it keeps each invariant of the case.
     pub(super) fn premises(&self, value: &str) -> Vec<String> {
-        let built = match self.fields.as_slice() {
-            [] => format!("{value} = {}", self.constructor),
-            fields => format!("∀ {}, {value} = {} {}", fields.join(" "), self.constructor, fields.join(" ")),
-        };
-
-        std::iter::once(built).chain(self.invariants.iter().map(|claim| format!("holds ({claim} {value})"))).collect()
+        let built = smt::is(value, &format!("({})", self.constructor));
+        std::iter::once(built)
+            .chain(self.invariants.iter().map(|claim| smt::holds(&format!("({claim} {value})"), false)))
+            .collect()
     }
 }
 

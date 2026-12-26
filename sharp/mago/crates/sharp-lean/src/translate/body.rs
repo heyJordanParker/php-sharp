@@ -851,7 +851,13 @@ impl<'body, 'program> Body<'body, 'program> {
                 let list = self.value(access.array);
                 let index = self.value(access.index);
 
-                self.bind(format!("int.read {list} {index}"))
+                let sort = self.sort.clone();
+                let read = format!(
+                    "(ite (and (<= 0 {index}) (< {index} (seq.len {list}))) (ok (seq.nth {list} {index})) \
+                     (as thrown (Res {sort})))"
+                );
+
+                self.bind(read)
             }
             // Spec section 12: a `Map` read gives the value of an equal key, or null.
             Expression::ArrayAccess(access) if self.is_map(access.array) => {
@@ -1238,7 +1244,7 @@ impl<'body, 'program> Body<'body, 'program> {
         let reach = self.reach;
         let implementers = reach.implementers(interface).unwrap_or_default();
         if implementers.is_empty() {
-            return format!("({lhs} == {rhs})");
+            return format!("(= {lhs} {rhs})");
         }
 
         let lean = names::full_name(self.reached_name(interface).as_bytes());
@@ -1293,7 +1299,10 @@ impl<'body, 'program> Body<'body, 'program> {
     ) -> String {
         let (held, absent) = match nullable {
             (false, false) => return compare(self, (lhs, rhs)),
-            (true, true) => (format!("(and ((_ is some) {lhs}) ((_ is some) {rhs}))"), format!("(and ((_ is none) {lhs}) ((_ is none) {rhs}))")),
+            (true, true) => (
+                format!("(and ((_ is some) {lhs}) ((_ is some) {rhs}))"),
+                smt::pure(&format!("(and ((_ is none) {lhs}) ((_ is none) {rhs}))")),
+            ),
             (true, false) => (format!("((_ is some) {lhs})"), smt::pure("false")),
             (false, true) => (format!("((_ is some) {rhs})"), smt::pure("false")),
         };
@@ -2287,7 +2296,7 @@ impl<'body, 'program> Body<'body, 'program> {
         }
         for constructor in self.constructors(r#enum) {
             if alternatives.iter().all(|(pattern, _)| *pattern != constructor) {
-                alternatives.push((constructor, Choice::Branch(vec!["pure default".to_owned()])));
+                alternatives.push((constructor, Choice::Branch(vec![smt::THROW.to_owned()])));
             }
         }
 
@@ -3482,12 +3491,12 @@ pub(crate) fn indented(lines: &[String], by: usize) -> impl Iterator<Item = Stri
 
 /// The Lean type of a class value of a type no family names, spec section 25, as `Class<Object>`: one opaque type of
 /// `Sharp/Lean/Interface.lean`, so a law holds and compares such values and knows nothing else about them.
-const CLASS_VALUE: &str = "(Interface \"Sharp.Class\")";
+const CLASS_VALUE: &str = "«Sharp».«Class»";
 
 /// The Lean type of an `Object`, and of an `Any`, spec section 25: an opaque type of `Sharp/Lean/Interface.lean`, so a
 /// law holds and compares such values and knows nothing else about them, as of a class value.
-const OBJECT_VALUE: &str = "(Interface \"Sharp.Object\")";
-const ANY_VALUE: &str = "(Interface \"Sharp.Any\")";
+const OBJECT_VALUE: &str = "«Sharp».«Object»";
+const ANY_VALUE: &str = "«Sharp».«Any»";
 
 /// Whether `r#type` is a class value and never null, spec section 25.
 fn is_class_value(r#type: &TUnion) -> bool {

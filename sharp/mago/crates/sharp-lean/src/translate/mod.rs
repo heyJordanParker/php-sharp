@@ -936,7 +936,7 @@ impl Translator<'_, '_> {
                 }
                 EnumCaseItem::Backed(item) => {
                     lines.push(format!("  | protected {}", names::identifier(name.value)));
-                    values.push((names::identifier(name.value), String::new()));
+                    values.push((name.value, body.value(item.value)));
                 }
                 EnumCaseItem::Unit(_) => lines.push(format!("  | protected {}", names::identifier(name.value))),
             }
@@ -1032,7 +1032,7 @@ impl Translator<'_, '_> {
             let domain = body.class_type(r#enum.name.span, full);
             let mut arms = Vec::new();
             for (case, value) in &values {
-                arms.push((format!("({})", names::member(&lean, case.as_bytes())), value.clone()));
+                arms.push((format!("({})", names::member(&lean, case)), value.clone()));
             }
             let key = names::member(&lean, b"value");
             let text = smt::define(&key, &format!("(value {domain})"), &r#type, &smt::chosen("value", &arms), false);
