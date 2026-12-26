@@ -8,6 +8,7 @@ use std::sync::atomic::AtomicUsize;
 
 use crate::Scalar;
 use crate::Warn;
+use crate::classes::date_time;
 use crate::cycles::Each;
 use crate::number;
 use crate::resource::Resource;
@@ -309,6 +310,7 @@ impl Mixed {
             (Mixed::Null | Mixed::Bool(_), _) | (_, Mixed::Null | Mixed::Bool(_)) => {
                 self.to_bool().cmp(&other.to_bool())
             }
+            (Mixed::Object(one), Mixed::Object(two)) if let Some(order) = date_time::compared(one, two) => order,
             (Mixed::Object(_), _) | (_, Mixed::Object(_)) => {
                 assert!(self.identical(other), "comparing an object needs its class");
 
@@ -378,7 +380,10 @@ impl Mixed {
                 }
             }
             (Mixed::Array(one), Mixed::Array(two)) => same_arrays(one, two, false),
-            (Mixed::Object(_), Mixed::Object(_)) => {
+            (Mixed::Object(one), Mixed::Object(two)) => {
+                if let Some(order) = date_time::compared(one, two) {
+                    return order == Ordering::Equal;
+                }
                 assert!(self.identical(other), "comparing two objects needs their classes' properties");
 
                 true
