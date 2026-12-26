@@ -255,8 +255,6 @@ struct Listed {
 #[derive(Default)]
 struct Class {
     declares: Declares,
-    /// What [`declare_members`] gave, which only a text's classes have so far.
-    listed: Option<Listed>,
     /// The name as the class declares it.
     name: Vec<u8>,
     /// The class it extends, or nothing.
@@ -295,6 +293,8 @@ const INTERFACES: [&str; 12] = [
 struct Names {
     functions: hashbrown::HashMap<Vec<u8>, Callable, foldhash::fast::RandomState>,
     classes: HashMap<Vec<u8>, Class>,
+    /// What [`declare_members`] gave, which only a text's classes have so far. A class is not declared by it.
+    members: HashMap<Vec<u8>, Listed>,
     /// The class whose objects hold each table, by the table's address.
     tables: HashMap<usize, Vec<u8>>,
     /// The class each other name `class_alias` gave stands for, both folded.
@@ -590,21 +590,18 @@ pub fn declare_fields(class: &[u8], fields: &[Field]) {
 /// Declares the methods and static properties of a class, an interface or a trait, in PHP's order.
 pub fn declare_members(class: &[u8], methods: Vec<Member>, statics: Vec<Member>) {
     let mut names = NAMES.write().unwrap_or_else(PoisonError::into_inner);
-    let held = names.classes.entry(folded(class)).or_default();
-    if held.name.is_empty() {
-        held.name = class.to_vec();
-    }
-    held.listed = Some(Listed { methods, statics });
+    names.members.insert(folded(class), Listed { methods, statics });
 }
 
 /// What `get_class_methods` of the class answers to code of the class `from`, or of none: nothing where the class is
 /// declared without its members, and an inner nothing where no class has the name.
 pub(crate) fn class_methods(class: &[u8], from: &[u8]) -> Option<Option<Vec<Vec<u8>>>> {
     let names = NAMES.read().unwrap_or_else(PoisonError::into_inner);
-    let Some(held) = names.classes.get(&names.named(class)) else {
+    let key = names.named(class);
+    if !names.classes.contains_key(&key) {
         return Some(None);
-    };
-    let methods = &held.listed.as_ref()?.methods;
+    }
+    let methods = &names.members.get(&key)?.methods;
     let reached = methods.iter().filter(|method| reached_by(&names, method, from));
 
     Some(Some(reached.map(|method| method.name.clone()).collect()))
@@ -636,7 +633,7 @@ pub(crate) fn declares_property(class: &[u8], name: &[u8]) -> Option<bool> {
     if held.above.iter().any(|above| above == b"closure" || above == b"Closure") {
         return Some(false);
     }
-    let statics = &held.listed.as_ref()?.statics;
+    let statics = &names.members.get(&key)?.statics;
 
     Some(statics.iter().any(|property| {
         property.name == name && (property.visibility != Visibility::Private || folded(&property.declared_by) == key)
