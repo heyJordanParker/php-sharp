@@ -68,8 +68,8 @@ RUN set -eux; \
 	fetch() { wget -q -O "$1" "$2" && echo "$3  $1" | sha256sum -c; }; \
 	fetch openssl.tar.gz https://github.com/openssl/openssl/releases/download/openssl-3.6.5/openssl-3.6.5.tar.gz \
 		a2157c2830efdec3788939b00c9b0638306d3f0bbb76dc4832ee503bb397df98; \
-	fetch curl.tar.xz https://curl.se/download/curl-8.11.1.tar.xz \
-		c7ca7db48b0909743eaef34250da02c19bc61d4f1dcedd6603f109409536ab56; \
+	fetch curl.tar.xz https://curl.se/download/curl-8.24.0.tar.xz \
+		fc2186817a3966cc99567da5d7284bcd5ed0538d654a634f666ebeeeebe4b174; \
 	mkdir openssl source; \
 	tar -xzf openssl.tar.gz -C openssl --strip-components 1; \
 	tar -xJf curl.tar.xz -C source --strip-components 1; \
