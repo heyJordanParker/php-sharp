@@ -43,11 +43,27 @@ struct Held {
     entries: RefCell<Vec<Entry>>,
     /// What a queue gives of an entry.
     flags: Cell<i64>,
+    /// Whether a comparison is running, which may not change the heap.
+    modifying: Cell<bool>,
+    /// Whether a comparison threw, which left the entries out of order.
+    corrupted: Cell<bool>,
 }
 
 impl Held {
-    /// How far above the second the first belongs.
-    fn order(&self, one: &Entry, other: &Entry) -> Ordering {
+    /// How far above the second the first belongs, as `by` says where a program's class compares them.
+    fn order(&self, one: &Entry, other: &Entry, by: Option<&Mixed>) -> Ordering {
+        let compared = |entry: &Entry| match self.kind {
+            Kind::Queue => entry.priority.clone(),
+            Kind::Min | Kind::Max => entry.data.clone(),
+        };
+        if let Some(by) = by {
+            let answer = names::call_value(by, vec![compared(one), compared(other)]);
+
+            return match answer {
+                Some(Mixed::Int(answer)) => answer.cmp(&0),
+                _ => Ordering::Equal,
+            };
+        }
         match self.kind {
             Kind::Max => one.data.compare(&other.data),
             Kind::Min => other.data.compare(&one.data),
@@ -55,41 +71,73 @@ impl Held {
         }
     }
 
+    /// The order of the entries at two places, which no borrow outlasts, so a comparison may read the heap.
+    fn order_at(&self, one: usize, other: usize, by: Option<&Mixed>) -> Ordering {
+        let entries = self.entries.borrow();
+        let (one, other) = (entries[one].clone(), entries[other].clone());
+        drop(entries);
+
+        self.order(&one, &other, by)
+    }
+
     /// `spl_ptr_heap_insert`, which sifts the entry up.
-    fn insert(&self, entry: Entry) {
-        let mut entries = self.entries.borrow_mut();
-        let mut at = entries.len();
-        entries.push(entry);
-        while at > 0 && self.order(&entries[(at - 1) / 2], &entries[at]) == Ordering::Less {
-            entries.swap(at, (at - 1) / 2);
+    fn insert(&self, entry: Entry, by: Option<&Mixed>) {
+        let mut at = self.length();
+        self.entries.borrow_mut().push(entry);
+        self.modifying.set(true);
+        while at > 0 && self.order_at((at - 1) / 2, at, by) == Ordering::Less && !crate::throw::throwing() {
+            self.entries.borrow_mut().swap(at, (at - 1) / 2);
             at = (at - 1) / 2;
         }
+        self.settle();
     }
 
     /// `spl_ptr_heap_delete_top`, which sifts the last entry down from the top.
-    fn delete_top(&self) -> Option<Entry> {
-        let mut entries = self.entries.borrow_mut();
-        let limit = entries.len().checked_sub(1)? / 2;
-        let bottom = entries.pop()?;
-        if entries.is_empty() {
+    fn delete_top(&self, by: Option<&Mixed>) -> Option<Entry> {
+        let limit = self.length().checked_sub(1)? / 2;
+        let bottom = self.entries.borrow_mut().pop()?;
+        if self.length() == 0 {
             return Some(bottom);
         }
+        self.modifying.set(true);
         let mut hole = 0;
-        while hole < limit {
+        while hole < limit && !crate::throw::throwing() {
             let mut child = hole * 2 + 1;
-            if child != entries.len()
-                && entries.get(child + 1).is_some_and(|next| self.order(next, &entries[child]) == Ordering::Greater)
-            {
+            if child + 1 < self.length() && self.order_at(child + 1, child, by) == Ordering::Greater {
                 child += 1;
             }
-            if self.order(&bottom, &entries[child]) != Ordering::Less {
+            let below = self.entries.borrow()[child].clone();
+            if self.order(&bottom, &below, by) != Ordering::Less {
                 break;
             }
-            entries.swap(hole, child);
+            self.entries.borrow_mut().swap(hole, child);
             hole = child;
         }
+        self.settle();
 
-        Some(std::mem::replace(&mut entries[hole], bottom))
+        Some(std::mem::replace(&mut self.entries.borrow_mut()[hole], bottom))
+    }
+
+    /// Ends a change, which leaves the heap corrupted where a comparison threw.
+    fn settle(&self) {
+        self.modifying.set(false);
+        if crate::throw::throwing() {
+            self.corrupted.set(true);
+        }
+    }
+
+    /// Whether the heap takes a change, or else a read, which throws where it does not.
+    fn open(&self, change: bool) -> bool {
+        let refused = if self.corrupted.get() {
+            "Heap is corrupted, heap properties are no longer ensured."
+        } else if change && self.modifying.get() {
+            "Heap cannot be changed when it is already being modified."
+        } else {
+            return true;
+        };
+        thrown(b"runtimeexception", refused);
+
+        false
     }
 
     /// What a call gives of an entry.
@@ -164,7 +212,7 @@ fn held_of(object: &Reference) -> Option<&Held> {
 pub(crate) fn walked(object: &Reference, from: usize) -> Option<Option<(usize, Option<Key>, Mixed)>> {
     let held = held_of(object)?;
     if from > 0 {
-        drop(held.delete_top());
+        drop(held.delete_top(None));
     }
     let left = held.length() as i64;
 
@@ -179,7 +227,13 @@ fn thrown(class: &[u8], message: &str) -> Mixed {
 }
 
 fn made(table: &'static Table, kind: Kind) -> Words {
-    let held = Held { kind, entries: RefCell::new(Vec::new()), flags: Cell::new(i64::from(kind == Kind::Queue)) };
+    let held = Held {
+        kind,
+        entries: RefCell::new(Vec::new()),
+        flags: Cell::new(i64::from(kind == Kind::Queue)),
+        modifying: Cell::new(false),
+        corrupted: Cell::new(false),
+    };
 
     Words::new(Mixed::Object(Reference::built_in(table, held)))
 }
@@ -210,25 +264,39 @@ unsafe extern "C" fn construct_queue(_: *const c_void, _: *const Words, _: usize
     made(&QUEUE, Kind::Queue)
 }
 
+/// A program's class that extends a heap passes how it compares after the values a call takes.
 unsafe extern "C" fn insert(_: *const c_void, arguments: *const Words, count: usize) -> Words {
     method(arguments, count, |held, values| {
+        if !held.open(true) {
+            return Mixed::Null;
+        }
         let mut values = values.into_iter();
         let data = values.next().unwrap_or(Mixed::Null);
-        held.insert(Entry { data, priority: values.next().unwrap_or(Mixed::Null) });
+        let priority = match held.kind {
+            Kind::Queue => values.next().unwrap_or(Mixed::Null),
+            Kind::Min | Kind::Max => Mixed::Null,
+        };
+        held.insert(Entry { data, priority }, values.next().as_ref());
 
         Mixed::Bool(true)
     })
 }
 
 unsafe extern "C" fn extract(_: *const c_void, arguments: *const Words, count: usize) -> Words {
-    method(arguments, count, |held, _| {
-        held.delete_top()
+    method(arguments, count, |held, values| {
+        if !held.open(true) {
+            return Mixed::Null;
+        }
+        held.delete_top(values.first())
             .map_or_else(|| thrown(b"runtimeexception", "Can't extract from an empty heap"), |entry| held.given(entry))
     })
 }
 
 unsafe extern "C" fn top(_: *const c_void, arguments: *const Words, count: usize) -> Words {
     method(arguments, count, |held, _| {
+        if !held.open(false) {
+            return Mixed::Null;
+        }
         held.top().unwrap_or_else(|| thrown(b"runtimeexception", "Can't peek at an empty heap"))
     })
 }
@@ -254,8 +322,10 @@ unsafe extern "C" fn key(_: *const c_void, arguments: *const Words, count: usize
 }
 
 unsafe extern "C" fn next(_: *const c_void, arguments: *const Words, count: usize) -> Words {
-    method(arguments, count, |held, _| {
-        drop(held.delete_top());
+    method(arguments, count, |held, values| {
+        if held.open(true) {
+            drop(held.delete_top(values.first()));
+        }
 
         Mixed::Null
     })
@@ -265,13 +335,16 @@ unsafe extern "C" fn valid(_: *const c_void, arguments: *const Words, count: usi
     method(arguments, count, |held, _| Mixed::Bool(held.length() > 0))
 }
 
-/// Nothing corrupts a heap here, since no class extends one.
 unsafe extern "C" fn recover(_: *const c_void, arguments: *const Words, count: usize) -> Words {
-    method(arguments, count, |_, _| Mixed::Bool(true))
+    method(arguments, count, |held, _| {
+        held.corrupted.set(false);
+
+        Mixed::Bool(true)
+    })
 }
 
 unsafe extern "C" fn is_corrupted(_: *const c_void, arguments: *const Words, count: usize) -> Words {
-    method(arguments, count, |_, _| Mixed::Bool(false))
+    method(arguments, count, |held, _| Mixed::Bool(held.corrupted.get()))
 }
 
 unsafe extern "C" fn set_extract_flags(_: *const c_void, arguments: *const Words, count: usize) -> Words {

@@ -2116,6 +2116,101 @@ class Takes
 }
 
 #[test]
+fn a_package_s_heaps_order_by_their_class_s_compare() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br"<?php
+
+namespace App;
+
+class Shortest extends \SplHeap
+{
+    public bool $fails = false;
+
+    protected function compare(mixed $one, mixed $other): int
+    {
+        if ($this->fails) {
+            throw new \LogicException('no order');
+        }
+
+        return \strlen($other) - \strlen($one);
+    }
+}
+
+class Least extends \SplMinHeap
+{
+}
+
+class Latest extends \SplPriorityQueue
+{
+    public function compare(mixed $one, mixed $other): int
+    {
+        return $other - $one;
+    }
+}
+
+class Orders
+{
+    public static function run(int $turns): string
+    {
+        $words = new Shortest();
+        foreach (['ccc', 'a', 'dddd', 'bb', 'eeeee'] as $word) {
+            $words->insert($word);
+        }
+        $seen = $words->count() . $words->top() . $words->extract() . ' ';
+        foreach ($words as $left => $word) {
+            $seen = $seen . $left . $word . ' ';
+        }
+        $least = new Least();
+        foreach ([3, 1, 2] as $value) {
+            $least->insert($value);
+        }
+        $seen = $seen . $least->extract() . $least->extract() . $least->extract() . ';';
+        $queue = new Latest();
+        $queue->insert('late', 9);
+        $queue->insert('soon', 1);
+        $queue->insert('then', 5);
+        $queue->setExtractFlags(\SplPriorityQueue::EXTR_DATA);
+        $seen = $seen . $queue->extract() . $queue->extract() . $queue->extract() . ';';
+        $words->insert('x');
+        $words->fails = true;
+        try {
+            $words->insert('yy');
+        } catch (\LogicException $thrown) {
+            $seen = $seen . $thrown->getMessage();
+        }
+        $seen = $seen . ($words->isCorrupted() ? ' corrupted ' : ' sound ') . $words->count() . ';';
+        try {
+            $words->top();
+        } catch (\RuntimeException $refused) {
+            $seen = $seen . $refused->getMessage();
+        }
+        $words->recoverFromCorruption();
+        $words->fails = false;
+
+        return $seen . $words->top() . ($least instanceof \SplMinHeap ? ' min' : ' other')
+            . ($words instanceof \SplHeap ? ' heap' : ' other');
+    }
+}
+";
+    let text = Expression::Call(FunctionId(1), vec![int(100)]);
+    let main =
+        main_of(vec![Statement::WriteLine(vec![Part::Value(text)]), Statement::Return(Some(int(0)))], Vec::new());
+    let (classes, mut functions) = mago_native::php::lower(&[("Orders.php", &source[..])], b"App\\Orders", b"run", 1)?;
+    functions.insert(0, main);
+
+    let output = run(&Program { classes, functions, main: FunctionId(0) })?;
+
+    assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
+    // PHP 8.5's own answer.
+    assert_eq!(
+        String::from_utf8(output.stdout)?,
+        "5aa 3bb 2ccc 1dddd 0eeeee 123;soonthenlate;no order corrupted 2;Heap is corrupted, heap properties a\
+         re no longer ensured.x min heap\n"
+    );
+
+    Ok(())
+}
+
+#[test]
 fn a_package_s_exceptions_give_php_s_answers() -> Result<(), Box<dyn std::error::Error>> {
     let source = br"<?php
 
