@@ -6,19 +6,24 @@ The language owner, 12-26:
 
 > I want to time everything in processor seconds, not clock seconds. In all proejcts.
 
-- `sharp test` gives a time for a failed test and for the run, and a limit for each test. All of them count processor time: the time the system's processors worked for the test, over all its threads and the programs it started.
+- `sharp test` gives a time for a failed test and for the run, and a limit for each test. None of them reads the clock any more. Each counts processor seconds: the time the processors worked for the test, over all its threads and the programs it started. A wait uses no processor, so it stands beside them as a number of its own.
 
 > Get all agents to see where they time various things in actual seconds (particularly for development feedback) & get them to traige & start threads for approval on how to fix those.
 
 - `sharp test` is what a PHP# developer waits for after each edit. PHP#'s own tools have tasks of their own.
 
+> (this models rust or whatever)
+
+- Rust judges its own compiler's speed by the instructions the processor ran, "because it has the least variation", as `rustc-perf` says. That is this idea. `cargo test` itself still reads the clock, and has the 60 seconds of PHP# as a warning, so a test's time goes further than Rust here.
+
 > I do NOT want to hear any more excuses that "the mac is overloaded". Shit should be fast & not accumulate.
 
-- A test over its limit is slow itself, so nothing else explains it.
+- Time that a test spends queued for a busy processor counts nowhere. So a test over its limit is slow or waits, and nothing else explains it.
 
 ## Related requests
 
 - **12-23:** "it should all take less than .3 seconds for FULL coverage of any issue & instant feedback if the agent messed up something". That feedback is `sharp build` and `sharp test`.
+- **12-26,** the rule all projects share now: time is the work in processor seconds, plus each wait. Only the wait for a processor is left out.
 
 ## Problem
 
@@ -49,33 +54,38 @@ An agent that sees a slow test fixes the test.
 
 ## Solution
 
-Each time that `sharp test` prints is processor time. A test's limit counts processor time too, and a test that does nothing for as long is ended as one that waits.
+A test's time is its work plus its waits, without the time it stood in line for a processor. `sharp test` prints both parts, and ends a test whose sum passes the limit.
 
 ## User's perspective
 
-- **They can** compare a test's time between two runs, whatever the machine did.
+- **They can** compare a test's time between two runs, whatever the machine did, and see which test waits.
 - **Stays:** the limit's option and its 60, what a failed test prints besides its time, and the exit codes.
-- **They give up** the clock time. A test that waits on a server shows only the time it worked.
+- **They give up** the clock time.
 
 ## UX
 
 1. An agent changes `Orders.refund` and runs `sharp test`, while a video call and two builds run.
-2. One test fails, and its block says how long it worked.
+2. Two tests fail. One is wrong, and one waits on a server that never answers in time:
 
 ```diff title="sharp test"
 - failed OrdersTests.refundsOnce (412 ms)
-+ failed OrdersTests.refundsOnce (38 ms of processor time)
++ failed OrdersTests.refundsOnce (0.04 processor seconds)
     app/Orders.sharp:23: expected 1, got 2
-- ✘ Test run with 214 tests failed after 3.1 seconds: 1 failed, 213 passed.
-+ ✘ Test run with 214 tests failed in 0.9 processor seconds: 1 failed, 213 passed.
+- failed StockTests.readsTheWarehouse (5,310 ms)
++ failed StockTests.readsTheWarehouse (0.02 processor seconds, and 5.1 waiting)
+    app/Stock.sharp:41: the warehouse did not answer
+- ✘ Test run with 214 tests failed after 7.4 seconds: 2 failed, 212 passed.
++ ✘ Test run with 214 tests failed in 0.9 processor seconds: 2 failed, 212 passed.
++   Its tests waited 5.3 seconds, 5.1 of them in StockTests.readsTheWarehouse.
 ```
 
-3. A test that loops forever, and one that waits on a server that never answers, are ended:
+A wait below 0.1 seconds is left out, and so is the last line then. A run that passes prints the same two lines.
+
+3. A test that never ends is ended, whether it loops, waits or asks a dead server again and again:
 
 ```diff title="sharp test"
-- app/Orders.sharp:23: it ran past 60 seconds and was ended.
-+ app/Orders.sharp:23: it used 60 processor seconds and was ended.
-+ app/Stock.sharp:41: it waited for 60 seconds and was ended.
+- app/Stock.sharp:41: it ran past 60 seconds and was ended.
++ app/Stock.sharp:41: it was ended after 60 seconds: 0.2 of work and 59.8 waiting.
 ```
 
 He asked for processor seconds. The words are new to him.
@@ -83,10 +93,10 @@ He asked for processor seconds. The words are new to him.
 ```diff title="sharp/mago/UX.md"
  ## Run the tests
 -Sees: "Test run with 3 tests passed after 0.041 seconds."
-+Sees: "Test run with 3 tests passed in 0.041 processor seconds."
++Sees: "Test run with 3 tests passed in 0.041 processor seconds.", and which test waited longest when they waited 0.1 seconds or more
  ## Have an endless test stopped
 -Sees: "it ran past 60 seconds and was ended."
-+Sees: "it used 60 processor seconds and was ended.", or "it waited for 60 seconds and was ended." when it did nothing for that long
++Sees: "it was ended after 60 seconds: 0.2 of work and 59.8 waiting."
  ## Run every test
 -Sees: "Test run with 10,001 tests passed after 0.482 seconds."
 +Sees: "Test run with 10,001 tests passed in 0.482 processor seconds."
@@ -95,24 +105,36 @@ He asked for processor seconds. The words are new to him.
 ## Architecture
 
 ```text
-sharp test
-  | asks the system for the processor time of
-  v
 a test process, and the programs it started      one test at a time runs in each
-  | at each test's start and end                 -> the test's time
-  | while it runs                                -> its limit
-  | when the run ends, over all of them          -> the run's time
+  |
+  |  the system counts for each process:
+  |    work      a processor ran it                              -> printed
+  |    queued    it could run, and every processor was taken     -> left out
+  |
+  v
+sharp test:  waiting = clock - work - queued                     -> printed
+             work + waiting >= 60                                -> the test is ended
 ```
 
-- **The system holds the number.** It counts the processor time of each process group already. `sharp test` reads it, and the tests hold no code for it.
-- **A test is ended for one of two reasons.** It used its limit of processor time, or its group used none for as long as the limit. The law checker ends a proof by the same two rules today.
-- **A run costs no more.** A process answers for its own time in about the time of one system call for each test.
+- **The system holds the numbers.** Linux gives both for each thread in `schedstat`, and macOS gives them in `proc_pid_rusage`. PHP# samples nothing and guesses nothing.
+- **One limit covers each way a test never ends.** A loop works for 60 seconds, a dead socket waits for 60, and a test that asks a dead server ten times a second does both.
+- **A program that a test starts** adds its work, and its time in line while it runs. Once it has ended, the system keeps only its work, so its last time in line counts as waiting.
+- **What it costs:** one read takes 0.45 microseconds on Linux and 0.67 on macOS, and each test needs one. That is 5 to 7 thousandths of a processor second for 10,001 tests, whose run takes 0.48 seconds today.
+
+It was tried with [a small program](work-queue-wait.md), on a Mac whose processors were taken 22 times over:
+
+```text title="Seconds"
+                                          clock   work   queued   waiting
+one processor second of calculation       22.33   1.00   21.33    0.00
+a sleep of 2 seconds                       2.01   0.00    0.00    2.01
+20 tries of a server, 0.1 seconds apart    2.21   0.02    0.07    2.12
+```
 
 The five questions:
 
 1. .NET's test platform, with the deviation under `### Precedent`.
 2. It holds for the whole Module.
-3. One fact: the processor time of a group, which the system keeps.
+3. Two facts, which the system keeps: a process's work, and its time in line.
 4. Yes.
 5. Yes. No call is added.
 
@@ -232,7 +254,7 @@ No decision is added.
 
 ```diff
   - How tests run and report: .NET's test platform, behind `dotnet test`, as it prints for an agent.
-+   - Deviation: its times and limits are processor time <- a busy machine changes no number.
++   - Deviation: its times and its limit are work plus waits, not the clock <- a busy machine changes no number.
 ```
 
 ### API
@@ -243,7 +265,12 @@ No decision is added.
   - .sharp/, the compiled project the runtime reads.
 ```
 
-`sharp test --test-timeout <seconds>` keeps its name, and counts processor seconds.
+`sharp test --test-timeout <seconds>` keeps its name, and counts work plus waits.
+
+```diff title="docs/spec.md, section 35"
+-- **Every test has 60 seconds,** or the seconds `--test-timeout` gives. A test that runs longer is ended and fails, with the line it was on.
++- **Every test has 60 seconds of work and waiting,** or the seconds `--test-timeout` gives. Time in line for a busy processor counts nowhere. A test that takes longer is ended and fails, with the line it was on.
+```
 
 ### Depends on
 
@@ -261,10 +288,12 @@ None.
 
 `sharp/mago/tests/sharp_command.rs`, each with a limit of 1 second:
 
-- A test that loops forever is ended as one that used its processor seconds.
-- A test that reads a socket nobody writes to is ended as one that waited.
+- A test that loops forever is ended, with 1 second of work.
+- A test that reads a socket nobody writes to is ended, with 1 second of waiting.
+- A test that asks a closed port again every 100 ms is ended, with both numbers.
+- A test that sleeps for 0.5 seconds and fails prints it as waiting, and the run's last line names it.
 - A test that starts a program which works for half a second reports at least that.
-- One run of the same tests, alone and beside a program on every processor, gives times within 10% of each other.
+- One run of the same tests, alone and beside three programs on every processor, gives the same work within 10%, and no waiting for a test that only calculates.
 
 ## Done when
 
@@ -273,4 +302,5 @@ None.
 
 ## Revisions
 
+- 2: a wait is printed beside the work, and one limit holds both. Rust's way is answered.
 - 1: the first.
