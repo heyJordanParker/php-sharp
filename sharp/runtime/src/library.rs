@@ -2,6 +2,7 @@
 
 mod arguments;
 mod contexts;
+pub(crate) mod curl;
 mod dates;
 mod filtering;
 mod hashing;
@@ -1467,6 +1468,7 @@ const READ_CALLER: &[&str] = &[
     "array_uintersect_uassoc",
     "call_user_func",
     "call_user_func_array",
+    "curl_exec",
     "constant",
     "defined",
     "get_called_class",
@@ -1493,6 +1495,7 @@ fn signatures() -> impl Iterator<Item = (&'static str, Run)> {
         .chain(program::PROGRAM)
         .chain(filtering::FILTERING)
         .chain(hashing::HASHING)
+        .chain(curl::CURL)
         .chain(standard::STANDARD)
         .chain(system::SYSTEM)
         .chain(signals::SIGNALS)

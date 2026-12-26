@@ -23,6 +23,7 @@ pub mod constants;
 pub mod context;
 pub mod csv;
 pub mod ctype;
+mod curl;
 pub mod cycles;
 pub mod date;
 pub mod defined;
