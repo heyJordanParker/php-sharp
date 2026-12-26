@@ -233,8 +233,8 @@ fn describe(value: &Mixed, out: &mut Vec<u8>) {
             let listed = array.iter().enumerate().all(|(at, (key, _))| i64::try_from(at) == Ok(word(&key)));
             out.extend_from_slice(if listed { b"List" } else { b"Map" });
         }
-        Mixed::Map(_) => out.extend_from_slice(b"object Map"),
-        Mixed::Set(_) => out.extend_from_slice(b"object Set"),
+        Mixed::Map(_) => out.extend_from_slice(b"object Sharp.Map"),
+        Mixed::Set(_) => out.extend_from_slice(b"object Sharp.Set"),
         Mixed::Object(_) | Mixed::Resource(_) => out.extend_from_slice(b"object"),
     }
 }
@@ -310,4 +310,158 @@ fn list_of(read: Vec<Option<Slot>>, element: &[u8]) -> Option<Slot> {
     };
 
     Some([list, 0])
+}
+
+// What a compiled reader of a class, an enum or a collection of them asks of a value of any type. The reader itself is
+// compiled code, since it builds the program's objects.
+
+/// A value of any type as compiled code takes one back.
+#[repr(C)]
+pub struct Given {
+    word: u64,
+    tag: u64,
+}
+
+impl Given {
+    fn of(value: Mixed) -> Self {
+        let [word, tag] = value.into_slot();
+        Self { word, tag }
+    }
+}
+
+/// The keys and values of an array or a `Map`, or none for any other value.
+fn entries(value: *const Slot) -> Option<Vec<(Key, Mixed)>> {
+    // SAFETY: each caller passes a value of any type.
+    match Mixed::of_slot(&unsafe { value.read() }) {
+        Mixed::Array(array) => Some(array.iter().collect()),
+        Mixed::Map(table) => {
+            Some(table.iter().map(|(key, slot)| (key.clone(), Mixed::of_slot(&[slot[0], slot[1]]))).collect())
+        }
+        _ => None,
+    }
+}
+
+/// What a value is to a reader: 1 an array or a `Map`, 2 an object, 3 an array that is a list, and 0 neither.
+///
+/// # Safety
+///
+/// `value` points at a value of any type.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_parse_kind(value: *const Slot) -> i64 {
+    // SAFETY: the caller's contract above.
+    match Mixed::of_slot(&unsafe { value.read() }) {
+        Mixed::Array(array) => {
+            let listed = array.iter().enumerate().all(|(at, (key, _))| i64::try_from(at) == Ok(word(&key)));
+            if listed { 3 } else { 1 }
+        }
+        Mixed::Map(_) => 1,
+        Mixed::Object(_) => 2,
+        _ => 0,
+    }
+}
+
+/// The value of the key in the array or the `Map`. PHP keys a `string` of digits under its `int`, in an array only.
+fn field(value: *const Slot, name: &[u8]) -> Option<Mixed> {
+    let text = || Key::Text(Text::new(name.to_vec()));
+    // SAFETY: each caller passes a value of any type.
+    match Mixed::of_slot(&unsafe { value.read() }) {
+        Mixed::Array(array) => {
+            let number = std::str::from_utf8(name).ok().and_then(|name| name.parse::<i64>().ok());
+            let number = number.filter(|number| number.to_string().as_bytes() == name);
+
+            array.get(&number.map_or_else(text, Key::Word))
+        }
+        Mixed::Map(table) => {
+            let wanted = text();
+            let found = table.iter().find(|(key, _)| **key == wanted);
+
+            found.map(|(_, slot)| Mixed::of_slot(&[slot[0], slot[1]]))
+        }
+        _ => None,
+    }
+}
+
+/// Whether the array or the `Map` has the key.
+///
+/// # Safety
+///
+/// `value` points at a value of any type.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_parse_has(value: *const Slot, name: ManuallyDrop<Text>) -> bool {
+    field(value, &name).is_some()
+}
+
+/// The value of the key in the array or the `Map`, or null.
+///
+/// # Safety
+///
+/// `value` points at a value of any type.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_parse_get(value: *const Slot, name: ManuallyDrop<Text>) -> Given {
+    Given::of(field(value, &name).unwrap_or(Mixed::Null))
+}
+
+/// The values of the array, in its order.
+///
+/// # Safety
+///
+/// `value` points at a value of any type.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_parse_entries(value: *const Slot) -> List<Reference> {
+    let slots: Vec<Slot> = entries(value).unwrap_or_default().into_iter().map(|(_, each)| each.into_slot()).collect();
+    // SAFETY: each slot is a value of any type the list alone holds.
+    let list = unsafe { crate::value::sharp_list_mixed(slots.as_ptr(), slots.len()) };
+    // SAFETY: a `List` is one pointer, whatever it holds.
+    unsafe { std::mem::transmute(list) }
+}
+
+/// The keys of the array or the `Map`, each as a `string`.
+///
+/// # Safety
+///
+/// `value` points at a value of any type.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_parse_keys(value: *const Slot) -> List<Reference> {
+    let keys: Vec<Text> = entries(value)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(key, _)| match key {
+            Key::Text(text) => text,
+            Key::Word(word) => Text::new(word.to_string().into_bytes()),
+        })
+        .collect();
+    // SAFETY: a `List` is one pointer, whatever it holds.
+    unsafe { std::mem::transmute(List::new(keys)) }
+}
+
+/// The problem of a value that is not what `expected` names, as "expected int, got string 'abc'".
+///
+/// # Safety
+///
+/// `value` points at a value of any type.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_parse_problem(value: *const Slot, expected: ManuallyDrop<Text>) -> Text {
+    let mut problem = b"expected ".to_vec();
+    problem.extend_from_slice(&expected);
+    problem.extend_from_slice(b", got ");
+    // SAFETY: the caller's contract above.
+    describe(&Mixed::of_slot(&unsafe { value.read() }), &mut problem);
+
+    Text::new(problem)
+}
+
+/// Adds each problem of `found` to `problems`, under `path` and then its own path.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_parse_merge(problems: &mut Keyed, found: ManuallyDrop<Keyed>, path: ManuallyDrop<Text>) {
+    for (key, slot) in found.iter() {
+        let Key::Text(own) = key else { continue };
+        let mut joined = path.to_vec();
+        joined.extend_from_slice(own);
+        let joined = Text::new(joined);
+        // A `Map<string, string>` holds each `string` as its pointer alone.
+        // SAFETY: the slot's first word is the pointer of a `string` the table holds.
+        let held = ManuallyDrop::new(unsafe { std::mem::transmute::<usize, Text>(slot[0] as usize) });
+        let problem = Text::clone(&held);
+        problems.put(Key::Text(joined), [pointer(problem), 0]);
+    }
 }

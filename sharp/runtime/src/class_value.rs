@@ -17,6 +17,8 @@ pub struct Facts {
     flags: u64,
     base: Option<ManuallyDrop<Text>>,
     backing: Option<ManuallyDrop<Text>>,
+    family: Option<ManuallyDrop<Text>>,
+    tag: Option<ManuallyDrop<Text>>,
     interfaces: *const ManuallyDrop<Text>,
     count: usize,
 }
@@ -86,6 +88,45 @@ pub unsafe extern "C" fn sharp_class_backing(records: *const Records, value: Man
     let found = unsafe { find(records, &value) };
 
     found.and_then(|facts| facts.backing.as_deref().cloned())
+}
+
+/// The name the class goes by in its family.
+///
+/// # Safety
+///
+/// `records` is the table compiled code writes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_class_tag(records: *const Records, value: ManuallyDrop<Text>) -> Option<Text> {
+    // SAFETY: the caller's.
+    let found = unsafe { find(records, &value) };
+
+    found.and_then(|facts| facts.tag.as_deref().cloned())
+}
+
+/// The class value of the variant of the family that goes by the name.
+///
+/// # Safety
+///
+/// `records` is the table compiled code writes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn sharp_class_with_tag(
+    records: *const Records,
+    value: ManuallyDrop<Text>,
+    tag: ManuallyDrop<Text>,
+) -> Option<Text> {
+    // SAFETY: the caller's.
+    let table = unsafe { &*records };
+    // SAFETY: the table holds `count` records, which live as long as the program.
+    let all = unsafe { std::slice::from_raw_parts(table.all, table.count) };
+    let variant = all.iter().find(|facts| {
+        let family = facts.family.as_deref().is_some_and(|family| family[..] == value[..]);
+        // A generic class goes by its name alone, not by the name of one of its instances.
+        let named = !facts.value.contains(&b'<');
+
+        family && named && facts.tag.as_deref().is_some_and(|held| held[..] == tag[..])
+    });
+
+    variant.map(|facts| Text::clone(&facts.value))
 }
 
 /// The class values of the interfaces the class implements.
@@ -246,6 +287,12 @@ pub unsafe extern "C" fn sharp_class_definition(records: *const Records, value: 
 #[unsafe(no_mangle)]
 pub extern "C" fn sharp_class_name(value: ManuallyDrop<Text>) -> Text {
     Text::new(name(&value))
+}
+
+/// Whether the class value names a `List`, a `Map` or a `Set`.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_is_collection_class(value: ManuallyDrop<Text>) -> bool {
+    [b"List<".as_slice(), b"Map<", b"Set<"].iter().any(|start| value.starts_with(start))
 }
 
 #[cfg(test)]

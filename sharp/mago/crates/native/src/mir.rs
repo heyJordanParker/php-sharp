@@ -21,6 +21,9 @@ pub struct Facts {
     pub flags: u64,
     pub base: Option<Vec<u8>>,
     pub backing: Option<Vec<u8>>,
+    /// The family the class is a variant of, and the name it goes by in it.
+    pub family: Option<Vec<u8>>,
+    pub tag: Option<Vec<u8>>,
     pub interfaces: Vec<Vec<u8>>,
 }
 
@@ -78,6 +81,8 @@ pub struct Class {
     /// compiler adds.
     pub value: Option<Vec<u8>>,
     pub fields: Vec<Type>,
+    /// The place of each `late` field, with what a read of it throws before its first write.
+    pub late: Vec<(usize, String)>,
     /// The function each interface method's slot runs on its objects, or none where it implements no such method.
     pub methods: Vec<Option<FunctionId>>,
     /// The values of the fields of each case of an enum, whose cases are one object each. No class has a case.
@@ -365,6 +370,10 @@ pub enum Exception {
     DivideByZero,
     Overflow,
     Io,
+    /// PHP's `Error`.
+    Error,
+    /// PHP's `TypeError`.
+    Type,
 }
 
 impl Exception {
@@ -380,7 +389,7 @@ impl Exception {
         Self::ALL.len() as u64 + class.0 as u64
     }
 
-    pub const ALL: [Exception; 7] = [
+    pub const ALL: [Exception; 9] = [
         Exception::Argument,
         Exception::ArgumentOutOfRange,
         Exception::InvalidOperation,
@@ -388,6 +397,8 @@ impl Exception {
         Exception::DivideByZero,
         Exception::Overflow,
         Exception::Io,
+        Exception::Error,
+        Exception::Type,
     ];
 
     #[must_use]
@@ -400,6 +411,8 @@ impl Exception {
             Exception::DivideByZero => "DivideByZeroException",
             Exception::Overflow => "OverflowException",
             Exception::Io => "IOException",
+            Exception::Error => "Error",
+            Exception::Type => "TypeError",
         }
     }
 }
@@ -451,6 +464,8 @@ pub enum Expression {
     Initialize(Box<Expression>, ClassId, Vec<(usize, Expression)>),
     /// The field of an object of the class, by its index.
     Field(Box<Expression>, ClassId, usize),
+    /// Whether the `late` field of the object holds a value.
+    IsWritten(Box<Expression>, ClassId, usize),
     /// The table of [`Program::facts`].
     Facts,
     /// The class value of the object, which its table holds.
@@ -483,6 +498,8 @@ pub enum Expression {
     Given(&'static str, Type, Vec<Expression>),
     /// Throws the exception where a value of the type is written.
     Throw(Box<Expression>, Type),
+    /// Runs the `return`, `break` or `continue` where a value of the type is written.
+    Leave(Box<Statement>, Type),
     /// Runs the `Async` to its end and gives its value of the type, or none. Throws what it threw, and
     /// `InvalidOperationException` for one that has run.
     Await(Box<Expression>, Option<Type>),

@@ -4,24 +4,32 @@
 use std::collections::BTreeMap;
 
 use mago_syntax::cst::Expression;
+use mago_syntax::cst::Hint;
+use mago_syntax::cst::Instantiation;
 use mago_syntax::cst::TypeParameterList;
 
 use super::Body;
+use super::CONSTRUCTOR;
 use super::Concrete;
 use super::Declared;
 use super::Front;
 use super::Instance;
 use super::Kind;
+use super::Tables;
 use super::Unsupported;
 use super::Written;
 use super::bound;
 use super::closure;
 use super::enum_of;
+use super::inheritance::is_a;
+use super::reflect::by_text;
 use super::type_of::Declarations;
 use super::type_of::type_text;
 use crate::mir;
 use crate::mir::Element;
 use crate::mir::Type;
+
+const ENUM_CASES: &str = "enumCases";
 
 const ABSTRACT: u64 = 1;
 const INTERFACE: u64 = 2;
@@ -53,7 +61,43 @@ impl<'program> Front<'_, 'program> {
         body: &mut Body<'_>,
         name: &[u8],
         object: &Expression<'program>,
+        argument: Option<&Expression<'program>>,
     ) -> Result<Option<mir::Expression>, Unsupported> {
+        if let Some(argument) = argument {
+            // The text the compiler gives the library is a class value already.
+            if name == b"classValue" {
+                return self.expression(body, argument).map(Some);
+            }
+            if name == b"method" {
+                return self.method_list(body, object, Some(argument)).map(Some);
+            }
+            if name == b"property" || name == b"field" {
+                return self.member_list(body, name, object, Some(argument)).map(Some);
+            }
+            if name != b"withTag" {
+                return Ok(None);
+            }
+            let value = self.expression(body, object)?;
+            let tag = self.expression(body, argument)?;
+            let arguments = vec![mir::Expression::Facts, value, tag];
+
+            return Ok(Some(mir::Expression::Runtime("sharp_class_with_tag", Type::Text.maybe(), arguments)));
+        }
+        if name == b"enumCases" {
+            return self.enum_cases(body, object).map(Some);
+        }
+        if name == b"properties" || name == b"fields" {
+            return self.member_list(body, name, object, None).map(Some);
+        }
+        if name == b"methods" {
+            return self.method_list(body, object, None).map(Some);
+        }
+        if name == b"constants" {
+            return self.constant_list(body, object).map(Some);
+        }
+        if name == b"constructor" {
+            return self.constructor_of(body, object).map(Some);
+        }
         // These read the class value's text alone.
         let read = match name {
             b"isNullable" => Some(("sharp_class_is_nullable", Type::Bool)),
@@ -73,6 +117,7 @@ impl<'program> Front<'_, 'program> {
             b"isEnum" => ("sharp_class_has", Type::Bool, Some(ENUM)),
             b"baseType" => ("sharp_class_base", Type::Text.maybe(), None),
             b"enumBackingType" => ("sharp_class_backing", Type::Text.maybe(), None),
+            b"tag" => ("sharp_class_tag", Type::Text.maybe(), None),
             b"genericDefinition" => ("sharp_class_definition", Type::Text.maybe(), None),
             b"interfaces" => ("sharp_class_interfaces", Type::List(Element::Counted), None),
             _ => return Ok(None),
@@ -87,6 +132,163 @@ impl<'program> Front<'_, 'program> {
 
         Ok(Some(mir::Expression::Runtime(symbol, returns, arguments)))
     }
+
+    /// `new (value)(…)`, where `value` is a class value: the object of the class it names, which extends or is the
+    /// class the `new` gives. Each takes the parameters of that class's `required` constructor.
+    pub(super) fn new_of_value(
+        &self,
+        body: &mut Body<'_>,
+        expression: &Expression<'program>,
+        value: &Expression<'program>,
+        instantiation: &Instantiation<'program>,
+    ) -> Result<mir::Expression, Unsupported> {
+        let tables = body.tables;
+        let unknown = "A `new` of a class value of this class";
+        let Some(base) = self.class_of(body, expression).filter(|base| base.arguments.is_empty()) else {
+            return self.refuse(expression, unknown);
+        };
+        if !tables.templates.contains_key(&base.class) || instantiation.initializer.is_some() {
+            return self.refuse(expression, unknown);
+        }
+        let constructor = |instance: &Instance| {
+            let class = self.info(tables, instance)?;
+            let constructor = self.method_of(tables, instance, CONSTRUCTOR, Vec::new())?;
+            let plain = !constructor.takes_console && constructor.variadic.is_none() && constructor.optional.is_empty();
+
+            plain.then_some((class.id, constructor))
+        };
+        let Some((_, taken)) = constructor(&base) else {
+            return self.refuse(expression, unknown);
+        };
+        let held = body.temporary(Type::Text);
+        let named = mir::Expression::Assign(held, Box::new(self.expression_as(body, value, Some(Type::Text))?));
+        let values = match &instantiation.argument_list {
+            Some(arguments) => self.arguments(body, expression, arguments, &taken.parameters, None, &[])?,
+            None if taken.parameters.is_empty() => Vec::new(),
+            None => return self.refuse(expression, "A call that leaves arguments out"),
+        };
+        // Only an abstract class is left when no class below it matches.
+        let named_class = mir::Expression::Local(held);
+        let message = mir::Expression::Join(vec![
+            mir::Expression::Text(b"Cannot instantiate abstract class ".to_vec()),
+            named_class,
+        ]);
+        let message = Box::new(message);
+        let error = self.at(expression, mir::Expression::Exception(mir::Exception::Error, message));
+        let mut found = mir::Expression::Throw(Box::new(error), Type::Object);
+        let mut candidates: Vec<&Declared> = tables
+            .templates
+            .values()
+            .filter(|class| !class.is_abstract && is_a(&tables.templates, &class.key, &base.class))
+            .collect();
+        candidates.sort_by(|left, right| left.key.cmp(&right.key));
+        for candidate in candidates {
+            let instance = Instance { class: candidate.key.clone(), arguments: Vec::new() };
+            let made = constructor(&instance).filter(|(_, made)| made.parameters == taken.parameters);
+            let text = type_text(&tables.templates, &tables.interfaces, &Concrete::Object(instance));
+            let (Some((class, made)), Some(text), true) = (made, text, candidate.type_parameters.is_empty()) else {
+                return self.refuse(expression, "A `new` of a class value whose classes are made differently");
+            };
+            let same = mir::Expression::Binary(
+                mir::Binary::Equal,
+                Type::Text,
+                Box::new(mir::Expression::Local(held)),
+                Box::new(mir::Expression::Text(text)),
+            );
+            let new = mir::Expression::New(class, made.id, values.clone());
+            found = mir::Expression::Conditional(Box::new(same), Box::new(new), Box::new(found));
+        }
+        let object = mir::Expression::Then(Box::new(named), Box::new(found));
+
+        Ok(self.set_built(body, expression, object, true))
+    }
+
+    /// `value as Level` of the case an `EnumCase` holds as an `Object`: the object where its class is the enum, which
+    /// no class extends, and null where it is not. None for any other `as`.
+    pub(super) fn enum_of_object(
+        &self,
+        body: &mut Body<'_>,
+        value: &Expression<'program>,
+        hint: &Hint<'_>,
+    ) -> Result<Option<mir::Expression>, Unsupported> {
+        let tables = body.tables;
+        if self.type_of(body, value)? != Type::Object {
+            return Ok(None);
+        }
+        let Hint::Identifier(name) = hint else {
+            return Ok(None);
+        };
+        let key = self.checked.names().get(name).to_ascii_lowercase();
+        let Some(template) = tables.templates.get(&key).filter(|template| template.kind == Kind::Enum) else {
+            return Ok(None);
+        };
+        let instance = Instance { class: template.key.clone(), arguments: Vec::new() };
+        let Some(text) = type_text(&tables.templates, &tables.interfaces, &Concrete::Object(instance)) else {
+            return Ok(None);
+        };
+        let object = self.expression(body, value)?;
+        let held = body.temporary(Type::Object);
+        let class = mir::Expression::ClassOf(Box::new(mir::Expression::Assign(held, Box::new(object))));
+        let named = Box::new(mir::Expression::Text(text));
+        let same = mir::Expression::Binary(mir::Binary::Equal, Type::Text, Box::new(class), named);
+        let found = Box::new(mir::Expression::Local(held));
+
+        Ok(Some(mir::Expression::Conditional(Box::new(same), found, Box::new(mir::Expression::Null(Type::Object)))))
+    }
+
+    /// The `EnumCase`s of the enum the class value of `object` names, in the order they are declared, and none for any
+    /// other class. Each call builds them from the enums the program declares.
+    fn enum_cases(&self, body: &mut Body<'_>, object: &Expression<'program>) -> Result<mir::Expression, Unsupported> {
+        let value = self.expression(body, object)?;
+        let function = match body.tables.reflection(ENUM_CASES) {
+            Some(function) => function,
+            None => self.enum_cases_function(body.tables, object)?,
+        };
+
+        Ok(mir::Expression::Call(function, vec![value]))
+    }
+
+    /// The function that gives the `EnumCase`s of the enum a class value names.
+    fn enum_cases_function(
+        &self,
+        tables: &Tables,
+        object: &Expression<'program>,
+    ) -> Result<mir::FunctionId, Unsupported> {
+        let case = Instance { class: b"sharp\\enumcase".to_vec(), arguments: Vec::new() };
+        let class = self.info(tables, &case);
+        let constructor = self.method_of(tables, &case, CONSTRUCTOR, Vec::new());
+        let (Some(class), Some(constructor)) = (class, constructor) else {
+            return self.refuse(object, "`enumCases` without the class `EnumCase`");
+        };
+        let mut arms = Vec::new();
+        for template in tables.templates.values().filter(|template| template.kind == Kind::Enum) {
+            let instance = Instance { class: template.key.clone(), arguments: Vec::new() };
+            let text = type_text(&tables.templates, &tables.interfaces, &Concrete::Object(instance.clone()));
+            let (Some(text), Some(declaring)) = (text, self.info(tables, &instance)) else {
+                return self.refuse(object, "`enumCases` of this enum");
+            };
+            let cases = template.cases.iter().enumerate().map(|(index, (name, backing))| {
+                let backing = match backing {
+                    Some(mir::CaseValue::Int(value)) => {
+                        mir::Expression::Boxed(Type::Int, Box::new(mir::Expression::Int(*value)))
+                    }
+                    Some(mir::CaseValue::Text(value)) => {
+                        mir::Expression::Boxed(Type::Text, Box::new(mir::Expression::Text(value.clone())))
+                    }
+                    None => mir::Expression::Null(Type::Mixed),
+                };
+                let values =
+                    vec![mir::Expression::Text(name.clone()), mir::Expression::Case(declaring.id, index), backing];
+
+                mir::Expression::New(class.id, constructor.id, values)
+            });
+            arms.push((text, mir::Expression::List(Element::Counted, cases.collect())));
+        }
+        let none = mir::Expression::List(Element::Counted, Vec::new());
+        let found = by_text(arms, mir::Local(0), &none);
+
+        Ok(tables.reflecting(ENUM_CASES, 1, vec![Type::Text], Type::List(Element::Counted), found))
+    }
 }
 
 /// The record of each class value of `made`, and of each interface, in the order of their texts.
@@ -95,11 +297,14 @@ pub(super) fn records<'instance>(
     interfaces: &Declarations,
     made: impl Iterator<Item = &'instance Instance>,
 ) -> Vec<mir::Facts> {
-    // A class value can name an interface, or a generic class's definition, which no object is made of.
-    let definitions = templates.iter().filter(|(_, template)| !template.type_parameters.is_empty());
+    // A class value can name an interface, or a generic class's definition, which no object is made of, and `withTag`
+    // gives a variant no code names.
+    let named = templates.iter().filter(|(_, template)| {
+        !template.type_parameters.is_empty() || template.variant.is_some() || template.value.is_some()
+    });
     let declared: Vec<Instance> = interfaces
         .keys()
-        .chain(definitions.map(|(key, _)| key))
+        .chain(named.map(|(key, _)| key))
         .map(|key| Instance { class: key.clone(), arguments: Vec::new() })
         .collect();
     let mut records = BTreeMap::new();
@@ -110,7 +315,8 @@ pub(super) fn records<'instance>(
             continue;
         };
         // An enum whose cases carry data is an abstract class, and each of its cases a struct that extends it.
-        let case = enum_of(templates, &instance).is_some();
+        let owner = enum_of(templates, &instance);
+        let case = owner.is_some();
         let mut flags = 0;
         if template.is_abstract || (template.kind == Kind::Union && !case) {
             flags |= ABSTRACT;
@@ -130,7 +336,26 @@ pub(super) fn records<'instance>(
         let base =
             base_of(templates, &instance).and_then(|base| type_text(templates, interfaces, &Concrete::Object(base)));
         let listed = listed(templates, interfaces, &instance).into_iter().map(|(text, _)| text).collect();
-        let record = mir::Facts { value: value.clone(), flags, base, backing: backing(template), interfaces: listed };
+        // A backed machine's case is a variant of its machine by its value, when no `[Tag]` family holds it.
+        let variant = template.variant.clone().or_else(|| {
+            let tag = match template.value.as_ref()? {
+                mir::CaseValue::Int(value) => value.to_string().into_bytes(),
+                mir::CaseValue::Text(value) => value.clone(),
+            };
+
+            Some((owner.as_ref()?.class.clone(), tag))
+        });
+        let family = variant.as_ref().and_then(|(family, _)| extended(templates, interfaces, template, family));
+        let tag = variant.map(|(_, tag)| tag);
+        let record = mir::Facts {
+            value: value.clone(),
+            flags,
+            base,
+            backing: backing(template),
+            family,
+            tag,
+            interfaces: listed,
+        };
         records.insert(value, record);
     }
 
@@ -155,6 +380,30 @@ fn base_of(templates: &Declarations, instance: &Instance) -> Option<Instance> {
 
         Some(Instance { class: base, arguments: Vec::new() })
     })
+}
+
+/// The text of the family `family` as the class `template` extends or implements it where each of its type parameters
+/// is `Any?`, which is what `withTag` of that family gives the class for.
+fn extended(
+    templates: &Declarations,
+    interfaces: &Declarations,
+    template: &Declared,
+    family: &[u8],
+) -> Option<Vec<u8>> {
+    let arguments = vec![Concrete::Value(Type::Mixed); template.type_parameters.len()];
+    let variant = Instance { class: template.key.clone(), arguments };
+    let mut above = base_of(templates, &variant);
+    while let Some(base) = above {
+        if base.class == family {
+            return type_text(templates, interfaces, &Concrete::Object(base));
+        }
+        above = base_of(templates, &base);
+    }
+    let named = listed(templates, interfaces, &variant)
+        .into_iter()
+        .find(|(_, named)| named.as_ref().is_some_and(|named| named.class == family));
+
+    named.map(|(text, _)| text)
 }
 
 /// An interface's text, and the interface, unless PHP declares it.
