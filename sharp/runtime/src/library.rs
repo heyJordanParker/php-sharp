@@ -1508,7 +1508,12 @@ pub fn row_table() -> String {
         [row.name, " ", &written.to_string(), " ", &read.to_string(), "\n"].concat()
     };
 
-    ROWS.iter().map(line).collect()
+    // ICU's rows come last, and only a program that links it has them.
+    let icu: Vec<&str> =
+        intl::INTL.iter().map(|(of, _)| *of).chain(intl::WRITERS.iter().map(|(of, _)| *of)).collect();
+    let linked_always = |row: &&Row| !icu.iter().any(|of| of.split('(').next() == Some(row.name));
+
+    ROWS.iter().filter(linked_always).map(line).collect()
 }
 
 /// The name and the parameters of PHP's function of the name.
