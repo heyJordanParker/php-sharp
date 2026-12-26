@@ -4,9 +4,11 @@
 
 use mago_codex::identifier::function_like::FunctionLikeIdentifier;
 use mago_codex::ttype::atomic::TAtomic;
+use mago_codex::ttype::atomic::callable::TCallable;
 use mago_codex::ttype::atomic::object::TObject;
 use mago_codex::ttype::comparator::ComparisonResult;
 use mago_codex::ttype::comparator::union_comparator;
+use mago_codex::ttype::union::TUnion;
 use mago_reporting::Annotation;
 use mago_reporting::Issue;
 use mago_span::HasSpan;
@@ -25,6 +27,7 @@ use crate::context::Context;
 use crate::context::block::BlockContext;
 use crate::context::block::BreakContext;
 use crate::invocation::Invocation;
+use crate::invocation::InvocationTarget;
 use crate::utils::expression::get_direct_variable_id;
 use crate::utils::names::display_sharp_type;
 
@@ -191,10 +194,14 @@ pub(crate) fn check_route_handlers(
 }
 
 fn report_capture(context: &mut Context<'_, '_>, subject: &Mapped, mapper: &Mapper, local: &str, span: Span) {
+    let sources = match subject {
+        Mapped::Route(_) => "a service",
+        Mapped::Group(_) | Mapped::Command(_) => "`context`, or from a service",
+    };
     context.collector.report_with_code(
         IssueCode::InvalidArgument,
         Issue::error(format!(
-            "{} captures `{}`'s local `{local}`, which is gone once `{}` returns. Read it in the {} from `context`, or from a service.",
+            "{} captures `{}`'s local `{local}`, which is gone once `{}` returns. Read it in the {} from {sources}.",
             subject.subject(),
             mapper.name,
             mapper.name,
@@ -251,6 +258,59 @@ fn is_receiver(context: &Context<'_, '_>, expression: &Expression<'_>) -> bool {
 }
 
 /// The text a value is written as, with a string literal's quotes taken off.
+/// A route's handler takes its route alone, so one that takes the `HttpContext` too is named with what to write.
+pub(crate) fn refuses_context_handler(
+    context: &mut Context<'_, '_>,
+    given: &TUnion,
+    handler: &Expression<'_>,
+    target: &InvocationTarget<'_>,
+    argument_offset: usize,
+) -> bool {
+    let Some(FunctionLikeIdentifier::Method(class, method)) = target.get_function_like_identifier() else {
+        return false;
+    };
+    let handler_at = match method.as_bytes().to_ascii_lowercase().as_slice() {
+        b"get" | b"post" | b"put" | b"patch" | b"delete" => 1,
+        b"map" => 2,
+        _ => return false,
+    };
+    if argument_offset != handler_at || !class.as_bytes().eq_ignore_ascii_case(b"Sharp\\Net\\Routes") {
+        return false;
+    }
+    let [TAtomic::Callable(TCallable::Signature(signature))] = given.types.as_ref() else {
+        return false;
+    };
+    let [first, route] = signature.get_parameters() else {
+        return false;
+    };
+    let takes_context = first
+        .get_type_signature()
+        .and_then(TUnion::get_single_named_object)
+        .is_some_and(|object| object.name.as_bytes().eq_ignore_ascii_case(b"Sharp\\Net\\HttpContext"));
+    let Some(route) = route.get_type_signature().filter(|_| takes_context) else {
+        return false;
+    };
+    let route = display_sharp_type(context, route);
+    let shown = written(context, handler);
+    let issue = match handler {
+        Expression::Closure(_) | Expression::ArrowFunction(_) => Issue::error(format!(
+            "A route's handler takes its route alone, and this one takes an `HttpContext` too. Write it `({route} route) => …`, and take `HttpContext` in the class's constructor."
+        )),
+        _ => {
+            let name = shown.rsplit('.').next().unwrap_or(&shown);
+            Issue::error(format!(
+                "A route's handler takes its route alone, and `{shown}` takes an `HttpContext` too. Write `{name}({route} route)`, and take `HttpContext` in its class's constructor."
+            ))
+        }
+    };
+    context.collector.report_with_code(
+        IssueCode::InvalidArgument,
+        issue.with_annotation(Annotation::primary(handler.span()).with_message("Takes an `HttpContext`.")),
+    );
+
+    true
+}
+
 fn written(context: &Context<'_, '_>, value: &Expression<'_>) -> String {
     if let Expression::Literal(Literal::String(string)) = value
         && let Some(text) = string.value

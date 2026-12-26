@@ -22,9 +22,9 @@ public class Web
 {$main}
     }
 
-    public HttpResponse show(HttpContext context, OrderRoute route) => HttpResponse.text("order");
+    public HttpResponse show(OrderRoute route) => HttpResponse.text("order");
 
-    public HttpResponse admin(HttpContext context, AdminRoute route) => HttpResponse.text("admin");
+    public HttpResponse admin(AdminRoute route) => HttpResponse.text("admin");
 
     public void timed(Function<Routes()> body)
     {

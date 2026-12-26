@@ -198,17 +198,20 @@ public final class Routes
         if (given is Component view) {
             return HttpResponse.html(view);
         }
-        if (given is Created<Any?> created) {
+        if (given is CreatedAnswer created) {
             return new HttpResponse(
                 201,
-                ["content-type" : ["application/json"], "location" : [created.location]],
-                Json.encode(created.value).toBytes(),
+                ["content-type": ["application/json"], "location": [created.location]],
+                Json.encode(created.body).toBytes(),
             );
         }
         if (given is FileContent file) {
             Map<string, List<string>> headers = ["content-type" : [file.contentType]];
             if (file.downloadName is string name) {
-                headers["content-disposition"] = [`attachment; filename="${name}"`];
+                const plain = name.replace("\\", "_").replace("\"", "_");
+                headers["content-disposition"] = [
+                    `attachment; filename="${plain}"; filename*=UTF-8''${Url.encode(name)}`,
+                ];
             }
 
             return new HttpResponse(200, headers, file.bytes);

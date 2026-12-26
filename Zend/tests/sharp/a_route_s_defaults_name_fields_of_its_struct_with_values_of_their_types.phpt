@@ -19,7 +19,7 @@ public class Web
 {$main}
     }
 
-    public HttpResponse show(HttpContext context, PageRoute route) => HttpResponse.text(route.slug);
+    public HttpResponse show(PageRoute route) => HttpResponse.text(route.slug);
 }
 
 SHARP;
@@ -50,7 +50,7 @@ SHARP,
     'a-lambda-that-captures-the-loop-s-item' => <<<'SHARP'
         const routes = new Routes(context);
         for (const page of ["about", "billing"]) {
-            routes.get(Paths.about, (HttpContext c, PageRoute r) => HttpResponse.text(page));
+            routes.get(Paths.about, (PageRoute r) => HttpResponse.text(page));
         }
 SHARP,
     'a-field-the-template-gives-too' => <<<'SHARP'
