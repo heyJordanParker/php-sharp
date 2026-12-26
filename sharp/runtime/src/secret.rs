@@ -1,6 +1,8 @@
-//! The stored text of a `Secret`, spec section 24: the unpadded base64url of the key's id length as one byte, that id,
-//! a random 24-byte nonce and the XChaCha20-Poly1305 encryption of the value's stored text, with the name of the field
-//! that holds the `Secret` as the additional data, so it decrypts in that field alone.
+//! The stored text of a `Secret`, spec section 24.
+//!
+//! It is the unpadded base64url of the key's id length as one byte, that id, a random 24-byte nonce and the
+//! XChaCha20-Poly1305 encryption of the value's stored text, with the name of the field that holds the `Secret` as the
+//! additional data, so it decrypts in that field alone.
 
 use chacha20poly1305::KeyInit as _;
 use chacha20poly1305::XChaCha20Poly1305;
@@ -77,16 +79,23 @@ fn key(id: Option<&[u8]>) -> Result<Ring, Refusal> {
 /// Panics when the system gives no random bytes, where PHP throws.
 pub fn encrypt(text: &[u8], field: &[u8]) -> Result<Vec<u8>, Refusal> {
     let ring = key(None)?;
-    let Ok(Ok(nonce)) = random_bytes(24).map(<[u8; NONCE]>::try_from) else {
-        panic!("random_bytes(): PHP's nonce is refused");
-    };
-    let Ok(sealed) = ring.cipher.encrypt(&XNonce::from(nonce), Payload { msg: text, aad: field }) else {
-        panic!("sodium_crypto_aead_xchacha20poly1305_ietf_encrypt(): the text is too long");
-    };
     let length = u8::try_from(ring.id.len()).map_err(|_| Refusal::Malformed(1))?;
+    let (nonce, sealed) = seal(&ring.cipher, text, field);
     let bytes = [&[length], ring.id.as_slice(), &nonce, &sealed].concat();
 
     Ok(base64_simd::URL_SAFE_NO_PAD.encode_to_string(bytes).into_bytes())
+}
+
+/// A new random nonce, and `text` encrypted under it.
+fn seal(cipher: &XChaCha20Poly1305, text: &[u8], field: &[u8]) -> ([u8; NONCE], Vec<u8>) {
+    let Ok(Ok(nonce)) = random_bytes(24).map(<[u8; NONCE]>::try_from) else {
+        panic!("random_bytes(): PHP's nonce is refused");
+    };
+    let Ok(sealed) = cipher.encrypt(&XNonce::from(nonce), Payload { msg: text, aad: field }) else {
+        panic!("sodium_crypto_aead_xchacha20poly1305_ietf_encrypt(): the text is too long");
+    };
+
+    (nonce, sealed)
 }
 
 /// The value's stored text the stored text `stored` of the field `field` holds.
