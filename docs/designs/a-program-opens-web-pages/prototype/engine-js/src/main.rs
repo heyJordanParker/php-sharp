@@ -44,6 +44,8 @@ impl Page {
 }
 
 thread_local! { static CACHE: RefCell<HashMap<String, Vec<u8>>> = RefCell::default(); }
+/// The scripts whose code is not kept yet. It is taken once the page loaded, when the functions it ran are compiled.
+thread_local! { static FRESH: RefCell<Vec<(String, v8::Global<v8::UnboundScript>)>> = RefCell::default(); }
 
 /// Runs a classic script with the code V8 kept from its last run, and returns what it threw.
 #[op2(reentrant)]
@@ -69,8 +71,8 @@ fn op_eval(scope: &mut v8::PinScope, #[string] code: String, #[string] address: 
     let compiled = v8::script_compiler::compile_unbound_script(tc, &mut source, options, reason);
     let failed = match compiled.map(|unbound| (unbound, unbound.bind_to_current_context(tc).run(tc))) {
         Some((unbound, Some(_))) => {
-            if kept.is_none() && let Some(bytes) = unbound.create_code_cache() {
-                CACHE.with_borrow_mut(|cache| cache.insert(key, bytes.to_vec()));
+            if kept.is_none() {
+                FRESH.with_borrow_mut(|fresh| fresh.push((key, v8::Global::new(tc, unbound))));
             }
             None
         }
@@ -401,6 +403,15 @@ async fn open(mirror: &Arc<Mirror>, snapshot: &'static [u8], fonts: &parley::Fon
         let answer = runtime.execute_script("probe.js", probe).map_err(|e| e.to_string())?;
         deno_core::scope!(scope, runtime);
         eprintln!("probe: {}", v8::Local::new(scope, answer).to_rust_string_lossy(scope));
+    }
+    {
+        let fresh = FRESH.take();
+        deno_core::scope!(scope, runtime);
+        for (key, unbound) in fresh {
+            if let Some(bytes) = v8::Local::new(scope, unbound).create_code_cache() {
+                CACHE.with_borrow_mut(|cache| cache.insert(key, bytes.to_vec()));
+            }
+        }
     }
     drop(runtime);
     PAGE.set(None);
