@@ -269,10 +269,7 @@ final class PlainTests
             ]);
 
         Expect.that(RunnerTests.summary(await project.sharp(["test"])) == "✔ 3 tests passed.");
-        Expect.that(
-            RunnerTests.summary(await project.sharp(["test", "--filter", "Second"]))
-            == "✔ 2 tests passed.",
-        );
+        Expect.that(RunnerTests.summary(await project.sharp(["test", "--filter", "Second"])) == "✔ 2 tests passed.");
         await project.remove();
     }
 
@@ -361,9 +358,7 @@ public final class CountTests
         const result = await project.sharp(["--threads", "1", "test", "--maximum-failed-tests", "1"]);
 
         Expect.that(RunnerTests.summary(result) == "✘ 2 tests: 1 failed, 0 passed, 1 didn't run.");
-        Expect.that(
-            RunnerTests.summary(await project.sharp(["test"])) == "✘ 2 tests: 1 failed, 1 passed.",
-        );
+        Expect.that(RunnerTests.summary(await project.sharp(["test"])) == "✘ 2 tests: 1 failed, 1 passed.");
         await project.remove();
     }
 
