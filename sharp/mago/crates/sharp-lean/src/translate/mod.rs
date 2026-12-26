@@ -854,13 +854,13 @@ impl Translator<'_, '_> {
             && block.statements.iter().all(checks_and_throws)
         {
             let construct = names::member(lean, b"__construct");
-            let arguments: Vec<String> = constructor
-                .parameter_list
-                .parameters
-                .iter()
-                .map(|parameter| format!(" value.{}", parameter_name(parameter)))
-                .collect();
-            parts.push(format!("∃ built, {construct}{} = pure built", arguments.concat()));
+            let arguments = constructor.parameter_list.parameters.iter().map(|parameter| {
+                let name = parameter.variable.name.strip_prefix(b"$").unwrap_or(parameter.variable.name);
+
+                format!("({} value)", names::member(lean, name))
+            });
+            let built = smt::apply(&std::iter::once(construct.clone()).chain(arguments).collect::<Vec<_>>());
+            parts.push(format!("((_ is ok) {built})"));
             uses.push(Use {
                 key: construct,
                 file: Some(self.translation.file),
@@ -870,14 +870,12 @@ impl Translator<'_, '_> {
             });
         }
         for field in fields {
-            parts.extend(body.valid(field.hint, &format!("value.{}", names::identifier(field.name))));
+            parts.extend(body.valid(field.hint, &format!("({} value)", names::member(lean, field.name))));
         }
-        if parts.is_empty() {
-            parts.push("True".to_owned());
-        }
-        let text = format!("@[simp] protected def {key} (value : {lean}) : Prop :=\n  {}", parts.join(" ∧\n  "));
         let (_, body_uses, unmodeled) = body.finish();
         uses.extend(body_uses);
+        let recursive = uses.iter().any(|used| used.key == key);
+        let text = smt::define(&key, &format!("(value {lean})"), "Bool", &smt::all(&parts), recursive);
         self.translation.declarations.push(Declaration {
             key,
             span,
@@ -1000,48 +998,45 @@ impl Translator<'_, '_> {
             let key = names::member(&lean, b"$valid");
             let mut body = Body::new(self.checked, self.reach, full, format!("{short}.valid"));
             let domain = body.class_type(r#enum.name.span, full);
-            let mut lines = vec![format!("@[simp] protected def {key} : {domain} → Prop")];
-            let mut covers = Vec::new();
+            let mut parts = Vec::new();
             for member in &r#enum.members {
                 let ClassLikeMember::EnumCase(case) = member else {
                     continue;
                 };
-                let name = case.item.name().value;
-                let hints: Vec<Option<&Hint>> = match &case.item {
-                    EnumCaseItem::Data(item) => {
-                        item.parameter_list.parameters.iter().map(|field| field.hint.as_ref()).collect()
-                    }
-                    _ => Vec::new(),
+                let EnumCaseItem::Data(item) = &case.item else {
+                    continue;
                 };
-                // From the body's own temporaries, which number the variables a precondition quantifies over too.
-                let binders: Vec<String> = hints.iter().map(|_| body.fresh()).collect();
-                let mut parts: Vec<String> =
-                    hints.iter().zip(&binders).filter_map(|(hint, binder)| body.valid(*hint, binder)).collect();
-                if parts.is_empty() {
-                    parts.push("True".to_owned());
+                let case = names::member(&lean, case.item.name().value);
+                let kept: Vec<String> = item
+                    .parameter_list
+                    .parameters
+                    .iter()
+                    .filter_map(|field| {
+                        let name = field.variable.name.strip_prefix(b"$").unwrap_or(field.variable.name);
+
+                        body.valid(field.hint.as_ref(), &format!("({} value)", names::member(&case, name)))
+                    })
+                    .collect();
+                if !kept.is_empty() {
+                    parts.push(format!("(=> {} {})", smt::is("value", &format!("({case})")), smt::all(&kept)));
                 }
-                let written = format!("(.{} {})", names::identifier(name), binders.join(" "));
-                let pattern = body.held(r#enum.name.span, full, written);
-                lines.push(format!("  | {pattern} => {}", parts.join(" ∧ ")));
-                covers.push(body.held(r#enum.name.span, full, format!("({} ..)", names::member(&lean, name))));
             }
-            lines.extend(default_arms(&body, full, &covers));
-            self.declare(body, key, r#enum.name.span, lines.join("\n"), Role::Definition);
+            let recursive = body.uses.iter().any(|used| used.key == key);
+            let text = smt::define(&key, &format!("(value {domain})"), "Bool", &smt::all(&parts), recursive);
+            self.declare(body, key, r#enum.name.span, text, Role::Definition);
         }
 
         if let Some(backing) = &r#enum.backing_type_hint {
             let mut body = Body::new(self.checked, self.reach, full, format!("{short}.value"));
             let r#type = body.r#type(&backing.hint);
             let domain = body.class_type(r#enum.name.span, full);
-            let mut lines = vec![format!("protected def {} : {domain} → {type}", names::member(&lean, b"value"))];
-            let mut covers = Vec::new();
+            let mut arms = Vec::new();
             for (case, value) in &values {
-                lines.push(format!("  | {} => {value}", body.held(r#enum.name.span, full, format!(".{case}"))));
-                covers.push(body.held(r#enum.name.span, full, format!("({lean}.{case} ..)")));
+                arms.push((format!("({})", names::member(&lean, case.as_bytes())), value.clone()));
             }
-            lines.extend(default_arms(&body, full, &covers));
-            self.translation.receivers.push((names::member(&lean, b"value"), true));
-            self.declare(body, names::member(&lean, b"value"), r#enum.name.span, lines.join("\n"), Role::Definition);
+            let key = names::member(&lean, b"value");
+            let text = smt::define(&key, &format!("(value {domain})"), &r#type, &smt::chosen("value", &arms), false);
+            self.declare(body, key, r#enum.name.span, text, Role::Definition);
 
             // `from` and `tryFrom` give the case whose value matches. For any other value `from` throws `ValueError`, as
             // the engine does, and `tryFrom` gives null.
@@ -1171,33 +1166,18 @@ impl Translator<'_, '_> {
         let mut body = Body::new(self.checked, self.reach, full, short.clone());
         let implementers = self.reach.implementers(full).unwrap_or_default();
         let lines = if implementers.is_empty() {
-            let mut properties: Vec<(String, String)> = interface
-                .members
+            vec![format!("(declare-sort {lean} 0)")]
+        } else {
+            let constructors: Vec<String> = implementers
                 .iter()
-                .filter_map(|member| {
-                    let ClassLikeMember::Property(property) = member else {
-                        return None;
-                    };
-                    let name = String::from_utf8_lossy(property.first_variable().name).trim_start_matches('$').to_owned();
-                    let r#type = body.r#type(property.hint()?);
-                    Some((name, r#type))
+                .map(|implementer| {
+                    let held = body.own_type(interface.name.span, *implementer);
+                    let constructor = names::member(&lean, names::short_name(implementer.as_bytes()).as_bytes());
+
+                    format!("({constructor} ({constructor}.value {held}))")
                 })
                 .collect();
-            properties.sort();
-            let selectors: String = properties
-                .iter()
-                .map(|(name, r#type)| format!(" ({} {type})", names::member(&lean, name.as_bytes())))
-                .collect();
-            vec![format!("(declare-datatype {lean} ((«mk».{lean}{selectors})))")]
-        } else {
-            let mut constructors = vec![format!("protected inductive {lean} where")];
-            for implementer in implementers {
-                let held = body.own_type(interface.name.span, *implementer);
-                let constructor = names::identifier(names::short_name(implementer.as_bytes()).as_bytes());
-                constructors.push(format!("  | protected {constructor} (value : {held})"));
-            }
-            constructors.push(DERIVED.to_owned());
-            constructors
+            vec![format!("(declare-datatype {lean} ({}))", constructors.join(" "))]
         };
         // Spec section 20.1: an implementer's value is the sealed interface's, so the interface's declaration holds
         // the coercion to each interface an implementer's header names.
@@ -1220,18 +1200,21 @@ impl Translator<'_, '_> {
             return;
         };
         let r#type = names::member(lean, b"$Class");
-        let mut lines = vec![format!("protected inductive {type} where")];
-        lines.extend(classes.iter().map(|(constructor, _)| format!("  | protected {constructor}")));
-        lines.push(DERIVED.to_owned());
+        let constructors: Vec<String> =
+            classes.iter().map(|(constructor, _)| format!("({type}.{constructor})")).collect();
+        let lines = vec![format!("(declare-datatype {type} ({}))", constructors.join(" "))];
         self.declare_type(body, (r#type, Role::Inductive), span, lines, Vec::new());
 
         let mut body = Body::new(self.checked, self.reach, full, format!("{short}.class"));
         let domain = body.class_type(span, full);
         let r#type = body.class_value_type(full);
         let key = names::member(lean, b"$classOf");
-        let mut lines = vec![format!("protected def {key} : {domain} → {type}")];
-        lines.extend(classes.iter().map(|(constructor, pattern)| format!("  | {pattern} => .{constructor}")));
-        self.declare(body, key, span, lines.join("\n"), Role::Definition);
+        let arms: Vec<(String, String)> = classes
+            .iter()
+            .map(|(constructor, pattern)| (pattern.clone(), format!("{type}.{constructor}")))
+            .collect();
+        let text = smt::define(&key, &format!("(value {domain})"), &r#type, &smt::chosen("value", &arms), false);
+        self.declare(body, key, span, text, Role::Definition);
     }
 
     /// A `Coe` from the class-like `lean` to each interface of `parents` that a law reaches, once each, so a value of it

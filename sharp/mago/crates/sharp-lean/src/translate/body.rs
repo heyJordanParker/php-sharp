@@ -114,6 +114,16 @@ fn option_of(sort: &str) -> Option<&str> {
     sort.strip_prefix("(Option ")?.strip_suffix(')')
 }
 
+/// That every element of the sequence `value` keeps `valid`, which reads each element as `held`.
+fn all_elements(held: &str, value: &str, valid: &str) -> String {
+    let at = format!("{held}.at");
+
+    format!(
+        "(forall (({at} Int)) (=> (and (<= 0 {at}) (< {at} (seq.len {value}))) \
+         (let (({held} (seq.nth {value} {at}))) {valid})))"
+    )
+}
+
 /// One branch of a choice: its statements, the last of which gives the branch's value.
 pub(super) type Branch = Vec<String>;
 
@@ -359,7 +369,7 @@ impl<'body, 'program> Body<'body, 'program> {
             Hint::Nullable(nullable) => {
                 let held = self.fresh();
                 let valid = self.valid(Some(nullable.hint), &held)?;
-                return Some(format!("(∀ {held}, {value} = some {held} → {valid})"));
+                return Some(format!("(=> ((_ is some) {value}) (let (({held} (val {value}))) {valid}))"));
             }
             Hint::Generic(generic) => {
                 let name = self.checked.names().resolve(&generic.name).unwrap_or(generic.name.value);
@@ -367,14 +377,18 @@ impl<'body, 'program> Body<'body, 'program> {
                     ("List", [element]) => {
                         let held = self.fresh();
                         let valid = self.valid(Some(element), &held)?;
-                        Some(format!("(∀ {held} ∈ {value}, {valid})"))
+                        Some(all_elements(&held, value, &valid))
                     }
                     ("Map", [_, element]) => {
                         let held = self.fresh();
-                        let distinct = format!("(Sharp.Map.keys {value}).Nodup");
+                        let distinct = format!("(Map.distinct {value})");
                         Some(match self.valid(Some(element), &held) {
-                            Some(valid) => format!("({distinct} ∧ ∀ {held} ∈ Sharp.Map.values {value}, {valid})"),
-                            None => format!("({distinct})"),
+                            Some(valid) => {
+                                let values = format!("(Map.values {value})");
+
+                                format!("(and {distinct} {})", all_elements(&held, &values, &valid))
+                            }
+                            None => distinct,
                         })
                     }
                     _ => None,

@@ -45,6 +45,26 @@ pub(crate) fn all(terms: &[String]) -> String {
     }
 }
 
+/// The value of the arm of `arms`, pairs of a pattern of `subject` and a value, whose pattern `subject` matches: the
+/// last arm's where no earlier one does.
+pub(crate) fn chosen(subject: &str, arms: &[(String, String)]) -> String {
+    let Some(((_, last), earlier)) = arms.split_last() else {
+        return "true".to_owned();
+    };
+
+    earlier
+        .iter()
+        .rev()
+        .fold(last.clone(), |rest, (pattern, value)| format!("(ite {} {value} {rest})", is(subject, pattern)))
+}
+
+/// `define-fun`, or `define-fun-rec` for a definition that uses itself.
+pub(crate) fn define(key: &str, binders: &str, sort: &str, term: &str, recursive: bool) -> String {
+    let define = if recursive { "define-fun-rec" } else { "define-fun" };
+
+    format!("({define} {key} ({binders}) {sort} {term})")
+}
+
 pub(crate) fn list(elements: &[String], sort: &str) -> String {
     match elements {
         [] => format!("(as seq.empty {sort})"),
