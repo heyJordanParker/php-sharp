@@ -48,6 +48,7 @@ use mago_syntax::cst::MethodBody;
 use mago_syntax::cst::MethodCall;
 use mago_syntax::cst::Modifier;
 use mago_syntax::cst::Module;
+use mago_syntax::cst::ConstructorInitializer;
 use mago_syntax::cst::NamedConstructor;
 use mago_syntax::cst::Namespace;
 use mago_syntax::cst::Node;
@@ -146,6 +147,7 @@ mod constant;
 mod docblock;
 mod enum_case;
 mod function_like;
+mod kept_borrows;
 mod kept_result;
 
 pub mod inference;
@@ -723,6 +725,23 @@ impl Scanner {
                 .push((parts.span, MethodIdentifier::new(class.name, name)));
         }
     }
+
+    /// Records what the PHP# constructor of `parts` keeps of its parameters, spec section 2.
+    fn keep_borrows<'arena>(
+        &mut self,
+        parts: &MethodParts<'arena, 'arena>,
+        initializer: Option<&ConstructorInitializer<'arena>>,
+        context: &Context<'_, 'arena>,
+    ) {
+        if context.program.dialect.is_sharp()
+            && let Some(class) = self.stack.last().and_then(|class| self.codebase.class_likes.get(class))
+            && let Some(method) =
+                self.codebase.function_likes.get_mut(&(class.name, class.method_key(word(parts.name))))
+        {
+            method.kept_borrows =
+                kept_borrows::kept_borrows(context.resolved_names, parts.parameter_list, initializer, parts.body);
+        }
+    }
 }
 
 #[allow(clippy::expect_used)]
@@ -1218,7 +1237,13 @@ impl<'ctx, 'arena> MutWalker<'arena, 'arena, Context<'ctx, 'arena>> for Scanner 
                 MetadataFlags::EXTENSION_METHOD,
                 context,
             ),
-            None => self.register_method(&MethodParts::of_method(method), context),
+            None => {
+                let parts = MethodParts::of_method(method);
+                self.register_method(&parts, context);
+                if parts.name == b"__construct" {
+                    self.keep_borrows(&parts, method.initializer.as_ref(), context);
+                }
+            }
         }
     }
 
@@ -1389,6 +1414,7 @@ impl<'ctx, 'arena> MutWalker<'arena, 'arena, Context<'ctx, 'arena>> for Scanner 
     ) {
         let parts = MethodParts::of_named_constructor(named_constructor);
         self.register_method(&parts, context);
+        self.keep_borrows(&parts, named_constructor.initializer.as_ref(), context);
 
         if let Some(class) = self.stack.last().and_then(|class| self.codebase.class_likes.get(class))
             && let Some(method) =

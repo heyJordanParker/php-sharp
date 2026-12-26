@@ -61,7 +61,8 @@ struct SignatureBuilder<'arena> {
     class_stack: Vec<DefSignatureNode>,
     ast_nodes: Vec<DefSignatureNode>,
     /// Whether the class being walked may have a `required` property to set, its own or a parent's. `new` then reads what
-    /// each constructor's body assigns, spec section 9, so a body is part of that constructor's signature.
+    /// each constructor's body assigns, spec section 9, so a body is part of that constructor's signature, as every
+    /// PHP# constructor's is, whose body says what it keeps of a borrow, spec section 2.
     sets_required: bool,
     /// Whether the file is a `.sharp` one, whose class-likes the codebase keys by their exact names, spec section 24.
     sharp: bool,
@@ -224,7 +225,7 @@ impl<'ast, 'arena> MutWalker<'ast, 'arena, ()> for SignatureBuilder<'arena> {
     fn walk_in_method(&mut self, method: &'ast Method<'arena>, _context: &mut ()) {
         let name = php_method_name(method);
         let hash = method.fingerprint(self.resolved_names, &self.fingerprint_options);
-        let signature_hash = if self.sets_required && name == b"__construct" {
+        let signature_hash = if (self.sets_required || self.sharp) && name == b"__construct" {
             hash
         } else {
             method.fingerprint(self.resolved_names, &self.sig_only_options)
@@ -256,7 +257,7 @@ impl<'ast, 'arena> MutWalker<'ast, 'arena, ()> for SignatureBuilder<'arena> {
     /// A PHP# named constructor is the static method of its name, spec section 9.1.
     fn walk_in_named_constructor(&mut self, named_constructor: &'ast NamedConstructor<'arena>, _context: &mut ()) {
         let hash = named_constructor.fingerprint(self.resolved_names, &self.fingerprint_options);
-        let signature_hash = if self.sets_required {
+        let signature_hash = if self.sets_required || self.sharp {
             hash
         } else {
             named_constructor.fingerprint(self.resolved_names, &self.sig_only_options)

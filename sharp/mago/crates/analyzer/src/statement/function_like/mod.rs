@@ -122,6 +122,7 @@ use crate::utils::names::display_value_type;
 use crate::utils::names::display_variable_name;
 use crate::utils::report_int_for_float;
 
+pub mod escaping_borrow;
 pub mod function;
 pub mod rejected_nullable_parameter;
 pub mod unowned_disposable;
