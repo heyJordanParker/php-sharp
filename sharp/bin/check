@@ -2279,7 +2279,9 @@ land_fixture() {
   printf '#!/bin/sh\nfor file in "$@"; do case $file in *.sharp) grep -q UNFORMATTED "$file" && echo "would change $file" >&2 && exit 1 ;; esac; done\nexit 0\n' > "$folder/bin/fake-sharp"
   printf '#!/bin/sh\necho "$*" >> "$(dirname "$0")/gh.log"\ncase "$*" in\n  *actions/workflows*) [ ! -x "$(dirname "$0")/during" ] || "$(dirname "$0")/during"; [ ! -f "$(dirname "$0")/runs" ] || cat "$(dirname "$0")/runs" ;;\n  */jobs*) [ ! -f "$(dirname "$0")/failed-jobs" ] || cat "$(dirname "$0")/failed-jobs" ;;\n  *) printf "v0.1.0\\n" ;;\nesac\n' > "$folder/bin/gh"
   printf '#!/bin/sh\necho "$*" >> "$(dirname "$0")/curl.log"\nbin=$(cd "$(dirname "$0")" && pwd)\nwhile [ $# -gt 0 ]; do case $1 in -o) out=$2 ;; https:*) url=$1 ;; esac; shift; done\ncase $url in\n  https://ghcr.io/token*) jq -nc "{token:1}" ;;\n  https://ghcr.io/v2/*) name=${url#*/v2/heyjordanparker/}; if grep -qx "${name%%%%/*}" "$bin/unpublished" 2> /dev/null; then printf 404; else printf 200; fi ;;\n  */releases/latest) printf "https://github.com/heyJordanParker/php-sharp/releases/tag/v0.1.0" ;;\n  *)\n    dir=$(dirname "$out")\n    name=$(basename "$out" .tar.gz)\n    mkdir -p "$dir/$name/bin"\n    cp "$bin/fake-sharp" "$dir/$name/bin/sharp"\n    chmod +x "$dir/$name/bin/sharp"\n    tar -czf "$out" -C "$dir" "$name"\n    rm -rf "$dir/$name" ;;\nesac\n' > "$folder/bin/curl"
-  chmod +x "$folder/bin/gh" "$folder/bin/curl"
+  # A cmod that answers each thread's priority and the waiting tasks from the files a test writes, none by default.
+  printf '#!/bin/sh\ncase "$*" in\n  "board read "*) printf "{\\"message\\":{\\"labels\\":{\\"priority\\":\\"%%s\\"}}}\\n" "$(cat "$(dirname "$0")/priority-$3" 2> /dev/null)" ;;\n  *--after*) echo "{\\"tasks\\":[],\\"cursor\\":\\"end\\"}" ;;\n  *) jq ".cursor = \\"end\\"" "$(dirname "$0")/waiting" 2> /dev/null || echo "{\\"tasks\\":[],\\"cursor\\":\\"end\\"}" ;;\nesac\n' > "$folder/bin/cmod"
+  chmod +x "$folder/bin/gh" "$folder/bin/curl" "$folder/bin/cmod"
 }
 # sharp/bin/check pre-land in the fixture's tree, with the steps that read the whole repository left out.
 pre_land_in() {
@@ -2516,6 +2518,101 @@ CASES
     echo "sharp/bin/land-free refused on a run on an older master: $printed" >&2
     failed=1
   fi
+  return "$failed"
+}
+# Writes what the fixture's cmod answers for the waiting tasks, from one `<thread> <priority> <minute it began> <command>`
+# line each.
+waiting_threads() {
+  local folder=$1 thread priority minute command
+  while read -r thread priority minute command; do
+    printf '%s\n' "$priority" > "$folder/bin/priority-$thread"
+    jq -n --arg id "$thread" --arg priority "$priority" --arg since "2026-01-01T00:$minute:00.000Z" \
+      --arg command "${command:-/w/sharp/bin/land-free $thread}" \
+      '{id: $id, labels: {priority: $priority}, task: {blockedBy: [{kind: "check", command: $command, since: $since}]}}'
+  done | jq -s '{tasks: .}' > "$folder/bin/waiting"
+}
+# Of the threads that wait for the turn, sharp/bin/land-free gives it to the one of the highest priority, then to the one
+# that waited longest, and the turn stays that thread's until it lands, though it no longer waits.
+land_gives_the_turn_to_the_first_in_line() {
+  local folder="$TMPDIR/land-turn" printed now=2000000000 failed=0
+  land_fixture "$folder"
+  turn() {
+    printed="$(cd "$folder/tree" && PATH="$folder/bin:$PATH" __SHARP_TEST_NOW=$now sharp/bin/land-free "$1" 2>&1)"
+  }
+  clear_turns() {
+    local ref
+    while read -r _ ref; do
+      git -C "$folder/tree" push -q origin --delete "$ref"
+    done < <(git -C "$folder/tree" ls-remote origin 'refs/land/turn/*')
+  }
+  waiting_threads "$folder" <<'WAITING'
+early high 01
+late urgent 02
+WAITING
+  if turn early; then
+    echo "sharp/bin/land-free gave a high thread the turn while an urgent one waits: $printed" >&2
+    failed=1
+  elif [[ $printed != *"late"*"urgent"*"ahead"* ]]; then
+    echo "sharp/bin/land-free didn't name the thread ahead: $printed" >&2
+    failed=1
+  fi
+  turn late || { echo "sharp/bin/land-free refused the urgent thread: $printed" >&2; failed=1; }
+  clear_turns
+  waiting_threads "$folder" <<'WAITING'
+late high 02
+early high 01
+WAITING
+  if turn late; then
+    echo "sharp/bin/land-free gave the turn to the thread that waited less: $printed" >&2
+    failed=1
+  fi
+  turn early || { echo "sharp/bin/land-free refused the thread that waited longest: $printed" >&2; failed=1; }
+  # Its block lifted, the thread no longer waits, and the next one in line still has to.
+  waiting_threads "$folder" <<'WAITING'
+late high 02
+WAITING
+  if turn late; then
+    echo "sharp/bin/land-free gave a second thread the turn while the first holds it: $printed" >&2
+    failed=1
+  elif [[ $printed != *"early has the turn"* ]]; then
+    echo "sharp/bin/land-free didn't name the thread whose turn it is: $printed" >&2
+    failed=1
+  fi
+  turn early || { echo "sharp/bin/land-free refused the thread whose turn it is: $printed" >&2; failed=1; }
+  # A turn not used in 20 minutes ends.
+  now=$((now + 1200))
+  turn late || { echo "sharp/bin/land-free kept a turn older than 20 minutes: $printed" >&2; failed=1; }
+  # A land ends its thread's turn.
+  echo one > "$folder/tree/one"
+  git -C "$folder/tree" add one
+  git -C "$folder/tree" commit -q -m "chore: one"
+  note_passed "$folder" late
+  : > "$folder/bin/priority-late"
+  if ! printed="$(__SHARP_TEST_NOW=$now land_in "$folder" late "chore: one")"; then
+    echo "sharp/bin/land refused the thread whose turn it is: $printed" >&2
+    failed=1
+  elif [[ -n $(git -C "$folder/tree" ls-remote origin 'refs/land/turn/*') ]]; then
+    echo "sharp/bin/land left its thread's turn after it pushed." >&2
+    failed=1
+  fi
+  delete_land_branches "$folder" late
+  # A thread that doesn't wait yet waited least, and one that waits for more than the turn isn't in line for it.
+  waiting_threads "$folder" <<'WAITING'
+early high 01
+WAITING
+  if turn newcomer; then
+    echo "sharp/bin/land-free let a thread of a lower priority past the one that waits: $printed" >&2
+    failed=1
+  fi
+  printf 'high\n' > "$folder/bin/priority-newcomer"
+  if turn newcomer; then
+    echo "sharp/bin/land-free let a thread that never waited past one that does: $printed" >&2
+    failed=1
+  fi
+  waiting_threads "$folder" <<'WAITING'
+early urgent 01 test -f /w/landed && /w/sharp/bin/land-free early
+WAITING
+  turn newcomer || { echo "sharp/bin/land-free counted a thread that waits for more than the turn: $printed" >&2; failed=1; }
   return "$failed"
 }
 land_lets_one_of_two_at_once_push() {
@@ -2892,6 +2989,7 @@ gate_mago_checks() {
   step land_refuses_what_spec_guard_refuses
   step land_refuses_while_a_run_is_ahead
   step land_lets_one_of_two_at_once_push
+  step land_gives_the_turn_to_the_first_in_line
   step land_ended_at_a_push_lands_on_the_next_run
   step land_reads_its_own_threads_note
   step land_refuses_a_commit_not_on_master

@@ -53,6 +53,11 @@ finish() {
   while read -r _ ref; do
     [[ -z $ref || $ref == "refs/heads/$(name)" ]] || old+=("$ref")
   done <<< "$heads"
+  # The thread's turn ends with its land, as sharp/bin/land-free explains.
+  heads=$(sharp/bin/network git ls-remote origin "refs/land/turn/*/$thread/*")
+  while read -r _ ref; do
+    [[ -z $ref ]] || old+=("$ref")
+  done <<< "$heads"
   if ((${#old[@]} > 0)); then
     sharp/bin/network git push --quiet origin --delete "${old[@]}"
   fi
