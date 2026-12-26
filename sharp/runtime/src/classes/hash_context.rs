@@ -103,5 +103,5 @@ pub(crate) fn copied(a: &[Mixed]) -> Result<Mixed, Refused> {
         })
     })?;
 
-    copy.map(object).ok_or_else(|| (b"Error", "Cannot copy hash".to_owned()))
+    copy.map(object).ok_or_else(|| (b"Error".as_slice(), "Cannot copy hash".to_owned()))
 }
