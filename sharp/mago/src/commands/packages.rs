@@ -25,8 +25,8 @@ use mago_database::workspace::relative;
 use mago_packages::install::Store;
 use mago_packages::lock::Lock;
 use mago_packages::login::Logins;
+use mago_packages::npm;
 use mago_packages::npm::BunRelease;
-use mago_packages::npm::FOLDER;
 use mago_packages::npm::Npm;
 use mago_packages::restore::LOCK;
 use mago_packages::restore::Mode;
@@ -272,6 +272,17 @@ pub fn add(workspace: &Path, name: &str, range: Option<&str>, feature: Option<&s
 ///
 /// As [`add`].
 pub fn add_npm(workspace: &Path, name: &str, range: Option<&str>, feature: Option<&str>) -> Result<(), String> {
+    added_npm(workspace, name, range, feature, None)
+}
+
+/// [`add_npm`], for a package that is added because it draws the components of `draws`.
+fn added_npm(
+    workspace: &Path,
+    name: &str,
+    range: Option<&str>,
+    feature: Option<&str>,
+    draws: Option<&str>,
+) -> Result<(), String> {
     refuse_at_the_root(workspace)?;
     if matches!(scope(workspace)?, Scope::Alone(_)) && is_composers(workspace)? {
         return Err("sharp.toml lists a project's npm packages. Run `sharp init` first.".to_owned());
@@ -310,18 +321,39 @@ pub fn add_npm(workspace: &Path, name: &str, range: Option<&str>, feature: Optio
 
         Ok(())
     })?;
-    println!("Added {name} {range} to {file}.");
+    match draws {
+        None => println!("Added {name} {range} to {file}."),
+        Some(drawn) => println!("Added {name} {range} to {file}, which draws {drawn}."),
+    }
     report(&restored_as_asked);
+    if let Some(style) = stylesheet(name, &npm::manifest(workspace, name).map_err(|error| error.to_string())?) {
+        println!("Its stylesheet goes in app/Web.css: @import \"{style}\";");
+    }
+    let listed = listed(workspace)?;
+    let bun = npm(&listed, &cache()?);
+    for integration in bun.integrations(workspace, name).map_err(|error| error.to_string())? {
+        if !bun.dependencies.contains_key(&integration) {
+            added_npm(workspace, &integration, None, feature, Some(name))?;
+        }
+    }
 
     Ok(())
 }
 
+/// The stylesheet the npm package `name` exports, as an `@import` names it: the shortest of its names for one.
+fn stylesheet(name: &str, manifest: &Value) -> Option<String> {
+    let exported = manifest.get("exports").and_then(Value::as_object).into_iter().flatten();
+
+    exported
+        .filter_map(|(path, _)| path.strip_prefix("./"))
+        .filter(|path| path.ends_with(".css") && !path.ends_with(".module.css"))
+        .min_by_key(|path| (path.len(), *path))
+        .map(|path| format!("{name}/{path}"))
+}
+
 /// The version of the npm package `name` that the project in `workspace` holds.
 fn installed_npm(workspace: &Path, name: &str) -> Result<String, String> {
-    let manifest = workspace.join(FOLDER).join("node_modules").join(name).join("package.json");
-    let text = std::fs::read(&manifest).map_err(|error| format!("sharp can't read {name}'s package.json: {error}."))?;
-    let manifest: Value =
-        serde_json::from_slice(&text).map_err(|error| format!("Failed to parse {name}'s package.json: {error}"))?;
+    let manifest = npm::manifest(workspace, name).map_err(|error| error.to_string())?;
 
     Ok(manifest.get("version").and_then(Value::as_str).unwrap_or_default().to_owned())
 }
@@ -1097,6 +1129,15 @@ mod tests {
         ] {
             assert_eq!(caret(version), range);
         }
+    }
+
+    #[test]
+    fn the_stylesheet_a_package_exports_is_named_once() {
+        let manifest = serde_json::json!({"exports": {
+            ".": "./a.js", "./src/style.css": "./s.css", "./style.css": "./s.css", "./a.module.css": "./m",
+        }});
+
+        assert_eq!(stylesheet("react-day-picker", &manifest).as_deref(), Some("react-day-picker/style.css"));
     }
 
     #[test]
