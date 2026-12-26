@@ -63,6 +63,14 @@ $root = container_project('query-lambdas', shop_files(<<<'SHARP'
                 this.ids(loaded.filter(order => order.details.channel == null)),
             ]);
             found.add([
+                this.ids(await orders.filter(order => !(order.details.channel?.isEmpty() ?? false)).toList()),
+                this.ids(loaded.filter(order => !(order.details.channel?.isEmpty() ?? false))),
+            ]);
+            found.add([
+                this.ids(await orders.filter(order => order.details.channel?.isNotEmpty() ?? false).toList()),
+                this.ids(loaded.filter(order => order.details.channel?.isNotEmpty() ?? false)),
+            ]);
+            found.add([
                 this.ids(await orders.filter(order => !some.contains(order.id)).toList()),
                 this.ids(loaded.filter(order => !some.contains(order.id))),
             ]);
@@ -161,6 +169,8 @@ foreach (query_connections() as $driver => $connect) {
         "a gift label",
         "viewers in JSON",
         "a null channel in JSON",
+        "no empty channel in JSON",
+        "a filled channel in JSON",
         "a list of ids",
         "own columns",
         "another class",
@@ -196,6 +206,8 @@ the customer's null note: 100
 a gift label: 100
 viewers in JSON: 84
 a null channel in JSON: 67
+no empty channel in JSON: 200
+a filled channel in JSON: 133
 a list of ids: 197
 own columns: 2
 another class: 67
