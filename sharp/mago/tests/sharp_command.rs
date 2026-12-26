@@ -518,14 +518,14 @@ fn a_test_watch_prints_each_save_s_errors_as_one_round() {
     let directory = tempfile::tempdir().unwrap();
     let root = directory.path();
     let test = "namespace Tests;\n\nimport Sharp.Testing.Expect;\nimport Sharp.Testing.Test;\n\npublic class StepTests\n{\n    [Test]\n    public void steps()\n    {\n        Expect.that(this.one() == 1);\n    }\n\n    private int one() => 1;\n}\n";
-    common::compiling::write(root, "sharp.toml", "[workspace]\nname = \"app/stepped\"\nnamespace = \"App\"\n");
-    common::compiling::write(
+    crate::common::compiling::write(root, "sharp.toml", "[workspace]\nname = \"app/stepped\"\nnamespace = \"App\"\n");
+    crate::common::compiling::write(
         root,
         "app/Commands.sharp",
         "namespace App;\n\nimport Sharp.System.ExitCode;\n\npublic class Commands\n{\n    public ExitCode main() => ExitCode.success;\n}\n",
     );
-    common::compiling::write(root, "tests/StepTests.sharp", test);
-    let watch = common::Watch::start(
+    crate::common::compiling::write(root, "tests/StepTests.sharp", test);
+    let watch = crate::common::Watch::start(
         Command::new("sh")
             .args(["-c", "exec \"$0\" \"$@\" >&2", env!("CARGO_BIN_EXE_sharp")])
             .args(["--no-version-check", "--colors", "never", "test", "--no-run", "--watch"])
@@ -537,9 +537,9 @@ fn a_test_watch_prints_each_save_s_errors_as_one_round() {
     let round = |number: usize| watch.log().split("Watching for changes").nth(number).unwrap_or_default().to_owned();
 
     assert!(watch.until(|seen| rounds(seen) >= 1), "{}", watch.log());
-    common::compiling::write(root, "tests/StepTests.sharp", &test.replace("private int one", "private string one"));
+    crate::common::compiling::write(root, "tests/StepTests.sharp", &test.replace("private int one", "private string one"));
     assert!(watch.until(|seen| rounds(seen) >= 2), "{}", watch.log());
-    common::compiling::write(root, "tests/StepTests.sharp", test);
+    crate::common::compiling::write(root, "tests/StepTests.sharp", test);
     assert!(watch.until(|seen| rounds(seen) >= 3), "{}", watch.log());
 
     let (first, broken, repaired) = (round(0), round(1), round(2));
