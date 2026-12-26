@@ -285,6 +285,7 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
     }
     nested.retain(|&at| classes[at].unit == 0);
     extended::adopt(&mut classes);
+    super::traits::adapt(&arena, &mut classes)?;
     // The class the top-level statements are written in, which no name finds.
     let top = classes.len();
     classes.push(Declared {
@@ -347,6 +348,7 @@ fn lower_source(name: &str, source: &[u8], end: mir::Expression, compiled: Compi
         writing_hook: None,
         late: HashSet::default(),
         compiled_declarations,
+        running: HashMap::default(),
         later: nested,
         later_functions: Vec::new(),
     };

@@ -4,6 +4,7 @@
 
 use std::borrow::Cow;
 use std::cell::Cell;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::ffi::c_void;
@@ -526,19 +527,32 @@ pub fn declare_class(
     above: &[Vec<u8>],
 ) {
     let mut names = NAMES.write().unwrap_or_else(PoisonError::into_inner);
+    // A class of a file that does more than declare gives its text's hash and the file, each after a mark.
+    let mut name = name;
+    let mut loaded = None;
+    if let Some(at) = name.iter().position(|byte| *byte == 2) {
+        loaded = Some(name[at + 1..].splitn(2, |byte| *byte == 2));
+        name = &name[..at];
+    }
     let key = folded(name);
+    if let Some(mut loaded) = loaded {
+        if let (Some(hash), Some(file)) = (loaded.next().and_then(hex), loaded.next()) {
+            let variant = Variant { name: key.clone(), key: key.clone(), parent: Vec::new() };
+            names.variants.entry(hash).or_default().push(variant);
+            names.files.insert(key.clone(), file.to_vec());
+        }
+    }
     names.tables.insert(table.addr(), key.clone());
     let above = names.listed(above);
     let parent = names.named(parent);
     // A declaration a statement binds is kept under its whole name, and shows the part before the mark.
-    let mut name = name;
     if let Some(at) = name.iter().position(|byte| *byte == 1) {
         let mut marked = name[at + 1..].splitn(2, |byte| *byte == 1);
         let hash = marked.next().unwrap_or_default().split(|byte| *byte == b'.').next().unwrap_or_default();
         if let Some(file) = marked.next() {
             names.files.insert(folded(&name[..at]), file.to_vec());
         }
-        let hash = std::str::from_utf8(hash).ok().and_then(|hash| u64::from_str_radix(hash, 16).ok());
+        let hash = hex(hash);
         name = &name[..at];
         if let Some(hash) = hash {
             let variant = Variant { name: folded(name), key: key.clone(), parent: parent.clone() };
@@ -550,6 +564,10 @@ pub fn declare_class(
     held.name = name.to_vec();
     held.parent = parent;
     held.make = make.map(|call| Callable { call, context });
+}
+
+fn hex(digits: &[u8]) -> Option<u64> {
+    std::str::from_utf8(digits).ok().and_then(|digits| u64::from_str_radix(digits, 16).ok())
 }
 
 /// What a `require` in compiled PHP calls, which the interpreter has.
@@ -564,13 +582,18 @@ pub extern "C" fn sharp_load_files(require: Require) {
     let _ = REQUIRE.set(require);
 }
 
+thread_local! {
+    /// The class files this thread ran, whose constants and functions it keeps.
+    static RAN: RefCell<HashSet<Vec<u8>>> = RefCell::default();
+}
+
 /// Runs the file that declares the class, the first time the class is wanted, as PHP's autoload does.
 pub fn run_file(name: &[u8]) {
     let Some(require) = REQUIRE.get() else {
         return;
     };
-    let file = NAMES.write().unwrap_or_else(PoisonError::into_inner).files.remove(&folded(name));
-    let Some(file) = file else {
+    let file = NAMES.read().unwrap_or_else(PoisonError::into_inner).files.get(&folded(name)).cloned();
+    let Some(file) = file.filter(|file| RAN.with_borrow_mut(|ran| ran.insert(file.clone()))) else {
         return;
     };
     let mut scope = Words::new(Mixed::Null);
@@ -582,6 +605,15 @@ pub fn run_file(name: &[u8]) {
     drop(unsafe { returned.take() });
     // SAFETY: the scope holds one holder of what the file left in it.
     drop(unsafe { scope.take() });
+}
+
+/// Runs the file of a class compiled code is about to use, where that file does more than declare.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_load_class(name: Text) -> Words {
+    let name = std::mem::ManuallyDrop::new(name);
+    handlers::load_class(&name);
+
+    Words::new(Mixed::Null)
 }
 
 /// Whether the program compiled the declaration whose text has this hash.
@@ -606,6 +638,8 @@ pub fn bind_variant(hash: u64) {
         let found = names.variants.get(&hash).and_then(|held| held.iter().find(|variant| bound(&variant.parent)));
         match found.cloned() {
             None => Some("A class extends one that is not declared".to_owned()),
+            // The class is declared already: it is the compiled one, or a file ran again.
+            Some(Variant { name, key, .. }) if name == key || names.aliases.get(&name) == Some(&key) => None,
             Some(Variant { name, key, .. })
                 if names.aliases.contains_key(&name) || names.classes.contains_key(&name) =>
             {
