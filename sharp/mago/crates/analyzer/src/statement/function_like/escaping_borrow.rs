@@ -71,7 +71,7 @@ pub(crate) fn check_escaping_borrows<'arena>(
                 (format!("`{value}` keeps `{name}` in a field, and {disposes}"), format!("the {borrower}"))
             }
         };
-        let help = if escape.returned {
+        let help = if escape.returned && !matches!(escape.borrower, Borrower::Itself) {
             format!("Return the {class} itself, or keep {kept} inside the block.")
         } else {
             format!("Keep {kept} inside the block.")
@@ -81,8 +81,7 @@ pub(crate) fn check_escaping_borrows<'arena>(
             IssueCode::EscapingBorrow,
             Issue::error(format!("{message} {help}"))
                 .with_annotation(Annotation::primary(escape.value).with_message("It leaves the block here."))
-                .with_annotation(Annotation::secondary(using.span).with_message("Disposed when this block ends."))
-                .with_help(help),
+                .with_annotation(Annotation::secondary(using.span).with_message("Disposed when this block ends.")),
         );
     }
 }
