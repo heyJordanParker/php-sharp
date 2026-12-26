@@ -1074,7 +1074,7 @@ impl<'lowering, 'arena> Lowering<'lowering, 'arena> {
         }
         self.filled = false;
         members.extend(self.generic_statics(&class.name, &class.members));
-        members.extend(self.entity_mapping(class.name.span));
+        members.extend(self.entity_mapping(class.name.span, &class.members));
         members.extend(self.class_metadata(word(self.class), self.line(class.name), class.members.as_slice()));
         members.splice(0..0, self.trait_members(class.inheritance.as_ref(), class.left_brace));
         let members = self.node(SHARP_AST_STMT_LIST, 0, self.line(class.left_brace), &members);
