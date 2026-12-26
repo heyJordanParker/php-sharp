@@ -7,8 +7,8 @@ use mago_hash::HashSet;
 use mago_names::ResolvedNames;
 use mago_names::resolver::NameResolver;
 use mago_span::HasSpan;
-use mago_syntax::cst::Argument;
 use mago_syntax::cst::Access;
+use mago_syntax::cst::Argument;
 use mago_syntax::cst::Call;
 use mago_syntax::cst::Class;
 use mago_syntax::cst::ClassConstantAccess;
@@ -780,9 +780,7 @@ impl<'program> Front<'program> {
         arguments: &'argument [Argument<'argument>],
         taken: usize,
     ) -> &'argument [Argument<'argument>] {
-        let only_read = |argument: &Argument<'_>| {
-            matches!(argument, Argument::Positional(one) if one.ellipsis.is_none() && unread(body, one.value))
-        };
+        let only_read = |argument: &Argument<'_>| matches!(argument, Argument::Positional(one) if one.ellipsis.is_none() && unread(body, one.value));
         match arguments.split_at_checked(taken) {
             Some((kept, extra)) if self.script && extra.iter().all(only_read) => kept,
             _ => arguments,

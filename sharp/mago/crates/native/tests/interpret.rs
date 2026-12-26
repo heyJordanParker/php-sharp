@@ -5283,6 +5283,8 @@ class Deep
 {
     private array $seen = [];
     private static array $made = [];
+    public int $typed;
+    public ?Deep $next = null;
 
     private function key(string $key): string
     {
@@ -5307,6 +5309,13 @@ class Deep
         $deep->seen["n"]["s"] .= $deep->key("c");
         unset($deep->seen["b"]["c"]["d"], $deep->seen["gone"]["x"]["y"], $deep->seen["n"]["s"]);
         $kept = $deep->seen["kept"]["k"] ??= "made";
+        $nothing = null;
+        $word = "word";
+        $asked = [
+            isset($deep->seen), isset($deep->typed), isset($deep->next), isset($deep->next->seen), isset($word),
+            isset($nothing), isset($word, $deep->seen["a"]), isset($deep->seen["gone"]["x"]["y"]),
+            isset($deep->seen["kept"]["k"], $deep->seen["kept"]["gone"]), isset(self::$made["list"]),
+        ];
         $counts = ["a" => 1];
         $counts["a"] += 2;
         $counts["a"] *= 4;
@@ -5318,7 +5327,7 @@ class Deep
         $local[0][] = 2;
         $local[1][0] = $local;
 
-        return $kept . json_encode($counts) . json_encode($deep->seen) . json_encode(self::$made) . json_encode($copy) . json_encode($local);
+        return json_encode($asked) . $kept . json_encode($counts) . json_encode($deep->seen) . json_encode(self::$made) . json_encode($copy) . json_encode($local);
     }
 
     public static function start(string $text): int
@@ -5336,7 +5345,7 @@ class Deep
 
     let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
     let said = concat!(
-        r#"made{"a":11,"b":1}"#,
+        r#"[true,false,false,false,true,false,true,false,false,false]made{"a":11,"b":1}"#,
         r#"{"a":["one","two","one"],"keys":["b","c","c"],"b":{"c":[]},"once":{"y":"first"},"#,
         r#""n":{"x":5},"kept":{"k":"made"}}"#,
         r#"{"list":[1]}[[1]][[1,2],[[[1,2]]]]"#,
