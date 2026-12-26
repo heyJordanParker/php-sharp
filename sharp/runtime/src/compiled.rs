@@ -239,8 +239,26 @@ pub extern "C" fn sharp_mixed_text(word: u64, tag: u64) -> Text {
 pub fn text(value: &Mixed) -> Text {
     match value {
         Mixed::String(text) => text.clone(),
+        Mixed::Object(_) => object_text(value),
         other => Text::new(text_of(other, &mut |_| {})),
     }
+}
+
+/// What an object's `__toString` gives, or PHP's `Error` for one that has none.
+fn object_text(object: &Mixed) -> Text {
+    let class = names::class_of(object, b"");
+    if names::has_method(&class, b"__toString")
+        && let Mixed::String(text) = names::invoke_method(b"__toString", vec![object.clone()], &class)
+    {
+        return text;
+    }
+    if !crate::throw::throwing() {
+        let named = String::from_utf8_lossy(&class);
+        let message = format!("Object of class {named} could not be converted to string");
+        assert!(names::raise(b"error", &message), "{message}");
+    }
+
+    Text::new(Vec::new())
 }
 
 /// A value as PHP's arithmetic reads it.

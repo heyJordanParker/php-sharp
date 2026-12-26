@@ -41,6 +41,17 @@ pub(super) fn runtime_constant(class: &[u8], constant: &[u8]) -> Option<i64> {
             _ => None,
         };
     }
+    if class.eq_ignore_ascii_case(b"CachingIterator") {
+        return match constant {
+            b"CALL_TOSTRING" => Some(1),
+            b"TOSTRING_USE_KEY" => Some(2),
+            b"TOSTRING_USE_CURRENT" => Some(4),
+            b"TOSTRING_USE_INNER" => Some(8),
+            b"CATCH_GET_CHILD" => Some(16),
+            b"FULL_CACHE" => Some(0x100),
+            _ => None,
+        };
+    }
     if class.eq_ignore_ascii_case(b"RecursiveIteratorIterator") {
         return match constant {
             b"LEAVES_ONLY" => Some(0),
@@ -76,8 +87,10 @@ pub(super) fn is_runtime_class(name: &[u8]) -> bool {
     let name = name.strip_prefix(b"\\").unwrap_or(name);
 
     [
-        b"ArrayIterator".as_slice(),
+        b"AppendIterator".as_slice(),
+        b"ArrayIterator",
         b"ArrayObject",
+        b"CachingIterator",
         b"CallbackFilterIterator",
         b"DirectoryIterator",
         b"EmptyIterator",
@@ -88,6 +101,7 @@ pub(super) fn is_runtime_class(name: &[u8]) -> bool {
         b"LimitIterator",
         b"NoRewindIterator",
         b"RecursiveArrayIterator",
+        b"RecursiveCallbackFilterIterator",
         b"RecursiveDirectoryIterator",
         b"RecursiveIteratorIterator",
         b"ReflectionClass",
