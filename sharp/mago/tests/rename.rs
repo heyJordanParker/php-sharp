@@ -341,3 +341,94 @@ fn a_nameof_of_a_property_takes_the_new_name() {
 
     assert!(read(root, "app/Shop/Till.sharp").contains("`${nameof(Till.cash)} ${this.cash}`"));
 }
+
+const TESTED: &str = "namespace Tests;\n\nimport App.Shop.Order;\n\npublic class OrderTotals\n{\n    public string of(Order order) => order.total(\"EUR\");\n}\n";
+
+#[test]
+fn a_test_folders_use_takes_the_new_name() {
+    let project = shop();
+    let root = project.path();
+    let manifest = "{\"type\": \"library\", \"autoload\": {\"psr-4\": {\"App\\\\\": \"app/\"}}, \
+                    \"autoload-dev\": {\"psr-4\": {\"Tests\\\\\": \"tests/\"}}}\n";
+    write(root, "composer.json", manifest);
+    write(root, "tests/OrderTotals.sharp", TESTED);
+    let beside = "namespace App.Shop;\n\npublic class OrderBeside\n{\n    public string of(Order order) => order.total(\"EUR\");\n}\n";
+    write(root, "tests/OrderBeside.sharp", beside);
+
+    let summary = renamed(root, ["Order.total", "grandTotal"]);
+
+    assert_eq!(summary, "Renamed App.Shop.Order.total to grandTotal: 3 uses in 3 files.\n");
+    let tested = read(root, "tests/OrderTotals.sharp");
+    assert!(tested.contains("order.grandTotal(\"EUR\")"), "{tested}");
+    let beside = read(root, "tests/OrderBeside.sharp");
+    assert!(beside.contains("order.grandTotal(\"EUR\")"), "{beside}");
+}
+
+#[test]
+fn a_move_rewrites_a_tests_import() {
+    let project = shop();
+    let root = project.path();
+    let manifest = "{\"type\": \"library\", \"autoload\": {\"psr-4\": {\"App\\\\\": \"app/\"}}, \
+                    \"autoload-dev\": {\"psr-4\": {\"Tests\\\\\": \"tests/\"}}}\n";
+    write(root, "composer.json", manifest);
+    write(root, "tests/OrderTotals.sharp", TESTED);
+
+    let output = sharp(root, &["move", "App.Shop.Order", "App.Sales"]);
+
+    assert!(output.status.success(), "{}", printed(&output));
+    let tested = read(root, "tests/OrderTotals.sharp");
+    assert!(tested.contains("import App.Sales.Order;"), "{tested}");
+}
+
+#[test]
+fn a_librarys_rename_reaches_the_workspaces_other_project() {
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path();
+    write(root, "sharp.toml", "[workspace]\nname = \"acme/all\"\nmembers = [\"money\", \"shop\"]\n");
+    let money = "[workspace]\nname = \"acme/money\"\nnamespace = \"Money\"\nroot = \"..\"\nlibrary = true\n";
+    write(root, "money/sharp.toml", money);
+    write(
+        root,
+        "money/app/Cents.sharp",
+        "namespace Money;\n\npublic static class Cents\n{\n    public static int of(int a) => a * 100;\n}\n",
+    );
+    let shop = "[workspace]\nname = \"acme/shop\"\nnamespace = \"Shop\"\nroot = \"..\"\n\n\
+                [dependencies]\n\"acme/money\" = { path = \"../money\" }\n";
+    write(root, "shop/sharp.toml", shop);
+    write(
+        root,
+        "shop/app/Till.sharp",
+        "namespace Shop;\n\nimport Money.Cents;\n\npublic static class Till\n{\n    public static int one() => Cents.of(1);\n}\n",
+    );
+
+    let output = sharp(&root.join("money"), &["rename", "Cents.of", "from"]);
+
+    assert!(output.status.success(), "{}", printed(&output));
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "Renamed Money.Cents.of to from: 1 use in 1 file.\n");
+    let till = read(root, "shop/app/Till.sharp");
+    assert!(till.contains("Cents.from(1)"), "{till}");
+}
+
+#[test]
+fn a_namespaces_move_leaves_a_test_of_that_namespace_in_the_test_folder() {
+    let project = tempfile::tempdir().unwrap();
+    let root = project.path();
+    write(root, "sharp.toml", "[workspace]\nname = \"acme/shop\"\nnamespace = \"App\"\n");
+    write(
+        root,
+        "app/Shop/Order.sharp",
+        "namespace App.Shop;\n\npublic class Order\n{\n    public int total() => 1;\n}\n",
+    );
+    write(
+        root,
+        "tests/Shop/OrderTest.sharp",
+        "namespace App.Shop;\n\npublic class OrderTest\n{\n    public int of(Order order) => order.total();\n}\n",
+    );
+
+    let output = sharp(root, &["move", "App.Shop", "App.Sales"]);
+
+    assert!(output.status.success(), "{}", printed(&output));
+    assert!(read(root, "app/Sales/Order.sharp").starts_with("namespace App.Sales;"));
+    let tested = read(root, "tests/Shop/OrderTest.sharp");
+    assert!(tested.starts_with("namespace App.Sales;"), "{tested}");
+}

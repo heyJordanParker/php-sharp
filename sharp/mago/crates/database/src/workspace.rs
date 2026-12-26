@@ -75,6 +75,37 @@ pub struct Workspace {
     pub skipped: Vec<String>,
 }
 
+impl Workspace {
+    /// The folders of the members that use the member in `folder` as a `path` package, directly or through another.
+    #[must_use]
+    pub fn users_of(&self, folder: &Path) -> Vec<PathBuf> {
+        let mut used = vec![folder.to_path_buf()];
+        let mut next = 0;
+        while let Some(used_folder) = used.get(next).cloned() {
+            for member in &self.members {
+                if !used.contains(&member.folder)
+                    && names_the_path(&member.settings.table, &member.folder, &used_folder)
+                {
+                    used.push(member.folder.clone());
+                }
+            }
+            next += 1;
+        }
+        used.remove(0);
+
+        used
+    }
+}
+
+/// Whether a `path` in `table`, the settings of the project in `from`, is the folder `to`.
+fn names_the_path(table: &Table, from: &Path, to: &Path) -> bool {
+    table.iter().any(|(key, value)| match value {
+        Value::String(path) => key == "path" && normalized(&from.join(path)) == to,
+        Value::Table(table) => names_the_path(table, from, to),
+        _ => false,
+    })
+}
+
 /// What a command runs on.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Scope {

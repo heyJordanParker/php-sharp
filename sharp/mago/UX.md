@@ -87,6 +87,7 @@ Goes to: the class in its new namespace.
 
 ## Rename a declaration
 Sees: `sharp rename Order.total grandTotal` prints "Renamed App.Shop.Order.total to grandTotal: 23 uses in 9 files.", then each name in a string or in plain PHP of an unknown type it left alone, and exits 0.
+Sees: the count takes in the uses in `tests/` and in the workspace's projects that use this one.
 Goes to: the changed files.
 
 ## Rename while a use may be hidden by an error

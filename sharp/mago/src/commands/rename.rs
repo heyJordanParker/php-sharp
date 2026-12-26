@@ -70,7 +70,8 @@ impl RenameCommand {
     /// # Errors
     ///
     /// Returns the error of loading or analyzing the project, or of writing a file.
-    pub fn execute(self, configuration: Configuration, color_choice: ColorChoice) -> Result<ExitCode, Error> {
+    pub fn execute(self, mut configuration: Configuration, color_choice: ColorChoice) -> Result<ExitCode, Error> {
+        configuration.include_every_use()?;
         let mut project = Project::load(&configuration, color_choice)?;
         let edit = match self.edit(&configuration, &project.server) {
             Ok(edit) => edit,
