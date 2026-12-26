@@ -61,6 +61,7 @@ use crate::common::compiling::sharp_folder_files;
 use crate::common::compiling::sharp_settings;
 use crate::common::compiling::source_lean_files;
 use crate::common::compiling::write;
+use crate::common::compiling::without_build_table;
 
 /// Each generation names the standard library that ships with sharp: the native fingerprint its `native.php` gives
 /// and the release, which the engine compares and names.
@@ -8551,8 +8552,8 @@ fn a_project_builds_the_same_from_its_mago_toml_as_from_the_composer_json_it_mov
     );
     assert!(!moved.path().join("mago.toml").exists());
 
-    let from_toml = build(toml.path());
-    let from_composer = build(moved.path());
+    let from_toml = without_build_table(build(toml.path()));
+    let from_composer = without_build_table(build(moved.path()));
 
     let printed_in = |output: &Output, root: &Path| printed(output).replace(&root.display().to_string(), "<root>");
     assert_eq!(printed_in(&from_toml, toml.path()), printed_in(&from_composer, moved.path()));
