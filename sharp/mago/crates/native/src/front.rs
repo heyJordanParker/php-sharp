@@ -460,12 +460,12 @@ impl Concrete {
             Concrete::Object(_) => Type::Object,
             Concrete::List(element) => Type::List(element.slot().element()),
             Concrete::Map(key, value) => {
-                let text = key.kind() == Type::Text || keys::separator(key).is_some();
+                let text = key.kind() == Type::Text || keys::written(key);
 
                 Type::Table { text, values: value.kind().element() }
             }
             Concrete::Set(element) => {
-                let text = element.kind() == Type::Text || keys::separator(element).is_some();
+                let text = element.kind() == Type::Text || keys::written(element);
 
                 Type::Table { text, values: mir::Element::Word }
             }
@@ -2701,7 +2701,6 @@ impl Tables {
         Some(number)
     }
 
-    /// The function that gives the index of the first of a `List`'s values of the type that equals the one it takes,
     /// or -1.
     fn index_of(&self, element: &Concrete) -> Option<mir::FunctionId> {
         let [list, value, index] = [0, 1, 2].map(mir::Local);
@@ -2757,6 +2756,30 @@ impl Tables {
         ];
 
         Some(self.written("List==", 2, vec![kind, kind, Type::Int], Type::Bool, body))
+    }
+
+    /// The function that gives where a `List` first holds a value equal to another by `==`, or -1.
+    fn list_position(&self, kind: Type, element: &Concrete, value: Type) -> Option<mir::FunctionId> {
+        let [list, sought, index] = [0, 1, 2].map(mir::Local);
+        let read = |local| Box::new(mir::Expression::Local(local));
+        let int = |value| Box::new(mir::Expression::Int(value));
+        let held = mir::Expression::Index(read(list), read(index), element.kind());
+        let equal = self.equal(element, held, mir::Expression::Local(sought))?;
+        let next = mir::Expression::Binary(mir::Binary::Add, Type::Int, read(index), int(1));
+        let count = Box::new(mir::Expression::Count(read(list)));
+        let each = mir::Statement::Loop {
+            condition: mir::Expression::Binary(mir::Binary::Less, Type::Int, read(index), count),
+            body: vec![mir::Statement::If {
+                condition: equal,
+                then: vec![mir::Statement::Return(Some(mir::Expression::Local(index)))],
+                otherwise: Vec::new(),
+            }],
+            step: vec![mir::Statement::Set(index, next)],
+            test_first: true,
+        };
+        let body = vec![mir::Statement::Set(index, *int(0)), each, mir::Statement::Return(Some(*int(-1)))];
+
+        Some(self.written("List.position", 2, vec![kind, value, Type::Int], Type::Int, body))
     }
 
     /// Below 0 when `left` sorts before `right`, 0 when neither does, and above 0 otherwise. Null sorts first, and a
@@ -5357,6 +5380,17 @@ impl<'program, 'check> Front<'program, 'check> {
                     }
                     _ => return self.refuse(parameter, "A default value other than a written one"),
                 },
+                // A static method with nothing to give it runs each time a call leaves the parameter out.
+                Expression::Call(Call::Method(call)) => match (call.object, &call.method) {
+                    (Expression::ConstantAccess(name), ClassLikeMemberSelector::Identifier(method))
+                        if call.argument_list.arguments.is_empty()
+                            && matches!(self.checked.names().binding(&name.name), Some(Binding::Class)) =>
+                    {
+                        let class = self.checked.names().get(&name.name).to_ascii_lowercase();
+                        Fallback::Static(class, method.value.to_vec())
+                    }
+                    _ => return self.refuse(parameter, "A default value other than a written one"),
+                },
                 _ => return self.refuse(parameter, "A default value other than a written one"),
             });
         }
@@ -6715,7 +6749,7 @@ impl<'program, 'check> Front<'program, 'check> {
             Concrete::Set(element) => (element, None),
             _ => return Ok(None),
         };
-        if keys::separator(key).is_some() {
+        if keys::written(key) {
             return Ok(Some((Type::Text, value)));
         }
         // A key is one word compared as it is, or a `string` by its bytes: an enum's case is its one object.
@@ -6887,7 +6921,55 @@ impl<'program, 'check> Front<'program, 'check> {
         body.tables.written("toList", 2, locals, list, written)
     }
 
-    /// The local or the field that holds the `List` `expression` reads.
+    /// The function that gathers the entries of the `Map` another function gives for each value of a `List`.
+    fn flat_entries(&self, body: &Body<'_>, element: Type, kind: Type, key: Type, value: Type) -> mir::FunctionId {
+        let [list, taken, result, index, held, answered] = [0, 1, 2, 3, 4, 5].map(mir::Local);
+        let read = |local| Box::new(mir::Expression::Local(local));
+        let int = |value| Box::new(mir::Expression::Int(value));
+        let entry = tuple_type(vec![key, value]);
+        let gathered = Type::List(entry.element());
+        let table = Type::Table { text: key == Type::Text, values: value.element() };
+        let pairs = self.pairs(body, key, value);
+        let answer = mir::Expression::Invoke(0, Some(table), vec![*read(taken), *read(held)]);
+        let keys = mir::Expression::Keys(read(answered), key);
+        let entries = mir::Expression::Call(pairs, vec![keys, *read(answered)]);
+        let place = Box::new(mir::Place::Local(result));
+        let extend = mir::Expression::Mutate("sharp_list_extend_references", place, vec![entries], None);
+        let next = mir::Expression::Binary(mir::Binary::Add, Type::Int, read(index), int(1));
+        let count = Box::new(mir::Expression::Count(read(list)));
+        let each = mir::Statement::Loop {
+            condition: mir::Expression::Binary(mir::Binary::Less, Type::Int, read(index), count),
+            body: vec![
+                mir::Statement::Set(held, mir::Expression::Index(read(list), read(index), element)),
+                mir::Statement::Set(answered, answer),
+                mir::Statement::Evaluate(extend),
+            ],
+            step: vec![mir::Statement::Set(index, next)],
+            test_first: true,
+        };
+        let locals = vec![Type::List(element.element()), kind, gathered, Type::Int, element, table];
+        let written = vec![
+            mir::Statement::Set(result, mir::Expression::List(entry.element(), Vec::new())),
+            mir::Statement::Set(index, *int(0)),
+            each,
+            mir::Statement::Return(Some(*read(result))),
+        ];
+
+        body.tables.written("flatMap", 2, locals, gathered, written)
+    }
+
+    /// Whether `expression` is a `List` of `List`s of `int`s, `float`s, `bool`s or `string`s.
+    fn holds_lists_of_values(&self, body: &Body<'_>, expression: &Expression<'_>) -> bool {
+        let found = self.concrete(self.checked.types().expression_type(expression), body.arguments);
+
+        matches!(found, Some(Concrete::List(held)) if matches!(
+            held.as_ref(),
+            Concrete::List(value)
+                if matches!(value.as_ref(), Concrete::Value(Type::Int | Type::Float | Type::Bool | Type::Text))
+        ))
+    }
+
+    /// Where the `List` that `expression` reads is held.
     fn place(&self, body: &mut Body<'_>, expression: &Expression<'_>) -> Result<mir::Place, Unsupported> {
         Ok(match expression.unparenthesized() {
             Expression::ConstantAccess(held) => match body.local(held.name.value()) {
@@ -6903,6 +6985,26 @@ impl<'program, 'check> Front<'program, 'check> {
                 }
                 let (object, class, index, _) = self.field(body, access)?;
                 mir::Place::Field(object, class, index)
+            }
+            // A `List` of `int`s, `float`s, `bool`s or `string`s changes where it lies in the `List` that holds it.
+            Expression::ArrayAccess(access)
+                // Its index is read once more by a write that reads the value first, so it runs nothing.
+                if self.is_list(body, access.array)
+                    && self.holds_lists_of_values(body, access.array)
+                    && matches!(access.index.unparenthesized(), Expression::Literal(_) | Expression::ConstantAccess(_)) =>
+            {
+                let outer = self.place(body, access.array)?;
+                let list = self.expression(body, access.array)?;
+                let held = body.temporary(Type::Int);
+                let at = self.expression_as(body, access.index, Some(Type::Int))?;
+                let past = outside(held, at, list, mir::Binary::GreaterOrEqual);
+                let at = mir::Expression::Conditional(
+                    Box::new(past),
+                    Box::new(missing_index(held, Type::Int)),
+                    Box::new(mir::Expression::Local(held)),
+                );
+
+                mir::Place::Element(Box::new(outer), Box::new(at))
             }
             _ => return self.refuse(expression, "A write of other than a local or a field"),
         })
@@ -7727,6 +7829,9 @@ impl<'program, 'check> Front<'program, 'check> {
                 if let Some(value) = self.computed(body, expression, access)? {
                     return Ok(value);
                 }
+                if let Some(value) = self.contains_value(body, access)? {
+                    return Ok(value);
+                }
                 let value = self.case(body, expression, access).or_else(|| match self.static_field(body, access) {
                     // The checker may know what a static holds here, which another write can change.
                     Some(_) => None,
@@ -7846,6 +7951,21 @@ impl<'program, 'check> Front<'program, 'check> {
                             self.expression_as(body, binary.rhs, list)?,
                         ];
                         let equal = mir::Expression::Runtime("sharp_any_list_equals", Type::Bool, sides);
+                        match operator {
+                            BinaryOperator::NotEqual(_) => mir::Expression::Unary(mir::Unary::Not, Box::new(equal)),
+                            _ => equal,
+                        }
+                    }
+                    // A union's value and one of its types are compared as two values of any type.
+                    operator @ (BinaryOperator::Equal(_) | BinaryOperator::NotEqual(_))
+                        if (self.type_of(body, binary.lhs)? == Type::Mixed)
+                            != (self.type_of(body, binary.rhs)? == Type::Mixed) =>
+                    {
+                        let sides = vec![
+                            self.expression_as(body, binary.lhs, Some(Type::Mixed))?,
+                            self.expression_as(body, binary.rhs, Some(Type::Mixed))?,
+                        ];
+                        let equal = mir::Expression::Runtime("sharp_any_equals", Type::Bool, sides);
                         match operator {
                             BinaryOperator::NotEqual(_) => mir::Expression::Unary(mir::Unary::Not, Box::new(equal)),
                             _ => equal,
@@ -8714,11 +8834,11 @@ impl<'program, 'check> Front<'program, 'check> {
         }
 
         [lhs, rhs].into_iter().any(|side| {
-            matches!(self.concrete(self.checked.types().expression_type(side), body.arguments), Some(Concrete::Set(_)))
-                || matches!(
-                    self.concrete(self.checked.types().expression_type(side), body.arguments),
-                    Some(Concrete::Nullable(held)) if matches!(*held, Concrete::Object(_) | Concrete::Map(..))
-                )
+            match self.concrete(self.checked.types().expression_type(side), body.arguments) {
+                Some(Concrete::Set(_) | Concrete::Map(..)) => true,
+                Some(Concrete::Nullable(held)) => matches!(*held, Concrete::Object(_) | Concrete::Map(..)),
+                _ => false,
+            }
         })
     }
 
@@ -8940,6 +9060,7 @@ impl<'program, 'check> Front<'program, 'check> {
                 let element = self.element_of(body, access.array)?;
                 // A write that reads the element first works out the list's object and the index once.
                 let (place, list) = match self.place(body, access.array)? {
+                    place @ mir::Place::Element(..) => (place, self.expression(body, access.array)?),
                     mir::Place::Local(local) => (mir::Place::Local(local), mir::Expression::Local(local)),
                     mir::Place::Field(object, class, field) => {
                         let kept = body.temporary(Type::Object);
@@ -9075,6 +9196,17 @@ impl<'program, 'check> Front<'program, 'check> {
             && self.names_collection(generic.class)
         {
             return self.parsed(body, expression, arguments);
+        }
+        // A struct or a class that declares no `parse` has the one the language gives it.
+        if let Some(Expression::ConstantAccess(class)) = object
+            && name.value == b"parse"
+            && matches!(self.checked.names().binding(&class.name), Some(Binding::Class))
+        {
+            let class = self.checked.names().get(&class.name).to_ascii_lowercase();
+            let template = body.tables.templates.get(&class);
+            if template.is_some_and(|template| template.methods.iter().all(|method| method.name != b"parse")) {
+                return self.parsed(body, expression, arguments);
+            }
         }
         // `Self` is no value, so a call on it is the call of a static method.
         let on_self = matches!(object, Some(Expression::Self_(_)));
@@ -9429,7 +9561,7 @@ impl<'program, 'check> Front<'program, 'check> {
             if self.keyed_by_members(body, object)
                 && (!member && !matches!(name.value, b"add" | b"contains") || name.value == b"keys")
             {
-                return self.refuse(expression, "This method of a `Map` or a `Set` of members");
+                return self.refuse(expression, "This method of a `Map` or a `Set` keyed by members or sets");
             }
             let changes = matches!(name.value, b"set" | b"add" | b"remove" | b"getOrPut");
             if changes {
@@ -9687,40 +9819,42 @@ impl<'program, 'check> Front<'program, 'check> {
                     )
                 }
                 (b"remove", Some(value), None) => {
-                    // An object is found by its `==`, which the runtime runs no code for.
-                    let held = self.concrete(self.checked.types().expression_type(value.value), body.arguments);
-                    if element == Type::Object
-                        && let Some(held @ Concrete::Object(_)) = held
-                    {
-                        let Some(function) = body.tables.index_of(&held) else {
-                            return self.refuse(expression, "`remove` of a `List` of these values");
-                        };
-                        let place = self.changed(body, expression, object, null_safe)?;
-                        let value = self.expression_as(body, value.value, Some(element))?;
-                        let at = body.temporary(Type::Int);
-                        let find = mir::Expression::Call(function, vec![*list, value]);
-                        let missing = mir::Expression::Binary(
-                            mir::Binary::Less,
-                            Type::Int,
-                            Box::new(mir::Expression::Assign(at, Box::new(find))),
-                            Box::new(mir::Expression::Int(0)),
-                        );
-                        let symbol = "sharp_list_drop_reference";
-                        let at = vec![mir::Expression::Local(at)];
-                        let removed = mir::Expression::Mutate(symbol, place, at, Some(Type::Bool));
-
-                        return Ok(mir::Expression::Conditional(
-                            Box::new(missing),
-                            Box::new(mir::Expression::Bool(false)),
-                            Box::new(removed),
-                        ));
-                    }
                     let symbol = match element {
                         Type::Int => "sharp_list_remove_int",
                         Type::Float => "sharp_list_remove_float",
                         Type::Bool => "sharp_list_remove_bool",
                         Type::Text => "sharp_list_remove_text",
-                        _ => return self.refuse(expression, "`remove` of a `List` of these values"),
+                        _ => {
+                            let kind = self.type_of(body, object)?;
+                            let held = self.concrete(self.checked.types().expression_type(object), body.arguments);
+                            let found = match &held {
+                                Some(Concrete::List(held)) => body.tables.list_position(kind, held, element),
+                                _ => None,
+                            };
+                            let Some(function) = found else {
+                                return self.refuse(expression, "`remove` of a `List` of these values");
+                            };
+                            let place = self.changed(body, expression, object, null_safe)?;
+                            let value = self.expression_as(body, value.value, Some(element))?;
+                            let at = body.temporary(Type::Int);
+                            let found = mir::Expression::Call(function, vec![(*list).clone(), value]);
+                            let found = Box::new(mir::Expression::Assign(at, Box::new(found)));
+                            let missing = mir::Expression::Binary(
+                                mir::Binary::Less,
+                                Type::Int,
+                                found,
+                                Box::new(mir::Expression::Int(0)),
+                            );
+                            let at = vec![mir::Expression::Local(at)];
+                            let removed = mir::Expression::Mutate(removing(element), place, at, Some(element));
+                            let gone = mir::Expression::Then(Box::new(removed), Box::new(mir::Expression::Bool(true)));
+
+                            return Ok(mir::Expression::Conditional(
+                                Box::new(missing),
+                                Box::new(mir::Expression::Bool(false)),
+                                Box::new(gone),
+                            ));
+                        }
                     };
                     let place = self.changed(body, expression, object, null_safe)?;
                     let value = self.expression_as(body, value.value, Some(element))?;
@@ -9752,6 +9886,9 @@ impl<'program, 'check> Front<'program, 'check> {
                     let count = Box::new(mir::Expression::Count(list.clone()));
                     let kept = self.walked(body, expression, b"reject", *list, element, Some(argument.value))?;
                     let written = match *place {
+                        mir::Place::Element(..) => {
+                            return self.refuse(expression, "`removeAll` on a `List` in a `List`");
+                        }
                         mir::Place::Local(local) => mir::Expression::Assign(local, Box::new(kept)),
                         mir::Place::Field(held, class, index) => {
                             mir::Expression::SetField(Box::new(held), class, index, Box::new(kept))
@@ -10475,6 +10612,20 @@ impl<'program, 'check> Front<'program, 'check> {
                     kind = function_type((vec![element], returns));
                 }
                 let taken = function_of(kind).filter(|(parameters, _)| *parameters == [element]);
+                // A function that gives a `Map` flattens into its entries.
+                if name == b"flatMap"
+                    && let Some((_, Some(Type::Table { .. }))) = taken
+                    && let Some(Concrete::List(entry)) =
+                        self.concrete(self.checked.types().expression_type(expression), body.arguments)
+                    && let Concrete::Tuple(held) = *entry
+                    && let [key, value] = held.as_slice()
+                {
+                    let function = self.expression_as(body, argument, Some(kind))?;
+                    let walk = self.flat_entries(body, element, kind, key.kind(), value.kind());
+                    values.push(function);
+
+                    return Ok(mir::Expression::Call(walk, values));
+                }
                 let Some((_, Some(mut given))) = taken else {
                     return self.refuse(expression, "A function of this type over a collection");
                 };
@@ -10719,6 +10870,50 @@ impl<'program, 'check> Front<'program, 'check> {
         Ok(mir::Expression::Initialize(Box::new(allocated), class, values))
     }
 
+    /// `list.contains` as a value, which tests the `List` as it is when the value is made, or none for another member.
+    fn contains_value(
+        &self,
+        body: &mut Body<'_>,
+        access: &PropertyAccess<'_>,
+    ) -> Result<Option<mir::Expression>, Unsupported> {
+        let ClassLikeMemberSelector::Identifier(name) = &access.property else {
+            return Ok(None);
+        };
+        if name.value != b"contains" || !self.is_list(body, access.object) {
+            return Ok(None);
+        }
+        let element = self.element_of(body, access.object)?;
+        let symbol = match element {
+            Type::Int => "sharp_list_has_int",
+            Type::Float => "sharp_list_has_float",
+            Type::Bool => "sharp_list_has_bool",
+            Type::Text => "sharp_list_has_text",
+            _ => return Ok(None),
+        };
+        let list = Type::List(element.element());
+        let kind = function_type((vec![element], Some(Type::Bool)));
+        let number = body.tables.number_function();
+        let class = body.tables.add_class(b"lambda", vec![list], Some(number));
+        let [object, sought] = [0, 1].map(mir::Local);
+        let held = mir::Expression::Field(Box::new(mir::Expression::Local(object)), class, 0);
+        let found = mir::Expression::Runtime(symbol, Type::Bool, vec![held, mir::Expression::Local(sought)]);
+        body.tables.write_function(
+            number,
+            mir::Function {
+                name: b"lambda".to_vec(),
+                parameters: 2,
+                locals: vec![kind, element],
+                returns: Some(Type::Bool),
+                asynchronous: false,
+                yields: None,
+                body: vec![mir::Statement::Return(Some(found))],
+            },
+        );
+        let values = vec![(0, self.expression(body, access.object)?)];
+
+        Ok(Some(mir::Expression::Initialize(Box::new(mir::Expression::Allocate(class)), class, values)))
+    }
+
     /// The interfaces `instance`, a class or an interface, is or implements.
     fn implemented_by(tables: &Tables, instance: &Instance) -> Vec<Instance> {
         if tables.interfaces.contains_key(&instance.class) {
@@ -10858,7 +11053,9 @@ impl<'program, 'check> Front<'program, 'check> {
         let rest = given.split_off(fixed.min(given.len()));
         let mut filled: Vec<Option<mir::Expression>> = parameters.iter().take(fixed).map(|_| None).collect();
         // Arguments run in the order written. Those written out of their parameters' order run first, into locals.
-        let ordered = named.is_sorted_by_key(|(parameter, _)| *parameter);
+        // A default that runs code runs after every argument, as one that fills a parameter before a named one would not.
+        let runs = !named.is_empty() && optional.iter().any(|fallback| matches!(fallback, Fallback::Static(..)));
+        let ordered = !runs && named.is_sorted_by_key(|(parameter, _)| *parameter);
         let mut before = Vec::new();
         for (parameter, value) in given.into_iter().map(|(_, value)| value).enumerate().chain(named) {
             let kind = parameters[parameter];
@@ -10876,8 +11073,15 @@ impl<'program, 'check> Front<'program, 'check> {
         for (index, value) in filled.into_iter().enumerate() {
             let fallback = || {
                 let fallback = optional.get(index.checked_sub(required)?)?;
+                let Fallback::Static(class, method) = fallback else {
+                    return fallback.value(parameters[index], &tables.classes);
+                };
+                let instance = Instance { class: class.clone(), arguments: Vec::new() };
+                let called = self.method_of(tables, &instance, method, Vec::new())?;
+                let fits =
+                    called.is_static && called.parameters.is_empty() && called.returns == Some(parameters[index]);
 
-                fallback.value(parameters[index], &tables.classes)
+                fits.then(|| mir::Expression::Call(called.id, Vec::new()))
             };
             let Some(value) = value.or_else(fallback) else {
                 return self.refuse(expression, "A call that leaves out an argument of this default value");
@@ -11061,6 +11265,8 @@ enum Fallback {
     EmptyList,
     /// The case of the enum, a lowercase name.
     Case(Vec<u8>, Vec<u8>),
+    /// What the class's static method of the name, which takes nothing, gives.
+    Static(Vec<u8>, Vec<u8>),
 }
 
 impl Fallback {
@@ -11089,7 +11295,9 @@ impl Fallback {
 
                 json
             }
-            Fallback::Null | Fallback::Float(_) | Fallback::EmptyList | Fallback::Case(..) => "null".to_owned(),
+            Fallback::Null | Fallback::Float(_) | Fallback::EmptyList | Fallback::Case(..) | Fallback::Static(..) => {
+                "null".to_owned()
+            }
         }
     }
 
