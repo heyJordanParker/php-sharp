@@ -4755,6 +4755,121 @@ function filled(): string { $slot = &$made["a"]; $slot = 3; return json_encode($
     Ok(())
 }
 
+/// PHP 8.5 prints these lines.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_closure_and_a_text_s_statements_hold_a_variable_by_reference() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br#"<?php
+
+class Tally
+{
+    public static function counted(): string
+    {
+        $count = 0;
+        $add = function (int $by) use (&$count) { $count = $count + $by; };
+        $add(2);
+        $add(3);
+        $count++;
+        $later = 1;
+        $read = function () use (&$later) { return $later; };
+        $later = 2;
+        return $count . " " . $read();
+    }
+
+    public static function start(string $text): int
+    {
+        $seen = 1;
+        eval($text);
+
+        return $seen;
+    }
+}
+"#;
+    let text = r#"$other = &$seen; $other = 9; $one = 1; $two = &$one; $two++; $total = 0;
+$sum = function (int $by) use (&$total) { $total += $by; };
+$sum(4); $self = &$self;
+echo Tally::counted(), " ", $one, " ", $total, "\n";"#;
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(text.as_bytes().to_vec())]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Tally.php", source)], b"Tally", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "6 2 2 4\n9\n");
+
+    Ok(())
+}
+
+/// PHP 8.5 prints this line.
+#[cfg(feature = "llvm")]
+#[test]
+fn a_variadic_parameter_takes_the_arguments_left_over() -> Result<(), Box<dyn std::error::Error>> {
+    let source = br#"<?php
+
+function added(int ...$numbers): int
+{
+    $sum = 0;
+    foreach ($numbers as $number) {
+        $sum += $number;
+    }
+
+    return $sum;
+}
+
+class Path
+{
+    private array $parts = [];
+
+    public function __construct(string ...$parts)
+    {
+        $this->parts = $parts;
+    }
+
+    public function join(string $separator, ...$more): string
+    {
+        $said = "";
+        foreach ($this->parts as $part) {
+            $said .= $separator . $part;
+        }
+        foreach ($more as $part) {
+            $said .= $separator . $part;
+        }
+
+        return $said;
+    }
+
+    public static function counted(float ...$numbers): int
+    {
+        return count($numbers);
+    }
+
+    public static function said(int $n): string
+    {
+        $path = new Path("a", "b");
+        $rest = ["x", "y"];
+        $said = $path->join("/", "c") . " " . $path->join("-") . " " . $path->join("+", ...$rest);
+
+        return $said . " " . self::counted(1, 2.5, $n) . " " . self::counted() . " " . added(1, $n, 3);
+    }
+
+    public static function start(string $text): int
+    {
+        eval($text);
+
+        return 0;
+    }
+}
+"#;
+    let text = r#"echo Path::said(5), "\n";"#;
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(text.as_bytes().to_vec())]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Path.php", source)], b"Path", b"start", 1)?;
+    functions.insert(0, printing(call));
+
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+    assert_eq!(compiled(&program)?, "/a/b/c -a-b +a+b+x+y 3 0 9\n0\n");
+
+    Ok(())
+}
+
 /// PHP 8.5 prints this line.
 #[cfg(feature = "llvm")]
 #[test]
