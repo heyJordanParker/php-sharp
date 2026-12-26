@@ -98,8 +98,10 @@ pub(super) const HASHING: &[(&str, Function)] = &[
 
 fn hash_init(a: &[Mixed]) -> Given {
     let hmac = given(a, 1).map_or(0, int) & 1 == 1;
-    let found = Algorithm::named(&bytes(at(a, 0)));
-    let algorithm = found.ok_or_else(|| refused("hash_init", "#1 ($algo) must be a valid hashing algorithm"))?;
+    let name = bytes(at(a, 0));
+    let found = hash::algorithms().into_iter().find(|(known, _)| name.eq_ignore_ascii_case(known.as_bytes()));
+    let (name, algorithm) =
+        found.ok_or_else(|| refused("hash_init", "#1 ($algo) must be a valid hashing algorithm"))?;
     if hmac && !algorithm.cryptographic() {
         let why = "#1 ($algo) must be a cryptographic hashing algorithm if HMAC is requested";
 
@@ -115,7 +117,7 @@ fn hash_init(a: &[Mixed]) -> Given {
     };
     let running = running.map_err(|why| (b"Error".as_slice(), why))?;
 
-    Ok(context::begun(algorithm, running, hmac.then_some(key.as_slice())))
+    Ok(context::begun(name, algorithm, running, hmac.then_some(key.as_slice())))
 }
 
 fn update_stream(a: &[Mixed]) -> Given {
