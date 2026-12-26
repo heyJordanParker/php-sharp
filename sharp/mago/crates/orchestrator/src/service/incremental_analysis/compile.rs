@@ -2681,8 +2681,16 @@ impl IncrementalAnalysisService {
         let mut shared_signatures: Vec<(Read, FileId)> = extension_reads
             .symbols
             .keys()
-            .flat_map(|read| self.with_ancestors(read.symbol.0))
-            .filter_map(|symbol| self.declared(&declarations, (symbol, empty_word())))
+            .flat_map(|read| {
+                // A member's signature is its own, apart from its class's.
+                let members = [empty_word(), read.symbol.1];
+                let count = if read.symbol.1.is_empty() { 1 } else { 2 };
+
+                self.with_ancestors(read.symbol.0)
+                    .into_iter()
+                    .flat_map(move |class| members.into_iter().take(count).map(move |member| (class, member)))
+            })
+            .filter_map(|symbol| self.declared(&declarations, symbol))
             .map(|(target, target_file, hash)| (Read { name: target.0, fingerprint: hash }, target_file))
             .collect();
         let mut shared_listed: Vec<Read> = extension_reads.listings.iter().map(answered).collect();
