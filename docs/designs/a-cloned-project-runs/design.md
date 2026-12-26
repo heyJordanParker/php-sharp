@@ -15,7 +15,7 @@ The language owner, 12-26:
 
 - **12-26:** "this is required so agents can setup their own projects & work environment as needed". Where a repository is cloned from is another project's.
 - **12-26:** "why are we typing stuff taht can easily be taken from the code". The app's code already names its database.
-- **12-26:** "Shit should be fast & not accumulate". A session ends by itself, and a run starts no server that runs already.
+- **12-26:** "Shit should be fast & not accumulate". A server runs only while something uses it.
 - "make the CORRECT way the ONLY way".
 
 ## Problem
@@ -55,14 +55,14 @@ Each command that runs the app first supplies what is missing: the `sharp` the p
 
 ## Ways
 
-[ways.md](ways.md) compares four, and answers the five questions. Two agents worked one out alone, and both copied Encore.
+[ways.md](ways.md) compares four, and answers the five questions.
 
 ## User's perspective
 
 - **They can** clone a project and run it, in as many worktrees at once as they like, with nothing installed but `sharp`. Docker isn't needed.
 - **They no longer** write a database's address, or list it in `.env.example`.
 - **Stays:** an address of their own in the shell or in `.env` is used as today, and `sharp run` never changes the tables there.
-- **Changes:** when the shell and `.env` both set a variable, the shell wins in `sharp run` too. A project's servers run on for 30 minutes after its last command.
+- **Changes:** when the shell and `.env` both set a variable, the shell wins in `sharp run` too. A server runs on for 15 minutes after its last use.
 - **They give up** nothing.
 
 ## UX
@@ -79,13 +79,11 @@ $ sharp test
 ✔ 1 test passed.
 ```
 
-In a second worktree, while the first runs, it has servers and rows of its own, and listens on 8081.
+A second worktree, while the first runs, has servers and rows of its own, and listens on 8081.
 
-They look into the database, or give its address to another program:
+`sharp database shell` opens the database, and another program gets its address:
 
 ```text
-$ sharp database shell
-shop=# select count(*) from visits;
 $ sharp database conn-uri
 postgresql://app:k3v9@127.0.0.1:52144/shop
 ```
@@ -96,23 +94,18 @@ A setting the code requires and nobody gave is named, and the program starts:
 note: STRIPE_KEY has no value. app/Module.sharp:14 requires it. Write it in .env.
 ```
 
-An S3 store and a worker, which no code names, stand in `sharp.toml`:
+An S3 store, which no code names, stands in `sharp.toml`, and so do the app's workers. Mercure stands there too, by the address of its maker's archive:
 
 ```toml
-[processes.storage]
+workers = ["jobs:work"]          # under [workspace]
+
+[services.storage]
 package = "minio-server"
 cmd = "minio server {{ data }} --address 127.0.0.1:{{ port }}"
 env = { S3_ENDPOINT = "http://127.0.0.1:{{ port }}", MINIO_ROOT_PASSWORD = "{{ secret }}" }
-
-[processes.worker]
-cmd = "sharp run --no-build jobs:work"
 ```
 
-- `sharp run`, `watch`, `task` and `database update` supply all of it.
-- `sharp test` does too, on a new database for each run.
-- `sharp update` moves a server to a newer minor version. A new major one is refused with "Run `sharp database upgrade`.", which keeps the rows.
-- The port moves only when nobody chose one.
-- `sharp new` writes `requires-sharp`, and no `.env.example`.
+`sharp watch`, `task` and `database update` supply all of it too, and `sharp test` does on a new database for each run.
 
 UX.md: "Run a project", "Run the tests", "Update the database" and "Create a project" take the lines above. "Look into the database" and "Upgrade the database" are added.
 
@@ -124,23 +117,23 @@ UX.md: "Run a project", "Run the tests", "Update the database" and "Create a pro
     app/Migrations/  the tables and the roles, as today
 +                    a Seeding class, for the first rows
     sharp.toml       which sharp and which packages, as today
-+                    [processes], for what the code can't name
++                    [services] and workers, for what the code can't name
     sharp.lock       the exact packages, as today
 +                    the exact version of each server
     .env             a developer's own values, as today
 +   .data/           this folder's rows, files and keys, never committed
   sharp
 +   the session      one background process for each folder. It alone starts and
-+                    stops the servers, and writes .data/
++                    stops the servers, each when it is used, and writes .data/
 +   conda-forge      where the servers' programs come from
 ```
 
 The rule: a fact the code states is read from the code, and any other stands once in `sharp.toml`.
 
-- **What is supplied:** whatever the code or `[processes]` names and the developer gave no value for. Under `SHARP_ENV=Production`, nothing.
-- **A process** is a task that keeps running, so it takes a task's keys.
-- **Whose rows:** each folder has its own, and its tests have theirs. No test and no migration reaches a database that `sharp` didn't supply, unless the shell or the developer's own command names it.
-- **How long:** the session ends 30 minutes after the last command and the last connection.
+- **What is supplied:** whatever the code or `[services]` names and the developer gave no value for. Under `SHARP_ENV=Production`, nothing.
+- **How long:** a server starts when something first connects to it, and stops 15 minutes after the last use.
+- **A worker is the app.** It starts and ends with `sharp run`, and `sharp watch` starts it again with each build. `sharp test` starts none.
+- **Whose rows:** each folder has its own, and its tests have theirs. No test and no migration reaches a database that `sharp` didn't supply, unless somebody names it.
 
 [servers.md](servers.md) holds each rule whole, what a run costs, and what happens when something goes wrong. [ways.md](ways.md) answers the five questions.
 
@@ -221,7 +214,8 @@ It adds one Decision: "`sharp` supplies what the code names", with the rule abov
  ## Run and test
  - A PHP# developer can build a project and run it.
 +- A PHP# developer can run a cloned project with one command, which installs its packages and supplies its servers and their tables. (not built)
-+- A PHP# developer can list a server or a worker that the project runs beside the app. (not built)
++- A PHP# developer can list a server that the app's code can't name. (not built)
++- A PHP# developer can have the app's workers run beside it, always on its newest build. (not built)
 +- A PHP# developer can run several worktrees of a project at once, each with its own servers and data. (not built)
 +- A PHP# developer can see which settings a project still needs. (not built)
  - A PHP# developer can choose the URL a web project listens on.
@@ -269,7 +263,7 @@ It adds one Decision: "`sharp` supplies what the code names", with the rule abov
 
 ```diff
 +- What a project runs on: Encore's `encore run`. The code names the servers, and a session for each checkout supplies them.
-+  - Deviation: `[processes]` <- both projects need a server whose client is their own.
++  - Deviation: `[services]` and `workers` <- both of our web apps need a server whose client is their own.
 +  - Deviation: the data stands in the project's folder <- it goes when the worktree goes.
 +  - Deviation: the version is pinned in the project <- the servers have to match production's.
 +  - Deviation: the app itself ends with `sharp run` <- it does today.
@@ -282,7 +276,8 @@ It adds one Decision: "`sharp` supplies what the code names", with the rule abov
   - The commands `sharp --help` lists.
 +   - `sharp database shell`, `conn-uri` and `upgrade`, which take a variable's name when the app has several databases.
   - sharp.toml, the project's settings.
-+   - `[processes.<name>]`: a task's keys, and `package`. `{{ port }}`, `{{ data }}` and `{{ secret }}` stand for its own.
++   - `[services.<name>]`: a task's keys, and `package`. `{{ port }}`, `{{ data }}` and `{{ secret }}` stand for its own.
++   - `[workspace] workers`: the app's commands that run beside it.
 +   - `[constraints]` also limits the version of a server.
 + - sharp.lock, also with each server's name, version, and SHA-256 for each platform.
   - .sharp/, the compiled project the runtime reads.
@@ -347,14 +342,15 @@ Other projects: The web app that leaves Laravel gives each server one variable, 
 ## Overlaps
 
 - The spec says that "PHP# makes no database for a test". That line goes. A test still makes rows of its own, because the tests of one run share the database.
-- The spec says that stopping `sharp` stops what it started. It stays true for the app, and the session's servers are named there.
 
 ## Verification
 
 - The app of the Problem, cloned on a Mac and on Linux with only `sharp` installed: `sharp run` answers 200, and `sharp test` passes. The same with MySQL, SQLite, and a cache in Redis.
-- An app shaped as the larger of our two is: two roles, Redis, an S3 store, a worker, first rows, and a customer found by the host name. One command shows its page.
+- An app shaped as the larger of our two is: two roles, Redis, an S3 store, Mercure, a worker, first rows, and a customer found by the host name. One command shows its page.
+- A job's code is changed under `sharp watch`: the next job runs the new code.
+- Ten worktrees whose page reads PostgreSQL and Redis alone hold under 400 MB of servers, and none after 15 idle minutes.
 - Two worktrees run at once, and each counts its own visits.
-- `kill -9` on `sharp run`: the rows are there at the next one, and 30 minutes later no process is left.
+- `kill -9` on `sharp run`: the rows are there at the next one, and 45 minutes later no process is left.
 - A row in the database that `.env` names is still there after `sharp test`, and its tables are unchanged after `sharp run`.
 - `DATABASE_URL` in the shell and in `.env`: the shell wins.
 - 10,001 tests that reach no database start no server. The second run of one that does takes at most 0.1 seconds longer than on a database that stands.
@@ -367,5 +363,6 @@ Other projects: The web app that leaves Laravel gives each server one variable, 
 
 ## Revisions
 
-2. A session keeps the servers up, as in Encore. `[processes]`, SQLite, several users of one database and the first rows are new, so our two web apps fit. The servers come from conda-forge. Refused in the first: it fitted a sample alone, and could reach a developer's rows.
+3. Workers belong to the app and run its newest build. A server starts at its first use, as in Encore. One that conda-forge lacks comes from its maker's archive.
+2. A session keeps the servers up, as in Encore. It fits our two web apps, by `[services]`, SQLite, several users and first rows. Refused in the first: it fitted a sample alone, and could reach a developer's rows.
 1. The first.

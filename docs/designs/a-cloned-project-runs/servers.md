@@ -1,12 +1,12 @@
 # What a project's servers cost, and what happens when one fails
 
-The programs come from conda-forge, which builds PostgreSQL, MySQL, Redis, MinIO and Garage for the Mac and both Linux processors, and ships their security fixes. PHP# builds none. A server it doesn't have, such as Mercure, is a process whose `cmd` starts it from wherever the project gets it.
+The programs come from conda-forge, which builds PostgreSQL, MySQL, Redis, MinIO and Garage for the Mac and both Linux processors, and ships their security fixes. PHP# builds none. A server it doesn't have, such as Mercure, comes from its maker's own archive for each platform, by `package.url`. `sharp.lock` pins its SHA-256, as it does for every other.
 
 ## In order, before the program starts
 
 1. The session starts, or is there already.
 2. A new data folder is a copy of an empty one, made once on each computer. On APFS and Btrfs the copy shares its blocks.
-3. The server listens on 127.0.0.1, at a free port, with a password made for this folder.
+3. The session listens on 127.0.0.1, at a free port for each server, with a password made for this folder. It starts the server at the first connection, and passes the bytes on.
 4. `sharp` sets the variables, applies the migrations that are missing, and runs the app's `Seeding`.
 
 `sharp` does this while it checks the code, because the last build already knows which servers are needed.
@@ -18,18 +18,29 @@ Each PostgreSQL that `sharp` starts takes 200 connections and 256 locks for each
 ## The rules
 
 - **Which servers:** the compiler sees which variable reaches the address of a `SystemPostgresDatabase`, a `SystemMySqlDatabase`, a `SystemSqliteDatabase` or a `RedisConnection`. When it has no value, `sharp` starts that server, or names a file in `.data/` for SQLite, and sets it. Two variables with two users get two addresses of one server. Under `SHARP_ENV=Production` it supplies nothing.
-- **How long:** the session ends 30 minutes after the last command and the last connection, or when its folder is gone.
-- **Whose rows:** each folder has its own. Tests have servers and a `.data/test/` of their own, and take no server's address from `.env`, so no test meets a developer's rows. An address in the shell is used by tests as today, for CI.
+- **How long:** a server stops 15 minutes after its last use, and the session ends 30 minutes after that, or when its folder is gone. Both numbers are Encore's.
+- **Tests** connect to a server itself and not through the session, because `sharp test` knows which ones its tests reach.
+- **Whose rows:** each folder has its own. Tests have databases of their own on the same PostgreSQL or MySQL, and a second copy of any other server under `.data/test/`. They take no server's address from `.env`, so no test meets a developer's rows. An address in the shell is used by tests as today, for CI.
 - **`sharp build`** installs only the pinned `sharp` and the packages.
 - **A host name:** an app that finds its customer by it is opened at `http://testing.localhost:8080`, which each browser sends to this computer.
+- `sharp update` moves a server to a newer minor version. A new major one is refused with "Run `sharp database upgrade`.", which keeps the rows.
+- The port moves only when nobody chose one.
+- `sharp new` writes `requires-sharp`, and no `.env.example`.
+- The spec says that stopping `sharp` stops what it started. It stays true for the app, and the session's servers are named there.
 - **Tables:** `sharp` migrates a database it supplied. For any other, `sharp database update` stays the developer's call.
 
-## A process
+## A service
 
+- It takes a task's keys. Its `env` goes to its command and to the app.
 - It is ready when its port answers, and isn't started when the developer gave each value of its `env`.
 - `depends-on` runs a task first, such as one that builds the CSS.
 - **Keys:** `{{ secret }}` is made once and kept in `.data/`, and `SHARP_KEYS` gets one the same way.
 - **What stays on disk:** `.data/` goes with its folder. A server's program that no project used for 30 days is deleted, as is a `sharp`.
+
+```toml
+[services.mercure.package.url]
+osx-arm64 = "https://github.com/dunglas/mercure/releases/download/v1.1.10/mercure_Darwin_arm64.tar.gz"
+```
 
 ## Measured
 
@@ -43,15 +54,21 @@ conda-forge's builds, on a Mac at a load of 40 to 80 and in an empty Debian cont
 - **Redis 8.12, Mac:** its first start 0.8 seconds, 8 MB.
 - **MinIO, Mac:** its first start 2.4 seconds, 253 MB.
 
+## What many worktrees hold
+
+- **One whose page reads PostgreSQL and Redis** holds about 30 MB. Ten hold about 300 MB.
+- **One that also stores a file** holds MinIO too, at 253 MB, until 15 minutes after the last file.
+- **Garage in its place** is an app's own choice, in one line of `sharp.toml`.
+
 ## How long a run waits
 
-- **The first command after a break** waits for the start: 0.1 to 0.5 seconds for PostgreSQL, less the time of the check beside it.
-- **Every later one** starts nothing and stops nothing. A test run waits for its copy only when the copy takes longer than the check.
+- **The first use after a break** waits for the start: 0.1 to 0.5 seconds for PostgreSQL. The migrations use it while the code is checked, so most of that passes beside the check.
+- **Every later run** starts nothing and stops nothing. A test run waits for its copy only when the copy takes longer than the check.
 - **A run whose tests reach no server** waits for none, so 10,001 tests that take 0.48 seconds today take the same.
 
 ## When something goes wrong
 
-- **`sharp` is killed.** The session goes on, and ends 30 minutes after the last command and connection.
+- **`sharp` is killed.** The session goes on, and ends as it does after any command.
 - **The session is killed.** The next command finds its servers by `.data/`, and takes them over. With no next command, a server ends with the next `sharp` on that computer that finds its session gone.
 - **The folder is deleted.** The session sees it within seconds, and ends its servers.
 - **`sharp` runs as root, as in a container.** PostgreSQL refuses to, so `sharp` starts it as the user `nobody`. I ran it as that user in the Debian container.

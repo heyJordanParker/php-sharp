@@ -23,7 +23,7 @@ Two agents worked a way out alone. One came to A, the other to B.
 
 ## The five questions
 
-1. **One Precedent?** Encore for what a project runs on. `[processes]` is the one part it lacks. Encore ships its own S3 store and its own queue, so its apps have no server it doesn't know. Our two web apps do. Which `sharp` runs is a system of its own, and copies Go.
+1. **One Precedent?** Encore for what a project runs on. `[services]` and `workers` are the part it lacks. Encore ships its own S3 store and its own queue, so its apps have no server it doesn't know. Our two web apps do. Which `sharp` runs is a system of its own, and copies Go.
 2. **Does each Module's Precedent hold?** Yes. Bun still names the commands, Entity Framework Core the migrations and the first rows, and pixi the keys of `sharp.toml`.
 3. **First principles?** A project runs once it has its tool, its packages, its servers, its tables, its first rows and its settings. Each stands in one place: the code, `sharp.toml`, `sharp.lock` or `.env`.
 4. **Does today's Architecture support it?** `sharp restore`, the migrations and `requires-sharp` do their part when somebody calls them. The change is that `sharp run` calls them.
