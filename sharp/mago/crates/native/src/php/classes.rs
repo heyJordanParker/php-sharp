@@ -26,6 +26,14 @@ pub(super) fn is_std_class(name: &[u8]) -> bool {
 /// The value of a constant of a built-in class sharp/runtime writes.
 pub(super) fn runtime_constant(class: &[u8], constant: &[u8]) -> Option<i64> {
     let class = class.strip_prefix(b"\\").unwrap_or(class);
+    if class.eq_ignore_ascii_case(b"SplPriorityQueue") {
+        return match constant {
+            b"EXTR_DATA" => Some(1),
+            b"EXTR_PRIORITY" => Some(2),
+            b"EXTR_BOTH" => Some(3),
+            _ => None,
+        };
+    }
     let lists = [b"SplDoublyLinkedList".as_slice(), b"SplQueue", b"SplStack"];
     if !lists.iter().any(|list| class.eq_ignore_ascii_case(list)) {
         return None;
@@ -56,7 +64,11 @@ pub(super) fn is_runtime_class(name: &[u8]) -> bool {
         b"SensitiveParameterValue",
         b"SplDoublyLinkedList",
         b"SplFixedArray",
+        b"SplHeap",
+        b"SplMaxHeap",
+        b"SplMinHeap",
         b"SplObjectStorage",
+        b"SplPriorityQueue",
         b"SplQueue",
         b"SplStack",
         b"WeakMap",
