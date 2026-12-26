@@ -30,3 +30,11 @@ function class_count(): int
 {
     return 0;
 }
+
+/**
+ * The processor time the calling thread has used, in nanoseconds.
+ */
+function cpu_time(): int
+{
+    return 0;
+}

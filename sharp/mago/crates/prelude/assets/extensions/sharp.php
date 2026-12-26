@@ -1861,3 +1861,8 @@ function ask(string $question, mixed ...$arguments): mixed {}
  * How many classes, interfaces and traits the interpreter declared.
  */
 function class_count(): int {}
+
+/**
+ * The processor time the calling thread has used, in nanoseconds.
+ */
+function cpu_time(): int {}
