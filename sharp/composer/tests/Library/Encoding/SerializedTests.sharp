@@ -1,0 +1,27 @@
+namespace Sharp.Tests.Encoding;
+
+import Sharp.Encoding.Serialized;
+import Sharp.Testing.Expect;
+import Sharp.Testing.Test;
+
+public final class SerializedTests
+{
+    [Test]
+    public void decodeTakesAnAllowedClassByItsPhpSharpName()
+    {
+        const decoded = Serialized.decode("O:26:\"Sharp\\Tests\\Encoding\\Crate\":0:{}", ["Sharp.Tests.Encoding.Crate"]);
+
+        Expect.that(decoded.ok() is Crate);
+    }
+
+    [Test]
+    public void decodeGivesAStoredNullAsOk()
+    {
+        Expect.that(SerializedTests.kind("N;") == "Ok null");
+    }
+
+    private static string kind(string text) => match (Serialized.decode(text)) {
+        Result.Ok(Any? value) => value == null ? "Ok null" : "Ok",
+        Result.Err(Any error) => "Err",
+    };
+}
