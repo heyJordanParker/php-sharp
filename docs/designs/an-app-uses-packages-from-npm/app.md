@@ -1,6 +1,6 @@
 # The order desk uses packages from npm
 
-It extends the order desk of `a-page-runs-php-sharp-in-the-browser`. On an order's page, staff picks the delivery day in React's date picker. date-fns counts working days, Zod checks a file another company sends, and a React chart the shop wrote itself shows the week. Nothing here is built.
+It extends the order desk of `a-page-runs-php-sharp-in-the-browser`. On an order's page, staff picks the delivery day in React's date picker. date-fns counts working days, Zod checks the row staff pastes in, and a React chart the shop wrote itself shows the week. Nothing here is built.
 
 ```toml
 # sharp.toml
@@ -14,7 +14,7 @@ zod = { npm = "^4" }
 frontend = { path = "frontend" }
 ```
 
-`sharp add package react-day-picker --npm` writes the first two lines. React comes with them, because both ask for it, and `@astrojs/react` draws its components.
+`sharp package add npm:react-day-picker` writes the first two lines. React comes with them, because both ask for it, and `@astrojs/react` draws its components.
 
 ```css
 /* app/Web.css */
@@ -166,7 +166,7 @@ internal static class Delivery
 }
 ```
 
-An order paid on Friday 18 December is due on 25 December, in the page and on the server, in Sofia and in New York. A `Date` holds a day and no hour, so no time zone can move it.
+An order paid on Friday 18 December is due on 25 December, in Sofia and in New York. A `Date` holds a day and no hour, so no time zone can move it.
 
 ## Zod, as objects you call
 
@@ -257,28 +257,19 @@ The developer nests them in Svelte, as Bits UI's own docs do:
 
 ## The tests
 
+A package runs in the browser, so a test meets it through a page. A test that calls `Delivery.due` itself doesn't build, and the error says to open the page that shows it.
+
 ```csharp
 // tests/Orders/DeliveryTests.sharp
 namespace Tests.Orders;
 
-import App.Orders.Delivery;
-import App.Orders.PartnerOrders;
 import App.Web;
 import Sharp.Testing.Expect;
 import Sharp.Testing.Test;
 import Sharp.Testing.TestBrowser;
-import Sharp.Time.Date;
 
 public class DeliveryTests
 {
-    [Test]
-    public void aWeekendDoesNotCount()
-        => Expect.that(Delivery.due(new Date(2026, 12, 18)) == new Date(2026, 12, 25));
-
-    [Test]
-    public void aPartnersRowBecomesAnOrder()
-        => Expect.that(new PartnerOrders().read(["email": "ada@example.com", "pieces": "3"]).pieces == 3);
-
     [Test]
     public async void aPickedDayIsSaved()
     {
