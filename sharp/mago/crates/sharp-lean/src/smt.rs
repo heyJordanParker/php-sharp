@@ -13,6 +13,7 @@ const PRELUDE: &str = "(set-logic ALL)
 (set-option :produce-models true)
 (declare-datatype Res (par (A) ((ok (got A)) (thrown))))
 (declare-datatype Option (par (A) ((none) (some (val A)))))
+(declare-datatype Map (par (K V) ((Map.mk (Map.keys (Seq K)) (Map.values (Seq V))))))
 (define-fun int.ofInt ((x Int)) (Res Int)
   (ite (and (<= (- 9223372036854775808) x) (<= x 9223372036854775807)) (ok x) (as thrown (Res Int))))
 (define-fun int.add ((x Int) (y Int)) (Res Int) (int.ofInt (+ x y)))
@@ -81,6 +82,43 @@ pub(crate) fn list(elements: &[String], sort: &str) -> String {
 
 /// Whether `term` matches `pattern`: `_`, `some (P)`, `none`, or a constructor, which may name the one pattern its
 /// value matches, as `(Shop.Status.order (Shop.Order.Paid ..))`.
+/// The place of `key` among the keys of the `Map` `map`, or -1, read into `then` as `at`, with the map as `held`.
+fn found(map: &str, key: &str, then: &str) -> String {
+    format!(
+        "(let ((map.held {map}) (map.key {key})) \
+         (let ((map.at (seq.indexof (Map.keys map.held) (seq.unit map.key) 0))) {then}))"
+    )
+}
+
+/// The value `map` holds for `key`, or `none` of `sort`. A `Map` of nullable values, `nullable`, gives the value it
+/// holds itself, so a missing key and a stored null read alike.
+pub(crate) fn map_get(map: &str, key: &str, sort: &str, nullable: bool) -> String {
+    let held = "(seq.nth (Map.values map.held) map.at)";
+    let held = if nullable { held.to_owned() } else { format!("(some {held})") };
+
+    found(map, key, &format!("(ite (>= map.at 0) {held} (as none {sort}))"))
+}
+
+/// The `Map` `map` with `value` for `key`: in the place of an equal key, or added last.
+pub(crate) fn map_set(map: &str, key: &str, value: &str) -> String {
+    let then = format!(
+        "(ite (>= map.at 0) \
+         (Map.mk (Map.keys map.held) (seq.update (Map.values map.held) map.at (seq.unit {value}))) \
+         (Map.mk (seq.++ (Map.keys map.held) (seq.unit map.key)) (seq.++ (Map.values map.held) (seq.unit {value}))))"
+    );
+
+    found(map, key, &then)
+}
+
+/// That no two keys of the `Map` `map` are equal.
+pub(crate) fn map_distinct(map: &str) -> String {
+    format!(
+        "(forall ((map.i Int) (map.j Int)) \
+         (=> (and (<= 0 map.i) (< map.i map.j) (< map.j (seq.len (Map.keys {map})))) \
+         (distinct (seq.nth (Map.keys {map}) map.i) (seq.nth (Map.keys {map}) map.j))))"
+    )
+}
+
 pub(crate) fn is(term: &str, pattern: &str) -> String {
     let pattern = pattern.strip_prefix('(').and_then(|inner| inner.strip_suffix(')')).unwrap_or(pattern);
     if pattern == "_" {

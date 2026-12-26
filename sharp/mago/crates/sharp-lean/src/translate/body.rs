@@ -381,7 +381,7 @@ impl<'body, 'program> Body<'body, 'program> {
                     }
                     ("Map", [_, element]) => {
                         let held = self.fresh();
-                        let distinct = format!("(Map.distinct {value})");
+                        let distinct = smt::map_distinct(value);
                         Some(match self.valid(Some(element), &held) {
                             Some(valid) => {
                                 let values = format!("(Map.values {value})");
@@ -814,7 +814,9 @@ impl<'body, 'program> Body<'body, 'program> {
             Expression::Access(Access::NullSafeProperty(access)) => self.null_safe_property(expression, access),
             // Spec section 12: a `Map` literal sets each entry in order, so a later key replaces an earlier one's value,
             // and a spread sets each entry of its `Map`. `[:]` is the empty `Map`.
-            Expression::Array(array) if array.colon.is_some() || self.is_map(expression) => self.map_literal(array),
+            Expression::Array(array) if array.colon.is_some() || self.is_map(expression) => {
+                self.map_literal(expression, array)
+            }
             // A spread is Lean's `++`: `[x, ...rest]` is `[x] ++ rest`. `[]` types as no array in particular, and Lean
             // reads it as the empty List the code around it expects.
             Expression::Array(array) if array.elements.is_empty() || self.is_list(expression) => {
@@ -2356,23 +2358,25 @@ impl<'body, 'program> Body<'body, 'program> {
         is_map_type(self.checked.types().expression_type(expression))
     }
 
-    /// A `Map` literal, spec section 12, as `Sharp.Map.ofList` of its entries, each spread's entries in its place.
-    fn map_literal(&mut self, array: &Array) -> String {
-        let mut parts: Vec<String> = Vec::new();
-        let mut entries: Vec<String> = Vec::new();
+    /// A `Map` literal, spec section 12: each entry set in order into the `Map` it starts from, a first spread or the
+    /// empty one.
+    fn map_literal(&mut self, expression: &Expression, array: &Array) -> String {
+        let r#type = self.checked.types().expression_type(expression);
+        let (key, value) = map_types(r#type);
+        let (key, value) = (self.sort_of(&key), self.sort_of(&value));
+        let mut map: Option<String> = None;
         for element in &array.elements {
+            let empty = || format!("(Map.mk (as seq.empty (Seq {key})) (as seq.empty (Seq {value})))");
             match element {
                 ArrayElement::KeyValue(entry) => {
                     let key = self.value(entry.key);
                     let value = self.value(entry.value);
-                    entries.push(format!("({key}, {value})"));
+                    map = Some(smt::map_set(&map.unwrap_or_else(empty), &key, &value));
                 }
+                ArrayElement::Variadic(spread) if map.is_none() => map = Some(self.value(spread.value)),
                 ArrayElement::Variadic(spread) => {
-                    if !entries.is_empty() {
-                        parts.push(format!("[{}]", entries.join(", ")));
-                        entries.clear();
-                    }
-                    parts.push(format!("(Sharp.Map.entries {})", self.value(spread.value)));
+                    let what = "a spread after a Map literal's entry".to_owned();
+                    return self.unmodeled(spread.value.span(), what, issues::ARGUMENT);
                 }
                 element => unreachable!(
                     "the checker accepts a Map literal of entries and spreads of Maps, not {:?}",
@@ -2380,11 +2384,8 @@ impl<'body, 'program> Body<'body, 'program> {
                 ),
             }
         }
-        if !entries.is_empty() || parts.is_empty() {
-            parts.push(format!("[{}]", entries.join(", ")));
-        }
 
-        format!("(Sharp.Map.ofList ({}))", parts.join(" ++ "))
+        map.unwrap_or_else(|| format!("(Map.mk (as seq.empty (Seq {key})) (as seq.empty (Seq {value})))"))
     }
 
     /// A `Map` member a law reads, spec section 28, as the function of `Sharp/Lean/Map.lean` of its name, one of
@@ -2418,10 +2419,15 @@ impl<'body, 'program> Body<'body, 'program> {
             return "default".to_owned();
         };
 
+        let count = format!("(seq.len (Map.keys {map}))");
         match (name.as_str(), arguments.as_slice()) {
-            ("count", []) if self.exact => {
-                self.bind(format!("int.ofInt (List.length (Sharp.Map.entries {map}) : Int)"))
-            }
+            ("count", []) if self.exact => self.bind(format!("(int.ofInt {count})")),
+            ("count", []) => count,
+            ("isEmpty", []) => format!("(= {count} 0)"),
+            ("isNotEmpty", []) => format!("(> {count} 0)"),
+            ("keys", []) => format!("(Map.keys {map})"),
+            ("values", []) => format!("(Map.values {map})"),
+            ("has", [key]) => format!("(seq.contains (Map.keys {map}) (seq.unit {key}))"),
             ("get", [key]) => self.map_get(call.object, &map, key),
             _ => {
                 let mut parts = vec![format!("Sharp.Map.{name}"), map];
@@ -2435,19 +2441,11 @@ impl<'body, 'program> Body<'body, 'program> {
     /// The value of `key` in `map`, the value of `object`, or null. A `Map` of nullable values reads a missing key and a
     /// stored null alike, as its `TValue?` does.
     fn map_get(&self, object: &Expression, map: &str, key: &str) -> String {
-        let get = format!("(Sharp.Map.get {map} {key})");
-        let nullable = self.checked.types().expression_type(object).types.iter().any(|atomic| match atomic {
-            TAtomic::Array(TArray::Keyed(keyed)) => {
-                keyed.parameters.as_ref().is_some_and(|(_, value)| value.is_nullable())
-                    || keyed
-                        .known_items
-                        .as_ref()
-                        .is_some_and(|items| items.values().any(|(_, value)| value.is_nullable()))
-            }
-            _ => false,
-        });
+        let (_, value) = map_types(self.checked.types().expression_type(object));
+        let sort = self.sort_of(&value);
+        let nullable = value.is_nullable();
 
-        if nullable { format!("(Option.join {get})") } else { get }
+        smt::map_get(map, key, &if nullable { sort } else { format!("(Option {sort})") }, nullable)
     }
 
     /// A call of a standard library method marked `LeanFunction`, as `Math.max(…)` is Lean's `max` on `int`, as the Lean
