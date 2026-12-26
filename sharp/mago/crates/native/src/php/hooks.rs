@@ -123,7 +123,18 @@ impl<'program> Front<'program> {
 
         let text = self.text;
 
-        Ok(Field { name, kind: (Type::Mixed, None), default, text, public, private, declared_by, check, written, classes })
+        Ok(Field {
+            name,
+            kind: (Type::Mixed, None),
+            default,
+            text,
+            public,
+            private,
+            declared_by,
+            check,
+            written,
+            classes,
+        })
     }
 
     /// Declares the method of each hook an object of the class runs: the nearest one, its own or an inherited one.
