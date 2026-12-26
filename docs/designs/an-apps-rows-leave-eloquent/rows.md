@@ -72,7 +72,7 @@ A value the app gives `net` is never written, and `sharp migrations add` writes 
 
 ```diff lang="csharp"
 + [NotMapped]
-  public FunnelTotals? totals { get; set; }
+  public FunnelTotals? totals { get; set; } = null;
 ```
 
 Now, each settable property is a column. It is then in no statement and no migration.
@@ -141,7 +141,7 @@ Now, `state` can only be read. A developer who changes a contact's custom field,
   public class Totals : SaveChangesInterceptor
   {
       public async void savingChanges(DbContext context) { … }                             // before the rows are written
-+     public async void savedChanges(DbContext context, TransactionChanges changes)        // after, in the same transaction
++     public override async void savedChanges(DbContext context, TransactionChanges changes)  // after, in the same transaction
 +     {
 +         for (const entry of changes.entries<Order>()) {
 +             entry.entity.contact.revenue = await this.paidBy(entry.entity.contact);
