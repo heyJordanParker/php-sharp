@@ -5102,3 +5102,102 @@ class More extends Base
 
     assert!(refused.is_err_and(|error| error.to_string().contains("`static` in a class that another extends")));
 }
+
+#[cfg(feature = "llvm")]
+#[test]
+fn a_text_s_unset_numbers_and_retyped_values_give_php_s_answers() -> Result<(), Box<dyn std::error::Error>> {
+    let source = b"<?php
+
+class Made
+{
+    public static function run(string $code): int
+    {
+        eval($code);
+        return 0;
+    }
+}
+";
+    let text = br"class Tally
+{
+    private int $count;
+    private float $rate;
+    private bool $open;
+    private array $items;
+    public int $total = 0;
+
+    public function start(int $n): void
+    {
+        $this->count = $n;
+        $this->rate = 1.5;
+        $this->open = true;
+        $this->items = [1, 2];
+    }
+
+    public function add(array $more): int
+    {
+        foreach ($more as $value) {
+            $this->total += $value;
+            $this->count += $value;
+        }
+        $this->items = [1, 2, $this->count];
+        $this->rate += 2;
+
+        return $this->total;
+    }
+
+    public function read(): int
+    {
+        return $this->open ? $this->count + (int) $this->rate + \count($this->items) : 0;
+    }
+
+    public function close(): void
+    {
+        unset($this->count);
+    }
+
+    private function refused(): int
+    {
+        try {
+            $this->read();
+        } catch (\Error $error) {
+            return 1;
+        }
+
+        return 0;
+    }
+
+    public static function run(int $n): int
+    {
+        $tally = new Tally();
+        $answer = $tally->refused();
+        $tally->start($n);
+        $tally->add([10, 20]);
+        $answer = $answer * 1000 + $tally->read();
+        $tally->close();
+        $relabel = \array_map(function (int $id) {
+            $id = 'v' . $id;
+
+            return $id;
+        }, [7, 8]);
+
+        return $answer * 100 + $tally->refused() * 10 + \strlen($relabel[1]) + Tally::label(5);
+    }
+
+    private static function label(int $code): int
+    {
+        $code = 'c' . $code;
+
+        return \strlen($code);
+    }
+}
+echo Tally::run(4);
+";
+    let call = Expression::Call(FunctionId(1), vec![Expression::Text(text.to_vec())]);
+    let (classes, mut functions) = mago_native::php::lower(&[("Made.php", source)], b"Made", b"run", 1)?;
+    functions.insert(0, printing(call));
+    let program = Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() };
+
+    assert_eq!(compiled(&program)?, "1040140\n");
+
+    Ok(())
+}

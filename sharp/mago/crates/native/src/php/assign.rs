@@ -218,7 +218,8 @@ impl Front<'_> {
                         None => return self.refuse(target, "A value of another type than its place"),
                     },
                 };
-                let value = Box::new(self.checked(property.check, value, UNTOLD));
+                let value = self.checked(property.check, value, UNTOLD);
+                let value = Box::new(self.stored(&property, value));
 
                 mir::Statement::Evaluate(mir::Expression::SetField(Box::new(object), class, index, value))
             }
