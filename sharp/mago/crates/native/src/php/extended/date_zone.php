@@ -9,6 +9,11 @@ class SharpDateTimeZone
         $this->sharpHeld = new \DateTimeZone($timezone);
     }
 
+    private function sharpHeld()
+    {
+        return $this->sharpHeld;
+    }
+
     public function __clone()
     {
         $this->sharpHeld = clone $this->sharpHeld;

@@ -1,0 +1,358 @@
+O:8:"DateTime":3:{s:4:"date";s:26:"2024-03-05 10:00:01.500000";s:13:"timezone_type";i:3;s:8:"timezone";s:12:"Europe/Sofia";}
+same
+DateTime Object
+(
+    [date] => 2024-03-05 10:00:01.500000
+    [timezone_type] => 3
+    [timezone] => Europe/Sofia
+)
+
+\DateTime::__set_state(array(
+   'date' => '2024-03-05 10:00:01.500000',
+   'timezone_type' => 3,
+   'timezone' => 'Europe/Sofia',
+))
+{"date":"2024-03-05 10:00:01.500000","timezone_type":3,"timezone":"Europe\/Sofia"}
+array (
+  'date' => '2024-03-05 10:00:01.500000',
+  'timezone_type' => 3,
+  'timezone' => 'Europe/Sofia',
+)
+object(DateTime)# (3) {
+  ["date"]=>
+  string(26) "2024-03-05 10:00:01.500000"
+  ["timezone_type"]=>
+  int(3)
+  ["timezone"]=>
+  string(12) "Europe/Sofia"
+}
+O:17:"DateTimeImmutable":3:{s:4:"date";s:26:"2024-03-05 10:00:00.000000";s:13:"timezone_type";i:1;s:8:"timezone";s:6:"+03:00";}
+same
+DateTimeImmutable Object
+(
+    [date] => 2024-03-05 10:00:00.000000
+    [timezone_type] => 1
+    [timezone] => +03:00
+)
+
+\DateTimeImmutable::__set_state(array(
+   'date' => '2024-03-05 10:00:00.000000',
+   'timezone_type' => 1,
+   'timezone' => '+03:00',
+))
+{"date":"2024-03-05 10:00:00.000000","timezone_type":1,"timezone":"+03:00"}
+array (
+  'date' => '2024-03-05 10:00:00.000000',
+  'timezone_type' => 1,
+  'timezone' => '+03:00',
+)
+object(DateTimeImmutable)# (3) {
+  ["date"]=>
+  string(26) "2024-03-05 10:00:00.000000"
+  ["timezone_type"]=>
+  int(1)
+  ["timezone"]=>
+  string(6) "+03:00"
+}
+O:8:"DateTime":3:{s:4:"date";s:26:"2024-03-05 10:00:00.000000";s:13:"timezone_type";i:2;s:8:"timezone";s:3:"EST";}
+same
+DateTime Object
+(
+    [date] => 2024-03-05 10:00:00.000000
+    [timezone_type] => 2
+    [timezone] => EST
+)
+
+\DateTime::__set_state(array(
+   'date' => '2024-03-05 10:00:00.000000',
+   'timezone_type' => 2,
+   'timezone' => 'EST',
+))
+{"date":"2024-03-05 10:00:00.000000","timezone_type":2,"timezone":"EST"}
+array (
+  'date' => '2024-03-05 10:00:00.000000',
+  'timezone_type' => 2,
+  'timezone' => 'EST',
+)
+object(DateTime)# (3) {
+  ["date"]=>
+  string(26) "2024-03-05 10:00:00.000000"
+  ["timezone_type"]=>
+  int(2)
+  ["timezone"]=>
+  string(3) "EST"
+}
+O:12:"DateTimeZone":2:{s:13:"timezone_type";i:3;s:8:"timezone";s:12:"Europe/Sofia";}
+same
+DateTimeZone Object
+(
+    [timezone_type] => 3
+    [timezone] => Europe/Sofia
+)
+
+\DateTimeZone::__set_state(array(
+   'timezone_type' => 3,
+   'timezone' => 'Europe/Sofia',
+))
+{"timezone_type":3,"timezone":"Europe\/Sofia"}
+array (
+  'timezone_type' => 3,
+  'timezone' => 'Europe/Sofia',
+)
+object(DateTimeZone)# (2) {
+  ["timezone_type"]=>
+  int(3)
+  ["timezone"]=>
+  string(12) "Europe/Sofia"
+}
+O:12:"DateInterval":10:{s:1:"y";i:1;s:1:"m";i:2;s:1:"d";i:3;s:1:"h";i:4;s:1:"i";i:5;s:1:"s";i:6;s:1:"f";d:0;s:6:"invert";i:0;s:4:"days";b:0;s:11:"from_string";b:0;}
+same
+DateInterval Object
+(
+    [y] => 1
+    [m] => 2
+    [d] => 3
+    [h] => 4
+    [i] => 5
+    [s] => 6
+    [f] => 0
+    [invert] => 0
+    [days] => 
+    [from_string] => 
+)
+
+\DateInterval::__set_state(array(
+   'y' => 1,
+   'm' => 2,
+   'd' => 3,
+   'h' => 4,
+   'i' => 5,
+   's' => 6,
+   'f' => 0.0,
+   'invert' => 0,
+   'days' => false,
+   'from_string' => false,
+))
+{"y":1,"m":2,"d":3,"h":4,"i":5,"s":6,"f":0,"invert":0,"days":false,"from_string":false}
+array (
+  'y' => 1,
+  'm' => 2,
+  'd' => 3,
+  'h' => 4,
+  'i' => 5,
+  's' => 6,
+  'f' => 0.0,
+  'invert' => 0,
+  'days' => false,
+  'from_string' => false,
+)
+object(DateInterval)# (10) {
+  ["y"]=>
+  int(1)
+  ["m"]=>
+  int(2)
+  ["d"]=>
+  int(3)
+  ["h"]=>
+  int(4)
+  ["i"]=>
+  int(5)
+  ["s"]=>
+  int(6)
+  ["f"]=>
+  float(0)
+  ["invert"]=>
+  int(0)
+  ["days"]=>
+  bool(false)
+  ["from_string"]=>
+  bool(false)
+}
+O:12:"DateInterval":10:{s:1:"y";i:0;s:1:"m";i:2;s:1:"d";i:4;s:1:"h";i:10;s:1:"i";i:0;s:1:"s";i:0;s:1:"f";d:0;s:6:"invert";i:0;s:4:"days";i:64;s:11:"from_string";b:0;}
+same
+DateInterval Object
+(
+    [y] => 0
+    [m] => 2
+    [d] => 4
+    [h] => 10
+    [i] => 0
+    [s] => 0
+    [f] => 0
+    [invert] => 0
+    [days] => 64
+    [from_string] => 
+)
+
+\DateInterval::__set_state(array(
+   'y' => 0,
+   'm' => 2,
+   'd' => 4,
+   'h' => 10,
+   'i' => 0,
+   's' => 0,
+   'f' => 0.0,
+   'invert' => 0,
+   'days' => 64,
+   'from_string' => false,
+))
+{"y":0,"m":2,"d":4,"h":10,"i":0,"s":0,"f":0,"invert":0,"days":64,"from_string":false}
+array (
+  'y' => 0,
+  'm' => 2,
+  'd' => 4,
+  'h' => 10,
+  'i' => 0,
+  's' => 0,
+  'f' => 0.0,
+  'invert' => 0,
+  'days' => 64,
+  'from_string' => false,
+)
+object(DateInterval)# (10) {
+  ["y"]=>
+  int(0)
+  ["m"]=>
+  int(2)
+  ["d"]=>
+  int(4)
+  ["h"]=>
+  int(10)
+  ["i"]=>
+  int(0)
+  ["s"]=>
+  int(0)
+  ["f"]=>
+  float(0)
+  ["invert"]=>
+  int(0)
+  ["days"]=>
+  int(64)
+  ["from_string"]=>
+  bool(false)
+}
+O:12:"DateInterval":2:{s:11:"from_string";b:1;s:11:"date_string";s:12:"next weekday";}
+same
+DateInterval Object
+(
+    [from_string] => 1
+    [date_string] => next weekday
+)
+
+\DateInterval::__set_state(array(
+   'from_string' => true,
+   'date_string' => 'next weekday',
+))
+{"from_string":true,"date_string":"next weekday"}
+array (
+  'from_string' => true,
+  'date_string' => 'next weekday',
+)
+object(DateInterval)# (2) {
+  ["from_string"]=>
+  bool(true)
+  ["date_string"]=>
+  string(12) "next weekday"
+}
+O:3:"Day":4:{s:4:"date";s:26:"2024-01-01 00:00:00.000000";s:13:"timezone_type";i:3;s:8:"timezone";s:3:"UTC";s:5:"extra";s:1:"e";}
+same
+Day Object
+(
+    [extra] => e
+    [date] => 2024-01-01 00:00:00.000000
+    [timezone_type] => 3
+    [timezone] => UTC
+)
+
+\Day::__set_state(array(
+   'extra' => 'e',
+   'date' => '2024-01-01 00:00:00.000000',
+   'timezone_type' => 3,
+   'timezone' => 'UTC',
+))
+
+array (
+  'timezone_type' => 3,
+  'timezone' => 'UTC',
+)
+object(Day)# (4) {
+  ["extra"]=>
+  string(1) "e"
+  ["date"]=>
+  string(26) "2024-01-01 00:00:00.000000"
+  ["timezone_type"]=>
+  int(3)
+  ["timezone"]=>
+  string(3) "UTC"
+}
+O:10:"DatePeriod":7:{s:5:"start";O:8:"DateTime":3:{s:4:"date";s:26:"2024-01-01 00:00:00.000000";s:13:"timezone_type";i:3;s:8:"timezone";s:3:"UTC";}s:7:"current";N;s:3:"end";N;s:8:"interval";O:12:"DateInterval":10:{s:1:"y";i:0;s:1:"m";i:0;s:1:"d";i:1;s:1:"h";i:0;s:1:"i";i:0;s:1:"s";i:0;s:1:"f";d:0;s:6:"invert";i:0;s:4:"days";b:0;s:11:"from_string";b:0;}s:11:"recurrences";i:3;s:18:"include_start_date";b:1;s:16:"include_end_date";b:0;}
+\DatePeriod::__set_state(array(
+   'start' => 
+  \DateTime::__set_state(array(
+     'date' => '2024-01-01 00:00:00.000000',
+     'timezone_type' => 3,
+     'timezone' => 'UTC',
+  )),
+   'current' => NULL,
+   'end' => NULL,
+   'interval' => 
+  \DateInterval::__set_state(array(
+     'y' => 0,
+     'm' => 0,
+     'd' => 1,
+     'h' => 0,
+     'i' => 0,
+     's' => 0,
+     'f' => 0.0,
+     'invert' => 0,
+     'days' => false,
+     'from_string' => false,
+  )),
+   'recurrences' => 3,
+   'include_start_date' => true,
+   'include_end_date' => false,
+))
+object(DatePeriod)# (7) {
+  ["start"]=>
+  object(DateTime)# (3) {
+    ["date"]=>
+    string(26) "2024-01-01 00:00:00.000000"
+    ["timezone_type"]=>
+    int(3)
+    ["timezone"]=>
+    string(3) "UTC"
+  }
+  ["current"]=>
+  NULL
+  ["end"]=>
+  NULL
+  ["interval"]=>
+  object(DateInterval)# (10) {
+    ["y"]=>
+    int(0)
+    ["m"]=>
+    int(0)
+    ["d"]=>
+    int(1)
+    ["h"]=>
+    int(0)
+    ["i"]=>
+    int(0)
+    ["s"]=>
+    int(0)
+    ["f"]=>
+    float(0)
+    ["invert"]=>
+    int(0)
+    ["days"]=>
+    bool(false)
+    ["from_string"]=>
+    bool(false)
+  }
+  ["recurrences"]=>
+  int(3)
+  ["include_start_date"]=>
+  bool(true)
+  ["include_end_date"]=>
+  bool(false)
+}
