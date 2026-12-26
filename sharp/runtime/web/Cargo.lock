@@ -1493,6 +1493,7 @@ name = "mago-native"
 version = "0.0.0"
 dependencies = [
  "mago-allocator",
+ "mago-analyzer",
  "mago-codex",
  "mago-database",
  "mago-hash",
