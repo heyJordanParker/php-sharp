@@ -101,6 +101,7 @@ unsafe extern "C" {
         mode: c_uint,
         errors: *mut c_uint,
     ) -> *mut ZendString;
+    fn sharp_mb_ended(to: &Encoding) -> *mut ZendString;
     fn php_unicode_convert_case(
         case_mode: c_int,
         text: *const u8,
@@ -1816,6 +1817,11 @@ pub fn mb_decode_mimeheader(header: &[u8]) -> Vec<u8> {
         }
     }
     let internal = settings().internal.unwrap_or_else(utf8);
+
+    if decoded.is_empty() {
+        // SAFETY: the function reads the encoding alone, and gives a new string.
+        return taken(unsafe { sharp_mb_ended(internal) });
+    }
 
     convert(&decoded, utf8(), internal, SUBSTITUTE_CHAR, u32::from('?')).0
 }
