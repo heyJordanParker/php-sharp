@@ -94,6 +94,8 @@ pub struct Property {
     pub declared_by: Vec<u8>,
     /// The type it writes, where it may hold nothing, and empty for any other.
     pub written: Vec<u8>,
+    /// The function that gives it for the object, where no field holds it, as an enum case's `name` and `value`.
+    pub word: Option<FunctionId>,
 }
 
 /// A class as its objects are laid out: one slot for each field.

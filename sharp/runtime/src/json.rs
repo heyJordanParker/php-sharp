@@ -478,12 +478,6 @@ impl Encoder {
         let shape = var::shape(object);
         if names::is_a(value, b"UnitEnum") {
             let properties = shape.map_or_else(Vec::new, |shape| shape.properties);
-            // A native program's case holds no property the runtime reads, so it can't say what backs it.
-            if properties.is_empty() {
-                let _ = names::raise(b"Error", "json_encode() of an enum is not answered yet");
-
-                return Err(JsonError::UnsupportedType);
-            }
             let backed = properties.into_iter().find(|held| held.name == b"value");
 
             return backed.map_or(Err(JsonError::NonBackedEnum), |held| self.value(&held.value));
