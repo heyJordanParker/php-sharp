@@ -174,6 +174,14 @@ impl Front<'_> {
         Ok((!classes.is_empty()).then_some(mir::ClassCheck { classes, name, told }))
     }
 
+    /// Whether an object of the class `found` may also be of the class `wanted`.
+    pub(super) fn may_be(&self, found: usize, wanted: usize) -> bool {
+        (0..self.classes.len()).any(|declared| {
+            let classes = self.closure(declared);
+            !self.is_interface(declared) && classes.contains(&found) && classes.contains(&wanted)
+        })
+    }
+
     /// Whether the object's class may be one below `class` that declares the method `class` lacks.
     pub(super) fn declared_below(&self, body: &Body, object: &mir::Expression, class: usize, name: &[u8]) -> bool {
         // A call on `$this` while a property is unset could read that property.

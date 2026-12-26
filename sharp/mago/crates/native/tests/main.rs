@@ -594,12 +594,22 @@ class Printing
         return $node->unit . $leaf->unit;
     }
 
+    private static function number(Number $number): int
+    {
+        return $number->value();
+    }
+
+    private static function narrowed(Node $node): int
+    {
+        return self::number($node);
+    }
+
     public static function run(int $turns): string
     {
         $out = '';
         for ($i = 0; $i < $turns; $i++) {
             $number = new Number($i);
-            $out = (new Loud())->print($number) . ' ' . self::read($number) . self::unit($number, $number);
+            $out = (new Loud())->print($number) . ' ' . self::read($number) . self::unit($number, $number) . self::narrowed($number);
         }
 
         return $out;
@@ -615,7 +625,7 @@ class Printing
     let output = run(&Program { classes, functions, main: FunctionId(0), worker: None, facts: Vec::new() })?;
 
     assert!(output.status.success(), "{} {}", output.status, String::from_utf8_lossy(&output.stderr));
-    assert_eq!(String::from_utf8(output.stdout)?, "number 999 number 999 loudly 999mm\n");
+    assert_eq!(String::from_utf8(output.stdout)?, "number 999 number 999 loudly 999mm999\n");
 
     Ok(())
 }
