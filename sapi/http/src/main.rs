@@ -59,6 +59,7 @@ unsafe extern "C" {
     fn http_handle(request: *const HttpRequest, response: *mut HttpResponse) -> bool;
     fn http_response_free();
     fn http_take_build(r#ref: *const c_char, length: usize);
+    fn zend_accel_restart_pending() -> bool;
     fn sharp_io_drain(milliseconds: u64);
 }
 
@@ -160,6 +161,11 @@ impl App for Engine {
         let build = build.as_os_str().as_bytes();
         // SAFETY: http_take_build reads the bytes for the call alone.
         unsafe { http_take_build(build.as_ptr().cast(), build.len()) };
+    }
+
+    fn cache_is_full(&self) -> bool {
+        // SAFETY: the engine started before the server, and the flag is opcache's shared memory, which any thread reads.
+        unsafe { zend_accel_restart_pending() }
     }
 
     fn handle(&self, request: &Request<'_>, end: &mut dyn FnMut(c_int, &[u8], &[u8])) {
@@ -304,6 +310,10 @@ fn run_program(mut arguments: impl Iterator<Item = String>) -> ExitCode {
 }
 
 fn main() -> ExitCode {
+    // A server that moved to a new process of itself runs no engine, and only watches that process.
+    if let Some(code) = sharp_server::supervise_successor() {
+        return code;
+    }
     let mut arguments = std::env::args().skip(1);
     if std::env::args().nth(1).as_deref() == Some("run") {
         return run_program(arguments.skip(1));
