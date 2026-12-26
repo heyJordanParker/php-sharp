@@ -43,8 +43,10 @@ impl Phase {
     }
 }
 
-/// The extension hosts' start, which [`mago_database::clock::apart`] counts apart from the phases it runs beside: each
-/// interpreter's, on the thread that starts it. Logs their sum as the phase "hosts start" when it drops.
+/// The extension hosts' start as a phase of its own.
+///
+/// [`mago_database::clock::apart`] counts each interpreter's start on the thread that makes it, apart from the phases it
+/// runs beside, and this logs their sum as the phase "hosts start" when it drops.
 #[cfg(not(target_arch = "wasm32"))]
 #[must_use]
 pub struct HostsStart {
