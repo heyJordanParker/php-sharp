@@ -133,13 +133,13 @@ struct Writer<'program> {
     /// The open `try`s, each with the `finally` leaving it runs, and how many are open around each loop.
     guards: Vec<Vec<Statement>>,
     around: Vec<usize>,
-    /// The open loops, each by the number it took as it opened.
-    within: Vec<u32>,
+    /// The open loops and `finally`s, each by the number it took as it opened, and whether it is a `finally`.
+    within: Vec<(u32, bool)>,
     opened: u32,
-    /// Each label's name, its place, and the `try`s and loops open around it.
-    labels: Vec<(Vec<u8>, u32, usize, Vec<u32>)>,
-    /// The jump of each `goto`, the label it names, and the `try`s and loops open around it.
-    gotos: Vec<(usize, Vec<u8>, usize, Vec<u32>)>,
+    /// Each label's name, its place, and what is open around it.
+    labels: Vec<(Vec<u8>, u32, usize, Vec<(u32, bool)>)>,
+    /// The jump of each `goto`, the label it names, and what is open around it.
+    gotos: Vec<(usize, Vec<u8>, usize, Vec<(u32, bool)>)>,
 }
 
 fn code(
@@ -584,6 +584,9 @@ impl Writer<'_> {
             if !within.starts_with(around) {
                 return Err("'goto' into loop or switch statement is disallowed".to_owned());
             }
+            if within.iter().skip(around.len()).any(|&(_, finally)| finally) {
+                return Err("jumping out of a finally block is disallowed".to_owned());
+            }
             if *held != open {
                 return Err("A `goto` into or out of a `try` is not interpreted yet".to_owned());
             }
@@ -606,9 +609,18 @@ impl Writer<'_> {
             self.instructions.push(Instruction::EndTry);
             self.guards.truncate(place);
             let finally = open.get(place).ok_or("A `try` that is not open")?;
-            self.statements(finally)?;
+            self.finally(finally)?;
         }
         self.guards = open;
+
+        Ok(())
+    }
+
+    fn finally(&mut self, statements: &[Statement]) -> Result<(), String> {
+        self.opened += 1;
+        self.within.push((self.opened, true));
+        self.statements(statements)?;
+        self.within.pop();
 
         Ok(())
     }
@@ -679,10 +691,10 @@ impl Writer<'_> {
         if let Some((exception, thrown)) = around {
             self.guards.pop();
             self.instructions.push(Instruction::EndTry);
-            self.statements(finally)?;
+            self.finally(finally)?;
             let done = self.jump(Instruction::Jump { to: 0 });
             self.land(&[thrown], self.here());
-            self.statements(finally)?;
+            self.finally(finally)?;
             self.instructions.push(Instruction::Throw { from: exception });
             self.land(&[done], self.here());
         }
@@ -797,7 +809,7 @@ impl Writer<'_> {
                 self.loops.push((Vec::new(), Vec::new()));
                 self.around.push(self.guards.len());
                 self.opened += 1;
-                self.within.push(self.opened);
+                self.within.push((self.opened, false));
                 self.statements(body)?;
                 let (breaks, continues) = self.loops.pop().unwrap_or_default();
                 self.around.pop();
@@ -855,7 +867,7 @@ impl Writer<'_> {
                 self.loops.push((Vec::new(), Vec::new()));
                 self.around.push(self.guards.len());
                 self.opened += 1;
-                self.within.push(self.opened);
+                self.within.push((self.opened, false));
                 self.statements(body)?;
                 let (mut out, continues) = self.loops.pop().unwrap_or_default();
                 self.around.pop();
