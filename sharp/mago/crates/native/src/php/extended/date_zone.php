@@ -14,6 +14,16 @@ class SharpDateTimeZone
         return $this->sharpHeld;
     }
 
+    public function __unserialize(array $data): void
+    {
+        $this->sharpHeld = \DateTimeZone::__set_state($data);
+    }
+
+    public static function __set_state($array): object
+    {
+        return \DateTimeZone::__set_state($array);
+    }
+
     public function __clone()
     {
         $this->sharpHeld = clone $this->sharpHeld;

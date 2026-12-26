@@ -14,6 +14,16 @@ class SharpDateTime implements \DateTimeInterface
         return $this->sharpHeld;
     }
 
+    public function __unserialize(array $data): void
+    {
+        $this->sharpHeld = \DateTime::__set_state($data);
+    }
+
+    public static function __set_state($array): object
+    {
+        return \DateTime::__set_state($array);
+    }
+
     public function __clone()
     {
         $this->sharpHeld = clone $this->sharpHeld;
@@ -116,6 +126,16 @@ class SharpDateTimeImmutable implements \DateTimeInterface
     private function sharpHeld()
     {
         return $this->sharpHeld;
+    }
+
+    public function __unserialize(array $data): void
+    {
+        $this->sharpHeld = \DateTimeImmutable::__set_state($data);
+    }
+
+    public static function __set_state($array): object
+    {
+        return \DateTimeImmutable::__set_state($array);
     }
 
     public function __clone()
