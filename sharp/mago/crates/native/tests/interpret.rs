@@ -5245,7 +5245,7 @@ fn a_text_jumps_to_a_label_and_out_of_two_loops() -> Result<(), Box<dyn std::err
     let mut output = Vec::new();
     mago_native::eval::include(&file, false, &mut output)?;
     assert_eq!(String::from_utf8(output)?, "0|3|2.");
-    for refused in ["a: a: goto a;", "goto in; while (false) { in: }"] {
+    for refused in ["a: a: goto a;", "goto in; while (false) { in: }", "out: try {} finally { goto out; }"] {
         std::fs::write(&file, format!("<?php {refused}"))?;
         assert!(mago_native::eval::include(&file, false, &mut Vec::new()).is_err(), "{refused}");
     }
