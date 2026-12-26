@@ -126,6 +126,7 @@ unsafe extern "C" {
     pub(crate) fn Z3_params_set_bool(c: Ptr, p: Ptr, name: Ptr, value: bool);
     pub(crate) fn Z3_solver_set_params(c: Ptr, s: Ptr, p: Ptr);
     pub(crate) fn Z3_solver_push(c: Ptr, s: Ptr);
+    pub(crate) fn Z3_solver_to_string(c: Ptr, s: Ptr) -> *const c_char;
     pub(crate) fn Z3_solver_pop(c: Ptr, s: Ptr, count: c_uint);
     pub(crate) fn Z3_solver_assert(c: Ptr, s: Ptr, term: Ptr);
     pub(crate) fn Z3_solver_check(c: Ptr, s: Ptr) -> c_int;

@@ -809,7 +809,14 @@ impl Builder {
                     Z3_model_dec_ref(self.c, model);
                     Answer::Broken(values.join("\n"))
                 }
-                _ => Answer::Unknown(text(Z3_solver_get_reason_unknown(self.c, self.solver))),
+                _ => {
+                    let why = text(Z3_solver_get_reason_unknown(self.c, self.solver));
+                    if let Some(folder) = std::env::var_os("SHARP_Z3_DUMP") {
+                        let written = text(Z3_solver_to_string(self.c, self.solver));
+                        let _ = std::fs::write(std::path::Path::new(&folder).join("open.smt2"), written);
+                    }
+                    Answer::Unknown(why)
+                }
             }
         }
     }
