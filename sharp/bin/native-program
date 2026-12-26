@@ -6660,6 +6660,11 @@ listbytes() {
 cd "$project"
 "$sharp" new console listbytes-app
 cd listbytes-app
+cat > app/Line.sharp <<'SHARP'
+namespace App;
+
+internal class Line {}
+SHARP
 cat > app/Commands.sharp <<'SHARP'
 namespace App;
 
@@ -6683,6 +6688,10 @@ public class Commands
         this.console.writeLine(`${read} ${unread}`);
         const accented = Hex.decode("65cc81").unwrap().toText();
         this.console.writeLine(`${accented.normalized()} ${Hex.decode("0g").ok() == null}`);
+        const first = new Line();
+        const lines = [first, new Line()];
+        const removed = lines.remove(first);
+        this.console.writeLine(`${removed} ${lines.remove(first)} ${lines.count()}`);
     }
 }
 SHARP
@@ -6694,6 +6703,7 @@ hi
 i
 -127 0
 é true
+true false 1
 OUTPUT
 echo "The native program's list bytes ran as expected."
 }
