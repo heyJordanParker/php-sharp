@@ -1,6 +1,7 @@
 (set-logic ALL)
 (set-option :produce-models true)
 (declare-datatype Res (par (A) ((ok (got A)) (thrown))))
+(declare-datatype Option (par (A) ((none) (some (val A)))))
 (define-fun int.ofInt ((x Int)) (Res Int)
   (ite (and (<= (- 9223372036854775808) x) (<= x 9223372036854775807)) (ok x) (as thrown (Res Int))))
 (define-fun int.add ((x Int) (y Int)) (Res Int) (int.ofInt (+ x y)))
