@@ -981,9 +981,36 @@ impl<'context, 'module> Counting<'context, 'module> {
             let missing = builder.build_is_null(object, "")?;
             builder.build_conditional_branch(missing, done, counts)?;
             builder.position_at_end(counts);
+            let flag = module.get_global("sharp_shared").unwrap_or_else(|| {
+                let flag = module.add_global(context.i8_type(), None, "sharp_shared");
+                flag.set_initializer(&context.i8_type().const_zero());
+                flag
+            });
+            let shared = builder.build_load(context.i8_type(), flag.as_pointer_value(), "")?.into_int_value();
+            let shared = builder.build_int_compare(IntPredicate::NE, shared, context.i8_type().const_zero(), "")?;
+            let atomic = context.append_basic_block(function, "atomic");
+            let plain = context.append_basic_block(function, "plain");
+            let counted = context.append_basic_block(function, "counted");
+            builder.build_conditional_branch(shared, atomic, plain)?;
+            builder.position_at_end(atomic);
+            let by = integer.const_int(step.cast_unsigned(), true);
+            let before = builder.build_atomicrmw(
+                inkwell::AtomicRMWBinOp::Add,
+                object,
+                by,
+                inkwell::AtomicOrdering::AcquireRelease,
+            )?;
+            let after = builder.build_int_add(before, by, "")?;
+            builder.build_unconditional_branch(counted)?;
+            builder.position_at_end(plain);
             let count = builder.build_load(integer, object, "")?.into_int_value();
-            let count = builder.build_int_add(count, integer.const_int(step.cast_unsigned(), true), "")?;
+            let count = builder.build_int_add(count, by, "")?;
             builder.build_store(object, count)?;
+            builder.build_unconditional_branch(counted)?;
+            builder.position_at_end(counted);
+            let phi = builder.build_phi(integer, "")?;
+            phi.add_incoming(&[(&after, atomic), (&count, plain)]);
+            let count = phi.as_basic_value().into_int_value();
             if step < 0 {
                 let dies = context.append_basic_block(function, "dies");
                 let lives = context.append_basic_block(function, "lives");
