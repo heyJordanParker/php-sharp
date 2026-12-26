@@ -398,7 +398,10 @@ impl Writer<'_> {
                 ..,
             )
             | Expression::Named(..)
-            | Expression::Runtime("sharp_unset" | "sharp_defined" | "sharp_shared_new" | "sharp_shared_get", ..)
+            | Expression::Runtime(
+                "sharp_unset" | "sharp_defined" | "sharp_shared_new" | "sharp_shared_of" | "sharp_shared_get",
+                ..,
+            )
             | Expression::Mutate("sharp_array_share" | "sharp_mixed_share", ..)
             | Expression::New(..)
             | Expression::Allocate(_)
@@ -1410,6 +1413,10 @@ impl Writer<'_> {
             Expression::Runtime("sharp_shared_new", _, passed) => {
                 let from = self.shared_part(passed.first())?;
                 self.instructions.push(Instruction::SharedNew { to, from });
+            }
+            Expression::Runtime("sharp_shared_of", _, passed) => {
+                let from = self.shared_part(passed.first())?;
+                self.instructions.push(Instruction::SharedOf { to, from });
             }
             Expression::Runtime("sharp_shared_get", _, passed) => {
                 let from = self.shared_part(passed.first())?;

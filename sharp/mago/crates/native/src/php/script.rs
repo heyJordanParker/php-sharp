@@ -41,6 +41,7 @@ use super::Front;
 use super::Kind;
 use super::NEW;
 use super::THROWABLE;
+use super::UNTOLD;
 use super::Unit;
 use super::anonymous::find_anonymous;
 use super::extended;
@@ -99,6 +100,9 @@ pub struct Listed {
     pub statics: Vec<Listing>,
 }
 const GLOBALS: &[u8] = b"$GLOBALS";
+
+/// The name [`Front::script_parameters`] takes a closure's parameters under.
+pub(super) const CLOSURE_PARAMETERS: &[u8] = b"{closure}";
 
 /// What a text or a file lowers to. The first function runs the top-level statements.
 pub struct Script {
@@ -730,20 +734,25 @@ impl<'program> Front<'program> {
             return self.refuse(expression, "A call with more arguments than parameters");
         }
         let mut passed = Vec::with_capacity(parameters.len());
+        let from = body.back.len();
         for (place, parameter) in parameters.iter().enumerate() {
-            let argument = match (arguments.get(place), parameter.default_value.as_ref()) {
-                (Some(argument), _) => *argument,
-                (None, Some(default)) => default.value,
+            let referenced = parameter.ampersand.is_some();
+            passed.push(match (arguments.get(place), parameter.default_value.as_ref()) {
+                (Some(argument), _) if referenced => self.referenced_argument(body, parameter, argument, UNTOLD)?,
+                (Some(argument), _) => self.value_of(body, argument, mir::Type::Mixed)?,
+                (None, Some(default)) => {
+                    let value = self.value_of(body, default.value, mir::Type::Mixed)?;
+                    if referenced { Self::referenced_default(value, mir::Type::Mixed) } else { value }
+                }
                 (None, None) => return self.refuse(expression, "A call with fewer arguments than parameters"),
-            };
-            passed.push(self.value_of(body, argument, mir::Type::Mixed)?);
+            });
         }
         let Some(top) = self.classes.iter().position(|declared| declared.name.is_empty()) else {
             return self.refuse(expression, "A call outside a script");
         };
         let id = self.function_of(top, function.name.value);
 
-        Ok(Some((mir::Expression::Call(id, passed), mir::Type::Mixed)))
+        Ok(Some((Self::written_back(body, from, mir::Expression::Call(id, passed)), mir::Type::Mixed)))
     }
 
     /// Drops the arguments past a text's `taken` parameters, where each one only reads a value.
@@ -1115,8 +1124,28 @@ impl<'program> Front<'program> {
         statements: &mut Vec<mir::Statement>,
     ) -> Result<(), Unsupported> {
         for (position, parameter) in list.parameters.iter().enumerate() {
-            if parameter.ampersand.is_some() || parameter.ellipsis.is_some() {
+            // A closure is called by value, and a call by name gathers no arguments.
+            if (parameter.ampersand.is_some() && of == CLOSURE_PARAMETERS) || parameter.ellipsis.is_some() {
                 return self.refuse(parameter, "A parameter by reference or variadic");
+            }
+            if parameter.ampersand.is_some() {
+                let holder = body.temporary((mir::Type::Mixed, None));
+                // A call by name passes a value, which the function then holds a copy of.
+                let given = vec![mir::Expression::Local(holder)];
+                let shared = mir::Expression::Runtime("sharp_shared_of", mir::Type::Mixed, given);
+                statements.push(mir::Statement::Set(holder, shared));
+                body.shared.insert(parameter.variable.name.to_vec(), holder);
+                body.set.insert(parameter.variable.name.to_vec());
+                if let Some(mask) = self.script_check_of(parameter.hint.as_ref()) {
+                    let told = super::told_argument(of, parameter, position);
+                    let classes = self.script_classes(parameter.hint.as_ref())?;
+                    self.raises = true;
+                    let held = vec![mir::Expression::Local(holder)];
+                    let value = mir::Expression::Runtime("sharp_shared_get", mir::Type::Mixed, held);
+                    let checked = mir::Expression::Checked(mask, Box::new(value), told, classes);
+                    statements.push(mir::Statement::Evaluate(checked));
+                }
+                continue;
             }
             let local = self.store(body, parameter, parameter.variable.name, (mir::Type::Mixed, None))?;
             if let Some(mask) = self.script_check_of(parameter.hint.as_ref()) {

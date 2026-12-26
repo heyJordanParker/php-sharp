@@ -678,6 +678,10 @@ enum Instruction {
         to: Register,
         from: Register,
     },
+    SharedOf {
+        to: Register,
+        from: Register,
+    },
     SharedRead {
         to: Register,
         from: Register,
@@ -1745,6 +1749,11 @@ fn turns(
                 }
                 Instruction::SharedNew { to, from } => {
                     value!(to) = Shared::new(value!(from).clone()).into_value();
+                }
+                Instruction::SharedOf { to, from } => {
+                    if Shared::of_value(&value!(from)).is_none() {
+                        value!(to) = Shared::new(value!(from).clone()).into_value();
+                    }
                 }
                 Instruction::SharedRead { to, from } => {
                     let shared = Shared::of_value(&value!(from));

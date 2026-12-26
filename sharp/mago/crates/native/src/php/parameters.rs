@@ -66,7 +66,8 @@ impl Front<'_> {
             body.set.insert(variable.name.to_vec());
             return Ok(mir::Expression::Local(holder));
         }
-        let element = self.kind(parameter, parameter.hint.as_ref())?;
+        // A text's function checks what it takes itself.
+        let element = if self.script { (Type::Mixed, None) } else { self.kind(parameter, parameter.hint.as_ref())? };
         let set = self.dynamic() || body.set.contains(variable.name);
         let (value, local) = match body.names.get(variable.name).copied().filter(|_| set) {
             Some(local) => {
