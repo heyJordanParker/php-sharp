@@ -11,7 +11,7 @@ The language owner, 12-26, on the revision that copied .NET:
 - "a draft for the next version": .NET's `PseudoTerminal` is out. Everything copied here is released.
 - "running a CLI app, not running a physical terminal": the call starts a program. No terminal object is opened, passed or closed.
 - "the size thing": no call takes a size to start. `resize` exists for an app that shows the program in a window.
-- "How does rust deal with this?": see Precedent. Rust's own library has no terminal, and shares the person's with `status`.
+- "How does rust deal with this?": see Precedent. Rust's own library has no terminal, and gives a program the person's with `Stdio::inherit`.
 
 > We need to be an amazing choice for CLI apps. Think of the various needs of those before you design this
 
@@ -21,7 +21,7 @@ The language owner, 12-26, on the revision that copied .NET:
 
 - `## Architecture` starts from what exists when a command runs.
 
-Earlier that day, quoting the proposal of a program that keeps agents running:
+Earlier that day:
 
 > **The trade:** we own a terminal, and version 1 waits until PHP# can open one.
 >
@@ -82,7 +82,7 @@ The app opens the person's editor:
 
 ```sharp
 const editor = this.environment.variable("EDITOR") ?? "vi";
-await this.process.status("sh", ["-c", `${editor} "$1"`, "sh", file]);
+await this.process.run("sh", ["-c", `${editor} "$1"`, "sh", file], stdio: Stdio.inherit);
 ```
 
 It asks before it moves a file. The question shows as `Move it? [y/N]`:
@@ -139,9 +139,9 @@ From nothing, four things exist when a command runs:
 ```diff
   Sharp.System
     Commands            reads the command line
-+                       short options, --, lists, root, completions
++                       short and shared options, --, lists, root, completions
     Process             starts programs
-+                       status, exec, startInTerminal, attach
++                       the person's streams, exec, startInTerminal, attach
     ChildProcess        a program on pipes
 +                       its bytes
 +   TerminalProcess     a program in a terminal of its own
@@ -154,7 +154,7 @@ From nothing, four things exist when a command runs:
 
 `Sharp.System` owns programs, and `Sharp.IO` owns the person. A terminal of a program and the person's terminal are never one object. [system.md](system.md) says what the runtime does for each, what fails, and what was tried.
 
-[ways.md](ways.md) answers the five questions. No decision is added or replaced.
+[ways.md](ways.md) answers the five questions. One rule changes: the library copies .NET, and what makes a command line app copies Rust. Programs, the console and the command line are one such system. `Files`, `Path`, `ZipArchive` and the rest stay with .NET, and each `Precedent.md` names both by system. `PosixSignal` and `isInputRedirected` keep their names, because apps call them today.
 
 ## Sharp.System, `sharp/composer/library/Sharp/System`
 
@@ -165,6 +165,7 @@ From nothing, four things exist when a command runs:
 +- A PHP# developer can start a program in a folder, with variables added or removed.
 +- A PHP# developer can run a program in a terminal of its own.
 +- A PHP# developer can keep that program running when the app crashes or updates.
++- A PHP# developer can ask a program to end with a signal, before ending it.
 +- A PHP# developer can turn the app into another program.
 +- A PHP# developer can exchange plain bytes with a program.
 +- A PHP# developer can write an app with one command and no name for it.
@@ -174,11 +175,11 @@ From nothing, four things exist when a command runs:
 
 ### Precedent
 
-Rust. Programs are `std::process`: `Command::status`, `Stdio` and `CommandExt::exec`. The command line is clap, with clap_complete. A program in a terminal is `portable-pty`, whose size defaults to 80 by 24.
+Rust. Programs are `std::process`: `Stdio` and `CommandExt::exec`. The command line is clap, with clap_complete. A program in a terminal is `portable-pty`, whose size defaults to 80 by 24.
 
-- Deviation: named parameters replace Rust's builder, because PHP# has them.
-- Deviation: `start` pipes unless told otherwise, because it does today.
-- Deviation: `status` lets Ctrl+C reach the program alone. In Rust the app ends under an open editor.
+- Deviation: named parameters replace Rust's builder.
+- Deviation: `run` does what Rust's `output` and `status` do, and pipes unless told otherwise, as today.
+- Deviation: while a program runs on the person's streams, Ctrl+C reaches it alone. In Rust the app ends under an open editor.
 - Deviation: the keeper. No crate has one, and `dtach` is the released program that does it: a path, and a program behind it.
 
 ### API
@@ -187,8 +188,8 @@ Each call of `Process` that starts a program also ends with `string? directory =
 
 ```sharp
 // Process, beside exit, id and waitForSignal
-async ProcessResult run(string program, List<string> arguments = [], Duration? timeout = null);
-async int status(string program, List<string> arguments = []);
+async ProcessResult run(string program, List<string> arguments = [], Duration? timeout = null,
+    Stdio stdio = Stdio.piped);
 ChildProcess start(string program, List<string> arguments = [],
     Stdio stdin = Stdio.piped, Stdio stdout = Stdio.piped, Stdio stderr = Stdio.piped);
 never exec(string program, List<string> arguments = []);
@@ -206,14 +207,16 @@ public synchronized class TerminalProcess
     async void writeBytes(Bytes bytes);
     async void resize(TerminalSize size);
     async int wait();             // its exit code
+    async void signal(PosixSignal signal);
     async void kill();
 }
 ```
 
-`attach` gives `null` where nothing is kept. Its first bytes set the terminal's modes that the program turned on, then comes what nobody read, up to the newest 1 MiB. The newest `attach` takes over from an older one. `Stdio.discard` is Rust's `null`, which is a value in PHP#.
+`attach` gives `null` where nothing is kept. Its first bytes set the terminal's modes that the program turned on, then comes what nobody read, up to the newest 1 MiB. The newest `attach` takes over from an older one. A program finds a terminal that knows extended keys and answers for itself, also when no window shows it. `Stdio.discard` is Rust's `null`, which is a value in PHP#.
 
 ```sharp
 // ChildProcess, beside today's calls
+async void signal(PosixSignal signal);
 async void writeBytes(Bytes bytes);
 async Bytes? readBytes();
 
@@ -225,10 +228,7 @@ Commands root<TOptions : Object>(string description,
 [Option(string description = "", string? short = null)]
 ```
 
-- `-c 3`, `-c3` and `--count=3` are one. `--` ends the options. A `bool` takes a value only after `=`. A `List` repeats.
-- `-h`, `--help`, `--version` and `completions <bash|zsh|fish>` are there in every app. Help shows an enum's values.
-- A name with a space, such as `"remote add"`, is a command under a command.
-- `root` runs when the line names no command.
+The rules of the line, such as options that every command shares, stand in [system.md](system.md).
 
 ### Depends on
 
@@ -280,10 +280,7 @@ public struct TerminalSize(int columns, int rows);
 
 `Style` has `bold`, `dim`, `underline`, `red`, `green`, `yellow`, `blue`, `magenta` and `cyan`. Each takes a text and gives it with that style, as in `Style.green("done")`.
 
-- `write`, `writeLine` and `writeError` drop styles where their stream is no terminal, or `NO_COLOR` is set. `writeBytes` changes nothing.
-- A question without a terminal throws an `InvalidOperationException` that holds the question, so a script never hangs.
-- Questions and progress go to standard error, as in both crates, so a pipe gets the result alone.
-- A key the runtime doesn't know, such as a mouse report, has its bytes and no name.
+Styles are left out where the stream is no terminal, and a question without one throws. [system.md](system.md) has each rule.
 
 ### Depends on
 
@@ -304,7 +301,7 @@ None changes: a fake for each effect, as `FakeProcess` is.
 ### API
 
 - `FakeConsole` takes `answers` for questions, and `keys` and `size` for a `Screen`. `drawn` holds each frame.
-- `FakeProcess` takes `statuses`, `terminals` and `kept`. `ran` holds each program, also one of `status`, `startInTerminal` and `exec`.
+- `FakeProcess` takes `terminals` and `kept`. `ran` holds each program, also one of `startInTerminal` and `exec`.
 - `FakeTerminalProcess` takes `output` and an exit code. `written` and `sizes` hold what it was given.
 
 ### Depends on
@@ -314,7 +311,7 @@ None changes.
 ## Related work
 
 Decisions: 093, which leaves plain PHP files out of a project.
-Designs: `php-leaves-the-compiler/design.md`, whose native build this is built on, and which makes an app start fast.
+Designs: `php-leaves-the-compiler/design.md`, whose native build this needs.
 Other projects: the program that keeps agents running calls `startInTerminal` and `attach`.
 
 ## Overlaps
@@ -325,7 +322,7 @@ none
 
 On macOS and Linux, in the native build, in PHP#'s library tests:
 
-- `status("sh", ["-c", "tty"])` in a terminal names that terminal. Ctrl+C there ends the program, and the app goes on.
+- `run("sh", ["-c", "tty"], stdio: Stdio.inherit)` in a terminal names that terminal. Ctrl+C there ends the program, and the app goes on.
 - `less` fed through `start` with `stdout: Stdio.inherit` reads keys, and quitting it early ends the app's writes with an `IOException`.
 - The checks of the keeper in [system.md](system.md).
 - An app that ends with an exception while a `Screen` is open leaves the shell with echo.
@@ -338,9 +335,10 @@ On macOS and Linux, in the native build, in PHP#'s library tests:
 - A PHP# app runs `claude` in a terminal of its own, and after `kill -9` of the app the next one types in it and reads the answer.
 - A PHP# app opens `vim` on a file, and reads what the person saved.
 - A PHP# app shows a running `claude` full screen and follows the window's size.
-- `tool list -h`, `-c 3`, `--`, `--version` and two `--tag` work.
+- `tool --json list`, `tool list -h`, `-c 3`, `--`, `--version` and two `--tag` work.
 
 ## Revisions
 
-- 7: redrawn from what a command line app needs, and from Rust. Revision 6 was refused: it copied a draft of .NET, opened a terminal with a size, and passed it over a socket.
+- 8: `run` gives the person's streams, in place of `status`. Added: `signal`, options that commands share, and a terminal that answers for itself.
+- 7: redrawn from what a command line app needs, and from Rust, in place of a draft of .NET.
 - 1 to 6: a terminal object, from Bun and then from .NET.

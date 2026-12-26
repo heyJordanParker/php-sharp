@@ -19,12 +19,13 @@ B needs a second process that already holds a copy, because a crashed app sends 
 
 ## Each need, and what gives it
 
-- Short options, `--`, flags, lists, enum values, `-h`, `--version`, typo hints, an app with one command: `Commands`.
+- Short options, options that each command takes, `--`, flags, lists, enum values, `-h`, `--version`, typo hints, an app with one command: `Commands`.
 - Tab completion: `completions`.
 - Color that stays out of files: `Style`.
 - Progress, questions, a password: `Console`.
 - Full screen, each key, the window's size: `Screen`.
-- An editor, a pager, `ssh`: `status` and `start`.
+- An editor, a pager, `ssh`: `run` and `start` with `Stdio.inherit`.
+- Asking a program to end: `signal`.
 - Turning into another program: `exec`.
 - Plain bytes through a pipe: `readBytes` and `writeBytes`.
 - Ctrl+C and exit codes: there today.
@@ -33,7 +34,7 @@ B needs a second process that already holds a copy, because a crashed app sends 
 ## The five questions
 
 1. One: Rust, as a command line app in it is written. The keeper alone is not in it, and stands as a deviation under Precedent.
-2. Yes. `Sharp.System` and `Sharp.IO` get their Precedent with this work. The rest of the library stays with .NET.
+2. Yes, by system. Programs, the console and the command line copy Rust. Files, paths and archives in the same two folders stay with .NET.
 3. The four things under Architecture.
 4. Yes. `Commands` reads the types first, and `Process` gets one place that decides the streams.
-5. Yes. `run` captures, `status` lends the person's terminal, `start` talks, and `startInTerminal` owns a terminal. Each takes the same folder and environment.
+5. Yes. `run` waits, `start` talks, and `startInTerminal` owns a terminal. Each takes the same folder and environment.
