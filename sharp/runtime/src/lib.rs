@@ -61,6 +61,10 @@ pub mod pcre;
 pub mod process;
 pub mod random;
 pub mod record;
+/// The attributes a program declares, which reflection reads.
+pub mod reflection {
+    pub use crate::classes::reflection_attribute::sharp_declare_attribute;
+}
 pub mod resource;
 pub mod scan;
 pub mod shared;
