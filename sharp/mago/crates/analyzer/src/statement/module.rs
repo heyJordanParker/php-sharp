@@ -344,8 +344,8 @@ pub(crate) fn check_filled_services(context: &mut Context<'_, '_>, class: &Class
 /// `"type": "library"`, so a project of that type keeps each of its own classes in its folder.
 fn is_library_class(codebase: &CodebaseMetadata, class: &ClassLikeMetadata, module: &ModuleMetadata) -> bool {
     codebase.is_standard_library_file(class.span.file_id)
-        || (!codebase.is_project_file(class.span.file_id)
-            && codebase.is_project_file(FileId::new(module.file.as_bytes())))
+        || (!codebase.is_application_file(class.span.file_id)
+            && codebase.is_application_file(FileId::new(module.file.as_bytes())))
 }
 
 /// Spec section 32: PHP# creates the classes a module binds, the classes of listeners and the class of a program
