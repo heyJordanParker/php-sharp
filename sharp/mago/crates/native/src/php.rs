@@ -3304,22 +3304,7 @@ impl<'program> Front<'program> {
 
                     return Ok((held, Type::Bool));
                 }
-                if isset.values.iter().all(|value| self.loose_property(body, value)) {
-                    return Ok((self.loose_isset(body, isset.values.iter().copied())?, Type::Bool));
-                }
-                let mut values = isset.values.iter();
-                let (Some(Expression::ArrayAccess(access)), None) = (values.next().copied(), values.next()) else {
-                    return self.refuse(expression, "An `isset` of anything but one array's entry");
-                };
-                if let Some(held) = self.untyped(body, access.array)? {
-                    let key = self.value_of(body, access.index, Type::Mixed)?;
-                    let asked = mir::Expression::Runtime("sharp_offset_isset", Type::Bool, vec![held, key]);
-
-                    return Ok((asked, Type::Bool));
-                }
-                let array = Box::new(self.value_of(body, access.array, Type::Array)?);
-                let key = Box::new(self.value_of(body, access.index, Type::Mixed)?);
-                Ok((mir::Expression::ArrayIsset(array, key), Type::Bool))
+                Ok((self.method_isset(body, isset.values.iter().copied())?, Type::Bool))
             }
             Expression::Variable(Variable::Direct(variable)) => {
                 if variable.name == b"$this" && !body.unset.is_empty() {
@@ -3698,10 +3683,7 @@ impl<'program> Front<'program> {
 
             return Ok(values);
         }
-        let arguments = self.drop_unread(body, arguments, parameters.len(), |one| match one {
-            Argument::Positional(one) if one.ellipsis.is_none() => Some(one.value),
-            _ => None,
-        });
+        let arguments = self.without_unread(body, arguments, parameters.len());
         let declared = method.map(|(_, method)| &method.parameter_list);
         let arguments = self.placed(node, declared, parameters.len(), arguments)?;
         let mut values = Vec::with_capacity(parameters.len());

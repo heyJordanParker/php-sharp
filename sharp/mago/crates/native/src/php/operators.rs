@@ -242,6 +242,54 @@ impl Front<'_> {
         Ok(Some(mir::Expression::Runtime("sharp_look_step", Type::Mixed, passed)))
     }
 
+    /// Whether a method's `isset` of the values holds: each one is there and is not null, asked in their order.
+    pub(super) fn method_isset<'argument>(
+        &mut self,
+        body: &mut Body,
+        values: impl Iterator<Item = &'argument Expression<'argument>>,
+    ) -> Result<mir::Expression, Unsupported> {
+        let mut all = None;
+        for value in values {
+            let set = self.method_isset_one(body, value)?;
+            all = Some(match all {
+                Some(before) => mir::Expression::And(Box::new(before), Box::new(set)),
+                None => set,
+            });
+        }
+
+        Ok(all.unwrap_or(mir::Expression::Bool(true)))
+    }
+
+    fn method_isset_one(&mut self, body: &mut Body, value: &Expression<'_>) -> Result<mir::Expression, Unsupported> {
+        if self.loose_property(body, value) {
+            return self.loose_isset(body, std::iter::once(value));
+        }
+        // An entry of an array, or of an object, that no other entry holds is asked for in one step.
+        if let Expression::ArrayAccess(access) = value
+            && !matches!(access.array, Expression::ArrayAccess(_))
+        {
+            if let Some(held) = self.untyped(body, access.array)? {
+                let key = self.value_of(body, access.index, Type::Mixed)?;
+
+                return Ok(mir::Expression::Runtime("sharp_offset_isset", Type::Bool, vec![held, key]));
+            }
+            let array = Box::new(self.value_of(body, access.array, Type::Array)?);
+            let key = Box::new(self.value_of(body, access.index, Type::Mixed)?);
+
+            return Ok(mir::Expression::ArrayIsset(array, key));
+        }
+        let held = match self.quiet_read(body, value)? {
+            Some(read) => read,
+            None if matches!(value, Expression::Access(Access::Property(_))) => {
+                return self.refuse(value, "An `isset` of a computed property");
+            }
+            None => self.value_of(body, value, Type::Mixed)?,
+        };
+        let missing = mir::Expression::IsNull(Box::new(held));
+
+        Ok(mir::Expression::Unary(mir::Unary::Not, Box::new(missing)))
+    }
+
     /// `<=>`, `**` and `xor`.
     pub(super) fn other_operator(&mut self, body: &mut Body, binary: &Binary<'_>) -> Result<Value, Unsupported> {
         if matches!(binary.operator, BinaryOperator::LowXor(_)) {
