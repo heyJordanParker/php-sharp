@@ -52,9 +52,10 @@ pub(crate) fn numbers() -> Option<*mut c_void> {
     Some(NUMBERS.get()).filter(|list| !list.is_null())
 }
 
-/// Calls `run` with `context` and each index below `count`, on every core, and gives the `List` of what the calls
-/// gave, in the indexes' order. A call that throws raises its exception with `sharp_raise` and gives null, and then the
-/// run gives null and leaves the first index's exception for `sharp_thrown`.
+/// Gives the `List` of what `run` gives for `context` and each index below `count`, run on every core.
+///
+/// The `List` is in the indexes' order. A call that throws raises its exception with `sharp_raise` and gives null, and
+/// then the run gives null and leaves the first index's exception for `sharp_thrown`.
 ///
 /// # Safety
 ///
@@ -68,7 +69,7 @@ pub unsafe extern "C" fn sharp_parallel(
 ) -> Option<List<Reference>> {
     let context = context.expose_provenance();
     let cores = std::thread::available_parallelism().map_or(1, usize::from);
-    let parts: Vec<AtomicPtr<Header>> = (0..count).map(|_| AtomicPtr::default()).collect();
+    let parts: Vec<AtomicPtr<Header>> = std::iter::repeat_with(AtomicPtr::default).take(count).collect();
     let item = |index: usize| {
         // SAFETY: the caller's contract above.
         let given = unsafe { run(std::ptr::with_exposed_provenance(context), index) };
