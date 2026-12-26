@@ -5254,6 +5254,17 @@ impl<'program, 'check> Front<'program, 'check> {
                     }
                     _ => return self.refuse(parameter, "A default value other than a written one"),
                 },
+                // A static method with nothing to give it runs each time a call leaves the parameter out.
+                Expression::Call(Call::Method(call)) => match (call.object, &call.method) {
+                    (Expression::ConstantAccess(name), ClassLikeMemberSelector::Identifier(method))
+                        if call.argument_list.arguments.is_empty()
+                            && matches!(self.checked.names().binding(&name.name), Some(Binding::Class)) =>
+                    {
+                        let class = self.checked.names().get(&name.name).to_ascii_lowercase();
+                        Fallback::Static(class, method.value.to_vec())
+                    }
+                    _ => return self.refuse(parameter, "A default value other than a written one"),
+                },
                 _ => return self.refuse(parameter, "A default value other than a written one"),
             });
         }
@@ -10715,7 +10726,9 @@ impl<'program, 'check> Front<'program, 'check> {
         let rest = given.split_off(fixed.min(given.len()));
         let mut filled: Vec<Option<mir::Expression>> = parameters.iter().take(fixed).map(|_| None).collect();
         // Arguments run in the order written. Those written out of their parameters' order run first, into locals.
-        let ordered = named.is_sorted_by_key(|(parameter, _)| *parameter);
+        // A default that runs code runs after every argument, as one that fills a parameter before a named one would not.
+        let runs = !named.is_empty() && optional.iter().any(|fallback| matches!(fallback, Fallback::Static(..)));
+        let ordered = !runs && named.is_sorted_by_key(|(parameter, _)| *parameter);
         let mut before = Vec::new();
         for (parameter, value) in given.into_iter().map(|(_, value)| value).enumerate().chain(named) {
             let kind = parameters[parameter];
@@ -10733,8 +10746,15 @@ impl<'program, 'check> Front<'program, 'check> {
         for (index, value) in filled.into_iter().enumerate() {
             let fallback = || {
                 let fallback = optional.get(index.checked_sub(required)?)?;
+                let Fallback::Static(class, method) = fallback else {
+                    return fallback.value(parameters[index], &tables.classes);
+                };
+                let instance = Instance { class: class.clone(), arguments: Vec::new() };
+                let called = self.method_of(tables, &instance, method, Vec::new())?;
+                let fits =
+                    called.is_static && called.parameters.is_empty() && called.returns == Some(parameters[index]);
 
-                fallback.value(parameters[index], &tables.classes)
+                fits.then(|| mir::Expression::Call(called.id, Vec::new()))
             };
             let Some(value) = value.or_else(fallback) else {
                 return self.refuse(expression, "A call that leaves out an argument of this default value");
@@ -10914,6 +10934,8 @@ enum Fallback {
     EmptyList,
     /// The case of the enum, a lowercase name.
     Case(Vec<u8>, Vec<u8>),
+    /// What the class's static method of the name, which takes nothing, gives.
+    Static(Vec<u8>, Vec<u8>),
 }
 
 impl Fallback {
@@ -10942,7 +10964,9 @@ impl Fallback {
 
                 json
             }
-            Fallback::Null | Fallback::Float(_) | Fallback::EmptyList | Fallback::Case(..) => "null".to_owned(),
+            Fallback::Null | Fallback::Float(_) | Fallback::EmptyList | Fallback::Case(..) | Fallback::Static(..) => {
+                "null".to_owned()
+            }
         }
     }
 
