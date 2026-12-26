@@ -62,7 +62,12 @@ public static class Report
             Json.parse<JsonValue>("9007199254740993").unwrap() == Json.parse<JsonValue>("9007199254740992").unwrap(),
         ];
 
-    internal static Any? value(string json) => Json.parse<JsonValue>(json).unwrap().value;
+    internal static Any? value(string json)
+    {
+        const parsed = Json.parse<JsonValue>(json).unwrap();
+
+        return parsed.value;
+    }
 
     public static string column(SortColumn column) => column.value;
 }

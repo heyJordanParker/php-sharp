@@ -8,7 +8,7 @@ import Sharp.Method;
 // Each check runs a generic method that reflection made with its type arguments, or refuses to make or run one.
 public class Report
 {
-    private static Method named(Class<Object> type, string name) => type.methods().first(method => method.name == name);
+    private static Method named(Class<Object> type, string name) => type.methods().first(method => name == method.name);
 
     // The approved program: `make`'s type parameter and its bound, and an invoker of `make` made with `InputElement`.
     internal static List<Any?> approved()
