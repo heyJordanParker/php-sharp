@@ -700,8 +700,8 @@ impl<'codebase, 'arena> Translator<'codebase, '_, 'arena> {
     }
 
     /// A method that is a condition: a relation's `any`, `all` and `isEmpty`, a captured list's `any`, `all` and
-    /// `contains`, a JSON list's `contains` and `isEmpty`, a `Regex`'s `matches`, and a string column's `startsWith`,
-    /// `endsWith` and `contains`.
+    /// `contains`, a JSON list's `contains` and `isEmpty`, a `Regex`'s `matches`, and a string column's `isEmpty`,
+    /// `isNotEmpty`, `startsWith`, `endsWith` and `contains`.
     fn method_condition(
         &mut self,
         expression: &'arena Expression<'arena>,
@@ -800,6 +800,19 @@ impl<'codebase, 'arena> Translator<'codebase, '_, 'arena> {
         column: &ColumnRead,
         arguments: &[&'arena Argument<'arena>],
     ) -> Result<Sql, Problem> {
+        if matches!(name, "isEmpty" | "isNotEmpty") && arguments.is_empty() {
+            let operator = if name == "isEmpty" { "=" } else { "<>" };
+
+            return Ok(Sql::each(|index| {
+                let column_sql = &column.sql.0[index];
+                if column.nullable {
+                    // A null text is neither, so `!` of the call holds for it.
+                    format!("({column_sql} {operator} '' AND {column_sql} IS NOT NULL)")
+                } else {
+                    format!("{column_sql} {operator} ''")
+                }
+            }));
+        }
         let value = positional(arguments.first().copied());
         let (true, Some(value)) = (matches!(name, "startsWith" | "endsWith" | "contains"), value) else {
             return Err(self.cannot_run(expression));
@@ -855,7 +868,8 @@ impl<'codebase, 'arena> Translator<'codebase, '_, 'arena> {
         ]))
     }
 
-    /// `list.contains(value)` and `list.isEmpty()` of a list inside a JSON column.
+    /// `list.contains(value)` and `list.isEmpty()` of a list inside a JSON column, and `isEmpty()` and `isNotEmpty()` of a
+    /// text inside one.
     fn json_condition(
         &mut self,
         expression: &'arena Expression<'arena>,
@@ -863,6 +877,12 @@ impl<'codebase, 'arena> Translator<'codebase, '_, 'arena> {
         json: &JsonRead<'codebase>,
         value: Option<&'arena Expression<'arena>>,
     ) -> Result<Sql, Problem> {
+        if matches!(name, "isEmpty" | "isNotEmpty") && value.is_none() {
+            let text = self.json_column(json);
+            if text.scalar == Scalar::String {
+                return self.string_condition(expression, name, &text, &[]);
+            }
+        }
         let path = dollar_path(&json.path);
         let column = &json.column;
         let postgres = arrows(&column.0[2], &json.path, false);
