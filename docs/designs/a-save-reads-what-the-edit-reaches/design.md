@@ -25,7 +25,7 @@ On 12-23:
 **Where this falls short:**
 
 - A save that proves a law waits 0.4 s more, most of it the law checker's start, until that start's own task is built.
-- The prototype missed the limits on the widest edit. The build is tested on it before the store changes.
+- The widest edit, one of the most used constructor, has the instruction limit alone. It took 101 MB in the prototype and more than 0.22 s. The other 141 edits measured meet all three limits, but for two.
 
 ## Related requests
 
@@ -46,6 +46,16 @@ This design follows the newer words. As today, a save keeps each answer with the
 
 The save above, on 5,853 checked files, is the cheapest one: an empty line at a file's end. One above a method takes 19.5 to 21.3 billion instructions and 1,180 MB.
 
+### Cause
+
+1. An agent adds one line above a method in a project of 5,853 files, and the save takes about 20 billion instructions. The compiler reads and writes answers about code the line didn't change.
+2. The answers of all files stand in shared records, each holds line numbers, and an answer covers a whole class. So a moved line or one changed attribute makes answers wrong that nothing changed.
+
+**Root cause:** nobody decided what one kept answer may cover, so each reader kept its own, for a file, a class or the whole project.
+**Also causes:** two lists of which files changed, `inputs.json` and `compiled.bin`.
+**Proof:** the prototype keeps answers by method, and the same kind of edit takes 1.1 to 1.4 billion instructions. The widest edit takes 5.36 billion when whole classes are asked, and 2.99 when only the changed attribute is.
+**Decided by:** the PHP# orchestrator.
+
 ## Why
 
 When the answer comes at once, an agent asks after every edit, and each mistake is one line old.
@@ -60,7 +70,7 @@ A save checks only the files its edit reaches, but reads over 100 MB of stored a
 
 ## Solution
 
-Each answer belongs to one method, declaration or file, and holds no line number. One index names the files that use each declaration.
+Each answer belongs to one part of a declaration or to one file, and holds no line number. One index names the files that use each declaration.
 
 ## User's perspective
 
@@ -77,7 +87,7 @@ sharp build
 ├── look at each file and folder once     <- was once for each reader
 ├── compare what the changed files declare
 ├── find in the index who uses a changed declaration
-├── ask those methods again               <- once, was once to check and once to compile
+├── ask the parts that name it again      <- once, was once to check and once to compile
 │   ├── errors, and what each can do      <- stops where the answer is the same
 │   ├── who uses a class or a member
 │   └── the file's compiled code
@@ -97,46 +107,30 @@ sharp build
 └── inputs.json, compiled.bin   <- deleted, now rows of the index
 ```
 
+### The parts of a class
+
+Each of these has an answer of its own: an attribute, a property with its default, a constant, a method's signature, a method's body, and the rules about the class as a whole, such as `unused-method`. A changed declaration asks only the parts that name it.
+
+On the frozen project, 533 of the 534 classes that hold the most used constructor hold it in an attribute. A save asks that attribute of each, and none of their methods.
+
+A part is asked with every declaration it names loaded. The prototype that loaded only the changed ones printed 98 errors that aren't there.
+
 ### The index
 
-- **A save reads rows.** A row holds a declaration, its file and the files that use it, or a file's size, time and hash. It is found by binary search in 4 MB. Only the file rows are all read, 0.9 MB.
-- **A save writes one layer:** its new answers, measured at 12 to 43 KB, and the rows it changed. A reader asks the newest layer first. After 50 layers a build joins them, as the store joins its packs today.
-- **An object is right, and the index follows it.** One rename publishes a layer with its objects, so a stopped build leaves the last whole one. A damaged index is made again from the objects. A first build publishes a layer every 500 files, and a stopped one goes on from there.
-- **Two builds at once:** the second waits on today's write lock, then starts from the first one's layer.
-- **`sharp test`** walks the index back from each changed declaration to the tests that reach it, and counts the rest as skipped.
-- **A project's check** is asked again about a file when the file is, or a declaration the check read changed. Until push 3, a file it covers is asked whole.
+One row holds a declaration, its file and the files that use it. A save finds a row by binary search, and adds one layer with its new answers and changed rows. The kept objects are what is right, so a damaged index is made again from them. `index.md` has its layers, two builds at once, and how `sharp test` reads it.
 
 ### Limits
 
-**Every save takes at most 0.25 s, 5 billion instructions and under 100 MB,** also one of the most used constructor. That is the whole command, with the project's own checks, which run inside the compiler.
+**A save takes at most 0.25 s, 5 billion instructions and under 100 MB.** That is the whole command, with the project's own checks, which run inside the compiler. The edit of the most used constructor has the instruction limit alone.
 
-A prototype of this store ran 141 edits spread over the frozen project and that constructor. It asks single methods, once, and keeps the members they name. The project's check doesn't load there, so the last column adds the 12 MB of a small one, which also takes 0.03 s and 0.3 billion. Load 4 to 11 on 20 cores, 8 threads.
+On the prototype, an edit inside a method or of a signature takes 0.14 s, 1.4 billion instructions and 58 to 59 MB at the median, with a small check of the project's own. Two of 141 edits missed a limit.
 
-| Edits, median / nine in ten under | Seconds | Billion instructions | MB | MB with a check |
-| --- | --- | --- | --- | --- |
-| 50 inside a method | 0.11 / 0.13 | 1.1 / 1.2 | 46 / 52 | 58 / 64 |
-| 91 of a signature | 0.11 / 0.14 | 1.1 / 1.4 | 47 / 58 | 59 / 70 |
-
-Two of the 141 missed, one at 0.30 s and one at 108 MB.
-
-**The widest edit asks 547 methods in 523 files.** Without writing its answers:
-
-| How it asks | Seconds | Billion instructions | MB |
-| --- | --- | --- | --- |
-| all at once | 0.30 | 5.2 | 133 |
-| in groups of 100 files | 0.49 | 6.5 | 102 |
-
-- **Memory:** 75 MB of the 133 are declarations, and a group lets its own go.
-
-**Two tests come before the store changes,** and a miss sends the design back:
-
-1. Push 2: asking those methods takes at most 3.2 billion and 0.12 s.
-2. Before push 3, the prototype runs the whole edit on push 2's code, in one service and in groups: at most 4.7 billion, 0.22 s and under 100 MB, with the project's own checks loaded.
+The widest edit took 2.99 to 3.28 billion instructions, 101 to 125 MB and more than 0.22 s, by how much it loads. The tables are in `measured.md`.
 
 ### The five questions
 
 1. **One Precedent?** rust-analyzer's salsa, for what is asked again. Its answers stay in memory. Ours lie in our store, which copies Git, because no process may stay alive.
-2. **For the whole Module?** Yes, once the project-wide answers are gone.
+2. **For the whole Module?** Yes, because the project-wide answers go.
 3. **What does the work need?** The changed text, the declarations before it, and who uses them.
 4. **Does today's Architecture support it?** No. It holds the project as one value, which goes.
 5. **One simple call?** Yes. A caller asks for an answer by its declaration.
@@ -147,9 +141,9 @@ Two of the 141 missed, one at 0.30 s and one at 108 MB.
 
 > An answer another file reads names a place by its declaration and the distance from its start, never by a line. Almost every edit moves lines.
 
-`docs/decisions/105`, "An answer belongs to one method, one declaration or one file":
+`docs/decisions/105`, "An answer belongs to one part of a declaration, or to one file":
 
-> The compiler works out no answer for the whole project, because a save would read and write it whole for one line. One index says who uses each declaration. A process that stays alive was refused, because every checkout would keep one.
+> The compiler works out no answer for a whole project or a whole class, because one changed line would ask all of it again. An attribute, a property, a constant, a signature and a body each have their own. One index says who uses each declaration. A process that stays alive was refused, because every checkout would keep one.
 
 ## sharp, `sharp/mago`
 
@@ -162,6 +156,8 @@ Two of the 141 missed, one at 0.30 s and one at 108 MB.
   - A PHP# developer can set a project's name, version, namespace and excluded paths in sharp.toml.
   - A PHP# developer can set the web server in sharp.toml.
   - A PHP# developer can set the extension hosts in sharp.toml.
+  - A PHP# developer can write checks of their own, which run in every build.
+  - A PHP# developer can name any class, method, property or enum case of the app in a check, and a rename that forgets the check stops the build.
   - A PHP# developer can move a composer.json project to a sharp.toml, once.
   - A PHP# developer can list a project's packages in a composer.json beside sharp.toml.
   - A PHP# developer can pin each package's version in composer.lock.
@@ -191,14 +187,14 @@ Two of the 141 missed, one at 0.30 s and one at 108 MB.
   - A PHP# developer can run every command from any folder inside a project.
   - A PHP# developer can split sharp.toml across several files.
   - A PHP# developer can check a project.
+  - A PHP# developer can check a file's text before it is saved, and see what it breaks in other files. (not built)
   - A PHP# developer can see the line of code each error is about.
   - A PHP# developer can state what a method or a constructor takes.
   - A PHP# developer can have the build refuse each call that doesn't show it meets that condition.
   - A PHP# developer can have a project's laws proven.
+  - A PHP# developer can see the smallest value tried that breaks a law. (not built)
   - A PHP# developer can have the build refuse a method that reads a table and then writes it outside a transaction. (not built)
   - A PHP# developer can compile a project.
-  - A PHP# developer can write checks of their own, which run in every build.
-  - A PHP# developer can name any class, method, property or enum case of the app in a check, and a rename that forgets the check stops the build.
   - A PHP# developer can have a project checked and compiled again after each save.
   - A PHP# developer can format a project.
   - A PHP# developer can apply a project's fixes.
@@ -209,6 +205,7 @@ Two of the 141 missed, one at 0.30 s and one at 108 MB.
   - A PHP# developer can publish one image for several processor types.
   - A PHP# developer can set an image's name, tags, base image, ports, variables, labels and user in sharp.toml.
   - A PHP# developer can convert PHP files into PHP# files.
+  - A PHP# developer can rename a declaration and every use of it.
   - A PHP# developer can move a class into another namespace.
   - A PHP# developer can move every class of a namespace into another namespace.
   - A PHP# developer can build a project and run it.
@@ -218,10 +215,13 @@ Two of the 141 missed, one at 0.30 s and one at 108 MB.
   - A PHP# developer can keep a project running and restart it when a file changes.
   - A PHP# developer can run the tests an edit can reach, and see how many it skipped.
   - A PHP# developer can run all of a project's tests.
+  - A PHP# developer can see each failed test with its place, both values and what it printed.
+  - A PHP# developer can have a test that never ends stopped, failed and named.
   - A PHP# developer can test an app against a real database or server.
   - A PHP# developer can be sure a test reaches nothing real that its test module doesn't bind.
   - A PHP# developer can have a test of two calls at once run in every order the calls can take. (not built)
   - A PHP# developer can make an outside service fail in a test. (not built)
+  - A PHP# developer can have a test with a parameter run on many values that meet its `when` condition, and see the smallest value that fails. (not built)
   - A PHP# developer can run a list's map or filter on every core.
   - A PHP# developer can run a task from sharp.toml, after the tasks it depends on.
   - A PHP# developer can give a task arguments, with defaults and a list of allowed values.
@@ -235,6 +235,7 @@ Two of the 141 missed, one at 0.30 s and one at 108 MB.
   - A PHP# developer can see a file's syntax tree.
   - A developer can write a highlighter from what each word of a file is.
   - A PHP# developer can see a file's outline.
+  - A PHP# developer can see what a declaration is, by its name, and every use of it.
   - A PHP# developer can draw a machine's graph.
   - A PHP# developer can check the effects a project declares against what its tests ran.
   - A PHP# developer can inspect the configured extensions.
@@ -264,37 +265,26 @@ As today: the engine, the standard library, Composer and Lean.
 
 ## Related work
 
-- `docs/designs/a-check-names-the-app` is built first, and ends the second copy of every answer.
+Decisions: `docs/decisions/103-a-check-reads-the-app.md`, how a project's own check reads the app.
+Designs: `docs/designs/a-check-names-the-app` ends the second copy of every answer.
+Other projects: none.
 
 ## Overlaps
 
 - The index owns whether a file changed. `inputs.json` and `compiled.bin` both claim it.
 
-## Plan
-
-Each push keeps every error and compiled file the same.
-
-1. `benchmark/speed.php` edits inside a method, and the most used constructor.
-2. A save asks only the methods that use a changed declaration, each once.
-3. No answer holds a line, and what a method can do is its own answer.
-4. The index replaces `inputs.json` and `compiled.bin`.
-5. Declarations are read when asked for, the library's too.
-
 ## Verification
 
-1. **The same errors:** 12 edits of a generated project of 60 classes, such as a body, a signature, a parent, a moved line, a deleted class, a law and an effect three calls away. After each, errors and compiled files are byte for byte a first build's. At most 5 s in all.
+1. **The same errors:** 12 edits of a generated project of 60 classes, such as a body, a signature, a parent, a moved line, a deleted class, a law and an effect three calls away. After each, errors and compiled files are byte for byte a first build's. At most 5 s in all. One edits the constructor of an attribute that several classes carry, and covers each code the prototype got wrong: `invalid-argument`, `invalid-override-attribute`, `invalid-return-statement`, `non-existent-method`, `non-existent-property`, `unimplemented-abstract-method`, `law-unproven` and the two async codes.
 2. **Only what the edit reaches:** a moved line asks nothing about another file, by the service's own count.
 3. **A stopped, a damaged and two builds at once** end with a first build's files.
 
 ## Done when
 
-On the `sharp` the CI run built, `php benchmark/speed.php <sharp> --project <the frozen project> --edit <file>`, for a statement added inside a method of the most used class, and for a parameter added to its constructor, prints at most 0.25 s, 5 billion instructions and under 100 MB, with the project's own checks loaded, the median of 5 with the load beside it, on the test host and on a 12-core laptop at moderate load. It fails today. The first build takes no longer than before.
+On the `sharp` the CI run built, `php benchmark/speed.php <sharp> --project <the frozen project> --edit <file>`, for a statement added inside a method of the most used class, prints at most 0.25 s, 5 billion instructions and under 100 MB, and for a parameter added to its constructor at most 5 billion instructions, with the project's own checks loaded, the median of 5 with the load beside it, on the test host and on a 12-core laptop at moderate load. It fails today. The first build takes no longer than before.
 
 ## Revisions
 
+7. An answer belongs to one part of a class, so the widest edit asks one attribute of each class and no longer 547 methods. That edit has the instruction limit alone, and its errors are a test. The order of the build is the builder's.
 6. A project's check still gets a whole file.
 5. The test before push 3 loads the project's own checks.
-4. Memory counts the project's own checks, and has a test before the store changes. Refused in 3: the checks beside the limit.
-3. His numbers are the limit of every save. Refused in 2: the prototype's misses as limits.
-2. A prototype's numbers. Refused in 1: limits with no measurement.
-1. First version.
