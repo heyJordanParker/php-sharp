@@ -115,6 +115,11 @@ int_of_a_string! {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn sharp_levenshtein(first: ManuallyDrop<Text>, second: ManuallyDrop<Text>) -> i64 {
+    string::levenshtein(&first, &second, 1, 1, 1)
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn sharp_intval(text: ManuallyDrop<Text>) -> i64 {
     number::intval(&text, 10)
 }
