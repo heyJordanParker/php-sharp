@@ -10447,8 +10447,15 @@ impl<'program, 'check> Front<'program, 'check> {
         for (index, value) in filled.into_iter().enumerate() {
             let fallback = || {
                 let fallback = optional.get(index.checked_sub(required)?)?;
+                if let Some(value) = fallback.value(parameters[index], &tables.classes) {
+                    return Some(value);
+                }
+                // An enum the program does not hold yet has its case once it does.
+                let Fallback::Case(class, case) = fallback else { return None };
+                let instance = Instance { class: class.clone(), arguments: Vec::new() };
+                let info = (!tables.classes.contains_key(&instance)).then(|| self.info(tables, &instance)).flatten()?;
 
-                fallback.value(parameters[index], &tables.classes)
+                info.cases.contains_key(case).then(|| mir::Expression::Null(parameters[index]))
             };
             let Some(value) = value.or_else(fallback) else {
                 return self.refuse(expression, "A call that leaves out an argument of this default value");
