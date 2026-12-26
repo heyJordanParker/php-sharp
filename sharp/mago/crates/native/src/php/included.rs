@@ -57,32 +57,65 @@ impl Front<'_> {
     ) -> Result<(), Unsupported> {
         for item in declared.items.iter() {
             let variable = item.variable();
-            let Some(&holder) = body.shared.get(variable.name).filter(|_| !body.named.is_empty()) else {
+            let Some(&holder) = body.shared.get(variable.name).filter(|_| !self.script || !body.named.is_empty())
+            else {
                 return self.refuse(declared, "A `static` variable here");
             };
-            let class = self.classes.get(self.text).map_or(b"".as_slice(), |class| class.name);
-            let offset = variable.span.start.offset.to_string();
-            let key = [self.file.as_bytes(), class, &body.named, offset.as_bytes()].join(&0);
-            let key = super::boxed(mir::Type::Text, mir::Expression::Text(key));
+            // A text finds the value by name while it runs, and a compiled program keeps it in a field it knows.
+            let (found, keep) = if self.script {
+                let class = self.classes.get(self.text).map_or(b"".as_slice(), |class| class.name);
+                let offset = variable.span.start.offset.to_string();
+                let key = [self.file.as_bytes(), class, &body.named, offset.as_bytes()].join(&0);
+                let key = super::boxed(mir::Type::Text, mir::Expression::Text(key));
+                let held = vec![key.clone(), mir::Expression::Local(holder)];
 
-            let found = mir::Expression::Runtime("sharp_static_found", mir::Type::Object, vec![key.clone()]);
+                (
+                    mir::Expression::Runtime("sharp_static_found", mir::Type::Object, vec![key]),
+                    mir::Expression::Runtime("sharp_static_keep", mir::Type::Bool, held),
+                )
+            } else {
+                let (object, class, at) = self.static_local(body, variable.span.start.offset)?;
+                let value = Box::new(mir::Expression::Local(holder));
+                let set = mir::Expression::SetField(Box::new(object.clone()), class, at, value);
+
+                (mir::Expression::Field(Box::new(object), class, at), set)
+            };
             written.push(mir::Statement::Set(holder, found));
             let value = match item {
                 StaticItem::Concrete(item) => self.value_of(body, item.value, mir::Type::Mixed)?,
                 StaticItem::Abstract(_) => mir::Expression::Null(mir::Type::Mixed),
             };
             let made = mir::Expression::Runtime("sharp_shared_new", mir::Type::Object, vec![value]);
-            let held = vec![key, mir::Expression::Local(holder)];
-            let kept = mir::Expression::Runtime("sharp_static_keep", mir::Type::Bool, held);
             written.push(mir::Statement::If {
                 condition: mir::Expression::IsNull(Box::new(mir::Expression::Local(holder))),
-                then: vec![mir::Statement::Set(holder, made), mir::Statement::Evaluate(kept)],
+                then: vec![mir::Statement::Set(holder, made), mir::Statement::Evaluate(keep)],
                 otherwise: Vec::new(),
             });
             body.set.insert(variable.name.to_vec());
         }
 
         Ok(())
+    }
+
+    /// The object, its class and the field that keep the `static` variable that stands at the offset: a closure's own
+    /// object, or else the statics of the class the method is compiled for.
+    fn static_local(
+        &mut self,
+        body: &Body,
+        offset: u32,
+    ) -> Result<(mir::Expression, mir::ClassId, usize), Unsupported> {
+        if let Some(&(class, at)) = body.kept.get(&offset) {
+            return Ok((mir::Expression::Local(mir::Local(0)), class, at));
+        }
+        if let Some(&(class, at)) = self.static_locals.get(&(self.class, self.text, offset)) {
+            return Ok((mir::Expression::Statics(class), class, at));
+        }
+        let class = self.use_statics(self.class)?;
+        let at = self.used[class.0].properties.len();
+        self.used[class.0].properties.push(scope::kept(self.classes[self.class].full));
+        self.static_locals.insert((self.class, self.text, offset), (class, at));
+
+        Ok((mir::Expression::Statics(class), class, at))
     }
 
     /// What the interpreter runs the code with: what it runs, then each variable by its name and its local.

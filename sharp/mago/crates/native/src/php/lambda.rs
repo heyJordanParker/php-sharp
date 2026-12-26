@@ -5,6 +5,7 @@ use std::rc::Rc;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering;
 
+use mago_hash::HashMap;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::Node;
 
@@ -45,6 +46,17 @@ fn numbered(text: bool) -> Vec<u8> {
     let kind = if text { "text" } else { "" };
 
     format!("Closure@{kind}{}", NUMBER.fetch_add(1, Ordering::Relaxed)).into_bytes()
+}
+
+/// Where each `static` variable of the code stands, not looking into the closures it writes.
+fn static_variables(node: Node<'_, '_>, found: &mut Vec<u32>) {
+    if let Node::Closure(_) = node {
+        return;
+    }
+    if let Node::Static(declared) = node {
+        found.extend(declared.items.iter().map(|item| item.variable().span.start.offset));
+    }
+    node.visit_children(&mut |child| static_variables(child, found));
 }
 
 impl Front<'_> {
@@ -149,7 +161,21 @@ impl Front<'_> {
             })
         });
         let class = mir::ClassId(self.used.len());
-        let properties = fields.collect();
+        let mut properties: Vec<_> = fields.collect();
+        // Each closure object keeps its own `static` variables, in fields that follow what it takes.
+        let mut statics = Vec::new();
+        if let Expression::Closure(closure) = expression
+            && !self.script
+        {
+            for statement in closure.body.statements.iter() {
+                static_variables(Node::Statement(statement), &mut statics);
+            }
+        }
+        let mut kept = HashMap::default();
+        for offset in statics {
+            kept.insert(offset, (class, properties.len()));
+            properties.push(super::scope::kept(CLOSURE));
+        }
         self.used.push(Used {
             declared: place,
             properties,
@@ -196,7 +222,7 @@ impl Front<'_> {
         };
         self.closures.insert(make.0 - self.first, maker);
 
-        let mut inner = Body { returns: Some((Type::Mixed, None)), ..Body::default() };
+        let mut inner = Body { returns: Some((Type::Mixed, None)), kept, ..Body::default() };
         let this = inner.temporary((Type::Object, Some(place)));
         let mut statements = Vec::new();
         self.script_parameters(CLOSURE_PARAMETERS, &mut inner, parameters, &mut statements)?;

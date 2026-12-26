@@ -164,6 +164,7 @@ pub fn lower(
         later_functions: Vec::new(),
         hook: None,
         static_starts: Vec::new(),
+        static_locals: HashMap::default(),
         scoped: false,
         functions: Vec::new(),
         namespaces: Vec::new(),
@@ -466,6 +467,9 @@ struct Front<'program> {
     hook: Option<Vec<u8>>,
     /// What a text writes to its static properties before it runs, for those that start as no word holds.
     static_starts: Vec<mir::Statement>,
+    /// The field of a class's statics that keeps each `static` variable, by the class, the file it is written in and
+    /// where the variable stands.
+    static_locals: HashMap<(usize, usize, u32), (mir::ClassId, usize)>,
     /// Whether the method being written runs text, so each of its variables holds a value of any type.
     scoped: bool,
     /// The functions a script declares, which its class of no name holds.
@@ -524,6 +528,8 @@ struct Body {
     held: HashMap<(u32, u32), (mir::Local, Type)>,
     /// The local that holds the shared value of each variable held by reference.
     shared: HashMap<Vec<u8>, mir::Local>,
+    /// The field of a closure's own object that keeps each of its `static` variables, by where the variable stands.
+    kept: HashMap<u32, (mir::ClassId, usize)>,
     /// The writes of variables passed by reference, which follow the call that takes them.
     back: Vec<mir::Statement>,
     /// The name of the script's function or method, which keys its `static` variables. A closure has none.
@@ -2394,7 +2400,7 @@ impl<'program> Front<'program> {
             written.push(mir::Statement::Line(mir::Site { file: self.file.to_owned(), line: self.line_of(statement) }));
         }
         match statement {
-            Statement::Static(declared) if self.script => self.declare_static(body, declared, written)?,
+            Statement::Static(declared) => self.declare_static(body, declared, written)?,
             Statement::Block(block) => written.append(&mut self.statements(body, block.statements.as_slice())?),
             Statement::Noop(_) => {}
             Statement::Class(node) if self.script => written.extend(self.declare_now(node)),
