@@ -38,6 +38,18 @@ pub struct ModuleMetadata {
     pub bindings: Vec<BindingMetadata>,
 }
 
+impl ModuleMetadata {
+    /// Whether `other` has this module's header, wherever either of them stands: the same file, namespace, kind and
+    /// imports, whatever each binds.
+    #[must_use]
+    pub fn has_the_header_of(&self, other: &Self) -> bool {
+        self.file == other.file
+            && self.namespace == other.namespace
+            && self.kind == other.kind
+            && self.imports.iter().map(|(name, _)| name).eq(other.imports.iter().map(|(name, _)| name))
+    }
+}
+
 /// One name a PHP# file of the project imports from another namespace, spec section 23: an edge of the graph in which
 /// no two namespaces import each other.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -89,6 +101,8 @@ pub struct BindingMetadata {
     /// The full name of the one class it serves, when it says `for`.
     pub target: Option<Word>,
     pub value: BindingValueMetadata,
+    /// The hash of the source the binding is written as, or zero for one no source writes.
+    pub text: u64,
 }
 
 /// How long the container keeps a service, spec section 32.
@@ -202,6 +216,24 @@ pub fn dispatcher(codebase: &CodebaseMetadata) -> Option<Word> {
 }
 
 impl BindingMetadata {
+    /// Whether `other` says what this binding says, wherever either of them stands: written alike, and naming the same
+    /// classes.
+    #[must_use]
+    pub fn says_what(&self, other: &Self) -> bool {
+        let classes = |value: &BindingValueMetadata| match value {
+            BindingValueMetadata::Class(name, _) => vec![*name],
+            BindingValueMetadata::Classes(classes) => classes.iter().map(|(name, _)| *name).collect(),
+            // A closure's name holds where it stands, and its text says what it does.
+            BindingValueMetadata::Expression(_) => Vec::new(),
+        };
+
+        self.text == other.text
+            && self.lifetime == other.lifetime
+            && self.service.type_union == other.service.type_union
+            && self.target == other.target
+            && classes(&self.value) == classes(&other.value)
+    }
+
     /// Whether it binds the dispatcher, the service every `emit` hands its event to: the interface the standard library
     /// marks [`DispatchesEmits`](mago_names::DISPATCHES_EMITS), as `Sharp.Dispatcher`.
     #[must_use]

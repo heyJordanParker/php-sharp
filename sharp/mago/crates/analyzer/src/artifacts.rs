@@ -143,6 +143,8 @@ pub struct AnalysisArtifacts {
     /// Each set of names the file's analysis read whole, as a `match` over a sealed interface reads its implementers,
     /// spec section 20.1. A later analysis analyzes the file again when a name joins or leaves one.
     pub listings: HashSet<Listing>,
+    /// The names the file's analysis asked the modules about, as [`crate::answered_names`] names what a binding answers.
+    pub asked_bindings: HashSet<mago_word::Word>,
     /// What each PHP# call runs, keyed by the call's span.
     pub(crate) call_targets: HashMap<(u32, u32), Vec<CallTarget>>,
     /// The PHP# calls whose every target returns `void`, where `?.` adds `null` to the call's type, keyed by the call's
@@ -256,6 +258,7 @@ impl AnalysisArtifacts {
             body_returns: HashMap::default(),
             effect_summaries: Vec::new(),
             listings: HashSet::default(),
+            asked_bindings: HashSet::default(),
             call_targets: HashMap::default(),
             null_safe_void_calls: HashSet::default(),
             member_calls: HashMap::default(),

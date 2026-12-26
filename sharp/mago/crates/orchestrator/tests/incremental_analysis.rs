@@ -1893,6 +1893,37 @@ fn test_watch_a_newline_in_a_module_file_rechecks_that_file_alone() {
     assert_matches_full(&service, &db, "a newline is appended to the Shop module");
 }
 
+/// A blank line above a module moves it and changes nothing it says, so the watch rechecks the module's file and the
+/// files whose errors name a place in it, and every error stands where a full check puts it.
+#[test]
+fn test_watch_a_blank_line_above_a_module_rechecks_no_file_that_names_no_place_in_it() {
+    let mailer = "namespace App.Mail;\n\npublic interface Mailer\n{\n}\n";
+    let smtp = "namespace App.Mail;\n\npublic class SmtpMailer : Mailer\n{\n}\n";
+    let panel = "namespace App.Shop;\n\nimport App.Mail.Mailer;\n\npublic class Panel\n{\n    public Panel(private Mailer mailer) { }\n}\n";
+    let label = "namespace App.Shop;\n\npublic class Label\n{\n    public string name() => \"label\";\n}\n";
+    let shop = "namespace App.Shop;\n\nimport App.Mail.Mailer;\nimport App.Mail.SmtpMailer;\n\nmodule\n{\n    scoped Mailer = SmtpMailer;\n    singleton Panel = Panel;\n}\n";
+    let shop_id = FileId::new(b"app/Shop/Module.sharp");
+    let mut db = make_database(vec![
+        ("app/Mail/Mailer.sharp", mailer),
+        ("app/Mail/SmtpMailer.sharp", smtp),
+        ("app/Shop/Panel.sharp", panel),
+        ("app/Shop/Label.sharp", label),
+        ("app/Shop/Module.sharp", shop),
+    ]);
+
+    let mut service = make_watch_service(&db);
+    service.analyze().expect("Initial analysis failed.");
+    let issues = service.last_issues().expect("the service holds an analysis");
+    assert!(issues.iter().any(|issue| issue.code.as_deref() == Some("captive-service")), "{issues:#?}");
+
+    db.update(shop_id, Cow::Owned(format!("\n{shop}").into_bytes()));
+    service.update_database(db.read_only());
+    service.analyze_incremental(Some(&[shop_id])).expect("Incremental analysis failed.");
+    let analyzed = &service.work().analyzed_files;
+    assert!(!analyzed.contains(&FileId::new(b"app/Shop/Label.sharp")), "{analyzed:?}");
+    assert_matches_full(&service, &db, "a blank line is added above the Shop module");
+}
+
 /// An imports line added to a module re-analyzes the files of the module's namespace and every module file, and
 /// leaves the other namespaces' files as they were.
 #[test]
@@ -1935,17 +1966,19 @@ fn test_watch_an_imports_line_added_to_a_module_rechecks_its_namespace_and_the_m
     assert_matches_full(&service, &db, "the Shop module gains an imports line");
 }
 
-/// A binding whose lifetime changes re-analyzes the files of its module's namespace and every module file.
+/// A binding whose lifetime changes re-analyzes the files that ask for its service and every module file, and no other
+/// file of the module's namespace.
 #[test]
-fn test_watch_a_binding_s_new_lifetime_rechecks_its_module_s_namespace_and_the_module_files() {
+fn test_watch_a_binding_s_new_lifetime_rechecks_the_files_that_ask_for_it_and_the_module_files() {
     let mailer = "namespace App.Mail;\n\npublic interface Mailer\n{\n}\n";
     let smtp = "namespace App.Mail;\n\npublic class SmtpMailer : Mailer\n{\n}\n";
-    let panel = "namespace App.Shop;\n\nimport App.Mail.Mailer;\n\npublic class Panel\n{\n    public Panel(private Mailer mailer) { }\n}\n";
+    let panel = "namespace App.Shop;\n\nimport App.Mail.Mailer;\n\npublic class Panel\n{\n    public Panel(private Mailer mailer) { }\n\n    public void main()\n    {\n    }\n}\n";
     let shop = |lifetime: &str| {
         format!(
             "namespace App.Shop;\n\nimport App.Mail.Mailer;\nimport App.Mail.SmtpMailer;\n\nmodule\n{{\n    {lifetime} Mailer = SmtpMailer;\n}}\n"
         )
     };
+    let label = "namespace App.Shop;\n\npublic class Label\n{\n}\n";
     let mail = "namespace App.Mail;\n\nmodule\n{\n}\n";
     let shop_id = FileId::new(b"app/Shop/Module.sharp");
     let mut db = make_database(vec![
@@ -1953,6 +1986,7 @@ fn test_watch_a_binding_s_new_lifetime_rechecks_its_module_s_namespace_and_the_m
         ("app/Mail/SmtpMailer.sharp", smtp),
         ("app/Mail/Module.sharp", mail),
         ("app/Shop/Panel.sharp", panel),
+        ("app/Shop/Label.sharp", label),
         ("app/Shop/Module.sharp", shop("scoped").as_str()),
     ]);
 
@@ -1968,6 +2002,74 @@ fn test_watch_a_binding_s_new_lifetime_rechecks_its_module_s_namespace_and_the_m
         HashSet::from_iter([shop_id, FileId::new(b"app/Shop/Panel.sharp"), FileId::new(b"app/Mail/Module.sharp")])
     );
     assert_matches_full(&service, &db, "the Shop module's binding becomes transient");
+}
+
+/// A binding added for a service a file asked for and got none of re-analyzes that file, so its error goes, and no
+/// file that never asked.
+#[test]
+fn test_watch_a_binding_added_for_a_missing_service_rechecks_the_file_that_asked() {
+    let mailer = "namespace App.Mail;\n\npublic interface Mailer\n{\n}\n";
+    let smtp = "namespace App.Mail;\n\npublic class SmtpMailer : Mailer\n{\n}\n";
+    let job = "namespace App.Shop;\n\nimport App.Mail.Mailer;\n\npublic class Job\n{\n    public Job(private Mailer mailer) { }\n\n    public void main()\n    {\n    }\n}\n";
+    let label = "namespace App.Shop;\n\npublic class Label\n{\n}\n";
+    let shop = |bindings: &str| {
+        format!(
+            "namespace App.Shop;\n\nimport App.Mail.Mailer;\nimport App.Mail.SmtpMailer;\n\nmodule\n{{\n{bindings}}}\n"
+        )
+    };
+    let shop_id = FileId::new(b"app/Shop/Module.sharp");
+    let mut db = make_database(vec![
+        ("app/Mail/Mailer.sharp", mailer),
+        ("app/Mail/SmtpMailer.sharp", smtp),
+        ("app/Shop/Job.sharp", job),
+        ("app/Shop/Label.sharp", label),
+        ("app/Shop/Module.sharp", shop("").as_str()),
+    ]);
+
+    let mut service = make_watch_service(&db);
+    service.analyze().expect("Initial analysis failed.");
+    let before = service.last_issues().expect("the service holds an analysis");
+
+    db.update(shop_id, Cow::Owned(shop("    scoped Mailer = SmtpMailer;\n").into_bytes()));
+    service.update_database(db.read_only());
+    service.analyze_incremental(Some(&[shop_id])).expect("Incremental analysis failed.");
+
+    assert_ne!(
+        diff_issues(&service.last_issues().expect("the service holds an analysis"), &before),
+        (Vec::new(), Vec::new()),
+        "the binding takes Job's error away"
+    );
+    assert_eq!(service.work().analyzed_files, HashSet::from_iter([shop_id, FileId::new(b"app/Shop/Job.sharp")]));
+    assert_matches_full(&service, &db, "the Shop module binds the Mailer Job asked for");
+}
+
+/// A binding added for a class plain PHP hands a file makes that file refuse it, so the file runs again.
+#[test]
+fn test_watch_a_binding_added_for_a_class_plain_php_returns_rechecks_the_file_that_gets_it() {
+    let desk = "namespace App.Shop;\n\npublic class Desk\n{\n}\n";
+    let front = "namespace App.Shop;\n\nimport Acme.Factory;\n\npublic class Front\n{\n    public Desk desk() => Factory.desk();\n}\n";
+    let stubs = "namespace App.Stubs;\n\nimport Acme.Factory;\n\nextern Factory.desk uses none;\n";
+    let factory = "<?php\n\nnamespace Acme;\n\nfinal class Factory\n{\n    public static function desk(): \\App\\Shop\\Desk\n    {\n        return new \\App\\Shop\\Desk();\n    }\n}\n";
+    let shop = |bindings: &str| format!("namespace App.Shop;\n\nmodule\n{{\n{bindings}}}\n");
+    let shop_id = FileId::new(b"app/Shop/Module.sharp");
+    let mut db = make_database(vec![
+        ("app/Shop/Desk.sharp", desk),
+        ("app/Shop/Front.sharp", front),
+        ("app/Stubs/Factory.sharp", stubs),
+        ("src/Factory.php", factory),
+        ("app/Shop/Module.sharp", shop("").as_str()),
+    ]);
+
+    let mut service = make_watch_service(&db);
+    service.analyze().expect("Initial analysis failed.");
+
+    db.update(shop_id, Cow::Owned(shop("    singleton Desk = Desk;\n").into_bytes()));
+    service.update_database(db.read_only());
+    service.analyze_incremental(Some(&[shop_id])).expect("Incremental analysis failed.");
+
+    let issues = service.last_issues().expect("the service holds an analysis");
+    assert!(issues.iter().any(|issue| issue.message.contains("is bound in")), "{issues:#?}");
+    assert_matches_full(&service, &db, "the Shop module binds the Desk plain PHP returns");
 }
 
 /// A signature edit re-analyzes its file in watch mode, and the methods it did not touch keep what they do.
