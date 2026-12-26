@@ -2199,6 +2199,10 @@ impl<'program> Front<'program> {
             }
             Statement::Unset(unset) if unset.values.iter().all(|value| matches!(value, Expression::ArrayAccess(_))) => {
                 for value in unset.values.iter() {
+                    if let Some(unset) = self.nested_unset(body, value)? {
+                        written.push(unset);
+                        continue;
+                    }
                     let Expression::ArrayAccess(access) = value else {
                         continue;
                     };

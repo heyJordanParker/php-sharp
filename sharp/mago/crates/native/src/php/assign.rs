@@ -90,7 +90,7 @@ impl Front<'_> {
         if let Some(value) = appended {
             held.push(self.hold(body, value, &mut ran)?);
         }
-        ran.push(self.effect(body, assignment)?);
+        ran.push(self.written_effect(body, assignment)?);
         let (value, kind) = self.value(body, appended.unwrap_or(target))?;
         for place in held {
             body.held.remove(&place);

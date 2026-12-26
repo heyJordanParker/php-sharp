@@ -17,10 +17,15 @@ use super::operators;
 use crate::mir;
 use crate::mir::Type;
 
+/// The entries on the way to a write: each one, its array and its key, the one nearest the variable or property first.
+type Levels<'write, 'arena> = Vec<(&'write Expression<'arena>, &'write Expression<'arena>, &'write Expression<'arena>)>;
+
+/// An entry on the way, taken into a local: the place of its array, the array, its key and the local.
+type Taken<'write, 'arena> = (mir::Place, &'write Expression<'arena>, mir::Expression, mir::Local);
+
 /// A write to an entry of an array that a variable or a property holds, however deep.
 struct Nested<'write, 'arena> {
-    /// The entries on the way to the write, the one nearest the variable or property first.
-    levels: Vec<(&'write Expression<'arena>, &'write Expression<'arena>, &'write Expression<'arena>)>,
+    levels: Levels<'write, 'arena>,
     /// The key the write itself names, which an append has none of.
     key: Option<&'write Expression<'arena>>,
     value: Option<&'write Expression<'arena>>,
@@ -49,6 +54,15 @@ fn nested<'write, 'arena>(expression: &'write Expression<'arena>) -> Option<Nest
         },
         _ => return None,
     };
+    let (levels, key) = levels(target)?;
+
+    Some(Nested { levels, key, value, lazy, target, combined })
+}
+
+/// The entries on the way to an entry of a variable's or a property's array, and the key the target itself names.
+fn levels<'write, 'arena>(
+    target: &'write Expression<'arena>,
+) -> Option<(Levels<'write, 'arena>, Option<&'write Expression<'arena>>)> {
     let (mut held, key) = match target {
         Expression::ArrayAccess(access) => (access.array, Some(access.index)),
         Expression::ArrayAppend(append) => (append.array, None),
@@ -61,7 +75,7 @@ fn nested<'write, 'arena>(expression: &'write Expression<'arena>) -> Option<Nest
     }
     levels.reverse();
 
-    steady(held).then_some(Nested { levels, key, value, lazy, target, combined })
+    steady(held).then_some((levels, key))
 }
 
 /// Whether naming the variable or property runs no code.
@@ -89,16 +103,97 @@ impl Front<'_> {
             return self.effect(body, expression);
         }
         let mut ran = Vec::new();
-        let mut held = Vec::new();
         // Each key runs once, in the order it is written, and so does the value, before an entry is taken.
         let keys = write.levels.iter().map(|level| level.2).chain(write.key);
-        for part in keys.chain(write.value.filter(|_| !write.lazy)) {
+        let mut held = self.held_first(body, keys.chain(write.value.filter(|_| !write.lazy)), &mut ran)?;
+        let taken = self.take(body, &write.levels, &mut ran, &mut held)?;
+        // The new value is worked out while every entry still holds its old one, which an error there leaves.
+        let written = match write.combined {
+            Some(operator) => self.entry_combined(body, expression, &write, operator, &mut ran)?,
+            None => None,
+        };
+        // With the local its only holder the write copies nothing. A `??=` may not write, so it leaves the entry.
+        if !write.lazy {
+            self.empty(body, &taken, &mut ran)?;
+        }
+        ran.push(match written {
+            Some(written) => written,
+            None => self.effect(body, expression)?,
+        });
+        self.put_back(body, taken, &mut ran);
+        for place in held {
+            body.held.remove(&place);
+        }
+
+        Ok(mir::Statement::If { condition: mir::Expression::Bool(true), then: ran, otherwise: Vec::new() })
+    }
+
+    /// `unset` of an entry of an array that another array holds, which does nothing where the way to it is not there.
+    /// None for any other `unset`.
+    pub(super) fn nested_unset(
+        &mut self,
+        body: &mut Body,
+        value: &Expression<'_>,
+    ) -> Result<Option<mir::Statement>, Unsupported> {
+        let found = levels(value).filter(|(levels, _)| !self.script && !levels.is_empty());
+        let (Some((levels, Some(key))), Expression::ArrayAccess(access)) = (found, value) else {
+            return Ok(None);
+        };
+        let mut ran = Vec::new();
+        let keys = levels.iter().map(|level| level.2).chain(Some(key));
+        let mut held = self.held_first(body, keys, &mut ran)?;
+        let Some(there) = self.quiet_read(body, access.array)? else {
+            return Ok(None);
+        };
+        let mut within = Vec::new();
+        let taken = self.take(body, &levels, &mut within, &mut held)?;
+        self.empty(body, &taken, &mut within)?;
+        let place = self.array_place(body, access.array)?;
+        let key = self.value_of(body, key, Type::Mixed)?;
+        self.offsets(&[b"offsetunset"]);
+        let unset = mir::Expression::Mutate("sharp_offset_unset", Box::new(place), vec![key], None);
+        within.push(mir::Statement::Evaluate(unset));
+        self.put_back(body, taken, &mut within);
+        for place in held {
+            body.held.remove(&place);
+        }
+        let missing = mir::Expression::IsNull(Box::new(there));
+        let condition = mir::Expression::Unary(mir::Unary::Not, Box::new(missing));
+        ran.push(mir::Statement::If { condition, then: within, otherwise: Vec::new() });
+
+        Ok(Some(mir::Statement::If { condition: mir::Expression::Bool(true), then: ran, otherwise: Vec::new() }))
+    }
+
+    /// Runs each part that is no literal into a local, once.
+    fn held_first<'part, 'arena>(
+        &mut self,
+        body: &mut Body,
+        parts: impl Iterator<Item = &'part Expression<'arena>>,
+        ran: &mut Vec<mir::Statement>,
+    ) -> Result<Vec<(u32, u32)>, Unsupported>
+    where
+        'arena: 'part,
+    {
+        let mut held = Vec::new();
+        for part in parts {
             if !matches!(part, Expression::Literal(_)) && !body.held.contains_key(&assign::place_of(part)) {
-                held.push(self.hold(body, part, &mut ran)?);
+                held.push(self.hold(body, part, ran)?);
             }
         }
+
+        Ok(held)
+    }
+
+    /// Reads each entry on the way into a local of its own, which reads of the entry then give.
+    fn take<'write, 'arena>(
+        &mut self,
+        body: &mut Body,
+        levels: &Levels<'write, 'arena>,
+        ran: &mut Vec<mir::Statement>,
+        held: &mut Vec<(u32, u32)>,
+    ) -> Result<Vec<Taken<'write, 'arena>>, Unsupported> {
         let mut taken = Vec::new();
-        for &(entry, array, index) in &write.levels {
+        for &(entry, array, index) in levels {
             let place = self.array_place(body, array)?;
             let key = self.value_of(body, index, Type::Mixed)?;
             let holds = self.value_of(body, array, Type::Mixed)?;
@@ -111,39 +206,38 @@ impl Front<'_> {
             held.push(assign::place_of(entry));
             taken.push((place, array, key, local));
         }
-        // The new value is worked out while every entry still holds its old one, which an error there leaves.
-        let written = match write.combined {
-            Some(operator) => self.entry_combined(body, expression, &write, operator, &mut ran)?,
-            None => None,
-        };
-        // With the local its only holder the write copies nothing. A `??=` may not write, so it leaves the entry.
-        if !write.lazy {
-            for (place, array, key, _) in &taken {
-                let null = mir::Expression::Null(Type::Mixed);
-                let emptied = self.entry_written(body, place.clone(), Some(key.clone()), null);
-                if !self.untyped_place(body, place) {
-                    ran.push(emptied);
-                    continue;
-                }
-                // An object's own `offsetSet` is not to see the null.
-                let holds = self.value_of(body, array, Type::Mixed)?;
-                let tested = vec![holds, mir::Expression::Int(ARRAY.cast_signed())];
-                let condition = mir::Expression::Given("sharp_is_type", Type::Bool, tested);
-                ran.push(mir::Statement::If { condition, then: vec![emptied], otherwise: Vec::new() });
+
+        Ok(taken)
+    }
+
+    /// Puts null where each taken entry was, so its local is the only holder.
+    fn empty(
+        &mut self,
+        body: &mut Body,
+        taken: &[Taken<'_, '_>],
+        ran: &mut Vec<mir::Statement>,
+    ) -> Result<(), Unsupported> {
+        for (place, array, key, _) in taken {
+            let null = mir::Expression::Null(Type::Mixed);
+            let emptied = self.entry_written(body, place.clone(), Some(key.clone()), null);
+            if !self.untyped_place(body, place) {
+                ran.push(emptied);
+                continue;
             }
+            // An object's own `offsetSet` is not to see the null.
+            let holds = self.value_of(body, array, Type::Mixed)?;
+            let tested = vec![holds, mir::Expression::Int(ARRAY.cast_signed())];
+            let condition = mir::Expression::Given("sharp_is_type", Type::Bool, tested);
+            ran.push(mir::Statement::If { condition, then: vec![emptied], otherwise: Vec::new() });
         }
-        ran.push(match written {
-            Some(written) => written,
-            None => self.effect(body, expression)?,
-        });
+
+        Ok(())
+    }
+
+    fn put_back(&mut self, body: &Body, taken: Vec<Taken<'_, '_>>, ran: &mut Vec<mir::Statement>) {
         for (place, _, key, local) in taken.into_iter().rev() {
             ran.push(self.entry_written(body, place, Some(key), mir::Expression::Local(local)));
         }
-        for place in held {
-            body.held.remove(&place);
-        }
-
-        Ok(mir::Statement::If { condition: mir::Expression::Bool(true), then: ran, otherwise: Vec::new() })
     }
 
     /// Whether the write of an entry of a variable's or a property's array reads the entry first and works out its new
