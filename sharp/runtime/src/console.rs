@@ -97,3 +97,9 @@ pub(crate) fn end(message: &str) -> ! {
     #[expect(clippy::exit, reason = "an uncaught exception ends the program, and no caller can handle it")]
     std::process::exit(101);
 }
+
+/// PHP's `flush`, which sends on what was written and no buffer of the program holds.
+pub fn flush() {
+    // A closed output takes nothing, as PHP's does.
+    drop(std::io::stdout().lock().flush());
+}
