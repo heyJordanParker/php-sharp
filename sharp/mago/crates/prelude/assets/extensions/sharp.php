@@ -1194,7 +1194,8 @@ function reportException(\Throwable $thrown): void {}
 /**
  * Records the route `Routes` matched: the receiver and method `$handler` closes over, which the
  * server calls with `$argument` once `main` returns, inside the groups open now, or with no handler, `$argument`, the
- * response the match answered. It keeps no closure.
+ * response the match answered. It keeps no closure. `Commands` records its command by it too, which `runCommand`
+ * runs.
  *
  * @param (\Closure(never, never=): (object|\Sharp\Async<mixed>|null))|null $handler
  */
@@ -1236,6 +1237,12 @@ function callEndpoint(object $context, int $depth, \Closure $next): \Generator {
  * @return T
  */
 function drive(mixed $async): mixed {}
+
+/**
+ * Runs the command `Commands` recorded by `endpoint`, its handler to its end when it is `async`, and gives the
+ * `ExitCode` the handler returns. `Commands.run` calls it.
+ */
+function runCommand(): \Sharp\System\ExitCode {}
 
 /**
  * Runs the Async a `Clock.timeout` was given under its limit, `$nanoseconds` of the machine's clock, or under the limit
