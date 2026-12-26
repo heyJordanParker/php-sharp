@@ -29,6 +29,7 @@ use mago_syntax::comments::docblock::PrecedingDocblocks;
 use mago_syntax::cst::Expression;
 use mago_syntax::cst::Keyword;
 use mago_syntax::cst::Pattern;
+use mago_syntax::cst::Program;
 use mago_syntax::cst::Trivia;
 use mago_syntax::dialect::Dialect;
 
@@ -98,6 +99,7 @@ pub struct Context<'ctx, 'arena> {
     pub(crate) local_changes: HashSet<Span>,
     /// Each PHP# expression of the type `Async<T>`, by its span, which an error there explains as the missing `await`.
     pub(crate) async_reads: HashMap<Span, crate::async_call::AsyncRead>,
+    pub(crate) constant_reads: Vec<Span>,
     pub(crate) async_list_reads: HashMap<Span, crate::async_call::AsyncListRead>,
     pub(crate) async_arm_reads: HashMap<Span, Vec<crate::async_call::AsyncRead>>,
     /// Each PHP# local that holds the `Async<T>` a call made.
@@ -161,6 +163,7 @@ impl<'ctx, 'arena> Context<'ctx, 'arena> {
             pattern_tests: HashMap::default(),
             local_changes: HashSet::default(),
             async_reads: HashMap::default(),
+            constant_reads: Vec::new(),
             async_list_reads: HashMap::default(),
             async_arm_reads: HashMap::default(),
             async_stored: Vec::new(),
@@ -335,7 +338,7 @@ impl<'ctx, 'arena> Context<'ctx, 'arena> {
     /// Drain the collector into the analysis result. Used by
     /// [`crate::Analyzer::analyze_with_artifacts`], which keeps the
     /// [`crate::artifacts::AnalysisArtifacts`] for its caller after analysis completes.
-    pub fn finish_collector(self, analysis_result: &mut AnalysisResult) {
+    pub fn finish_collector(self, program: &Program<'arena>, analysis_result: &mut AnalysisResult) {
         let issues = self.collector.finish();
         let issues = crate::async_call::explain_async_issues(
             issues,
@@ -346,11 +349,12 @@ impl<'ctx, 'arena> Context<'ctx, 'arena> {
             &self.async_read_origins,
             self.source_file.id,
         );
-        analysis_result.issues.extend(explain_unnarrowed_reads(
-            issues,
-            &self.unnarrowed_reads,
-            &self.unnarrowed_branches,
-        ));
+        let issues = explain_unnarrowed_reads(issues, &self.unnarrowed_reads, &self.unnarrowed_branches);
+        analysis_result.issues.extend(if self.dialect.is_sharp() {
+            crate::constant_tests::drop_tests_of_constants(issues, program, &self.constant_reads)
+        } else {
+            issues
+        });
     }
 }
 

@@ -5339,17 +5339,8 @@ fn type_written_another_way(hint: &Hint, context: &Context<'_, '_, '_>) -> Optio
     Some(Issue::error(message).with_annotation(Annotation::primary(hint.span()).with_message("Written here.")))
 }
 
-/// Decides a tuple type, spec section 30: its elements are values, so none is `void`, and past four elements the
-/// checker suggests a struct, whose fields have names where the code reads them.
+/// Decides a tuple type, spec section 30: its elements are values, so none is `void`.
 fn check_tuple(tuple: &TupleHint, context: &mut Context<'_, '_, '_>) -> Option<Place> {
-    let count = tuple.elements.len();
-    if count > 4 {
-        context.report(
-            Issue::warning(format!("A tuple of {count} elements is hard to read: declare a struct, whose fields have names."))
-                .with_annotation(Annotation::primary(tuple.span()).with_message("Written here."))
-                .with_help("A struct reads each value by its field's name, as in `public struct Totals { public Money total { get; init; } }`."),
-        );
-    }
     if let Some(void) = tuple.elements.iter().find(|element| matches!(element.hint, Hint::Void(_))) {
         context.report(
             Issue::error("A tuple's element cannot be `void`: `void` is only a return type.")
