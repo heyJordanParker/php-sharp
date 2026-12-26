@@ -50,7 +50,9 @@ pub(crate) fn begun(algorithm: Algorithm, mut running: Running, key: Option<&[u8
         let block = algorithm.block();
         let mut padded = if key.len() > block { algorithm.digest(&[key]) } else { key.to_vec() };
         padded.resize(block, 0);
-        padded.iter_mut().for_each(|byte| *byte ^= 0x36);
+        for byte in &mut padded {
+            *byte ^= 0x36;
+        }
         running.update(&padded);
 
         padded
