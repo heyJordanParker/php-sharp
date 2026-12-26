@@ -60,6 +60,7 @@ const INSTALLED_FIELDS: &[&str] = &[
 ];
 
 /// The project the packages are installed into.
+#[derive(Clone, Copy)]
 pub struct Root<'project> {
     pub name: &'project str,
     pub version: &'project str,

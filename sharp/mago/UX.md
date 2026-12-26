@@ -19,6 +19,8 @@ Goes to: `sharp restore`.
 
 ## Install the packages
 Sees: `sharp restore` prints "Locked 2 packages in sharp.lock." when it writes the lock, then "Installed 2 packages.", and exits 0. `--locked` stops when the lock is missing or behind sharp.toml. A project with packages in composer.json prints Composer's progress.
+Sees: a package listed for another platform is locked and not installed, so the two numbers differ.
+Sees: a table for a platform PHP# has no release for prints the platforms it takes, and exits 1.
 Goes to: the project with its packages installed.
 
 ## Install the packages of a workspace

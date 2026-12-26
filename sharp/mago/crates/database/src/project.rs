@@ -111,7 +111,74 @@ pub fn read_requires_sharp(directory: &Path) -> Result<Option<String>, String> {
 }
 
 /// The tables of `sharp.toml` that list packages and say how they are picked.
-const PACKAGE_TABLES: [&str; 5] = ["dependencies", "feature", "constraints", "dependency-overrides", "advisories"];
+const PACKAGE_TABLES: [&str; 6] =
+    ["dependencies", "target", "feature", "constraints", "dependency-overrides", "advisories"];
+
+/// The platforms PHP# has a release for.
+pub const PLATFORMS: [&str; 3] = ["linux-64", "linux-aarch64", "osx-arm64"];
+
+/// What a `[target.<platform>]` table may name: one platform, or every platform of one system.
+const SELECTORS: [&str; 5] = ["linux-64", "linux-aarch64", "osx-arm64", "linux", "osx"];
+
+/// The platform of the machine `sharp` runs on.
+#[must_use]
+pub const fn this_platform() -> &'static str {
+    if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        "linux-64"
+    } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+        "linux-aarch64"
+    } else {
+        "osx-arm64"
+    }
+}
+
+/// How closely the table of `selector` names `platform`, or `None` when it doesn't. `None` for `selector` is a table
+/// every platform takes.
+#[must_use]
+pub fn closeness(selector: Option<&str>, platform: &str) -> Option<u8> {
+    match selector {
+        None => Some(0),
+        Some(selector) if selector == platform => Some(2),
+        Some(selector) => platform.strip_prefix(selector).filter(|rest| rest.starts_with('-')).map(|_| 1),
+    }
+}
+
+/// Those of `entries` that `platform` takes. Of those with one `key`, the ones whose table names it most closely.
+pub fn on_platform<'entries, Entry, Key>(
+    entries: &'entries [Entry],
+    platform: &str,
+    selector: impl Fn(&Entry) -> Option<&str>,
+    key: impl Fn(&Entry) -> Key,
+) -> Vec<&'entries Entry>
+where
+    Key: PartialEq,
+{
+    let taken = |entry: &Entry| closeness(selector(entry), platform);
+
+    entries
+        .iter()
+        .filter(|entry| {
+            taken(entry).is_some_and(|own| {
+                !entries.iter().any(|other| key(other) == key(entry) && taken(other).is_some_and(|other| other > own))
+            })
+        })
+        .collect()
+}
+
+/// What is said of the table `table`, which names no platform.
+#[must_use]
+pub fn no_platform(table: &str) -> String {
+    format!("{FILE}'s {table} is no platform. It takes: {}.", SELECTORS.join(", "))
+}
+
+/// Refuses a `platform` no table may name.
+///
+/// # Errors
+///
+/// With what is said of the table `[target.<platform>]`.
+pub fn check_platform(platform: &str) -> Result<(), String> {
+    if SELECTORS.contains(&platform) { Ok(()) } else { Err(no_platform(&format!("[target.{platform}]"))) }
+}
 
 /// The keys of `[workspace]` that say where packages come from and which are picked.
 const PACKAGE_KEYS: [&str; 5] = ["channels", "channel-priority", "exclude-newer", "prerelease-mode", "solve-strategy"];
@@ -146,6 +213,8 @@ pub struct PackageDependency {
     pub name: String,
     /// The feature that lists it. `None` for `[dependencies]`.
     pub feature: Option<String>,
+    /// What its `[target.<platform>]` table names. `None` for a table every platform takes.
+    pub platform: Option<String>,
     pub from: From,
 }
 
@@ -161,6 +230,19 @@ pub struct Packages {
     pub constraints: Vec<(String, String)>,
     pub overrides: Vec<(String, String)>,
     pub ignored_advisories: Vec<String>,
+}
+
+impl Packages {
+    /// The dependencies `platform` installs.
+    #[must_use]
+    pub fn on(&self, platform: &str) -> Vec<&PackageDependency> {
+        on_platform(
+            &self.dependencies,
+            platform,
+            |dependency| dependency.platform.as_deref(),
+            |dependency| (dependency.name.clone(), dependency.feature.clone()),
+        )
+    }
 }
 
 /// The packages the `sharp.toml` in `directory` lists, or `None` when it says nothing about packages, and Composer's
@@ -210,15 +292,17 @@ pub fn listed_packages(table: &toml::Table) -> Result<Option<Packages>, String> 
     };
 
     let mut dependencies = Vec::new();
-    listed(table.get("dependencies"), "[dependencies]", None, &mut dependencies)?;
+    listed(table.get("dependencies"), "[dependencies]", None, None, &mut dependencies)?;
+    targets(table.get("target"), "", None, &mut dependencies)?;
     for (feature, tables) in section(table.get("feature"), "[feature]")?.into_iter().flatten() {
         let name = format!("[feature.{feature}]");
         let tables = section(Some(tables), &name)?.unwrap_or(&empty);
-        if let Some(key) = tables.keys().find(|key| *key != "dependencies") {
-            return Err(format!("{FILE}'s {name} has no `{key}`. It takes: dependencies."));
+        if let Some(key) = tables.keys().find(|key| *key != "dependencies" && *key != "target") {
+            return Err(format!("{FILE}'s {name} has no `{key}`. It takes: dependencies, target."));
         }
         let dependency_table = format!("[feature.{feature}.dependencies]");
-        listed(tables.get("dependencies"), &dependency_table, Some(feature), &mut dependencies)?;
+        listed(tables.get("dependencies"), &dependency_table, Some(feature), None, &mut dependencies)?;
+        targets(tables.get("target"), &format!("feature.{feature}."), Some(feature), &mut dependencies)?;
     }
 
     let advisories = section(table.get("advisories"), "[advisories]")?.unwrap_or(&empty);
@@ -303,16 +387,47 @@ fn ranges(value: Option<&toml::Value>, name: &str) -> Result<Vec<(String, String
         .collect()
 }
 
+/// Adds the packages the `[target.<platform>.dependencies]` tables of `value` list, `under` naming the table that holds
+/// them.
+fn targets(
+    value: Option<&toml::Value>,
+    under: &str,
+    feature: Option<&str>,
+    dependencies: &mut Vec<PackageDependency>,
+) -> Result<(), String> {
+    for (platform, tables) in section(value, &format!("[{under}target]"))?.into_iter().flatten() {
+        let name = format!("[{under}target.{platform}]");
+        if !SELECTORS.contains(&platform.as_str()) {
+            return Err(no_platform(&name));
+        }
+        let Some(tables) = section(Some(tables), &name)? else {
+            continue;
+        };
+        if let Some(key) = tables.keys().find(|key| *key != "dependencies") {
+            return Err(format!("{FILE}'s {name} has no `{key}`. It takes: dependencies."));
+        }
+        let table = format!("[{under}target.{platform}.dependencies]");
+        listed(tables.get("dependencies"), &table, feature, Some(platform), dependencies)?;
+    }
+
+    Ok(())
+}
+
 /// Adds the packages the table `value`, called `table`, lists.
 fn listed(
     value: Option<&toml::Value>,
     table: &str,
     feature: Option<&str>,
+    platform: Option<&str>,
     dependencies: &mut Vec<PackageDependency>,
 ) -> Result<(), String> {
     for (name, entry) in section(value, table)?.into_iter().flatten() {
-        let from = from(name, entry)?;
-        dependencies.push(PackageDependency { name: name.clone(), feature: feature.map(str::to_owned), from });
+        dependencies.push(PackageDependency {
+            name: name.clone(),
+            feature: feature.map(str::to_owned),
+            platform: platform.map(str::to_owned),
+            from: from(name, entry)?,
+        });
     }
 
     Ok(())
@@ -828,6 +943,62 @@ mod tests {
         assert_eq!(read.constraints, [("a/c".to_owned(), ">=1".to_owned())]);
         assert_eq!(read.overrides, [("a/o".to_owned(), "3.0.2".to_owned())]);
         assert_eq!(read.ignored_advisories, ["CVE-1"]);
+    }
+
+    #[test]
+    fn each_platform_takes_its_own_tables_and_the_closest_wins_a_name() {
+        let text = format!(
+            "{WORKSPACE}[dependencies]\n\"a/all\" = \"^1\"\n\"a/both\" = \"^1\"\n\
+             [target.linux.dependencies]\n\"a/both\" = \"^2\"\n\"a/linux\" = \"*\"\n\
+             [target.linux-64.dependencies]\n\"a/both\" = \"^3\"\n\
+             [target.linux-aarch64.dependencies]\n\"a/arm\" = \"*\"\n\
+             [target.osx.dependencies]\n\"a/mac\" = \"*\"\n\
+             [target.osx-arm64.dependencies]\n\"a/silicon\" = \"*\"\n\
+             [feature.test.target.linux-64.dependencies]\n\"a/test\" = \"*\"\n"
+        );
+
+        manifest(&text, None).unwrap();
+        let read = packages(&text).unwrap().unwrap();
+
+        let on = |platform: &str| {
+            let mut taken: Vec<String> = read
+                .on(platform)
+                .into_iter()
+                .map(|one| match &one.from {
+                    From::Channel { range, .. } => format!("{} {range}", one.name),
+                    _ => one.name.clone(),
+                })
+                .collect();
+            taken.sort();
+
+            taken
+        };
+        assert_eq!(on("linux-64"), ["a/all ^1", "a/both ^3", "a/linux *", "a/test *"]);
+        assert_eq!(on("linux-aarch64"), ["a/all ^1", "a/arm *", "a/both ^2", "a/linux *"]);
+        assert_eq!(on("osx-arm64"), ["a/all ^1", "a/both ^1", "a/mac *", "a/silicon *"]);
+    }
+
+    #[test]
+    fn a_table_for_no_platform_and_a_table_a_platform_does_not_take_are_refused() {
+        let refusal = |tables: &str| packages(&format!("{WORKSPACE}{tables}")).unwrap_err();
+
+        assert_eq!(
+            refusal("[target.linux64.dependencies]\n"),
+            "sharp.toml's [target.linux64] is no platform. It takes: linux-64, linux-aarch64, osx-arm64, linux, osx."
+        );
+        assert_eq!(
+            refusal("[feature.test.target.win-64.dependencies]\n"),
+            "sharp.toml's [feature.test.target.win-64] is no platform. It takes: linux-64, linux-aarch64, osx-arm64, \
+             linux, osx."
+        );
+        assert_eq!(
+            refusal("[target.linux-64.constraints]\n"),
+            "sharp.toml's [target.linux-64] has no `constraints`. It takes: dependencies."
+        );
+        assert_eq!(
+            refusal("[feature.test.tasks]\n"),
+            "sharp.toml's [feature.test] has no `tasks`. It takes: dependencies, target."
+        );
     }
 
     #[test]
