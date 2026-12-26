@@ -1,12 +1,14 @@
 #![cfg_attr(coverage_nightly, feature(coverage_attribute))]
 
 use mago_database::file::File;
+use mago_database::file::FileId;
 use mago_hash::HashSet;
 use mago_names::ResolvedNames;
 use mago_php_version::PHPVersion;
 use mago_reporting::Issue;
 use mago_reporting::IssueCollection;
 use mago_reporting::Level;
+use mago_span::Span;
 use mago_syntax::cst::Program;
 use mago_syntax::dialect::Dialect;
 use mago_syntax::error::ParseError;
@@ -17,6 +19,14 @@ use crate::internal::context::Context;
 
 pub use crate::internal::checker::class_like::is_php_keyword;
 pub use crate::internal::context::SEMANTICS_ISSUE_CODE;
+
+const GONE_FROM_SHARP: [&str; 5] = [
+    "avoid-catching-error",
+    "condition-is-too-complex",
+    "possibly-undefined-string-array-index",
+    "rejected-nullable-parameter",
+    "unused-template-parameter",
+];
 
 mod internal;
 
@@ -72,6 +82,35 @@ impl SemanticsChecker {
 
         context.finalize()
     }
+}
+
+/// Makes each issue the compiler reports on a PHP# file an error, since the language has no warnings.
+///
+/// The checks in `GONE_FROM_SHARP` are not PHP#'s, so their issues are dropped. An extension's issue, whose code holds
+/// a `/`, keeps its level, and so does every issue of a PHP file. Runs after [`drop_follow_on_issues`], so a raised
+/// issue hides no other on its line.
+#[must_use]
+pub fn refuse_sharp_issues(issues: IssueCollection, is_sharp: impl Fn(FileId) -> bool) -> IssueCollection {
+    let (mut own, others): (Vec<_>, Vec<_>) = issues.into_iter().partition(|issue| {
+        issue.code.as_deref().is_none_or(|code| !code.contains('/'))
+            && issue.primary_span().is_some_and(|span| is_sharp(span.file_id))
+    });
+    let written: HashSet<Span> = own
+        .iter()
+        .filter(|issue| issue.code.as_deref() == Some(SEMANTICS_ISSUE_CODE))
+        .filter_map(Issue::primary_span)
+        .collect();
+    own.retain(|issue| {
+        issue.level == Level::Error
+            || !(issue.code.as_deref().is_some_and(|code| GONE_FROM_SHARP.contains(&code))
+                || issue.code.as_deref() == Some("incompatible-readonly-modifier")
+                    && issue.primary_span().is_some_and(|span| written.contains(&span)))
+    });
+    for issue in &mut own {
+        issue.level = Level::Error;
+    }
+
+    others.into_iter().chain(own).collect()
 }
 
 /// Returns the analyzer issues of one file to report beside its parse errors and semantic issues.

@@ -2422,7 +2422,10 @@ fn check_class_like_extends<'ctx, 'arena>(
                     .with_annotation(Annotation::primary(extended_type.span()).with_message("This class is marked as deprecated"))
                     .with_annotation(Annotation::secondary(extended_class_span).with_message(format!("`{extended_name}` was marked deprecated here")))
                     .with_note("The parent type is deprecated and may be removed in a future version, which would break this child type.")
-                    .with_help("Consider refactoring to avoid extending this type, or consult its documentation for alternatives."),
+                    .with_help(extended_class_metadata.deprecation.map_or_else(
+                        || "Consider refactoring to avoid extending this type, or consult its documentation for alternatives.".to_string(),
+                        |text| format!("`@deprecated {text}`"),
+                    )),
             );
         }
 
