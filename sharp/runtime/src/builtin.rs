@@ -677,6 +677,33 @@ mod text {
 
     /// The text with each match replaced, or null where PHP gives `null`.
     #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_preg_replace_texts(pattern: Taken, replacement: Taken, subject: Taken) -> Option<Text> {
+        quietly(|warn| pcre::preg_replace(&pattern, &replacement, &subject, -1, warn))
+            .ok()
+            .map(|(text, _)| Text::new(text))
+    }
+
+    /// The texts the pattern matches, or null where PHP gives `false`.
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_preg_grep_texts(pattern: Taken, texts: ManuallyDrop<List<Text>>) -> Option<List<Text>> {
+        let subjects: Vec<&[u8]> = texts.iter().map(|text| &**text).collect();
+        let kept = quietly(|warn| pcre::preg_grep(&pattern, &subjects, warn)).ok();
+
+        kept.map(|(kept, _)| self::texts(kept))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_preg_quote_texts(text: Taken, delimiter: Taken) -> Text {
+        Text::new(pcre::preg_quote(&text, Some(&delimiter)))
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn sharp_preg_last_error_msg_texts() -> Text {
+        Text::new(pcre::preg_last_error_msg(pcre::preg_last_error()).as_bytes().to_vec())
+    }
+
+    /// The text with each match replaced, or null where PHP gives `null`.
+    #[unsafe(no_mangle)]
     pub extern "C" fn sharp_preg_replace_counted(
         pattern: Taken,
         replacement: Taken,
