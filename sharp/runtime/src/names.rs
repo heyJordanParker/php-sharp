@@ -9,6 +9,7 @@ use std::collections::HashSet;
 use std::ffi::c_void;
 use std::rc::Rc;
 use std::sync::LazyLock;
+use std::sync::OnceLock;
 use std::sync::PoisonError;
 use std::sync::RwLock;
 
@@ -322,6 +323,8 @@ struct Names {
     interpreted: Vec<Vec<u8>>,
     /// The compiled declarations a statement binds, by the hash of each one's text.
     variants: HashMap<u64, Vec<Variant>>,
+    /// The file that declares each class by running, by the class's folded name, until it ran.
+    files: HashMap<Vec<u8>, Vec<u8>>,
     /// Every name a declared class or interface is below.
     above: HashSet<Vec<u8>>,
     /// What each compiled function and method takes of a call by name, by its folded `class::method`, with no class
@@ -530,7 +533,11 @@ pub fn declare_class(
     // A declaration a statement binds is kept under its whole name, and shows the part before the mark.
     let mut name = name;
     if let Some(at) = name.iter().position(|byte| *byte == 1) {
-        let hash = name[at + 1..].split(|byte| *byte == b'.').next().unwrap_or_default();
+        let mut marked = name[at + 1..].splitn(2, |byte| *byte == 1);
+        let hash = marked.next().unwrap_or_default().split(|byte| *byte == b'.').next().unwrap_or_default();
+        if let Some(file) = marked.next() {
+            names.files.insert(folded(&name[..at]), file.to_vec());
+        }
         let hash = std::str::from_utf8(hash).ok().and_then(|hash| u64::from_str_radix(hash, 16).ok());
         name = &name[..at];
         if let Some(hash) = hash {
@@ -543,6 +550,38 @@ pub fn declare_class(
     held.name = name.to_vec();
     held.parent = parent;
     held.make = make.map(|call| Callable { call, context });
+}
+
+/// What a `require` in compiled PHP calls, which the interpreter has.
+pub type Require = unsafe extern "C" fn(Text, bool, *mut Words, Words, Text, Text) -> Words;
+
+/// The program's `require`, where a class is declared by running its file.
+static REQUIRE: OnceLock<Require> = OnceLock::new();
+
+/// Keeps what runs a class's file, which a program with such a class gives when it starts.
+#[unsafe(no_mangle)]
+pub extern "C" fn sharp_load_files(require: Require) {
+    let _ = REQUIRE.set(require);
+}
+
+/// Runs the file that declares the class, the first time the class is wanted, as PHP's autoload does.
+pub fn run_file(name: &[u8]) {
+    let Some(require) = REQUIRE.get() else {
+        return;
+    };
+    let file = NAMES.write().unwrap_or_else(PoisonError::into_inner).files.remove(&folded(name));
+    let Some(file) = file else {
+        return;
+    };
+    let mut scope = Words::new(Mixed::Null);
+    let text = || Text::new(Vec::new());
+    let held = &raw mut scope;
+    // SAFETY: the file runs in a scope of its own, and each value has one holder.
+    let returned = unsafe { require(Text::new(file), true, held, Words::new(Mixed::Null), text(), text()) };
+    // SAFETY: the file gave one holder of what it returns.
+    drop(unsafe { returned.take() });
+    // SAFETY: the scope holds one holder of what the file left in it.
+    drop(unsafe { scope.take() });
 }
 
 /// Whether the program compiled the declaration whose text has this hash.
