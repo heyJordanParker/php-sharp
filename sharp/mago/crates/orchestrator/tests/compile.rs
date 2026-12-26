@@ -4717,3 +4717,33 @@ fn an_edit_solves_only_the_library_summaries_a_project_body_reaches() {
     assert_eq!(total(effects, codebase), total(every.effects(), every.codebase()));
     assert!(total(effects, codebase).is_some());
 }
+
+/// Spec section 5: a class or a member with no modifier is not `public`, so a save that writes `public`, or takes it
+/// away, reports what a first build of the edit reports.
+#[test]
+fn a_save_that_changes_only_a_visibility_reports_what_a_first_build_reports() {
+    let price = |class: &str, method: &str| {
+        format!("namespace App;\n\n{class}class Price\n{{\n    {method}int cents() => 2;\n}}\n")
+    };
+    let test = "namespace Tests;\n\nimport App.Price;\n\npublic class PriceTest\n{\n    public int cents() => new Price().cents();\n}\n";
+    let files = |(class, method): (&str, &str)| {
+        let price = price(class, method);
+
+        project(&[("app/Price.sharp", price.as_str()), ("tests/PriceTest.sharp", test)])
+    };
+
+    for (before, after) in [
+        (("", "public "), ("public ", "public ")),
+        (("public ", "public "), ("", "public ")),
+        (("public ", ""), ("public ", "public ")),
+        (("public ", "public "), ("public ", "")),
+    ] {
+        let mut warm = analyzed(&files(before));
+        let edit = files(after);
+        warm.update_database(edit.read_only());
+        let found = messages(&warm.analyze_incremental(None).expect("the warm path runs").issues);
+        let mut fresh = analyzed_for_lowering(&edit);
+
+        assert_eq!(found, messages(&fresh.analyze().expect("the analysis runs").issues), "{before:?} {after:?}");
+    }
+}
