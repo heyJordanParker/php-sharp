@@ -1444,6 +1444,7 @@ const READ_CALLER: &[&str] = &[
     "get_called_class",
     "get_class_methods",
     "get_object_vars",
+    "property_exists",
     "get_parent_class",
     "is_callable",
     "register_shutdown_function",
@@ -2036,10 +2037,20 @@ fn get_class_methods(a: &[Mixed]) -> Given {
 
 fn property_exists(a: &[Mixed]) -> Given {
     let name = bytes(at(a, 1));
+    // An object also has its parent's private property to the code of that parent.
+    let own = |object: &Mixed| {
+        names::caller(|from, _| {
+            !from.is_empty() && names::is_a(object, from) && names::declares_property(from, &name) == Some(true)
+        })
+    };
     let class = match at(a, 0) {
         Mixed::Object(object) => {
             if std_class::properties(object).is_some() {
                 return Ok(Mixed::Bool(names::property_value(object, &name).is_some()));
+            }
+
+            if own(at(a, 0)) {
+                return Ok(Mixed::Bool(true));
             }
 
             names::class_of(at(a, 0), b"")
